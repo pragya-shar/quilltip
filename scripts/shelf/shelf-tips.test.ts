@@ -74,7 +74,7 @@ describe('a tip that was not paid in full', () => {
     [
       'expired, nothing paid',
       notPaid('expired', 0),
-      /Did not complete\. \$1\.00 is back in your balance\./,
+      /This tip did not complete\./,
     ],
   ]
   for (const [name, item, says] of cases) {
@@ -97,8 +97,8 @@ describe('a tip that was not paid in full', () => {
 })
 
 test('tip amounts on the Shelf come with the testnet line, once', () => {
-  const html = render([notPaid('expired', 0), notPaid('shortfall', 0)])
-  expect(html).toContain('$1.00')
+  const html = render([notPaid('expired', 40), notPaid('shortfall', 0)])
+  expect(html).toContain('$0.40 was paid')
   expect(html.split(TESTNET_NOTE)).toHaveLength(2)
 })
 

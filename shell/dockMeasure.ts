@@ -12,6 +12,20 @@ import { firstTipUnderWay, firstTipState } from './firstTipState'
  * resizes the content (Android) puts the dock in the flow at the blur,
  * until the keyboard is down. */
 export const IN_FLOW_ABOVE = 0.5
+/** The share for a dock that rests as one row until the reader reaches
+ * for it (`data-rests`, shell/Dock.tsx; the tip bar for a newcomer): at
+ * rest it takes one row, so open it may take more of the view before it
+ * leaves it. A phone on its side keeps the open bar under the chosen
+ * line. Every such dock gets this share, however it came to be open (a
+ * chosen line, its own button, a page that opened on a line). Past it the
+ * bar sits open in the page's flow, as any dock does past
+ * `IN_FLOW_ABOVE`. */
+export const IN_FLOW_ABOVE_ASKED = 2 / 3
+/** Between the two shares a dock that rests stays pinned only while this
+ * much of the small viewport is left above it when open, in rem (the
+ * text's rows grow with it): the header's room and two rows of the
+ * article. A shorter view puts it in the flow, as at `IN_FLOW_ABOVE`. */
+export const ROOM_ABOVE_ASKED_REM = 8
 /** Quiet, no field focused, before a smaller small viewport at the same
  * width counts: a browser made shorter for good (split screen) counts
  * then; a keyboard that resizes the content, on its way down after its
@@ -47,8 +61,10 @@ const FIELDS =
  * size: when the dock's own height is more than `IN_FLOW_ABOVE` of the
  * small viewport (large text on a phone on its side), it is not pinned and
  * sits where it is in the page (after the article, after the writer's
- * list), so nothing covers the text. A sticky box keeps its place in the
- * flow, so the switch moves no text and keeps the reading place.
+ * list), so nothing covers the text. A dock that rests as one row is
+ * measured open and may take `IN_FLOW_ABOVE_ASKED`, while
+ * `ROOM_ABOVE_ASKED_REM` stays above it. A sticky box keeps its place in
+ * the flow, so the switch moves no text and keeps the reading place.
  *
  * The share is the dock's height as pinned over the small viewport
  * (`100svh`: the height with the browser's bars shown), both in CSS
@@ -129,17 +145,34 @@ export function measureDock(
     owed = false
     decided = true
     newView = false
-    inFlow(pinnedHeight() / small > IN_FLOW_ABOVE)
+    const { open, rests } = pinnedHeight()
+    const share = open / small
+    inFlow(
+      rests
+        ? share > IN_FLOW_ABOVE_ASKED ||
+            (share > IN_FLOW_ABOVE &&
+              small - open < ROOM_ABOVE_ASKED_REM * rootFontSize())
+        : share > IN_FLOW_ABOVE
+    )
   }
+  const rootFontSize = () => parseFloat(getComputedStyle(root).fontSize) || 16
   // The dock's height as pinned. A sticky box is the size of a static one,
   // and no rule keys on the placement; read pinned all the same, so no
   // rule added later can make a placement undo itself.
+  // A bar that rests as one row until the reader reaches for it
+  // (`data-rests`) is placed by its height when open (`data-measure` shows
+  // it open for the read): opening it never moves it out of reach, and a
+  // bar too tall to pin when open does not rest (read.css). The same bar
+  // gets the same share at rest and open.
   const pinnedHeight = () => {
-    if (!node.hasAttribute('data-in-flow')) return node.offsetHeight
-    inFlow(false)
-    const height = node.offsetHeight
-    inFlow(true)
-    return height
+    const flow = node.hasAttribute('data-in-flow')
+    const rests = node.hasAttribute('data-rests')
+    if (flow) inFlow(false)
+    if (rests) node.setAttribute('data-measure', '')
+    const open = node.offsetHeight
+    if (rests) node.removeAttribute('data-measure')
+    if (flow) inFlow(true)
+    return { open, rests }
   }
   // Quiet for a while, no field focused: a smaller small viewport at this
   // width counts.
@@ -215,7 +248,20 @@ export function measureDock(
   // The bar's marks come and go with no resize: a press ends, a line goes.
   // So does what stands over the bar (the receipt): toasts sit above it, at
   // the height it has once it has risen.
-  const marks = new MutationObserver(() => {
+  const marks = new MutationObserver((records) => {
+    // The dock became another kind (a bar that rests, or no longer: a
+    // session found). Its share changed, so it is a new view, which an end
+    // standing does not hold.
+    if (
+      records.some(
+        (record) =>
+          record.target === node && record.attributeName === 'data-rests'
+      )
+    ) {
+      newView = true
+      resized()
+      return
+    }
     holdEnded()
     report()
   })
@@ -224,7 +270,7 @@ export function measureDock(
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ['data-taken', 'data-phase', 'class'],
+    attributeFilter: ['data-taken', 'data-phase', 'class', 'data-rests'],
   })
   const unsubscribe = firstTipState.subscribe(holdEnded)
   document.addEventListener('focusout', focusLeft)

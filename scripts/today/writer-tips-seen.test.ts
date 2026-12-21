@@ -83,6 +83,7 @@ beforeEach(() => {
     draft: true,
     latest: null,
     tips: true,
+    thanks: false,
     followed: null,
   })
   root = createRoot(document.createElement('div'))
@@ -111,6 +112,7 @@ test('nothing is seen while the other list holds the section back', () => {
     followed: null,
     latest: null,
     tips: false,
+    thanks: false,
   })
 })
 

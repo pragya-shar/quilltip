@@ -1799,7 +1799,9 @@ async function offStaysSteady(page: Page) {
       parseFloat(style.paddingBottom)
     return {
       lines: Math.round(text / parseFloat(style.lineHeight)),
-      cut: el.scrollHeight > el.clientHeight,
+      // A cut hides a line or part of one. One pixel is rounding: three
+      // lines of 18.75 px stand in a box of 56 px.
+      cut: el.scrollHeight - el.clientHeight > 1,
     }
   })
   const shortWords = [TIP_FINAL_REFUSAL_SHORT, PRICE_PAUSE_WORDS]
@@ -3800,18 +3802,23 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   if (touch(page)) await page.touchscreen.tap(point.x, point.y)
   else await page.mouse.click(point.x, point.y)
   await expect(page.locator('.qt-read__dock .qt-keep')).toBeVisible()
+  // The page moves two frames after the choice, and slides: on a busy
+  // machine that is later than Keep. Wait until the line is clear of the
+  // bar, then until the page is still.
+  const gap = () =>
+    page.evaluate(() => {
+      const bar = document
+        .querySelector('.qt-read__dock')!
+        .getBoundingClientRect()
+      const mark = document.querySelector('mark.qt-mark[data-state="chosen"]')!
+      const rects = [...mark.getClientRects()]
+      return bar.top - Math.max(...rects.map((r) => r.bottom))
+    })
+  await expect.poll(gap).toBeGreaterThanOrEqual(0)
   await settled(page)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(low)
-  const gap = await page.evaluate(() => {
-    const bar = document
-      .querySelector('.qt-read__dock')!
-      .getBoundingClientRect()
-    const mark = document.querySelector('mark.qt-mark[data-state="chosen"]')!
-    const rects = [...mark.getClientRects()]
-    return bar.top - Math.max(...rects.map((r) => r.bottom))
-  })
-  expect(gap).toBeGreaterThanOrEqual(0)
-  expect(gap).toBeLessThan(40)
+  expect(await gap()).toBeGreaterThanOrEqual(0)
+  expect(await gap()).toBeLessThan(40)
 })
 
 test('set-up in place: the quick-tips sheet over the same line, then the tip is ready and nothing is sent', async ({
@@ -4341,6 +4348,18 @@ test('one storage error on a browser that can hold a key keeps the set-up', asyn
 // on the page. The version read failing closes tipping, since nothing is
 // known of the article; the kept-lines read failing marks no kept lines.
 
+/** The bar is closed as a reader sees it: the line is in view, and nothing
+ * in view says Tip, as a button or as a link. */
+async function expectTippingClosed(page: Page) {
+  const dock = page.locator('.qt-read__dock')
+  await expect(
+    dock.getByText('Tipping is not available now.').filter({ visible: true })
+  ).toHaveCount(1)
+  await expect(
+    dock.locator('a, button').filter({ visible: true, hasText: /^Tip\b/ })
+  ).toHaveCount(0)
+}
+
 test('a failed version read keeps the article on the page and closes tipping', async ({
   page,
 }) => {
@@ -4353,15 +4372,13 @@ test('a failed version read keeps the article on the page and closes tipping', a
   ).toBeVisible()
   await expect(page.locator('#read-body')).toContainText(LINES.opening)
   await expect(page.getByText('This article is not here')).toHaveCount(0)
-  const dock = page.locator('.qt-read__dock')
-  await expect(dock).toContainText('Tipping is not available now.')
-  await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
+  await expectTippingClosed(page)
   // Lines can still be chosen and read.
   await tapLine(page, 'person next to')
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
   )
-  await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
+  await expectTippingClosed(page)
   expect((await server(page)).requests).toBe(0)
   // The failure stays inside the island: nothing reaches the page.
   expect(errors.filter((m) => !m.includes('[fixture]'))).toEqual([])
@@ -4397,6 +4414,10 @@ const resumeBackend = (page: Page) =>
   page.evaluate(() =>
     (window as unknown as { backend: { resume: () => void } }).backend.resume()
   )
+const pauseBackend = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { backend: { pause: () => void } }).backend.pause()
+  )
 
 test('a paused backend closes tipping, and tipping opens again after the resume with no reload', async ({
   page,
@@ -4404,8 +4425,7 @@ test('a paused backend closes tipping, and tipping opens again after the resume 
   await open(page, '&backend=paused')
   await markDocument(page)
   const dock = page.locator('.qt-read__dock')
-  await expect(dock).toContainText('Tipping is not available now.')
-  await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
+  await expectTippingClosed(page)
   await expect(page.locator('#read-body')).toContainText(LINES.opening)
   // From now on, note whether tipping ever shows as open while paused: the
   // read asked again first has no answer, and that must not open it.
@@ -4444,8 +4464,42 @@ test('a paused backend closes tipping, and tipping opens again after the resume 
     timeout: 15_000,
   })
   await expect(dock).not.toContainText('Tipping is not available now.')
+  // A second pause on the same page starts from the first rest again: the
+  // read is asked after 5 s, not after twice the last rest (20 s).
+  await pauseBackend(page)
+  await expectTippingClosed(page)
+  await resumeBackend(page)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1', {
+    timeout: 9_000,
+  })
   expect(await sameDocument(page)).toBe(true)
   expect((await server(page)).requests).toBe(0)
+})
+
+test('signed out, a paused backend closes the bar in view: the line, and no link to tip', async ({
+  page,
+}) => {
+  await open(page, '&pay=signed-out&backend=paused')
+  await markDocument(page)
+  await expectTippingClosed(page)
+  // With a line chosen too.
+  await tapLine(page, 'person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await expectTippingClosed(page)
+  await resumeBackend(page)
+  // The read asked again answers: the link to tip is back, with no reload.
+  await expect(
+    page.locator('.qt-read__dock a.qt-read__signin').filter({ visible: true })
+  ).toHaveCount(1, { timeout: 15_000 })
+  await expect(
+    page
+      .locator('.qt-read__dock')
+      .getByText('Tipping is not available now.')
+      .filter({ visible: true })
+  ).toHaveCount(0)
+  expect(await sameDocument(page)).toBe(true)
 })
 
 test('a paused backend on the app error screen: the outage words, then the page again after the resume with no reload', async ({

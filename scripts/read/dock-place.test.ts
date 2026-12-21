@@ -417,6 +417,98 @@ describe('the decision is made from the two boxes only', () => {
     expect(inFlow()).toBe(false)
   })
 
+  it('a bar that rests as one row is placed by its height when open, read pinned, and may take two thirds while room for the text stays', () => {
+    for (const [small, open, rest, rests, flow] of [
+      // At rest: one row. Open it would take 60%: it stays pinned.
+      [400, 240, 56, true, false],
+      // Open it would take 70%: it sits open in the flow.
+      [400, 280, 56, true, true],
+      // Open now (the reader chose a line): the same two answers.
+      [400, 240, 240, true, false],
+      [400, 280, 280, true, true],
+      // A dock that does not rest keeps the half.
+      [400, 240, 240, false, true],
+      [400, 200, 200, false, false],
+      // A short view (a small phone on its side), past half: pinned only
+      // while 8rem (128 px) of the view stays above the open bar.
+      [300, 160, 56, true, false],
+      [300, 180, 56, true, true],
+      [250, 130, 56, true, true],
+      // Half or less is pinned however short the view, as any dock is.
+      [200, 100, 56, true, false],
+    ] as const) {
+      plain(small)
+      const reads: string[] = []
+      dock().toggleAttribute('data-rests', rests)
+      Object.defineProperty(dock(), 'offsetHeight', {
+        configurable: true,
+        get: () => {
+          const measured = dock().hasAttribute('data-measure')
+          reads.push(
+            `${measured ? 'open' : 'now'}, ${inFlow() ? 'flow' : 'pinned'}`
+          )
+          return measured ? open : rest
+        },
+      })
+      stop = measureDock(dock(), () =>
+        document.querySelector<HTMLElement>('.qt-dock__origin')
+      )
+      frames()
+      expect([small, open, rest, rests, inFlow()]).toEqual([
+        small,
+        open,
+        rest,
+        rests,
+        flow,
+      ])
+      // The height is read pinned: open for a bar that rests, else as it
+      // is. The mark does not stay.
+      expect([...new Set(reads)]).toEqual([
+        rests ? 'open, pinned' : 'now, pinned',
+      ])
+      expect(dock().hasAttribute('data-measure')).toBe(false)
+      dock().removeAttribute('data-rests')
+      stop?.()
+      observers.clear()
+    }
+  })
+
+  it('a bar in the flow because it is too tall open is still read pinned at the next view', () => {
+    plain(400)
+    dock().setAttribute('data-rests', '')
+    Object.defineProperty(dock(), 'offsetHeight', {
+      configurable: true,
+      // In the flow the bar does not rest (read.css): only pinned is it a row.
+      get: () => (dock().hasAttribute('data-measure') || inFlow() ? 280 : 56),
+    })
+    stop = measureDock(dock(), () =>
+      document.querySelector<HTMLElement>('.qt-dock__origin')
+    )
+    frames()
+    expect(inFlow()).toBe(true)
+    // A taller view: 280 of 440 is under two thirds, and the bar is pinned.
+    plain(440)
+    frames()
+    expect(inFlow()).toBe(false)
+  })
+
+  it('a bar that stops being one that rests (a session found) is placed again at the half, through an end that stands', async () => {
+    plain(400)
+    dock().setAttribute('data-rests', '')
+    start(240)
+    // 60%: pinned for a bar that rests.
+    expect(inFlow()).toBe(false)
+    // An end stands in the bar: the dock's own changes are held.
+    dock().querySelector('.qt-tip')!.setAttribute('data-phase', 'needs-funds')
+    await settle()
+    grow(280)
+    expect(inFlow()).toBe(false)
+    // The reader's own bar: the half, decided at once.
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
   it('a desktop browser zoom (width and small viewport both change) is one decision, no flip', () => {
     vi.useFakeTimers()
     plain(720, 1280, 80)

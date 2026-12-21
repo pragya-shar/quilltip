@@ -126,7 +126,10 @@ export default function FirstTipView({
       <TipControl
         state={{
           phase: 'other',
-          words: 'Sending',
+          words:
+            newcomer.phase === 'opening' && newcomer.words
+              ? newcomer.words
+              : 'Sending',
           amount: newcomer.amount,
           busy: true,
           detail: newcomer.detail,

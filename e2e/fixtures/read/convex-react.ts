@@ -24,14 +24,20 @@ const live = params.get('doc') ?? 'current'
 // until the spec calls `backend.resume()`; a read drawn after that answers.
 // As with the live client, a read drawn anew has no answer at first
 // (undefined) and answers or throws LATE_MS later. `backend.asks(name)`
-// counts those answers per function.
+// counts those answers per function. `backend.pause()` pauses it again: the
+// reads on the page hear of it at once, as a live subscription does.
 const pausing = params.get('backend') === 'paused'
 const LATE_MS = 300
 const backend = { paused: pausing, asks: new Map<string, number>() }
+const reads = new Set<() => void>()
 Object.assign(window, {
   backend: {
     resume: () => {
       backend.paused = false
+    },
+    pause: () => {
+      backend.paused = true
+      for (const draw of [...reads]) draw()
     },
     asks: (name: string) => backend.asks.get(name) ?? 0,
   },
@@ -44,6 +50,12 @@ const refusedWhilePaused = (name: string) => {
  * LATE_MS for its answer. Always true otherwise. */
 function useAnswered(name: string) {
   const [answered, setAnswered] = useState(!pausing)
+  const [, draw] = useState(0)
+  useEffect(() => {
+    const again = () => draw((n) => n + 1)
+    reads.add(again)
+    return () => void reads.delete(again)
+  }, [])
   useEffect(() => {
     if (answered) return
     const timer = setTimeout(() => {

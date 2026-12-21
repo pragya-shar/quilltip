@@ -2,6 +2,7 @@
 // "Confirm it's you" on the server (convex/confirm.ts): the caller's own
 // password makes the session they hold fresh for ten minutes, that session
 // only; nothing is replaced. convex-test, in memory.
+import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -356,5 +357,15 @@ test('an account with a password and a passkey confirms with the password', asyn
   at(30 * 60_000)
   expect(
     await kim.action(api.confirm.confirmPassword, { password: PASSWORD })
+  ).toEqual({ fresh: true })
+})
+
+test('slow password work completes before recording confirmation', async () => {
+  const t = convexTest(schema, modules)
+  const as = await account(t, 'slow@example.test', 'signUp')
+  expect(
+    await withSlowPassword('verify', () =>
+      as.action(api.confirm.confirmPassword, { password: PASSWORD })
+    )
   ).toEqual({ fresh: true })
 })

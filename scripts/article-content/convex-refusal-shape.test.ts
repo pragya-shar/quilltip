@@ -438,7 +438,7 @@ test('the upload, picture and publish paths never show an error message of their
     'hooks/write/usePublish.ts',
     'components/write/editor/EditorNotices.tsx',
     'components/write/sheets/PublishSheet.tsx',
-    'components/profile/ProfileAvatarEditor.tsx',
+    'hooks/profile/useAvatarEditor.ts',
     'lib/upload.ts',
   ]) {
     const source = readFileSync(join(root, file), 'utf8')

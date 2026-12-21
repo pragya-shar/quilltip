@@ -507,6 +507,14 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })
 
+  it('a first tip Quilltip still holds: its own words, never "not charged" (it can still be accepted), and no press that meets it again', () => {
+    for (const code of ['TAB_FIRST_TIP_HELD', 'HOLD_LIVE'])
+      expect(refusal(code)).toEqual({
+        words: 'Your first tip is still on its way.',
+        leave: 'Keep reading',
+      })
+  })
+
   it('today’s limit: said once, one way on, and the same refusal is not met again', () => {
     const words = { daily: 'You have reached today’s tipping limit' }
     const failed = failedAfter('TAB_DAILY_LIMIT')
@@ -768,6 +776,16 @@ describe('the article state unknown (a failed live read): no new tip', () => {
     expect(held.textContent).toContain('Tipping is not available now.')
     expect(held.querySelector('button')).toBeNull()
     expect(tip.tip).not.toHaveBeenCalled()
+  })
+
+  it('signed out, the line takes the place of the link to sign in', () => {
+    reading.value = { auth: 'signed-out', available: null, status: 'ready' }
+    render({ closed: false })
+    const out = host.querySelector('[data-when="signed-out"]') as HTMLElement
+    expect(out.querySelector('a.qt-read__signin')).not.toBeNull()
+    render({ closed: true })
+    expect(out.textContent).toBe('Tipping is not available now.')
+    expect(out.querySelector('a, button')).toBeNull()
   })
 
   it('a tip on its way keeps its own phase to the end', () => {

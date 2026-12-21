@@ -475,7 +475,8 @@ export function activityItemOf(
         : 'not-paid'
   return {
     id: entry.id,
-    requestId: entry.requestId,
+    // Keep reader references out of writer views during a rolling upgrade.
+    requestId: entry.role === 'reader' ? entry.requestId : null,
     role: entry.role,
     counterparty: entry.counterparty,
     article: {
@@ -495,7 +496,7 @@ export function activityItemOf(
     reason: entry.notPaidReason,
     at: entry.at,
     lagging: status === 'sent' && now - entry.at > lagMs,
-    txHash: entry.txHash,
+    txHash: entry.role === 'reader' ? entry.txHash : null,
     exact: entry.baseUnits,
   }
 }

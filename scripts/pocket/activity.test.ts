@@ -113,12 +113,21 @@ describe('the words for a tip', () => {
       }
   })
 
-  it('says "not charged" only when nothing of the tip was paid', () => {
-    const words = rowWords(
-      tip('reader', 'x', 1, { status: 'not-paid', reason: 'expired' })
-    )
-    expect(words.status).toBe('failed')
-    expect(words.short).toBe('Did not complete. You were not charged.')
+  it('says a tip with no part shown as paid did not complete, and makes no claim about a charge or a refund on either side', () => {
+    for (const role of ['reader', 'writer'] as const) {
+      // $0.00 paid can still be a part too small to show.
+      const words = rowWords(
+        tip(role, 'x', 1, { status: 'not-paid', reason: 'expired', paid: m(0) })
+      )
+      expect(words).toMatchObject({
+        status: 'failed',
+        short: 'Did not complete',
+        long: 'This tip did not complete.',
+      })
+      expect(`${words.short} ${words.long}`).not.toMatch(
+        /charged|refund|back in your balance/
+      )
+    }
     const held = rowWords(
       tip('reader', 'x', 1, { status: 'not-paid', reason: 'shortfall' })
     )

@@ -1,11 +1,18 @@
 'use client'
 
 import type { ReactNode } from 'react'
+import { lazyPart } from '@/system/lazyPart'
 import type { SharedLine } from './LineEngine'
 import { ReaderIsland } from './ReaderIsland'
 import { firstTipKit } from './firstTipKit'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
+
+/** The hairline that fills as the article is read: decoration, so its code
+ * loads after the page is interactive and is not in the first load. */
+const ReadingProgress = lazyPart(() =>
+  import('./ReadingProgress').then((module) => module.ReadingProgress)
+).Part
 
 /**
  * The article page's island: the reader's island with a newcomer's first tip
@@ -20,5 +27,10 @@ export function ArticleIsland(props: {
   /** A shared line's page: the line to choose, or null for none. */
   landing?: SharedLine | null
 }) {
-  return <ReaderIsland {...props} newcomerKit={firstTipKit} />
+  return (
+    <>
+      <ReadingProgress />
+      <ReaderIsland {...props} newcomerKit={firstTipKit} />
+    </>
+  )
 }

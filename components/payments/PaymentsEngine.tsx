@@ -502,13 +502,15 @@ export function PaymentsEngine() {
       alive = false
       window.clearTimeout(again)
     }
+    // Recheck when the device or indexed ledger changes, independently of price updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     signer,
     devicesKey,
     session?.ledger?.sequence,
     session?.ledger?.closedAt,
     readAgain,
-  ]) // eslint-disable-line react-hooks/exhaustive-deps
+  ])
 
   const device: DeviceState = !hasBalance
     ? 'unavailable'
@@ -575,9 +577,6 @@ export function PaymentsEngine() {
       // queued behind one in flight never starts under another pair.
       mayStart: () => paymentsStore.bound(pair),
       outbox,
-      // A first tip refused as expired under its gift ask's request
-      // prepares once more under a new id.
-      renewsExpired: (requestId) => kept.firstPrepared.renewsExpired(requestId),
       convex: {
         // A first tip's own prepare, made by its gift ask, once; every
         // other prepare asks the server.

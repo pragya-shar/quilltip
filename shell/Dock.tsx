@@ -22,6 +22,12 @@ export function Dock({
   className?: string
   /** For the bar's own styles (the tip bar: a newcomer's layout). */
   'data-cold'?: string
+  /** The bar rests as one row until the reader reaches for it (a
+   * newcomer's tip bar): shell/dockMeasure.ts places it by its open
+   * height. */
+  'data-rests'?: string
+  /** A bar that rests is open (a line is chosen, or the reader asked). */
+  'data-open'?: string
 }) {
   useOnlyOne('Dock')
   const ref = useRef<HTMLDivElement>(null)

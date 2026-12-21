@@ -114,6 +114,25 @@ async function creditedDirectTip(t: T, s: Seeded, at: number) {
 }
 
 describe('the writer’s balance list with the switch off', () => {
+  it('only the reader receives the request id from an older tip row', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const p = await prepare(t, s, { cents: 5, requestId: 'older-request' })
+    const { receiptId } = await submit(t, s, p)
+    await t.run((ctx) => ctx.db.patch(receiptId, { requestId: undefined }))
+    const reader = await writer(t, s, { cursor: null }, 'reader')
+    const received = await writer(t, s, { cursor: null })
+    expect(reader.page[0]).toMatchObject({
+      id: receiptId,
+      requestId: 'older-request',
+    })
+    expect(received.page[0]).toMatchObject({
+      id: receiptId,
+      requestId: null,
+      txHash: null,
+    })
+  })
+
   it('a new tip while two pages are loaded drops no row', async () => {
     expect(process.env.WALLET_TIPS_ENABLED ?? '').not.toBe('true')
     const t = newWorld()

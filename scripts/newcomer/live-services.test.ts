@@ -672,6 +672,51 @@ describe('the grant, when its answer is late', () => {
     }
   })
 
+  it('passes on what the server did with the press’s held tip, only in its own words', async () => {
+    const m = await load()
+    const made = {
+      prepareId: 'p1',
+      keyId: 0,
+      seq: 1,
+      amount: '100',
+      receipt: { seq: 1 },
+      leafHashes: [],
+    }
+    let answer: unknown = null
+    const c = convexWith({ grantFirst: async () => answer })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const tip = {
+      requestId: 'first-tip-1',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+      madeAt: { steady: 1, wall: 1 },
+    }
+    const live = m.liveServices()
+    const cases: [unknown, unknown][] = [
+      [
+        { txHash: 'h', ready: true, hold: 'waiting' },
+        { ok: true, hold: 'waiting' },
+      ],
+      [
+        { txHash: 'h', ready: true, hold: 'accepted', prepared: made },
+        { ok: true, hold: 'accepted', prepared: made },
+      ],
+      [
+        { txHash: 'h', ready: true, hold: 'failed', prepared: made },
+        { ok: true, hold: 'failed', prepared: made },
+      ],
+      [{ txHash: 'h', ready: true, hold: 'held' }, { ok: true }],
+      [{ txHash: 'h', ready: true, hold: 1 }, { ok: true }],
+    ]
+    for (const [next, result] of cases) {
+      answer = next
+      expect(
+        await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
+      ).toEqual(result)
+    }
+  })
+
   describe("a server from before the first tip's fields", () => {
     const tip = {
       requestId: 'first-tip-1',
@@ -2505,5 +2550,54 @@ describe('the key step right after this page made the account', () => {
     const { live, c, run } = await opened({ ok: true, credentialId: 'cred-1' })
     await live.deviceKey({ signal: run.signal, reader: 'reader-1' })
     expect(readsOf(c).sort()).toEqual(['balance:session', 'passkeys:myPasskey'])
+  })
+})
+
+describe('a held first tip', () => {
+  afterEach(() => {
+    vi.doUnmock('@/components/newcomer/live/heldTip')
+    vi.doUnmock('@/lib/stellar/v2/tab/local-ledger')
+  })
+
+  it("the hold's answer reaches the flow as soon as it comes, before the held tip's own answer", async () => {
+    const seen: unknown[] = []
+    vi.doMock('@/components/newcomer/live/heldTip', () => ({
+      holdFirstTip: async (
+        _deps: unknown,
+        input: {
+          onHold?: (held: { requestId: string; endsAt: number }) => void
+        }
+      ) => {
+        input.onHold?.({ requestId: 'req-1', endsAt: 5_000 })
+        seen.push('answered')
+        return null
+      },
+      heldEnd: vi.fn(),
+      releaseHeld: vi.fn(),
+    }))
+    vi.doMock('@/lib/stellar/v2/tab/local-ledger', () => ({
+      createLocalLedger: () => ({}),
+    }))
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => null })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const held = await m.liveServices().holdFirstTip!({
+      tip: {
+        requestId: 'req-1',
+        articleId: 'a1',
+        amountCents: 100,
+        highlight: null,
+      } as never,
+      devicePublicKey: KEY,
+      extractable: false,
+      priceUsd: Promise.resolve(0.12),
+      payTo: 'GWRITER',
+      reader: 'reader-1',
+      onHold: (h) => seen.push(h),
+    })
+    expect({ held, seen }).toEqual({
+      held: null,
+      seen: [{ requestId: 'req-1', endsAt: 5_000 }, 'answered'],
+    })
   })
 })

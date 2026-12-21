@@ -82,6 +82,13 @@
     object-fit: cover;
     background: var(--qt-sunk);
   }
+  /* On a phone the cover takes under a third of the screen, so the first
+   * words of the article are on the first screen with it. */
+  @media (max-width: 640px) {
+    .qt-read__cover img {
+      max-height: 30svh;
+    }
+  }
 
   /* The body: the margin layer beside the prose holds the ticks. */
   .qt-read__body {
@@ -204,8 +211,15 @@
    * lands a sentence (#s-{p}-{k}) at the same offset, from these values. */
   .qt-read__prose h2,
   .qt-read__prose h3,
-  .qt-read__prose p[id] {
+  .qt-read__prose p[id],
+  .qt-read__prose mark[data-shared-line] {
     scroll-margin-top: var(--qt-space-10);
+  }
+  /* With no script: the link to a shared line (ArticleView). */
+  .qt-read__shared-jump {
+    margin: calc(-1 * var(--qt-space-4)) 0 var(--qt-space-6);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
   }
   .qt-read__prose ::selection {
     background: var(--qt-marker-soft);
@@ -329,7 +343,12 @@
     padding: var(--qt-dock-gap) var(--qt-dock-side)
       calc(min(var(--qt-space-3), 14px) + var(--qt-safe-bottom));
     background: var(--qt-paper);
-    box-shadow: 0 -1px 0 var(--qt-line);
+    /* The second shadow is paper under the bar: where a browser's own
+     * toolbar floats over the page's foot, no sliver of text shows between
+     * the two. */
+    box-shadow:
+      0 -1px 0 var(--qt-line),
+      0 8px 0 var(--qt-paper);
   }
   /* The bar's note: what there is to tip with over the testnet line, and a
    * chosen line's Keep and Share. One height whatever it holds. */
@@ -379,6 +398,9 @@
     display: flex;
     flex: none;
     margin-inline-start: auto;
+  }
+  .qt-read__acts[data-away] {
+    visibility: hidden;
   }
   /* The first tip's unsent note (FirstTipView). */
   .qt-read__peek {
@@ -629,6 +651,16 @@
     > .qt-read__top {
     min-height: 1.75rem;
   }
+  /* Measured open (shell/dockMeasure.ts): with the room a chosen line's
+   * Keep and Share take in the first row, so the bar is placed once and
+   * choosing a line never moves it. */
+  .qt-read__dock[data-measure]:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    )
+    > .qt-read__top {
+    min-height: var(--qt-hit);
+  }
   /* The same fact is in the sentence under the button. */
   .qt-read__dock:is(
       [data-cold='on'],
@@ -704,7 +736,11 @@
     margin: 0;
   }
   .qt-read__wallet-tip .qt-tip__button[data-quiet],
-  .qt-read__dock[data-cold='on'] > .qt-read__wallet:empty {
+  .qt-read__dock:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    )
+    > .qt-read__wallet:empty {
     grid-column: 2;
     justify-self: end;
     min-height: 44px;
@@ -738,9 +774,12 @@
    * a row. */
   @container qt-read-dock (max-width: 16rem) {
     .qt-read__dock[data-cold='on']:not(
+        [data-measure],
         :has([data-wallet-tip-action]:not([data-quiet]))
       )
-      > .qt-read__top:has(.qt-read__who:not([data-said])),
+      > .qt-read__top:has(.qt-read__who:not([data-said])):not(
+        :has(.qt-read__acts)
+      ),
     .qt-read__who:not([data-said]) {
       display: none;
     }
@@ -751,10 +790,107 @@
     }
     .qt-read__dock[data-cold] > .qt-read__cold-act,
     .qt-read__wallet-tip .qt-tip__button[data-quiet],
-    .qt-read__dock[data-cold='on'] > .qt-read__wallet:empty {
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      )
+      > .qt-read__wallet:empty {
       grid-column: 1 / -1;
       justify-self: start;
     }
+  }
+
+  /* A newcomer's bar at rest: one quiet row, until the reader chooses a
+   * line or asks for the article's tip (TipBar sets data-open). The first
+   * tip's button, its amount and what it agrees to are not on the page
+   * before then, so the page opens on the article. With no script the
+   * whole bar stays: its button is the link to sign in (the row's own link
+   * goes there too, for a tap before the scripts run). So does a bar too
+   * tall to pin when open (large text, page zoom): it sits open in the
+   * page's flow (`data-in-flow`, shell/dockMeasure.ts, which reads the open
+   * height with `data-measure`). */
+  .qt-read__rest {
+    display: none;
+  }
+  @media (scripting: enabled) {
+    /* A note that stands in the bar (a first tip that was not made, a
+     * wallet tip not sent, also one whose way back is the same quiet
+     * link) is never hidden: the bar stays open over it. */
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      ):not(
+        [data-open],
+        [data-in-flow],
+        [data-measure],
+        :has(
+          [data-wraps],
+          [data-wallet-tip-action]:not([data-quiet]),
+          [data-wallet-tip-action='failed']
+        )
+      )
+      > :not(.qt-read__rest, .qt-read__said) {
+      display: none;
+    }
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      ):not(
+        [data-open],
+        [data-in-flow],
+        [data-measure],
+        :has(
+          [data-wraps],
+          [data-wallet-tip-action]:not([data-quiet]),
+          [data-wallet-tip-action='failed']
+        )
+      )
+      > .qt-read__rest {
+      display: flex;
+    }
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      ):not(
+        [data-open],
+        [data-in-flow],
+        [data-measure],
+        :has(
+          [data-wraps],
+          [data-wallet-tip-action]:not([data-quiet]),
+          [data-wallet-tip-action='failed']
+        )
+      ) {
+      padding-block: 6px calc(6px + var(--qt-safe-bottom));
+    }
+  }
+  /* Too narrow for the hint beside its button (page zoom, large text):
+   * the button goes under it, so the hint never wraps letter by letter. */
+  .qt-read__rest {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-1) var(--qt-space-3);
+    min-height: var(--qt-hit);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui);
+  }
+  .qt-read__rest-hint {
+    flex: 1 1 8rem;
+    min-width: 0;
+    margin: 0;
+    color: var(--qt-ink-2);
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  /* The link keeps its words on one row while they fit the bar; in a bar
+   * narrower than its words (large text) they wrap inside it. */
+  .qt-read__rest > .qt-read__chip {
+    flex: 0 1 auto;
+    max-width: 100%;
+    padding-block: var(--qt-space-2);
+    line-height: 1.3;
   }
 
   /* A short, wide screen (a phone on its side): the dock's lines on the
@@ -782,11 +918,65 @@
       grid-column: 2;
       grid-row: 1 / span 2;
     }
+    /* A newcomer's resting row has the bar to itself, side to side. */
+    .qt-read__dock > .qt-read__rest {
+      grid-column: 1 / -1;
+    }
     .qt-read__dock-note {
       padding-block-end: 0;
     }
     .qt-read__dock[data-cold] {
       grid-template-columns: var(--qt-read-sides);
+    }
+    /* A newcomer's bar keeps the same rule for the home indicator's inset,
+     * open, at rest and while a wallet tip is under way: on a phone on its
+     * side the inset is a fifth of what the bar may take. The two links'
+     * 44 px targets reach up to 6 px into the inset; their words stay
+     * over it. Its button column is narrower, so the sentence beside it
+     * takes two lines and the bar is under half of a small phone's view. */
+    .qt-read__dock:is(
+      [data-cold='on'],
+      :root:not([data-session='held']) [data-cold='auto']
+    ) {
+      --qt-read-sides: minmax(min(13rem, 48%), 1fr)
+        minmax(min(12rem, 40%), 15rem);
+      padding-block-end: max(6px, var(--qt-safe-bottom));
+    }
+    .qt-read__dock:is(
+        [data-cold='on'],
+        :root:not([data-session='held']) [data-cold='auto']
+      ):not(
+        [data-open],
+        [data-in-flow],
+        [data-measure],
+        :has(
+          [data-wraps],
+          [data-wallet-tip-action]:not([data-quiet]),
+          [data-wallet-tip-action='failed']
+        )
+      ) {
+      padding-block-end: max(6px, var(--qt-safe-bottom));
+    }
+    /* While both fit beside each other there, the two other ways in sit
+     * under the button, not on a row of their own: the bar is then two
+     * rows tall and stays pinned with the chosen line over it. In a
+     * narrower bar (larger text) they keep their row. */
+    @container qt-read-dock (min-width: 30rem) {
+      .qt-read__dock[data-cold] > .qt-read__dock-row {
+        grid-row: 1;
+      }
+      .qt-read__dock[data-cold] > .qt-read__cold-act {
+        grid-column: 2;
+        grid-row: 2;
+      }
+      .qt-read__wallet-tip .qt-tip__button[data-quiet],
+      .qt-read__dock:is(
+          [data-cold='on'],
+          :root:not([data-session='held']) [data-cold='auto']
+        )
+        > .qt-read__wallet:empty {
+        grid-row: 2;
+      }
     }
     .qt-read__wallet:has([data-quiet]) .qt-tip__note {
       grid-column: 1;

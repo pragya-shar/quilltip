@@ -324,6 +324,33 @@ vi.mock('../../convex/chain/indexer', async (importOriginal) => {
   }
 })
 
+/**
+ * The held first tip's acceptance as the gift's own path asks for it
+ * (`firstTips.acceptHold`): each call, with how many transactions the node
+ * had been sent and how many first-tip prepares had run by then, and what
+ * it answers (`answer`), or the real acceptance when null.
+ */
+const heldAccept = vi.hoisted(() => ({
+  calls: [] as { holdId: string; sent: number; prepares: number }[],
+  answer: null as null | 'throw' | Record<string, unknown>,
+}))
+vi.mock('../../convex/firstTips', async (importOriginal) => {
+  const m = (await importOriginal()) as Record<string, unknown>
+  const real = m.acceptHold as (...a: unknown[]) => Promise<unknown>
+  return {
+    ...m,
+    acceptHold: async (ctx: unknown, of: { holdId: string }) => {
+      heldAccept.calls.push({
+        holdId: of.holdId,
+        sent: node.sent.length,
+        prepares: firstPrepare.calls.length,
+      })
+      if (heldAccept.answer === 'throw') throw new Error('no answer')
+      return heldAccept.answer ?? real(ctx, of)
+    },
+  }
+})
+
 /** Passkey registration's switch, as `passkeys.isRegistrationOpen` answers it. */
 const registration = vi.hoisted(() => ({ open: true }))
 vi.mock('../../convex/passkeys', async (importOriginal) => ({
@@ -1491,19 +1518,42 @@ describe('a grant before the passkey account is deployed', () => {
         })
       const release = (c: string) =>
         t.mutation(internal.practiceStore.releaseClaim, { grantId, claim: c })
-      expect(await claim('a')).toEqual({ ok: true })
+      expect(await claim('a', now - 16_000)).toEqual({ ok: true })
+      expect((await grants(t))[0]!.signClaimAt).toBeGreaterThanOrEqual(now)
       expect(await claim('b')).toEqual({ ok: false, why: 'busy' })
       expect(await claim('a')).toEqual({ ok: true })
       await release('b')
       expect(await claim('b')).toEqual({ ok: false, why: 'busy' })
       await release('a')
       expect(await claim('b')).toEqual({ ok: true })
-      // Older than its life (15 s): the run that held it stopped.
-      expect(await claim('c', now + 14_999)).toEqual({
+      // Clock skew in either action cannot age a live claim.
+      expect(await claim('c', now + 60_000)).toEqual({
         ok: false,
         why: 'busy',
       })
-      expect(await claim('c', now + 15_001)).toEqual({ ok: true })
+      await t.run((ctx) =>
+        ctx.db.patch(grantId, { signClaimAt: Date.now() - 16_000 })
+      )
+      expect(await claim('c')).toEqual({ ok: true })
+      // The late holder cannot fail the reservation of its successor.
+      expect(
+        (
+          await outcome(
+            t.mutation(internal.practiceStore.markSigned, {
+              grantId,
+              txHash: 'd'.repeat(64),
+              maxTime: Math.floor(now / 1000) + 60,
+              claim: 'b',
+              beforeSign: true,
+              now,
+            })
+          )
+        ).code
+      ).toBe('PRACTICE_BAD_STATE')
+      expect((await grants(t))[0]).toMatchObject({
+        signClaim: 'c',
+        status: 'pending',
+      })
       const sign = (c?: string) =>
         outcome(
           t.mutation(internal.practiceStore.markSigned, {
@@ -5174,5 +5224,368 @@ describe("a first grant's own events, stored as soon as it is confirmed", () => 
     expect(indexAsks.filter((at) => at < answeredAt).length).toBeGreaterThan(1)
     await new Promise((r) => nodeSetTimeout(r, 800))
     expect(indexAsks.filter((at) => at > answeredAt + 50)).toEqual([])
+  })
+})
+
+describe('a held first tip, from the gift’s own path', () => {
+  const TIP = {
+    requestId: 'held-press-1',
+    amountCents: 100,
+    highlight: null,
+  }
+  const WRITER_G = Keypair.random().publicKey()
+  const indexed = (t: T) =>
+    t.run(async (ctx) => {
+      const chain = readChainEnv()
+      const now = Date.now()
+      await ctx.db.insert('chainCursor', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1001,
+        lastLedgerCloseTime: Math.floor(now / 1000),
+        latestLedger: 1001,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: now,
+      })
+    })
+  const article = (t: T) =>
+    t.run(async (ctx) => {
+      const authorId = await ctx.db.insert('users', {
+        username: 'writer',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+      return ctx.db.insert('articles', {
+        slug: 'words',
+        title: 'Words',
+        content: { type: 'doc', content: [] },
+        published: true,
+        authorId,
+        authorUsername: 'writer',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      } as never)
+    })
+  /** A hold as `firstTips.hold` and `sign` leave it. */
+  const holdFor = (
+    s: Awaited<ReturnType<typeof setup>>,
+    articleId: Id<'articles'>,
+    o: {
+      requestId?: string
+      status?: 'unsigned' | 'held' | 'accepted' | 'failed'
+      device?: string
+    } = {}
+  ) =>
+    s.t.run(async (ctx) => {
+      const now = Date.now()
+      const chain = readChainEnv()
+      const status = o.status ?? 'held'
+      return ctx.db.insert('firstTipHolds', {
+        userId: s.id,
+        requestId: o.requestId ?? TIP.requestId,
+        status,
+        devicePublicKey: o.device ?? DEVICE,
+        reader: READER,
+        network: 'TESTNET',
+        chainEpoch: chain.chainEpoch,
+        tabContractId: TAB,
+        articleId,
+        writerAddress: WRITER_G,
+        amountCents: 100,
+        amount: '78554595',
+        priceUsd: 0.1273,
+        priceSource: 'test',
+        priceFetchedAt: now,
+        clientRef: '01'.repeat(32),
+        contentHash: '02'.repeat(32),
+        articleKey: '03'.repeat(32),
+        highlightId: null,
+        sessionId: s.sessionId,
+        ...(status !== 'unsigned' ? { signature: '04'.repeat(64) } : {}),
+        ...(status === 'failed' ? { failure: 'HOLD_EXPIRED' } : {}),
+        day: new Date(now).toISOString().slice(0, 10),
+        expiresAt: now + 600_000,
+        createdAt: now,
+        updatedAt: now,
+      })
+    })
+  const holdOf = (t: T, holdId: Id<'firstTipHolds'>) =>
+    t.run(async (ctx) => (await ctx.db.get(holdId))!)
+  const ask = async (s: Awaited<ReturnType<typeof setup>>, tip?: object) =>
+    outcome(
+      s.as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: DEVICE,
+        ...(tip ? { tip: tip as never } : {}),
+      })
+    )
+  const made = { prepareId: 'p-held', keyId: 0, seq: 1 }
+  beforeEach(() => {
+    heldAccept.calls = []
+    heldAccept.answer = null
+    firstPrepare.calls = []
+    firstPrepare.answer = null
+  })
+
+  it('grantFirst: the press’s hold is accepted once the grant is sent and indexed, without another prepare', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    heldAccept.answer = { status: 'accepted', accepted: {} }
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({
+      ready: true,
+      keyId: 0,
+      hold: 'accepted',
+    })
+    expect(heldAccept.calls).toEqual([{ holdId, sent: 1, prepares: 0 }])
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('grantFirst: a signed hold still waiting is said so, and nothing is prepared for the press', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    await holdFor(s, articleId, { status: 'held' })
+    heldAccept.answer = { status: 'waiting', why: 'gift' }
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true, hold: 'waiting' })
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('grantFirst: an unsigned hold cannot race an ordinary prepare', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    await holdFor(s, articleId, { status: 'unsigned' })
+    heldAccept.answer = { status: 'waiting', why: 'unsigned' }
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true })
+    expect(g.value).not.toHaveProperty('hold')
+    expect(heldAccept.calls).toEqual([])
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('grantFirst: a failed acceptance does not issue another prepare', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    await holdFor(s, articleId)
+    heldAccept.answer = { status: 'failed', failure: 'TAB_SELF_TIP' }
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.value).toMatchObject({ hold: 'failed' })
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('grantFirst: a hold failed before is not asked again, and is said failed', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    await holdFor(s, articleId, { status: 'failed' })
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(heldAccept.calls).toEqual([])
+    expect(g.value).toMatchObject({ hold: 'failed' })
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('grantFirst: an acceptance that throws is waiting, never the grant’s refusal', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    await holdFor(s, articleId)
+    heldAccept.answer = 'throw'
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('ALLOWED')
+    expect(g.value).toMatchObject({ ready: true, hold: 'waiting' })
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(firstPrepare.calls).toHaveLength(0)
+  })
+
+  it('grantFirst: no hold for this press (another press’s, or none): the answer is as before', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    await holdFor(s, articleId, { requestId: 'another-press' })
+    firstPrepare.answer = made
+    const g = await ask(s, { ...TIP, articleId })
+    expect(heldAccept.calls).toEqual([])
+    expect(g.value).toMatchObject({ prepared: made })
+    expect(g.value).not.toHaveProperty('hold')
+    const none = await ask(s)
+    expect(none.value).not.toHaveProperty('hold')
+    expect(heldAccept.calls).toEqual([])
+  })
+
+  it('grantFirst refused for good: the press’s hold fails with that code, and nothing is accepted', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    // Another press with another device key: not this gift's.
+    const other = await holdFor(s, articleId, {
+      requestId: 'another-press',
+      device: 'cd'.repeat(32),
+    })
+    alertAtSend.on = true
+    let g: Awaited<ReturnType<typeof ask>>
+    try {
+      g = await ask(s, { ...TIP, articleId })
+    } finally {
+      alertAtSend.on = false
+    }
+    expect(g.code).not.toBe('ALLOWED')
+    expect(g.code).not.toBe('PRACTICE_PENDING')
+    expect(await holdOf(s.t, holdId)).toMatchObject({
+      status: 'failed',
+      failure: g.code,
+    })
+    expect((await holdOf(s.t, other)).status).toBe('held')
+    expect(heldAccept.calls).toEqual([])
+  })
+
+  it('grantFirst refused before any gift is made: the press’s hold fails with that code', async () => {
+    const s = await setup({ SETTLEMENT_ENABLED: 'false' })
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('PRACTICE_PAUSED')
+    expect(await grants(s.t)).toEqual([])
+    expect(await holdOf(s.t, holdId)).toMatchObject({
+      status: 'failed',
+      failure: 'PRACTICE_PAUSED',
+    })
+    expect(heldAccept.calls).toEqual([])
+  })
+
+  it('grantFirst answered "wait" (the send had no answer): the hold stays held', async () => {
+    const s = await setup()
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    node.send = 'throws'
+    const g = await ask(s, { ...TIP, articleId })
+    expect(g.code).toBe('PRACTICE_PENDING')
+    expect((await holdOf(s.t, holdId)).status).toBe('held')
+    expect(heldAccept.calls).toEqual([])
+  })
+
+  it('the scheduled send accepts the hold waiting on its device’s gift, once sent; another device’s is not asked', async () => {
+    const s = await setup()
+    vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '0')
+    await s.t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: null,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+      })
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'pending', updatedAt: Date.now() },
+      })
+    })
+    expect((await first(s.as)).code).toBe('PRACTICE_PENDING')
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    await holdFor(s, articleId, {
+      requestId: 'other-device',
+      device: 'cd'.repeat(32),
+    })
+    await s.t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'deployed' },
+      })
+      await ctx.db.patch(user._id, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    })
+    heldAccept.answer = { status: 'accepted', accepted: {} }
+    const grantId = (await grants(s.t))[0]!._id
+    expect(heldAccept.calls).toEqual([])
+    await s.t.action(internal.practice.sendWhenDeployed, {
+      grantId,
+      attempt: 2,
+    })
+    expect((await grants(s.t))[0]!.status).toBe('sent')
+    expect(heldAccept.calls).toEqual([{ holdId, sent: 1, prepares: 0 }])
+  })
+
+  it('askGiftAgain: under the hold’s session and key, the gift is asked again and the hold accepted once it is sent', async () => {
+    const s = await setup({ FIRST_TIP_HOLD_ENABLED: 'true' })
+    await indexed(s.t)
+    const holdId = await holdFor(s, await article(s.t))
+    heldAccept.answer = { status: 'accepted', accepted: {} }
+    await s.t.action(internal.practice.askGiftAgain, { holdId })
+    expect(node.sent).toHaveLength(1)
+    expect(await grants(s.t)).toMatchObject([
+      { kind: 'session', status: 'sent', devicePublicKey: DEVICE },
+    ])
+    expect(heldAccept.calls).toEqual([{ holdId, sent: 1, prepares: 0 }])
+  })
+
+  it('askGiftAgain: refused for good fails the hold; no answer leaves it held; off, unsigned or ended asks nothing', async () => {
+    const s = await setup({ FIRST_TIP_HOLD_ENABLED: 'true' })
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    const refused = await holdFor(s, articleId)
+    alertAtSend.on = true
+    try {
+      await s.t.action(internal.practice.askGiftAgain, { holdId: refused })
+    } finally {
+      alertAtSend.on = false
+    }
+    expect((await holdOf(s.t, refused)).status).toBe('failed')
+    expect(heldAccept.calls).toEqual([])
+
+    // Refused before any gift is made: failed with that code too.
+    const s1 = await setup({
+      FIRST_TIP_HOLD_ENABLED: 'true',
+      SETTLEMENT_ENABLED: 'false',
+    })
+    const paused = await holdFor(s1, await article(s1.t))
+    await s1.t.action(internal.practice.askGiftAgain, { holdId: paused })
+    expect(await grants(s1.t)).toEqual([])
+    expect(await holdOf(s1.t, paused)).toMatchObject({
+      status: 'failed',
+      failure: 'PRACTICE_PAUSED',
+    })
+
+    const s2 = await setup({ FIRST_TIP_HOLD_ENABLED: 'true' })
+    const waiting = await holdFor(s2, await article(s2.t))
+    node.send = 'throws'
+    await s2.t.action(internal.practice.askGiftAgain, { holdId: waiting })
+    expect((await holdOf(s2.t, waiting)).status).toBe('held')
+    expect(heldAccept.calls).toEqual([])
+
+    for (const [over, status, expiresAt] of [
+      [{ FIRST_TIP_HOLD_ENABLED: '' }, 'held', 600_000],
+      [{ FIRST_TIP_HOLD_ENABLED: 'true' }, 'unsigned', 600_000],
+      [{ FIRST_TIP_HOLD_ENABLED: 'true' }, 'held', -1],
+    ] as const) {
+      const s3 = await setup(over)
+      const holdId = await holdFor(s3, await article(s3.t), { status })
+      await s3.t.run((ctx) =>
+        ctx.db.patch(holdId, { expiresAt: Date.now() + expiresAt })
+      )
+      await s3.t.action(internal.practice.askGiftAgain, { holdId })
+      expect(node.sent).toEqual([])
+      expect(await grants(s3.t)).toEqual([])
+    }
   })
 })

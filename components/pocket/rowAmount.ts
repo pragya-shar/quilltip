@@ -18,6 +18,20 @@ export function rowAmount(item: ActivityItem): Money {
 }
 
 /**
+ * A tip to you paid only in part, whose share of that part reads $0.00:
+ * every figure a row or receipt could draw for it is a rounded zero, so they
+ * say its status instead. The tip as sent stays stated.
+ */
+export function shareReadsZero(item: ActivityItem): boolean {
+  return (
+    item.role !== 'reader' &&
+    item.status === 'not-paid' &&
+    item.paid.cents > 0 &&
+    item.paidNet.cents === 0
+  )
+}
+
+/**
  * What a screen reader hears for a row's amount: the money layer's spoken
  * text with the row's direction ("plus 9.75 cents", "minus 1 dollar"), as
  * `spokenMoney` writes a signed figure; no direction for a tip that did not
