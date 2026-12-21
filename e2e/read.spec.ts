@@ -1107,7 +1107,7 @@ test('Keep is a toggle that saves the chosen line privately, never a tip', async
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   const keptDrawn = async () =>
     (await page.locator('mark.qt-mark[data-state="kept"]').count()) > 0
-  expect(await keptDrawn()).toBe(true)
+  await expect.poll(keptDrawn).toBe(true)
   await expect(page.getByText('Kept on your Shelf.')).toHaveCount(0)
   const mutations = async () =>
     (await (await page.request.get(`/api/mutations?run=${run}`)).json()) as {
@@ -1126,7 +1126,7 @@ test('Keep is a toggle that saves the chosen line privately, never a tip', async
     ['highlights:createHighlight', undefined],
     ['highlights:deleteHighlight', 'h1'],
   ])
-  expect(await keptDrawn()).toBe(false)
+  await expect.poll(keptDrawn).toBe(false)
   expect((await server(page)).requests).toBe(0)
 })
 
