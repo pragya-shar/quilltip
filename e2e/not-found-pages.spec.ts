@@ -109,9 +109,8 @@ async function noindex(page: Page) {
 test('without JavaScript, an unknown writer gets 404, the writer not-found title, noindex, and every script with its nonce', async ({
   request,
 }) => {
-  // The writer segment's not-found, rendered for this request, on the app's
-  // server and on the host alike: never the site default, and never the
-  // prerendered site 404.
+  // The writer segment's not-found, rendered for this request: never the
+  // site default, and never the prerendered site 404.
   const response = await request.get('/qzz-not-a-writer-0000')
   expect(response.status()).toBe(404)
   await expectNoncedScripts(response, 'unknown writer')
@@ -306,12 +305,14 @@ test('a framework word in capitals after an underscore (/_NEXT, /_Vercel) answer
 test('an address whose first segment no handle can have keeps its 404', async ({
   request,
 }) => {
-  // Handles start with a letter or digit, so these are never a writer or an
-  // article; the proxy keeps its 404 for them, as before.
-  for (const path of ['/_global-error', '/_qzz-nothing-0000']) {
-    const response = await request.get(path)
-    expect(response.status(), path).toBe(404)
-  }
+  // Handles start with a letter or digit, so this is never a writer or an
+  // article; the proxy keeps its 404 for it, as before. The fixed addresses
+  // with a page of their own (/_global-error, /404, /500, /index) are held by
+  // the unit cases in scripts/perf/proxy-route-header.test.ts: this server
+  // sets the status itself after the proxy ran (500 for /500), so it cannot
+  // show the proxy's answer there.
+  const response = await request.get('/_qzz-nothing-0000')
+  expect(response.status()).toBe(404)
 })
 
 /** Every <title> in the document, in order: the page must have one. */
@@ -321,13 +322,13 @@ async function titleElements(page: Page) {
     .evaluateAll((tags) => tags.map((tag) => tag.textContent))
 }
 
-test('an unknown writer, as the host now serves it: the shell 404 rendered for the request, one title kept after hydration, no refusals, and the next page owns its title', async ({
+test("an unknown writer: the page's own 404 in the shell with its nonces, one title kept after hydration, no refusals, and the next page owns its title", async ({
   page,
 }) => {
-  // The proxy sets no status for a missing writer, so the host runs the
-  // page, as this server does: the writer not-found in the shell, with this
-  // request's nonce, not the prerendered site 404. Hydrated, it keeps its
-  // words and its one title.
+  // The page's own notFound(): the writer not-found in the shell, with this
+  // request's nonce on every script. Hydrated, it keeps its words and its
+  // one title. This server runs the page whatever status the proxy sets, so
+  // the case proves the page's answer, not the proxy's.
   const refusals = await recordRefusals(page)
   const response = await page.goto('/qzz-not-a-writer-0000')
   expect(response?.status()).toBe(404)

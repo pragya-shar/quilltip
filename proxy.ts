@@ -407,15 +407,35 @@ function outageResponse(
 }
 
 /**
- * Whether a first path segment is one no handle can have: handles start with
- * a letter or digit (HANDLE_PATTERN, lib/profile/handleRules.ts), so a first
- * segment that starts with "_" is never a link to a writer or an article.
- * Next.js serves pages of its own at some of these addresses (one of them
- * with status 500), so a "missing" answer for one keeps the proxy's 404, and
- * the host answers it as before.
+ * One-segment addresses with a handle's shape that never reach the writer
+ * page: Next.js answers `/404` and `/500` with its status pages, and the host
+ * reads `/index` as the home page. Exact case, and only without a second
+ * segment: `/500/x` and `/INDEX` have no page of their own.
  */
-function neverAHandle(firstSegment: string): boolean {
-  return firstSegment.startsWith('_')
+const ANSWERED_BEFORE_THE_WRITER_PAGE: ReadonlySet<string> = new Set([
+  '404',
+  '500',
+  'index',
+])
+
+/**
+ * Whether a "missing" answer for an address keeps the proxy's 404, because
+ * Next.js or the host may answer it with a page of its own, which never calls
+ * notFound() (one has status 500, one is the home page). That is the fixed
+ * list above, and every first segment that starts with "_": some of those are
+ * Next.js's own pages, and none is a link to a writer or an article, because
+ * a handle starts with a letter or digit (HANDLE_PATTERN,
+ * lib/profile/handleRules.ts).
+ */
+function mayHaveAnotherPage(target: {
+  username: string
+  slug?: string
+}): boolean {
+  return (
+    target.username.startsWith('_') ||
+    (target.slug === undefined &&
+      ANSWERED_BEFORE_THE_WRITER_PAGE.has(target.username))
+  )
 }
 
 function movedUrl(request: NextRequest, username: string) {
@@ -505,15 +525,13 @@ export async function proxy(request: NextRequest) {
   // to the same address: Next.js compares a rewrite's host with the one the
   // server was started on, and a server bound to one interface (127.0.0.1)
   // took it for another site and fetched it from localhost, which timed out
-  // (#542). The one exception: a first segment no handle can have
-  // (neverAHandle) keeps the 404, so those addresses answer as before.
+  // (#542). The one exception: an address that Next.js or the host may answer
+  // with a page of its own (mayHaveAnotherPage) keeps the 404, as before.
   // Moved: a temporary redirect to the writer's current handle. Writers can
   // switch back to an earlier handle, so browsers must not cache the
   // redirect (a cached Alice -> Bob would loop once Alice is current).
   const keepsNotFoundStatus =
-    check?.kind === 'missing' &&
-    target !== null &&
-    neverAHandle(target.username)
+    check?.kind === 'missing' && target !== null && mayHaveAnotherPage(target)
   const response =
     check?.kind === 'moved'
       ? NextResponse.redirect(movedUrl(request, check.username), 307)

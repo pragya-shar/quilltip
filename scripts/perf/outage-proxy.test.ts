@@ -591,6 +591,7 @@ describe('route checks for one path, one at a time (#630)', () => {
     expect(answerOf(before).at).toBe(300)
     expect(answerOf(after).at).toBe(600)
     // The page reads "missing" and answers 404 itself.
+    expect(answerOf(after).response.status).toBe(200)
     expect(forwarded(answerOf(after).response, ARTICLE_ROUTE_HEADER)).toBe(
       'missing'
     )

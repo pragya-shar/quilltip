@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
+import { STATIC_STATUS_PAGES } from 'next/constants'
 import { NextRequest } from 'next/server'
 import { proxy } from '../../proxy'
 import { ARTICLE_ROUTE_HEADER } from '../../lib/seo/articleRoute'
@@ -15,7 +16,8 @@ import { ARTICLE_ROUTE_HEADER } from '../../lib/seo/articleRoute'
  */
 
 const FORGED = 'found forged:1'
-/** A handle the stand-in backend knows nothing about. */
+/** The one writer the stand-in backend knows; every other is missing. */
+const KNOWN_WRITER = 'fixture-writer'
 const MISSING_WRITER = 'nobody-here'
 const passed = (response: Response) => ({
   names: (response.headers.get('x-middleware-override-headers') ?? '').split(
@@ -37,9 +39,7 @@ beforeAll(() => {
       const value =
         path === 'publicRoutes:publicRouteExists'
           ? false
-          : JSON.stringify(args).includes(MISSING_WRITER) ||
-              // No handle starts with "_" (lib/profile/handleRules.ts).
-              args[0].username?.startsWith('_')
+          : args[0].username !== KNOWN_WRITER
             ? { kind: 'missing' }
             : args[0].slug
               ? { kind: 'found', version: 'a1:1' }
@@ -131,6 +131,11 @@ test.each([
   ['a missing article', `/${MISSING_WRITER}/no-such-article`],
   ['a missing page', `/${MISSING_WRITER}-page`],
   ['a missing writer, by HEAD', `/${MISSING_WRITER}`, 'HEAD'],
+  // Only the bare lowercase address has a page of its own (the cases below).
+  ['/404/x', '/404/x'],
+  ['/500/x', '/500/x'],
+  ['/index/x', '/index/x'],
+  ['/INDEX', '/INDEX'],
 ])(
   '%s goes on to its page with no status of its own and no rewrite',
   async (_, path, method = 'GET') => {
@@ -153,11 +158,21 @@ test.each([
   }
 )
 
-// A first segment no handle can have (it starts with "_"): never a link to a
-// writer or an article, and Next.js serves pages of its own at some of these
-// addresses. The proxy's "missing" answer keeps its 404 there, so the host
-// answers them as before; the request headers and the route answer pass on
-// as for every other path.
+// An address that Next.js or the host may answer with a page of its own, not
+// with the writer or article page, so no notFound() would set its 404. The
+// proxy's "missing" answer keeps the 404 there, so the host answers it as
+// before; the request headers and the route answer pass on as for every other
+// path.
+async function expectKeptNotFound(path: string) {
+  const response = await load(path)
+  expect(response.status, path).toBe(404)
+  expect(response.headers.get('x-middleware-rewrite'), path).toBeNull()
+  expect(response.headers.get('x-middleware-next'), path).toBe('1')
+  const { names, route } = passed(response)
+  expect(names, path).toContain('accept')
+  expect(route, path).toBe('missing')
+}
+
 test.each([
   '/_global-error',
   '/_not-found',
@@ -169,12 +184,17 @@ test.each([
   '/_global-error/x',
   '/_not-found/x',
   '/_anything/x',
-])('%s, which no handle can start, keeps the 404', async (path) => {
-  const response = await load(path)
-  expect(response.status).toBe(404)
-  expect(response.headers.get('x-middleware-rewrite')).toBeNull()
-  expect(response.headers.get('x-middleware-next')).toBe('1')
-  const { names, route } = passed(response)
-  expect(names).toContain('accept')
-  expect(route).toBe('missing')
+])('%s, which no handle can start, keeps the 404', expectKeptNotFound)
+
+// A handle's shape, but the framework's status pages and the host's name for
+// the home page answer them first.
+test.each(['/404', '/500', '/index', '/%35%30%30'])(
+  '%s, which has a page of its own, keeps the 404',
+  expectKeptNotFound
+)
+
+test('every status page Next.js serves at an address of its own keeps the 404', async () => {
+  // Next.js's own list, so an upgrade that adds a status page fails here.
+  expect(STATIC_STATUS_PAGES.length).toBeGreaterThan(0)
+  for (const path of STATIC_STATUS_PAGES) await expectKeptNotFound(path)
 })
