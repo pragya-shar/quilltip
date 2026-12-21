@@ -1596,14 +1596,35 @@ for (const when of ['before the press', 'while the tip is sent'] as const)
     page,
   }, info) => {
     await page.setViewportSize({ width: 201, height: 357 })
+    // The bar's scroll at the moment the receipt is put in it. Observers
+    // are called in the order they were made, so this one, made before the
+    // page's own code, reads the scroll before the bar's own watch acts.
+    await page.addInitScript(() => {
+      const receiptAt: number[] = []
+      Object.assign(window, { receiptAt })
+      new MutationObserver((records) => {
+        for (const record of records)
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue
+            const receipts = node.matches('.qt-receipt')
+              ? [node]
+              : [...node.querySelectorAll('.qt-receipt')]
+            for (const part of receipts)
+              if (part.parentElement?.matches('.qt-read__dock'))
+                receiptAt.push(part.parentElement.scrollTop)
+          }
+      }).observe(document, { childList: true, subtree: true })
+    })
     await cold(page, info.testId)
     await heldStill(page)
     await expect(bar(page)).toHaveAttribute('data-capped')
     await expect(bar(page)).not.toHaveAttribute('data-in-flow')
-    // A turn of the wheel over the bar, less than the room over its
-    // button's row: the bar scrolls, and the button stays whole in view.
+    // A turn of the wheel over the bar, as far as the room over its
+    // button's row allows: the bar scrolls, and the button stays whole in
+    // view.
+    let room = 0
     const scrollBar = async () => {
-      const { room, x, y } = await bar(page).evaluate((el) => {
+      const over = await bar(page).evaluate((el) => {
         const view = el.getBoundingClientRect()
         const row = el
           .querySelector(':scope > .qt-read__dock-row')!
@@ -1619,9 +1640,10 @@ for (const when of ['before the press', 'while the tip is sent'] as const)
           y: view.top + view.height / 2,
         }
       })
+      room = over.room
       expect(room).toBeGreaterThan(8)
-      await page.mouse.move(x, y)
-      await page.mouse.wheel(0, Math.min(30, Math.floor(room) - 4))
+      await page.mouse.move(over.x, over.y)
+      await page.mouse.wheel(0, Math.floor(room) - 4)
       await expect
         .poll(() => bar(page).evaluate((el) => el.scrollTop))
         .toBeGreaterThan(0)
@@ -1668,6 +1690,26 @@ for (const when of ['before the press', 'while the tip is sent'] as const)
       )
     )
     await heldStill(page)
+    // How far the heading stands under the receipt's top, and the bar's
+    // scroll as the receipt came: a scroll no greater than that would leave
+    // the heading whole even in a receipt drawn that far up.
+    const under = await heading.evaluate(
+      (el) =>
+        el.getBoundingClientRect().top -
+        el.closest('.qt-receipt')!.getBoundingClientRect().top
+    )
+    const at = await page.evaluate(
+      () => (window as unknown as { receiptAt: number[] }).receiptAt
+    )
+    info.annotations.push({
+      type: 'receipt scroll',
+      description: `scroll ${at.join(', ')} as the receipt came; heading ${under} px under its top; room ${room}`,
+    })
+    expect(at).toHaveLength(1)
+    expect(
+      at[0],
+      `the bar's scroll as the receipt came, over the heading's ${under} px under the receipt's top (room ${room})`
+    ).toBeGreaterThan(under)
     expect({
       heading: await wholeInView(heading),
       page: await page.evaluate(() => Math.round(scrollY)),
@@ -1729,7 +1771,10 @@ test('a phone at 200% page zoom, 320 by 256: after a first tip, Tab and Shift+Ta
   const pageAt = await page.evaluate(() => Math.round(scrollY))
   await controls.first().focus()
   const order = [...names, ...names.toReversed().slice(1)]
-  for (const [at, name] of order.entries()) {
+  // Every step is read, then all are compared at once, so a failure shows
+  // where the bar and the receipt were at each control.
+  const places = []
+  for (const [at] of order.entries()) {
     if (at > 0)
       await page.keyboard.press(tabTo(browserName, at >= names.length))
     const place = await page.evaluate(async () => {
@@ -1756,8 +1801,17 @@ test('a phone at 200% page zoom, 320 by 256: after a first tip, Tab and Shift+Ta
         page: Math.round(scrollY),
       }
     })
-    expect(place).toEqual({ name, whole: true, bar: 0, top: 0, page: pageAt })
+    places.push(place)
   }
+  info.annotations.push({
+    type: 'receipt walk',
+    description: places
+      .map((place) => `${place.name}: bar ${place.bar}, top ${place.top}`)
+      .join('; '),
+  })
+  expect(places).toEqual(
+    order.map((name) => ({ name, whole: true, bar: 0, top: 0, page: pageAt }))
+  )
 })
 
 // Focus that comes into a capped bar scrolls the bar and leaves the page where
