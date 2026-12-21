@@ -1117,6 +1117,9 @@ describe('one key setup at a time per reader', () => {
   }
   const refusedWith = async (promise: Promise<unknown>) =>
     ((await promise.catch((e) => e)) as StepError).failure
+  /** All that the sheet says of a refusal, its ending included. */
+  const told = async (promise: Promise<unknown>) =>
+    failureView(await refusedWith(promise), { balance: null, verb: 'add' })
 
   it('refuses a second tab while one tab sets up, before its wallet opens', async () => {
     const t = twoTabs()
@@ -1218,10 +1221,9 @@ describe('one key setup at a time per reader', () => {
     const signed = (await approving!) as Awaited<
       ReturnType<typeof h.services.approve>
     >
-    expect(await refusedWith(h.services.submit(signed, p))).toEqual({
-      kind: 'refused',
-      message:
-        'The approval came back too late, so nothing was sent. Try again and approve within a few minutes.',
+    expect(await told(h.services.submit(signed, p))).toEqual({
+      body: 'The approval came back too late. Try again and approve within a few minutes. No money was sent.',
+      action: 'try-again',
     })
     expect(h.sent).toEqual([])
     expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
@@ -1317,9 +1319,11 @@ describe('one key setup at a time per reader', () => {
     t.one.close()
     t.two.sync()
     const pc = await t.c.services.prepare(addWithKey, READER)
-    expect(await refusedWith(t.c.services.approve(pc, READER))).toMatchObject({
-      message: expect.stringMatching(/still being confirmed/),
-      retry: false,
+    // That earlier request can still land, and add its money: the ending
+    // speaks of the new one only.
+    expect(await told(t.c.services.approve(pc, READER))).toEqual({
+      body: 'An earlier request for quick tips on this device is still being confirmed. That usually takes a few minutes. This new request sent no money.',
+      action: 'none',
     })
     // Past the time bound and the grace, a new key may be set up.
     now = pa.maxTime * 1000 + CONFIRM_GRACE_MS + 1
@@ -1343,11 +1347,9 @@ describe('one key setup at a time per reader', () => {
     await a.services.submit(await a.services.approve(pa, READER), pa)
     // A reading of this page that is behind offers the setup again.
     const pb = await b.services.prepare(addWithKey, READER)
-    expect(await refusedWith(b.services.approve(pb, READER))).toEqual({
-      kind: 'refused',
-      message:
-        'Quick tips are already being set up on this page. Finish that first.',
-      retry: false,
+    expect(await told(b.services.approve(pb, READER))).toEqual({
+      body: 'Quick tips are already being set up on this page. Finish that first. This new request sent no money.',
+      action: 'none',
     })
     expect(b.deps.wallet.signTransaction).not.toHaveBeenCalled()
     expect(a.sent.length + b.sent.length).toBe(1)
@@ -1415,7 +1417,10 @@ describe('one key setup at a time per reader', () => {
       },
       h.storage
     )
-    expect(await code(h.services.approve(p, READER))).toBe('refused')
+    expect(await told(h.services.approve(p, READER))).toEqual({
+      body: 'Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. This new request sent no money.',
+      action: 'none',
+    })
     expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
     expect(h.sent).toEqual([])
   })
@@ -1427,19 +1432,17 @@ describe('one key setup at a time per reader', () => {
     h.storage.setItem = () => {
       throw new Error('quota')
     }
-    expect(await refusedWith(h.services.submit(signed, p))).toEqual({
-      kind: 'refused',
-      message:
-        'This browser could not save what quick tips need, so nothing was sent.',
+    expect(await told(h.services.submit(signed, p))).toEqual({
+      body: 'This browser could not save what quick tips need. No money was sent.',
+      action: 'try-again',
     })
     expect(h.sent).toEqual([])
-    // A second failure in a row: this browser cannot save, with no Try again.
+    // A second failure in a row: this browser cannot save, with no Try
+    // again. No other request is under way.
     const q = await h.services.prepare(addWithKey, READER)
-    expect(await refusedWith(h.services.approve(q, READER))).toEqual({
-      kind: 'refused',
-      message:
-        'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.',
-      retry: false,
+    expect(await told(h.services.approve(q, READER))).toEqual({
+      body: 'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this. No money was sent.',
+      action: 'none',
     })
     expect(h.sent).toEqual([])
   })

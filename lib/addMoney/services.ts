@@ -153,6 +153,9 @@ export type StepFailure =
       message: string
       /** false: trying again cannot help; the sheet offers no Try again. */
       retry?: false
+      /** Another request of the reader's may still go through, and add
+       * money: the ending then speaks of this one only. */
+      otherRequest?: true
     }
   /** Another tab holds the reader's quick tips setup until `until` (device
    * ms); Try again opens after it. */

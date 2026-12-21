@@ -533,19 +533,19 @@ const IN_PROGRESS =
 const BUSY = 'Another Quilltip tab is busy with quick tips.'
 /** A request of this reader's may still register its key. */
 const CONFIRMING =
-  'Quick tips on this device are still being confirmed. This usually takes a few minutes.'
+  'An earlier request for quick tips on this device is still being confirmed. That usually takes a few minutes.'
 /** Another request of this page is setting up quick tips. */
 const THIS_PAGE =
   'Quick tips are already being set up on this page. Finish that first.'
 /** The wallet's approval came back after the request's time bound (the
  * setup ended at its deadline, or another page took it over after it):
- * nothing was sent, and a new request may be. */
+ * nothing was sent, as the failure view says, and a new request may be. */
 const TOO_LATE =
-  'The approval came back too late, so nothing was sent. Try again and approve within a few minutes.'
-/** The note could not be saved: nothing was sent. Trying again may work;
- * a second failure reads as a browser that cannot save (`noKeyHere`). */
-const NOT_NOTED =
-  'This browser could not save what quick tips need, so nothing was sent.'
+  'The approval came back too late. Try again and approve within a few minutes.'
+/** The note could not be saved: nothing was sent, as the failure view says.
+ * Trying again may work; a second failure reads as a browser that cannot
+ * save (`noKeyHere`). */
+const NOT_NOTED = 'This browser could not save what quick tips need.'
 
 /** `cause`, for `cannot-keep`: no Web Locks, or no storage here. `joined`:
  * the attempt joined another one of this page. */
@@ -562,17 +562,23 @@ function refusal(
     return new StepError({ kind: 'refused', message: TOO_LATE })
   if (result === 'not-noted')
     return new StepError({ kind: 'refused', message: NOT_NOTED })
+  if (result === 'cannot-keep')
+    return new StepError({
+      kind: 'refused',
+      message: noKeyHere(cause),
+      retry: false,
+    })
+  // The other request, wherever it was made, may still go through.
   return new StepError({
     kind: 'refused',
     message:
-      result === 'cannot-keep'
-        ? noKeyHere(cause)
-        : result === 'confirming'
-          ? CONFIRMING
-          : joined || result === 'this-page'
-            ? THIS_PAGE
-            : IN_PROGRESS,
+      result === 'confirming'
+        ? CONFIRMING
+        : joined || result === 'this-page'
+          ? THIS_PAGE
+          : IN_PROGRESS,
     retry: false,
+    otherRequest: true,
   })
 }
 

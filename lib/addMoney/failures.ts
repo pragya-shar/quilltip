@@ -90,7 +90,7 @@ export function failureView(
       }
     case 'refused':
       return {
-        body: `${failure.message} No money was sent.`,
+        body: `${failure.message} ${failure.otherRequest ? 'This new request sent no money.' : 'No money was sent.'}`,
         action: failure.retry === false ? 'none' : 'try-again',
       }
     case 'held-elsewhere':
