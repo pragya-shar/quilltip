@@ -138,6 +138,25 @@ const as = (t: T, id: Id<'users'>) =>
 let requestCounter = 0
 const rid = () => `req-${++requestCounter}`
 
+/** A refusal's code and words, all a caller learns from it. */
+async function answerOf(
+  promise: Promise<unknown>
+): Promise<{ code: string; message: string }> {
+  try {
+    await promise
+  } catch (error) {
+    if (error instanceof ConvexError) {
+      const { code, message } = error.data as {
+        code: string
+        message: string
+      }
+      return { code, message }
+    }
+    throw error
+  }
+  throw new Error('expected a ConvexError')
+}
+
 async function codeOf(promise: Promise<unknown>): Promise<string> {
   try {
     await promise
@@ -552,7 +571,7 @@ describe('prepareRegistration', () => {
       ).toBe('UNAUTHENTICATED')
     })
 
-    it('refuses someone who is not the author', async () => {
+    it('refuses someone who is not the author as if the article did not exist', async () => {
       const t = convexTest(schema, modules)
       const s = await seed(t)
       expect(
@@ -562,7 +581,7 @@ describe('prepareRegistration', () => {
             requestId: rid(),
           })
         )
-      ).toBe('NOT_AUTHOR')
+      ).toBe('NOT_FOUND')
     })
 
     it('refuses an author without a wallet', async () => {
@@ -1600,5 +1619,101 @@ describe('recheck', () => {
       submissionId: p.submissionId,
     })
     expect((await submissionRow(t, p.submissionId))?.status).toBe('CONFIRMED')
+  })
+})
+
+describe('what a refusal tells someone about an article that is not theirs', () => {
+  /** An id in the articles table that names no article. */
+  async function goneId(t: T): Promise<Id<'articles'>> {
+    return t.run(async (ctx) => {
+      const id = await ctx.db.insert('articles', {
+        slug: 'gone',
+        title: 'Gone',
+        content: { type: 'doc', content: [] },
+        published: true,
+        authorId: (await ctx.db.query('users').first())!._id,
+        authorUsername: 'writer',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      await ctx.db.delete(id)
+      return id
+    })
+  }
+
+  const calls = {
+    prepareRegistration: (t: T, user: Id<'users'>, articleId: Id<'articles'>) =>
+      as(t, user).mutation(api.chain.articles.prepareRegistration, {
+        articleId,
+        requestId: rid(),
+      }),
+    prepareContentUpdate: (
+      t: T,
+      user: Id<'users'>,
+      articleId: Id<'articles'>
+    ) =>
+      as(t, user).mutation(api.chain.articles.prepareContentUpdate, {
+        articleId,
+        requestId: rid(),
+      }),
+    prepareAuthorProposal: (
+      t: T,
+      user: Id<'users'>,
+      articleId: Id<'articles'>
+    ) =>
+      as(t, user).mutation(api.chain.articles.prepareAuthorProposal, {
+        articleId,
+        requestId: rid(),
+        currentLedger: 6_000_500,
+        newAuthor: STRANGER,
+      }),
+    prepareAuthorAccept: (t: T, user: Id<'users'>, articleId: Id<'articles'>) =>
+      as(t, user).mutation(api.chain.articles.prepareAuthorAccept, {
+        articleId,
+        requestId: rid(),
+        currentLedger: 6_000_500,
+      }),
+  }
+
+  for (const [name, call] of Object.entries(calls))
+    it(`${name}: another writer's article and a missing id get the identical answer`, async () => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const theirs = await answerOf(call(t, s.otherId, s.articleId))
+      const missing = await answerOf(call(t, s.otherId, await goneId(t)))
+      expect(theirs).toEqual(missing)
+      expect(theirs).toEqual({
+        code: 'NOT_FOUND',
+        message: 'Article not found.',
+      })
+    })
+
+  it('asks for sign-in before anything about the deployment', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    vi.stubEnv('CORE_CONTRACT_ID', '')
+    expect(
+      await codeOf(
+        t.mutation(api.chain.articles.prepareRegistration, {
+          articleId: s.articleId,
+          requestId: rid(),
+        })
+      )
+    ).toBe('UNAUTHENTICATED')
+    // Someone else's article: the same answer as a missing one, still.
+    expect(
+      await codeOf(calls.prepareRegistration(t, s.otherId, s.articleId))
+    ).toBe('NOT_FOUND')
+  })
+
+  it('tells the author a missing configuration in words that name no setting', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    vi.stubEnv('CORE_CONTRACT_ID', '')
+    const answer = await answerOf(
+      calls.prepareRegistration(t, s.authorId, s.articleId)
+    )
+    expect(answer.code).toBe('CHAIN_CONFIG_MISSING')
+    expect(answer.message).not.toMatch(/[A-Z]{2,}_[A-Z_]+/)
   })
 })

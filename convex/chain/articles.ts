@@ -126,23 +126,31 @@ type Context = {
   verifiedAddress: string
 }
 
-/** Auth, ownership, the v2 gate and a verified wallet address. */
+/**
+ * Auth, ownership, the v2 gate and a verified wallet address, in that
+ * order. Sign-in comes first. An article that does not exist and one that
+ * is not the caller's get the same answer, so a refusal never tells anyone
+ * that another writer's article, draft or not, exists. The deployment's
+ * configuration is checked only after both, in fixed words that name no
+ * setting. Ownership is the Quilltip account (`authorId`), not a wallet:
+ * accepting a move is the same writer's call with their new wallet, so it
+ * passes here like every other step.
+ */
 async function authorContext(
   ctx: MutationCtx,
   articleId: Id<'articles'>
 ): Promise<Context> {
-  const chain = requireChainV2Enabled()
-  if (!chain.coreContractId) {
-    fail('CHAIN_CONFIG_MISSING', 'CORE_CONTRACT_ID must be set.')
-  }
   const userId = await getAuthUserId(ctx)
   if (!userId) fail('UNAUTHENTICATED', 'Sign in first.')
   const user = await ctx.db.get(userId)
   if (!user) fail('UNAUTHENTICATED', 'Sign in first.')
   const article = await ctx.db.get(articleId)
-  if (!article) fail('NOT_FOUND', 'Article not found.')
-  if (article.authorId !== userId) {
-    fail('NOT_AUTHOR', 'Only the author can change this article on Stellar.')
+  if (!article || article.authorId !== userId) {
+    fail('NOT_FOUND', 'Article not found.')
+  }
+  const chain = requireChainV2Enabled()
+  if (!chain.coreContractId) {
+    fail('CHAIN_CONFIG_MISSING', 'Tips on Stellar are not available right now.')
   }
   if (!article.published) {
     fail('NOT_PUBLISHED', 'Publish the article first.')

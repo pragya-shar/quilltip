@@ -666,12 +666,12 @@ const mutations = {
     const fail = (code, message) => {
       throw new AccountError(message, { code, message })
     }
+    // As the server: a missing article and another writer's get one
+    // answer, and the configuration is checked after both.
+    const a = s.articles.get(articleArg(articleId))
+    if (!a || a.authorId !== user) fail('NOT_FOUND', 'Article not found.')
     if (!s.chainV2)
       fail('CHAIN_V2_DISABLED', 'Tips on Stellar are not enabled.')
-    const a = s.articles.get(articleArg(articleId))
-    if (!a) fail('NOT_FOUND', 'Article not found.')
-    if (a.authorId !== user)
-      fail('NOT_AUTHOR', 'Only the author can change this article.')
     if (!a.published) fail('NOT_PUBLISHED', 'Publish the article first.')
     if (!u.verified) fail('NO_WALLET', 'Connect a receiving wallet first.')
     const c = s.chain.get(articleId) ?? { registration: null, submissions: [] }
@@ -851,9 +851,7 @@ function moveFail(code, message) {
 function prepareMove(s, user, articleId, requestId, kind, shape) {
   needUser(s, user)
   const a = s.articles.get(articleArg(articleId))
-  if (!a) moveFail('NOT_FOUND', 'Article not found.')
-  if (a.authorId !== user)
-    moveFail('NOT_AUTHOR', 'Only the author can change this article.')
+  if (!a || a.authorId !== user) moveFail('NOT_FOUND', 'Article not found.')
   const c = s.chain.get(articleId)
   if (c?.registration?.status !== 'REGISTERED')
     moveFail('NOT_REGISTERED', 'Tips are not on for this article.')
