@@ -12,6 +12,7 @@ import {
   writeConsent,
   type AnalyticsConsent as Consent,
 } from '@/lib/analytics/consent'
+import { isNotFoundDocument } from '@/lib/analytics/pageState'
 import { safeAnalyticsPath } from '@/lib/analytics/paths'
 import { activateAnalytics, track } from '@/lib/analytics/track'
 import './shellAnalytics.css'
@@ -25,14 +26,15 @@ const WebVitalsReporter = dynamic(
 /**
  * Quiet in-flow consent block for the main application shell, mounted in
  * `AppShell`'s `afterMain` slot only after hydration and only when product
- * analytics is configured on the server. Never fixed or floating, never steals
- * focus on load, and never renders on `/privacy`, `/contact`, `/signin`, or
- * private routes.
+ * analytics is enabled at build time and configured on the server. Never fixed
+ * or floating, never steals focus on load, and never renders on `/privacy`,
+ * `/contact`, `/signin`, not-found pages, or private routes.
  */
 export function ShellAnalyticsConsent() {
   const pathname = usePathname()
   const [consent, setConsent] = useState<Consent | null | undefined>(undefined)
-  const [justChose, setJustChose] = useState<Consent | null>(null)
+  const [justChose, setJustChose] = useState<Consent | 'blocked' | null>(null)
+  const [notFound, setNotFound] = useState(false)
   const lastTrackedPathname = useRef<string | null>(null)
   const statusRef = useRef<HTMLParagraphElement | null>(null)
 
@@ -44,9 +46,10 @@ export function ShellAnalyticsConsent() {
     return () => window.removeEventListener(CONSENT_EVENT, onChange)
   }, [])
 
-  // Clear the one-time confirmation line when navigating to another page.
+  // Clear the one-time confirmation line and re-check not-found state on route change.
   useEffect(() => {
     setJustChose(null)
+    setNotFound(isNotFoundDocument())
   }, [pathname])
 
   // Move focus to the confirmation line immediately after a choice so focus is
@@ -58,12 +61,17 @@ export function ShellAnalyticsConsent() {
   }, [justChose])
 
   const safeRoutePath = safeAnalyticsPath(pathname)
-  const isPublicPath = safeRoutePath !== null
+  const isPublicPath = safeRoutePath !== null && !notFound
   // `/privacy` renders AnalyticsChoice in page flow; do not duplicate it here.
   const canPromptHere = isPublicPath && safeRoutePath !== '/privacy'
 
   useEffect(() => {
     if (!isPublicPath) {
+      lastTrackedPathname.current = null
+      return
+    }
+    if (isNotFoundDocument()) {
+      setNotFound(true)
       lastTrackedPathname.current = null
       return
     }
@@ -76,7 +84,11 @@ export function ShellAnalyticsConsent() {
   }, [consent, isPublicPath, pathname, safeRoutePath])
 
   const choose = (choice: Consent) => {
-    writeConsent(choice)
+    const saved = writeConsent(choice)
+    if (!saved) {
+      setJustChose('blocked')
+      return
+    }
     setJustChose(readConsent() ?? choice)
   }
 
@@ -97,10 +109,16 @@ export function ShellAnalyticsConsent() {
             role="status"
             className="qt-analytics-consent__status"
           >
-            {justChose === 'granted'
-              ? 'Analytics is on for this browser. Change this anytime in '
-              : 'Analytics stays off for this browser. Change this anytime in '}
-            <TextLink href="/privacy#analytics">Privacy</TextLink>.
+            {justChose === 'blocked' ? (
+              'Your browser blocked saving this choice, so analytics stays off.'
+            ) : (
+              <>
+                {justChose === 'granted'
+                  ? 'Analytics is on for this browser. Change this anytime in '
+                  : 'Analytics stays off for this browser. Change this anytime in '}
+                <TextLink href="/privacy#analytics">Privacy</TextLink>.
+              </>
+            )}
           </p>
         </section>
       </>
@@ -121,7 +139,7 @@ export function ShellAnalyticsConsent() {
       </Heading>
       <p className="qt-analytics-consent__body">
         With your permission, Quilltip counts visits by kind of public page
-        (such as an article page, a writer page, or Home), records page-speed
+        (such as an article page, a writer page, or Today), records page-speed
         ratings and ranges for those pages, and counts when you send feedback
         (and which kind you chose) or join the waitlist. No article link or
         writer handle is sent. A random ID in this browser links visits; it is

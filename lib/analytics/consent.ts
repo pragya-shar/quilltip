@@ -51,15 +51,22 @@ export function readConsent(): AnalyticsConsent | null {
   }
 }
 
-export function writeConsent(value: AnalyticsConsent) {
+/**
+ * Saves the visitor's analytics choice in localStorage and notifies the
+ * current window. Returns false when browser storage blocks saving.
+ */
+export function writeConsent(value: AnalyticsConsent): boolean {
   const effective: AnalyticsConsent = browserOptsOut() ? 'denied' : value
+  let saved = false
   try {
     window.localStorage.setItem(CONSENT_KEY, effective)
     if (effective === 'denied') window.localStorage.removeItem(ID_KEY)
+    saved = true
   } catch {
-    // Storage blocked: the choice lasts for this page only.
+    // Storage blocked: nothing can be saved or sent.
   }
   window.dispatchEvent(new CustomEvent(CONSENT_EVENT, { detail: effective }))
+  return saved
 }
 
 /** Random, per-browser id created only after consent. */

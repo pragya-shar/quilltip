@@ -54,9 +54,11 @@ export default async function AppRootLayout({
   // Reading the request renders every page per request, so Next.js adds the
   // CSP nonce from proxy.ts to its own scripts; the theme script gets it too.
   const nonce = (await headers()).get(NONCE_HEADER) ?? undefined
-  // Only load the late analytics consent boundary when analytics is configured
-  // on the server; with collection off, AppShell renders nothing extra.
+  // Only load the late analytics consent boundary when analytics is enabled at
+  // build time AND validly configured on the server; checking the literal
+  // public flag here lets the build eliminate the loader completely when off.
   const afterMain =
+    process.env.NEXT_PUBLIC_ANALYTICS_ENABLED === 'true' &&
     analyticsServerKey() !== null
       ? await import('@/shell/DeferredAnalyticsShell').then(
           ({ DeferredAnalyticsShell }) => <DeferredAnalyticsShell />

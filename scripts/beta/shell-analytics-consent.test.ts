@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 /**
  * Main-shell analytics consent block, isolated late loader, AppShell afterMain
- * slot, and You settings row: verifies Row 5B copy, focus preservation,
- * page-kind-only outbound payloads, DNT/GPC/refusal invariants, and exclusions.
+ * slot, and You settings row: verifies the consent block copy, focus
+ * preservation, storage-blocked handling, page-kind-only outbound payloads,
+ * DNT/GPC/refusal invariants, buffered vitals filtering, and route exclusions.
  */
 import { act, createElement, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -181,7 +182,7 @@ test('renders exact in-flow copy with equal buttons, no focus steal, no live reg
 
     const body = section?.querySelector('p')?.textContent ?? ''
     expect(body).toContain(
-      'With your permission, Quilltip counts visits by kind of public page (such as an article page, a writer page, or Home), records page-speed ratings and ranges for those pages, and counts when you send feedback (and which kind you chose) or join the waitlist. No article link or writer handle is sent. A random ID in this browser links visits; it is not your account.'
+      'With your permission, Quilltip counts visits by kind of public page (such as an article page, a writer page, or Today), records page-speed ratings and ranges for those pages, and counts when you send feedback (and which kind you chose) or join the waitlist. No article link or writer handle is sent. A random ID in this browser links visits; it is not your account.'
     )
     const link = section?.querySelector('a')
     expect(link?.textContent).toBe('What we count')
@@ -371,12 +372,12 @@ test('excludes /privacy prompt duplication and excludes /contact, /signin, and p
 
 test('DeferredAnalyticsShell loads after mount and fails silently when import rejects', async () => {
   vi.resetModules()
-  const { DeferredAnalyticsShell, analyticsShellImport } =
+  vi.doMock('../../components/analytics/ShellAnalyticsConsent', () => {
+    throw new Error('chunk missing')
+  })
+  const { DeferredAnalyticsShell } =
     await import('../../shell/DeferredAnalyticsShell')
-  const originalLoad = analyticsShellImport.load
 
-  // Rejection fails silently with empty output.
-  analyticsShellImport.load = () => Promise.reject(new Error('chunk missing'))
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -384,17 +385,174 @@ test('DeferredAnalyticsShell loads after mount and fails silently when import re
   await flush()
   expect(container.textContent).toBe('')
 
-  // Successful load renders the loaded component.
   await act(async () => root!.unmount())
-  analyticsShellImport.load = async () => ({
+  vi.resetModules()
+  vi.doMock('../../components/analytics/ShellAnalyticsConsent', () => ({
     ShellAnalyticsConsent: () => createElement('div', null, 'loaded-consent'),
-  })
+  }))
+  const { DeferredAnalyticsShell: DeferredLoaded } =
+    await import('../../shell/DeferredAnalyticsShell')
   root = createRoot(container)
-  await act(async () => root!.render(createElement(DeferredAnalyticsShell)))
+  await act(async () => root!.render(createElement(DeferredLoaded)))
   await flush()
   expect(container.textContent).toBe('loaded-consent')
+  vi.doUnmock('../../components/analytics/ShellAnalyticsConsent')
+})
 
-  analyticsShellImport.load = originalLoad
+test('storage blocked shows the blocked notice on Allow and No thanks and sends nothing', async () => {
+  for (const choice of ['Allow', 'No thanks'] as const) {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      'localStorage'
+    )
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('QuotaExceededError')
+        },
+        removeItem: () => {
+          throw new Error('QuotaExceededError')
+        },
+        clear: () => {},
+      },
+    })
+
+    try {
+      await renderShellConsent()
+      const { track } = await import('../../lib/analytics/track')
+      await act(async () => button(choice).click())
+      await settle()
+
+      const status = container!.querySelector('p[role="status"]')
+      expect(status, choice).not.toBeNull()
+      expect(document.activeElement, choice).toBe(status)
+      expect(status?.textContent, choice).toBe(
+        'Your browser blocked saving this choice, so analytics stays off.'
+      )
+      expect(reporterMounts, choice).not.toHaveBeenCalled()
+      track('$pageview')
+      track('web_vital', {
+        metric: 'LCP',
+        rating: 'good',
+        band: '1500-1999',
+        route: 'article',
+      })
+      expect(sent, choice).toEqual([])
+      expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window, 'localStorage', originalDescriptor)
+      }
+      await act(async () => root?.unmount())
+      root = null
+      container?.remove()
+      container = null
+    }
+  }
+})
+
+test('buffered web_vital from an excluded initial document load is dropped on a later public page', async () => {
+  for (const excludedOriginUrl of [
+    'https://quilltip.test/contact#volunteer',
+    'https://quilltip.test/signin',
+    'https://quilltip.test/write',
+  ] as const) {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/articles'
+    window.history.replaceState(null, '', '/articles')
+
+    const navSpy = vi
+      .spyOn(performance, 'getEntriesByType')
+      .mockImplementation((type: string) =>
+        type === 'navigation'
+          ? ([{ name: excludedOriginUrl }] as unknown as PerformanceEntryList)
+          : []
+      )
+
+    try {
+      await renderShellConsent()
+      await act(async () => button('Allow').click())
+      await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+        timeout: 5000,
+      })
+      await settle()
+
+      expect(
+        sent.filter((e) => e.event === '$pageview'),
+        excludedOriginUrl
+      ).toHaveLength(1)
+      expect(
+        sent.filter((e) => e.event === 'web_vital'),
+        excludedOriginUrl
+      ).toEqual([])
+    } finally {
+      navSpy.mockRestore()
+      await act(async () => root?.unmount())
+      root = null
+      container?.remove()
+      container = null
+    }
+  }
+})
+
+test('not-found pages are never counted as writer or article pages and show no consent block', async () => {
+  // Case 1: Next.js next-error not-found metadata marker.
+  const meta = document.createElement('meta')
+  meta.setAttribute('name', 'next-error')
+  meta.setAttribute('content', 'not-found')
+  document.head.append(meta)
+  try {
+    currentPathname = '/nosuchwriter/nosucharticle'
+    window.history.replaceState(null, '', '/nosuchwriter/nosucharticle')
+    window.localStorage.setItem('quilltip.analytics-consent', 'granted')
+    await renderShellConsent()
+    await settle()
+    expect(container!.textContent).toBe('')
+    expect(reporterMounts).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+  } finally {
+    meta.remove()
+    await act(async () => root?.unmount())
+    root = null
+    container?.remove()
+    container = null
+  }
+
+  // Case 2: site not-found page titles (both site 404 and writer 404).
+  for (const [title, missingPath] of [
+    ['Page not found · Quilltip', '/nosuchwriter/nosucharticle'],
+    ['Writer not found · Quilltip', '/nosuchwriter'],
+  ] as const) {
+    sent.length = 0
+    reporterLoads.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    document.title = title
+    currentPathname = missingPath
+    window.history.replaceState(null, '', missingPath)
+    await renderShellConsent()
+    await settle()
+    expect(container!.textContent, title).toBe('')
+    expect(reporterMounts, title).not.toHaveBeenCalled()
+    expect(sent, title).toEqual([])
+    const mountedRoot = root as Root | null
+    const mountedContainer = container as HTMLElement | null
+    await act(async () => mountedRoot?.unmount())
+    root = null
+    mountedContainer?.remove()
+    container = null
+  }
 })
 
 test('AppShell adds zero nodes when afterMain is omitted and places afterMain last inside main when provided', async () => {

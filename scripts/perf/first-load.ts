@@ -55,6 +55,8 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
   pattern: RegExp
   /** Routes that may load these modules (their own page). */
   allowedOn?: readonly string[]
+  /** When set, the rule applies only while this returns true. */
+  when?: () => boolean
 }[] = [
   { label: 'Stellar SDK (@stellar/*)', pattern: pkg('@stellar/[^/]+') },
   {
@@ -120,6 +122,16 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     label: "the first tip's kit (components/read/firstTipKit)",
     pattern: /\[project\]\/components\/read\/firstTipKit\.tsx\b/,
     allowedOn: ['/[username]/[slug]'],
+  },
+  {
+    // With analytics off (default and CI), the build-time gate in
+    // app/(app)/layout.tsx must eliminate the loader boundary completely so it
+    // adds zero first-load bytes on every new-app route.
+    label:
+      'analytics shell loader while analytics is off (shell/DeferredAnalyticsShell)',
+    pattern: /\[project\]\/shell\/DeferredAnalyticsShell\.tsx\b/,
+    allowedOn: LEGACY_ROUTES,
+    when: () => process.env.NEXT_PUBLIC_ANALYTICS_ENABLED !== 'true',
   },
   {
     // Analytics consent UI and page-speed reporting load after hydration only
@@ -263,7 +275,13 @@ export function forbiddenModules(
 ): string[] {
   const found: string[] = []
   for (const modulePath of modules) {
-    for (const { label, pattern, allowedOn } of FORBIDDEN_FIRST_LOAD_MODULES) {
+    for (const {
+      label,
+      pattern,
+      allowedOn,
+      when,
+    } of FORBIDDEN_FIRST_LOAD_MODULES) {
+      if (when && !when()) continue
       if (route !== undefined && allowedOn?.includes(route)) continue
       if (pattern.test(modulePath)) found.push(`${label}: ${modulePath}`)
     }
