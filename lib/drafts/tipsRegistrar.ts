@@ -73,7 +73,10 @@ export function formatXlm(stroops: string | number): string {
  * lib/addMoney/fee.ts): nothing was signed or sent. `what` is the step:
  * "turning on tips for this article", "moving this article’s tips".
  */
-export function feeRefusal(stroops: string, what: string): RegistrarResult {
+export function feeRefusal(
+  stroops: string,
+  what: string
+): Extract<RegistrarResult, { status: 'failed' }> {
   return {
     status: 'failed',
     code: 'FEE_ABOVE_CEILING',
