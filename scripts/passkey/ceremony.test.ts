@@ -1288,7 +1288,7 @@ describe('the lost passkey across a reload', () => {
     d.dispose()
   })
 
-  it('an answer on a page that loads afresh as the new account: nothing is kept as lost, and the run rejects so nothing goes on', async () => {
+  it('an answer on a page that loads afresh as the new account: nothing is kept as lost, no next challenge is fetched, and the run rejects so nothing goes on', async () => {
     startRegistration.mockResolvedValue({ id: ID, rawId: ID })
     const store = memoryStore()
     const c = createCeremony('register', {
@@ -1298,13 +1298,32 @@ describe('the lost passkey across a reload', () => {
       lost: store,
     })
     await c.prepare()
+    begin.mockClear()
     const moved = Object.assign(new Error('moved'), { name: 'AccountMoved' })
     signIn.mockRejectedValueOnce(moved)
     await expect(c.run()).rejects.toBe(moved)
     expect(signIn).toHaveBeenCalledTimes(1)
+    expect(begin).not.toHaveBeenCalled()
     expect(store.write).not.toHaveBeenCalled()
     expect(store.held()).toBeNull()
     expect(c.lostCredential()).toBeNull()
+    c.dispose()
+  })
+
+  it('a sign-in whose page moved fetches no next challenge', async () => {
+    startAuthentication.mockResolvedValue({ id: ID, rawId: ID })
+    const c = createCeremony('signIn', {
+      begin,
+      signIn,
+      now: () => now,
+    })
+    await c.prepare()
+    begin.mockClear()
+    const moved = Object.assign(new Error('moved'), { name: 'AccountMoved' })
+    signIn.mockRejectedValueOnce(moved)
+    const result = await c.run()
+    expect(result?.ok).toBe(false)
+    expect(begin).not.toHaveBeenCalled()
     c.dispose()
   })
 

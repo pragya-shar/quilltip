@@ -312,15 +312,17 @@ function loadAfresh() {
  * a code (`flow: 'reset'`) starts none and goes straight through. Otherwise
  * a page that holds an account, is retired, or sees a session stored in
  * this browser signs nothing in: it loads afresh, and this rejects with
- * `AccountMoved`. Two skip that check: the reset's verification (its base
- * order signs out after), and a passkey registration, whose passkey the
- * device has made already. The server refuses a registration from a
- * signed-in caller (`ALREADY_SIGNED_IN`) and makes no account; the passkey
- * screens refuse it before the system sheet while this browser holds a
- * session (`lib/passkey/signedInHere.ts`), so the server's refusal comes
- * only for a session that arrived during the prompt. When the sign-in
- * answers, the page reconciles before
- * anything goes on: on another account it is retired, and this rejects
+ * `AccountMoved`. Three skip that check: the reset's verification (its base
+ * order signs out after), a passkey registration whose passkey the device
+ * has made already (the server refuses a registration from a signed-in
+ * caller with `ALREADY_SIGNED_IN` and makes no account; the passkey screens
+ * refuse it before the system sheet while this browser holds a session in
+ * `lib/passkey/signedInHere.ts`, so the server's refusal comes only for a
+ * session that arrived during the prompt), and a passkey confirmation on an
+ * unretired non-sign-in page whose browser still stores that same account.
+ * When the sign-in answers, the page reconciles before anything goes on: on
+ * the same account its connection takes the new session in place; on another
+ * account or an unreadable or missing token it is retired, and this rejects
  * with `AccountMoved`, so no caller goes on with it.
  */
 export async function enter<T>(
@@ -331,9 +333,17 @@ export async function enter<T>(
 ): Promise<T> {
   const flow = params?.flow
   if (flow === 'reset') return signIn(provider, params)
+  const confirming =
+    provider === 'passkey' &&
+    flow === 'signIn' &&
+    !gate.retired &&
+    !!gate.bound &&
+    !onSignInPage() &&
+    storedAccount(gate) === gate.bound
   const guarded =
     flow !== 'reset-verification' &&
-    !(provider === 'passkey' && flow === 'register')
+    !(provider === 'passkey' && flow === 'register') &&
+    !confirming
   const stored =
     guarded && !gate.retired && !gate.bound ? storedToken(gate) : ''
   if (guarded && (gate.retired || gate.bound || stored !== '')) {
