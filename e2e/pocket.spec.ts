@@ -52,6 +52,23 @@ async function press(target: Locator) {
  * ends, so this waits for the button first (a step that follows a network
  * answer draws it later) and then a fixed time longer than the hold.
  */
+const signedOut = (page: Page, yes: boolean) =>
+  page.evaluate((out) => window.__chain.signedOut(out), yes)
+
+/** A balance sheet whose reader signed out: one line, Sign in back to
+ * Pocket, and Close. No amount and no wallet. */
+async function saysSignedOut(sheet: Locator, words: string) {
+  const content = sheet.locator('.qt-add__content')
+  await expect(content.getByRole('status')).toHaveText(words)
+  await expect(content.getByRole('link')).toHaveText(['Sign in'])
+  await expect(content.getByRole('link')).toHaveAttribute(
+    'href',
+    '/login?returnTo=%2Fpocket'
+  )
+  await expect(content.getByRole('button')).toHaveText(['Close'])
+  await expect(content).not.toContainText(/GABC|XLM|\$/)
+}
+
 async function settledPress(target: Locator) {
   await expect(target).toBeVisible()
   await target.page().waitForTimeout(SETTLE_MS + 50)
@@ -1458,6 +1475,39 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
     })
 
+  test('signed out before the press, and once it is sent: it says what is known, with a way to sign in', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await expect(withdrawButton(sheet)).toBeVisible()
+    await signedOut(page, true)
+    await saysSignedOut(
+      sheet,
+      'You are signed out, so nothing was sent. Sign in, then start again.'
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    // The same reader again: a new review, and it is sent this time.
+    await signedOut(page, false)
+    await expect(withdrawButton(sheet)).toBeVisible()
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+    })
+    await settledPress(withdrawButton(sheet))
+    await expect.poll(async () => (await log(page)).sent).toHaveLength(1)
+    await signedOut(page, true)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toHaveText('Waiting for Stellar testnet to confirm.')
+    // Past the pause before the held answer.
+    await page.waitForTimeout(600)
+    await page.evaluate(() => window.__chain.answerPoll())
+    await saysSignedOut(
+      sheet,
+      'Stellar testnet confirmed it. Sign in to see your balance.'
+    )
+    expect((await log(page)).sent).toHaveLength(1)
+  })
+
   test('a tip that settles while the wallets are listed: the smaller amount is reviewed again before an installed wallet is asked', async ({
     page,
   }) => {
@@ -2352,6 +2402,39 @@ test.describe('starting the withdrawal of an open balance', () => {
       await expect(sheet.getByRole('button', { name: /Albedo/ })).toBeVisible()
       expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
     })
+
+  test('signed out before the press, and once it is sent: it says what is known, with a way to sign in', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await expect(startButton(sheet)).toBeVisible()
+    await signedOut(page, true)
+    await saysSignedOut(
+      sheet,
+      'You are signed out, so nothing was sent. Sign in, then start again.'
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    // The same reader again: a new review, and it is sent this time.
+    await signedOut(page, false)
+    await expect(startButton(sheet)).toBeVisible()
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+    })
+    await settledPress(startButton(sheet))
+    await expect.poll(async () => (await log(page)).sent).toHaveLength(1)
+    await signedOut(page, true)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toHaveText('Waiting for Stellar testnet to confirm.')
+    // Past the pause before the held answer.
+    await page.waitForTimeout(600)
+    await page.evaluate(() => window.__chain.answerPoll())
+    await saysSignedOut(
+      sheet,
+      'Stellar testnet confirmed it. Sign in to see your balance.'
+    )
+    expect((await log(page)).sent).toHaveLength(1)
+  })
 
   test('the review says what starting does, the reader’s wallet signs it, and the closing state shows with its day', async ({
     page,
