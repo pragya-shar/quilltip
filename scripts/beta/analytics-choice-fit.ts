@@ -169,7 +169,8 @@ async function checkChoiceFit(
     assert(
       !box.fontFamily.toLowerCase().includes('georgia') &&
         !box.fontFamily.toLowerCase().includes('newsreader') &&
-        !box.fontFamily.toLowerCase().includes('serif'),
+        !box.fontFamily.toLowerCase().includes('iowan') &&
+        !/(?:^|[,\s])serif(?:$|[,\s])/i.test(box.fontFamily),
       `${width}px ${fontLabel}: button "${box.label}" uses reading serif font "${box.fontFamily}"`
     )
   }
