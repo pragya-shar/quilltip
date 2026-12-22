@@ -4471,12 +4471,14 @@ test('back from sign-in, the line is chosen again where the reader left it', asy
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
   )
-  await settled(page)
-  // The line comes back; the reader's saved place does not move the page.
-  expect(
-    Math.abs((await lineTop()) - before.top),
-    `y ${before.y}`
-  ).toBeLessThanOrEqual(2)
+  // The line comes back to where it was. Its place is set a few frames after
+  // its mark, so a page that stands still for a moment can still be on its
+  // way: wait for the place itself.
+  const moved = async () => Math.abs((await lineTop()) - before.top)
+  await expect.poll(moved, { message: `y ${before.y}` }).toBeLessThanOrEqual(2)
+  // And it stays: the reader's saved place does not move the page.
+  await scrollQuiet(page)
+  expect(await moved(), `y ${before.y}`).toBeLessThanOrEqual(2)
   expect((await server(page)).requests).toBe(0)
 })
 
