@@ -235,15 +235,18 @@ export function fitToViewport(
   const place = () => {
     if (readerActed || !placeOwnFocus(dialog)) revealFocused(dialog)
   }
-  // A later change of the view (a pan of the pinch-zoomed page, a resize,
-  // the keyboard) does not, so a message or a button stays where the
-  // reader scrolled it. Two things are placed again: a control that takes
-  // text, which the keyboard covers, and the sheet's own focus while it
-  // opens (placeOwnFocus).
-  const placeAgain = () => {
+  // A later change of the view (a pinch, a pan, the keyboard) does not, so
+  // the reader's scroll stays. Placed again: the sheet's own focus while it
+  // opens (placeOwnFocus); a control that takes text, which the keyboard
+  // covers; and another control when the phone turned (the layout's width
+  // changed, which no pinch, pan or keyboard does). A place (a step's
+  // message) never: the reader's scroll stays, also after a turn.
+  let layoutWidth = document.documentElement.clientWidth
+  const placeAgain = (turned: boolean) => {
     if (!readerActed && placeOwnFocus(dialog)) return
     const field = focusedIn(dialog)
-    if (field && takesText(field)) revealFocused(dialog)
+    if (!field) return
+    if (takesText(field) || (turned && !isPlace(field))) revealFocused(dialog)
   }
   const fit = (opening: boolean) => {
     if (!viewport) return
@@ -270,8 +273,11 @@ export function fitToViewport(
       dialog.removeAttribute('data-keyboard')
     }
     fitWhole(dialog, below > 0)
+    const width = document.documentElement.clientWidth
+    const turned = width !== layoutWidth
+    layoutWidth = width
     if (opening) place()
-    else placeAgain()
+    else placeAgain(turned)
   }
   const onViewChange = () => fit(false)
   const onFocusIn = (event: FocusEvent) => {
