@@ -14,7 +14,8 @@ type Steps = typeof import('@/system/modalHistorySteps')
 
 /** The steps' code, counted, held until the test lets it arrive, or
  * refused. A word given before a load is asked for holds for it, and for
- * every later load. */
+ * every later load. `useModal()` is useModal's static import: the same
+ * module, here at once, while the page's own load stays held. */
 function stepsCode() {
   let word: 'arrive' | 'refuse' | null = null
   const waiting: { resolve: () => void; reject: (error: Error) => void }[] = []
@@ -24,8 +25,14 @@ function stepsCode() {
       if (word === 'arrive') load.resolve()
       else load.reject(new Error('chunk did not load'))
   }
+  let real: Promise<Steps> | null = null
+  const steps = () =>
+    (real ??= vi.importActual<Steps>('@/system/modalHistorySteps'))
   const code = {
     asked: 0,
+    // Loads the page's own import has been answered for.
+    answered: 0,
+    useModal: steps,
     arrive: () => {
       word = 'arrive'
       answer()
@@ -41,7 +48,8 @@ function stepsCode() {
       waiting.push({ resolve, reject })
       answer()
     })
-    return vi.importActual('@/system/modalHistorySteps')
+    code.answered += 1
+    return steps()
   })
   return code
 }
@@ -283,21 +291,22 @@ describe('a modal that opens while the steps load, after Backs', () => {
     land({ qtModal: 1, qtModalClosed: true })
     land(null)
     // useModal's static import: the steps' code, before the load answers.
-    vi.doUnmock('@/system/modalHistorySteps')
-    const { modalHistory } =
-      (await import('@/system/modalHistorySteps')) as Steps
+    const { modalHistory } = await code.useModal()
     const steps = modalHistory()!
     const closes: string[] = []
     steps.opened({}, () => closes.push('sheet'))
     const opened = { ...here() }
+    const answered = code.answered
     code.arrive()
     await flush()
     expect({
+      answered,
       loaded: loadedModalHistory() === steps,
       opened,
       closes,
       backs: back.mock.calls.length,
     }).toEqual({
+      answered: 0,
       loaded: true,
       opened: { qtModal: 1 },
       closes: [],
@@ -310,25 +319,26 @@ describe('a modal that opens while the steps load, after Backs', () => {
     const { watchModalHistory, loadedModalHistory } = await light()
     watchModalHistory()
     land({ qtModal: 1, qtModalClosed: true })
-    vi.doUnmock('@/system/modalHistorySteps')
-    const { modalHistory } =
-      (await import('@/system/modalHistorySteps')) as Steps
+    const { modalHistory } = await code.useModal()
     const steps = modalHistory()!
     const closes: string[] = []
     steps.opened({}, () => closes.push('sheet'))
     const opened = { ...here() }
+    const answered = code.answered
     code.arrive()
     await flush()
     const backsOpen = back.mock.calls.length
     land(null)
     await flush()
     expect({
+      answered,
       loaded: loadedModalHistory() === steps,
       opened,
       backsOpen,
       closes,
       backs: back.mock.calls.length,
     }).toEqual({
+      answered: 0,
       loaded: true,
       opened: { qtModal: 1, qtModalClosed: false },
       backsOpen: 0,
