@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { tipFirstPaint } from '@/components/read/tipFirstPaint'
+import { spokenValue } from '@/system/money/figure'
 import {
   defaultChoice,
   publicChoices,
@@ -42,6 +43,15 @@ describe("the tip bar's first paint states the money layer's default", () => {
         tipFirstPaint(ID, t).offer?.amount.cents ?? null,
         `cap ${cap}`
       ).toBe(defaultChoice(publicChoices(t)))
+    }
+  })
+
+  it('gives each amount in view its words, the ones the figure works out', () => {
+    for (const cap of [10, 64, 100, 300, 1000]) {
+      const { picks = [] } = tipFirstPaint(ID, terms(cap))
+      expect(picks.length, `cap ${cap}`).toBeGreaterThan(0)
+      for (const { spoken, ...pick } of picks)
+        expect(spoken, `cap ${cap}, ${pick.display}`).toBe(spokenValue(pick))
     }
   })
 

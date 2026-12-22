@@ -1,7 +1,7 @@
 'use client'
 
 import { useId } from 'react'
-import { spokenValue, type MoneyValue } from '../money/figure'
+import type { MoneyValue } from '../money/figure'
 import { labelAmount } from '../money/tip'
 
 /**
@@ -39,7 +39,9 @@ export function AmountPicks({
             type="radio"
             name={name}
             className="qt-visually-hidden"
-            aria-label={spokenValue(pick) ?? pick.display}
+            // The money layer's own words. The figure's code, which can work
+            // them out, stays out of a page's first load.
+            aria-label={pick.spoken ?? pick.display}
             checked={pick.cents === value?.cents}
             onChange={() => onChange(pick.cents)}
           />

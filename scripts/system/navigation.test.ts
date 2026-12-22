@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { signInPathFromRoutes } from '@/lib/routing/signInPath'
+import { returnPathFrom } from '@/lib/auth/returnPath'
 import { signInHref } from '@/shell/signIn'
+import { signInAddress } from '@/shell/signInAddress'
 import { PLACES, POCKET, isActive, type Place } from '@/shell/navigation'
 import { APP_ROUTE_SEGMENTS } from '@/lib/routing/publicContentPath'
 import { handleFormatError } from '@/lib/profile/handleRules'
@@ -32,6 +34,31 @@ describe('the places', () => {
       `${POCKET.signIn}?returnTo=%2F`
     )
     expect(signInHref('//evil.example')).toBe(`${POCKET.signIn}?returnTo=%2F`)
+  })
+
+  it('write the same address for an article and its line without the check', () => {
+    for (const own of [
+      '/tomas/what-the-ledger-kept',
+      '/tomas/what-the-ledger-kept#l-1a2b3c',
+      '/li-wei/%E6%9D%8E#l-9',
+    ])
+      expect(signInAddress(own)).toBe(signInHref(own))
+  })
+
+  it('come back only to this site, also from an address written without the check', () => {
+    const back = (path: string) =>
+      returnPathFrom(
+        new URL(signInAddress(path), 'https://here.test').searchParams
+      )
+    expect(back('/tomas/ledger#l-1')).toBe('/tomas/ledger#l-1')
+    for (const other of [
+      'https://evil.example/x',
+      '//evil.example',
+      '/\\evil.example',
+      '/.//evil.example',
+      'javascript:alert(1)',
+    ])
+      expect(back(other), other).toBe('/')
   })
 
   it('send sign-in to the shell page once it is in the route tree', () => {

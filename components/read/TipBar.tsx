@@ -20,7 +20,8 @@ import { watchFocusSlot } from '@/system/focusSlot'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
-import { openSignIn, signInHref } from '@/shell/signIn'
+import { openSignIn } from '@/shell/openSignIn'
+import { signInAddress } from '@/shell/signInAddress'
 import { SESSION_ATTR } from '@/shell/prePaint'
 import { useBalanceReading } from '@/shell/balance'
 import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
@@ -878,7 +879,7 @@ export function TipBar({
   /** A tip made with no account: the reader may make one now, by email where
    * the receipt's passkey cannot. Nothing about the tip changes. */
   const saveAccount = (mode: 'create' | 'sign-in') => {
-    if (!openSignIn(null, { mode })) router.push(signInHref(returnTo))
+    if (!openSignIn(null, { mode })) router.push(signInAddress(returnTo))
   }
 
   /**
@@ -1078,7 +1079,7 @@ export function TipBar({
     <a
       className="qt-tip__button qt-read__signin"
       aria-describedby={cold ? READ_FINE_ID : undefined}
-      href={signInHref(returnTo)}
+      href={signInAddress(returnTo)}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey) return
         // With a script: the sheet, or the sign-in page with the intent
@@ -1743,7 +1744,7 @@ export function TipBar({
         share={!away}
         keep={keep}
         signIn={
-          signedOut ? () => signInWith('keep', signInHref(returnTo)) : null
+          signedOut ? () => signInWith('keep', signInAddress(returnTo)) : null
         }
       />
     </div>
@@ -1789,7 +1790,7 @@ export function TipBar({
           script. With a script it opens the bar here. */}
           <a
             className="qt-read__chip"
-            href={signInHref(returnTo)}
+            href={signInAddress(returnTo)}
             onClick={(event) => {
               if (event.metaKey || event.ctrlKey || event.shiftKey) return
               event.preventDefault()
@@ -1945,7 +1946,7 @@ export function TipBar({
           {fine}
           <a
             className="qt-read__cold-act"
-            href={signInHref(returnTo)}
+            href={signInAddress(returnTo)}
             // Away while a press is under way; its room stays.
             data-away={locks || undefined}
             onClick={toAccount}
@@ -1970,7 +1971,7 @@ export function TipBar({
                 cold && signedOut && coldAmount
                   ? {
                       amountDisplay: short(coldAmount).display,
-                      start: () => signInWith('tip', signInHref(returnTo)),
+                      start: () => signInWith('tip', signInAddress(returnTo)),
                     }
                   : null
               }
