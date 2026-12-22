@@ -487,6 +487,150 @@ describe('a sheet in a page the reader pinch-zoomed', () => {
   })
 })
 
+describe('a pinch as iOS Safari reports it', () => {
+  // An iPhone at 100%: a 714 px layout, and a sheet whose body holds 690 px
+  // and shows the visible height less 102 px, so 612 px of it at rest. As
+  // in a browser, a scroll past the end is cut to it.
+  let stop = () => {}
+  let page = 0
+  let view: EventTarget & {
+    offsetTop: number
+    width: number
+    height: number
+    scale: number
+  }
+  const scrolls: number[] = []
+  const pageScrollTo = window.scrollTo
+  beforeEach(() => {
+    page = 900
+    scrolls.length = 0
+    Object.defineProperty(document.documentElement, 'clientHeight', {
+      configurable: true,
+      get: () => 714,
+    })
+    Object.defineProperty(document.documentElement, 'clientWidth', {
+      configurable: true,
+      get: () => 402,
+    })
+    Object.defineProperty(window, 'scrollY', {
+      configurable: true,
+      get: () => page,
+    })
+    window.scrollTo = ((_x: number, y: number) => {
+      scrolls.push(y)
+      page = y
+    }) as typeof window.scrollTo
+    view = Object.assign(new EventTarget(), {
+      offsetTop: 0,
+      width: 402,
+      height: 714,
+      scale: 1,
+    })
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: view,
+    })
+  })
+  afterEach(() => {
+    stop()
+    window.scrollTo = pageScrollTo
+    Reflect.deleteProperty(window, 'scrollY')
+    Reflect.deleteProperty(window, 'visualViewport')
+    Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    Reflect.deleteProperty(document.documentElement, 'clientWidth')
+  })
+
+  const viewAt = (
+    offsetTop: number,
+    height: number,
+    scale: number,
+    width = 402
+  ) => {
+    Object.assign(view, { offsetTop, width, height, scale })
+    view.dispatchEvent(new Event('resize'))
+  }
+
+  const sheet = () => {
+    document.body.innerHTML =
+      '<dialog class="qt-modal" open><div class="qt-modal__panel"><div class="qt-modal__head"><h2 class="qt-modal__title" data-modal-title tabindex="-1">Withdraw your balance</h2></div><div class="qt-modal__body"><p>In about 3 days</p></div></div></dialog>'
+    const dialog = document.querySelector('dialog')!
+    const body = dialog.querySelector<HTMLElement>('.qt-modal__body')!
+    const room = () =>
+      parseFloat(dialog.style.height) -
+      parseFloat(dialog.style.getPropertyValue('--qt-modal-below') || '0') -
+      102
+    let top = 0
+    const scrollTop = () => {
+      top = Math.max(0, Math.min(top, 690 - room()))
+      return top
+    }
+    Object.defineProperties(body, {
+      scrollTop: {
+        configurable: true,
+        get: scrollTop,
+        set: (value: number) => {
+          top = value
+          scrollTop()
+        },
+      },
+      scrollHeight: { configurable: true, get: () => Math.max(690, room()) },
+      clientHeight: { configurable: true, get: room },
+    })
+    stop = fitToViewport(dialog)
+    return {
+      dialog,
+      body,
+      /** The reader scrolls with a finger. */
+      scrollTo: (value: number) => {
+        body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        body.scrollTop = value
+        body.dispatchEvent(new Event('scroll'))
+      },
+    }
+  }
+
+  it('leaves the page where the pinch has it, and puts it back at scale 1', () => {
+    const { dialog } = sheet()
+    // The page's scroll moves with the visible area while zoomed in.
+    page = 900 + 127
+    viewAt(127, 557, 1.28, 314)
+    expect(scrolls).toEqual([])
+    expect(dialog.style.top).toBe('127px')
+    expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('30px')
+    viewAt(0, 714, 1)
+    expect(scrolls).toEqual([900])
+  })
+
+  it('puts the page back at Page Zoom 200%, which reads as scale 2 with no pinch', () => {
+    sheet()
+    page = 900 + 60
+    viewAt(0, 300, 2)
+    expect(scrolls).toEqual([900])
+  })
+
+  it("keeps the reader's place when a pinch out springs back from a view larger than the phone", () => {
+    const { body, scrollTo } = sheet()
+    for (const place of [78, 50]) {
+      scrollTo(place)
+      for (const height of [731, 768, 986, 714]) {
+        viewAt(0, height, 1)
+        body.dispatchEvent(new Event('scroll'))
+      }
+      expect(body.scrollTop).toBe(place)
+    }
+  })
+
+  it('takes the scroll of a reader who scrolls while the view is larger', () => {
+    const { body, scrollTo } = sheet()
+    scrollTo(78)
+    viewAt(0, 754, 1)
+    expect(body.scrollTop).toBe(38)
+    scrollTo(20)
+    viewAt(0, 714, 1)
+    expect(body.scrollTop).toBe(20)
+  })
+})
+
 describe('the keyboard room, the same for the sheets and the toasts', () => {
   it('is none while the page is pinch-zoomed', () => {
     expect(keyboardRoom(1.4, 680, 97, 486)).toBe(0)
