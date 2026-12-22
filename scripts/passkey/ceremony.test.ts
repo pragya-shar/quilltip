@@ -1421,6 +1421,130 @@ describe('the lost passkey across a reload', () => {
     c.dispose()
   })
 
+  describe('a renewal timer that fires before its time', () => {
+    const DUE = 5 * 60_000 - RENEW_BEFORE_MS
+    let saved = 0
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      saved = now
+    })
+    afterEach(() => {
+      now = saved
+      vi.useRealTimers()
+    })
+    /** The timers run `ms`, while the page's clock is `early` ms behind. */
+    const pass = async (ms: number, early = 0) => {
+      now += ms - early
+      await vi.advanceTimersByTimeAsync(ms)
+    }
+
+    it.each([1, 3, 250])(
+      '%i ms early: one challenge is asked for, once it is due',
+      async (early) => {
+        const c = ceremony('signIn')
+        await c.prepare()
+        await pass(DUE, early)
+        expect(begin).toHaveBeenCalledTimes(1)
+        expect(vi.getTimerCount()).toBe(1)
+        await pass(early)
+        expect(begin).toHaveBeenCalledTimes(2)
+        // The old challenge has ended; the new one takes the tap.
+        await pass(RENEW_BEFORE_MS)
+        expect(begin).toHaveBeenCalledTimes(2)
+        expect(c.hasFresh()).toBe(true)
+        expect(c.run()).not.toBeNull()
+        c.dispose()
+      }
+    )
+
+    it.each([0, 1])(
+      'asks for 15 renewals in an hour with every timer %i ms early',
+      async (early) => {
+        const c = ceremony('signIn')
+        await c.prepare()
+        for (let i = 0; i < 15; i++) {
+          await pass(DUE - 1)
+          await pass(1, early)
+          await pass(early)
+        }
+        expect(begin).toHaveBeenCalledTimes(1 + 15)
+        expect(vi.getTimerCount()).toBe(1)
+        c.dispose()
+      }
+    )
+
+    it('a challenge already due when it arrives is renewed after a second, not at once', async () => {
+      // This page's clock is ahead of the server's.
+      const c = createCeremony('signIn', {
+        begin,
+        signIn,
+        now: () => now + DUE + 10_000,
+      })
+      await c.prepare()
+      await pass(999)
+      expect(begin).toHaveBeenCalledTimes(1)
+      await pass(1)
+      expect(begin).toHaveBeenCalledTimes(2)
+      c.dispose()
+    })
+
+    it('then the page is hidden when it is due: none is asked for', async () => {
+      let visibility = 'visible'
+      vi.stubGlobal('document', {
+        get visibilityState() {
+          return visibility
+        },
+      })
+      const c = ceremony('signIn')
+      await c.prepare()
+      await pass(DUE, 1)
+      visibility = 'hidden'
+      await pass(60 * 60_000)
+      expect(begin).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+      c.dispose()
+    })
+
+    it('then the screen closes: none is asked for, and no timer is left', async () => {
+      const c = ceremony('signIn')
+      await c.prepare()
+      await pass(DUE, 1)
+      c.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+      await pass(60 * 60_000)
+      expect(begin).toHaveBeenCalledTimes(1)
+    })
+
+    it('then the challenge is used: only the next one is renewed', async () => {
+      const c = ceremony('signIn')
+      await c.prepare()
+      await pass(DUE, 250)
+      startAuthentication.mockRejectedValueOnce(
+        Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+      )
+      expect((await c.run())?.ok).toBe(false)
+      await pass(0)
+      expect(begin).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(1)
+      await pass(DUE - 1)
+      expect(begin).toHaveBeenCalledTimes(2)
+      await pass(1)
+      expect(begin).toHaveBeenCalledTimes(3)
+      c.dispose()
+    })
+
+    it('then an answer is lost: none is asked for', async () => {
+      const c = ceremony()
+      await c.prepare()
+      await pass(DUE, 250)
+      signIn.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      expect(await c.run()).toMatchObject({ failure: { kind: 'unknown' } })
+      await pass(60 * 60_000)
+      expect(begin).toHaveBeenCalledTimes(1)
+      c.dispose()
+    })
+  })
+
   it('renews no challenge while the page is hidden; a shown page renews', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let visibility = 'hidden'
