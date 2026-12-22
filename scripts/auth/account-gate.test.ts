@@ -530,6 +530,7 @@ describe('the sign-in entry', () => {
   })
 
   it('a retired sign-in page with another account stored: a full load of its target (this site only), no sign-in', async () => {
+    // Kept as before: another account signed in from another tab goes straight to returnTo.
     window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
     const { gate, swaps } = await client()
     await signedIn(gate, 'x|s1')
@@ -571,6 +572,64 @@ describe('the sign-in entry', () => {
     expect(signIn).not.toHaveBeenCalled()
     expect(reloads).toHaveBeenCalledTimes(2)
     expect(assigns).not.toHaveBeenCalled()
+  })
+
+  it('a retired sign-in page with a damaged token in storage: never bounces to returnTo (password throws FreshSignInRequired, passkey reloads /signin)', async () => {
+    const { FreshSignInRequired } = await import('@/lib/auth/moved')
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere('not-a-valid-jwt')
+    expect(reloads).not.toHaveBeenCalled()
+    expect(assigns).not.toHaveBeenCalled()
+    const signIn = signingInAs('y|s9')
+    await expect(enter(swaps[0]!, signIn)).rejects.toBeInstanceOf(
+      FreshSignInRequired
+    )
+    expect(signIn).not.toHaveBeenCalled()
+    expect(assigns).not.toHaveBeenCalled()
+    await expect(
+      move.enter(swaps[0]!, signIn, 'passkey', { flow: 'signIn' })
+    ).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(1)
+    expect(assigns).not.toHaveBeenCalled()
+  })
+
+  it('a reload refused on another page does not block reloadFreshSignIn() on /signin, while a reload already started on /signin still prevents a second reload', async () => {
+    window.history.replaceState(null, '', '/write/draft-1')
+    const { gate } = await client()
+    await signedIn(gate, 'x|s1')
+    // Session ends on /write/draft-1: reloadOnce runs, writer presses Stay.
+    storedElsewhere(null)
+    expect(reloads).toHaveBeenCalledTimes(1)
+
+    // Later client-side navigation lands on /signin: must still reload once.
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+    expect(move.reloadFreshSignIn()).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(2)
+
+    // Once /signin itself has started reloading, a second call does not fire.
+    expect(move.reloadFreshSignIn()).toBe(false)
+    expect(reloads).toHaveBeenCalledTimes(2)
+  })
+
+  it('a reload refused earlier on another page does not silence loadAfresh() after a later unguarded enter() call on another route', async () => {
+    window.history.replaceState(null, '', '/write/draft-1')
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    // Session ends on /write/draft-1: reloadOnce runs, writer presses Stay.
+    storedElsewhere(null)
+    expect(reloads).toHaveBeenCalledTimes(1)
+
+    // Later client-side navigation to another route: unguarded enter()
+    // (passkey registration) still triggers loadAfresh.
+    window.history.replaceState(null, '', '/alice/post')
+    const signIn = vi.fn(async () => ({ signingIn: false }))
+    await expect(
+      move.enter(swaps[0]!, signIn, 'passkey', { flow: 'register' })
+    ).rejects.toThrow('moved')
+    expect(reloads).toHaveBeenCalledTimes(2)
   })
 
   it('a sign-in that answers as Y on a page that took X meanwhile, with no storage event: nothing leaves X after the answer, and nothing goes on', async () => {

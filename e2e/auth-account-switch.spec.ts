@@ -1375,8 +1375,13 @@ test.describe('session ends by itself and password reset return', () => {
       .getByText('First sentence of the chapter.')
     await expect(articleText).toBeVisible({ timeout: 15_000 })
 
-    // Session ends on the server; real refresh answers null and clears storage.
+    // Session ends on the server; real refresh answers null, clears storage,
+    // and the article reloads itself once.
+    await markPage(page)
     await endSessionOnServer(page, wire)
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
     await expect(articleText).toBeVisible({ timeout: 15_000 })
 
     // Tap the sentence, open the sign-in sheet via Keep, and sign in once.
@@ -1431,10 +1436,13 @@ test.describe('session ends by itself and password reset return', () => {
       timeout: 20_000,
     })
 
+    await markPage(page)
     await endSessionOnServer(page, wire)
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
 
-    // Client-side navigation from the article -> /write -> /signin (same SPA
-    // document if the session end did not reload).
+    // Return from the article -> /write -> /signin and sign in once.
     await page.goBack()
     await page.waitForURL((url) => url.pathname === '/write', {
       timeout: 15_000,
@@ -1471,7 +1479,11 @@ test.describe('session ends by itself and password reset return', () => {
     const r = named(await storedAccount(page), 'R')
     await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(r))
 
+    await markPage(page)
     await endSessionOnServer(page, wire)
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
 
     await page.getByRole('link', { name: 'Sign in', exact: true }).click()
     await page.waitForURL((url) => url.pathname === '/signin', {
@@ -1576,4 +1588,153 @@ test.describe('session ends by itself and password reset return', () => {
       expect(refreshed.tokens).toBeNull()
     })
   }
+
+  test('(d) unsaved draft, session ends, Stay, then client-side to /signin: draft words stay while staying, /signin is not blank, and signs in on the first press', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const author = await newAccount()
+    const wire = await watchWire(page)
+
+    await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+    await signInWithForm(page, author)
+    await page.waitForURL(
+      (url) =>
+        /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new'),
+      { timeout: 20_000 }
+    )
+    const draftUrl = new URL(page.url()).pathname
+    const stamp = randomBytes(4).toString('hex')
+    const draftTitle = `Stay draft ${stamp}`
+    const savedWords = 'Words kept in this draft.'
+    const unsavedWords = ' Added right before session end.'
+
+    await page.getByLabel('Title').fill(draftTitle)
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type(savedWords)
+    await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+      timeout: 15_000,
+    })
+
+    const a = named(await storedAccount(page), 'A')
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(a))
+
+    // Guard the draft with beforeunload (as while latest words are unsent)
+    // and press Stay when the session-end reload asks to leave.
+    await page.evaluate(() => {
+      const guard = (event: BeforeUnloadEvent) => {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+      ;(window as unknown as { __dropStayGuard?: () => void }).__dropStayGuard =
+        () => window.removeEventListener('beforeunload', guard)
+      window.addEventListener('beforeunload', guard)
+    })
+    let asked = 0
+    page.on('dialog', (dialog) => {
+      if (dialog.type() !== 'beforeunload') return void dialog.dismiss()
+      asked += 1
+      void dialog.dismiss()
+    })
+
+    // Type additional words right before the session ends.
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type(unsavedWords)
+    await markPage(page)
+
+    // End the session on the server; checked() reconciles and asks to reload,
+    // which the writer refuses by pressing Stay.
+    await endSessionOnServer(page, wire)
+    await expect.poll(() => asked, { timeout: 15_000 }).toBe(1)
+    expect(await sameLoad(page)).toBe(true)
+    await expect(
+      page.getByRole('main').getByText('You are signed out')
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(
+      page.getByRole('main').getByText('Your words are kept.')
+    ).toBeVisible()
+
+    // While the writer stays, no second reload fires and the draft's words
+    // stay preserved on this device.
+    await page.waitForTimeout(1_500)
+    expect(asked).toBe(1)
+    expect(await sameLoad(page)).toBe(true)
+    const deviceDraftText = await page.evaluate(async () => {
+      const dbs = await indexedDB.databases()
+      const found = dbs.find((d) => d.name && /draft/i.test(d.name))
+      if (!found?.name) return ''
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open(found.name!)
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+      })
+      const names = Array.from(db.objectStoreNames)
+      const chunks: string[] = []
+      for (const storeName of names) {
+        const rows = await new Promise<unknown[]>((resolve, reject) => {
+          const tx = db.transaction(storeName, 'readonly')
+          const req = tx.objectStore(storeName).getAll()
+          req.onsuccess = () => resolve(req.result as unknown[])
+          req.onerror = () => reject(req.error)
+        })
+        chunks.push(JSON.stringify(rows))
+      }
+      db.close()
+      return chunks.join('\n')
+    })
+    expect(deviceDraftText).toContain(draftTitle)
+    expect(deviceDraftText).toContain(savedWords)
+    expect(deviceDraftText).toContain(unsavedWords.trim())
+
+    // Leave the editor client-side (the editor unmounts its own beforeunload
+    // listener on leave), then go client-side to /signin?returnTo=<draft>.
+    await page.evaluate(() =>
+      (
+        window as unknown as { __dropStayGuard?: () => void }
+      ).__dropStayGuard?.()
+    )
+    await page.getByRole('link', { name: 'Close the editor' }).click()
+    await page.waitForURL((url) => url.pathname === '/write', {
+      timeout: 15_000,
+    })
+    expect(await sameLoad(page)).toBe(true)
+
+    await page.evaluate(
+      (to) => {
+        ;(
+          window as unknown as { next: { router: { push(to: string): void } } }
+        ).next.router.push(to)
+      },
+      `/signin?returnTo=${encodeURIComponent(draftUrl)}`
+    )
+    await page.waitForURL((url) => url.pathname === '/signin', {
+      timeout: 15_000,
+    })
+
+    // /signin must reload cleanly instead of getting stuck blank with the
+    // form hidden, and must sign in on the first press.
+    await expect(page.getByLabel('Email', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+    expect(asked).toBe(1)
+
+    const from = wire.log.length
+    await signInWithForm(page, author)
+    await page.waitForURL((url) => url.pathname === draftUrl, {
+      timeout: 20_000,
+    })
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(a))
+    expect(wire.log.slice(from)).toContain('action auth:signIn')
+
+    // Back on the draft after sign-in, every word is still there.
+    await expect(page.getByLabel('Title')).toHaveValue(draftTitle, {
+      timeout: 15_000,
+    })
+    await expect(page.getByRole('textbox', { name: 'Article' })).toContainText(
+      savedWords
+    )
+    await expect(page.getByRole('textbox', { name: 'Article' })).toContainText(
+      unsavedWords.trim()
+    )
+  })
 })

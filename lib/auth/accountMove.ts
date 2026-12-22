@@ -59,7 +59,14 @@ const ACCOUNT_MOVE_KEY = 'quilltip:account-moved'
 /** A move seen again within this long after its reload reloads no more. */
 export const ACCOUNT_MOVE_WINDOW_MS = 60_000
 
+const currentPath = () =>
+  typeof window === 'undefined' ? '' : window.location.pathname
+
 let reloading = false
+/** Path on which a reload was started during this page load, or null. A
+ * reload refused on another route (such as an editor `beforeunload` prompt)
+ * only counts on that route, never blocking `/signin` or another route later. */
+let reloadingPath: string | null = null
 
 /**
  * Reloads the page for one move (`<before>><after>`), once: never twice
@@ -83,6 +90,7 @@ export function reloadOnce(
     // No session storage: the page-wide guard still holds.
   }
   reloading = true
+  reloadingPath = currentPath()
   reload()
   return true
 }
@@ -134,13 +142,22 @@ function retire(gate: Gate, move: string, load = true): Promise<null> {
 /**
  * Reloads /signin once when a client-side navigation lands there on a
  * retired or previously bound client whose stored session is gone
- * (components/signin/SignInPage.tsx). Skips if a reload is already under
- * way on this page load so no double reload fires.
+ * (components/signin/SignInPage.tsx). Skips if a reload was already started
+ * on this route during this page load so no double reload fires, while a
+ * reload refused on another route does not block /signin from reloading.
  */
 export function reloadFreshSignIn(): boolean {
-  if (reloading) return false
+  const path = currentPath()
+  if (reloadingPath === path) return false
+  const previous = reloadingPath
   reloading = true
-  window.location.reload()
+  reloadingPath = path
+  try {
+    window.location.reload()
+  } catch {
+    reloadingPath = previous
+    return false
+  }
   return true
 }
 
@@ -313,13 +330,13 @@ export class AccountMoved extends Error {
   }
 }
 
-/** One full load: a sign-in page's target (same site only) when a session is
- * actually stored in this browser, or this address (keeping returnTo on
- * /signin when signed out). */
+/** One full load: a sign-in page's target (same site only) when a readable
+ * account session is stored in this browser, or this address (keeping
+ * returnTo on /signin when signed out or storage holds no readable token). */
 function loadAfresh(stored?: string) {
   const { pathname, search, href, origin } = window.location
   let to = href
-  if (isSignInPath(pathname) && stored !== '' && stored !== undefined) {
+  if (isSignInPath(pathname) && tokenAccount(stored) !== null) {
     try {
       const url = new URL(
         new URLSearchParams(search).get('returnTo') || '/',
@@ -382,7 +399,7 @@ export async function enter<T>(
       provider === 'password' &&
       (flow === 'signIn' || flow === 'signUp') &&
       window.location.pathname === '/signin' &&
-      ((!gate.retired && !gate.bound) || stored === '' || stored === undefined)
+      ((!gate.retired && !gate.bound) || tokenAccount(stored) === null)
     )
       throw new FreshSignInRequired(stored === undefined)
     loadAfresh(stored)
@@ -391,9 +408,10 @@ export async function enter<T>(
   const result = await signIn(provider, params)
   if (reconcile(gate)) {
     // Retired here: the sign-in pages asked for no load, and a load the
-    // window held back is asked for now, by this sign-in. The reset signs
-    // out first and loads the sign-in page itself.
-    if (!reloading && flow !== 'reset-verification')
+    // window held back (or refused on an earlier route) is asked for now,
+    // by this sign-in. The reset signs out first and loads the sign-in page
+    // itself.
+    if (reloadingPath !== currentPath() && flow !== 'reset-verification')
       loadAfresh(storedToken(gate))
     throw new AccountMoved()
   }

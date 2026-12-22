@@ -290,16 +290,27 @@ it.each(['confirmed', 'lost', 'dismissed'] as const)(
   }
 )
 
-it('reloads /signin once without drawing the form when mounted on a retired client with empty storage', async () => {
-  window.history.replaceState(null, '', '/signin?returnTo=%2Fpocket')
+it('reloads /signin once when mounted on a retired client with empty storage, and hides the form only once reload starts (never on a refused or skipped reload)', async () => {
+  window.history.replaceState(null, '', '/write/draft-1')
   localStorage.clear()
+  const move = await import('@/lib/auth/accountMove')
   const reload = vi
     .spyOn(window.location, 'reload')
     .mockImplementation(() => {})
+  // A reload refused on another page (e.g. unsaved draft beforeunload Stay)
+  // sets reloading on that route and must not block /signin later.
+  expect(move.reloadOnce('x>null', null, () => window.location.reload())).toBe(
+    true
+  )
+  expect(reload).toHaveBeenCalledTimes(1)
+
+  window.history.replaceState(null, '', '/signin?returnTo=%2Fpocket')
   const host = document.createElement('div')
   const root = createRoot(host)
   h.gate.retired = true
   try {
+    // First mount on /signin after the refused reload on /write: starts a
+    // real reload and only then hides the form.
     await act(async () => {
       root.render(
         createElement(SignInPage, {
@@ -312,8 +323,34 @@ it('reloads /signin once without drawing the form when mounted on a retired clie
       )
       await vi.dynamicImportSettled()
     })
+    expect(reload).toHaveBeenCalledTimes(2)
     expect(host.querySelector('form')).toBeNull()
-    expect(reload).toHaveBeenCalledTimes(1)
+
+    // If a reload does not start (already reloading on /signin so
+    // reloadFreshSignIn() returns false), the form is never hidden blank.
+    const host2 = document.createElement('div')
+    const root2 = createRoot(host2)
+    try {
+      await act(async () => {
+        root2.render(
+          createElement(SignInPage, {
+            initialMode: 'sign-in',
+            returnTo: '/pocket',
+            plan: { kind: 'in-app', target: '/pocket' },
+            passkeyRegistration: false,
+            children: null,
+          })
+        )
+        await vi.dynamicImportSettled()
+      })
+      expect(reload).toHaveBeenCalledTimes(2)
+      expect(host2.querySelector('form')).not.toBeNull()
+      expect(
+        host2.querySelector('.qt-signin-page__live')?.getAttribute('data-state')
+      ).not.toBe('leaving')
+    } finally {
+      act(() => root2.unmount())
+    }
   } finally {
     h.gate.retired = false
     act(() => root.unmount())
