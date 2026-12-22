@@ -1192,7 +1192,7 @@ export function TipBar({
     </p>
   )
   let held: React.ReactNode
-  /** The tip button itself stands in the slot. */
+  /** The tip button itself stands in the slot, and tipping is on. */
   let tipDrawn = false
   if (newcomerOpening) {
     held = newcomerOpening
@@ -1271,7 +1271,9 @@ export function TipBar({
       tip.unavailable && !paused
         ? (live?.words?.[tip.unavailable] ?? 'Tipping is not available now')
         : (tip.blocked && live?.words?.[tip.blocked]) || null
-    tipDrawn = true
+    // Off for a reason of its own (paused, not available, today's limit):
+    // there is no tip button to press until that ends.
+    tipDrawn = !words
     held = (
       <TipControl
         refusal={live?.refusal}
@@ -1312,7 +1314,8 @@ export function TipBar({
     )
   }
   // The tip button came by itself, where another control or a line stood
-  // (money landed, say): a tap or a key meant for that one must not tip.
+  // (money landed, say), or tipping came back on: a tap or a key meant for
+  // what stood there must not tip.
   // From that commit the button takes no press for a moment, as after a
   // sheet that closes by itself (the press guard's rule 6); the rest of the
   // page does. Never on the first draw: a first tap there is a tip.

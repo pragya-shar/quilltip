@@ -389,6 +389,55 @@ describe('the price pause', () => {
   })
 })
 
+describe('a tip button that turns on', () => {
+  const target = { kind: 'article', articleId: ARTICLE_ID } as never
+  for (const [why, off] of [
+    ['tipping is not available', { unavailable: 'not-loaded' }],
+    ['tipping is paused', { unavailable: 'settlement-off' }],
+    ['today’s limit is met', { blocked: 'daily' }],
+  ] as const)
+    it(`by itself, after ${why}: a press within the hold sends nothing, one press after it sends one tip`, () => {
+      const before = controller({ target, ...(off as object) })
+      render({
+        live: {
+          ...live(before),
+          words: { daily: 'You have reached today’s tipping limit' },
+        },
+      })
+      expect(tipButton().getAttribute('aria-disabled')).toBe('true')
+      act(() => vi.advanceTimersByTime(2000))
+      const back = controller({ target })
+      render({ live: live(back) })
+      expect(tipButton().getAttribute('aria-disabled')).toBeNull()
+      act(() => tipButton().click())
+      act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+      act(() => tipButton().click())
+      expect(back.tip).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(1))
+      act(() => tipButton().click())
+      expect(back.tip).toHaveBeenCalledTimes(1)
+    })
+
+  it('on from the first draw: the first press sends a tip', () => {
+    const ready = controller({ target })
+    render({ live: live(ready) })
+    act(() => tipButton().click())
+    expect(ready.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('after the reader’s own tip: the next press sends the next tip', () => {
+    render({ live: live(controller({ target })) })
+    for (const phase of ['sending', 'sent'] as const) {
+      const state = { phase, requestId: 'own', amount: money(100) }
+      render({ live: live(controller({ target, state })) })
+    }
+    const next = controller({ target })
+    render({ live: live(next) })
+    act(() => tipButton().click())
+    expect(next.tip).toHaveBeenCalledTimes(1)
+  })
+})
+
 it('keeps an earlier failed line from retrying after Keep reading stops this article', () => {
   const failedLine = controller({ target: lineTarget(LINE), state: ORDINARY })
   render({ chosen: LINE, live: live(failedLine) })
