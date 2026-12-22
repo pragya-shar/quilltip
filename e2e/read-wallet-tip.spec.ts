@@ -723,7 +723,9 @@ for (const { width, height, text, wide } of [
         )
       ).toBeNull()
 
-      // At a normal fee the same press asks the wallet.
+      // At a normal fee the same press asks the wallet, once the button takes
+      // one: the second tap of a double tap does nothing (holdTips).
+      await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
       await tap(page, action(page))
       await stands(page, 'sending')
       expect((await wallet(page)).approvals).toBe(1)

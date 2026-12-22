@@ -652,3 +652,75 @@ for (const { pause, query, reach, end, sends } of PAUSES) {
     else await expect(note(page)).toHaveText(PRICE_PAUSE_AT_PRESS)
   })
 }
+
+for (const { end, query, reach } of [
+  { end: 'a first tip’s end', query: '&firstTipEnd=here', reach: undefined },
+  {
+    end: 'an earlier tip’s end',
+    query: '&recent=pending',
+    reach: (page: Page) => earlierTipEnds(page, 'failed'),
+  },
+])
+  test(`${end}: a second tap on Keep reading opens no wallet and sends no tip`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await onA(page, SCREENS[0]!)
+    await open(page, `&wallet=connected${query}`)
+    await walletNext(page, 'decline')
+    await reach?.(page)
+    const way = inBar(page, KEEP_READING)
+    await expect(way).toBeVisible()
+    const { x, y, width, height } = await stillBox(page, way)
+    await standStill(page)
+    // Down the whole button: a tip button stands somewhere behind it next.
+    await page.touchscreen.tap(x + width / 2, y + height / 2)
+    await expect(note(page)).toHaveCount(0)
+    await expect(tipButton(page)).toBeFocused()
+    for (const across of [0.15, 0.5, 0.85])
+      await page.touchscreen.tap(x + width * across, y + height / 2)
+    for (const button of [tipButton(page), fromWallet(page)]) {
+      const box = (await button.boundingBox())!
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    }
+    await page.keyboard.press('Enter')
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS - 300)
+    expect(await approvals(page)).toBe(0)
+    expect(await asked(page)).toBe(0)
+    // The hold is over: one press is one press.
+    await page.clock.resume()
+    await page.waitForTimeout(400)
+    await pressWallet(page)
+    await expect.poll(() => approvals(page)).toBe(1)
+  })
+
+for (const text of [100, 200])
+  test(`a network fee far above normal, at ${text}% text: a second tap on Keep reading does not ask again`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await onA(page, { ...SCREENS[0]!, text })
+    await open(page, '&wallet=connected')
+    await walletNext(page, 'fee')
+    await pressWallet(page)
+    await expect(note(page)).toHaveText(HIGH_FEE)
+    const { x, y, width, height } = await stillBox(
+      page,
+      inBar(page, KEEP_READING)
+    )
+    await standStill(page)
+    await page.touchscreen.tap(x + width / 2, y + height / 2)
+    await expect(note(page)).toHaveCount(0)
+    await page.touchscreen.tap(x + width / 2, y + height / 2)
+    await page.keyboard.press('Enter')
+    await page.clock.resume()
+    // Time enough for the fee to be read again.
+    await page.waitForTimeout(1500)
+    await expect(note(page)).toHaveCount(0)
+    await expect(inBar(page, WALLET)).toBeVisible()
+    expect(await approvals(page)).toBe(0)
+    // Then a press asks, as ever.
+    await walletNext(page, 'decline')
+    await pressWallet(page)
+    await expect.poll(() => approvals(page)).toBe(1)
+  })

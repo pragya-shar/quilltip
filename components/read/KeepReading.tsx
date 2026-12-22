@@ -1,5 +1,5 @@
 import { Button } from '@/system/components/Button'
-import { useFocusHome } from './focusHome'
+import { useLeavingNote } from './leavingNote'
 
 /**
  * The way on from a note that has the tip bar to itself (`data-tight`,
@@ -9,7 +9,7 @@ import { useFocusHome } from './focusHome'
  * Loaded with the notes, never with the page.
  */
 export function KeepReading({ onPress }: { onPress: () => void }) {
-  const button = useFocusHome<HTMLButtonElement & HTMLAnchorElement>()
+  const button = useLeavingNote<HTMLButtonElement & HTMLAnchorElement>()
   return (
     <Button
       ref={button}

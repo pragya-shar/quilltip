@@ -1334,9 +1334,15 @@ export function TipBar({
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
   const slotPresses = (from: { current: number }) => {
-    const waits = (event: React.SyntheticEvent) =>
-      performance.now() < from.current &&
-      !!(event.target as Element).closest('.qt-tip__button')
+    const waits = (event: React.SyntheticEvent<HTMLElement>) => {
+      // Another control was here a moment ago (holdTips.ts).
+      const dock = event.currentTarget.closest<HTMLElement>('.qt-read__dock')
+      const until = Math.max(from.current, +(dock?.dataset.tipsFrom ?? 0))
+      return (
+        performance.now() < until &&
+        !!(event.target as Element).closest('.qt-tip__button')
+      )
+    }
     return {
       onPointerDownCapture: (event: React.PointerEvent<HTMLElement>) => {
         guardSelection(event)

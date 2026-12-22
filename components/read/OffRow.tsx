@@ -1,5 +1,5 @@
-import { useFocusHome } from './focusHome'
 import { KeepReading } from './KeepReading'
+import { useLeavingNote } from './leavingNote'
 import { OpenBalance } from './OpenBalance'
 
 export type OffRowProps = {
@@ -26,7 +26,7 @@ export function OffRow({
   onRead,
   onEndRead,
 }: OffRowProps) {
-  const row = useFocusHome<HTMLDivElement>()
+  const row = useLeavingNote<HTMLDivElement>()
   const cut = off && figure && off.endsWith(figure) ? off.length : null
   return (
     <>
