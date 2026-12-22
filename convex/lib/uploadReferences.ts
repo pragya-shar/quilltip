@@ -20,7 +20,8 @@ function normalizedUrls(values: Set<string>): Set<string> {
   return urls
 }
 
-function imageUrls(article: ArticleImages | null): Set<string> {
+/** Every picture address in an article: the cover and the body. */
+export function imageUrls(article: ArticleImages | null): Set<string> {
   const urls = new Set<string>()
   if (!article) return urls
   if (article.coverImage) urls.add(article.coverImage)
@@ -103,4 +104,49 @@ export async function syncAvatarUploadReference(
     new Set(before ? [before] : []),
     new Set(after ? [after] : [])
   )
+}
+
+/**
+ * Deletes the file of a photo that the person has just changed or removed,
+ * with its records. `before` is the photo's address. A stored file's address
+ * works for as long as the file is there, so without this a removed photo
+ * stays open to everyone who has the address.
+ *
+ * Call it after `syncAvatarUploadReference`, which takes back this account's
+ * own use. The file stays when something else can still show it, and when
+ * that cannot be told: another use is recorded, not every use was recorded
+ * (`referencesTracked`), the upload is not this account's, the file was also
+ * stored for an article, or no record says what it was stored for.
+ */
+export async function deleteOldPhoto(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  before?: string
+) {
+  const [url] = normalizedUrls(new Set(before ? [before] : []))
+  if (!url) return
+  const owner = await ctx.db
+    .query('uploadOwners')
+    .withIndex('by_url', (q) => q.eq('url', url))
+    .unique()
+  if (owner?.userId !== userId || !owner.referencesTracked) return
+  const { storageId } = owner
+  const use = await ctx.db
+    .query('uploadReferences')
+    .withIndex('by_storage', (q) => q.eq('storageId', storageId))
+    .first()
+  if (use) return
+  const records = await ctx.db
+    .query('fileUploads')
+    .withIndex('by_storage', (q) => q.eq('storageId', storageId))
+    .collect()
+  // `every` alone is true for no records, which say nothing about the file.
+  const photoOnly =
+    records.length > 0 &&
+    records.every((record) => record.uploadType === 'avatar')
+  if (!photoOnly) return
+  for (const record of records) await ctx.db.delete(record._id)
+  await ctx.db.delete(owner._id)
+  // A file that is already gone must not stop the person's own change.
+  if (await ctx.db.system.get(storageId)) await ctx.storage.delete(storageId)
 }

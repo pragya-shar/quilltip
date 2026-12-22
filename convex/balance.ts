@@ -14,7 +14,12 @@ import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { practiceConfig } from './lib/practiceConfig'
-import { practiceHistory, refillOffer, utcDay } from './practiceStore'
+import {
+  practiceHistory,
+  refillOffer,
+  utcDay,
+  type RefillOffer,
+} from './practiceStore'
 import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
 import {
   listedKeys,
@@ -73,6 +78,10 @@ async function cursorClock(
  *   own limits hold one more. The phone holding `refillKeyId` offers it,
  *   and echoes `refillFor` on that press and its retries. Neither field
  *   signs a tip.
+ * - `refillNew`: the same, for a phone that does not hold `refillKeyId`. Its
+ *   press echoes `refillNew.refillFor` and brings a new device key, the same
+ *   one on a retry. That needs a passkey sign-in of the last ten minutes:
+ *   this session's lasts until `signedInUntil` (ms), null when it has none.
  *
  * Only the signed-in reader's own grants are read; `grantsOn` tells the
  * reader only what their own grant would answer (`PRACTICE_PAUSED` or
@@ -85,15 +94,17 @@ async function practiceStatus(
     account: Doc<'tabAccounts'>
     keys: Array<{ granted?: boolean }>
     practiceCents: number | null
+    sessionId: Id<'authSessions'> | null
+    passphrase: string
   }
-): Promise<{
-  started: boolean
-  grantsOn: boolean
-  grantWaiting: boolean
-  giftCents?: number
-  refillKeyId?: number
-  refillFor?: string
-}> {
+): Promise<
+  {
+    started: boolean
+    grantsOn: boolean
+    grantWaiting: boolean
+    giftCents?: number
+  } & RefillOffer
+> {
   const now = Date.now()
   const grants = await ctx.db
     .query('practiceGrants')
@@ -116,6 +127,8 @@ async function practiceStatus(
           history,
           left: open.practiceCents,
           cfg,
+          sessionId: open.sessionId,
+          passphrase: open.passphrase,
           now,
         })
       : null
@@ -347,6 +360,8 @@ export const session = query({
         account,
         keys,
         practiceCents,
+        sessionId,
+        passphrase: chain.passphrase,
       }),
     }
   },

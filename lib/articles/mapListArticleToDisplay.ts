@@ -28,7 +28,7 @@ export function mapListArticleRowToDisplay(
           id: '',
           name: article.authorName ?? null,
           username: article.authorUsername?.trim() || 'unknown',
-          avatar: article.authorAvatar ?? null,
+          avatar: null,
         },
     tags: (article.tags ?? []).map((tagName, index) => ({
       id: `tag-${index}`,

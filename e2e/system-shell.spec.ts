@@ -749,6 +749,7 @@ test('while a sheet is open the root takes the scrim’s colour for the status b
         scrimPaper: resolve('var(--qt-scrim-paper)'),
       }
     })
+  await expect(page.locator('main h1')).toBeVisible()
   const closed = await colours()
   expect(closed.scrimPaper).not.toBe(closed.paper)
   expect(closed.root).toBe(closed.paper)

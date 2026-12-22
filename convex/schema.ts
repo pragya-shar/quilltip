@@ -808,6 +808,16 @@ export default defineSchema({
     .index('by_article_storage', ['articleId', 'storageId'])
     .index('by_user_storage', ['userId', 'storageId']),
 
+  // The small copy of a profile photo stored before uploads were made small
+  // (#405; lib/photoCopy.ts). One row an account, at most.
+  photoCopies: defineTable({
+    userId: v.id('users'),
+    /** The photo it was made from (`users.avatar`): shown only while the
+     * account still has that photo. */
+    photo: v.string(),
+    storageId: v.id('_storage'),
+  }).index('by_user', ['userId']),
+
   fileUploads: defineTable({
     // Storage reference
     storageId: v.id('_storage'),

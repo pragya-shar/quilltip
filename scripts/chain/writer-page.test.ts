@@ -79,6 +79,7 @@ describe('the writer page read', () => {
     })
     expect(Object.keys(page!.writer).sort()).toEqual([
       'avatar',
+      'avatarSmall',
       'bio',
       'name',
       'payTo',
