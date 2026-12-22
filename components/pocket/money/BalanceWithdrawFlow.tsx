@@ -528,8 +528,8 @@ export function BalanceWithdrawFlow({
       <>
         <p className="qt-add__lead">{words.title}</p>
         <p className="qt-add__body">
-          Your balance can be withdrawn here once it unlocks. Until then it
-          stays safe in your balance, and nothing is sent.
+          The money you added can be withdrawn here once it unlocks. Until then
+          it stays safe in your balance, and nothing is sent.
         </p>
         {closeButton()}
       </>
@@ -726,7 +726,7 @@ export function BalanceWithdrawFlow({
             </>
           ) : (
             <>
-              Approve the withdrawal in your wallet. It sends your balance to{' '}
+              Approve the withdrawal in your wallet. The money you added goes to{' '}
               {address ? whole(address) : 'your wallet'} on {network}.
             </>
           )}
@@ -759,7 +759,7 @@ export function BalanceWithdrawFlow({
             ? ` Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.`
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
-              : ` ${step.nothingSent ? 'Ending the withdrawal' : `Withdrawing ${step.amount ? tokens(step.amount) : 'your balance'}`}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+              : ` ${step.nothingSent ? 'Ending the withdrawal' : `Withdrawing ${step.amount ? tokens(step.amount) : 'the money you added'}`}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close

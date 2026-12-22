@@ -14,6 +14,9 @@
 import { withdrawUnlock, type WithdrawUnlock } from '@/lib/payments/format'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
+import { withdrawAmount } from './withdrawAmount'
+
+export { withdrawAmount }
 
 export type BalanceWithdrawState =
   | { kind: 'loading' }
@@ -47,21 +50,6 @@ export type BalanceWithdrawState =
    * it ends (`WithdrawPending`).
    */
   | { kind: 'ready'; amount: string; stays: string }
-
-/** What `Tab.withdraw` pays: the balance less unspent practice money. */
-export function withdrawAmount(reading: Pick<Reading, 'confirmed' | 'gift'>): {
-  amount: string
-  stays: string
-} {
-  const confirmed = BigInt(reading.confirmed)
-  const gift = BigInt(reading.gift ?? '0')
-  const stays = gift < confirmed ? gift : confirmed
-  const amount = confirmed - stays
-  return {
-    amount: (amount > BigInt(0) ? amount : BigInt(0)).toString(),
-    stays: (stays > BigInt(0) ? stays : BigInt(0)).toString(),
-  }
-}
 
 /**
  * Where the reader's withdrawal stands, from the sheet's own reading (the
@@ -163,7 +151,7 @@ export function withdrawFailureView(
       }
     case 'expired':
       return {
-        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance shows it in a few minutes; check before you try again.',
+        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance will show it, but that can take a while. Check before you try again.',
         action: 'try-again',
       }
     default:

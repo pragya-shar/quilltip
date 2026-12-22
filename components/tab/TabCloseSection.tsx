@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { Check } from 'lucide-react'
 import { PaymentNotice } from '@/components/payments'
 import { TAB_ACTIONS, TAB_CLOSE } from '@/lib/copy/tab'
@@ -12,8 +13,8 @@ import type { LedgerClock } from '@/lib/tab-ui/types'
 
 type TabCloseSectionProps = {
   status: Extract<TabStatusView, { kind: 'open' | 'closing' }>
-  /** Confirmed tab balance, what a withdrawal pays out. */
-  balance: string
+  /** What a withdrawal pays and what stays (`tabWithdrawal`). */
+  withdrawal: { amount: string; stays: string } | null
   clock: LedgerClock | null
   busy: boolean
   onClose: () => void
@@ -27,7 +28,7 @@ type TabCloseSectionProps = {
  */
 export function TabCloseSection({
   status,
-  balance,
+  withdrawal,
   clock,
   busy,
   onClose,
@@ -126,6 +127,7 @@ export function TabCloseSection({
     )
   }
 
+  const nothingOwn = withdrawal?.amount === '0'
   return (
     <section className="tab-section" aria-labelledby="tab-close-title">
       <header>
@@ -149,7 +151,9 @@ export function TabCloseSection({
           <div>
             <strong>
               {status.ready
-                ? TAB_CLOSE.ready
+                ? nothingOwn
+                  ? TAB_CLOSE.unlocked
+                  : TAB_CLOSE.ready
                 : status.overdue
                   ? TAB_CLOSE.unlocksSoon
                   : TAB_CLOSE.unlocks(status.unlocksAround)}
@@ -161,12 +165,16 @@ export function TabCloseSection({
         </li>
       </ol>
       {status.ready ? (
-        BigInt(balance) > BigInt(0) ? (
+        !nothingOwn ? (
           <PaymentNotice
             kind="withdrawal-ready"
-            amount={balance}
+            amount={withdrawal?.amount}
             action={busy ? undefined : { onClick: onWithdraw }}
           />
+        ) : withdrawal.stays !== '0' ? (
+          <p className="tab-subtle">
+            {TAB_CLOSE.practiceOnly} <Link href="/pocket">Pocket</Link>.
+          </p>
         ) : (
           <p className="tab-subtle">{TAB_CLOSE.nothingLeft}</p>
         )

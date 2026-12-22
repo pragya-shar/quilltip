@@ -163,6 +163,10 @@ describe('the server’s own balance, read again as the start is prepared', () =
   })
 
   it('refuses before the wallet: already started, practice money alone, nothing, signed out', () => {
+    // The reader may hold practice money too, which no withdrawal pays.
+    expect(ALREADY_STARTED).toBe(
+      'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.'
+    )
     expect(startRefusal(session('closing', String(20 * XLM), '0'))).toBe(
       ALREADY_STARTED
     )
@@ -196,7 +200,7 @@ describe('a start that stopped', () => {
       action: 'try-again',
     })
     expect(startFailureView({ kind: 'expired' })?.body).toMatch(
-      /^This timed out\. .*check before you try again\.$/
+      /^This timed out\. .*can take a while\. Check before you try again\.$/
     )
     // Declining is the reader's choice: no message.
     expect(startFailureView({ kind: 'cancelled' })).toBeNull()

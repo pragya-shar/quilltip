@@ -99,7 +99,7 @@ export const WALLET_WORDS = {
     `If you no longer have ${shortAddress(address)}, those articles cannot take tips again for now.`,
   /** A withdrawal of the balance is under way: no change until it ends. */
   closing: (address: string) =>
-    `Your balance is being withdrawn to ${shortAddress(address)}. You can change your wallet once that withdrawal is done.`,
+    `A withdrawal of your balance to ${shortAddress(address)} is under way. You can change your wallet once it ends.`,
   choose: 'Choose a wallet',
   chooseAnother: 'Choose another wallet',
   pickerTitle: (network: string) => `Confirm a ${network} wallet`,

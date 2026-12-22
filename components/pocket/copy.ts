@@ -200,8 +200,12 @@ export const recordHref = (hash: string) =>
   `https://stellar.expert/explorer/testnet/tx/${hash}`
 
 /** The figure's label while a balance is being withdrawn: it cannot be
- * tipped, it comes back to the reader. */
+ * tipped, it comes back to the reader. `closingLabel` picks it. */
 export const CLOSING_LABEL = 'Comes back to you'
+
+/** The same figure when practice money is in it, which does not come back
+ * (`practiceStaysBehind`): only where the money is. */
+export const CLOSING_PRACTICE_LABEL = 'In your balance'
 
 export type ClosingWords = {
   /** `day`: unlocks around a day; `soon`: that day has passed; `unlocked`;
@@ -228,14 +232,14 @@ export const BALANCE_END_WITHDRAWAL_LABEL = 'End the withdrawal'
 export const START_WITHDRAWAL_LABEL = 'Start a withdrawal'
 
 /** In place of that control while a start this tab sent is not in the
- * balance read yet: Stellar testnet answers in seconds, the balance follows
- * a minute or more later. True whatever the network answered. */
+ * balance read yet, and this page knows no answer from the network. No time
+ * is named: how long the balance takes to follow is not known. */
 export const START_SENT_NOTE =
-  'You asked to start a withdrawal. If it went through, your balance shows it in a few minutes.'
+  'You asked to start a withdrawal, and this page has no answer from Stellar testnet yet. If it went through, your balance will show it.'
 
 /** The same, once Stellar testnet confirmed the start. */
 export const START_CONFIRMED_NOTE =
-  'Your withdrawal started on Stellar testnet. Your balance shows it in a few minutes.'
+  'Your withdrawal started on Stellar testnet. Your balance is updating.'
 
 /** Its control: the same sheet, which follows the request already sent and
  * never asks the wallet again. */
@@ -271,10 +275,33 @@ export function unlockedLeft(
   return (balance.available?.cents ?? 0) > 0 ? 'own' : 'nothing'
 }
 
+/**
+ * Whether practice money stays behind when the reader's own money is
+ * withdrawn: the contract pays the balance less the practice money. Also
+ * true when practice money started and the server does not say how much is
+ * left, as on the review of Add money (`withdrawalReady`,
+ * lib/addMoney/withdrawalReady.ts).
+ */
+export function practiceStaysBehind(
+  balance: Pick<BalanceView, 'holds' | 'practice' | 'practiceLeft'>
+): boolean {
+  if (balance.holds !== 'own') return true
+  return balance.practice?.started === true && !balance.practiceLeft
+}
+
+/** The label over a closing balance's figure, which is the whole balance. */
+export const closingLabel = (
+  balance: Pick<BalanceView, 'holds' | 'practice' | 'practiceLeft'>
+): string =>
+  practiceStaysBehind(balance) ? CLOSING_PRACTICE_LABEL : CLOSING_LABEL
+
 /** Who this balance belongs to, for the words a closing balance gets. */
 export type ClosingReader = {
   /** What an unlocked balance has to withdraw (`unlockedLeft`). */
   left?: 'own' | 'practice' | 'nothing'
+  /** Practice money stays behind (`practiceStaysBehind`): the words then name the
+   * money the reader added, never the whole balance. */
+  practiceStays?: boolean
   /** The reader can add money now (`addMoneyWay` is `add`): only then do
    * the words say that adding money cancels the withdrawal. */
   canAdd?: boolean
@@ -303,6 +330,7 @@ export function closingWords(
 ): ClosingWords {
   const {
     left = 'own',
+    practiceStays = false,
     canAdd = true,
     passkey = false,
     grantsOn = false,
@@ -324,7 +352,7 @@ export function closingWords(
                     ? ' Until it ends, no new practice money can reach your balance.'
                     : ''
               }`
-            : `Your balance can now be withdrawn to your wallet. Tipping stays paused.${cancels}`,
+            : `${practiceStays ? 'The money you added' : 'Your balance'} can now be withdrawn to your wallet. Tipping stays paused.${cancels}`,
     }
   if (closing?.overdue)
     return {

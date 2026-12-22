@@ -22,12 +22,13 @@ import { QuickTipsSection } from './money/QuickTipsSection'
 import {
   BALANCE_END_WITHDRAWAL_LABEL,
   BALANCE_WITHDRAW_LABEL,
-  CLOSING_LABEL,
+  closingLabel,
   START_CONFIRMED_NOTE,
   START_SENT_LABEL,
   START_SENT_NOTE,
   START_WITHDRAWAL_LABEL,
   closingWords,
+  practiceStaysBehind,
   unlockedLeft,
 } from './copy'
 import type { BalanceView } from '@/lib/pocket/types'
@@ -146,6 +147,7 @@ export function SpendableSection({
     balance.status === 'closing'
       ? closingWords(balance.closing, {
           left,
+          practiceStays: practiceStaysBehind(balance),
           canAdd: way === 'add',
           passkey: passkey === true,
           grantsOn: balance.practice?.grantsOn === true,
@@ -168,31 +170,28 @@ export function SpendableSection({
     balance.practiceLeft.cents > 0
       ? balance.practiceLeft
       : null
+  // Practice money does not come back: the label then says where it is.
+  const figureLabel = closing ? closingLabel(balance) : 'Ready to tip'
   const figure = tokenFigure ? (
     <span className="qt-money qt-pocket__token-balance" data-size="m">
       <span className="qt-pocket__token-figure">
         {source.format.token(tokenFigure)}
       </span>
-      <span className="qt-money__label">
-        {closing ? CLOSING_LABEL : 'Ready to tip'}
-      </span>
+      <span className="qt-money__label">{figureLabel}</span>
     </span>
   ) : (
     <MoneyFigure
       value={available}
       status={status}
       size={compact ? 'm' : 'xl'}
-      label={closing ? CLOSING_LABEL : 'Ready to tip'}
+      label={figureLabel}
       unavailableText={
         noPrice ? 'Dollar value not known' : 'Not available right now'
       }
     />
   )
   return (
-    <section
-      className="qt-pocket__spend"
-      aria-label={closing ? CLOSING_LABEL : 'Ready to tip'}
-    >
+    <section className="qt-pocket__spend" aria-label={figureLabel}>
       {exactBehind ? (
         // A converted figure, or a passkey account's figure with no price,
         // is a button: it opens the exact token amount with an explanation.
