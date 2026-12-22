@@ -672,15 +672,17 @@ for (const { width, height, text } of [
       )
       await page.setViewportSize({ width, height })
       await open(page, '&wallet=connected')
+      // The line is chosen first: at 200% its paragraph is taller than the
+      // view, so its middle can sit above the screen.
+      if (line) await tapLine(page, LINES.pesos)
       await page.evaluate((text) => {
         document.documentElement.style.fontSize = `${text}%`
       }, text)
-      if (line) await tapLine(page, LINES.pesos)
       const label = line ? 'Tip line $1 from wallet' : 'Tip $1 from wallet'
       await expect(action(page)).toHaveText(label)
-      const pressed = await dock(page).boundingBox()
+      const pressed = await stillBox(page, dock(page))
       const chosen = page.locator('.qt-read__tick[data-kind="chosen"]')
-      const chosenAt = line ? await chosen.boundingBox() : null
+      const chosenAt = line ? await stillBox(page, chosen) : null
       await page.evaluate(() => {
         ;(window as unknown as { __walletTip: Steer }).__walletTip = {
           next: 'fee',
@@ -702,12 +704,24 @@ for (const { width, height, text } of [
       // The sentence is whole, nothing runs off the screen, and the button
       // is in reach.
       const shown = await reason(page).evaluate((el) => {
-        const text = el.querySelector('span')!
+        const span = el.querySelector('span')!
+        const words = document.createRange()
+        words.selectNodeContents(span)
+        const text = words.getBoundingClientRect()
+        const bar = el.closest('.qt-read__dock')!.getBoundingClientRect()
+        const button = el
+          .closest('.qt-read__wallet-tip')!
+          .querySelector('[data-wallet-tip-action]')!
+          .getBoundingClientRect()
         const box = el.getBoundingClientRect()
         return {
-          cut:
-            text.scrollWidth > text.clientWidth + 1 ||
-            text.scrollHeight > text.clientHeight + 1,
+          // Every word inside the bar, above the button, on the screen.
+          whole:
+            span.scrollWidth <= span.clientWidth + 1 &&
+            text.top >= bar.top - 0.5 &&
+            text.bottom <= button.top + 0.5 &&
+            text.left >= -0.5 &&
+            text.right <= document.documentElement.clientWidth + 0.5,
           sideways:
             document.documentElement.scrollWidth >
             document.documentElement.clientWidth,
@@ -715,7 +729,7 @@ for (const { width, height, text } of [
           bottom: box.bottom,
         }
       })
-      expect(shown.cut).toBe(false)
+      expect(shown.whole).toBe(true)
       expect(shown.sideways).toBe(false)
       await fitsWidth(dock(page))
       const button = (await action(page).boundingBox())!
@@ -750,7 +764,7 @@ for (const { width, height, text } of [
       await expect(action(page)).toHaveText(label)
       await expect(reason(page)).toHaveCount(0)
       // The same line stays chosen; none is chosen for the article.
-      if (line) expect(await chosen.boundingBox()).toEqual(chosenAt)
+      if (line) expect(await stillBox(page, chosen)).toEqual(chosenAt)
       else await expect(chosen).toHaveCount(0)
       expect(
         await page.evaluate(() =>
