@@ -216,6 +216,34 @@ export function scenario(
 }
 
 /**
+ * One tip of this many cents that arrived, on each side: sent by the reader,
+ * and to the writer, whose earnings are its share and nothing else.
+ */
+export function oneTip(v: FixtureViews, cents: number): FixtureViews {
+  const share = Math.round(cents * 975) / 1000
+  const tip = (i: ActivityItem): ActivityItem => ({
+    ...i,
+    amount: money(cents),
+    net: money(share),
+    paid: money(cents),
+    paidNet: money(share),
+    fee: money(Math.round(cents * 25) / 1000),
+    exact: { token: 'XLM', gross: baseUnits(cents), net: baseUnits(share) },
+  })
+  return {
+    ...v,
+    earnings: {
+      ...v.earnings,
+      available: money(share),
+      total: money(share),
+      exact: { token: 'XLM', available: baseUnits(share), collected: '0' },
+    },
+    reader: { ...v.reader, items: v.reader.items.slice(0, 1).map(tip) },
+    writer: { ...v.writer, items: v.writer.items.slice(0, 1).map(tip) },
+  }
+}
+
+/**
  * One 10¢ tip of the reader's as the server lists it, arrived (with its
  * public record) or sent. For up to an hour after it settles, a confirmed
  * payment shows as sent until its index evidence is there, so the same tip

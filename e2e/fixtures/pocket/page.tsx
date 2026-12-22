@@ -32,6 +32,7 @@ import {
   SCENARIOS,
   elsewhereTip,
   liveTip,
+  oneTip,
   exactCents,
   scenario,
   tokenAmount,
@@ -59,7 +60,10 @@ import { holdReceipts } from './convex-react'
 //   ?scenario=  one of SCENARIOS (default ready)
 //   ?role=      both (default), reader, writer
 //   ?auth=      signed-in (default), signed-out, loading
+//   ?cents=     one tip of this many cents on each side, arrived, and
+//               earnings of its share
 //   ?withdraw=  a withdrawal state or transition (./withdrawal)
+//   ?ready=     with ?withdraw=long: the amount ready, in base units
 //   ?act=       add, add-fail: a stand-in money act. The Add money sheet
 //               uses the emulated wallet and network.
 //   ?paged      lists come in pages of two ("Show more")
@@ -163,7 +167,10 @@ const NOW = Date.now()
 // `?writer-converted`: the money layer marks the writer's figures as
 // converted at today's price: two decimals and the flag; the figure adds
 // the approximate mark.
-const base = scenario(name, NOW, role)
+const cents = Number(params.get('cents'))
+const base = cents
+  ? oneTip(scenario(name, NOW, role), cents)
+  : scenario(name, NOW, role)
 // `?writer=`: as the server names a tip's writer (convex/activity.ts).
 const writerName = params.get('writer') ?? 'Wen Hsu'
 if (params.has('writer'))

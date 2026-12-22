@@ -64,7 +64,8 @@ export function withdrawalFixture(
     mismatch: ready,
     long: {
       ...ready,
-      amountBaseUnits: '12345678901234567890123456789012345678',
+      amountBaseUnits:
+        params.get('ready') ?? '12345678901234567890123456789012345678',
     },
     'request-fails': ready,
     sending: state('sending', { jobId }),
