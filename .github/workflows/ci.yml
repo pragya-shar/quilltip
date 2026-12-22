@@ -815,11 +815,14 @@ jobs:
   # checks that fallback; WebKit on macOS has WebAuthn, as Safari does.
   # The arm64 image, not Intel: on the Intel image this job took about twice
   # as long and failed its first attempt about eight times as often, its
-  # backend running functions past their 1 s limit. About one arm64 job in
-  # ten gets no runner and is cancelled with no step run; rerun it.
+  # backend running functions past their 1 s limit. An arm64 job can get no
+  # runner and be cancelled with no step run; rerun it.
+  # The macOS 15 image, not 26: on 22 December 2026 the arm64 macOS 26 image
+  # gave this job no runner five times in a row, while two jobs for macOS 15
+  # started within seconds. The same cases pass on both images.
   e2e-auth-webkit:
     name: Playwright (local auth, WebKit passkeys)
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     permissions:
       contents: read
