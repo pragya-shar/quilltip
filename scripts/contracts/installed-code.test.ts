@@ -9,20 +9,44 @@ import { compare, run, splitMetadata } from './installed-code'
 import { codeKey, instanceKey, sha256 } from './upgrade-v2/chain'
 import { FakeLedger, NFT, wasmWith } from './upgrade-v2/fake-ledger'
 
-/** A custom section, with its size in as many bytes as it needs. */
-function section(name: string, body: Buffer): Buffer {
-  const content = Buffer.concat([
-    Buffer.from([name.length]),
-    Buffer.from(name),
-    body,
-  ])
+/** A section, with its size in as many bytes as it needs. */
+function numbered(id: number, content: Buffer): Buffer {
   const size: number[] = []
   for (let left = content.length; ; left >>= 7) {
     size.push((left & 0x7f) | (left > 0x7f ? 0x80 : 0))
     if (left <= 0x7f) break
   }
-  return Buffer.concat([Buffer.from([0, ...size]), content])
+  return Buffer.concat([Buffer.from([id, ...size]), content])
 }
+
+const named = (name: string) =>
+  Buffer.concat([Buffer.from([name.length]), Buffer.from(name)])
+
+/** A custom section. */
+const section = (name: string, body: Buffer) =>
+  numbered(0, Buffer.concat([named(name), body]))
+
+/** Empty functions exported under these names, or a memory in their place. */
+const exporting = (names: string[], kind: 'function' | 'memory' = 'function') =>
+  Buffer.concat([
+    numbered(1, Buffer.from([1, 0x60, 0, 0])),
+    numbered(3, Buffer.from([names.length, ...names.map(() => 0)])),
+    numbered(5, Buffer.from([1, 0, 0])),
+    numbered(
+      7,
+      Buffer.concat([
+        Buffer.from([names.length]),
+        ...names.flatMap((name, i) => [
+          named(name),
+          Buffer.from(kind === 'function' ? [0, i] : [2, 0]),
+        ]),
+      ])
+    ),
+    numbered(
+      10,
+      Buffer.from([names.length, ...names.flatMap(() => [2, 0, 11])])
+    ),
+  ])
 
 const text = (value: string) =>
   Buffer.concat([
@@ -49,6 +73,8 @@ const withCommit = (wasm: Uint8Array, commit: string) =>
 const INSTALLED_TAB = readFileSync(
   join(__dirname, 'fixtures/tab_testnet_4bad87d0.wasm')
 )
+
+const CHECKED = ['deposit_checked', 'open_session_checked']
 
 /** The interface entries of the two functions in the reviewed build. */
 const DEPOSIT_CHECKED = Buffer.from(
@@ -77,10 +103,11 @@ function without(what: 'input' | 'result', entry: Buffer): Buffer {
   )
 }
 
-/** The installed Tab's interface with these functions added. */
-const tabWith = (...added: Buffer[]) =>
+/** The installed Tab's interface with these functions added, over `code`. */
+const tabWith = (added: Buffer[], code = exporting(CHECKED)) =>
   Buffer.concat([
     Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]),
+    code,
     section(
       'contractspecv0',
       Buffer.concat([
@@ -265,7 +292,7 @@ describe('the command', () => {
 
     it('reads the functions of the installed Tab, not of the build', async () => {
       install(INSTALLED_TAB)
-      const built = tabWith(DEPOSIT_CHECKED, OPEN_SESSION_CHECKED)
+      const built = tabWith([DEPOSIT_CHECKED, OPEN_SESSION_CHECKED])
       expect(await checkTab(built, ...FOR)).toBe(1)
       expect(lines).toContain(
         'only in the build: function deposit_checked, function open_session_checked'
@@ -274,16 +301,16 @@ describe('the command', () => {
     })
 
     it('passes when the build is installed and has both functions', async () => {
-      const wasm = tabWith(DEPOSIT_CHECKED, OPEN_SESSION_CHECKED)
+      const wasm = tabWith([DEPOSIT_CHECKED, OPEN_SESSION_CHECKED])
       install(wasm)
       expect(await checkTab(wasm, ...FOR)).toBe(0)
       expect(lines.at(-1)).toBe(
-        'checked-funding: testnet has deposit_checked and open_session_checked as reviewed.'
+        'checked-funding: the installed contract exports deposit_checked and open_session_checked as reviewed.'
       )
     })
 
     it('fails when both functions are installed from another build', async () => {
-      const wasm = tabWith(DEPOSIT_CHECKED, OPEN_SESSION_CHECKED)
+      const wasm = tabWith([DEPOSIT_CHECKED, OPEN_SESSION_CHECKED])
       install(withCommit(wasm, A))
       expect(await checkTab(withCommit(wasm, B), ...FOR)).toBe(1)
       expect(lines.at(-2)).toMatch(/^OTHER BUILD/)
@@ -301,13 +328,33 @@ describe('the command', () => {
         [DEPOSIT_CHECKED, without('result', OPEN_SESSION_CHECKED)],
       ],
     ])('fails when %s', async (reason, functions) => {
-      const wasm = tabWith(...functions)
+      const wasm = tabWith(functions)
       install(wasm)
       expect(await checkTab(wasm, ...FOR)).toBe(1)
       expect(lines.at(-1)).toBe(
         `NOT READY for checked-funding on testnet: ${reason}.`
       )
     })
+
+    it.each([
+      ['neither', exporting([]), CHECKED],
+      ['a memory for each', exporting(CHECKED, 'memory'), CHECKED],
+      ['only the first', exporting(CHECKED.slice(0, 1)), CHECKED.slice(1)],
+      ['only the second', exporting(CHECKED.slice(1)), CHECKED.slice(0, 1)],
+    ])(
+      'fails when both are declared and the code exports %s',
+      async (_, code, absent) => {
+        const wasm = tabWith([DEPOSIT_CHECKED, OPEN_SESSION_CHECKED], code)
+        install(wasm)
+        expect(await checkTab(wasm, ...FOR)).toBe(1)
+        expect(lines.slice(-2)).toEqual([
+          'IDENTICAL: testnet runs this build.',
+          `NOT READY for checked-funding on testnet: ${absent
+            .map((fn) => `${fn} is declared but not exported`)
+            .join(', ')}.`,
+        ])
+      }
+    )
   })
 
   it('only reads', async () => {

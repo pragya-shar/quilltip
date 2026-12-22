@@ -187,19 +187,29 @@ function signatureOf(spec: sdkContract.Spec, fn: string): string {
   return `(${inputsOf(spec, fn)})${returned.join('')}`
 }
 
-/** What the installed code lacks of these functions. */
+/**
+ * What the installed code lacks of these functions. The interface is a
+ * description beside the code, so the code must export each function too.
+ */
 export function missingFor(
   functions: Record<string, string>,
   wasm: Uint8Array
 ): string[] {
   const spec = sdkContract.Spec.fromWasm(wasm)
-  const installed = new Set(spec.funcs().map((fn) => fn.name.toString()))
+  const declared = new Set(spec.funcs().map((fn) => fn.name.toString()))
+  const exported = new Set(
+    WebAssembly.Module.exports(new WebAssembly.Module(Buffer.from(wasm)))
+      .filter(({ kind }) => kind === 'function')
+      .map(({ name }) => name)
+  )
   return Object.entries(functions).flatMap(([fn, reviewed]) =>
-    !installed.has(fn)
+    !declared.has(fn)
       ? [`${fn} is missing`]
       : signatureOf(spec, fn) !== reviewed
         ? [`${fn} has another signature`]
-        : []
+        : !exported.has(fn)
+          ? [`${fn} is declared but not exported`]
+          : []
   )
 }
 
@@ -325,7 +335,7 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
       log(
         missing.length > 0
           ? `NOT READY for ${values.for} on testnet: ${missing.join(', ')}.`
-          : `${values.for}: testnet has ${Object.keys(feature.functions).join(' and ')} as reviewed.`
+          : `${values.for}: the installed contract exports ${Object.keys(feature.functions).join(' and ')} as reviewed.`
       )
     return result.verdict === 'identical' && missing.length === 0 ? 0 : 1
   } catch (error) {

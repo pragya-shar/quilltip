@@ -335,9 +335,10 @@ new code. Check those separately.
 
 Keep `CHECKED_TAB_FUNDING` absent until all of these are true:
 
-1. The command exits 0 for the feature. It then has found the reviewed
-   `deposit_checked` and `open_session_checked` in the installed Tab, with the
-   reviewed signatures, and the installed bytes are those of the build:
+1. The command exits 0 for the feature. The installed bytes are then those of
+   the build, and the installed Tab declares and exports `deposit_checked` and
+   `open_session_checked` with the reviewed signatures. The line about the
+   functions alone is not enough: it can appear with exit 1.
 
    ```bash
    bun run contracts:installed-code --contract tab --wasm-dir <dir> --for checked-funding
