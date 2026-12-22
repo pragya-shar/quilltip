@@ -305,8 +305,32 @@ test('a press moves nothing under the finger, and toasts and the last line clear
 
   await page.request.post(`/api/hold?run=${run}`)
   const pressed = await tipButton(page).boundingBox()
-  await tipButton(page).tap()
+  // Read in the page, a second after the tip is sending: from here the calls
+  // can take longer on a slow machine than the few seconds after which a tip
+  // still sending rightly gets one more line, with the way to Balance.
+  const [sending] = await Promise.all([
+    page.evaluate(
+      () =>
+        new Promise<{ button: object; docks: number[] }>((done) => {
+          const docks = new Set<number>()
+          let since = 0
+          const look = () => {
+            const dock = document.querySelector('.qt-read__dock')!
+            const button = dock.querySelector('button.qt-tip__button')!
+            docks.add(dock.getBoundingClientRect().y)
+            if (!since && button.closest('[data-phase="sending"]'))
+              since = performance.now()
+            if (since && performance.now() - since >= 1000) {
+              const { x, y, width, height } = button.getBoundingClientRect()
+              done({ button: { x, y, width, height }, docks: [...docks] })
+            } else requestAnimationFrame(look)
+          }
+          look()
+        })
+    ),
+    tipButton(page).tap(),
+  ])
+  expect(sending.button).toEqual(pressed)
+  expect(sending.docks, 'every place the dock had').toHaveLength(1)
   await expect(tipButton(page)).toHaveAccessibleName('Sending $1')
-  await atRest(page)
-  expect(await tipButton(page).boundingBox()).toEqual(pressed)
 })
