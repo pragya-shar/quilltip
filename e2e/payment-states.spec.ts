@@ -843,7 +843,7 @@ test.describe('details', () => {
         getComputedStyle(document.querySelector('.pay-action')!).backgroundColor
     )
     await expect(withdraw).toBeVisible()
-    await open(page, 'notice-settlement-delayed-writer')
+    await open(page, 'notice-daily-limit')
     const secondary = await page.evaluate(
       () =>
         getComputedStyle(document.querySelector('.pay-action')!).backgroundColor

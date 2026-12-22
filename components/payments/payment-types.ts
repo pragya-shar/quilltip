@@ -95,11 +95,7 @@ export type PaymentNoticeProps = {
   | { kind: 'daily-limit'; action?: NoticeAction }
   | { kind: 'tab-none'; action?: NoticeAction }
   | { kind: 'tab-closing'; action?: NoticeAction }
-  | {
-      kind: 'settlement-delayed'
-      audience: 'reader' | 'writer'
-      action?: NoticeAction
-    }
+  | { kind: 'settlement-delayed'; audience: 'reader' | 'writer' }
   | {
       kind: 'tips-unavailable'
       reason: TipsUnavailableReason

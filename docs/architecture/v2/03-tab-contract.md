@@ -190,7 +190,7 @@ fn settle_own(e: Env, writer: Address, vouchers: Vec<Voucher>) -> SettleSummary
   - `WrongWriter`
   - an invalid acceptance signature (a host trap)
 
-  The writer's client verifies both signatures off-chain before it submits, and the dashboard does this check when it stores a voucher.
+  The writer's client verifies both signatures off-chain before it submits.
 
 - **Purpose:** the countersignature proves that Convex accepted the voucher under its rate and balance rules. A session key used outside the app therefore cannot self-settle to an arbitrary address. This keeps the writers' liveness path without widening the stolen-key exposure ([section 3.5](#35-session-keys)).
 
@@ -358,9 +358,9 @@ root.
 
 **Writer recourse:**
 
-- Convex delivers every accepted, countersigned latest voucher to the writer's dashboard.
-- The dashboard stores it in the writer's browser and offers a JSON download.
-- `settle_own` accepts such a file.
+- The contract accepts a countersigned latest voucher from the writer through `settle_own`.
+- The Convex query `getLatestVouchersForWriter` returns those vouchers to the signed-in writer.
+- **Not built:** no page calls that query, stores a voucher or offers it for download. Until one does, a writer cannot use `settle_own` from Quilltip.
 
 Settlement through `settle_own` does not need the settler to be live. It does
 need the writer to have fetched the voucher while Convex was reachable. This
