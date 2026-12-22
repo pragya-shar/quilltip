@@ -1751,6 +1751,136 @@ test('a first visit with a stored place: the row shows at once, nothing moves', 
   expect(await shift(page)).toBe(0)
 })
 
+test.describe('the way to the volunteer form', () => {
+  const study = (page: Page) =>
+    page.getByRole('link', {
+      name: 'Volunteer for a reading or writing study',
+      exact: true,
+    })
+
+  test('is one plain link after all the reading, the same for everyone', async ({
+    page,
+  }) => {
+    for (const auth of ['signed-out', 'signed-in']) {
+      await page.goto(`/?auth=${auth}`)
+      await hydrated(page)
+      await expect(study(page)).toHaveCount(1)
+      await expect(study(page)).toBeVisible()
+      // The form's own address, with nothing added to it.
+      await expect(study(page)).toHaveAttribute('href', '/contact#volunteer')
+      // After the end line, which comes after every article.
+      const order = await study(page).evaluate((link) => {
+        const after = (node: Element | null) =>
+          !!node &&
+          !!(
+            node.compareDocumentPosition(link) &
+            Node.DOCUMENT_POSITION_FOLLOWING
+          )
+        const today = document.querySelector('.qt-today')!
+        const reading = [
+          ...today.querySelectorAll('article, .qt-today__item, .qt-today__row'),
+        ]
+        return {
+          reading: reading.length > 1 && reading.every(after),
+          end: after(today.querySelector('.qt-today__end > p')),
+        }
+      })
+      expect(order).toEqual({ reading: true, end: true })
+    }
+  })
+
+  test('takes the keyboard, with the usual ring', async ({ page }) => {
+    await page.goto('/')
+    await hydrated(page)
+    // From the last article's link, the next stop is this one.
+    await page
+      .getByRole('region', { name: 'More to read' })
+      .getByRole('link')
+      .last()
+      .focus()
+    // WebKit on a Mac takes Option with Tab to stop at a link.
+    const webkit = page.context().browser()!.browserType().name() === 'webkit'
+    await page.keyboard.press(
+      webkit && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+    )
+    await expect(study(page)).toBeFocused()
+    const ring = await study(page).evaluate((el) => {
+      const { outlineStyle, outlineWidth } = getComputedStyle(el)
+      return { outlineStyle, wide: parseFloat(outlineWidth) >= 2 }
+    })
+    expect(ring).toEqual({ outlineStyle: 'solid', wide: true })
+  })
+
+  // A small phone, the same at 200% text, and phones at 200% page zoom.
+  for (const [width, height, scale] of [
+    [320, 640, 100],
+    [320, 640, 200],
+    [201, 357, 100],
+    [188, 277, 100],
+  ] as const)
+    for (const wide of [false, true])
+      test(`at ${width} x ${height}, ${scale}% text, ${wide ? 'a wide font' : 'its usual font'}: whole, and a full target`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height })
+        await watchShifts(page)
+        await page.goto('/')
+        await hydrated(page)
+        await study(page).scrollIntoViewIfNeeded()
+        expect(await shift(page)).toBe(0)
+        if (scale !== 100)
+          await page.evaluate((scale) => {
+            document.documentElement.style.fontSize = `${scale}%`
+          }, scale)
+        if (wide) await setInAWideFont(page)
+        await study(page).scrollIntoViewIfNeeded()
+        const at = await study(page).evaluate((link) => {
+          const words = document.createRange()
+          words.selectNodeContents(link)
+          const text = words.getBoundingClientRect()
+          const box = link.getBoundingClientRect()
+          const end = document.querySelector('.qt-today__end > p')!
+          const note = document.querySelector('.qt-today__testnet')!
+          return {
+            height: box.height,
+            inside:
+              text.left >= box.left - 0.5 &&
+              text.right <= box.right + 0.5 &&
+              text.top >= box.top - 0.5 &&
+              text.bottom <= box.bottom + 0.5,
+            left: text.left,
+            right: text.right,
+            clear:
+              end.getBoundingClientRect().bottom <= box.top + 0.5 &&
+              box.bottom <= note.getBoundingClientRect().top + 0.5,
+            page: document.documentElement.scrollWidth,
+          }
+        })
+        expect(at.height).toBeGreaterThanOrEqual(44)
+        expect(at).toMatchObject({ inside: true, clear: true })
+        expect(at.left).toBeGreaterThanOrEqual(0)
+        expect(at.right).toBeLessThanOrEqual(width)
+        expect(at.page).toBeLessThanOrEqual(width)
+      })
+
+  test('is not on a page with nothing to read', async ({ page }) => {
+    for (const data of ['empty', 'unreachable']) {
+      await page.goto(`/?data=${data}`)
+      await expect(page.getByText(TESTNET)).toBeVisible()
+      await expect(study(page)).toHaveCount(0)
+    }
+  })
+
+  test.describe('with no script', () => {
+    test.use({ javaScriptEnabled: false })
+    test('is there as a plain link', async ({ page }) => {
+      await page.goto('/')
+      await expect(study(page)).toBeVisible()
+      await expect(study(page)).toHaveAttribute('href', '/contact#volunteer')
+    })
+  })
+})
+
 test('an empty catalogue says so and offers the one way to fill it', async ({
   page,
 }) => {

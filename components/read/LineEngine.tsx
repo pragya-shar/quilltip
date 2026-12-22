@@ -304,6 +304,40 @@ function adoptSharedLine(root: HTMLElement) {
 
 /** Set once a returning line was placed: no landing moves it after. */
 let placedOnReturn = false
+
+const CHOSEN_MARK = 'mark.qt-mark[data-state="chosen"]'
+/**
+ * Brings the returning line back to `top`, its place on the screen as the
+ * reader left. The reading font can arrive just after that, and the text
+ * above then breaks into other lines: the line comes back once more, while
+ * it is `still` the chosen line and the reader has not moved.
+ */
+export function bringBack(
+  root: HTMLElement,
+  line: PaintedSpan,
+  top: number,
+  still: () => boolean
+) {
+  const place = (mark: Element) =>
+    window.scrollBy({
+      top: mark.getBoundingClientRect().top - top,
+      behavior: 'instant',
+    })
+  const textAbove = (mark: Element) =>
+    mark.getBoundingClientRect().top - root.getBoundingClientRect().top
+  const mark = root.querySelector(CHOSEN_MARK)
+  if (!mark) return
+  place(mark)
+  const before = textAbove(mark)
+  void document.fonts?.ready.then(() => {
+    if (!root.isConnected || readerMoved(root) || !still()) return
+    const now = root.querySelector(CHOSEN_MARK)
+    if (!now || Math.abs(textAbove(now) - before) < 1) return
+    place(now)
+    keepInViewSoon(line)
+  })
+}
+
 /** The block at the reading line, for the place tick. */
 function blockAtReadingLine(root: HTMLElement): HTMLElement | null {
   const line = window.innerHeight * READING_LINE
@@ -387,6 +421,8 @@ export function LineEngine({
   }, [])
   const { passage, cursor, clear, choose, selectionMatches } =
     usePassageSelection(body, { onChoose, enabled: !locked })
+  const passageNow = useRef(passage)
+  passageNow.current = passage
   // A line let go is no longer kept above the bar.
   useEffect(() => {
     if (!passage) stopFollowing?.()
@@ -556,14 +592,16 @@ export function LineEngine({
     if (!native && saved && saved.passage === passage) {
       // The engine's own mark is drawn: the server's goes, unseen.
       adoptSharedLine(root)
-      const mark = root.querySelector('mark.qt-mark[data-state="chosen"]')
+      const mark = root.querySelector(CHOSEN_MARK)
       if (mark && !readerMoved(root)) {
         if (saved.top !== null) {
           placedOnReturn = true
-          window.scrollBy({
-            top: mark.getBoundingClientRect().top - saved.top,
-            behavior: 'instant',
-          })
+          bringBack(
+            root,
+            passage,
+            saved.top,
+            () => passageNow.current === passage
+          )
         }
         keepInViewSoon(passage)
       }

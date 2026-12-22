@@ -50,6 +50,8 @@ type Next =
   | 'expire'
   | 'hold'
 
+export type SignIn = 'signed-in' | 'loading' | 'signed-out'
+
 declare global {
   interface Window {
     __claim: {
@@ -59,6 +61,13 @@ declare global {
       serverOn: () => void
       /** Another wallet is linked: the page belongs to another writer. */
       linkOther: () => void
+      /** The page's own sign-in: with it checked or gone, no withdrawal is
+       * read. */
+      signIn: (auth: SignIn) => void
+      /** Signed in, and the account's linked wallet not read yet. */
+      walletUnread: (yes: boolean) => void
+      /** Signed in, and Quilltip's own withdrawal not read yet. */
+      statusUnread: (yes: boolean) => void
     }
   }
 }
@@ -104,6 +113,9 @@ export function claimFixture(input: {
   /** Quilltip's own withdrawal comes on. */
   serverOn: () => void
   linkOther?: () => void
+  signIn?: (auth: SignIn) => void
+  walletUnread?: (yes: boolean) => void
+  statusUnread?: (yes: boolean) => void
 }): ClaimServices {
   const { address, amount } = input
   let connection: WalletConnection | null = params.has('claim-connected')
@@ -125,6 +137,9 @@ export function claimFixture(input: {
     },
     serverOn: input.serverOn,
     linkOther: () => input.linkOther?.(),
+    signIn: (auth) => input.signIn?.(auth),
+    walletUnread: (yes) => input.walletUnread?.(yes),
+    statusUnread: (yes) => input.statusUnread?.(yes),
   }
   const take = (): Next => {
     const next = window.__claim.next

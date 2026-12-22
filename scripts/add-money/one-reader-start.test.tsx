@@ -9,6 +9,7 @@ const sheet: Sheet = {
   name: 'start a withdrawal',
   search: 'connected',
   confirm: START_WITHDRAWAL_CONFIRM,
+  noted: true,
   async element(services, close) {
     const { createElement } = await import('react')
     const { StartWithdrawalFlow } =

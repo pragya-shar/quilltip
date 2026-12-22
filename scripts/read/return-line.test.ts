@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { bringBack } from '@/components/read/LineEngine'
 import {
   clearReturnTop,
   saveReturnTop,
@@ -61,5 +62,76 @@ describe('where the chosen line sat as the reader left', () => {
     expect(intentWaitsFor('/tomas/ledger')).toBe(false)
     expect(takeReturnTop('/tomas/ledger')).toBeNull()
     clearReturnTop()
+  })
+})
+
+describe('the reading font after the line came back', () => {
+  const LINE = { startOffset: 0, endOffset: 7 }
+  /** The line's place in the page, and how far the page is scrolled. */
+  let lineAt = 0
+  let y = 0
+  let fontsIn = () => {}
+
+  beforeEach(() => {
+    lineAt = 900
+    y = 0
+    document.body.innerHTML =
+      '<div id="read-body"><mark class="qt-mark" data-state="chosen">A line.</mark></div>'
+    article().getBoundingClientRect = () => ({ top: -y }) as DOMRect
+    article().querySelector('mark')!.getBoundingClientRect = () =>
+      ({ top: lineAt - y }) as DOMRect
+    window.scrollBy = ((options: ScrollToOptions) => {
+      y += Number(options.top)
+    }) as typeof window.scrollBy
+    const ready = new Promise<void>((resolve) => (fontsIn = resolve))
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { ready },
+    })
+    // The bar's own rule for the line is not part of these cases.
+    vi.stubGlobal('requestAnimationFrame', () => 0)
+  })
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'fonts')
+    vi.unstubAllGlobals()
+  })
+  const article = () => document.getElementById('read-body')!
+  /** The fonts arrive, and the text above the line is taller by `by`. */
+  async function textGrows(by: number) {
+    lineAt += by
+    fontsIn()
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+
+  it('brings the line back once more when the text above it changed', async () => {
+    bringBack(article(), LINE, 424, () => true)
+    expect(lineAt - y).toBe(424)
+    await textGrows(64)
+    expect(lineAt - y).toBe(424)
+  })
+
+  it('leaves the page alone when the text above it did not change', async () => {
+    bringBack(article(), LINE, 424, () => true)
+    // The page has moved for the bar meanwhile.
+    y += 50
+    await textGrows(0)
+    expect(lineAt - y).toBe(374)
+  })
+
+  it('does not bring another line to the place of the one that came back', async () => {
+    let still = true
+    bringBack(article(), LINE, 424, () => still)
+    still = false
+    await textGrows(64)
+    expect(lineAt - y).toBe(488)
+  })
+
+  it('moves nothing once the article has left the page', async () => {
+    const root = article()
+    bringBack(root, LINE, 424, () => true)
+    const before = y
+    root.remove()
+    await textGrows(64)
+    expect(y).toBe(before)
   })
 })

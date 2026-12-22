@@ -243,13 +243,43 @@ const barButton = (page: Page) =>
 /** The receipt in the bar, and the one row it is put away as. */
 const receiptIn = (page: Page) => page.locator('.qt-read__dock .qt-receipt')
 const tippedRow = (page: Page) => page.locator('.qt-read__dock .qt-tipped')
-/** The receipt has risen, and the page has made its room. */
+/**
+ * Waits until nothing in `target` is moving. An animation that is cancelled
+ * has ended too, and another can follow it, so it looks again until none is
+ * left.
+ */
+async function animationsDone(target: Locator) {
+  await target.evaluate(async (el) => {
+    for (;;) {
+      const moving = el
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation.playState !== 'finished')
+      if (moving.length === 0) return
+      await Promise.allSettled(moving.map((animation) => animation.finished))
+    }
+  })
+}
+/**
+ * The receipt has risen, and the page has made its room. Its place is read,
+ * not only its animation: on a busy machine WebKit calls the rise finished
+ * a moment before it draws its end, and until then a control in it still
+ * has its place under the screen.
+ */
 async function receiptAtRest(page: Page) {
-  await receiptIn(page).evaluate((el) =>
-    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-  )
+  await animationsDone(receiptIn(page))
+  await expect
+    .poll(() => receiptOffFoot(page), { intervals: [50] })
+    .toBeLessThan(1)
   await settled(page)
 }
+/** How far the receipt's foot is from the bar's, in px. */
+const receiptOffFoot = (page: Page) =>
+  receiptIn(page).evaluate((el) =>
+    Math.abs(
+      el.getBoundingClientRect().bottom -
+        el.closest('.qt-read__dock')!.getBoundingClientRect().bottom
+    )
+  )
 /** The browser's own text size, from before the first paint. */
 const textSize = (page: Page, scale: number) =>
   page.addInitScript((scale) => {
@@ -339,6 +369,131 @@ test('the article reads in full with its title, byline and end', async ({
   ).toHaveText('Stellar testnet. No cash value.')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
+
+// Titles with words longer than a narrow head's line. Each starts with a
+// short word: Chromium does not hyphenate a word that starts with a capital.
+const LONG_TITLES = [
+  'My grandmother’s kitchen',
+  'The responsibility of remembering',
+  'Our neighbourhood photographers',
+]
+
+/** Whether the engine hyphenates English here: a long word in a box far
+ * narrower than it, with hyphenation on and no other break, takes more than
+ * one line only if the engine breaks it at a syllable. Linux Chromium may
+ * have no hyphenation list. */
+const hyphenates = (page: Page, word = 'responsibility') =>
+  page.evaluate((word) => {
+    const probe = document.createElement('span')
+    probe.textContent = word
+    probe.style.cssText =
+      'display: inline-block; width: 4ch; hyphens: auto; -webkit-hyphens: auto; overflow-wrap: normal; word-break: normal; position: absolute; visibility: hidden;'
+    document.querySelector('.qt-read__head')!.append(probe)
+    const words = document.createRange()
+    words.selectNodeContents(probe)
+    const lines = new Set(
+      [...words.getClientRects()].map((line) => Math.round(line.top))
+    ).size
+    probe.remove()
+    return lines > 1
+  }, word)
+
+/** The words of the title broken inside with no hyphen, as "grandmo|ther's".
+ * A copy of the title with no emergency break (only a break at a syllable,
+ * where hyphenation is on) is laid out at the same width: a word the title
+ * breaks at a letter where the copy does not was broken with no hyphen. */
+const brokenWithoutHyphen = (page: Page) =>
+  page.locator('.qt-read__head h1').evaluate((title) => {
+    const copy = title.cloneNode(true) as HTMLElement
+    copy.removeAttribute('id')
+    copy.style.cssText = `overflow-wrap: normal; word-break: normal; width: ${title.clientWidth}px; position: absolute; visibility: hidden; inset-block-start: 0; inset-inline-start: 0;`
+    title.after(copy)
+    const breaks = (text: Node, from: number, to: number) => {
+      const at: number[] = []
+      let last: number | null = null
+      for (let i = from; i < to; i++) {
+        const letter = document.createRange()
+        letter.setStart(text, i)
+        letter.setEnd(text, i + 1)
+        const top = letter.getClientRects()[0]?.top
+        if (top === undefined) continue
+        if (last !== null && Math.round(top) > Math.round(last)) at.push(i)
+        last = top
+      }
+      return at
+    }
+    const text = title.textContent!
+    const found: string[] = []
+    for (const word of text.matchAll(/\S+/g)) {
+      const start = word.index!
+      const end = start + word[0].length
+      const own = breaks(title.firstChild!, start, end)
+      const syllables = breaks(copy.firstChild!, start, end)
+      for (const at of own)
+        if (!syllables.includes(at))
+          found.push(`${text.slice(start, at)}|${text.slice(at, end)}`)
+    }
+    copy.remove()
+    return found
+  })
+
+// A narrow head (Page Zoom 200% on a phone, or 200% text) breaks a long word
+// of the title only at a syllable, with a hyphen, where the engine
+// hyphenates. The title stays one text: no soft hyphen is added to it.
+for (const [width, height, text] of [
+  [201, 357, '100%'],
+  [320, 568, '200%'],
+] as const)
+  test(`a narrow title, ${width} by ${height} at ${text} text: a long word breaks only at a syllable, with a hyphen, and the title stays one text`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    await page.addInitScript((size) => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = size
+      })
+    }, text)
+    await page.route(VIDEO_HOST, (route) => route.abort())
+    let canHyphenate: boolean | null = null
+    const words: Record<string, string[]> = {}
+    const notHyphenated: string[] = []
+    for (const title of LONG_TITLES) {
+      await page.goto(
+        `${ARTICLE_PATH}?run=${run}&title=${encodeURIComponent(title)}`
+      )
+      const heading = page.getByRole('heading', { level: 1 })
+      await expect(heading).toHaveAccessibleName(title)
+      expect(await heading.textContent()).toBe(title)
+      await page.evaluate(() => document.fonts.ready)
+      canHyphenate ??= await hyphenates(page)
+      words[title] = []
+      for (const broken of await brokenWithoutHyphen(page)) {
+        // An engine may hyphenate English but not this word: Chromium on
+        // Linux leaves one with an apostrophe whole ("grandmother’s"), so
+        // it breaks where it must.
+        if (canHyphenate && !(await hyphenates(page, broken.replace('|', ''))))
+          notHyphenated.push(broken)
+        else words[title].push(broken)
+      }
+    }
+    if (!canHyphenate) {
+      // No hyphenation list in this engine: a long word can only break
+      // where it must, and the rule is not checked here.
+      info.annotations.push({
+        type: 'not checked',
+        description: `this engine does not hyphenate English; words broken where they must: ${JSON.stringify(words)}`,
+      })
+      return
+    }
+    if (notHyphenated.length)
+      info.annotations.push({
+        type: 'not checked',
+        description: `this engine does not hyphenate these words, broken where they must: ${JSON.stringify(notHyphenated)}`,
+      })
+    expect(words).toEqual(
+      Object.fromEntries(LONG_TITLES.map((title) => [title, []]))
+    )
+  })
 
 test('the embedded video is a fixed, sandboxed no-cookie frame', async ({
   page,
@@ -500,6 +655,41 @@ test('a tip on a line is sent once, keeps the line in view, and its receipt rise
     LINES.gate,
     LINES.quote,
   ])
+})
+
+test('Tab while the receipt is still rising takes its first button, and the page stays where it was', async ({
+  page,
+}) => {
+  await open(page)
+  // A rise slow enough to press Tab in, as a busy phone draws it.
+  await page.addStyleTag({
+    content: ':root { --qt-dur-sheet: 20s !important; }',
+  })
+  await tapLine(page, 'person next to')
+  await press(page, tipButton(page))
+  const receipt = receiptIn(page)
+  await expect(receipt.getByRole('heading')).toBeFocused()
+  await settled(page)
+  const stood = await page.evaluate(() => Math.round(scrollY))
+  const share = receipt.getByRole('button', { name: 'Share this line' })
+  expect(
+    await share.evaluate(
+      (el) => el.getBoundingClientRect().bottom > window.innerHeight
+    ),
+    'the button is still below the screen'
+  ).toBe(true)
+  for (const button of [
+    share,
+    receipt.getByRole('button', { name: /Follow Tomás/ }),
+  ]) {
+    await page.keyboard.press(tabKey(page))
+    await expect(button).toBeFocused()
+    await settled(page)
+    expect(await page.evaluate(() => Math.round(scrollY))).toBe(stood)
+    // The receipt took its place at once: the button is seen whole.
+    expect(await receiptOffFoot(page)).toBeLessThan(1)
+    await expect(button).toBeInViewport({ ratio: 1 })
+  }
 })
 
 test('the amounts stand in the bar: one tap chooses, none sends, and the press sends the one shown', async ({
@@ -912,9 +1102,7 @@ test.describe('Follow on the receipt', () => {
   const toastCovers = async (page: Page) => {
     const toast = page.locator('.qt-toast')
     await expect(toast).toBeVisible()
-    await toast.evaluate((el) =>
-      Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-    )
+    await animationsDone(toast)
     return page.evaluate(() => {
       const toast = document.querySelector('.qt-toast')!.getBoundingClientRect()
       const under = [
@@ -1353,9 +1541,7 @@ for (const [font, wideFont] of FONTS)
     if (wideFont) await setInAWideFont(page)
     for (const view of SHEET_HEAD_VIEWS) {
       await showSheetHeadView(page, view)
-      await sheet.evaluate((el) =>
-        Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-      )
+      await animationsDone(sheet)
       expect
         .soft(
           await sheetHeadFaults(sheet),
@@ -4471,14 +4657,84 @@ test('back from sign-in, the line is chosen again where the reader left it', asy
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
   )
-  await settled(page)
-  // The line comes back; the reader's saved place does not move the page.
-  expect(
-    Math.abs((await lineTop()) - before.top),
-    `y ${before.y}`
-  ).toBeLessThanOrEqual(2)
+  // The line comes back to where it was. Its place is set a few frames after
+  // its mark, so a page that stands still for a moment can still be on its
+  // way: wait for the place itself.
+  const moved = async () => Math.abs((await lineTop()) - before.top)
+  await expect.poll(moved, { message: `y ${before.y}` }).toBeLessThanOrEqual(2)
+  // And it stays: the reader's saved place does not move the page.
+  await scrollQuiet(page)
+  expect(await moved(), `y ${before.y}`).toBeLessThanOrEqual(2)
   expect((await server(page)).requests).toBe(0)
 })
+
+for (const scrolled of [false, true])
+  test(`back from sign-in, a late reading font ${scrolled ? 'does not take back a reader who has scrolled' : 'leaves the line where the reader left it'}`, async ({
+    page,
+  }) => {
+    test.skip(
+      !touch(page),
+      'On a wide page this text breaks alike in both fonts'
+    )
+    await open(page, '&pay=signed-out&offer=high')
+    await tapLine(page, 'person next to')
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.gate
+    )
+    await placeHeld(page)
+    const line = () =>
+      page.evaluate(() => ({
+        top: document
+          .querySelector('mark.qt-mark[data-state="chosen"]')!
+          .getBoundingClientRect().top,
+        text: document.getElementById('read-body')!.getBoundingClientRect()
+          .height,
+      }))
+    const before = await line()
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('link', { name: 'Tip this line $1', exact: true })
+    )
+    await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+    await signedIn(page)
+    // On the return the fonts wait, and the text takes them whenever they
+    // come, so that they always come after the line has been placed.
+    let send = () => {}
+    const held = new Promise<void>((resolve) => (send = resolve))
+    await page.route('**/fonts/**', async (route) => {
+      await held
+      await route.continue()
+    })
+    await page.route('**/*.css', async (route) => {
+      const response = await route.fetch()
+      const css = await response.text()
+      await route.fulfill({
+        response,
+        body: css.replaceAll('font-display: optional', 'font-display: swap'),
+      })
+    })
+    await page.goto(`${ARTICLE_PATH}?run=${run}`, { waitUntil: 'commit' })
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.gate
+    )
+    const moved = async () => Math.abs((await line()).top - before.top)
+    await expect.poll(moved).toBeLessThanOrEqual(2)
+    if (scrolled) {
+      await page.keyboard.press('PageDown')
+      await scrollQuiet(page)
+      expect(await moved()).toBeGreaterThan(200)
+    }
+    const early = await line()
+    // The fonts come, and the text breaks into other lines.
+    send()
+    await expect.poll(async () => (await line()).text).not.toBe(early.text)
+    if (!scrolled) await expect.poll(moved).toBeLessThanOrEqual(2)
+    await scrollQuiet(page)
+    if (scrolled) expect(await moved()).toBeGreaterThan(200)
+    else expect(await moved()).toBeLessThanOrEqual(2)
+  })
 
 test('back from sign-in, a reader who scrolled before the lines arrived stays where they are', async ({
   page,

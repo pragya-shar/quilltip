@@ -1622,6 +1622,23 @@ test.describe('turning quick tips off', () => {
 test.describe('two readers in one browser', () => {
   const another = (page: Page) =>
     page.evaluate(() => window.__chain.move(0, 'other'))
+  const signedOut = (page: Page, yes: boolean) =>
+    page.evaluate((out) => window.__chain.signedOut(out), yes)
+  const line = (page: Page) =>
+    sheet(page).locator('.qt-add__content').getByRole('status')
+  /** One line, Sign in back to this page, and Close: no amount, no wallet. */
+  const saysSignedOut = async (page: Page, words: string) => {
+    await expect(line(page)).toHaveText(words)
+    const content = sheet(page).locator('.qt-add__content')
+    await expect(content.getByRole('link')).toHaveText(['Sign in'])
+    await expect(content.getByRole('link')).toHaveAttribute(
+      'href',
+      '/login?returnTo=%2Fbalance'
+    )
+    await expect(content.getByRole('button')).toHaveText(['Close'])
+    await expect(content).not.toContainText(/GABC|\$10|XLM/)
+    expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+  }
   const sheets = [
     {
       name: 'add money',
@@ -1704,6 +1721,75 @@ test.describe('two readers in one browser', () => {
       else await expect(sheet(page)).not.toContainText('GABC')
       await expect(page.getByText(/\badded\b/i)).toHaveCount(0)
     })
+
+    test(`${name}: signed out before the press: it says so, with a way back to this page`, async ({
+      page,
+    }) => {
+      await open(page, query, '/balance')
+      await toConfirm(page)
+      await expect(button(page)).toBeVisible()
+      await signedOut(page, true)
+      await saysSignedOut(
+        page,
+        'You are signed out. Sign in to see your balance.'
+      )
+      expect(await log(page)).toMatchObject({
+        signed: [],
+        sent: [],
+        stopped: [],
+      })
+      // The same reader again: a new review, or the sheet ends.
+      await signedOut(page, false)
+      if (ends) await expect(page.getByRole('dialog')).toHaveCount(0)
+      else {
+        if (name === 'add money')
+          await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+        await expect(button(page)).toBeVisible()
+      }
+    })
+
+    test(`${name}: signed out while the wallet is open, and what it approves is never sent`, async ({
+      page,
+    }) => {
+      await open(page, query, '/balance')
+      await toConfirm(page)
+      await answer(page, 'slow')
+      await press(button(page))
+      await expect(sheet(page)).toContainText('Open your wallet.')
+      await signedOut(page, true)
+      const words = 'You are signed out. Sign in to see your balance.'
+      await saysSignedOut(page, words)
+      await page.waitForTimeout(3500)
+      await saysSignedOut(page, words)
+      expect((await log(page)).signed).toHaveLength(1)
+      expect((await log(page)).sent).toEqual([])
+    })
+
+    if (!ends)
+      test(`${name}: signed out once it is sent: followed until Stellar testnet confirms it`, async ({
+        page,
+      }) => {
+        await open(page, query, '/balance')
+        await toConfirm(page)
+        await page.evaluate(() => {
+          window.__chain.holdPoll = true
+        })
+        await press(button(page))
+        await expect.poll(async () => (await log(page)).sent).toHaveLength(1)
+        await signedOut(page, true)
+        await expect(line(page)).toHaveText(
+          'Waiting for Stellar testnet to confirm.'
+        )
+        await expect(sheet(page)).not.toContainText(/GABC|\$10|XLM/)
+        // Past the pause before the held answer.
+        await page.waitForTimeout(600)
+        await page.evaluate(() => window.__chain.answerPoll())
+        await saysSignedOut(
+          page,
+          'Stellar testnet confirmed it. Sign in to see your balance.'
+        )
+        expect((await log(page)).sent).toHaveLength(1)
+      })
   }
 })
 

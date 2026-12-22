@@ -6,6 +6,7 @@ import { ToastRegion } from '../../../system/components/ToastRegion'
 import { AppShell } from '../../../shell/AppShell'
 import { sheetStack } from '../../../shell/sheetStack'
 import { SheetHost } from '../../../shell/SheetHost'
+import { declaredSheet } from '../../../shell/sheets'
 import {
   BalanceSourceContext,
   type BalanceReading,
@@ -76,6 +77,7 @@ import { holdReceipts } from './convex-react'
 //               none of those read on an earlier wallet), partial-old (not
 //               every article read, one of those read on EARLIER_WALLET)
 //   ?writer-converted, ?unwired  see below
+//   ?page=fails the balance's own code does not load (./pageChunk)
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
 //               ?passkey=linked: a passkey account with a classic wallet
@@ -98,6 +100,8 @@ import { holdReceipts } from './convex-react'
 //   ?tips       Today's row for the tips a writer has not seen, at /
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
+//   ?late-sheet=  a declared sheet whose code has no answer until
+//               `answerSheet()`, as on a slow connection
 //   ?closing    with a closing scenario: the balance follows the emulated
 //               chain (../add-money/emulated, which starts closing too), so
 //               a withdrawal or a deposit that ends it shows without a
@@ -133,6 +137,14 @@ const session = auth === 'signed-in' ? 'person1|session1' : null
 paymentsStore.readSession = () => paymentsStore.setSession(session)
 paymentsStore.set({ auth, session })
 const actKind = params.get('act')
+const lateSheet = declaredSheet(params.get('late-sheet') ?? '')
+if (lateSheet) {
+  const { load } = lateSheet
+  const answered = new Promise<void>((resolve) => {
+    Object.assign(window, { answerSheet: resolve })
+  })
+  lateSheet.load = () => answered.then(load)
+}
 
 const SERVER_KEY = 'pocket-fixture:server'
 const readServer = (): string => localStorage.getItem(SERVER_KEY) ?? '[]'
@@ -432,7 +444,12 @@ const reading: BalanceReading = {
         ? 'loading'
         : 'unavailable',
 }
-const useFakeBalance = () => reading
+const useFakeBalance = (): BalanceReading => {
+  const auth = withdrawals.useSignIn()
+  return auth === 'signed-in'
+    ? reading
+    : { auth, available: null, status: 'unavailable' }
+}
 
 const pages: Record<string, () => React.ReactNode> = {
   '/': () => <TodayStandIn />,

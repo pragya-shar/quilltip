@@ -46,7 +46,8 @@
  * lists its new key only at `release()` (this device keeps what it had); `answerPoll()` lets held confirmations
  * through and nothing else; `move(stroops, reader)` changes the
  * balance by something that is not this sheet's request (a tip or another
- * deposit, or another reader signing in here); `cancelWithdrawal()` is a
+ * deposit, or another reader signing in here); `signedOut(yes)` signs the
+ * reader out, in another tab say, and in again; `cancelWithdrawal()` is a
  * deposit from elsewhere that cancels a withdrawal under way;
  * `pollUnanswered` makes the next confirmation fail to arrive (the network
  * could not be reached), and `withdrawnElsewhere()` applies a withdrawal
@@ -183,6 +184,7 @@ declare global {
        * balance, so this changes nothing there). */
       tipBalance: (cents: number | null) => void
       move: (stroops: number, reader?: 'same' | 'other') => void
+      signedOut: (yes: boolean) => void
       cancelWithdrawal: () => void
       pollUnanswered: boolean
       withdrawnElsewhere: () => void
@@ -335,8 +337,10 @@ function set(next: Partial<Reading>) {
   reading = { ...reading, ...next }
   listeners.forEach((l) => l())
 }
+/** What the balance reads with nobody signed in; null: the reader is here. */
+let nobody: Reading | null = null
 export function readingNow(): Reading {
-  return reading
+  return nobody ?? reading
 }
 export function subscribe(listener: () => void) {
   listeners.add(listener)
@@ -480,6 +484,20 @@ window.__chain = {
   holdPressCheck: false,
   releasePressCheck: () => {},
   linkedElsewhere: () => set({ address: ADDRESS }),
+  signedOut(yes) {
+    nobody = yes
+      ? {
+          ...reading,
+          userId: null,
+          address: null,
+          status: 'none',
+          confirmed: '0',
+          available: '0',
+          keys: [],
+        }
+      : null
+    set({})
+  },
   move(stroops, reader = 'same') {
     const by = BigInt(stroops)
     set({
@@ -647,10 +665,10 @@ export const emulatedServices: AddMoneyServices = {
     } else set({ address })
     return address
   },
-  reader: () =>
-    reading.userId && reading.address
-      ? { userId: reading.userId, address: reading.address }
-      : null,
+  reader: () => {
+    const { userId, address } = readingNow()
+    return userId && address ? { userId, address } : null
+  },
   async prepare(op: Operation) {
     await pause(200)
     if (window.__wallet.next === 'offline') {

@@ -16,6 +16,8 @@ import type { FailureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
   approveFor,
+  followedAt,
+  nobodyHere,
   prepareFor,
   submitFor,
   type ReaderRequest,
@@ -53,6 +55,7 @@ import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { START_WITHDRAWAL_CONFIRM, closingWords } from '../copy'
 import { Rows } from './Rows'
+import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 
 /** After this long, the waiting line says the network is slow. */
@@ -91,7 +94,7 @@ type Step =
       hash: string | null
       /** The network's own answer for this request; Started also waits for
        * the balance read back to show the withdrawal. */
-      polled: 'SUCCESS' | null
+      polled?: 'SUCCESS' | null
       slow: boolean
     }
   /** Confirmed, and the balance read back is being withdrawn. */
@@ -173,7 +176,9 @@ export function StartWithdrawalFlow({
   const blocked = BEFORE_SEND.has(step.at) && gate.kind !== 'ready' && !pending
   const shown = blocked ? `gate-${gate.kind}` : step.at
 
-  useStepFocus(shown, message)
+  const nobody = nobodyHere(reading)
+  const followed = followedAt(step)
+  useStepFocus(nobody ? `signed-out-${followed}` : shown, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -285,7 +290,6 @@ export function StartWithdrawalFlow({
             at: 'sending',
             address,
             hash: null,
-            polled: null,
             slow: false,
           })
           // Noted before it is sent (lib/pocket/balanceWithdraw.ts).
@@ -299,7 +303,9 @@ export function StartWithdrawalFlow({
             nothingSent: true,
             submit: () => submitFor(services, signed, prepared),
           })
-          setStep((s) => (s.at === 'sending' ? { ...s, hash } : s))
+          setStep((s) =>
+            s.at === 'sending' ? { ...s, hash, polled: null } : s
+          )
           follow(hash, prepared.maxTime)
         })
         .catch((error) => {
@@ -482,7 +488,9 @@ export function StartWithdrawalFlow({
       : null
 
   let body: ReactNode = null
-  if (blocked && gate.kind === 'loading') {
+  if (nobody) {
+    body = <SignedOutBody followed={followed} close={close} />
+  } else if (blocked && gate.kind === 'loading') {
     body = (
       <p
         className="qt-add__body qt-add__status"
@@ -490,15 +498,6 @@ export function StartWithdrawalFlow({
       >
         <Spinner /> Checking your balance.
       </p>
-    )
-  } else if (blocked && gate.kind === 'signed-out') {
-    body = (
-      <>
-        <p className="qt-add__body">
-          Sign in to withdraw your balance. It is safe.
-        </p>
-        {closeButton()}
-      </>
     )
   } else if (blocked && gate.kind === 'no-wallet') {
     body = (
@@ -696,14 +695,16 @@ export function StartWithdrawalFlow({
           {!own
             ? step.polled === 'SUCCESS'
               ? ` ${CONFIRMED}`
-              : ' Waiting for Stellar testnet to confirm.'
+              : followed
+                ? ' Waiting for Stellar testnet to confirm.'
+                : ' Starting the withdrawal.'
             : step.polled === 'SUCCESS'
               ? step.slow
                 ? ' Stellar testnet confirmed it. Your balance is updating. You need not do anything, and you can close this.'
                 : ` ${CONFIRMED} Your balance shows it as soon as Quilltip reads it back.`
               : step.slow
                 ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
-                : ' Starting the withdrawal. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.'}
+                : ` Starting the withdrawal.${followed ? ' Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.' : ''}`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close
