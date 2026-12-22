@@ -242,7 +242,7 @@ export function AddMoneyFlow({
   stepNow.current = step
   const isCurrent = (n: number) => !left.current && attempt.current === n
   // Whether a request left this browser: said once nobody is signed in.
-  const { sent, sending } = useSentRequest()
+  const { sent, sending, answered } = useSentRequest('add-money')
   // The review to return to after a wallet is connected for it.
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
   if (step.at === 'review') lastReview.current = step
@@ -278,6 +278,9 @@ export function AddMoneyFlow({
   // until the sheet closes on its receipt.
   const shown = entry === 'tip' && step.at === 'added' ? 'adding' : step.at
   const nobody = nobodyHere(reading)
+  // Opened signed out: what was sent before is not known.
+  const wasHere = useRef(false)
+  if (reading?.userId) wasHere.current = true
   const sentBefore: SentBefore =
     step.at === 'adding'
       ? step.polled === 'SUCCESS'
@@ -285,7 +288,7 @@ export function AddMoneyFlow({
         : 'waiting'
       : step.at === 'added'
         ? 'confirmed'
-        : sent.current
+        : sent.current || !wasHere.current
           ? 'ended'
           : 'no'
   useStepFocus(nobody ? `signed-out-${sentBefore}` : shown, message)
@@ -514,6 +517,7 @@ export function AddMoneyFlow({
             prepared.maxTime,
             new AbortController().signal
           )
+          answered()
           // Also with the sheet closed: the balance outside it says the
           // deposit is confirmed, until the balance read shows it.
           // Quilltip is asked to read the network soon. Best effort.
@@ -546,7 +550,7 @@ export function AddMoneyFlow({
           )
         })
     },
-    [reading, services, fail, restart, sending]
+    [reading, services, fail, restart, sending, answered]
   )
 
   // A withdrawal that starts while a review with quick tips is open: the

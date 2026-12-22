@@ -35,6 +35,7 @@ import {
   turnOffSigningLine,
 } from '@/lib/addMoney/words'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
+import { useSentRequest } from '@/hooks/addMoney/useSentRequest'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
@@ -88,7 +89,8 @@ export function TurnOffFlow({
     services.connection()
   )
   const left = useRef(false)
-  const told = useRef(false)
+  // Quilltip was told, or the wallet's request was sent.
+  const { sent, sending, answered } = useSentRequest(`turn-off ${keyId}`)
   const made = useRef(false)
   // When each request was prepared: an old one is never signed.
   const preparedAt = useRef(new Map<string, number>())
@@ -115,16 +117,16 @@ export function TurnOffFlow({
     (now) => {
       if (now.userId) return end()
       left.current = true
-      // Quilltip was told on the press, before the wallet was asked.
-      setEnded(told.current ? 'ended' : 'no')
+      setEnded(sent.current ? 'ended' : 'no')
     }
   )
   useEffect(() => {
     if (ended && userId) close()
   }, [ended, userId, close])
-  // Opened signed out: checked once someone is here.
+  // Opened signed out: what was sent before is not known. Checked once
+  // someone is here.
   const signedOut =
-    ended ?? (nobodyHere(reading) && step.at === 'checking' ? 'no' : null)
+    ended ?? (nobodyHere(reading) && step.at === 'checking' ? 'ended' : null)
 
   // Focus follows a change of state; on opening it stays on the title.
   useStepFocus(signedOut ? 'signed-out' : step.at, message)
@@ -208,12 +210,13 @@ export function TurnOffFlow({
       .then(async (signed) => {
         if (left.current) return
         setStep({ at: 'confirming', prepared })
-        const hash = await submitFor(services, signed, prepared)
+        const hash = await sending(() => submitFor(services, signed, prepared))
         const result = await services.poll(
           hash,
           prepared.maxTime,
           new AbortController().signal
         )
+        answered()
         if (result === 'SUCCESS') {
           // Off on the network: this browser's copy goes too (Quilltip may
           // not have been told, so its stop did not delete it).
@@ -248,7 +251,8 @@ export function TurnOffFlow({
     if (!isForReaderNow(services, prepared)) return end()
     const { address } = prepared.reader
     setStep({ ...step, busy: true })
-    told.current = true
+    // Quilltip is told now, before the wallet is asked.
+    sent.current = true
     // Turning this device off stops every live approval this browser
     // holds; another device's row stops that one only.
     const here = reading.keys.find((k) => k.keyId === keyId)?.here ?? false

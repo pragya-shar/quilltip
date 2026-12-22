@@ -122,7 +122,7 @@ export function QuickTipsFlow({
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
   // Whether a request left this browser: said once nobody is signed in.
-  const { sent, sending } = useSentRequest()
+  const { sent, sending, answered } = useSentRequest('quick-tips')
   const made = useRef(false)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
@@ -157,12 +157,15 @@ export function QuickTipsFlow({
 
   // Focus follows a change of state; on opening it stays on the title.
   const nobody = nobodyHere(reading)
+  // Opened signed out: what was sent before is not known.
+  const wasHere = useRef(false)
+  if (reading?.userId) wasHere.current = true
   const sentBefore: SentBefore =
     step.at === 'setting-up'
       ? step.polled === 'SUCCESS'
         ? 'confirmed'
         : 'waiting'
-      : sent.current
+      : sent.current || !wasHere.current
         ? 'ended'
         : 'no'
   useStepFocus(nobody ? `signed-out-${sentBefore}` : step.at, message)
@@ -362,6 +365,7 @@ export function QuickTipsFlow({
             prepared.maxTime,
             new AbortController().signal
           )
+          answered()
           if (left.current) return
           if (result === 'FAILED') fail({ kind: 'failed' })
           else if (result === 'TIMEOUT') fail({ kind: 'expired' })
@@ -376,7 +380,7 @@ export function QuickTipsFlow({
           fail(asFailure(error))
         })
     },
-    [services, fail, restart, sending]
+    [services, fail, restart, sending, answered]
   )
 
   const onPrimary = () => {

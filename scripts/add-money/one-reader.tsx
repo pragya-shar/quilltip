@@ -31,6 +31,7 @@ const OTHER = 'GOTHER' + 'X'.repeat(46) + 'WXYZ'
 let host: HTMLDivElement
 let act: typeof import('react').act
 let leave = () => {}
+let again = async () => {}
 
 /** What the balance reads instead of the first reader's own; `unknown`: a
  * read with no answer yet. */
@@ -89,7 +90,7 @@ export type Sheet = {
   confirm: string | RegExp
   /** Closes on a change, as what it names is not the next reader's. */
   ends?: true
-  /** The line when it opens signed out: that nothing was sent, if none. */
+  /** The line when it opens signed out: to sign in for the balance, if none. */
   signedOut?: string
   /** The line, signed out, of a request with no known outcome. */
   unknown?: string
@@ -180,12 +181,21 @@ export async function open(
     },
     ...over(emulatedServices),
   }
-  const body = await sheet.element(services, () => {
+  const close = () => {
     log.closed++
-  })
-  const root = createRoot(host)
-  leave = () => act(() => root.unmount())
-  await act(async () => root.render(body))
+  }
+  const show = async () => {
+    const body = await sheet.element(services, close)
+    const root = createRoot(host)
+    leave = () => act(() => root.unmount())
+    await act(async () => root.render(body))
+  }
+  /** Closed and opened again, on the same page. */
+  again = async () => {
+    leave()
+    await show()
+  }
+  await show()
   if (!signedOut) await toReview(sheet)
   expect(log.asked).toEqual([])
 }
@@ -402,9 +412,27 @@ export function oneReaderCases(sheet: Sheet) {
       })
     }
 
+    it('sent, closed and opened again before the answer, then signed out: it does not say that nothing was sent', async () => {
+      await open(sheet)
+      window.__chain.holdPoll = true
+      await press(sheet.confirm)
+      await until(() => expect(log.sent).toEqual(['request 1']))
+      await run(600)
+      await again()
+      // Its review, or the same withdrawal followed by its note.
+      await run(500)
+      await read(NOBODY)
+      expect(host.textContent).not.toContain('nothing was sent')
+      expect(host.textContent).toMatch(/Sign in to see|Waiting for Stellar/)
+      await act(async () => window.__chain.answerPoll())
+      await run(600)
+      expect(host.textContent).not.toContain('nothing was sent')
+      expect(log.sent).toEqual(['request 1'])
+    })
+
     it('opened signed out: a way to sign in, and it goes on once someone is here', async () => {
       await open(sheet, undefined, true)
-      await saysSignedOut(sheet.signedOut ?? SIGNED_OUT_UNSENT)
+      await saysSignedOut(sheet.signedOut ?? SIGN_IN_FOR_BALANCE)
       expect(log.prepared).toEqual([])
       await read(null)
       await toReview(sheet)
