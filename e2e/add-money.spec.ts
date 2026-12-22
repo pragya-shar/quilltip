@@ -63,6 +63,19 @@ async function connectAlbedo(page: Page) {
   await press(sheet(page).getByRole('button', { name: /Albedo/ }))
 }
 
+test('a sheet draws the icon of its Close button', async ({ page }) => {
+  test.skip(!/-390$/.test(test.info().project.name), 'the same at each width')
+  await open(page, 'balance=0')
+  await press(tipButton(page))
+  const icon = sheet(page)
+    .getByRole('button', { name: 'Close', exact: true })
+    .locator('use')
+  // Without the sprite the button is an empty circle.
+  await expect
+    .poll(() => icon.evaluate((use: SVGUseElement) => use.getBBox().width))
+    .toBeGreaterThan(8)
+})
+
 test.describe('from a tip, a first deposit (A)', () => {
   test('adds money and sets up quick tips in one approval, then back to the line, with no tip sent', async ({
     page,
