@@ -114,6 +114,25 @@ function panelTop(panel: HTMLElement): number {
   return panel.getBoundingClientRect().top + panel.clientTop
 }
 
+/** Where the reader is in the sheet before a fit: whether it scrolls as
+ * one, the panel's scroll, and how far the reader is into the body (see
+ * fitWhole). */
+type Scrolled = { was: boolean; at: number; into: number }
+
+function readScrolled(dialog: HTMLDialogElement): Scrolled {
+  const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')
+  const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
+  const was = dialog.hasAttribute('data-whole')
+  if (!panel || !body) return { was, at: 0, into: 0 }
+  return was
+    ? {
+        was,
+        at: panel.scrollTop,
+        into: Math.max(0, panelTop(panel) - body.getBoundingClientRect().top),
+      }
+    : { was, at: 0, into: body.scrollTop }
+}
+
 /** Sets or clears `data-whole` for the current fit: with the keyboard up,
  * too little room for the focused field; with it down, a crowded sheet.
  * With the keyboard up the body is short by design (the panel's foot
@@ -127,18 +146,16 @@ function panelTop(panel: HTMLElement): number {
  * scrolls that line to its top and the head scrolls away, or stays at 0
  * with the head when `into` is 0. Panel to body: the body scrolls to
  * `into`. A panel that stays whole keeps its scroll, so a field already in
- * view does not move. */
-export function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
+ * view does not move. `from` is where the reader was before the fit
+ * changed the dialog's size: a panel made taller cuts its own scroll. */
+export function fitWhole(
+  dialog: HTMLDialogElement,
+  keyboard: boolean,
+  from: Scrolled = readScrolled(dialog)
+) {
   const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')
   const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
-  const was = dialog.hasAttribute('data-whole')
-  const at = was ? (panel?.scrollTop ?? 0) : 0
-  const into =
-    panel && body
-      ? was
-        ? Math.max(0, panelTop(panel) - body.getBoundingClientRect().top)
-        : body.scrollTop
-      : 0
+  const { was, at, into } = from
   dialog.removeAttribute('data-whole')
   if (!panel || !body) return
   const field = keyboard ? focusedIn(dialog) : null
@@ -298,6 +315,7 @@ export function fitToViewport(
     // keyboard, and the sheet stops short of it. The page goes back.
     if (window.scrollX !== pageAt.x || window.scrollY !== pageAt.y)
       window.scrollTo(pageAt.x, pageAt.y)
+    const from = readScrolled(dialog)
     const top = Math.round(viewport.offsetTop)
     const height = Math.round(viewport.height)
     // A pinch-zoomed page leaves part of the layout below what is visible
@@ -317,7 +335,7 @@ export function fitToViewport(
       dialog.style.removeProperty('--qt-modal-below')
       dialog.removeAttribute('data-keyboard')
     }
-    fitWhole(dialog, below > 0)
+    fitWhole(dialog, below > 0, from)
     const width = document.documentElement.clientWidth
     const turned = width !== layoutWidth
     layoutWidth = width
