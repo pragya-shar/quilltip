@@ -3715,7 +3715,7 @@ test('each answer that is not the money is one line in the slot, whole at 320 px
     ],
     [
       'PRACTICE_RATE_LIMITED',
-      'Too many requests for practice money. Try again in a few minutes.',
+      'Too many requests for practice money right now.',
     ],
     ['PRACTICE_PAUSED', 'Practice money is not available right now.'],
     [

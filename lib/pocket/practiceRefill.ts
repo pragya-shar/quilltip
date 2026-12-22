@@ -198,7 +198,7 @@ export const REFILL_SAID: Record<RefillWhy, string> = {
   key: 'This phone can’t get more practice money.',
   budget: 'There isn’t enough in the shared practice budget for this refill.',
   changed: 'Something changed before this press.',
-  rate: 'Too many requests for practice money. Try again in a few minutes.',
+  rate: 'Too many requests for practice money right now.',
   paused: 'Practice money is not available right now.',
   price: 'No dollar price right now, so practice money is paused.',
   'sign-in': 'Sign in again to get practice money.',

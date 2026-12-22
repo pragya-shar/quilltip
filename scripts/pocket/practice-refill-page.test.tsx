@@ -225,7 +225,7 @@ describe('the answer stays when the offer goes', () => {
     for (const [code, words, gone] of [
       [
         'PRACTICE_RATE_LIMITED',
-        'Too many requests for practice money. Try again in a few minutes.',
+        'Too many requests for practice money right now.',
         'No practice money was added.',
       ],
       [
