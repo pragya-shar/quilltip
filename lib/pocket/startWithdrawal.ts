@@ -20,6 +20,7 @@
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
 import { withdrawRefusalWords } from './balanceWithdraw'
+import { nothingOwnWords } from './withdrawAmount'
 
 /** Days the contract waits between the start and the unlock: its
  * WITHDRAW_DELAY (contracts/tab/src/storage.rs), 3 * DAY. A unit test reads it. */
@@ -81,6 +82,25 @@ export function startWithdrawalState(
 export const ALREADY_STARTED =
   'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.'
 
+/** The same, once that withdrawal has unlocked. */
+const STARTED_AND_UNLOCKED =
+  'A withdrawal of your balance has already started, and it has unlocked. The money you added can now be withdrawn.'
+
+/**
+ * A withdrawal under way already, as the figures of the balance have it:
+ * with nothing of the reader's own left in it, no money is named.
+ */
+export function alreadyStartedWords(
+  balance: { confirmed: string; gift?: string },
+  unlocked = false
+): string {
+  const nothing = nothingOwnWords(balance)
+  if (nothing === null) return unlocked ? STARTED_AND_UNLOCKED : ALREADY_STARTED
+  return unlocked
+    ? `A withdrawal of your balance has already started, and it has unlocked. ${nothing}`
+    : `A withdrawal of your balance has already started. ${nothing}`
+}
+
 /** Nothing of the reader's own: the contract refuses a start. */
 export const NOTHING_OF_YOUR_OWN =
   'Nothing of your own is in your balance to withdraw. Practice money can only be tipped.'
@@ -103,8 +123,9 @@ export type SessionForStart = {
  */
 export function startRefusal(session: SessionForStart): string | null {
   if (!session || session.status === 'none') return NOTHING_TO_WITHDRAW
-  if (session.status === 'closing') return ALREADY_STARTED
   const token = session.tokens[0]
+  if (session.status === 'closing')
+    return token ? alreadyStartedWords(token) : ALREADY_STARTED
   const confirmed = BigInt(token?.confirmed ?? '0')
   if (confirmed <= ZERO) return NOTHING_TO_WITHDRAW
   if (confirmed <= BigInt(token?.gift ?? '0')) return NOTHING_OF_YOUR_OWN

@@ -35,10 +35,10 @@ import {
   sentWithdrawal,
 } from '@/lib/pocket/balanceWithdraw'
 import {
-  ALREADY_STARTED,
   NOTHING_OF_YOUR_OWN,
   NOTHING_TO_WITHDRAW,
   UNLOCK_DAYS,
+  alreadyStartedWords,
   startFailureView,
   startWithdrawalState,
 } from '@/lib/pocket/startWithdrawal'
@@ -477,9 +477,9 @@ export function StartWithdrawalFlow({
           <p className="qt-add__lead">{unlockWords.title}</p>
         ) : null}
         <p className="qt-add__body" role="status">
-          {unlockWords?.form === 'unlocked'
-            ? 'A withdrawal of your balance has already started, and it has unlocked. The money you added can now be withdrawn.'
-            : ALREADY_STARTED}
+          {reading
+            ? alreadyStartedWords(reading, unlockWords?.form === 'unlocked')
+            : null}
         </p>
         {closeButton()}
       </>

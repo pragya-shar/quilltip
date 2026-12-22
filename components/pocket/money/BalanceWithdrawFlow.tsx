@@ -38,6 +38,7 @@ import {
   withdrawFailureView,
   within,
 } from '@/lib/pocket/balanceWithdraw'
+import { nothingOwnWords } from '@/lib/pocket/withdrawAmount'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { BALANCE_END_WITHDRAWAL_LABEL, closingWords } from '../copy'
@@ -518,6 +519,7 @@ export function BalanceWithdrawFlow({
       </>
     )
   } else if (blocked && gate.kind === 'locked') {
+    const nothingOwn = reading ? nothingOwnWords(reading) : null
     const words = closingWords({
       ready: false,
       overdue: gate.unlock.overdue,
@@ -528,8 +530,9 @@ export function BalanceWithdrawFlow({
       <>
         <p className="qt-add__lead">{words.title}</p>
         <p className="qt-add__body">
-          The money you added can be withdrawn here once it unlocks. Until then
-          it stays safe in your balance, and nothing is sent.
+          {nothingOwn === null
+            ? 'The money you added can be withdrawn here once it unlocks. Until then it stays safe in your balance, and nothing is sent.'
+            : nothingOwn}
         </p>
         {closeButton()}
       </>

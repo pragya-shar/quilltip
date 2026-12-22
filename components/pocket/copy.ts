@@ -1,5 +1,6 @@
 import type { ActivityStatus } from '@/system/components/ActivityRow'
 import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
+import { NOTHING_LEFT, ONLY_PRACTICE_LEFT } from '@/lib/pocket/withdrawAmount'
 
 /**
  * The Pocket's words. Second person, plain, no jargon. One word for one
@@ -343,9 +344,9 @@ export function closingWords(
       body: passkey
         ? `Your balance has unlocked. Withdrawing or ending it is not offered for a passkey account here, so tipping stays paused.${cancels}`
         : left === 'practice'
-          ? `Nothing of your own is left to withdraw, only practice money. ${ENDS_FOR_A_FEE} After that you can tip with your practice money again.${cancels}`
+          ? `${ONLY_PRACTICE_LEFT} ${ENDS_FOR_A_FEE} After that you can tip with your practice money again.${cancels}`
           : left === 'nothing'
-            ? `Nothing is left in your balance to withdraw. ${ENDS_FOR_A_FEE}${
+            ? `${NOTHING_LEFT} ${ENDS_FOR_A_FEE}${
                 canAdd
                   ? cancels
                   : grantsOn

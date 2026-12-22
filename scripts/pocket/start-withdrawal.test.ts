@@ -16,6 +16,7 @@ import {
   NOTHING_OF_YOUR_OWN,
   NOTHING_TO_WITHDRAW,
   UNLOCK_DAYS,
+  alreadyStartedWords,
   startFailureView,
   startRefusal,
   startRefusalWords,
@@ -179,6 +180,39 @@ describe('the server’s own balance, read again as the start is prepared', () =
       NOTHING_TO_WITHDRAW
     )
     expect(startRefusal(null)).toBe(NOTHING_TO_WITHDRAW)
+  })
+
+  it('names no money of the reader’s own where none is left in a balance being withdrawn', () => {
+    // Tips sent before the start settled, and used the last of it.
+    const practice = { confirmed: String(3 * XLM), gift: String(3 * XLM) }
+    const empty = { confirmed: '0', gift: '0' }
+    const own = { confirmed: String(3 * XLM + 1), gift: String(3 * XLM) }
+    expect(alreadyStartedWords(practice)).toBe(
+      'A withdrawal of your balance has already started. Nothing of your own is left to withdraw, only practice money.'
+    )
+    expect(alreadyStartedWords(practice, true)).toBe(
+      'A withdrawal of your balance has already started, and it has unlocked. Nothing of your own is left to withdraw, only practice money.'
+    )
+    expect(alreadyStartedWords(empty)).toBe(
+      'A withdrawal of your balance has already started. Nothing is left in your balance to withdraw.'
+    )
+    expect(alreadyStartedWords(empty, true)).toBe(
+      'A withdrawal of your balance has already started, and it has unlocked. Nothing is left in your balance to withdraw.'
+    )
+    // One stroop above the practice money, and an answer without the gift.
+    for (const balance of [own, { confirmed: String(3 * XLM) }]) {
+      expect(alreadyStartedWords(balance)).toBe(ALREADY_STARTED)
+      expect(alreadyStartedWords(balance, true)).toBe(
+        'A withdrawal of your balance has already started, and it has unlocked. The money you added can now be withdrawn.'
+      )
+    }
+    // The server's own balance, before the wallet is asked.
+    expect(
+      startRefusal(session('closing', String(3 * XLM), String(3 * XLM)))
+    ).toBe(alreadyStartedWords(practice))
+    expect(startRefusal({ status: 'closing', tokens: [] })).toBe(
+      ALREADY_STARTED
+    )
   })
 
   it('says the server’s refusals in the reader’s words', () => {
