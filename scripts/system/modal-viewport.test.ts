@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   crowded,
   fieldOf,
   fitToViewport,
+  fitWhole,
   keepInViewDelta,
   needsWholeArea,
 } from '@/system/components/modalViewport'
+import { keyboardRoom } from '@/system/keyboardInset'
 
 // The sheet's body above a keyboard, and a field with its keep block (the
 // password and both buttons), as client rectangles.
@@ -337,5 +339,353 @@ describe('a sheet that focuses a control by itself', () => {
     const { own, scrolled } = sheet(250, '<input aria-label="Amount">')
     expect(document.activeElement).toBe(own)
     expect(scrolled()).toBe(106)
+  })
+})
+
+describe('a sheet in a page the reader pinch-zoomed', () => {
+  // A phone's layout, 680 px tall. Zoomed in to 1.4, the visible area is
+  // 486 px of it; 97 px down, it leaves 97 px of the layout below it, as a
+  // keyboard does.
+  let stop = () => {}
+  let view: EventTarget & { offsetTop: number; height: number; scale: number }
+  beforeEach(() => {
+    Object.defineProperty(document.documentElement, 'clientHeight', {
+      configurable: true,
+      get: () => 680,
+    })
+    view = Object.assign(new EventTarget(), {
+      offsetTop: 0,
+      height: 680,
+      scale: 1,
+    })
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: view,
+    })
+  })
+  afterEach(() => {
+    stop()
+    Reflect.deleteProperty(window, 'visualViewport')
+    Reflect.deleteProperty(document.documentElement, 'clientHeight')
+  })
+
+  const viewAt = (offsetTop: number, height: number, scale: number) => {
+    Object.assign(view, { offsetTop, height, scale })
+    view.dispatchEvent(new Event('resize'))
+  }
+
+  /** A sheet whose body shows 100..200 px, with `control` at `at` px,
+   * focused before the fit starts, as in useModal. */
+  const sheet = (at: number, control = '<button>Withdraw</button>') => {
+    document.body.innerHTML = `<dialog class="qt-modal" open><div class="qt-modal__panel"><div class="qt-modal__head"><h2 class="qt-modal__title" data-modal-title tabindex="-1">Withdraw</h2></div><div class="qt-modal__body"><p>$0.6825</p>${control}</div></div></dialog>`
+    const dialog = document.querySelector('dialog')!
+    const body = dialog.querySelector<HTMLElement>('.qt-modal__body')!
+    const own = body.lastElementChild as HTMLElement
+    let scrolled = 0
+    Object.defineProperties(body, {
+      scrollTop: {
+        configurable: true,
+        get: () => scrolled,
+        set: (value: number) => {
+          scrolled = value
+        },
+      },
+      clientHeight: { configurable: true, get: () => 100 },
+    })
+    body.getBoundingClientRect = () => new DOMRect(0, 100, 300, 100)
+    own.getBoundingClientRect = () => new DOMRect(0, at - scrolled, 300, 40)
+    own.focus()
+    stop = fitToViewport(dialog)
+    return {
+      dialog,
+      own,
+      scrolled: () => scrolled,
+      setScrolled: (value: number) => {
+        scrolled = value
+      },
+    }
+  }
+
+  it('is not taken for a keyboard, and the reader keeps the scroll', () => {
+    const { dialog, own, scrolled, setScrolled } = sheet(140)
+    setScrolled(30)
+    viewAt(97, 486, 1.4)
+    expect(dialog.hasAttribute('data-keyboard')).toBe(false)
+    expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('')
+    expect(dialog.style.top).toBe('97px')
+    expect(dialog.style.height).toBe('486px')
+    expect(dialog.hasAttribute('data-whole')).toBe(false)
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(30)
+  })
+
+  it('takes the room below the visible area for a keyboard at scale 1, as before', () => {
+    const { dialog, scrolled, setScrolled } = sheet(140)
+    setScrolled(30)
+    viewAt(0, 400, 1)
+    expect(dialog.hasAttribute('data-keyboard')).toBe(true)
+    expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('280px')
+    expect(dialog.style.height).toBe('680px')
+    expect(scrolled()).toBe(30)
+  })
+
+  it('keeps a field in view when the reader pinches with the keyboard up', () => {
+    const { dialog, own, scrolled, setScrolled } = sheet(
+      250,
+      '<input aria-label="Amount">'
+    )
+    viewAt(0, 400, 1)
+    expect(dialog.hasAttribute('data-keyboard')).toBe(true)
+    expect(scrolled()).toBe(106)
+    setScrolled(0)
+    // Zoomed in above the keyboard: the sheet fits what is visible, and
+    // the field comes back into view in it.
+    viewAt(50, 286, 1.4)
+    expect(dialog.hasAttribute('data-keyboard')).toBe(false)
+    expect(dialog.style.top).toBe('50px')
+    expect(dialog.style.height).toBe('286px')
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(106)
+  })
+})
+
+describe('the keyboard room, the same for the sheets and the toasts', () => {
+  it('is none while the page is pinch-zoomed', () => {
+    expect(keyboardRoom(1.4, 680, 97, 486)).toBe(0)
+  })
+
+  it('is the layout below the visible area at scale 1', () => {
+    expect(keyboardRoom(1, 680, 0, 400)).toBe(280)
+    expect(keyboardRoom(1.01, 680, 0, 400)).toBe(280)
+  })
+})
+
+describe('the scroll when a sheet starts or stops scrolling as one', () => {
+  // A 60 px head over a body that holds 1000 px. Without `data-whole` the
+  // body scrolls; with it the panel scrolls, head and body as one, in
+  // 255 px. As in a browser, a part that does not scroll reads 0, and a
+  // change of the part that scrolls starts both at 0.
+  const HEAD = 60
+  const sheet = (tight: boolean) => {
+    document.body.innerHTML = `<dialog class="qt-modal" open><div class="qt-modal__panel"><div class="qt-modal__head"></div><div class="qt-modal__body"><p>Withdraw in about 3 days.</p><input aria-label="Amount"></div></div></dialog>`
+    const dialog = document.querySelector('dialog')!
+    const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')!
+    const body = dialog.querySelector<HTMLElement>('.qt-modal__body')!
+    const field = dialog.querySelector<HTMLElement>('input')!
+    const whole = () => dialog.hasAttribute('data-whole')
+    let was = whole()
+    const at = { panel: 0, body: 0 }
+    const layout = () => {
+      if (whole() === was) return
+      was = whole()
+      at.panel = 0
+      at.body = 0
+    }
+    const room = { panel: 255, body: tight ? 40 : 200 }
+    const content = () => ({
+      panel: whole() ? HEAD + 1000 : tight ? 300 : 255,
+      body: 1000,
+    })
+    const bodyRoom = () => (whole() ? 1000 : room.body)
+    const scrolls = { panel: () => whole(), body: () => !whole() }
+    for (const [name, el] of [
+      ['panel', panel],
+      ['body', body],
+    ] as const) {
+      const max = () =>
+        name === 'panel' ? content().panel - room.panel : 1000 - bodyRoom()
+      Object.defineProperties(el, {
+        scrollTop: {
+          configurable: true,
+          get: () => {
+            layout()
+            return scrolls[name]() ? at[name] : 0
+          },
+          set: (value: number) => {
+            layout()
+            if (scrolls[name]()) at[name] = Math.max(0, Math.min(value, max()))
+          },
+        },
+        scrollHeight: {
+          configurable: true,
+          get: () => {
+            layout()
+            return content()[name]
+          },
+        },
+        clientHeight: {
+          configurable: true,
+          get: () => {
+            layout()
+            return name === 'panel' ? room.panel : bodyRoom()
+          },
+        },
+      })
+    }
+    panel.getBoundingClientRect = () => new DOMRect(0, 0, 300, room.panel)
+    body.getBoundingClientRect = () =>
+      new DOMRect(0, HEAD - panel.scrollTop, 300, bodyRoom())
+    Object.defineProperty(field, 'offsetHeight', {
+      configurable: true,
+      get: () => 48,
+    })
+    /** Where the body's line `y` is, in px below the panel's top. */
+    const line = (y: number) =>
+      body.getBoundingClientRect().top - body.scrollTop + y
+    return { dialog, panel, body, field, line }
+  }
+
+  it("gives the body's scroll to the panel when the sheet becomes whole", () => {
+    const { dialog, panel, body, line } = sheet(true)
+    body.scrollTop = 500
+    expect(line(500)).toBe(HEAD)
+    fitWhole(dialog, false)
+    expect(dialog.hasAttribute('data-whole')).toBe(true)
+    expect(panel.scrollTop).toBe(500)
+    expect(line(500)).toBe(HEAD)
+  })
+
+  it('keeps the head in view when the body was at its top', () => {
+    const { dialog, panel } = sheet(true)
+    fitWhole(dialog, false)
+    expect(dialog.hasAttribute('data-whole')).toBe(true)
+    expect(panel.scrollTop).toBe(0)
+  })
+
+  it("gives the panel's scroll to the body when the sheet stops being whole", () => {
+    const { dialog, panel, body, line } = sheet(false)
+    dialog.setAttribute('data-whole', '')
+    panel.scrollTop = 500
+    expect(line(500)).toBe(HEAD)
+    fitWhole(dialog, false)
+    expect(dialog.hasAttribute('data-whole')).toBe(false)
+    expect(body.scrollTop).toBe(500)
+    expect(line(500)).toBe(HEAD)
+  })
+
+  it("keeps the panel's scroll when the sheet stays whole, as before", () => {
+    const { dialog, panel } = sheet(true)
+    dialog.setAttribute('data-whole', '')
+    panel.scrollTop = 500
+    fitWhole(dialog, false)
+    expect(dialog.hasAttribute('data-whole')).toBe(true)
+    expect(panel.scrollTop).toBe(500)
+  })
+
+  it('gives the scroll over too when the keyboard makes the sheet whole', () => {
+    // 40 px of body cannot hold the 48 px field with room: whole.
+    const { dialog, panel, body, field } = sheet(true)
+    body.scrollTop = 500
+    field.focus()
+    fitWhole(dialog, true)
+    expect(dialog.hasAttribute('data-whole')).toBe(true)
+    expect(panel.scrollTop).toBe(500)
+  })
+})
+
+describe("the reader's place when the phone turns", () => {
+  // Ten blocks of text in a body that shows 200 px from 100 px down. Each
+  // block is 100 px tall at 300 px wide (upright) and 50 px at 600 px (on
+  // its side): the text wraps anew, so the same scroll is another place.
+  // As in a browser, a scroll past the new end is cut to it.
+  let stop = () => {}
+  let width = 300
+  let view: EventTarget & { offsetTop: number; height: number; scale: number }
+  beforeEach(() => {
+    width = 300
+    Object.defineProperty(document.documentElement, 'clientWidth', {
+      configurable: true,
+      get: () => width,
+    })
+    view = Object.assign(new EventTarget(), {
+      offsetTop: 0,
+      height: 680,
+      scale: 1,
+    })
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: view,
+    })
+  })
+  afterEach(() => {
+    stop()
+    Reflect.deleteProperty(window, 'visualViewport')
+    Reflect.deleteProperty(document.documentElement, 'clientWidth')
+  })
+
+  const sheet = () => {
+    const blocks = Array.from(
+      { length: 10 },
+      (_, i) => `<p${i === 0 ? ' tabindex="-1"' : ''}>Block ${i}</p>`
+    ).join('')
+    document.body.innerHTML = `<dialog class="qt-modal" open><div class="qt-modal__panel"><div class="qt-modal__head"><h2 class="qt-modal__title" data-modal-title tabindex="-1">Withdraw your balance</h2></div><div class="qt-modal__body">${blocks}</div></div></dialog>`
+    const dialog = document.querySelector('dialog')!
+    const body = dialog.querySelector<HTMLElement>('.qt-modal__body')!
+    const block = () => 30000 / width
+    const max = () => 10 * block() - 200
+    let top = 0
+    const scrollTop = () => {
+      top = Math.max(0, Math.min(top, max()))
+      return top
+    }
+    Object.defineProperties(body, {
+      scrollTop: {
+        configurable: true,
+        get: scrollTop,
+        set: (value: number) => {
+          top = value
+          scrollTop()
+        },
+      },
+      scrollHeight: { configurable: true, get: () => 10 * block() },
+      clientHeight: { configurable: true, get: () => 200 },
+    })
+    body.getBoundingClientRect = () => new DOMRect(0, 100, width, 200)
+    ;[...body.children].forEach((p, i) => {
+      p.getBoundingClientRect = () =>
+        new DOMRect(0, 100 + i * block() - scrollTop(), width, block())
+    })
+    ;(body.firstElementChild as HTMLElement).focus()
+    stop = fitToViewport(dialog)
+    return {
+      body,
+      /** The reader scrolls with a finger. */
+      scrollTo: (value: number) => {
+        body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        body.scrollTop = value
+        body.dispatchEvent(new Event('scroll'))
+      },
+      turn: (to: number) => {
+        width = to
+        view.dispatchEvent(new Event('resize'))
+      },
+    }
+  }
+
+  it('stays at the end on its side and upright again', () => {
+    const { body, scrollTo, turn } = sheet()
+    scrollTo(1e5)
+    expect(body.scrollTop).toBe(800)
+    turn(600)
+    expect(body.scrollTop).toBe(300)
+    turn(300)
+    expect(body.scrollTop).toBe(800)
+  })
+
+  it('keeps the block at the top, as far into it, on its side and upright again', () => {
+    const { body, scrollTo, turn } = sheet()
+    // Halfway into block 4 at the top.
+    scrollTo(450)
+    turn(600)
+    expect(body.scrollTop).toBe(225)
+    turn(300)
+    expect(body.scrollTop).toBe(450)
+  })
+
+  it('keeps the top at the top', () => {
+    const { body, turn } = sheet()
+    turn(600)
+    turn(300)
+    expect(body.scrollTop).toBe(0)
   })
 })

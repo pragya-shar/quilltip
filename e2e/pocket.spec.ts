@@ -1573,6 +1573,150 @@ for (const view of [
     ).toBeVisible()
   })
 
+/** The part of the open sheet that scrolls (its panel when the sheet
+ * scrolls as one, else its body), and whether it is at its end. */
+const sheetScroll = (page: Page) =>
+  page.evaluate(() => {
+    const dialog = document.querySelector('dialog[open]')!
+    const whole = dialog.hasAttribute('data-whole')
+    const part = dialog.querySelector<HTMLElement>(
+      whole ? '.qt-modal__panel' : '.qt-modal__body'
+    )!
+    const max = part.scrollHeight - part.clientHeight
+    return {
+      whole,
+      top: Math.round(part.scrollTop),
+      max,
+      end: max > 0 && part.scrollTop >= max - 1,
+    }
+  })
+
+/** The reader scrolls the open sheet to its end. */
+const toSheetEnd = (page: Page) =>
+  page.evaluate(() => {
+    const dialog = document.querySelector('dialog[open]')!
+    dialog.querySelector<HTMLElement>(
+      dialog.hasAttribute('data-whole') ? '.qt-modal__panel' : '.qt-modal__body'
+    )!.scrollTop = 1e5
+  })
+
+const openWithdrawYourBalance = async (page: Page) => {
+  await page.goto('/pocket?start&role=reader&balance=20&connected')
+  await press(
+    page
+      .locator('.qt-pocket:visible')
+      .getByRole('button', { name: 'Start a withdrawal' })
+  )
+  const sheet = page.getByRole('dialog', { name: 'Withdraw your balance' })
+  await expect(
+    sheet.getByRole('button', { name: 'Start the withdrawal' })
+  ).toBeVisible()
+  await settled(page)
+  await page.waitForTimeout(300)
+}
+
+// A pinch of the page leaves part of the layout below what is visible, as
+// a keyboard does; it is no keyboard, and the reader stays at the end of
+// the sheet, also where the pinch makes the sheet scroll as one. Chromium
+// only: Playwright drives no pinch of the page in WebKit.
+for (const view of [
+  { width: 402, height: 680 },
+  { width: 201, height: 357 },
+])
+  for (const scale of [1.4, 3])
+    test(`at ${view.width} by ${view.height}, a pinch to ${scale} is no keyboard, and the reader stays at the end of Withdraw your balance`, async ({
+      page,
+    }) => {
+      test.skip(
+        test.info().project.name !== 'chromium-390',
+        'Playwright drives a pinch of the page only in Chromium (CDP)'
+      )
+      await page.setViewportSize(view)
+      await openWithdrawYourBalance(page)
+      await toSheetEnd(page)
+      await page.waitForTimeout(100)
+      const before = await sheetScroll(page)
+      expect(before, 'at the end, before the pinch').toMatchObject({
+        end: true,
+        whole: false,
+      })
+      const cdp = await page.context().newCDPSession(page)
+      const pinch = (factor: number) =>
+        cdp.send('Input.synthesizePinchGesture', {
+          x: Math.round(view.width / 2),
+          y: Math.round(view.height / 2),
+          scaleFactor: factor,
+          relativeSpeed: 800,
+          gestureSourceType: 'touch',
+        })
+      await pinch(scale)
+      await page.waitForTimeout(400)
+      const zoomed = await page.evaluate(() => {
+        const dialog = document.querySelector<HTMLElement>('dialog[open]')!
+        return {
+          scale: window.visualViewport!.scale,
+          keyboard: dialog.hasAttribute('data-keyboard'),
+          below: dialog.style.getPropertyValue('--qt-modal-below'),
+        }
+      })
+      expect(zoomed.scale, 'the page is zoomed in').toBeGreaterThan(1.01)
+      expect(zoomed.keyboard, 'a keyboard, in the pinch').toBe(false)
+      expect(zoomed.below, 'room for a keyboard, in the pinch').toBe('')
+      const pinched = await sheetScroll(page)
+      expect(pinched, 'at the end, in the pinch').toMatchObject({ end: true })
+      // Deep enough, the sheet cannot hold its parts and scrolls as one.
+      if (scale >= 3)
+        expect(pinched.whole, 'the sheet scrolls as one').toBe(true)
+      await pinch(1 / scale)
+      await page.waitForTimeout(400)
+      expect(
+        await sheetScroll(page),
+        'at the end, zoomed out again'
+      ).toMatchObject({ end: true })
+    })
+
+// The phone turns with the reader at the end of the sheet: the text wraps
+// anew, so the same scroll is another place. The reader stays at the end
+// on its side and upright again. Safari's Page Zoom at 200% on an iPhone
+// 17; on its side with its insets at that zoom (62 and 20 px, halved).
+test('at 201 by 357, a reader at the end of Withdraw your balance stays at its end when the phone turns on its side and back', async ({
+  page,
+}) => {
+  test.skip(
+    !test.info().project.name.endsWith('-390'),
+    'one project per browser'
+  )
+  await page.setViewportSize({ width: 201, height: 357 })
+  await openWithdrawYourBalance(page)
+  await toSheetEnd(page)
+  await page.waitForTimeout(100)
+  expect(await sheetScroll(page), 'at the end, upright').toMatchObject({
+    end: true,
+  })
+  for (const [width, height, side] of [
+    [406, 146, true],
+    [201, 357, false],
+  ] as const) {
+    await page.evaluate((side) => {
+      const root = document.documentElement.style
+      for (const [name, px] of [
+        ['--qt-safe-left', 31],
+        ['--qt-safe-right', 31],
+        ['--qt-safe-bottom', 10],
+      ] as const)
+        if (side) root.setProperty(name, `${px}px`)
+        else root.removeProperty(name)
+    }, side)
+    await page.setViewportSize({ width, height })
+    await settled(page)
+    await page.waitForTimeout(300)
+    expect(
+      await sheetScroll(page),
+      `at the end, at ${width} by ${height}`
+    ).toMatchObject({ end: true })
+  }
+})
+
 // A screen reader moves focus with no key and no press in the page. A plain
 // focus() scrolls the button into view by itself in Chromium; one that
 // does not scroll leaves that to the sheet in both engines.

@@ -1,5 +1,5 @@
 import { focusDestination } from '../inputModality'
-import { keyboardInset } from '../keyboardInset'
+import { keyboardRoom } from '../keyboardInset'
 
 /**
  * A modal <dialog> fitted to the visible area, above the on-screen
@@ -109,17 +109,30 @@ function focusedIn(dialog: HTMLDialogElement): HTMLElement | null {
     : null
 }
 
+/** Where the body's content starts, in px below the top of the panel:
+ * negative once the reader scrolled past the body's top. It moves with the
+ * body's own scroll or, in `data-whole`, with the panel's. */
+function bodyAt(panel: HTMLElement, body: HTMLElement): number {
+  return (
+    body.getBoundingClientRect().top -
+    body.scrollTop -
+    panel.getBoundingClientRect().top
+  )
+}
+
 /** Sets or clears `data-whole` for the current fit: with the keyboard up,
  * too little room for the focused field; with it down, a crowded sheet.
  * With the keyboard up the body is short by design (the panel's foot
  * reaches under the keyboard), so only the field decides. The attribute
- * comes off first, so the room is measured in the usual layout; a panel
- * that stays whole keeps where the reader scrolled it, so a field already
- * in view does not move. */
-function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
+ * comes off first, so the room is measured in the usual layout. Where the
+ * reader scrolled stays: the line of the body at a height in the panel
+ * stays there, also when the part that scrolls changes (the body, or the
+ * panel in `data-whole`), so a field already in view does not move. */
+export function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
   const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')
   const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
-  const at = dialog.hasAttribute('data-whole') ? panel?.scrollTop : undefined
+  const was = dialog.hasAttribute('data-whole')
+  const at = panel && body ? bodyAt(panel, body) : 0
   dialog.removeAttribute('data-whole')
   if (!panel || !body) return
   const field = keyboard ? focusedIn(dialog) : null
@@ -130,10 +143,8 @@ function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
         { content: panel.scrollHeight, room: panel.clientHeight },
         { content: body.scrollHeight, room: body.clientHeight }
       )
-  if (whole) {
-    dialog.setAttribute('data-whole', '')
-    if (at !== undefined) panel.scrollTop = at
-  }
+  if (whole) dialog.setAttribute('data-whole', '')
+  if (was || whole) (whole ? panel : body).scrollTop += bodyAt(panel, body) - at
 }
 
 /** Whether a control takes text, so the on-screen keyboard comes up for it:
@@ -208,6 +219,85 @@ function revealFocused(dialog: HTMLDialogElement) {
   )
 }
 
+/** Where the reader is in a sheet: the part that scrolls and its scroll,
+ * whether it is at its end, and the innermost block of the body at the top
+ * of what shows, with how far into it that top is (`into`, negative while
+ * the block starts lower down). */
+type Mark = {
+  scroller: HTMLElement
+  top: number
+  end: boolean
+  block: HTMLElement | null
+  into: number
+  height: number
+}
+
+function scrollerOf(dialog: HTMLDialogElement): HTMLElement | null {
+  return dialog.querySelector<HTMLElement>(
+    dialog.hasAttribute('data-whole') ? '.qt-modal__panel' : '.qt-modal__body'
+  )
+}
+
+function readMark(dialog: HTMLDialogElement): Mark | null {
+  const scroller = scrollerOf(dialog)
+  const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
+  if (!scroller || !body) return null
+  const line = scroller.getBoundingClientRect().top
+  let block: HTMLElement | null = null
+  for (let parent: Element = body; ; ) {
+    const next = [...parent.children].find(
+      (child) => child.getBoundingClientRect().bottom > line
+    )
+    if (
+      !(next instanceof HTMLElement) ||
+      getComputedStyle(next).display.startsWith('inline')
+    )
+      break
+    block = next
+    parent = next
+  }
+  const box = block?.getBoundingClientRect()
+  return {
+    scroller,
+    top: scroller.scrollTop,
+    end:
+      scroller.scrollTop > 0 &&
+      scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1,
+    block,
+    into: box ? line - box.top : 0,
+    height: box?.height ?? 0,
+  }
+}
+
+/** After a turn the text wraps anew, so the same scroll shows another part
+ * of it. The sheet goes back to the reader's place: to its end if it was
+ * there, else with the marked block at the top as far into it as before,
+ * in proportion to its new height. Only when the sheet is where the mark
+ * left it (the browser may have cut the scroll to the new end) or the part
+ * that scrolls changed: a scroll the reader made since then stays. */
+function goBack(dialog: HTMLDialogElement, mark: Mark) {
+  const scroller = scrollerOf(dialog)
+  if (!scroller) return
+  const end = scroller.scrollHeight - scroller.clientHeight
+  if (
+    scroller === mark.scroller &&
+    Math.abs(scroller.scrollTop - mark.top) > 1 &&
+    Math.abs(scroller.scrollTop - end) > 1
+  )
+    return
+  if (mark.end) {
+    scroller.scrollTop = end
+    return
+  }
+  if (!mark.block?.isConnected) return
+  const box = mark.block.getBoundingClientRect()
+  const into =
+    mark.into > 0 && mark.height > 0
+      ? (mark.into * box.height) / mark.height
+      : mark.into
+  scroller.scrollTop += box.top + into - scroller.getBoundingClientRect().top
+}
+
 /**
  * Fits `dialog` to the visual viewport until the returned stop runs. With
  * the keyboard up, the dialog still reaches the foot of the layout
@@ -240,8 +330,14 @@ export function fitToViewport(
   // opens (placeOwnFocus); a control that takes text, which the keyboard
   // covers; and another control when the phone turned (the layout's width
   // changed, which no pinch, pan or keyboard does). A place (a step's
-  // message) never: the reader's scroll stays, also after a turn.
+  // message) never: the reader's place stays, also after a turn (goBack).
   let layoutWidth = document.documentElement.clientWidth
+  // The reader's place, kept as it changes (a scroll, each fit), so a turn
+  // can go back to it.
+  let mark: Mark | null = null
+  const keepMark = () => {
+    mark = readMark(dialog)
+  }
   const placeAgain = (turned: boolean) => {
     if (!readerActed && placeOwnFocus(dialog)) return
     const field = focusedIn(dialog)
@@ -258,7 +354,10 @@ export function fitToViewport(
       window.scrollTo(pageAt.x, pageAt.y)
     const top = Math.round(viewport.offsetTop)
     const height = Math.round(viewport.height)
-    const below = keyboardInset(
+    // A pinch-zoomed page leaves part of the layout below what is visible
+    // too: that is no keyboard, so the sheet just fits what is visible.
+    const below = keyboardRoom(
+      viewport.scale,
       document.documentElement.clientHeight,
       top,
       height
@@ -277,7 +376,11 @@ export function fitToViewport(
     const turned = width !== layoutWidth
     layoutWidth = width
     if (opening) place()
-    else placeAgain(turned)
+    else {
+      if (turned && mark) goBack(dialog, mark)
+      placeAgain(turned)
+    }
+    keepMark()
   }
   const onViewChange = () => fit(false)
   const onFocusIn = (event: FocusEvent) => {
@@ -286,12 +389,16 @@ export function fitToViewport(
       readerActed = true
     fitWhole(dialog, dialog.hasAttribute('data-keyboard'))
     place()
+    keepMark()
   }
   const onClose = () => exiting.delete(dialog)
   fit(true)
   viewport?.addEventListener('resize', onViewChange)
   viewport?.addEventListener('scroll', onViewChange)
   dialog.addEventListener('focusin', onFocusIn)
+  // In the capture phase: the scroll of the body or the panel does not
+  // bubble.
+  dialog.addEventListener('scroll', keepMark, true)
   // In the capture phase, so a Tab counts before the modal moves focus.
   dialog.addEventListener('keydown', acted, true)
   dialog.addEventListener('pointerdown', acted, true)
@@ -299,6 +406,7 @@ export function fitToViewport(
     viewport?.removeEventListener('resize', onViewChange)
     viewport?.removeEventListener('scroll', onViewChange)
     dialog.removeEventListener('focusin', onFocusIn)
+    dialog.removeEventListener('scroll', keepMark, true)
     dialog.removeEventListener('keydown', acted, true)
     dialog.removeEventListener('pointerdown', acted, true)
     if (dialog.open) {
