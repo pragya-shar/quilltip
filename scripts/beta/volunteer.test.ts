@@ -158,7 +158,7 @@ test('at capacity an existing and a new address get the same email alternative u
   const next = { ...input, email: 'next@example.test' }
   for (const signup of [input, next])
     await expect(t.mutation(api.waitlist.volunteer, signup)).rejects.toThrow(
-      'list is full'
+      'The signup list is full. Existing signups are unchanged. To volunteer by email, contact support@quilltip.me.'
     )
   const first = (await rows(t))[0]!
   await t.mutation(internal.waitlist.expireVolunteer, { id: first._id })

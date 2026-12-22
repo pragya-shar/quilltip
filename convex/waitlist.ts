@@ -179,7 +179,7 @@ export async function markWaitlistJoined(
 
 // No user lookup or automatic email. The operator confirms ownership,
 // independence and study consent separately before scheduling a session.
-// Ten places. Bound retained requests and scheduled work even if every
+// Ten study places, up to 100 contact requests. Bound scheduled work even if every
 // attempt uses a different address. Email is available at capacity.
 const PILOT_CAPACITY = 100
 const SIGNUP_LIFETIME = 90 * 24 * 60 * 60 * 1000
@@ -207,7 +207,7 @@ export const volunteer = mutation({
     const retained = await ctx.db.query('pilotVolunteers').take(PILOT_CAPACITY)
     if (retained.length >= PILOT_CAPACITY) {
       throw new ConvexError(
-        'The signup list is full. You can still volunteer by email at support@quilltip.me.'
+        'The signup list is full. Existing signups are unchanged. To volunteer by email, contact support@quilltip.me.'
       )
     }
     const key = emailKey(email)

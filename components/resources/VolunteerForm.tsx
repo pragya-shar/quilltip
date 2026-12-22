@@ -24,12 +24,13 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
   )
   const volunteer = useMutation(api.waitlist.volunteer)
   const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<{ message: string } | null>(null)
   const [done, setDone] = useState(false)
-  const receipt = useRef<HTMLParagraphElement>(null)
+  const outcome = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
-    if (done) receipt.current?.focus()
-  }, [done])
+    // Disabling the fieldset while saving can move focus to the body.
+    if (done || error) outcome.current?.focus()
+  }, [done, error])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -42,11 +43,13 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
       (device !== 'iphone' && device !== 'android') ||
       data.get('consent') !== 'pilot-contact-v1'
     ) {
-      setError('Choose a role and phone, then confirm we can email you.')
+      setError({
+        message: 'Choose a role and phone, then confirm we can email you.',
+      })
       return
     }
     setPending(true)
-    setError('')
+    setError(null)
     try {
       await volunteer({
         email: String(data.get('email') ?? ''),
@@ -57,11 +60,12 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
       })
       setDone(true)
     } catch (cause) {
-      setError(
-        cause instanceof ConvexError && typeof cause.data === 'string'
-          ? cause.data
-          : 'We couldn’t save your interest. Please try again or email support@quilltip.me.'
-      )
+      setError({
+        message:
+          cause instanceof ConvexError && typeof cause.data === 'string'
+            ? cause.data
+            : 'We couldn’t save your interest. Please try again or email support@quilltip.me.',
+      })
     } finally {
       setPending(false)
     }
@@ -69,7 +73,7 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
 
   if (done)
     return (
-      <p ref={receipt} tabIndex={-1} role="status">
+      <p ref={outcome} tabIndex={-1} role="status">
         Thanks for volunteering. If there’s a match, we’ll email you. Signing up
         twice won’t change your first choices.
       </p>
@@ -85,7 +89,11 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
         {children}
       </fieldset>
       {pending && <p role="status">Saving your interest…</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p ref={outcome} tabIndex={-1} role="alert">
+          {error.message}
+        </p>
+      )}
     </form>
   )
 }
