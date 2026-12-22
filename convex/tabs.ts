@@ -66,6 +66,7 @@ import {
 } from './lib/chain/tipRequestState'
 import { namedExtraContract } from './lib/chain/tokens'
 import { sweepEndedPairs } from './lib/chain/settlementStore'
+import { endOtherUses } from './lib/passkey/stopOthers'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 const receiptValidator = v.object({
@@ -462,6 +463,10 @@ export const prepareRevokeKey = mutation({
      * key once the account or its wallet has changed. Optional only for
      * pages loaded before it was added. */
     readerAddress: v.optional(v.string()),
+    /** The reader turns quick tips off on another device: the passkey uses
+     * before this stop give no right to a new key either. Never sent for a
+     * key the page stops by itself, which can come right after a sign-in. */
+    otherDevice: v.optional(v.literal(true)),
   },
   handler: async (ctx, args) => {
     const now = Date.now()
@@ -482,6 +487,11 @@ export const prepareRevokeKey = mutation({
       revokedInApp: true,
       updatedAt: now,
     })
+    if (args.otherDevice)
+      await endOtherUses(ctx, {
+        userId: c.user._id,
+        sessionId: await getAuthSessionId(ctx),
+      })
     return { ...operationResult(c), keyId: args.keyId }
   },
 })
