@@ -21,13 +21,16 @@ const client = {
       !(
         (args.role === 'reader' &&
           args.device === 'iphone' &&
-          args.email === 'pilot@example.test') ||
+          (args.email === 'pilot@example.test' ||
+            args.email === 'slow@example.test')) ||
         (args.role === 'writer' &&
           args.device === 'android' &&
           args.email === 'writer@example.test')
       )
     )
       throw new Error('Fixture refused this signup')
+    if (args.email === 'slow@example.test')
+      await new Promise((resolve) => setTimeout(resolve, 20_000))
     return { ok: true }
   },
 } as unknown as ConvexReactClient

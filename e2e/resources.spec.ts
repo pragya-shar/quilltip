@@ -160,6 +160,30 @@ test.describe('with script', () => {
     expect(exposed).toEqual([])
   })
 
+  test('a delayed signup offers email and still confirms a late success', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto('/contact#volunteer')
+    const form = page.getByRole('form', { name: 'Volunteer signup' })
+    await form.getByLabel('Read', { exact: true }).check()
+    await form.getByLabel('iPhone with Safari').check()
+    await form.getByLabel('Email address').fill('slow@example.test')
+    await form.getByRole('checkbox').check()
+    const submit = form.getByRole('button', { name: 'Volunteer' })
+    await submit.press('Enter')
+    await expect(form.getByRole('status')).toHaveText('Saving your interest…')
+    await page.clock.fastForward(16_000)
+    await expect(form.getByRole('status')).toContainText(
+      'email support@quilltip.me'
+    )
+    await expect(form.getByRole('status')).toBeFocused()
+    await expect(submit).toBeDisabled()
+    await page.clock.fastForward(5_000)
+    await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
+    await expect(form).toHaveCount(0)
+  })
+
   test('Contact stays usable if the script never loads', async ({ page }) => {
     await page.route('**/*.js', (route) => route.abort())
     await page.goto('/contact#volunteer')

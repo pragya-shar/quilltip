@@ -24,13 +24,21 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
   )
   const volunteer = useMutation(api.waitlist.volunteer)
   const [pending, setPending] = useState(false)
+  const [slow, setSlow] = useState(false)
   const [error, setError] = useState<{ message: string } | null>(null)
   const [done, setDone] = useState(false)
   const outcome = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
+    if (!pending) return
+    // A disconnected mutation can still succeed on reconnect.
+    const timer = setTimeout(() => setSlow(true), 15_000)
+    return () => clearTimeout(timer)
+  }, [pending])
+  useEffect(() => {
     // Disabling the fieldset while saving can move focus to the body.
-    if (done || error) outcome.current?.focus()
-  }, [done, error])
+    if (done || error || (slow && document.activeElement === document.body))
+      outcome.current?.focus()
+  }, [done, error, slow])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -68,6 +76,7 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
       })
     } finally {
       setPending(false)
+      setSlow(false)
     }
   }
 
@@ -79,16 +88,21 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
       </p>
     )
   return (
-    <form
-      method="post"
-      aria-label="Volunteer signup"
-      onSubmit={submit}
-      aria-busy={pending}
-    >
-      <fieldset disabled={!ready || pending} className="qt-volunteer">
+    <form method="post" aria-label="Volunteer signup" onSubmit={submit}>
+      <fieldset
+        disabled={!ready || pending}
+        aria-busy={pending}
+        className="qt-volunteer"
+      >
         {children}
       </fieldset>
-      {pending && <p role="status">Saving your interest…</p>}
+      {pending && (
+        <p ref={outcome} tabIndex={-1} role="status">
+          {slow
+            ? 'Still saving. If this doesn’t finish, email support@quilltip.me.'
+            : 'Saving your interest…'}
+        </p>
+      )}
       {error && (
         <p ref={outcome} tabIndex={-1} role="alert">
           {error.message}
