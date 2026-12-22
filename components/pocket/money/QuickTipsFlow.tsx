@@ -386,6 +386,8 @@ export function QuickTipsFlow({
         if (review) setStep({ at: 'review', ...review })
       })
       .catch((error) => {
+        // The request it was for ended meanwhile: its end says nothing.
+        if (!isCurrent(n)) return
         const failure = asFailure(error)
         if (failure.kind === 'cancelled')
           setStep({ at: 'wallets', pendingId: null })

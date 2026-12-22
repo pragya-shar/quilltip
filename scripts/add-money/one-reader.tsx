@@ -79,7 +79,7 @@ export type Sheet = {
   /** A press the sheet needs before its review. */
   first?: string
   /** The press that asks the wallet. */
-  confirm: string
+  confirm: string | RegExp
   /** Closes on a change, as what it names is not the next reader's. */
   ends?: true
 }
@@ -103,7 +103,7 @@ export const button = (name: string | RegExp) =>
   })
 /** As a keyboard does: a click with no pointer is never held. */
 export const click = (target: HTMLElement) => act(async () => target.click())
-export const press = async (name: string) => {
+export const press = async (name: string | RegExp) => {
   await until(() => expect(button(name), host.textContent!).toBeDefined())
   await click(button(name)!)
 }
@@ -275,6 +275,44 @@ export function oneReaderCases(sheet: Sheet) {
       expect(log.prepared).toHaveLength(1)
       expect(button(sheet.confirm)).toBeUndefined()
     })
+
+    // The first reader's wallet window is still open when another reader
+    // signs in, and closes unanswered after that.
+    for (const listed of sheet.ends ? [false] : [false, true])
+      it(`a wallet that refuses to connect after a change${listed ? ', with the next reader at their own wallets' : ''}: the sheet stays where it is`, async () => {
+        const waiting: ((why: unknown) => void)[] = []
+        await open(sheet, () => ({
+          connection: () => null,
+          connect: () =>
+            new Promise((_, refuse) => {
+              waiting.push(refuse)
+            }),
+        }))
+        const { StepError } = await import('@/lib/addMoney/services')
+        const row = () => button(/Albedo/)
+        const choose = async () => {
+          await press(sheet.confirm)
+          await until(() => expect(row(), host.textContent!).toBeDefined())
+          await click(row()!)
+        }
+        await choose()
+        expect(waiting).toHaveLength(1)
+        await read({ userId: 'another', address: OTHER })
+        await startsAgain(sheet, OTHER)
+        if (listed) {
+          // Past the time in which a second press counts as the first one.
+          await run(1_000)
+          await choose()
+          expect(waiting).toHaveLength(2)
+        }
+        const before = host.innerHTML
+        await act(async () => waiting[0]!(new StepError({ kind: 'cancelled' })))
+        await run(50)
+        expect(host.innerHTML).toBe(before)
+        if (sheet.ends) return
+        expect(row() !== undefined).toBe(listed)
+        expect(host.textContent).not.toContain('GABC')
+      })
 
     it('the same reader read again, or not known for a moment, changes nothing', async () => {
       await open(sheet)

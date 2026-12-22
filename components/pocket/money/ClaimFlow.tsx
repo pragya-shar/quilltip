@@ -481,6 +481,8 @@ export function ClaimFlow({
             })
         })
         .catch((error) => {
+          // The request it was for ended meanwhile: its end says nothing.
+          if (!isCurrent(n)) return
           const failure = asFailure(error, { kind: 'cancelled' })
           if (failure.kind === 'cancelled')
             setStep({ at: 'wallets', ...ready, pendingId: null })

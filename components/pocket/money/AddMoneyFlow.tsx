@@ -227,6 +227,8 @@ export function AddMoneyFlow({
   // and the way to end it when the reader goes back.
   const linkAttempt = useRef(0)
   const linkStop = useRef<AbortController | null>(null)
+  // How often the reader changed: a confirmation is one reader's own.
+  const readers = useRef(0)
   // Where the sheet is now, for an answer that arrives later: a
   // confirmation's answer changes the sheet only while the sheet is still
   // at the wallet's confirmation.
@@ -243,6 +245,7 @@ export function AddMoneyFlow({
   const restart = useCallback(() => {
     attempt.current++
     linkAttempt.current++
+    readers.current++
     linkStop.current?.abort()
     lastReview.current = null
     setPracticeNow(undefined)
@@ -726,9 +729,10 @@ export function AddMoneyFlow({
           // Only while the sheet is still at this choice of a wallet. A
           // connect can stay open (a wallet's window, a code to scan)
           // after an earlier confirmation's answer moved the sheet on:
-          // its end then changes nothing, least of all a deposit.
+          // its end then changes nothing, least of all a deposit. Nor does
+          // it when the reader changed, or a new request was made.
           const now = stepNow.current
-          if (left.current || now.at !== 'wallets' || now.purpose !== purpose)
+          if (!isCurrent(n) || now.at !== 'wallets' || now.purpose !== purpose)
             return
           const failure =
             error instanceof StepError
@@ -745,13 +749,15 @@ export function AddMoneyFlow({
   const link = useCallback(() => {
     if (step.at !== 'link' || step.busy) return
     const n = ++linkAttempt.current
+    const of = readers.current
     const stop = new AbortController()
     linkStop.current = stop
     setStep({ ...step, busy: true })
     services
       .link(stop.signal)
       .then(() => {
-        if (left.current) return
+        // Linked for the reader who asked. The sheet is another's now.
+        if (left.current || readers.current !== of) return
         // Only while the sheet is still at the wallet's confirmation (this
         // step, or the choice of a wallet after a Cancel). Later, the
         // wallet is linked already and the sheet has moved on: an answer
