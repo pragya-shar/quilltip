@@ -199,11 +199,12 @@ export function TipControl({
     refused && !state.final && refusal ? refusal.words : tipNote(state)
   // The picks stay, dimmed, while the tip is sent, so the button keeps its
   // place under the finger.
-  const showPicks =
+  const choice =
     !unavailable &&
     !disabled &&
-    (amountChoosable(state) || sending || state.phase === 'sent') &&
     picks.some((pick) => pick.cents !== stated?.cents)
+  const showPicks =
+    choice && (amountChoosable(state) || sending || state.phase === 'sent')
 
   useEffect(() => watchInputModality(), [])
 
@@ -313,6 +314,11 @@ export function TipControl({
       aria-label={`Tip ${recipient}`}
       data-phase={unavailable ? 'unavailable' : state.phase}
       data-target={target}
+      // The picks leave while the tip is checked. Where they have a row of
+      // their own a bar may keep its room, from before they leave: WebKit
+      // lays the page out once with a change's new content and its old
+      // styles (read.css).
+      data-picks-room={(choice && (showPicks || working)) || undefined}
       onFocus={() => {
         owned.current = true
       }}

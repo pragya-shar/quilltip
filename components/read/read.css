@@ -647,21 +647,33 @@
       max(min(26px, 10vw - 5px), var(--qt-bar-free))
     );
   }
-  /* The amounts leave while a tip of this bar is checked. Where they had a
-   * row of their own (money.css: under 17rem of screen) its room and the
-   * button's stay, so the bar and the button keep their place. */
-  .qt-read__control:has(button.qt-tip__button[data-status]):not(
-      :has(.qt-tip__picks, .qt-tip__detail)
-    ) {
-    --qt-bar-line: calc(var(--qt-text-ui-l) * var(--qt-lh-ui));
-    align-items: flex-end;
+  /* A tip on its way: what the button says ("Sending $0.10", "Checking this
+   * tip $0.10") takes the height the button had, so the bar keeps its place. */
+  .qt-read__control
+    .qt-tip
+    .qt-tip__button[data-status]:not(:has(.qt-tip__detail)) {
+    --qt-bar-words: max(min(20px, 10vw - 5px), var(--qt-bar-free));
     min-height: max(
       var(--qt-control-h-l),
-      min(
-        max(var(--qt-control-h-l), var(--qt-bar-line)) + var(--qt-dock-gap) +
-          max(var(--qt-control-h-l), var(--qt-bar-line) + 2px),
-        (17rem - 100vw) * 9999
-      )
+      calc(var(--qt-text-ui-l) * var(--qt-lh-ui) + 2px)
+    );
+    font-size: min(
+      var(--qt-text-ui-l),
+      max(min(26px, 10vw - 5px), var(--qt-bar-free))
+    );
+  }
+  /* The amounts leave while a tip of this bar is checked. Where they have a
+   * row of their own (money.css: under 17rem of screen) its room and the
+   * button's stay, so the bar and the button keep their place. */
+  .qt-read__control
+    .qt-tip[data-picks-room]
+    .qt-tip__bar:not(:has(.qt-tip__detail)) {
+    --qt-bar-line: calc(var(--qt-text-ui-l) * var(--qt-lh-ui));
+    align-content: flex-end;
+    min-height: min(
+      max(var(--qt-control-h-l), var(--qt-bar-line)) + var(--qt-dock-gap) +
+        max(var(--qt-control-h-l), var(--qt-bar-line) + 2px),
+      (17rem - 100vw) * 9999
     );
   }
   /* Before the session is known: the link or the control, by the shell's

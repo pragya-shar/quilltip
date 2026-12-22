@@ -520,6 +520,96 @@ for (const [font, wide] of FONTS)
         })
     })
 
+/** The bar's height, the page's place and the tip button's lower edge, in
+ * every frame from now until `stop`: how far each has moved. */
+const watchBar = async (page: Page) => {
+  const watch = await page.evaluateHandle(() => {
+    const seen: number[][] = []
+    let on = true
+    const look = () => {
+      const bar = document.querySelector('.qt-read__dock')!
+      const button = bar.querySelector(
+        '.qt-read__control .qt-tip .qt-tip__button'
+      )!
+      seen.push([
+        bar.getBoundingClientRect().height,
+        scrollY,
+        button.getBoundingClientRect().bottom,
+      ])
+      if (on) requestAnimationFrame(look)
+    }
+    look()
+    return () => {
+      on = false
+      return [0, 1, 2].map((part) => {
+        const all = seen.map((each) => each[part]!)
+        return Math.max(...all) - Math.min(...all)
+      })
+    }
+  })
+  return async () => {
+    const [bar, page, button] = await watch.evaluate((stop) => stop())
+    return { bar: bar!, page: page!, button: button! }
+  }
+}
+for (const [font, wide] of FONTS)
+  for (const [left, cents] of [
+    ['whole dollars', 1840],
+    ['less than a dollar', 40],
+    ['one amount', 15],
+  ] as const)
+    test(`a tip on its way and then checked, with ${left} to choose, in ${font}: the bar, its button and the page keep their place at every text size, at the page's end too`, async ({
+      page,
+    }) => {
+      if (wide) await wideFromTheStart(page)
+      for (const { says, query } of [
+        { says: 'Sending', query: '' },
+        { says: 'Checking this tip', query: '&pay=failed-unknown' },
+      ])
+        for (const screen of [
+          { width: 320, height: 568, text: 200 },
+          { width: 390, height: 664, text: 175 },
+          // At 200% page zoom, where the bar stands in the page.
+          { width: 195, height: 422, text: 100 },
+          { width: 390, height: 664, text: 100 },
+        ])
+          await test.step(`${says}, ${screen.width} by ${screen.height}, ${screen.text}%`, async () => {
+            await onA(page, screen)
+            await open(page, `&wallet=connected${query}`)
+            if (wide) await setInAWideFont(page)
+            // The tip waits for its answer.
+            if (!query)
+              await page.request.post(`/api/hold${new URL(page.url()).search}`)
+            await page.evaluate(
+              (cents) =>
+                (
+                  window as unknown as {
+                    __leavesToSpend: (cents: number) => void
+                  }
+                ).__leavesToSpend(cents),
+              cents
+            )
+            await expect(dock(page).locator('.qt-tip__picks')).toHaveCount(
+              cents < 25 ? 0 : 1
+            )
+            // The amount on the button may be another now: it holds a press.
+            await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+            await page.evaluate(() =>
+              window.scrollTo({ top: 1e6, behavior: 'instant' })
+            )
+            await stillBox(page, dock(page))
+            const moved = await watchBar(page)
+            await press(page)
+            await expect(tipButton(page)).toContainText(says)
+            await stillBox(page, dock(page))
+            expect(await hiddenWords(tipButton(page))).toEqual([])
+            const { bar, page: scrolled, button } = await moved()
+            expect(bar, 'the bar').toBeLessThan(2)
+            expect(scrolled, 'the page').toBeLessThan(2)
+            expect(button, 'the button').toBeLessThan(2)
+          })
+    })
+
 for (const [font, wide] of FONTS)
   test(`a line chosen beside a large balance, in ${font}: the figure stands clear of Keep, and the bar in its own width, at large text`, async ({
     page,
