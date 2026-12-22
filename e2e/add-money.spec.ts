@@ -2372,17 +2372,20 @@ for (const [font, wideFont] of FONTS)
           await label.evaluate((el) => el.scrollWidth - el.clientWidth)
         ).toBeLessThanOrEqual(0)
       }
-      await whole(rows.first())
-      await whole(rows.last())
+      const other = rows.filter({ hasText: 'Another device' })
+      await whole(rows.filter({ hasText: 'This device' }))
+      await whole(other)
       // Off in Quilltip only: more words, and a longer button.
-      await press(rows.last().getByRole('button', { name: 'Turn off' }))
+      await press(other.getByRole('button', { name: 'Turn off' }))
       await answer(page, 'decline')
       await press(
         sheet(page).getByRole('button', { name: 'Turn off quick tips' })
       )
       await press(sheet(page).getByRole('button', { name: 'Done' }))
-      await expect(rows.last()).toContainText('Your wallet has not confirmed')
-      await whole(rows.last())
+      // The short list leaves a stopped device to "Show all".
+      await press(page.getByRole('button', { name: 'Show all' }))
+      await expect(other).toContainText('Your wallet has not confirmed')
+      await whole(other)
       expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
     })
 
