@@ -169,8 +169,16 @@ describe('both pots', () => {
 })
 
 describe('a withdrawal that can be made now', () => {
+  /** The names a screen reader lists the balance's section by. */
+  const sectionNames = (el: HTMLElement) =>
+    [...el.querySelectorAll('section.qt-pocket__spend')].map((section) =>
+      section.getAttribute('aria-label')
+    )
+
   it('names only the money the reader added when practice money stays', async () => {
-    const t = text(await words(closingView('closing-ready-both', NOW)))
+    const el = await words(closingView('closing-ready-both', NOW))
+    expect(sectionNames(el)).toEqual(['In your balance'])
+    const t = text(el)
     expect(t).toContain(
       'Includes $0.38 of practice money. It stays in your balance.'
     )
@@ -183,14 +191,18 @@ describe('a withdrawal that can be made now', () => {
   })
 
   it('says of practice money alone where it is, never that it comes back', async () => {
-    const t = text(await words(closingView('closing-ready-practice', NOW)))
+    const el = await words(closingView('closing-ready-practice', NOW))
+    expect(sectionNames(el)).toEqual(['In your balance'])
+    const t = text(el)
     expect(t).toContain('$0.38')
     expect(t).toContain('In your balance')
     expect(t).not.toContain('Comes back to you')
   })
 
   it('names the balance when it is all the reader’s own', async () => {
-    const t = text(await words(closingView('closing-ready', NOW)))
+    const el = await words(closingView('closing-ready', NOW))
+    expect(sectionNames(el)).toEqual(['Comes back to you'])
+    const t = text(el)
     expect(t).toContain(
       'Your balance can now be withdrawn to your wallet. Tipping stays paused.'
     )

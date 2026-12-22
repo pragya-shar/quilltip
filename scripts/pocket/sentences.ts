@@ -1,6 +1,7 @@
 /**
- * Every sentence the Pocket's files can show, for a test that holds a rule
- * about their words and not one screen.
+ * Every sentence the Pocket's files can show, and every one in the shared
+ * copy (`lib/copy`), for a test that holds a rule about their words and not
+ * one screen.
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -32,7 +33,11 @@ export function textsOf(name: string, source: string): string[] {
   return texts
 }
 
-export const pocketTexts = (): string[] =>
-  FOLDERS.flatMap(filesIn).flatMap((path) =>
-    textsOf(path, readFileSync(path, 'utf8'))
-  )
+const textsIn = (folders: string[]): string[] =>
+  folders
+    .flatMap(filesIn)
+    .flatMap((path) => textsOf(path, readFileSync(path, 'utf8')))
+
+export const pocketTexts = (): string[] => textsIn(FOLDERS)
+
+export const sharedTexts = (): string[] => textsIn(['lib/copy'])
