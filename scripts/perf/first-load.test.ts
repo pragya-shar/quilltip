@@ -126,7 +126,7 @@ describe('the money figure in a first load', () => {
     }).toEqual({
       article: figure.map(
         (path) =>
-          `the money figure on the article and writer pages (system/components/MoneyFigure; take it from shell/balanceFigure): ${path}`
+          `the money figure on the article and writer pages (system/components/MoneyFigure; load it with the balance caption or from shell/balanceFigure): ${path}`
       ),
       writer: 2,
       others: [],
@@ -134,6 +134,33 @@ describe('the money figure in a first load', () => {
     // The figure's words stay: the amount picks read them.
     expect(
       forbiddenModules(['[project]/system/money/figure.ts'], '/[username]')
+    ).toEqual([])
+  })
+})
+
+describe("the tip bar's balance caption in a first load", () => {
+  it('is refused on every measured route, and the bar and its other parts are not', () => {
+    const caption =
+      '[project]/components/read/BalanceCaption.tsx [app-client] (ecmascript)'
+    expect(
+      FIRST_LOAD_ROUTES.filter(
+        (route) => forbiddenModules([caption], route).length !== 1
+      )
+    ).toEqual([])
+    expect(forbiddenModules([caption], '/[username]/[slug]')).toEqual([
+      `the tip bar's balance caption (components/read/BalanceCaption): ${caption}`,
+    ])
+    // The bar, the caption's CSS and the other read parts stay allowed.
+    expect(
+      forbiddenModules(
+        [
+          '[project]/components/read/TipBar.tsx [app-client] (ecmascript)',
+          '[project]/components/read/balanceCaption.css [app-client] (css)',
+          '[project]/components/read/BalanceCaptionHint.tsx [app-client] (ecmascript)',
+          '[project]/shell/BalanceItem.tsx [app-client] (ecmascript)',
+        ],
+        '/[username]/[slug]'
+      )
     ).toEqual([])
   })
 })

@@ -33,7 +33,6 @@ import { targetsShown } from './targetsShown'
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import type { LineKeep } from './LineActs'
-import { BalanceCaption } from './BalanceCaption'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
 import { tipStops } from './tipStops'
@@ -54,6 +53,12 @@ const LiveArrivalSlot = lazyPart(() =>
 /** The sent state: it rises from the bar (`DockReceipt`). Loaded once a line
  * is chosen or the tip is on its way, never with the page. */
 const Receipt = lazyPart(loadReceipt)
+/** The balance in the note, with its figure: only a signed-in reader with a
+ * balance draws it, so it loads once the reader is signed in, never with
+ * the page. Until it is here the note keeps its height, empty. */
+const BalanceCaption = lazyPart(() =>
+  import('./BalanceCaption').then((module) => module.BalanceCaption)
+)
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey): a
  * build constant, so a build with it off drops every use of the kit below. */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
@@ -389,6 +394,11 @@ export function TipBar({
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
   const auth = reading.auth
+  // Signed in: the balance caption loads now, before the reading arrives,
+  // so it is normally here with the first amount.
+  useEffect(() => {
+    if (auth === 'signed-in') BalanceCaption.preload()
+  }, [auth])
   // A newcomer's first tip on this article: taken at a signed-out press,
   // its account and practice money opening, then handed to this bar.
   // The store's state arrives through the hand-off, mounted from the press,
@@ -1777,7 +1787,7 @@ export function TipBar({
                   {(earlier > 0 && live?.earlier?.(earlier)) || 'In Balance'}
                 </button>
               ) : balanceShown ? (
-                <BalanceCaption available={available} />
+                <BalanceCaption.Part available={available} />
               ) : null}
             </div>
           )}

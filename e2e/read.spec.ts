@@ -2526,13 +2526,12 @@ test('the price pause found on load: why, on its own row; the button says the pa
   await open(page, '&pay=price-paused')
   const dock = page.locator('.qt-read__dock')
   // Nothing about sending before a press; beside the balance figure, the
-  // price it is drawn at, in Balance's words.
+  // price it is drawn at, in Balance's words. The figure is the caption,
+  // a part that loads once the reader is signed in: here, this reader has
+  // a balance.
   const off = dock.locator('[data-row="stopped"]')
-  await expect(off).toHaveText(
-    (await dock.locator('.qt-balance-caption').count())
-      ? `${PRICE_PAUSE_WORDS} ${PRICE_PAUSE_FIGURE}`
-      : PRICE_PAUSE_WORDS
-  )
+  await expect(dock.locator('.qt-balance-caption')).toHaveCount(1)
+  await expect(off).toHaveText(`${PRICE_PAUSE_WORDS} ${PRICE_PAUSE_FIGURE}`)
   await expect(off).not.toContainText('Nothing was sent')
   const button = tipButton(page)
   await expect(button).toHaveAccessibleName('Tipping is paused')
@@ -4073,6 +4072,60 @@ test('the balance caption opens the balance, and says what it holds', async ({
   await press(page, open_)
   await expect(balanceOpen(page).first()).toBeVisible()
 })
+
+// The caption is a part the bar loads once the reader is signed in. Until it
+// is here the note's line is empty: its arrival must move nothing.
+for (const [name, scale, line] of [
+  ['at the default text size', 100, false],
+  ['with a line chosen', 100, true],
+  ['at 200% text', 200, false],
+] as const) {
+  test(`the balance caption arriving late moves nothing, ${name}: the dock's height and place, and the text`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'The dock shows the caption below 1024 px')
+    if (scale !== 100) await textSize(page, scale)
+    await open(page)
+    // With a line chosen, its Keep and Share share the row: measured once
+    // they are here.
+    if (line) {
+      await tapLine(page, 'person next to')
+      await expect(page.locator('.qt-read__dock .qt-keep')).toBeVisible()
+    }
+    const caption = page.locator('.qt-read__dock .qt-balance-caption')
+    await expect(caption).toBeVisible()
+    /** Where the dock, its rows and the text are, in CSS pixels. */
+    const places = () =>
+      page.evaluate(() => {
+        const box = (selector: string) => {
+          const node = document.querySelector(selector)
+          if (!node) return null
+          const { top, height, left, width } = node.getBoundingClientRect()
+          return { top, height, left, width }
+        }
+        return {
+          scroll: window.scrollY,
+          dock: box('.qt-read__dock'),
+          top: box('.qt-read__dock .qt-read__top'),
+          testnet: box('.qt-read__dock .qt-read__testnet-first'),
+          control: box('.qt-read__dock .qt-tip__button'),
+          text: box('#s-2-0'),
+          title: box('h1'),
+        }
+      })
+    const arrived = await places()
+    // Before the code is here: the line drawn empty, the caption not laid
+    // out.
+    await page.addStyleTag({
+      content: '.qt-balance-caption { display: none !important; }',
+    })
+    await expect(caption).toBeHidden()
+    const before = await places()
+    expect(before).toEqual(arrived)
+    expect(arrived.dock?.height).toBeGreaterThan(0)
+    expect(arrived.testnet?.height).toBeGreaterThan(0)
+  })
+}
 
 test('the tip control comes back when the connection does', async ({
   page,

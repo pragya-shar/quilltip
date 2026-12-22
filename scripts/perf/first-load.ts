@@ -124,15 +124,22 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     allowedOn: ['/[username]/[slug]'],
   },
   {
-    // The bar's balance line loads its figure after the page
-    // (components/read/BalanceCaption.tsx, from shell/balanceFigure.ts): a
-    // static import puts it back in the article and writer first loads.
+    // The tip bar loads its balance caption, with the figure, once the
+    // reader is signed in (components/read/TipBar.tsx), and the balance item
+    // takes it from shell/balanceFigure.ts: a static import puts it back in
+    // the article and writer first loads.
     label:
-      'the money figure on the article and writer pages (system/components/MoneyFigure; take it from shell/balanceFigure)',
+      'the money figure on the article and writer pages (system/components/MoneyFigure; load it with the balance caption or from shell/balanceFigure)',
     pattern: /\[project\]\/system\/components\/Money(?:Figure|Digits)\.tsx\b/,
     allowedOn: FIRST_LOAD_ROUTES.filter(
       (route) => route !== '/[username]/[slug]' && route !== '/[username]'
     ),
+  },
+  {
+    // Only a signed-in reader with a balance draws the tip bar's balance
+    // caption: the bar loads it as a part (components/read/TipBar.tsx).
+    label: "the tip bar's balance caption (components/read/BalanceCaption)",
+    pattern: /\[project\]\/components\/read\/BalanceCaption\.tsx\b/,
   },
   {
     // With analytics off (default and CI), the build-time gate in
