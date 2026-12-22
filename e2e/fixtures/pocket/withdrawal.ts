@@ -84,6 +84,7 @@ export function withdrawalFixture(
   let earnings = initialEarnings
   let auth: SignIn = 'signed-in'
   let walletUnread = false
+  let statusUnread = false
   let walletAddress =
     mode === 'wallet-loading'
       ? undefined
@@ -125,6 +126,7 @@ export function withdrawalFixture(
   }
 
   function readStatus(selected: WithdrawalJob | null | undefined) {
+    if (statusUnread) return undefined
     return selected === null
       ? latest
       : selected
@@ -238,6 +240,10 @@ export function withdrawalFixture(
     },
     walletUnread(yes) {
       walletUnread = yes
+      notify()
+    },
+    statusUnread(yes) {
+      statusUnread = yes
       notify()
     },
   })

@@ -102,21 +102,30 @@ export default function WithdrawBody({
     else if (withdrawal?.latest && withdrawal.latest.state !== 'off')
       chosen.current = { way: 'server' }
   }
-  // As last read: with nobody known to be here, the request ends because it
-  // is not theirs (`linked`), not because Quilltip's withdrawal came on.
+  // As read now; undefined while it is not read. That is not a withdrawal
+  // that came on, and an "off" read before does not stand for it.
   const latestState = useRef(withdrawal?.latest?.state)
-  if (withdrawal) latestState.current = withdrawal.latest?.state
+  latestState.current = withdrawal?.latest?.state
+  const isOff = () =>
+    latestState.current === undefined
+      ? undefined
+      : latestState.current === 'off'
   if (chosen.current?.way === 'wallet')
     return (
       <ClaimSheet
         key={chosen.current.address}
         address={chosen.current.address}
-        // A withdrawal is read as soon as someone is signed in, before the
-        // account's wallet is: until then this is not known to be its writer.
-        who={who === 'here' && wallet === undefined ? 'checking' : who}
+        // Someone is signed in before the account's wallet and Quilltip's own
+        // withdrawal are read: until both are, this is not known to be the
+        // wallet's writer, nor that the wallet is the way to withdraw.
+        who={
+          who === 'here' && (wallet === undefined || !withdrawal?.latest)
+            ? 'checking'
+            : who
+        }
         linked={() => linkedNow.current()}
         earnings={earnings}
-        allowed={() => latestState.current === 'off'}
+        allowed={isOff}
         close={close}
       />
     )
