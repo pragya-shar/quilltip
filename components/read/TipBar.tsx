@@ -1352,8 +1352,11 @@ export function TipBar({
         if (!event.defaultPrevented && !waits(event)) ink(event)
       },
       onClickCapture: (event: React.MouseEvent<HTMLElement>) => {
-        if (waits(event)) event.stopPropagation()
-        else guardSelection(event)
+        if (waits(event)) {
+          // Signed out it is a link: not followed either.
+          event.preventDefault()
+          event.stopPropagation()
+        } else guardSelection(event)
       },
     }
   }

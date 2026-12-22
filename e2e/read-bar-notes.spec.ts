@@ -14,6 +14,7 @@ import {
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'
+import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // Every sentence the tip bar can say, at large text on a phone, in both
@@ -724,3 +725,68 @@ for (const text of [100, 200])
     await pressWallet(page)
     await expect.poll(() => approvals(page)).toBe(1)
   })
+
+/** A reader with no account, their wallet tip stopped for its fee: the bar
+ * says why, with Keep reading. The tip button is a link to the sign-in. */
+async function stoppedWithNoAccount(page: Page, text: number) {
+  // WebKit on Linux offers no passkey by itself.
+  await page.addInitScript(passkeysOffered)
+  await page.clock.install()
+  await onA(page, { width: 390, height: 664, text })
+  await open(page, '&wallet=connected&pay=signed-out')
+  // A newcomer's bar rests as one row, unless it stands in the page.
+  if ((await dock(page).getAttribute('data-in-flow')) === null) {
+    const rest = page.locator('.qt-read__rest')
+    await tap(page, rest.getByRole('link', { name: 'Tip the article' }))
+    await expect(dock(page)).toHaveAttribute('data-open', '')
+  }
+  await walletNext(page, 'fee')
+  await pressWallet(page)
+  const row = page
+    .locator('[data-wallet-tip]')
+    .getByRole('button', { name: /Varial/ })
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  await tap(page, row)
+  await expect(note(page)).toHaveText(HIGH_FEE)
+  return stillBox(page, inBar(page, KEEP_READING))
+}
+const onTheArticle = async (page: Page) => {
+  // Time enough for a page or a sheet to open.
+  await page.waitForTimeout(700)
+  expect(new URL(page.url()).pathname).toBe(ARTICLE_PATH)
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
+}
+
+for (const text of [100, 200])
+  for (const by of ['a tap', 'Enter'])
+    test(`with no account, at ${text}% text: ${by} on the tip button right after Keep reading stays on the article, and one after that opens the sign-in once`, async ({
+      page,
+    }) => {
+      const { x, y, width, height } = await stoppedWithNoAccount(page, text)
+      const link = tipButton(page)
+      const pressIt = async () => {
+        if (by === 'Enter') {
+          await link.focus()
+          return page.keyboard.press('Enter')
+        }
+        const box = (await link.boundingBox())!
+        await page.touchscreen.tap(
+          box.x + box.width / 2,
+          box.y + box.height / 2
+        )
+      }
+      await standStill(page)
+      await page.touchscreen.tap(x + width / 2, y + height / 2)
+      await expect(note(page)).toHaveCount(0)
+      await expect(link).toHaveAttribute('href', /signin|login/)
+      await pressIt()
+      await page.clock.runFor(SELF_CLOSE_HOLD_MS - 300)
+      await pressIt()
+      await onTheArticle(page)
+      // The hold is over: one press is one press.
+      await page.clock.resume()
+      await page.waitForTimeout(400)
+      await pressIt()
+      await expect(page.locator('dialog[open]')).toHaveCount(1)
+      expect(new URL(page.url()).pathname).toBe(ARTICLE_PATH)
+    })
