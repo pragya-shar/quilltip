@@ -1248,10 +1248,8 @@ for (const [font, wideFont] of FONTS)
      * around it. */
     const whole = async (part: Locator, amount: Locator, what: string) => {
       await expect(amount, what).toBeVisible()
-      // The words change to a wide interface font, and the amount to the face
-      // of a page view that starts before Literata arrives.
       if (wideFont) await setInAWideFont(page)
-      await setReadingFace(page, wideFont ? 'its fallback' : 'Literata')
+      await setReadingFace(page)
       for (const width of [320, 375, 390]) {
         await page.setViewportSize({ width, height: 844 })
         await settled(page)
