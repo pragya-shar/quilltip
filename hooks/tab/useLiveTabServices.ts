@@ -81,6 +81,7 @@ function useLiveWalletAccess(): WalletAccess {
     })
     return {
       gate,
+      userId: user?._id ?? null,
       address: verified,
       // The panel can open over any page, Write's editor included: a
       // rename there waits while these load (shell/address.ts).
@@ -153,6 +154,10 @@ export function useLiveTabServices(): TabServices {
       prepareTip: async (args) => {
         const prepared = await prepareTip({
           ...args,
+          expectedReader: {
+            ...args.expectedReader,
+            userId: args.expectedReader.userId as Id<'users'>,
+          },
           articleId: args.articleId as Id<'articles'>,
         })
         return { ...prepared, prepareId: prepared.prepareId as string }

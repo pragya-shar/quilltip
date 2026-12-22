@@ -67,6 +67,7 @@ const world = vi.hoisted(() => ({
     submit: (args: unknown) => unknown
   },
   calls: { prepare: 0, submit: 0 },
+  readers: [] as unknown[],
   /** The next this many submits are refused as expired, as the server
    * refuses a prepare older than 5 minutes. */
   expiredSubmits: 0,
@@ -145,8 +146,13 @@ vi.mock('convex/react', async () =>
     useMutation: (fn: unknown) => {
       const name = getFunctionName(fn as never)
       if (name === 'tabs:prepareTip')
-        return async (args: { amountCents: number; keyId: number }) => {
+        return async (args: {
+          amountCents: number
+          keyId: number
+          expectedReader: unknown
+        }) => {
           world.calls.prepare += 1
+          world.readers.push(args.expectedReader)
           // The server prices the tip at its price now.
           return world.server.prepare({
             keyId: args.keyId,
@@ -205,6 +211,7 @@ beforeEach(async () => {
   window.localStorage.clear()
   world.user = `reader-${++users}`
   world.calls = { prepare: 0, submit: 0 }
+  world.readers = []
   world.expiredSubmits = 0
   world.releases = []
   world.vouchers = []
@@ -416,6 +423,9 @@ describe('a handed first tip, through the engine and the real signer', () => {
     await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
       timeout: 5000,
     })
+    expect(world.readers).toEqual([
+      { userId: world.user, readerAddress: READER },
+    ])
     expect({
       prepared: world.calls.prepare,
       submitted: world.calls.submit,

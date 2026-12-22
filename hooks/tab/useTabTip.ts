@@ -181,8 +181,9 @@ export function useTabTip(target: TabTipTarget) {
     async (amountCents: number) => {
       const current = availabilityOf(readerRef.current, target)
       const mine = run.current
-      const address = readerRef.current.access.address
-      if (current.kind !== 'ready' || !address) return null
+      const { userId, address } = readerRef.current.access
+      if (current.kind !== 'ready' || !userId || !address) return null
+      const expectedReader = { userId, readerAddress: address }
       const keyId = current.keyId
       if (busy.current.has(address)) return null
       const setState = (next: TabTipState) => {
@@ -197,10 +198,11 @@ export function useTabTip(target: TabTipTarget) {
 
       async function tipOnce() {
         setState({ phase: 'running', step: 'preparing' })
-        const signing = services.signingDeps(address!)
+        const signing = services.signingDeps(expectedReader.readerAddress)
         const outcome = await runTabTip(
           {
-            prepareTip: services.prepareTip,
+            prepareTip: (args) =>
+              services.prepareTip({ ...args, expectedReader }),
             releasePrepare: services.releasePrepare,
             submitTip: services.submitTip,
             sign: (prepared) => signTabTip(prepared, signing),
