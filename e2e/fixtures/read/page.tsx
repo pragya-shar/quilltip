@@ -8,13 +8,15 @@ import { AppShell } from '../../../shell/AppShell'
 import { SheetHost } from '../../../shell/SheetHost'
 import { BalanceSourceContext } from '../../../shell/balance'
 import { ArticleView } from '../../../components/read/ArticleView'
+import { WriterView } from '../../../components/writer/WriterView'
+import type { WriterArticle } from '../../../components/writer/writerModel'
 import type { SharedLanding } from '../../../lib/share/landing'
 import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
-import { ARTICLE } from './article'
+import { ARTICLE, LINES } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
 import { RouteBoundary, UnguardedRead } from './routeBoundary'
@@ -194,6 +196,61 @@ const articleView = (
   />
 )
 
+// `?page=writer`: the writer's page, as a reader sees it, its dock tipping
+// this article (the newest one), and two older articles under it.
+function writerView() {
+  const read = toReadArticle(articleFixture, Date.UTC(2026, 10, 28))
+  const newest: WriterArticle = {
+    id: read.id,
+    slug: read.slug,
+    title: read.title,
+    href: read.href,
+    first: LINES.opening,
+    minutes: '6 min',
+    published: 'Nov 26',
+    publishedIso: '2026-11-26',
+    version: { updatedAt: ARTICLE.updatedAt, contentVersion: 1 },
+  }
+  const older = (
+    [
+      ['The bus ticket I kept for twenty years', 'It was blue once.'],
+      ['What the market owed my mother', 'She kept the list in her apron.'],
+    ] as const
+  ).map(
+    ([title, first], at): WriterArticle => ({
+      ...newest,
+      id: `${read.id.slice(0, -1)}${at + 2}` as WriterArticle['id'],
+      slug: `older-${at + 1}`,
+      title,
+      href: `${read.writer.href}/older-${at + 1}`,
+      first,
+      published: 'Oct 2',
+      publishedIso: '2026-10-02',
+    })
+  )
+  return (
+    <WriterView
+      writer={{
+        userId: read.writer.id!,
+        username: read.writer.username,
+        name: read.writer.name,
+        firstName: read.writer.firstName,
+        bio: 'Writes about money, families and the things people keep.',
+        avatar: null,
+        href: read.writer.href,
+        payTo: read.writer.payTo,
+      }}
+      articles={[newest, ...older]}
+      more={false}
+      shown={3}
+      lines={[]}
+      tipArticle={newest}
+      nothingToTip={false}
+      tipTerms={tipTerms}
+    />
+  )
+}
+
 const root = createRoot(document.getElementById('root')!)
 const page = (
   <BalanceSourceContext.Provider value={useFakeBalanceReading}>
@@ -209,7 +266,9 @@ const page = (
         >
           {/* `?route=unguarded`: inside the stand-in for Next's boundary,
               with a live read that has none of its own (routeBoundary). */}
-          {query.get('route') === 'unguarded' ? (
+          {query.get('page') === 'writer' ? (
+            writerView()
+          ) : query.get('route') === 'unguarded' ? (
             <RouteBoundary>
               <UnguardedRead />
               {articleView}

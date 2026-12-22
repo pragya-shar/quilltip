@@ -36,6 +36,10 @@ export function useStepFocus(
  */
 function focusStep(el: HTMLElement | null) {
   if (!el) return
+  // Still focused from the step before (a press in Safari leaves focus on
+  // the message): the new step comes in as a move of focus too, so it is
+  // read, and the sheet shows it from its first line (modalViewport.ts).
+  if (document.activeElement === el) el.blur()
   el.setAttribute('tabindex', '-1')
   focusDestination(el)
   // Added once per element however many steps it is focused for.

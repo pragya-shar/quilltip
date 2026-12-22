@@ -899,6 +899,84 @@
     line-height: 1.3;
   }
 
+  /* A newcomer's bar too tall to pin open (page zoom, large text) whose
+   * first rows still fit under the cap (shell/dockMeasure.ts sets
+   * `data-capped` and `--qt-dock-cap`): pinned, at rest as one row, and
+   * open no taller than the cap, so the article keeps its room over it.
+   * The rest of the bar scrolls inside it. A shade at its lower edge says
+   * more is below; a cover at the end of its content slides over the shade
+   * as the end comes into view, so nothing moves by itself. Focus brings a
+   * control whole into the bar: where :has() is not known (see below), its
+   * padding puts back the room the pinned dock's controls take off
+   * (shell/shell.css), and keeps a control clear of the home indicator. */
+  .qt-read__dock[data-capped] {
+    max-height: var(--qt-dock-cap);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block-start: var(--qt-dock-gap);
+    scroll-padding-block-end: calc(
+      var(--qt-nav-room, var(--qt-nav-h)) + 2 * var(--qt-safe-bottom) +
+        var(--qt-space-8) + 6px
+    );
+    background:
+      linear-gradient(transparent, var(--qt-paper) 60%) center bottom / 100%
+        2rem no-repeat local,
+      linear-gradient(transparent, var(--qt-line-strong)) center bottom / 100%
+        0.75rem no-repeat scroll,
+      var(--qt-paper);
+  }
+  /* There the first row's words for a press (a wait, a passkey closed)
+   * take the bar's width at the interface's size, with Keep and Share on
+   * the row under them: the words and the button stay in view together. */
+  .qt-read__dock[data-capped]
+    > .qt-read__top:has(> .qt-read__note > .qt-read__who[data-said]) {
+    flex-wrap: wrap;
+  }
+  .qt-read__dock[data-capped]
+    > .qt-read__top:has(> .qt-read__note > .qt-read__who[data-said])
+    > .qt-read__note {
+    flex-basis: 100%;
+  }
+  .qt-read__dock[data-capped] .qt-read__who[data-said] {
+    font-size: var(--qt-text-ui);
+  }
+  /* The receipt stands over the capped bar whole (dockReceipt.css), no
+   * taller than the bar, so its top is never cut: more of it scrolls
+   * inside it. */
+  .qt-read__dock[data-capped]:has(> .qt-receipt) {
+    overflow: hidden;
+  }
+  .qt-read__dock[data-capped] > .qt-receipt {
+    max-height: 100%;
+  }
+  /* Focus in the pinned bar, capped or not, never moves the page. While
+   * focus is in it the page keeps no room at its foot, so a control in the
+   * bar needs no negative scroll margin to stay clear of that room
+   * (shell/shell.css): its box keeps its height, and WebKit has no reason to
+   * move the page for it. With a negative margin WebKit moved the page at
+   * each Tab in an open bar at large text. A bar in the page's flow keeps
+   * the page's room. The capped bar scrolls in its own box: its end padding
+   * then only keeps a control clear of the home indicator, and so does the
+   * receipt's over it. A browser with no :has() keeps the rules above. */
+  @supports selector(:has(*)) {
+    :root:has(.qt-read__dock:not([data-in-flow]):focus-within) {
+      scroll-padding-bottom: 0;
+    }
+    .qt-read__dock:not([data-in-flow]) * {
+      scroll-margin-block-end: 0;
+    }
+    .qt-read__dock[data-capped] {
+      scroll-padding-block-end: calc(var(--qt-safe-bottom) + 6px);
+    }
+    /* The same for the receipt over the capped bar, which scrolls in its own
+     * box. */
+    :root[data-docked]
+      .qt-read__dock[data-capped]:not([data-in-flow])
+      > .qt-receipt {
+      scroll-padding-block-end: calc(var(--qt-safe-bottom) + 6px);
+    }
+  }
+
   /* A short, wide screen (a phone on its side): the dock's lines on the
    * left and the control on the right, so it keeps to about a third of the
    * height. The testnet line and the control stay in view. From 40rem wide,
@@ -1034,6 +1112,10 @@
     .qt-read__progress,
     .qt-read__tick {
       background: CanvasText;
+    }
+    /* Forced colours drop the shade: a line says the capped bar scrolls. */
+    .qt-read__dock[data-capped] {
+      border-block-end: 1px solid CanvasText;
     }
     ::highlight(qt-read-chosen) {
       text-decoration-color: CanvasText;

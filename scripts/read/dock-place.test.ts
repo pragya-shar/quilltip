@@ -11,7 +11,8 @@
  * observe, and after that only when an observed box has a new size.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SETTLED_AFTER_MS, measureDock } from '@/shell/dockMeasure'
+import { SETTLED_AFTER_MS, measureDock, restingCap } from '@/shell/dockMeasure'
+import { watchInputModality } from '@/system/inputModality'
 
 type View = {
   /** The viewport's width (the ruler's), CSS px. */
@@ -492,19 +493,34 @@ describe('the decision is made from the two boxes only', () => {
     expect(inFlow()).toBe(false)
   })
 
-  it('a bar that stops being one that rests (a session found) is placed again at the half, through an end that stands', async () => {
+  it('a bar that stops being one that rests (a session found) is placed again at the half, at once', async () => {
     plain(400)
     dock().setAttribute('data-rests', '')
     start(240)
     // 60%: pinned for a bar that rests.
+    expect(inFlow()).toBe(false)
+    // The reader's own bar: the half, decided at once.
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a session found while an end stands moves nothing until the end has gone; then the half', async () => {
+    plain(400)
+    dock().setAttribute('data-rests', '')
+    start(240)
     expect(inFlow()).toBe(false)
     // An end stands in the bar: the dock's own changes are held.
     dock().querySelector('.qt-tip')!.setAttribute('data-phase', 'needs-funds')
     await settle()
     grow(280)
     expect(inFlow()).toBe(false)
-    // The reader's own bar: the half, decided at once.
+    // Its new kind is held too, while the end stands.
     dock().removeAttribute('data-rests')
+    await settle()
+    expect(inFlow()).toBe(false)
+    // The reader moves on: the end goes, and the bar is placed at the half.
+    dock().querySelector('.qt-tip')!.setAttribute('data-phase', 'idle')
     await settle()
     expect(inFlow()).toBe(true)
   })
@@ -797,5 +813,641 @@ describe('a field with the keyboard up holds the decision until the blur', () =>
     expect(inFlow()).toBe(false)
     vi.advanceTimersByTime(SETTLED_AFTER_MS * 3)
     expect(inFlow()).toBe(false)
+  })
+})
+
+/** A bar that rests (a newcomer's tip bar): one row of `rest` px at rest,
+ * `open` px open, and its first rows (to the end of the tip button's row)
+ * `head` px from its top. Returns each height read, with whether the dock
+ * was open, capped and pinned for it. */
+/** The tip button's row, 52 px, ending `head` px from the dock's top (or
+ * where `at` says, read each time). */
+function buttonRow(head: number, at = () => head) {
+  const row = document.createElement('div')
+  row.className = 'qt-read__dock-row'
+  dock().append(row)
+  Object.defineProperties(row, {
+    offsetParent: { configurable: true, get: () => dock() },
+    offsetTop: { configurable: true, get: () => at() - 52 },
+    offsetHeight: { configurable: true, get: () => 52 },
+  })
+}
+
+function startResting(
+  open: number,
+  head: number,
+  rest = 56,
+  at?: () => number
+) {
+  dock().setAttribute('data-rests', '')
+  buttonRow(head, at)
+  const reads: string[] = []
+  Object.defineProperty(dock(), 'offsetHeight', {
+    configurable: true,
+    get: () => {
+      const measured = dock().hasAttribute('data-measure')
+      reads.push(
+        [
+          measured ? 'open' : 'now',
+          dock().hasAttribute('data-capped') ? 'capped' : 'whole',
+          inFlow() ? 'flow' : 'pinned',
+        ].join(', ')
+      )
+      return measured ? open : rest
+    },
+  })
+  stop = measureDock(dock(), () =>
+    document.querySelector<HTMLElement>('.qt-dock__origin')
+  )
+  frames()
+  return reads
+}
+
+/** Where the dock sits: in the flow, pinned whole, or pinned with its cap. */
+const placed = () =>
+  inFlow()
+    ? 'flow'
+    : dock().hasAttribute('data-capped')
+      ? `capped ${dock().getAttribute('data-capped')}, ${dock().style.getPropertyValue('--qt-dock-cap')}`
+      : 'pinned'
+
+describe('a bar that rests, too tall open: pinned with its height capped while its first rows fit', () => {
+  afterEach(() => {
+    document.documentElement.style.fontSize = ''
+  })
+
+  it('the cap leaves 8rem of the small viewport above the bar, and never less than half of it', () => {
+    // Half the view is more than 8rem (16 px text): half.
+    expect(restingCap(357, 16)).toBe(178)
+    expect(restingCap(377, 16)).toBe(188)
+    expect(restingCap(256, 16)).toBe(128)
+    // Under 256 px 8rem is more: 8rem.
+    expect(restingCap(240, 16)).toBe(112)
+    expect(restingCap(146, 16)).toBe(18)
+    // Larger text: 8rem of it.
+    expect(restingCap(357, 24)).toBe(165)
+  })
+
+  for (const [small, open, head, rem, rests, expected] of [
+    // Page Zoom 200% upright (201 by 357 and 377): the open bar is past two
+    // thirds; its first rows fit under the cap, at it, and one px past it.
+    [357, 279, 110, 16, true, 'capped 178, 178px'],
+    [357, 279, 178, 16, true, 'capped 178, 178px'],
+    [357, 279, 179, 16, true, 'flow'],
+    [377, 279, 110, 16, true, 'capped 188, 188px'],
+    [377, 279, 189, 16, true, 'flow'],
+    // Page Zoom 200% on its side (406 by 146): no room even for the rows.
+    [146, 120, 110, 16, true, 'flow'],
+    // Past two thirds, by a pixel and short of it: capped, then whole.
+    [400, 268, 110, 16, true, 'capped 200, 200px'],
+    [400, 266, 110, 16, true, 'pinned'],
+    // Between half and two thirds, 8rem above the open bar or not.
+    [300, 172, 110, 16, true, 'pinned'],
+    [300, 173, 150, 16, true, 'capped 150, 150px'],
+    [300, 173, 151, 16, true, 'flow'],
+    // Under 256 px the cap is 8rem from the top, at and past the rows.
+    [240, 200, 112, 16, true, 'capped 112, 112px'],
+    [240, 200, 113, 16, true, 'flow'],
+    // Larger text: its 8rem.
+    [357, 279, 165, 24, true, 'capped 165, 165px'],
+    [357, 279, 166, 24, true, 'flow'],
+    // A bar that does not rest (a signed-in reader's) keeps the half, with
+    // no cap, though its first rows would fit under one: in the flow past
+    // it.
+    [357, 279, 110, 16, false, 'flow'],
+    [300, 290, 60, 16, false, 'flow'],
+    [357, 170, 110, 16, false, 'pinned'],
+  ] as const)
+    it(`${open} px open, its first rows ${head}, in ${small} at ${rem} px text${rests ? '' : ', not a bar that rests'}: ${expected}`, () => {
+      document.documentElement.style.fontSize = `${rem}px`
+      plain(small)
+      if (rests) startResting(open, head)
+      else {
+        buttonRow(head)
+        dockPinned = dockInFlow = open
+        start(open)
+      }
+      expect(placed()).toBe(expected)
+    })
+
+  /** The bar's first row, from `top` to `bottom` px. */
+  const firstRow = (top: number, bottom: number) => {
+    const row = document.createElement('div')
+    row.className = 'qt-read__top'
+    dock().prepend(row)
+    Object.defineProperties(row, {
+      offsetParent: { configurable: true, get: () => dock() },
+      offsetTop: { configurable: true, get: () => top },
+      offsetHeight: { configurable: true, get: () => bottom - top },
+    })
+  }
+
+  it('a short, wide view (667 by 200): the button beside the first row, the bar stays in the flow, as before', () => {
+    plain(200, 667)
+    // The button's row (8 to 60 px) starts beside the first row (8 to
+    // 52): 60 px is under the cap of 72, and the bar is in the flow all
+    // the same.
+    firstRow(8, 52)
+    startResting(160, 60)
+    expect(placed()).toBe('flow')
+  })
+
+  it('the same bar in rows, its button under its first row, is capped while the rows fit', () => {
+    plain(200, 667)
+    firstRow(8, 16)
+    startResting(160, 70)
+    expect(placed()).toBe('capped 72, 72px')
+  })
+
+  it('a bar with no row for its button is placed by its whole height, as before', () => {
+    plain(357)
+    dock().setAttribute('data-rests', '')
+    start(279)
+    expect(placed()).toBe('flow')
+  })
+
+  it('the height is read open, whole and pinned, every time; the cap and the place scrolled to stay', () => {
+    plain(357)
+    const reads = startResting(279, 110)
+    expect(placed()).toBe('capped 178, 178px')
+    dock().scrollTop = 40
+    // A new view decides again: still read whole, and the cap is kept.
+    plain(377)
+    expect(placed()).toBe('capped 188, 188px')
+    expect([...new Set(reads)]).toEqual(['open, whole, pinned'])
+    expect(dock().hasAttribute('data-measure')).toBe(false)
+    expect(dock().scrollTop).toBe(40)
+    // A view where it pins whole drops the cap; one too short (on its
+    // side) puts it in the flow with none.
+    plain(500)
+    expect(placed()).toBe('pinned')
+    plain(146, 406)
+    expect(placed()).toBe('flow')
+    plain(357, 201)
+    expect(placed()).toBe('capped 178, 178px')
+  })
+
+  it('a stop takes the cap away', () => {
+    plain(357)
+    startResting(279, 110)
+    expect(placed()).toBe('capped 178, 178px')
+    stop?.()
+    stop = null
+    expect(placed()).toBe('pinned')
+  })
+
+  /** The first rows' end as the bar draws them: `drawn` there, the
+   * measured `head` whole. */
+  const drawnAt = (head: number, drawn: { at: number }) => () =>
+    dock().hasAttribute('data-measure') ? head : drawn.at
+
+  /** The dock's top on the screen: 179 pinned, 5000 in the flow; and the
+   * page's moves. */
+  const onScreen = () => {
+    Object.defineProperty(dock(), 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: inFlow() ? 5000 : 179 }) as DOMRect,
+    })
+    return vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+  }
+
+  it('first rows that fit measured whole but not as the capped bar draws them: in the flow, until an input changes', async () => {
+    plain(357, 201)
+    const moves = onScreen()
+    // A classic scrollbar narrows the capped bar: its rows end at 190.
+    const drawn = { at: 190 }
+    startResting(279, 110, 56, drawnAt(110, drawn))
+    expect(placed()).toBe('flow')
+    // Placed so from the start: the page is not moved for it.
+    expect(moves).not.toHaveBeenCalled()
+    moves.mockRestore()
+    // The same inputs: it stays in the flow, however often it is asked.
+    show({ width: 201, small: 357, large: 357, zoom: 1 })
+    dock().setAttribute('data-open', '')
+    await settle()
+    frames()
+    expect(placed()).toBe('flow')
+    // A new view is a new input: capped again, and held as drawn there.
+    drawn.at = 150
+    plain(377, 201)
+    expect(placed()).toBe('capped 188, 188px')
+  })
+
+  it("a press's words that make the drawn rows too tall put the capped bar in the flow, once", async () => {
+    plain(357, 201)
+    const drawn = { at: 110 }
+    // 300 px as drawn, whole in the flow.
+    startResting(279, 110, 300, drawnAt(110, drawn))
+    expect(placed()).toBe('capped 178, 178px')
+    // A passkey closed: the words take the capped bar's width and push the
+    // button's row to 230.
+    const moves = onScreen()
+    drawn.at = 230
+    const words = document.createElement('p')
+    words.className = 'qt-read__who'
+    dock().prepend(words)
+    words.setAttribute('data-said', '')
+    await settle()
+    expect(placed()).toBe('flow')
+    // The bar the reader saw stays in view with its words: the page moves
+    // under it to the bar's place in the flow, its first rows (230 px)
+    // ending at the foot of the view (357), so its top is at 127, not 179.
+    expect(moves).toHaveBeenCalledWith({ top: 4873, behavior: 'instant' })
+    moves.mockRestore()
+    // The words go and the bar is placed again from the same inputs: no
+    // way back to capped, so no flicker.
+    drawn.at = 110
+    words.removeAttribute('data-said')
+    await settle()
+    grow(60)
+    expect(placed()).toBe('flow')
+  })
+
+  it('a wallet tip’s reason standing in the capped bar holds the drawn check; its idle control does not', async () => {
+    plain(357, 201)
+    const drawn = { at: 110 }
+    startResting(279, 110, 56, drawnAt(110, drawn))
+    const wallet = document.createElement('div')
+    wallet.className = 'qt-tip qt-read__wallet-tip'
+    dock().append(wallet)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    // Its reason pushes the button's row past the cap: read in the capped
+    // bar, which holds.
+    drawn.at = 230
+    const reason = document.createElement('p')
+    reason.className = 'qt-tip__note'
+    wallet.append(reason)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    // The reason goes and the bar's own words push the row past: the idle
+    // control holds nothing, so the bar is in the flow.
+    reason.remove()
+    const words = document.createElement('p')
+    words.setAttribute('data-said', '')
+    dock().prepend(words)
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('a field with the keyboard up holds the drawn check until the blur', async () => {
+    plain(357, 201)
+    const drawn = { at: 110 }
+    startResting(279, 110, 56, drawnAt(110, drawn))
+    const field = dock().querySelector('input')!
+    field.focus()
+    drawn.at = 230
+    dock().append(document.createElement('p'))
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    field.blur()
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('a press in flight holds the drawn check until its result', async () => {
+    plain(357, 201)
+    const drawn = { at: 110 }
+    startResting(279, 110, 56, drawnAt(110, drawn))
+    const tip = dock().querySelector('.qt-tip')!
+    tip.setAttribute('data-phase', 'sending')
+    await settle()
+    drawn.at = 230
+    dock().append(document.createElement('p'))
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    tip.setAttribute('data-phase', 'idle')
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+})
+
+describe('while the receipt or an end stands over a capped bar, only a new view moves it', () => {
+  /** A newcomer's capped bar, 279 px open with its first rows ending at
+   * `head()`, in 201 by 357; the reader's own bar (no `data-rests`) is
+   * as tall as the open one. */
+  const cappedNewcomer = (head = () => 110) => {
+    plain(357, 201)
+    dock().setAttribute('data-rests', '')
+    buttonRow(110, head)
+    Object.defineProperty(dock(), 'offsetHeight', {
+      configurable: true,
+      get: () =>
+        dock().hasAttribute('data-measure') ||
+        !dock().hasAttribute('data-rests')
+          ? 279
+          : 56,
+    })
+    stop = measureDock(dock(), () =>
+      document.querySelector<HTMLElement>('.qt-dock__origin')
+    )
+    frames()
+    expect(placed()).toBe('capped 178, 178px')
+  }
+  /** The receipt, its heading ending 56 px under its top. */
+  const receipt = () => {
+    const part = document.createElement('section')
+    part.className = 'qt-receipt'
+    const heading = document.createElement('h2')
+    Object.defineProperties(heading, {
+      offsetTop: { configurable: true, get: () => 8 },
+      offsetHeight: { configurable: true, get: () => 48 },
+    })
+    part.append(heading)
+    dock().append(part)
+    return part
+  }
+  /** The reader reads on: the receipt folds to its row over the bar. With
+   * `focused`, focus goes to the row's words (it was in the receipt). */
+  const fold = (part: Element, focused = false) => {
+    const row = document.createElement('div')
+    row.className = 'qt-tipped'
+    const words = document.createElement('span')
+    words.tabIndex = -1
+    row.append(words)
+    part.replaceWith(row)
+    if (focused) words.focus()
+  }
+  /** "Use a wallet": the wallet tip's control, idle (no phase). */
+  const walletControl = () => {
+    const control = document.createElement('div')
+    control.className = 'qt-tip qt-read__wallet-tip'
+    dock().append(control)
+  }
+  /** The last input: a key, or a pointer (touch, mouse, pen). */
+  const lastInput = (input: 'keyboard' | 'pointer') => {
+    watchInputModality()
+    document.dispatchEvent(
+      input === 'keyboard'
+        ? new KeyboardEvent('keydown', { key: 'Escape' })
+        : new Event('pointerdown')
+    )
+  }
+  /** Focus goes to a control in the article, out of the bar. */
+  const focusOut = () => {
+    const link = document.createElement('button')
+    document.body.prepend(link)
+    link.focus()
+  }
+  // The last input is kept by the page, not the test: a pointer again.
+  afterEach(() => lastInput('pointer'))
+
+  it('the receipt keeps the bar capped and pinned when the session is found under it, and through its own changes', async () => {
+    cappedNewcomer()
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    grow(300)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    // Put away: the reader's own bar, at the half, as for any reader.
+    fold(part)
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('a new view under the receipt gets its own cap, whatever the first rows under it, while its heading fits', async () => {
+    let head = 110
+    cappedNewcomer(() => head)
+    receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    // The rows under the receipt would not fit a cap of 188.
+    head = 200
+    plain(377, 201)
+    expect(placed()).toBe('capped 188, 188px')
+    plain(300, 320)
+    expect(placed()).toBe('capped 150, 150px')
+    // On its side at 200% (406 by 146): a cap of 18 px, under the heading.
+    plain(146, 406)
+    expect(placed()).toBe('flow')
+    plain(357, 201)
+    expect(placed()).toBe('capped 178, 178px')
+  })
+
+  it('a money error (not sent) keeps the bar capped when the session is found; placed once it goes', async () => {
+    cappedNewcomer()
+    const tip = dock().querySelector('.qt-tip')!
+    tip.setAttribute('data-phase', 'failed')
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    tip.setAttribute('data-phase', 'idle')
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('with nothing standing, the session found places the bar at once', async () => {
+    cappedNewcomer()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('an idle wallet control is no end: the session found places the bar at once', async () => {
+    cappedNewcomer()
+    walletControl()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('under the receipt, with an idle wallet control: held, then placed when the receipt folds', async () => {
+    cappedNewcomer()
+    walletControl()
+    lastInput('pointer')
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    fold(part)
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('the receipt folded by a key, focus on its row: the bar stays capped until focus leaves it', async () => {
+    cappedNewcomer()
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    lastInput('keyboard')
+    fold(part, true)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    // Focus moves inside the bar: still held.
+    dock().querySelector<HTMLElement>('.qt-tip button')!.focus()
+    await settle()
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    focusOut()
+    await settle()
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('the receipt folded with a pointer as the last input, focus on its row: placed at once', async () => {
+    cappedNewcomer()
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    lastInput('pointer')
+    fold(part, true)
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('a new view decides through the keyboard hold', async () => {
+    cappedNewcomer()
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    lastInput('keyboard')
+    fold(part, true)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    plain(377, 201)
+    expect(placed()).toBe('flow')
+  })
+
+  it('during the keyboard hold the drawn check does nothing, though the rows under the row are past the cap', async () => {
+    let head = 110
+    cappedNewcomer(() => head)
+    const moves = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    lastInput('keyboard')
+    head = 200
+    fold(part, true)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    expect(moves).not.toHaveBeenCalled()
+    moves.mockRestore()
+  })
+})
+
+describe('a capped bar brings what it says into its own view, never moving the page', () => {
+  /** The dock's box and a part's, as the layout would give them. */
+  const boxAt = (el: Element, top: number, bottom: number) =>
+    Object.defineProperties(el, {
+      getBoundingClientRect: {
+        configurable: true,
+        value: () => ({ top, bottom, height: bottom - top }) as DOMRect,
+      },
+      getClientRects: {
+        configurable: true,
+        value: () => [{ top, bottom }],
+      },
+    })
+  const capped = () => {
+    plain(357)
+    startResting(279, 110)
+    expect(placed()).toBe('capped 178, 178px')
+    dock().style.paddingTop = '8px'
+    boxAt(dock(), 179, 357)
+  }
+  const say = (className: string, top: number, bottom: number) => {
+    const part = document.createElement('p')
+    part.className = className
+    boxAt(part, top, bottom)
+    dock().append(part)
+    return part
+  }
+
+  it('a reason that comes over the bar while the reader is at its foot is scrolled into view, from its top', async () => {
+    capped()
+    dock().scrollTop = 85
+    say('qt-tip__note', 150, 190)
+    await settle()
+    // 37 px above the bar's view (its top, less its padding).
+    expect(dock().scrollTop).toBe(48)
+  })
+
+  it("a press under way under the bar's view is scrolled up into it, no further than its top allows", async () => {
+    capped()
+    dock().scrollTop = 0
+    const tip = dock().querySelector<HTMLElement>('.qt-tip')!
+    boxAt(tip, 340, 380)
+    tip.setAttribute('data-phase', 'sending')
+    await settle()
+    expect(dock().scrollTop).toBe(23)
+  })
+
+  it("words taller than the bar's view are scrolled up to their top, not their foot", async () => {
+    capped()
+    dock().scrollTop = 0
+    // 200 px of words under a view of 170 (357 less 179 and its padding).
+    say('qt-tip__note', 250, 450)
+    await settle()
+    // Its top comes to the view's top (250 - 187); its foot stays under.
+    expect(dock().scrollTop).toBe(63)
+  })
+
+  it('what is in view already, or was said before, moves nothing', async () => {
+    capped()
+    dock().scrollTop = 30
+    say('qt-tip__note', 200, 240)
+    await settle()
+    expect(dock().scrollTop).toBe(30)
+    const said = dock().querySelector('.qt-tip__note')!
+    boxAt(said, 100, 140)
+    said.setAttribute('class', 'qt-tip__note')
+    await settle()
+    expect(dock().scrollTop).toBe(30)
+  })
+
+  it('opened, the bar shows its first rows', async () => {
+    capped()
+    dock().scrollTop = 60
+    dock().setAttribute('data-open', '')
+    await settle()
+    expect(dock().scrollTop).toBe(0)
+  })
+
+  it('a receipt over a bar the reader has scrolled shows from the bar’s top', async () => {
+    capped()
+    // During a first tip the bar keeps its height, so it can be scrolled.
+    dock().scrollTop = 30
+    const receipt = document.createElement('div')
+    receipt.className = 'qt-receipt'
+    dock().append(receipt)
+    await settle()
+    expect(dock().scrollTop).toBe(0)
+  })
+
+  it('a bar with no cap is never scrolled', async () => {
+    plain(500)
+    startResting(279, 110)
+    expect(placed()).toBe('pinned')
+    boxAt(dock(), 221, 500)
+    dock().scrollTop = 85
+    say('qt-tip__note', 150, 190)
+    dock().setAttribute('data-open', '')
+    await settle()
+    expect(dock().scrollTop).toBe(85)
+  })
+
+  it("the toasts sit on the capped bar's own top, whatever it holds scrolled out above it", async () => {
+    capped()
+    dock().scrollTop = 100
+    // Its first row, scrolled out of view above the bar's top.
+    boxAt(dock().firstElementChild!, 79, 130)
+    window.dispatchEvent(new Event('scroll'))
+    await new Promise((done) => requestAnimationFrame(done))
+    await new Promise((done) => requestAnimationFrame(done))
+    await new Promise((done) => requestAnimationFrame(done))
+    expect(document.documentElement.style.getPropertyValue('--qt-dock-h')).toBe(
+      '178px'
+    )
   })
 })

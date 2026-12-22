@@ -12,6 +12,19 @@ import { FONTS, setInAWideFont } from './helpers/wideFont'
 // arrived; a declined approval sends nothing. The sheet only chooses a wallet.
 // Real taps only, on what is visible, at phone widths.
 
+/** A system that draws the interface in a wide font draws it so from the
+ * first frame, before the bar is placed (setInAWideFont, once the page is
+ * there, adds the same rule and checks the font is wide). */
+const wideFromTheStart = (page: Page) =>
+  page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent =
+        ":root { --qt-font-ui: Verdana, 'DejaVu Sans' !important; }"
+      document.head.append(style)
+    })
+  })
+
 let run = ''
 test.beforeEach(({}, info) => {
   run = `${info.project.name}-${info.testId}-${Date.now()}`
@@ -267,6 +280,190 @@ test('with no account and no line: a cancelled wallet tip keeps its reason in th
   await expect(action(page)).toBeInViewport({ ratio: 1 })
 })
 
+// Page Zoom 200% on a phone upright: a view 201 by 357 (377 with the bars
+// put away; and 195 by 422). The bar stays pinned there in any font, whole
+// or with its height capped and the rest scrolled inside it
+// (shell/dockMeasure.ts); "Use a wallet" is at its foot. What the wallet
+// tip says next is in the bar's view, and the page stays.
+/** Whether `target` is whole in the bar's view and the page's. */
+const inTheBar = (target: Locator) =>
+  target.evaluate(async (el) => {
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done))
+    )
+    const view = el.closest('.qt-read__dock')!.getBoundingClientRect()
+    const box = el.getBoundingClientRect()
+    return (
+      box.height > 0 &&
+      box.top >= Math.max(0, view.top) - 0.5 &&
+      box.bottom <= Math.min(innerHeight, view.bottom) + 0.5
+    )
+  })
+for (const [width, height] of [
+  [195, 422],
+  [201, 357],
+  [201, 377],
+] as const)
+  for (const [font, wide] of FONTS) {
+    /** The bar opened for the article's tip and scrolled inside to its
+     * foot. */
+    const atTheFoot = async (page: Page) => {
+      await page.setViewportSize({ width, height })
+      if (wide) await wideFromTheStart(page)
+      await open(page, '&wallet=connected&pay=signed-out')
+      if (wide) await setInAWideFont(page)
+      await openTheBar(page)
+      await expect(dock(page)).not.toHaveAttribute('data-in-flow')
+      await dock(page).evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+      })
+      await expect(action(page)).toHaveText('Use a wallet')
+      expect(await inTheBar(action(page))).toBe(true)
+      return page.evaluate(() => Math.round(scrollY))
+    }
+
+    test(`a phone at 200% page zoom, ${width} by ${height}, in ${font}: a wallet tip from the foot of the bar is read in the bar, under way and then its receipt`, async ({
+      page,
+    }) => {
+      const pageAt = await atTheFoot(page)
+      await chooseAWallet(page)
+      await stands(page, 'sending')
+      await expect(action(page)).toHaveText('On its way $1')
+      await expect.poll(() => inTheBar(action(page))).toBe(true)
+      expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
+      await verify(page)
+      await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+      // Once it has risen: its rise may start a frame after it is there.
+      await expect
+        .poll(() => inTheBar(receipt(page).getByRole('heading')))
+        .toBe(true)
+    })
+
+    test(`a phone at 200% page zoom, ${width} by ${height}, in ${font}: a wallet tip cancelled from the foot of the bar shows its reason in the bar, and the way back`, async ({
+      page,
+    }) => {
+      const pageAt = await atTheFoot(page)
+      await declineNext(page)
+      await chooseAWallet(page)
+      await stands(page, 'failed')
+      await expect(reason(page)).toHaveText(
+        'You cancelled in your wallet. Nothing was sent.'
+      )
+      await expect.poll(() => inTheBar(reason(page))).toBe(true)
+      expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
+      // The way back is in view, or a scroll inside the bar away.
+      await dock(page).evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+      })
+      await expect(action(page)).toHaveText('Use a wallet')
+      expect(await inTheBar(action(page))).toBe(true)
+    })
+  }
+
+// With larger text there the cap is under half the view, and the receipt
+// is taller than the capped bar: it is held to the bar's height, its top in
+// view, and the rest scrolls inside it (its heading alone may be taller
+// than the bar).
+test('a phone at 200% page zoom and 150% text, 201 by 357: the receipt over a bar capped under half the view starts in the bar, its heading first', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 201, height: 357 })
+  await page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      document.documentElement.style.fontSize = '150%'
+    })
+  })
+  await open(page, '&wallet=connected&pay=signed-out')
+  await openTheBar(page)
+  await expect(dock(page)).not.toHaveAttribute('data-in-flow')
+  const cap = Number(await dock(page).getAttribute('data-capped'))
+  expect(cap).toBeGreaterThan(0)
+  expect(cap).toBeLessThan(357 / 2)
+  await dock(page).evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  await expect(action(page)).toHaveText('Use a wallet')
+  await chooseAWallet(page)
+  await verify(page)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+  // Once it has risen: its top, and its heading's, at the bar's top, in
+  // view, and the receipt no taller than the bar.
+  await expect
+    .poll(() =>
+      receipt(page)
+        .getByRole('heading')
+        .evaluate((el) => {
+          const view = el.closest('.qt-read__dock')!.getBoundingClientRect()
+          const stands = el.closest('.qt-receipt')!.getBoundingClientRect()
+          const heading = el.getBoundingClientRect()
+          return {
+            top: Math.round(stands.top - view.top),
+            heading:
+              heading.top >= view.top - 0.5 &&
+              heading.top + 16 <= view.bottom &&
+              heading.top >= 0,
+            taller: Math.round(stands.height - view.height),
+          }
+        })
+    )
+    .toEqual({ top: 0, heading: true, taller: 0 })
+})
+
+// The receipt over a capped bar scrolls in its own box: Tab and Shift+Tab over
+// its controls bring each one whole into it, and the page stays where it is.
+test('a phone at 200% page zoom, 320 by 256: Tab and Shift+Tab over the receipt over a capped bar bring each control whole into it, and the page stays', async ({
+  page,
+  browserName,
+}) => {
+  await page.setViewportSize({ width: 320, height: 256 })
+  await open(page, '&wallet=connected&pay=signed-out')
+  await tapLine(page, LINES.pesos)
+  await expect(dock(page)).toHaveAttribute('data-open', '')
+  await expect(dock(page)).toHaveAttribute('data-capped')
+  await dock(page).evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  await chooseAWallet(page)
+  await verify(page)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+  await stillBox(page, receipt(page))
+  const controls = receipt(page)
+    .locator('a[href], button')
+    .filter({ visible: true })
+  const names = await controls.evaluateAll((els) =>
+    els.map((el) => (el as HTMLElement).innerText.trim())
+  )
+  expect(names.length).toBeGreaterThan(1)
+  const pageAt = await page.evaluate(() => Math.round(scrollY))
+  await controls.first().focus()
+  const order = [...names, ...names.toReversed().slice(1)]
+  for (const [at, name] of order.entries()) {
+    if (at > 0) {
+      const back = at >= names.length ? 'Shift+' : ''
+      await page.keyboard.press(
+        browserName === 'webkit' ? `Alt+${back}Tab` : `${back}Tab`
+      )
+    }
+    const focused = await page.evaluate(async () => {
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done))
+      )
+      const el = document.activeElement as HTMLElement
+      const box = el.getBoundingClientRect()
+      const view = el.closest('.qt-receipt')?.getBoundingClientRect()
+      return {
+        name: el.innerText.trim(),
+        whole:
+          !!view &&
+          box.top >= Math.max(0, view.top) - 0.5 &&
+          box.bottom <= Math.min(innerHeight, view.bottom) + 0.5,
+        page: Math.round(scrollY),
+      }
+    })
+    expect(focused).toEqual({ name, whole: true, page: pageAt })
+  }
+})
+
 /** A passkey the phone makes at once, whose account the server never confirms:
  * the challenge comes, and the sign-in after it gets no answer. */
 async function neverConfirmed(page: Page) {
@@ -393,7 +590,8 @@ for (const [name, width, height, size, font] of [
     await expect(save).toContainText('Sign in with your passkey')
     // That press makes no account: it agrees to nothing.
     await expect(terms).toBeHidden()
-    expect(await places()).toEqual(before)
+    // Once let go: a pressed button is drawn a little smaller.
+    await expect.poll(places).toEqual(before)
   })
 }
 

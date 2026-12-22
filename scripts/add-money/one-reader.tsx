@@ -79,7 +79,7 @@ export type Sheet = {
   /** A press the sheet needs before its review. */
   first?: string
   /** The press that asks the wallet. */
-  confirm: string
+  confirm: string | RegExp
   /** Closes on a change, as what it names is not the next reader's. */
   ends?: true
 }
@@ -103,7 +103,7 @@ export const button = (name: string | RegExp) =>
   })
 /** As a keyboard does: a click with no pointer is never held. */
 export const click = (target: HTMLElement) => act(async () => target.click())
-export const press = async (name: string) => {
+export const press = async (name: string | RegExp) => {
   await until(() => expect(button(name), host.textContent!).toBeDefined())
   await click(button(name)!)
 }

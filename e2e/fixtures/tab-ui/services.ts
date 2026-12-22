@@ -221,6 +221,7 @@ export function createFixtureServices(params: {
         void post('control', { patch })
       return {
         gate,
+        userId: s && !s.loading ? s.address : null,
         address: s && !s.loading ? s.address : null,
         onSignIn: () => control({ gate: 'unverified' }),
         onInstall: () => control({ gate: 'disconnected' }),
