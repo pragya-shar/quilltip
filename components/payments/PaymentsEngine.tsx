@@ -975,7 +975,7 @@ export function PaymentsEngine() {
   const otherKeys = useMemo(
     () =>
       otherIds === null || !address
-        ? null
+        ? undefined
         : {
             readerAddress: address,
             keyIds: otherIds === '' ? [] : otherIds.split(',').map(Number),

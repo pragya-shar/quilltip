@@ -88,6 +88,13 @@ describe('the stop', () => {
     expect(calls).toHaveLength(2)
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it('an answered stop leaves no timer behind', async () => {
+    vi.useFakeTimers()
+    replies = { 3: refused }
+    await stop!(KEYS)
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })
 
 describe('whose stop it is', () => {

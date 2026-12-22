@@ -11,7 +11,9 @@ export function useFocusToAnswer(
 ) {
   useLayoutEffect(() => {
     const node = press.current
-    return () => rescueFocus(node, answer.current)
+    // Asked for as the press goes: the answer is drawn after it.
+    const to = () => answer.current
+    return () => rescueFocus(node, to())
   }, [press, answer])
 }
 

@@ -78,6 +78,16 @@ describe('the keys on another device', () => {
     expect(await othersOf(devices)).toEqual([])
   })
 
+  it('its own key where the browser keeps no notes', async () => {
+    const here = await heldKey()
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('no', 'SecurityError')
+    })
+    const devices = [device({ keyId: 1, publicKey: here }), device({})]
+    expect(await othersOf(devices)).toEqual([9])
+    expect(await othersOf(devices)).toEqual([9])
+  })
+
   it('no key that is stopped, has no public key yet, or is past its last ledger', async () => {
     const last = clock.sequence + ACCEPT_MARGIN_LEDGERS + 1
     expect(

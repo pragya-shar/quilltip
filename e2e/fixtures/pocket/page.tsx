@@ -485,6 +485,7 @@ const subscribeOthers = (listener: () => void) => {
   return () => void othersListeners.delete(listener)
 }
 let answerHeldStop: (() => void) | null = null
+let readAgain: ReturnType<typeof setTimeout>[] = []
 const stopAsks: (readonly number[])[] = []
 const stopKeys: StopKeys = async ({ keyIds }) => {
   stopAsks.push(keyIds)
@@ -495,20 +496,26 @@ const stopKeys: StopKeys = async ({ keyIds }) => {
   const stopped =
     others === 'refused' ? keyIds.filter((id) => id !== 5) : keyIds
   const left = (otherKeys?.keyIds ?? []).filter((id) => !stopped.includes(id))
-  setTimeout(() => setOthers(null), 100)
-  setTimeout(() => setOthers(left), 200)
+  readAgain = [
+    setTimeout(() => setOthers(null), 100),
+    setTimeout(() => setOthers(left), 200),
+  ]
   return { stopped, why: others === 'refused' ? 'refused' : null }
 }
 Object.assign(window, {
   stopAsks,
   answerStop: () => answerHeldStop?.(),
-  setOthers,
+  // From here the test alone says what the balance lists.
+  setOthers: (keyIds: number[] | null) => {
+    readAgain.forEach(clearTimeout)
+    setOthers(keyIds)
+  },
 })
 /** The balance with the other devices the server lists. */
 function useWithOthers(balance: BalanceView): BalanceView {
   const keys = useSyncExternalStore(subscribeOthers, () => otherKeys)
   return useMemo(
-    () => (others ? { ...balance, otherKeys: keys } : balance),
+    () => (keys ? { ...balance, otherKeys: keys } : balance),
     [balance, keys]
   )
 }

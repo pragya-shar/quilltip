@@ -115,7 +115,8 @@ const ready = (otherKeyIds?: number[]): DeviceReading => ({
   view: 'ready',
   otherKeyIds,
 })
-const others = () => paymentsStore.get().balance.otherKeys
+const balance = () => paymentsStore.get().balance!
+const others = () => balance().otherKeys
 const answerLast = (reading: DeviceReading) =>
   act(async () => readings.at(-1)!.answer(reading))
 const listed = (keyIds: number[], status?: string) =>
@@ -151,8 +152,8 @@ afterEach(async () => {
 })
 
 it('not known before the first reading, then the reader and the keys it found', async () => {
-  expect(paymentsStore.get().balance.status).toBe('ready')
-  expect(others()).toBeNull()
+  expect(balance().status).toBe('ready')
+  expect(others()).toBeUndefined()
   await answerLast(ready([2]))
   expect(others()).toEqual({ readerAddress: 'CREADER', keyIds: [2] })
 })
@@ -163,16 +164,16 @@ it('a reading that found none is an empty list; one that could not tell is not k
   await listed([1])
   await readingOf([1])
   await answerLast({ state: 'checking', keyId: null, view: 'unchecked' })
-  expect(others()).toBeNull()
+  expect(others()).toBeUndefined()
 })
 
 it('the keys change: nothing is known until the new list itself was read', async () => {
   await answerLast(ready([2]))
   // This browser's new key 3 is listed. The reading before it knew no 3.
   await listed([1, 2, 3])
-  expect(others()).toBeNull()
+  expect(others()).toBeUndefined()
   await readingOf([1, 2, 3])
-  expect(others()).toBeNull()
+  expect(others()).toBeUndefined()
   await answerLast(ready([2]))
   expect(others()).toEqual({ readerAddress: 'CREADER', keyIds: [2] })
 })
@@ -182,14 +183,17 @@ it('an answer to the earlier list that comes late says nothing of the new one', 
   await listed([1, 2, 3])
   await readingOf([1, 2, 3])
   await act(async () => first.answer(ready([2, 3])))
-  expect(others()).toBeNull()
+  expect(others()).toBeUndefined()
 })
 
 it('a balance being withdrawn names no other device', async () => {
   await answerLast(ready([2]))
   await listed([1, 2], 'closing')
-  expect(paymentsStore.get().balance.status).toBe('closing')
-  expect(others() ?? null).toBeNull()
+  expect(balance().status).toBe('closing')
+  expect(others()).toBeUndefined()
+  // Nor once the keys are read again.
+  await answerLast(ready([2]))
+  expect(others()).toBeUndefined()
 })
 
 it('the same keys read again are the same list, so nothing is drawn anew', async () => {

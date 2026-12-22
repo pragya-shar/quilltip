@@ -1134,7 +1134,7 @@ test.describe('every money scenario', () => {
   }) => {
     // A reader, one with nothing left, and a writer: the earnings lead there
     // and an empty balance is one line below them.
-    const WRITER = '/pocket?scenario=practice-spent&passkey&cents=100'
+    const WRITER = '/pocket?scenario=practice-spent&role=writer&passkey'
     for (const url of [
       OTHERS,
       '/pocket?scenario=practice-spent&role=reader&passkey',

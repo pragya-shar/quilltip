@@ -90,26 +90,20 @@ export function deviceReading(view: DeviceKeyView): DeviceReading {
   return { state: 'needs-setup', keyId: null, view: view.kind }
 }
 
-/**
- * The keys that can still tip and that this browser neither holds nor ever
- * held: by the id it bound or noted, and by the public key itself.
- */
+/** The keys that can still tip, but for this browser's own: `mine`, the ids
+ * of every key it holds or ever held. */
 function otherLiveKeys(
   devices: readonly ServerDevice[],
-  held: readonly { publicKey: string; keyIds: readonly number[] }[],
-  seen: readonly number[],
+  mine: ReadonlySet<number>,
   currentLedger: number | null
 ): number[] | undefined {
   if (currentLedger === null) return undefined
-  const ids = new Set([...seen, ...held.flatMap((k) => k.keyIds)])
-  const publicKeys = new Set(held.map((k) => k.publicKey.toLowerCase()))
   return devices
     .filter(
       (d) =>
         !d.revoked &&
         d.publicKey !== null &&
-        !ids.has(d.keyId) &&
-        !publicKeys.has(d.publicKey.toLowerCase()) &&
+        !mine.has(d.keyId) &&
         currentLedger < acceptsUntilLedger(d.validUntilLedger)
     )
     .map((d) => d.keyId)
@@ -209,10 +203,11 @@ export function createSigner(readerAddress: string): Signer {
           practiceKeyId: practiceKey?.keyId,
           practiceCutoffLedger:
             practiceKey && acceptsUntilLedger(practiceKey.validUntilLedger),
+          // Each held key was bound above, by its public key, to the id the
+          // server lists it under.
           otherKeyIds: otherLiveKeys(
             devices,
-            [...bound, ...held].map((k) => k.info),
-            seen,
+            new Set([...seen, ...held.flatMap((k) => k.info.keyIds)]),
             currentLedger
           ),
         }

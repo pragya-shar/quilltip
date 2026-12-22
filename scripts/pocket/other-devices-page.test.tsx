@@ -49,9 +49,9 @@ const others = (...keyIds: number[]): OtherKeys => ({
   keyIds,
 })
 const withOthers = (
-  otherKeys: OtherKeys | null | undefined,
+  otherKeys: OtherKeys | null,
   balance: BalanceView = some
-): BalanceView => ({ ...balance, otherKeys })
+): BalanceView => ({ ...balance, otherKeys: otherKeys ?? undefined })
 
 /** One sign-in's stop, answered when the test says. */
 function account() {
@@ -122,7 +122,7 @@ describe('where it is', () => {
     for (const quiet of [false, true]) {
       await show(some, null, quiet)
       const plain = text()
-      for (const keys of [undefined, null, others()]) {
+      for (const keys of [null, others()]) {
         await show(withOthers(keys), stop, quiet)
         expect(text()).toBe(plain)
         expect(button()).toBeNull()
@@ -167,6 +167,17 @@ describe('one press', () => {
     expect(line()).toBe(DONE)
     expect(button()).toBeNull()
     expect(text()).not.toContain(LINE)
+  })
+
+  it('two presses in one frame ask once', async () => {
+    const reader = account()
+    await show(withOthers(others(3)), reader.stop)
+    clock += SELF_CLOSE_HOLD_MS
+    await act(async () => {
+      button()!.click()
+      button()!.click()
+    })
+    expect(reader.asked).toHaveLength(1)
   })
 
   it('stays off while the balance is read again, and when it shows it', async () => {
@@ -254,6 +265,19 @@ describe('whose devices they are', () => {
     expect(button()?.getAttribute('aria-busy')).not.toBe('true')
     await press()
     expect(second.asked).toEqual([theirs])
+  })
+
+  it('the same reader signed in again is not held by the press before', async () => {
+    const before = account()
+    const now = account()
+    await show(withOthers(others(3)), before.stop)
+    await press()
+    await show(withOthers(others(3)), now.stop)
+    expect(button()?.getAttribute('aria-busy')).not.toBe('true')
+    await before.answer([], 'no-answer')
+    expect(line()).toBe('')
+    await press()
+    expect(now.asked).toEqual([others(3)])
   })
 
   it('the same sign-in with another balance starts anew too', async () => {

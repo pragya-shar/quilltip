@@ -204,9 +204,9 @@ export type BalanceView = {
    * no lock across tabs, or no storage. Null otherwise. */
   deviceCause?: 'no-lock' | 'no-storage' | null
   /** The other devices that can still tip from an open balance (none: an
-   * empty list). Null or absent while this browser's own keys are not read,
-   * so its own key is never taken for another device's. */
-  otherKeys?: OtherKeys | null
+   * empty list). Absent while this browser's own keys are not read, so its
+   * own key is never taken for another device's. */
+  otherKeys?: OtherKeys
   /** Set while this device would refuse to sign at the session's price
    * (lib/payments/signBounds.ts `pricePausedUntil`): the Unix ms when the
    * remembered price's day ends, or Infinity when no end is known here (an
