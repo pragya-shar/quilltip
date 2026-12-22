@@ -1,6 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Spinner } from '@/system/components/Spinner'
@@ -45,6 +52,7 @@ import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { withdrawalMoney } from '@/lib/pocket/withdrawal'
 import { EARNINGS_PAID_IN_XLM, EARNINGS_WITHDRAW_LEAD } from '../copy'
+import { AwayBody, type Here } from './AwayBody'
 import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
 
@@ -113,6 +121,7 @@ type Step =
 export function ClaimFlow({
   services,
   address,
+  who,
   linked,
   earnings,
   allowed,
@@ -122,6 +131,9 @@ export function ClaimFlow({
   services: ClaimServices
   /** The writer's verified wallet: it signs, and it receives. */
   address: string
+  /** Whether this writer is here. While not, the sheet shows none of their
+   * figures; a claim that was sent is followed all the same. */
+  who: Here
   /** The wallet linked now: asked before the wallet, and before the send. */
   linked: () => string | null | undefined
   /** The earnings, live: the read back of a confirmed claim. */
@@ -143,7 +155,8 @@ export function ClaimFlow({
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
-  const settle = useSettlingPresses<HTMLDivElement>(step.at)
+  const shown = who === 'here' ? step.at : who
+  const settle = useSettlingPresses<HTMLDivElement>(shown)
   // The server's paid figure now, for the press: never a render's copy.
   const collected = useRef<string | null>(null)
   collected.current =
@@ -152,7 +165,13 @@ export function ClaimFlow({
   // only: the checking step follows it.
   const pending = peekSentClaim(address, services.now())
 
-  useStepFocus(step.at, message)
+  // Whether the last request left this browser: what became of it is not
+  // said to nobody.
+  const dispatched = useRef(false)
+  if (step.at === 'sending') dispatched.current = true
+  if (step.at === 'review' || step.at === 'nothing') dispatched.current = false
+
+  useStepFocus(shown, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -219,7 +238,7 @@ export function ClaimFlow({
   // Checking: a claim this tab sent is followed, never sent again;
   // otherwise the contract is read and the request built before the review.
   useEffect(() => {
-    if (step.at !== 'checking') return
+    if (step.at !== 'checking' || who !== 'here') return
     const earlier = sentClaim(address, services.now())
     if (earlier) {
       const before = collectedAt(earlier.hash)
@@ -262,22 +281,26 @@ export function ClaimFlow({
             })
           )
       )
-  }, [step.at, address, services, follow, fail])
+  }, [step.at, who, address, services, follow, fail])
 
-  // The request is this wallet's only: with another one linked, the wallet
-  // is not asked and nothing is sent; the sheet reads and reviews again.
-  // With none, or nobody signed in, it ends.
-  const stillLinked = useCallback(() => {
-    const now = linked()
-    if (now === address) return true
+  // The request is this wallet's only: with another one linked, or with
+  // nobody known to be signed in, the wallet is not asked and nothing is
+  // sent. The sheet reads and reviews again once its writer is here.
+  const again = useCallback(() => {
     attempt.current++
-    if (now) setStep({ at: 'checking' })
-    else {
-      left.current = true
-      close()
-    }
+    setStep({ at: 'checking' })
+  }, [])
+  const stillLinked = useCallback(() => {
+    if (linked() === address) return true
+    again()
     return false
-  }, [linked, address, close])
+  }, [linked, address, again])
+  // Signed out before anything was sent: the request ends, also with the
+  // wallet open.
+  useLayoutEffect(() => {
+    if (who === 'signed-out' && !dispatched.current && step.at !== 'checking')
+      again()
+  }, [who, step.at, again])
 
   const sign = useCallback(
     (ready: Ready) => {
@@ -342,10 +365,7 @@ export function ClaimFlow({
         })
         .catch((error) => {
           if (!isCurrent(n)) return
-          if (error instanceof ReaderChanged) {
-            if (stillLinked()) setStep({ at: 'checking' })
-            return
-          }
+          if (error instanceof ReaderChanged) return again()
           const failure = asFailure(error, {
             kind: 'wallet-failed',
             message: 'Your wallet reported a problem.',
@@ -355,7 +375,7 @@ export function ClaimFlow({
           else fail(failure)
         })
     },
-    [address, services, allowed, linked, stillLinked, fail, follow]
+    [address, services, allowed, linked, stillLinked, again, fail, follow]
   )
 
   // Withdrawn: this claim confirmed by the network, and the server's paid
@@ -525,7 +545,15 @@ export function ClaimFlow({
   )
 
   let body: ReactNode = null
-  if (step.at === 'checking') {
+  if (who !== 'here') {
+    body = (
+      <AwayBody
+        who={who}
+        sent={dispatched.current || pending !== null}
+        close={close}
+      />
+    )
+  } else if (step.at === 'checking') {
     // A live region unless the sheet's own loading line has just said
     // these words; while a sent claim is followed, the next step says it.
     body = (

@@ -4,6 +4,7 @@ import '../pocket.css'
 import { useEffect, useRef, useState } from 'react'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import type { SheetBodyProps } from '@/shell/sheets/types'
+import { useBalanceReading } from '@/shell/balance'
 import { sheetStack } from '@/shell/sheetStack'
 import { usePocketSource } from '@/lib/pocket/source'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
@@ -13,14 +14,26 @@ import {
   walletCollect,
   withdrawalMoney,
   withdrawalView,
+  type WithdrawalStatus,
 } from '@/lib/pocket/withdrawal'
 import { EARNINGS_PAID_IN_XLM } from '../copy'
 import { MoneyActPanel } from '../MoneyActPanel'
 import { WithdrawFigure } from '../WithdrawFigure'
+import { AwayBody, type Here } from '../money/AwayBody'
 import { ClaimSheet } from '../money/ClaimSheet'
 
 /** A source that does not say: a wallet account. */
 const walletAccount = () => false
+
+/** Quilltip took the request: what became of it is for its writer only. */
+const SENT: ReadonlySet<WithdrawalStatus['state']> = new Set([
+  'sending',
+  'checking',
+  'still_checking',
+  'received',
+  'unconfirmed',
+  'claimed_elsewhere',
+] as const)
 
 export default function WithdrawBody({
   close,
@@ -30,6 +43,17 @@ export default function WithdrawBody({
   const earnings = source.useEarnings()
   const withdrawal = usePocketWithdrawal(source, earnings)
   const status = withdrawal?.status
+  // No withdrawal is read for nobody. That they are signed out is known only
+  // from the page's own sign-in: until then it is being checked.
+  const { auth } = useBalanceReading()
+  const who: Here = withdrawal
+    ? 'here'
+    : auth === 'signed-out'
+      ? 'signed-out'
+      : 'checking'
+  // A request of Quilltip's own that was sent, or may have been.
+  const sent = useRef(false)
+  if (status) sent.current = SENT.has(status.state)
   const checkingJob = status?.state === 'checking' ? status.jobId : null
   const [longCheck, setLongCheck] = useState<typeof checkingJob>(null)
   useEffect(() => {
@@ -86,11 +110,19 @@ export default function WithdrawBody({
       <ClaimSheet
         key={chosen.current.address}
         address={chosen.current.address}
+        who={who}
         linked={() => linkedNow.current()}
         earnings={earnings}
         allowed={() => latestState.current === 'off'}
         close={close}
       />
+    )
+
+  if (who !== 'here')
+    return (
+      <div className="qt-pocket__sheet">
+        <AwayBody who={who} sent={sent.current} close={close} />
+      </div>
     )
 
   const view = withdrawalView(

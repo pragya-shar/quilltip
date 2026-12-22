@@ -9,7 +9,7 @@ import { SIGN_IN_BACK, signInBackTo } from './signInBack'
  * so it works with no script, then the same link with the page's fragment
  * once the script runs, so the reader comes back to the linked section.
  */
-export function SignInBackButton() {
+export function SignInBackButton({ block = false }: { block?: boolean }) {
   const [href, setHref] = useState(SIGN_IN_BACK)
   useEffect(() => {
     const read = () => setHref(signInBackTo(window.location.hash))
@@ -18,7 +18,7 @@ export function SignInBackButton() {
     return () => window.removeEventListener('hashchange', read)
   }, [])
   return (
-    <Button variant="primary" href={href}>
+    <Button variant="primary" block={block} href={href}>
       Sign in
     </Button>
   )
