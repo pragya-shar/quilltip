@@ -548,6 +548,9 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-3);
   }
+  .qt-today__end > p {
+    margin: 0 0 var(--qt-space-2);
+  }
 
   /* Offline: a note over the top edge. It never pushes the text down. */
   .qt-today__offline {

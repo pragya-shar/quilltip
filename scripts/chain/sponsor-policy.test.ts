@@ -161,6 +161,48 @@ describe('balance calls the sponsor builds', () => {
     expect(checkRecordedAuth([recorded(renew)], renew)).toEqual({ contexts: 1 })
   })
 
+  it('binds a positive add to a non-extendable reference and the exact reviewed withdrawal', () => {
+    const c = {
+      expectedUnlock: 0,
+      reference: '00000460' + '01'.repeat(28),
+      lastValid: 1120,
+    }
+    for (const s of [
+      spec({ funding: c }),
+      spec({ call: 'deposit', key: null, funding: c }),
+    ]) {
+      const built = balanceCallArgs(s)
+      expect(built.function).toBe(s.call + '_checked')
+      expect(built.args.slice(-3).map((x) => x.toXdr('base64'))).toEqual(
+        [
+          nativeToScVal(0, { type: 'u32' }),
+          xdr.ScVal.scvBytes(Buffer.from(c.reference, 'hex')),
+          nativeToScVal(c.lastValid, { type: 'u32' }),
+        ].map((x) => x.toXdr('base64'))
+      )
+      for (const funding of [
+        { ...c, reference: '00'.repeat(32) },
+        { ...c, reference: '00000460' + '00'.repeat(28) },
+        { ...c, expectedUnlock: -1 },
+        { ...c, expectedUnlock: 2 ** 32 },
+        { ...c, lastValid: 1121 },
+      ])
+        expect(code(() => balanceCallArgs({ ...s, funding }))).toBe(
+          'SPONSOR_INVALID'
+        )
+      for (const funding of [
+        { ...c, expectedUnlock: 33 },
+        { ...c, reference: '00000460' + 'ab'.repeat(28) },
+      ])
+        expect(
+          code(() => checkRecordedAuth([recorded(s)], { ...s, funding }))
+        ).toBe('SPONSOR_AUTH_REFUSED')
+    }
+    expect(balanceCallArgs(spec({ amount: BigInt(0) })).function).toBe(
+      'open_session'
+    )
+  })
+
   it('accepts version 1 address credentials too', () => {
     const s = spec({
       call: 'revoke_key',

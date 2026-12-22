@@ -67,6 +67,46 @@ describe('a setup another tab holds, in the sheet', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
+  it('opens at the time also when its timer fires a moment early', async () => {
+    // The timer that waits for the time fires 1 ms before it.
+    const set = globalThis.setTimeout
+    let early = 0
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      run: () => void,
+      ms = 0
+    ) => {
+      if (ms !== 60_000) return set(run, ms)
+      early++
+      return set(run, ms - 1)
+    }) as typeof setTimeout)
+    const onRetry = vi.fn()
+    act(() =>
+      root.render(
+        createElement(HeldProblem, {
+          until: Date.now() + 60_000,
+          onRetry,
+          onCancel: () => {},
+        })
+      )
+    )
+    const retry = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Try again'
+    )!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000 - 1)
+    })
+    expect(early).toBe(1)
+    expect(retry.getAttribute('aria-disabled')).toBe('true')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    timers.mockRestore()
+    expect(retry.getAttribute('aria-disabled')).not.toBe('true')
+    expect(host.textContent).toContain('try again here now')
+    act(() => retry.click())
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
   it('opens at once when the time has already passed', () => {
     const onRetry = vi.fn()
     act(() =>

@@ -154,3 +154,27 @@ pub struct GrantLimitsSet {
     pub reader_cap: i128,
     pub key_cap: i128,
 }
+
+/// Companion to Deposited. Only Deposited credits the balance.
+#[contractevent(data_format = "map")]
+pub struct FundingApplied {
+    #[topic]
+    pub reader: Address,
+    #[topic]
+    pub reference: BytesN<32>,
+    pub amount: i128,
+    pub expected_unlock: u32,
+    pub last_valid: u32,
+}
+
+#[contractevent(topics = ["funding_applied"], data_format = "map")]
+pub struct SessionFundingApplied {
+    #[topic]
+    pub reader: Address,
+    #[topic]
+    pub reference: BytesN<32>,
+    pub amount: i128,
+    pub expected_unlock: u32,
+    pub last_valid: u32,
+    pub key_id: u32,
+}

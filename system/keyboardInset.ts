@@ -18,7 +18,9 @@
  *
  * A pinch-zoomed page also has a visible area shorter than the layout, so
  * while the page is zoomed in (scale above 1.01) nothing is lifted: the
- * zoom is not read as a keyboard.
+ * zoom is not read as a keyboard. The toasts and the sheets
+ * (components/modalViewport.ts) read the room the same way, from
+ * keyboardRoom.
  */
 
 /** Below this the visible area has not really moved (rounding, a bar's
@@ -38,6 +40,24 @@ export function keyboardInset(
   return room >= UP_FROM_PX ? room : 0
 }
 
+/** Whether the page is pinch-zoomed at `scale`. Pure. */
+export function zoomedIn(scale: number): boolean {
+  return scale > ZOOMED_ABOVE
+}
+
+/** The keyboard's room for the visual viewport at `scale`: none while the
+ * page is pinch-zoomed, else keyboardInset. Pure. */
+export function keyboardRoom(
+  scale: number,
+  layoutHeight: number,
+  visibleTop: number,
+  visibleHeight: number
+): number {
+  return zoomedIn(scale)
+    ? 0
+    : keyboardInset(layoutHeight, visibleTop, visibleHeight)
+}
+
 let watchers = 0
 let stop: (() => void) | null = null
 
@@ -47,10 +67,12 @@ function start(): () => void {
   const root = document.documentElement
   let written = -1
   const update = () => {
-    const room =
-      viewport.scale > ZOOMED_ABOVE
-        ? 0
-        : keyboardInset(root.clientHeight, viewport.offsetTop, viewport.height)
+    const room = keyboardRoom(
+      viewport.scale,
+      root.clientHeight,
+      viewport.offsetTop,
+      viewport.height
+    )
     if (room === written) return
     written = room
     if (room) {

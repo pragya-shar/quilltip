@@ -124,6 +124,45 @@ fn check_key_cap(e: &Env, limits: &GrantLimits, spend_limit: i128) {
     }
 }
 
+/// The deadline belongs to the reference. Even after the temporary entry
+/// expires, a new authorization cannot extend the same reference.
+fn checked_funding(
+    e: &Env,
+    reader: &Address,
+    amount: i128,
+    expected_unlock: u32,
+    reference: &BytesN<32>,
+    last_valid: u32,
+) {
+    if amount <= 0 {
+        err(e, TabError::InvalidAmount);
+    }
+    let now = e.ledger().sequence();
+    if last_valid < now || last_valid - now > 120 {
+        err(e, TabError::InvalidFundingDeadline);
+    }
+    let bytes = reference.to_array();
+    if bytes[..4] != last_valid.to_be_bytes() || bytes[4..].iter().all(|b| *b == 0) {
+        err(e, TabError::InvalidFundingReference);
+    }
+    let key = storage::TabKey::Funding(reader.clone(), reference.clone());
+    let used = e.storage().temporary();
+    if used.has(&key) {
+        err(e, TabError::FundingAlreadyApplied);
+    }
+    let unlock = storage::account(e, reader).map_or(0, |a| a.withdraw_unlock);
+    if unlock != expected_unlock {
+        err(e, TabError::WithdrawalChanged);
+    }
+    // A failed transfer or registration rolls this write back too.
+    used.set(&key, &true);
+    let remaining = last_valid - now;
+    if remaining > 0 {
+        used.extend_ttl(&key, remaining, remaining);
+    }
+    do_deposit(e, &storage::config(e), reader, amount);
+}
+
 fn do_deposit(e: &Env, cfg: &TabConfig, reader: &Address, amount: i128) {
     do_deposit_from(e, cfg, reader, reader, amount);
 }
@@ -410,6 +449,61 @@ impl QuillTipTab {
         let cfg = storage::config(e);
         do_deposit(e, &cfg, &reader, amount);
         ttl::extend_instance(e);
+    }
+
+    /// Add funds once, cancelling only the reviewed withdrawal.
+    #[when_not_paused]
+    pub fn deposit_checked(
+        e: &Env,
+        reader: Address,
+        amount: i128,
+        expected_unlock: u32,
+        reference: BytesN<32>,
+        last_valid: u32,
+    ) {
+        reader.require_auth();
+        checked_funding(e, &reader, amount, expected_unlock, &reference, last_valid);
+        crate::events::FundingApplied {
+            reader,
+            reference,
+            amount,
+            expected_unlock,
+            last_valid,
+        }
+        .publish(e);
+        ttl::extend_instance(e);
+    }
+
+    /// Add funds and register the reviewed key atomically. Use register_key
+    /// for an unfunded session.
+    #[when_not_paused]
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_session_checked(
+        e: &Env,
+        reader: Address,
+        amount: i128,
+        public_key: BytesN<32>,
+        valid_until: u32,
+        spend_limit: i128,
+        expected_unlock: u32,
+        reference: BytesN<32>,
+        last_valid: u32,
+    ) -> u32 {
+        reader.require_auth();
+        check_key_args(e, &public_key, valid_until, spend_limit);
+        checked_funding(e, &reader, amount, expected_unlock, &reference, last_valid);
+        let key_id = do_register_key(e, &reader, public_key, valid_until, spend_limit);
+        crate::events::SessionFundingApplied {
+            reader,
+            reference,
+            amount,
+            expected_unlock,
+            last_valid,
+            key_id,
+        }
+        .publish(e);
+        ttl::extend_instance(e);
+        key_id
     }
 
     /// Registers a session key and returns its `key_id`.

@@ -69,4 +69,8 @@ pub enum TabError {
     GrantKeyCapExceeded = 56,
     /// `set_grant_limits` with a limit that is not positive.
     InvalidGrantLimits = 57,
+    WithdrawalChanged = 58,
+    InvalidFundingDeadline = 59,
+    InvalidFundingReference = 60,
+    FundingAlreadyApplied = 61,
 }

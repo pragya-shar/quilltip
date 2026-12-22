@@ -26,12 +26,15 @@ import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest, recentUntil } from '@/lib/addMoney/freshness'
 import { withdrawalReady } from '@/lib/addMoney/withdrawalReady'
+import { atTime } from '@/lib/scheduling/atTime'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { noteAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
   approveFor,
+  followedAt,
+  nobodyHere,
   prepareFor,
   submitFor,
   type ReaderRequest,
@@ -81,6 +84,7 @@ import { BALANCE_WITHDRAW_SHEET, type BalanceWithdrawProps } from '../sheetIds'
 import { LargeMoney } from '../LargeMoney'
 import { AmountStep } from './AmountStep'
 import { ReviewStep, type ReviewPress } from './ReviewStep'
+import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
 import { SaidOnChange } from './SaidOnChange'
@@ -141,7 +145,7 @@ type Step =
       prepared: ReaderRequest
       hash: string | null
       /** This request's own confirmation; Added waits for it. */
-      polled: 'SUCCESS' | null
+      polled?: 'SUCCESS' | null
       before: string
       slow: boolean
       /** Who sent it, from which wallet: the return to the tip is theirs. */
@@ -269,7 +273,9 @@ export function AddMoneyFlow({
   // From a tip, a confirmed deposit keeps the confirming view (and focus)
   // until the sheet closes on its receipt.
   const shown = entry === 'tip' && step.at === 'added' ? 'adding' : step.at
-  useStepFocus(shown, message)
+  const nobody = nobodyHere(reading)
+  const followed = followedAt(step)
+  useStepFocus(nobody ? `signed-out-${followed}` : shown, message)
 
   // Leaving the sheet: no further step starts, the wallet is never asked
   // after it, and a connection this sheet made and did not use goes.
@@ -296,12 +302,11 @@ export function AddMoneyFlow({
   const canWithdraw = ready !== null
   useEffect(() => {
     if (!canWithdraw || step.at !== 'review') return
-    const old = recentUntil(step.prepared, step.preparedAt) + 1
-    const timer = setTimeout(
-      () => drawAgain((n) => n + 1),
-      Math.max(0, old - services.now())
+    return atTime(
+      recentUntil(step.prepared, step.preparedAt) + 1,
+      () => services.now(),
+      () => drawAgain((n) => n + 1)
     )
-    return () => clearTimeout(timer)
   }, [canWithdraw, step, services])
 
   /** The reader's withdrawal instead: this request ends, unsigned, and the
@@ -363,10 +368,8 @@ export function AddMoneyFlow({
   // Checking: the reading, then what the wallet and the contract allow.
   useEffect(() => {
     if (step.at !== 'checking' || reading === undefined) return
-    if (!reading.userId) {
-      setStep({ at: 'stop', why: 'unavailable' })
-      return
-    }
+    // Signed out: said below, and checked again once someone is here.
+    if (!reading.userId) return
     if (!reading.address) {
       setStep({ at: 'wallets', purpose: 'link', pendingId: null })
       return
@@ -481,7 +484,6 @@ export function AddMoneyFlow({
             request,
             prepared,
             hash: null,
-            polled: null,
             before: reading.available,
             slow: false,
             sender,
@@ -489,7 +491,7 @@ export function AddMoneyFlow({
           const hash = await submitFor(services, signed, prepared)
           // The poll starts even when the sheet closed during the send: a
           // failure it finds ends the confirming state at once.
-          setStep((s) => (s.at === 'adding' ? { ...s, hash } : s))
+          setStep((s) => (s.at === 'adding' ? { ...s, hash, polled: null } : s))
           const result = await services.poll(
             hash,
             prepared.maxTime,
@@ -576,11 +578,12 @@ export function AddMoneyFlow({
       })
     }
   }, [step, reading, services])
-  // Another reader, or nobody, signed in while a request is confirmed: the
-  // request ends here with nothing said; it was not theirs.
+  // Another reader signed in while a request is confirmed: it ends here with
+  // nothing said; it was not theirs. With nobody signed in it is followed.
   useEffect(() => {
     if (step.at !== 'adding' && step.at !== 'added') return
-    if (!reading || left.current || !readerChanged(reading, step.sender)) return
+    if (!reading?.userId || left.current) return
+    if (!readerChanged(reading, step.sender)) return
     left.current = true
     close()
   }, [step, reading, close])
@@ -861,7 +864,8 @@ export function AddMoneyFlow({
 
   const quickTipsText = entry === 'balance' ? (outcome?.line ?? null) : null
   let body: ReactNode = null
-  if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
+  if (nobody) body = <SignedOutBody followed={followed} close={close} />
+  else if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
     body = (
       <p className="qt-add__body qt-add__status" role="status">
         <Spinner /> Checking your wallet.
@@ -1160,7 +1164,7 @@ export function AddMoneyFlow({
             ? ` ${outcome.line}`
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
-              : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+              : ` Adding ${formatMoney(step.request.cents)}.${followed ? ' Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.' : ''}`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close
@@ -1228,7 +1232,7 @@ export function AddMoneyFlow({
       </>
     )
   }
-  if (step.at === 'stop' && step.why === 'no-wallet')
+  if (!nobody && step.at === 'stop' && step.why === 'no-wallet')
     body = (
       <>
         <p className="qt-add__body">

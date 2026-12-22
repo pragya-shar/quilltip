@@ -13,6 +13,7 @@ import {
   ReviewStep,
   type ReviewPress,
 } from '@/components/pocket/money/ReviewStep'
+import { MAX_TIME_MARGIN_MS, STALE_MS } from '@/lib/addMoney/freshness'
 import { WITHDRAWAL_UNDER_WAY, withdrawalReadyLine } from '@/lib/addMoney/words'
 import { openSheet, type OpenSheet } from './sheet'
 
@@ -25,7 +26,11 @@ const UNDER_WAY =
 vi.setConfig({ testTimeout: 20_000 })
 
 declare const window: Window & {
-  __wallet: { next: string; log: { signed: string[]; sent: string[] } }
+  __wallet: {
+    next: string
+    answerConnect: (how: 'connect') => void
+    log: { signed: string[]; sent: string[] }
+  }
   __chain: { startedUnseen: boolean }
 }
 
@@ -373,6 +378,115 @@ describe('the sheet with its own review, once the withdrawal can be made', () =>
     )
     underWay(sheet)
     expect(consents).toEqual([])
+  })
+
+  /** A sheet whose clock stands 1 ms before the read behind the review is
+   * old, for a moment: its timer has then fired early by that clock. */
+  const earlyClock = (heldMs: number) => {
+    const maxTime = Math.ceil(Date.now() / 1000) + 32
+    const old = maxTime * 1000 - MAX_TIME_MARGIN_MS + 1
+    const early = { read: 0 }
+    const over = (emulated: AddMoneyServices): Partial<AddMoneyServices> => ({
+      ...prepared((p) => ({ ...p, maxTime }))(emulated),
+      now: () => {
+        const now = Date.now()
+        if (now < old || now >= old + heldMs) return now
+        early.read++
+        return old - 1
+      },
+    })
+    return { early, over }
+  }
+
+  it('stops saying it also when its timer fires a moment early', async () => {
+    const { early, over } = earlyClock(50)
+    sheet = await openSheet('closing&connected', over)
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    expect(sheet.button('Withdraw first')).not.toBeNull()
+    await sheet.until(
+      () => sheet!.button('Keep the withdrawal') !== null,
+      'dropped the offer'
+    )
+    expect(early.read).toBeGreaterThan(0)
+    underWay(sheet)
+  })
+
+  it('asks no wallet for a review whose read is old, and shows a new one', async () => {
+    // The request's own time bound is the first one's only, so the second
+    // review is recent.
+    const maxTime = Math.ceil(Date.now() / 1000) + 32
+    let requests = 0
+    sheet = await openSheet(
+      'closing&connected',
+      prepared((p) => (++requests === 1 ? { ...p, maxTime } : p))
+    )
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    await sheet.until(
+      () => Date.now() > maxTime * 1000 - MAX_TIME_MARGIN_MS,
+      'grew old'
+    )
+    await sheet.press('Add $10 and cancel the withdrawal')
+    await sheet.until(() => requests === 2, 'prepared the request again')
+    await reviewed(sheet)
+    await sheet.run(700)
+    expect(consents).toEqual([])
+    expect(window.__wallet.log.signed).toEqual([])
+    expect(window.__wallet.log.sent).toEqual([])
+  })
+
+  /** The reader agrees to the review and picks the wallet in this browser,
+   * which has not answered yet. `later` moves the sheet's clock on. */
+  const picked = async () => {
+    let requests = 0
+    let moved = 0
+    const s = await openSheet('closing&installed', (emulated) => ({
+      ...prepared((p) => {
+        requests++
+        return p
+      })(emulated),
+      now: () => Date.now() + moved,
+    }))
+    sheet = s
+    await s.press('Review $10')
+    await reviewed(s)
+    window.__wallet.next = 'connect-held'
+    await s.press('Add $10 and cancel the withdrawal')
+    await s.press(/Freighter/)
+    // The fixture's wallet asks after 0.3 s.
+    await s.until(() => window.__wallet.next === 'approve', 'asked the wallet')
+    expect(requests).toBe(1)
+    return {
+      s,
+      requests: () => requests,
+      later: (ms: number) => {
+        moved = ms
+      },
+    }
+  }
+
+  it('asks a wallet chosen for the review to sign at once, while the review is recent', async () => {
+    const { s, requests } = await picked()
+    window.__wallet.answerConnect('connect')
+    await s.until(
+      () => s.text().includes('Added $10.00.'),
+      'said the money was added'
+    )
+    expect(requests()).toBe(1)
+    expect(consents).toEqual([{ cancelsWithdrawal: true }])
+  })
+
+  it('asks a chosen wallet to sign nothing once the review is old, and shows a new one', async () => {
+    const { s, requests, later } = await picked()
+    later(STALE_MS + 1_000)
+    window.__wallet.answerConnect('connect')
+    await s.until(() => requests() === 2, 'prepared the request again')
+    await reviewed(s)
+    await s.run(700)
+    expect(consents).toEqual([])
+    expect(window.__wallet.log.signed).toEqual([])
+    expect(window.__wallet.log.sent).toEqual([])
   })
 
   it('offers no withdrawal to a passkey account, which has no step for one here', async () => {

@@ -25,10 +25,26 @@
 
   .qt-read__head {
     margin-block: var(--qt-space-6) var(--qt-space-8);
+    container: qt-read-head / inline-size;
   }
   .qt-read__head h1 {
     text-wrap: balance;
     overflow-wrap: break-word;
+  }
+  /* A narrow head (Page Zoom, large text: the room in rem, so both count)
+   * breaks a long word of the title at a syllable, with a hyphen, and the
+   * title is smaller there, never under 1.25 times the interface text. A
+   * word the engine cannot hyphenate still breaks where it must. From 320 px
+   * wide at the usual text size nothing changes. */
+  @container qt-read-head (max-width: 14rem) {
+    .qt-read__head h1 {
+      -webkit-hyphens: auto;
+      hyphens: auto;
+      font-size: max(
+        calc(var(--qt-text-ui) * 1.25),
+        min(var(--qt-text-display), 12vw)
+      );
+    }
   }
   .qt-read__byline {
     display: flex;

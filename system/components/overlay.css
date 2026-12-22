@@ -27,8 +27,10 @@
     border: 0;
     background: transparent;
     color: var(--qt-ink);
-    overflow: hidden;
-    overscroll-behavior: contain;
+    /* Not hidden: a hidden overflow still scrolls to what takes focus, and
+     * the title takes it while the sheet is drawn below the screen, so the
+     * sheet would come in too high and drop back. */
+    overflow: clip;
   }
   .qt-modal:not([open]) {
     display: none;
@@ -64,17 +66,18 @@
     animation: qt-sheet-in var(--qt-dur-sheet) var(--qt-ease-sheet);
     transition: transform var(--qt-dur-sheet) var(--qt-ease-sheet);
   }
-  /* The keyboard is up (modalViewport.ts): the dialog's foot is under it,
-   * and the sheet's surface fills that foot, so the page never shows
-   * between the sheet and the keyboard. The home indicator is under the
-   * keyboard, so the panel needs no room for it. */
-  .qt-modal[data-keyboard][open] {
+  /* The layout goes on below the visible area (modalViewport.ts: the
+   * keyboard is up, or the page is pinch-zoomed): the dialog's foot is
+   * under it, and the sheet's surface fills that foot, so the page never
+   * shows between the sheet and the keyboard or the browser's bar. The home
+   * indicator is down there too, so the panel needs no room for it. */
+  .qt-modal[data-below][open] {
     padding-block-end: var(--qt-modal-below, 0px);
   }
-  .qt-modal[data-keyboard] .qt-modal__panel {
+  .qt-modal[data-below] .qt-modal__panel {
     padding-block-end: 0;
   }
-  .qt-modal[data-keyboard][data-kind='sheet'] .qt-modal__panel::after {
+  .qt-modal[data-below][data-kind='sheet'] .qt-modal__panel::after {
     content: '';
     position: absolute;
     inset-inline: -1px;
@@ -226,7 +229,7 @@
     justify-content: center;
     padding: var(--qt-gutter) min(var(--qt-gutter), max(5vw, 16px));
   }
-  .qt-modal[data-keyboard][data-kind='dialog'][open] {
+  .qt-modal[data-below][data-kind='dialog'][open] {
     padding-block-end: calc(var(--qt-gutter) + var(--qt-modal-below, 0px));
   }
   .qt-modal[data-kind='dialog'] .qt-modal__panel {
@@ -275,10 +278,10 @@
       justify-content: center;
       padding: var(--qt-space-8);
     }
-    .qt-modal[data-keyboard][data-kind='sheet'][open] {
+    .qt-modal[data-below][data-kind='sheet'][open] {
       padding-block-end: calc(var(--qt-space-8) + var(--qt-modal-below, 0px));
     }
-    .qt-modal[data-keyboard][data-kind='sheet'] .qt-modal__panel::after,
+    .qt-modal[data-below][data-kind='sheet'] .qt-modal__panel::after,
     .qt-modal[data-whole][data-kind='sheet']::after {
       content: none;
     }
