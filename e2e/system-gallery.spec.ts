@@ -705,6 +705,78 @@ for (const kind of [
   })
 }
 
+// The browser shows a control that takes focus where it is drawn. A sheet
+// takes focus as it opens, while it is still drawn below the screen: nothing
+// may scroll to it, neither the modal (the sheet would come in too high, or
+// jump) nor the page behind. The way in takes a minute here, so the focus
+// moves near its start. Then the test itself takes it on in ten steps, each
+// drawn, and ends it: the machine's speed decides nothing.
+for (const name of ['Open the sheet', 'Open the choices'])
+  test(`${name}: it slides to its place, and neither it nor the page scrolls to what takes focus on the way`, async ({
+    page,
+  }) => {
+    await open(page)
+    // The slide on a phone, the pop of the centred panel on a wide screen.
+    await page.addStyleTag({
+      content: '.qt-modal__panel { animation-duration: 60s !important }',
+    })
+    const opener = page.getByRole('button', { name })
+    await opener.scrollIntoViewIfNeeded()
+    // Reads both in every frame, from before the press.
+    const reader = await page.evaluateHandle(() => {
+      const at = window.scrollY
+      const read = { places: [] as number[], rest: 0, page: 0, on: true }
+      const look = () => {
+        const modal = document.querySelector<HTMLElement>('dialog[open]')
+        const panel = modal?.querySelector<HTMLElement>('.qt-modal__panel')
+        if (modal && panel) {
+          // Its place in the layout, which the way in is no part of.
+          read.rest = modal.getBoundingClientRect().top + panel.offsetTop
+          read.places.push(read.rest - modal.scrollTop)
+          read.page = Math.max(read.page, Math.abs(window.scrollY - at))
+        }
+        if (read.on) requestAnimationFrame(look)
+      }
+      look()
+      return read
+    })
+    await press(page, opener)
+    const sheet = page.locator('dialog[open]')
+    await expect(sheet.locator('[data-modal-title]')).toBeFocused()
+    await page.keyboard.press(tabKey(page))
+    await expect(sheet.getByRole('button').first()).toBeFocused()
+    const { way, frames, ...far } = await sheet
+      .locator('.qt-modal__panel')
+      .evaluate(async (panel, read) => {
+        const drawn = () => new Promise(requestAnimationFrame)
+        const way = panel.getAnimations()
+        for (const part of way) part.pause()
+        for (let step = 1; step <= 10; step++) {
+          for (const part of way)
+            part.currentTime =
+              (Number(part.effect!.getComputedTiming().endTime) * step) / 11
+          await drawn()
+        }
+        for (const part of way) part.finish()
+        await drawn()
+        await drawn()
+        read.on = false
+        const off = read.places.map((place) => Math.abs(place - read.rest))
+        return {
+          way: way.length,
+          frames: read.places.length,
+          off: Math.round(Math.max(...off)),
+          page: Math.round(read.page),
+        }
+      }, reader)
+    expect(way, 'still on its way when the focus moved').toBeGreaterThan(0)
+    expect(frames, 'frames read').toBeGreaterThan(10)
+    expect(far, 'px from its place, and px the page moved').toEqual({
+      off: 0,
+      page: 0,
+    })
+  })
+
 test('a sheet drags down to dismiss with a finger', async ({ page }, info) => {
   test.skip(
     info.project.name !== 'chromium-390',

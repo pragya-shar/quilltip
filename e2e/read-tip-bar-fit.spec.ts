@@ -304,9 +304,47 @@ test('a press moves nothing under the finger, and toasts and the last line clear
   expect(last.y + last.height).toBeLessThanOrEqual(await dockTop())
 
   await page.request.post(`/api/hold?run=${run}`)
-  const pressed = await tipButton(page).boundingBox()
-  await tipButton(page).tap()
+  // Read in the page, from the moment the finger is down: before it, the tap
+  // may itself scroll the page on to its end, where the dock stands higher.
+  // Until a second after the tip is sending: from here the calls can take
+  // longer on a slow machine than the few seconds after which a tip still
+  // sending rightly gets one more line, with the way to Balance.
+  const [press] = await Promise.all([
+    page.evaluate(
+      () =>
+        new Promise<{ before: object; after: object; docks: number[] }>(
+          (done) => {
+            const dock = () => document.querySelector('.qt-read__dock')!
+            const button = () => dock().querySelector('button.qt-tip__button')!
+            const place = () => {
+              const { x, y, width, height } = button().getBoundingClientRect()
+              return { x, y, width, height }
+            }
+            const docks = new Set<number>()
+            let before = {}
+            let since = 0
+            const look = () => {
+              docks.add(dock().getBoundingClientRect().y)
+              if (!since && button().closest('[data-phase="sending"]'))
+                since = performance.now()
+              if (since && performance.now() - since >= 1000)
+                done({ before, after: place(), docks: [...docks] })
+              else requestAnimationFrame(look)
+            }
+            addEventListener(
+              'pointerdown',
+              () => {
+                before = place()
+                look()
+              },
+              { capture: true, once: true }
+            )
+          }
+        )
+    ),
+    tipButton(page).tap(),
+  ])
+  expect(press.after).toEqual(press.before)
+  expect(press.docks, 'every place the dock had').toHaveLength(1)
   await expect(tipButton(page)).toHaveAccessibleName('Sending $1')
-  await atRest(page)
-  expect(await tipButton(page).boundingBox()).toEqual(pressed)
 })

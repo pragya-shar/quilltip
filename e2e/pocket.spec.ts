@@ -108,8 +108,8 @@ const focused = (page: Page) =>
 
 /** Until every finite animation (a sheet or panel arriving) has ended, so
  * colours are measured as they rest. */
-const settled = (page: Page) =>
-  page.waitForFunction(() =>
+const settled = async (page: Page) => {
+  await page.waitForFunction(() =>
     document
       .getAnimations()
       .every(
@@ -118,6 +118,16 @@ const settled = (page: Page) =>
           a.effect?.getComputedTiming().iterations === Infinity
       )
   )
+  // WebKit ends an animation by its running clock, while everything still
+  // stands where the last frame drew it. When the next frame is late, a sheet
+  // is measured far from its place: so one more frame.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        requestAnimationFrame(() => setTimeout(done, 0))
+      })
+  )
+}
 
 async function openFromBar(page: Page) {
   await press(balanceItem(page))
@@ -1672,6 +1682,285 @@ for (const view of [
     await expect(
       sheet.getByRole('button', { name: 'Start the withdrawal' })
     ).toBeVisible()
+  })
+
+/** The part of the open sheet that scrolls (its panel when the sheet
+ * scrolls as one, else its body), and whether it is at its end. */
+const sheetScroll = (page: Page) =>
+  page.evaluate(() => {
+    const dialog = document.querySelector('dialog[open]')!
+    const whole = dialog.hasAttribute('data-whole')
+    const part = dialog.querySelector<HTMLElement>(
+      whole ? '.qt-modal__panel' : '.qt-modal__body'
+    )!
+    const max = part.scrollHeight - part.clientHeight
+    return {
+      whole,
+      top: Math.round(part.scrollTop),
+      max,
+      end: max > 0 && part.scrollTop >= max - 1,
+    }
+  })
+
+/** The reader scrolls the open sheet to its end. */
+const toSheetEnd = (page: Page) =>
+  page.evaluate(() => {
+    const dialog = document.querySelector('dialog[open]')!
+    dialog.querySelector<HTMLElement>(
+      dialog.hasAttribute('data-whole') ? '.qt-modal__panel' : '.qt-modal__body'
+    )!.scrollTop = 1e5
+  })
+
+const openWithdrawYourBalance = async (page: Page) => {
+  await page.goto('/pocket?start&role=reader&balance=20&connected')
+  await press(
+    page
+      .locator('.qt-pocket:visible')
+      .getByRole('button', { name: 'Start a withdrawal' })
+  )
+  const sheet = page.getByRole('dialog', { name: 'Withdraw your balance' })
+  await expect(
+    sheet.getByRole('button', { name: 'Start the withdrawal' })
+  ).toBeVisible()
+  await settled(page)
+  await page.waitForTimeout(300)
+}
+
+/** The words of the open sheet's body that show whole now. With `mark`,
+ * they are kept on the page and their count is returned; else the count of
+ * those that showed whole when they were kept. */
+const shownWords = (page: Page, mark: boolean) =>
+  page.evaluate((mark) => {
+    const kept = window as unknown as { shownWords?: Range[] }
+    const body = document.querySelector('dialog[open] .qt-modal__body')!
+    const view = window.visualViewport!
+    const shown: Range[] = []
+    const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    for (let text = walk.nextNode(); text; text = walk.nextNode()) {
+      const edges = [
+        { top: view.offsetTop, bottom: view.offsetTop + view.height },
+      ]
+      for (let up = text.parentElement; up; up = up.parentElement)
+        if (getComputedStyle(up).overflowY !== 'visible')
+          edges.push(up.getBoundingClientRect())
+      for (const word of text.textContent!.matchAll(/\S+/g)) {
+        const range = document.createRange()
+        range.setStart(text, word.index!)
+        range.setEnd(text, word.index! + word[0].length)
+        const box = range.getBoundingClientRect()
+        if (
+          box.height > 0 &&
+          edges.every(
+            (edge) =>
+              box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5
+          )
+        )
+          shown.push(range)
+      }
+    }
+    if (mark) {
+      kept.shownWords = shown
+      return shown.length
+    }
+    return shown.filter((range) =>
+      (kept.shownWords ?? []).some(
+        (was) =>
+          was.startContainer === range.startContainer &&
+          was.startOffset === range.startOffset
+      )
+    ).length
+  }, mark)
+
+// A pinch of the page leaves part of the layout below what is visible, as
+// a keyboard does; it is no keyboard. The sheet fits what is visible and
+// gets shorter, its surface still reaches the foot of the layout (where
+// Safari's bar floats), and its first shown line stays the first shown
+// line: text that showed still shows, also where the pinch is deep enough
+// that the sheet scrolls as one (5 at 402 by 680, 3 at 201 by 357).
+// Zoomed out again, the reader is where they were. Chromium only:
+// Playwright drives no pinch of the page in WebKit. Chromium on Linux does
+// not zoom the page on a synthesized pinch: there the page's scale is set.
+// The zoom out sets it everywhere, as a synthesized pinch out does not come
+// back to 1.
+for (const { width, height, scale, where, deep } of [
+  { width: 402, height: 680, scale: 1.4, where: 'end', deep: false },
+  { width: 402, height: 680, scale: 5, where: 'end', deep: true },
+  { width: 201, height: 357, scale: 1.4, where: 'end', deep: false },
+  { width: 201, height: 357, scale: 3, where: 'end', deep: true },
+  { width: 201, height: 357, scale: 3, where: 'middle', deep: true },
+] as const)
+  test(`at ${width} by ${height}, in a pinch to ${scale} the sheet reaches the foot of the layout, and a reader at the ${where} of Withdraw your balance keeps the place`, async ({
+    page,
+  }) => {
+    test.skip(
+      test.info().project.name !== 'chromium-390',
+      'Playwright drives a pinch of the page only in Chromium (CDP)'
+    )
+    await page.setViewportSize({ width, height })
+    await openWithdrawYourBalance(page)
+    if (where === 'end') await toSheetEnd(page)
+    else
+      await page.evaluate(() => {
+        const body = document.querySelector<HTMLElement>(
+          'dialog[open] .qt-modal__body'
+        )!
+        body.scrollTop = Math.round((body.scrollHeight - body.clientHeight) / 2)
+      })
+    await page.waitForTimeout(100)
+    const before = await sheetScroll(page)
+    expect(before.whole, 'the body scrolls, before the pinch').toBe(false)
+    if (where === 'end')
+      expect(before.end, 'at the end, before the pinch').toBe(true)
+    else expect(before.top, 'in the middle').toBeGreaterThan(0)
+    expect(await shownWords(page, true), 'words shown').toBeGreaterThan(0)
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Input.synthesizePinchGesture', {
+      x: Math.round(width / 2),
+      // Lower down: at 201 by 357 a pinch at the middle of the view does
+      // not zoom the page in Chromium.
+      y: Math.round(height * 0.75),
+      scaleFactor: scale,
+      relativeSpeed: 800,
+      gestureSourceType: 'touch',
+    })
+    await page.waitForTimeout(400)
+    if ((await page.evaluate(() => window.visualViewport!.scale)) < 1.01) {
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: scale })
+      await page.waitForTimeout(400)
+    }
+    // Just above the foot of the visible area and of the layout, the sheet
+    // shows: the panel, or with the sheet whole the dialog's own fill (a
+    // hit there is the dialog, as on the dimmed page, so its fill is
+    // measured).
+    const zoomed = await page.evaluate(() => {
+      const view = window.visualViewport!
+      const dialog = document.querySelector<HTMLElement>('dialog[open]')!
+      const panel = dialog.querySelector('.qt-modal__panel')!
+      const layout = document.documentElement.clientHeight
+      const x = view.offsetLeft + view.width / 2
+      const sheetAt = (y: number) =>
+        !!document.elementFromPoint(x, y)?.closest('.qt-modal__panel')
+      const fill = getComputedStyle(dialog, '::after')
+      const box = dialog.getBoundingClientRect()
+      return {
+        scale: view.scale,
+        layout,
+        visibleFoot: sheetAt(view.offsetTop + view.height - 2),
+        layoutFoot: dialog.hasAttribute('data-whole')
+          ? fill.content !== 'none' &&
+            box.bottom >= layout - 1 &&
+            box.bottom - parseFloat(fill.height) <=
+              panel.getBoundingClientRect().bottom + 1
+          : sheetAt(layout - 2),
+        dialogFoot: Math.round(box.bottom),
+      }
+    })
+    expect(zoomed.scale, 'the page is zoomed in').toBeGreaterThan(1.01)
+    expect(
+      zoomed.visibleFoot,
+      'the sheet at the foot of the visible area'
+    ).toBe(true)
+    expect(
+      zoomed.layoutFoot,
+      `the sheet at the foot of the layout (${zoomed.layout}; the dialog ends at ${zoomed.dialogFoot})`
+    ).toBe(true)
+    expect(
+      (await sheetScroll(page)).whole,
+      'the sheet scrolls as one, in the pinch'
+    ).toBe(deep)
+    expect(
+      await shownWords(page, false),
+      'words shown before the pinch that still show in it'
+    ).toBeGreaterThan(0)
+    await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+    await page.waitForTimeout(400)
+    const after = await sheetScroll(page)
+    expect(after.whole, 'the body scrolls, zoomed out again').toBe(false)
+    if (where === 'end')
+      expect(after.end, 'at the end, zoomed out again').toBe(true)
+    else
+      expect(
+        Math.abs(after.top - before.top),
+        `the scroll zoomed out again (${after.top} against ${before.top})`
+      ).toBeLessThanOrEqual(2)
+  })
+
+// The phone turns: the text wraps anew, so the same scroll is another
+// place. A reader at the end stays at the end on its side and upright
+// again; a reader in the middle still sees some of the same text on its
+// side, and upright again is back where they were. Safari's Page Zoom at
+// 200% on an iPhone 17; on its side with its insets at that zoom (62 and
+// 20 px, halved).
+for (const where of ['end', 'middle'] as const)
+  test(`at 201 by 357, a reader at the ${where} of Withdraw your balance keeps the place when the phone turns on its side and back`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.setViewportSize({ width: 201, height: 357 })
+    await openWithdrawYourBalance(page)
+    if (where === 'end') await toSheetEnd(page)
+    else
+      await page.evaluate(() => {
+        const dialog = document.querySelector('dialog[open]')!
+        const part = dialog.querySelector<HTMLElement>(
+          dialog.hasAttribute('data-whole')
+            ? '.qt-modal__panel'
+            : '.qt-modal__body'
+        )!
+        part.scrollTop = Math.round((part.scrollHeight - part.clientHeight) / 2)
+      })
+    await page.waitForTimeout(100)
+    const upright = await sheetScroll(page)
+    if (where === 'end')
+      expect(upright, 'at the end, upright').toMatchObject({ end: true })
+    else {
+      expect(upright.top, 'in the middle, upright').toBeGreaterThan(0)
+      expect(upright.end, 'in the middle, upright').toBe(false)
+      expect(
+        await shownWords(page, true),
+        'words shown upright'
+      ).toBeGreaterThan(0)
+    }
+    for (const [width, height, side] of [
+      [406, 146, true],
+      [201, 357, false],
+    ] as const) {
+      await page.evaluate((side) => {
+        const root = document.documentElement.style
+        for (const [name, px] of [
+          ['--qt-safe-left', 31],
+          ['--qt-safe-right', 31],
+          ['--qt-safe-bottom', 10],
+        ] as const)
+          if (side) root.setProperty(name, `${px}px`)
+          else root.removeProperty(name)
+      }, side)
+      await page.setViewportSize({ width, height })
+      await settled(page)
+      await page.waitForTimeout(300)
+      const now = await sheetScroll(page)
+      if (where === 'end')
+        expect(now, `at the end, at ${width} by ${height}`).toMatchObject({
+          end: true,
+        })
+      else if (side)
+        expect(
+          await shownWords(page, false),
+          'words shown upright that still show on its side'
+        ).toBeGreaterThan(0)
+      else {
+        expect(now.whole, 'the part that scrolls, upright again').toBe(
+          upright.whole
+        )
+        expect(
+          Math.abs(now.top - upright.top),
+          `the scroll upright again (${now.top} against ${upright.top})`
+        ).toBeLessThanOrEqual(2)
+      }
+    }
   })
 
 // A screen reader moves focus with no key and no press in the page. A plain
