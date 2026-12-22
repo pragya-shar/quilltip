@@ -32,7 +32,10 @@ export function grantOverHttp(
       : action()
     if (!run) throw new Error('No deployment here.')
     try {
-      const value = await run(body.path, body.args[0])
+      const value =
+        url === '/api/practice/first'
+          ? await run('practice:grantFirst', body)
+          : await run(body.path, body.args[0])
       return new Response(
         JSON.stringify({ status: 'success', value: value ?? null }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }

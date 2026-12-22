@@ -1,6 +1,6 @@
 /**
  * Records and limits for testnet practice money (`convex/practice.ts`).
- * Internal, except `renewalChallenge` (signed in).
+ * Internal, except `renewalChallenge` (signed in) and the gate health check.
  *
  * Limits, all checked before the treasury signs anything and before any
  * network read:
@@ -36,12 +36,20 @@ import {
   internalMutation,
   internalQuery,
   mutation,
+  query,
   type MutationCtx,
   type QueryCtx,
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { readChainEnv } from './lib/chain/env'
+import { openGate } from './lib/passkey/callerGate'
+import {
+  firstConnection,
+  firstGate,
+  reserveConnection,
+  resolveConnection,
+} from './lib/practiceConnection'
 import { tokensFor } from './lib/practiceTokens'
 import { cachedXlmPrice } from './xlmPrice'
 import {
@@ -512,8 +520,19 @@ export const renewalChallenge = mutation({
   },
 })
 
+/** Public read, with no account, local bypass, challenge or counter. */
+export const firstGateAgrees = query({
+  args: { gate: firstGate },
+  returns: v.boolean(),
+  handler: async (_ctx, { gate }) =>
+    (await openGate(process.env, gate, false, Date.now(), 'practice-check')).ok,
+})
+
 export const reserve = internalMutation({
   args: {
+    gate: firstGate,
+    retryHoldId: v.optional(v.id('firstTipHolds')),
+    requestId: v.optional(v.string()),
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** Practice money this grant gives, in US cents (0 for `key`). */
@@ -657,7 +676,6 @@ export const reserve = internalMutation({
     if (alerts.unexplained.length > 0 || alerts.unindexed.length > 0) {
       practiceError('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
-    const day = utcDay(args.now)
     const allMine = await ctx.db
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
@@ -684,6 +702,25 @@ export const reserve = internalMutation({
             now: args.now,
           })
         : null
+    const today = utcDay(args.now)
+    const connection =
+      args.kind === 'session'
+        ? await firstConnection(ctx, {
+            gate: args.gate,
+            requestId: args.requestId,
+            retryHoldId: args.retryHoldId,
+            // The index orders this reader's grants by creation. Never fall
+            // back to an earlier refusal on another device or connection.
+            previous: allMine.filter((g) => g.kind === 'session').pop(),
+            reader,
+            sessionId: args.sessionId,
+            devicePublicKey: args.devicePublicKey,
+            chainEpoch: args.chainEpoch,
+            tabContractId: args.tabContractId,
+            day: today,
+          })
+        : null
+    const day = connection?.day ?? today
     if (args.kind !== 'session' && !mine.some(openedPractice)) {
       practiceError(
         'PRACTICE_NOT_STARTED',
@@ -994,6 +1031,16 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
+    // Existing requests returned before any budget check. A refusal
+    // rolls back this entire reservation, including its fees and windows.
+    if (connection) {
+      await reserveConnection(ctx, {
+        ...connection,
+        amount,
+        budget: BigInt(args.dailyBudgetStroops),
+        grantId,
+      })
+    }
     // A hold signed before its gift is reserved is ready now (a hold signed
     // after it says so at its signature, `firstTips.sign`).
     if (
@@ -1195,6 +1242,7 @@ export const finish = internalMutation({
       ...(args.ledger !== undefined ? { ledger: args.ledger } : {}),
       updatedAt: args.now,
     })
+    await resolveConnection(ctx, row, 'keep')
     // The cents count once, when the grant is confirmed.
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
@@ -1282,6 +1330,7 @@ async function failGrant(
       })
     )
     await ctx.db.patch(row._id, { status: 'sent', updatedAt: args.now })
+    await resolveConnection(ctx, row, 'keep')
     // It landed: its cents count, as `finish` would have counted them.
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
     return
@@ -1292,6 +1341,11 @@ async function failGrant(
   // charged, so the commitment goes back. Any other signed grant closed by
   // force keeps it (a failed transaction pays).
   const feeBack = !row.txHash || args.noFee === true
+  await resolveConnection(
+    ctx,
+    row,
+    args.noFee ? 'not-queued' : feeBack ? 'unsent' : 'keep'
+  )
   if (feeBack && row.feeStroops) {
     await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind)
   }
@@ -1734,6 +1788,7 @@ export const closeStuckGrant = internalMutation({
       )
     }
     const now = Date.now()
+    await resolveConnection(ctx, row, 'keep')
     // No amount goes back: it counts as landed (`countsAsGiven`).
     await ctx.db.patch(row._id, {
       status: 'failed',

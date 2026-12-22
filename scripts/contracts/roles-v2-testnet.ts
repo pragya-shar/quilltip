@@ -39,6 +39,7 @@ import {
   type OpsContext,
   type ParsedArgs,
 } from './ops-v2/common'
+import { INSTALLED_NFT } from './upgrade-v2/installed-id'
 
 export const OPERATION = 'roles-v2-testnet'
 
@@ -186,6 +187,17 @@ export function planAction(
   current: ContractRoles[],
   options: Pick<RolesOptions, 'action' | 'role' | 'account'>
 ): Planned[] {
+  // Check the entire batch before offering even the first transaction.
+  if (options.action === 'unpause') {
+    for (const { id } of current) {
+      if (!StrKey.isValidContract(id))
+        throw new Error('Unpause requires a canonical contract address.')
+      if (id === INSTALLED_NFT)
+        throw new Error(
+          'Use the installed collectible upgrade runner to resume after journal and state checks.'
+        )
+    }
+  }
   const keys = o.state.keys ?? {}
   const need = (name: string) => {
     const value = keys[name]

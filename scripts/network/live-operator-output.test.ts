@@ -40,6 +40,9 @@ vi.mock('child_process', async (importOriginal) => {
   }
 })
 
+// Most cases start real processes, which a busy machine slows down.
+vi.setConfig({ testTimeout: 30_000 })
+
 const actualSpawnSync = (
   await vi.importActual<typeof import('child_process')>('child_process')
 ).spawnSync

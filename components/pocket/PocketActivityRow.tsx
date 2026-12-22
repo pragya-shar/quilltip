@@ -51,18 +51,16 @@ export function PocketActivityRow({
   const waiting = words.waitingForBalance === true
   // A share that reads $0.00 draws no amount; the row says its status.
   const zero = shareReadsZero(item)
-  // A tip that did not arrive in full (did not complete, or paid in part)
-  // says so in its name, before any amount: its status sits outside the
-  // control, so a screen reader on Tab would otherwise hear only a figure.
-  const notInFull = item.status === 'not-paid'
+  // Every row that shows a status says it in its name, before any amount:
+  // the status sits outside the control, so a screen reader on Tab would
+  // otherwise hear a tip that waits for the reader, or is on its way, as one
+  // that arrived. A tip that arrived shows no status, and says none.
   const said = waiting
-    ? 'waiting for balance'
+    ? ['waiting for balance']
     : zero
-      ? words.short
-      : notInFull
-        ? `${words.short}, ${rowSpoken(amount, sign)}`
-        : rowSpoken(amount, sign)
-  const label = [name, said, 'open receipt'].filter(Boolean).join(', ')
+      ? [words.short]
+      : [words.short, rowSpoken(amount, sign)]
+  const label = [name, ...said, 'open receipt'].filter(Boolean).join(', ')
   return (
     <ActivityRow
       lead={

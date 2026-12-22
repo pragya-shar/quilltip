@@ -592,11 +592,13 @@ import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { readChainEnv } from '../../convex/lib/chain/env'
+import { HOLD_LIFE_MS } from '../../convex/lib/chain/firstTipHold'
 import { renewalMessage } from '../../lib/balance/renewal'
 import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 import { loadOnce } from './loadOnce'
+import { gateFor } from '../../lib/passkey/routeGate'
 
 const modules = loadOnce(import.meta.glob('../../convex/**/*.ts'))
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -733,6 +735,50 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
+})
+
+it('checks the connection before signing and lets a lost reply replay even without a proof', async () => {
+  const secret = 'first gift action fixture'
+  const { as, t } = await setup({
+    PASSKEY_GATE_SECRET: secret,
+    CONVEX_CLOUD_URL: 'https://example.convex.cloud',
+    PRACTICE_DAILY_BUDGET_STROOPS: '2000000000',
+  })
+  const gate = (await gateFor(
+    new Request('https://example.test/api/practice/first', {
+      headers: { 'x-vercel-forwarded-for': '192.0.2.1' },
+    }),
+    'practice-first',
+    { VERCEL: '1', PASSKEY_GATE_SECRET: secret }
+  ))!
+  const day = new Date(gate.at).toISOString().slice(0, 10)
+  const counter = await t.run((ctx) =>
+    ctx.db.insert('practiceFirstConnections', {
+      caller: gate.caller,
+      day,
+      reservedStroops: '500000000',
+    })
+  )
+  const args = { devicePublicKey: DEVICE, extractable: false, gate }
+  expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+  await expect(as.action(api.practice.grantFirst, args)).rejects.toMatchObject({
+    data: {
+      code: 'PRACTICE_CONNECTION_LIMIT',
+      resetAt: Date.parse(day + 'T00:00:00Z') + 86400000,
+    },
+  })
+  expect(node.sent).toHaveLength(0)
+  expect(await grants(t)).toHaveLength(0)
+  expect(await given(t)).toEqual([])
+  await t.run((ctx) => ctx.db.delete(counter))
+  const saved = await as.action(api.practice.grantFirst, args)
+  expect((await first(as)).value).toMatchObject({ txHash: saved.txHash })
+  expect(node.sent).toEqual([saved.txHash])
+  expect(await grants(t)).toHaveLength(1)
+  expect(
+    (await t.run((ctx) => ctx.db.query('practiceFirstConnections').unique()))
+      ?.reservedStroops
+  ).toBe(saved.amount)
 })
 
 it('refuses an extractable or undeclared practice key before attempting a reservation', async () => {
@@ -5493,8 +5539,8 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(heldAccept.calls).toEqual([])
   })
 
-  it('the scheduled send accepts the hold waiting on its device’s gift, once sent; another device’s is not asked', async () => {
-    const s = await setup()
+  type ReaderSetup = Awaited<ReturnType<typeof setup>>
+  async function waitingForAccount(s: ReaderSetup) {
     vi.stubEnv('PRACTICE_DEPLOY_SEND_WAIT_MS', '0')
     await s.t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!
@@ -5508,13 +5554,8 @@ describe('a held first tip, from the gift’s own path', () => {
         account: { ...row.account!, stage: 'pending', updatedAt: Date.now() },
       })
     })
-    expect((await first(s.as)).code).toBe('PRACTICE_PENDING')
-    const articleId = await article(s.t)
-    const holdId = await holdFor(s, articleId)
-    await holdFor(s, articleId, {
-      requestId: 'other-device',
-      device: 'cd'.repeat(32),
-    })
+  }
+  async function accountDeployed(s: ReaderSetup) {
     await s.t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!
       const row = (await ctx.db.query('passkeyCredentials').first())!
@@ -5527,6 +5568,19 @@ describe('a held first tip, from the gift’s own path', () => {
         stellarAddressVerifiedNetwork: PASSPHRASE,
       })
     })
+  }
+
+  it('the scheduled send accepts the hold waiting on its device’s gift, once sent; another device’s is not asked', async () => {
+    const s = await setup()
+    await waitingForAccount(s)
+    expect((await first(s.as)).code).toBe('PRACTICE_PENDING')
+    const articleId = await article(s.t)
+    const holdId = await holdFor(s, articleId)
+    await holdFor(s, articleId, {
+      requestId: 'other-device',
+      device: 'cd'.repeat(32),
+    })
+    await accountDeployed(s)
     heldAccept.answer = { status: 'accepted', accepted: {} }
     const grantId = (await grants(s.t))[0]!._id
     expect(heldAccept.calls).toEqual([])
@@ -5536,6 +5590,307 @@ describe('a held first tip, from the gift’s own path', () => {
     })
     expect((await grants(s.t))[0]!.status).toBe('sent')
     expect(heldAccept.calls).toEqual([{ holdId, sent: 1, prepares: 0 }])
+  })
+
+  async function unqueuedHeldGift(late?: 'same' | 'other') {
+    const secret = 'first gift held fixture'
+    const s = await setup({
+      FIRST_TIP_HOLD_ENABLED: 'true',
+      PASSKEY_GATE_SECRET: secret,
+      CONVEX_CLOUD_URL: 'https://example.convex.cloud',
+      PRACTICE_DAILY_BUDGET_STROOPS: '2000000000',
+    })
+    await indexed(s.t)
+    await waitingForAccount(s)
+    const articleId = await article(s.t)
+    const early = late ? null : await holdFor(s, articleId)
+    const gate = (await gateFor(
+      new Request('https://example.test/api/practice/first', {
+        headers: { 'x-vercel-forwarded-for': '192.0.2.1' },
+      }),
+      'practice-first',
+      { VERCEL: '1', PASSKEY_GATE_SECRET: secret }
+    ))!
+    // The page closes with the first gift still waiting on deployment.
+    // The scheduled send is refused before the node queues it.
+    const result = await outcome(
+      s.as.action(api.practice.grantFirst, {
+        devicePublicKey: DEVICE,
+        extractable: false,
+        gate,
+        tip: { ...TIP, articleId },
+      })
+    )
+    expect(result.code).toBe('PRACTICE_PENDING')
+    expect(node.sent).toHaveLength(0)
+    await accountDeployed(s)
+    node.send = 'try_again'
+    await s.t.action(internal.practice.sendWhenDeployed, {
+      grantId: (await grants(s.t))[0]!._id,
+      attempt: 2,
+    })
+    expect(await given(s.t)).toEqual(['0'])
+    const holdId =
+      early ??
+      (await holdFor(s, articleId, {
+        requestId: late === 'other' ? 'different-press' : TIP.requestId,
+      }))
+    expect((await holdOf(s.t, holdId)).status).toBe('held')
+    expect(node.sent).toHaveLength(1)
+    node.send = 'pending'
+    heldAccept.answer = { status: 'accepted', accepted: {} }
+    return { ...s, holdId, gate, articleId }
+  }
+
+  it.each(['same', 'other'] as const)(
+    'a not-queued gift before the hold arrives can only be retried by its own press (%s)',
+    async (late) => {
+      const s = await unqueuedHeldGift(late)
+      await s.t.action(internal.practice.askGiftAgain, { holdId: s.holdId })
+      expect(node.sent).toHaveLength(late === 'same' ? 2 : 1)
+      expect(heldAccept.calls).toHaveLength(late === 'same' ? 1 : 0)
+      const rows = await grants(s.t)
+      expect(rows.map((g) => g.status)).toEqual(
+        late === 'same' ? ['failed', 'sent'] : ['failed']
+      )
+      expect(await given(s.t)).toEqual([rows[1]?.amount ?? '0'])
+    }
+  )
+
+  async function pageRetry(s: Awaited<ReturnType<typeof unqueuedHeldGift>>) {
+    const gate = (await gateFor(
+      new Request('https://example.test/api/practice/first', {
+        headers: { 'x-vercel-forwarded-for': '192.0.2.77' },
+      }),
+      'practice-first',
+      { VERCEL: '1', PASSKEY_GATE_SECRET: 'first gift held fixture' }
+    ))!
+    expect(gate.caller).not.toEqual(s.gate.caller)
+    return {
+      gate,
+      devicePublicKey: DEVICE,
+      extractable: false,
+      tip: { ...TIP, articleId: s.articleId },
+    }
+  }
+
+  it.each(['failed', 'other press'] as const)(
+    'a returning page uses its current proof without a matching live hold (%s)',
+    async (reason) => {
+      const s = await unqueuedHeldGift(
+        reason === 'failed' ? undefined : 'other'
+      )
+      if (reason === 'failed') {
+        await s.t.mutation(internal.firstTips.failHold, {
+          holdId: s.holdId,
+          failure: 'PRACTICE_BUSY',
+        })
+      }
+      const args = await pageRetry(s)
+      const result = await outcome(s.as.action(api.practice.grantFirst, args))
+      expect(result.code).toBe('ALLOWED')
+      if (reason === 'failed') {
+        expect(result.value).toMatchObject({ hold: 'failed' })
+        expect(firstPrepare.calls).toHaveLength(0)
+      }
+      expect(heldAccept.calls).toEqual([])
+      const rows = await grants(s.t)
+      expect(rows.map((g) => g.status)).toEqual(['failed', 'sent'])
+      expect(node.sent).toHaveLength(2)
+      expect(await given(s.t)).toEqual([rows[1]!.amount])
+      const counters = await s.t.run((ctx) =>
+        ctx.db.query('practiceFirstConnections').collect()
+      )
+      expect(counters).toMatchObject([
+        { caller: s.gate.caller, reservedStroops: '0' },
+        { caller: args.gate.caller, reservedStroops: rows[1]!.amount },
+      ])
+      expect(
+        await s.t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+      ).toEqual([])
+    }
+  )
+
+  it.each(['scheduled', 'browser', 'browser at the limit'] as const)(
+    'a retry after midnight checks the original day and connection (%s)',
+    async (source) => {
+      const midnight = Date.UTC(2026, 11, 22)
+      const realNow = Date.now
+      let delta = midnight - 10_000 - realNow()
+      const clock = vi
+        .spyOn(Date, 'now')
+        .mockImplementation(() => realNow() + delta)
+      try {
+        const s = await unqueuedHeldGift()
+        delta = midnight + 1_000 - realNow()
+        await s.t.mutation(internal.passkeys.pruneLimits, {})
+        if (source === 'scheduled') {
+          await s.t.action(internal.practice.askGiftAgain, { holdId: s.holdId })
+        } else {
+          const args = await pageRetry(s)
+          if (source === 'browser at the limit') {
+            await s.t.run(async (ctx) => {
+              const counter = (await ctx.db
+                .query('practiceFirstConnections')
+                .unique())!
+              await ctx.db.patch(counter._id, { reservedStroops: '500000000' })
+            })
+            const grant = s.as.action(api.practice.grantFirst, args)
+            await expect(grant).rejects.toMatchObject({
+              data: { code: 'PRACTICE_CONNECTION_LIMIT' },
+            })
+            await expect(grant).rejects.not.toHaveProperty('data.resetAt')
+            expect(node.sent).toHaveLength(1)
+            expect(await given(s.t)).toEqual(['0'])
+            expect(heldAccept.calls).toEqual([])
+            return
+          }
+          expect(
+            (await outcome(s.as.action(api.practice.grantFirst, args))).code
+          ).toBe('ALLOWED')
+        }
+        const rows = await grants(s.t)
+        expect(rows.map((g) => [g.status, g.day])).toEqual([
+          ['failed', '2026-12-21'],
+          ['sent', '2026-12-21'],
+        ])
+        expect(node.sent).toHaveLength(2)
+        expect(heldAccept.calls).toEqual([
+          { holdId: s.holdId, sent: 2, prepares: 0 },
+        ])
+        expect(
+          await s.t.run((ctx) =>
+            ctx.db.query('practiceFirstConnections').collect()
+          )
+        ).toMatchObject([
+          {
+            day: '2026-12-21',
+            caller: s.gate.caller,
+            reservedStroops: rows[1]!.amount,
+          },
+        ])
+        expect(
+          await s.t.run((ctx) => ctx.db.query('practiceDays').collect())
+        ).toMatchObject([
+          {
+            day: '2026-12-21',
+            givenStroops: rows[1]!.amount,
+            feeStroops: rows[1]!.feeStroops,
+          },
+        ])
+        expect(
+          await s.t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+        ).toEqual([])
+      } finally {
+        clock.mockRestore()
+      }
+    }
+  )
+
+  it('a hosted held retry uses the same connection once after the page closes', async () => {
+    const s = await unqueuedHeldGift()
+    expect((await first(s.as)).code).toBe('PRACTICE_NOT_READY')
+    const holdId = s.holdId
+    await s.t.action(internal.practice.askGiftAgain, { holdId })
+    expect(heldAccept.calls).toEqual([{ holdId, sent: 2, prepares: 0 }])
+    const rows = await grants(s.t)
+    expect(rows.map((g) => g.status)).toEqual(['failed', 'sent'])
+    expect(await given(s.t)).toEqual([rows[1]!.amount])
+    expect(
+      await s.t.run((ctx) => ctx.db.query('practiceFirstConnections').collect())
+    ).toMatchObject([
+      { caller: s.gate.caller, reservedStroops: rows[1]!.amount },
+    ])
+    expect(
+      await s.t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+    ).toEqual([])
+    expect((await first(s.as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(2)
+  })
+
+  it('a hosted held retry racing a returning page sends one replacement and charges once', async () => {
+    const s = await unqueuedHeldGift()
+    const [page] = await Promise.all([
+      outcome(
+        s.as.action(api.practice.grantFirst, {
+          devicePublicKey: DEVICE,
+          extractable: false,
+          gate: s.gate,
+          tip: { ...TIP, articleId: (await holdOf(s.t, s.holdId)).articleId },
+        })
+      ),
+      s.t.action(internal.practice.askGiftAgain, { holdId: s.holdId }),
+    ])
+    expect(['ALLOWED', 'PRACTICE_PENDING']).toContain(page.code)
+    const rows = await grants(s.t)
+    expect(rows.map((g) => g.status)).toEqual(['failed', 'sent'])
+    expect(node.sent).toHaveLength(2)
+    expect(await given(s.t)).toEqual([rows[1]!.amount])
+    expect(
+      (
+        await s.t.run((ctx) =>
+          ctx.db.query('practiceFirstConnections').unique()
+        )
+      )?.reservedStroops
+    ).toBe(rows[1]!.amount)
+    expect(
+      await s.t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+    ).toEqual([])
+    expect(firstPrepare.calls).toEqual([])
+    expect(heldAccept.calls).toContainEqual({
+      holdId: s.holdId,
+      sent: 2,
+      prepares: 0,
+    })
+  })
+
+  it.each([
+    'another hold',
+    'missing signature',
+    'hold outside the grant window',
+    'full connection',
+    'different day',
+    'different epoch',
+  ] as const)('a hosted held retry cannot spend on a %s', async (reason) => {
+    const s = await unqueuedHeldGift()
+    let holdId = s.holdId
+    if (reason === 'another hold') {
+      await s.t.run((ctx) => ctx.db.patch(holdId, { status: 'failed' }))
+      holdId = await holdFor(s, await article(s.t), { requestId: 'new-press' })
+    } else if (reason === 'missing signature') {
+      await s.t.run((ctx) => ctx.db.patch(holdId, { signature: undefined }))
+    } else if (reason === 'hold outside the grant window') {
+      const grant = (await grants(s.t))[0]!
+      await s.t.run((ctx) =>
+        ctx.db.patch(grant._id, { createdAt: Date.now() - 2 * HOLD_LIFE_MS })
+      )
+    } else if (reason === 'different epoch') {
+      await s.t.run((ctx) => ctx.db.patch(holdId, { chainEpoch: 'old-epoch' }))
+    } else {
+      await s.t.run(async (ctx) => {
+        const counter = (await ctx.db
+          .query('practiceFirstConnections')
+          .unique())!
+        await ctx.db.patch(
+          counter._id,
+          reason === 'different day'
+            ? { day: '2000-01-01' }
+            : { reservedStroops: '500000000' }
+        )
+      })
+    }
+    await s.t.action(internal.practice.askGiftAgain, { holdId })
+    expect(heldAccept.calls).toEqual([])
+    expect(node.sent).toHaveLength(1)
+    expect(await given(s.t)).toEqual(['0'])
+    expect(await grants(s.t)).toHaveLength(1)
+    expect(await holdOf(s.t, holdId)).toMatchObject({
+      status: 'failed',
+      failure:
+        reason === 'full connection'
+          ? 'PRACTICE_CONNECTION_LIMIT'
+          : 'PRACTICE_NOT_READY',
+    })
   })
 
   it('askGiftAgain: under the hold’s session and key, the gift is asked again and the hold accepted once it is sent', async () => {

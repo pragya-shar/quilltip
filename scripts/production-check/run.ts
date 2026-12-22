@@ -4,7 +4,7 @@
  *   bun --no-env-file scripts/production-check/run.ts
  *
  * Reads public data only: `GET /api/health`, the head of `main` from the
- * checkout's `origin/main`, the public practice offer query, and ledger
+ * checkout's `origin/main`, `GET /api/practice/first`, the practice offer, and ledger
  * entries from the public Stellar testnet RPC. It needs no key and changes
  * nothing. Exits 1 on a problem.
  */
@@ -14,7 +14,7 @@ import path from 'node:path'
 import { rpc, xdr } from '@stellar/stellar-sdk'
 
 import { codeEntry, instanceEntry } from '../contracts/ops-v2/ledger'
-import { healthProblems, parseMainHead, readHealth } from './health'
+import { gateAgrees, healthProblems, parseMainHead, readHealth } from './health'
 import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
 import {
   CONTRACT_NAMES,
@@ -69,6 +69,21 @@ async function checkHealth(): Promise<string[]> {
   const problems = healthProblems(answer.status, answer.body, head, new Date())
   if (problems.length === 0)
     console.log(`ok   health: production on testnet, main is ${head.commit}`)
+  // The previous build can still serve during promotion. Only check the
+  // new route once this build is live. Never log a response body.
+  if ((answer.body as { commit?: unknown } | null)?.commit === head.commit) {
+    const agrees = await retry(async () => {
+      const response = await fetch(new URL('/api/practice/first', HEALTH_URL), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      })
+      if (!gateAgrees(response.status, await response.json().catch(() => null)))
+        throw new Error('practice gate agrees: no')
+      return true
+    }).catch(() => false)
+    if (agrees) console.log('ok   practice gate agrees: yes')
+    else problems.push('practice gate agrees: no')
+  }
   return problems
 }
 
