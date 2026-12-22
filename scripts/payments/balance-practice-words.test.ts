@@ -38,6 +38,7 @@ import {
   practiceSpentSession,
   practiceView,
 } from '../../e2e/fixtures/pocket/practiceSessions'
+import { closingView } from '../../e2e/fixtures/pocket/closingSessions'
 
 const NOW = Date.UTC(2026, 11, 2, 18, 30, 0)
 
@@ -157,6 +158,27 @@ describe('both pots', () => {
     expect(t).not.toMatch(/Practice money from Quilltip/)
     expect(t).not.toMatch(/Adding your own money/)
     expect(el.querySelector('[data-quick-tips]')).not.toBeNull()
+  })
+})
+
+describe('a withdrawal that can be made now', () => {
+  it('names only the money the reader added when practice money stays', async () => {
+    const t = text(await words(closingView('closing-ready-both', NOW)))
+    expect(t).toContain(
+      'Includes $0.38 of practice money. It stays in your balance.'
+    )
+    expect(t).toContain(
+      'The money you added can now be withdrawn to your wallet. Tipping stays paused.'
+    )
+    expect(t).not.toContain('Your balance can now be withdrawn')
+  })
+
+  it('names the balance when it is all the reader’s own', async () => {
+    const t = text(await words(closingView('closing-ready', NOW)))
+    expect(t).toContain(
+      'Your balance can now be withdrawn to your wallet. Tipping stays paused.'
+    )
+    expect(t).not.toMatch(/practice money/i)
   })
 })
 

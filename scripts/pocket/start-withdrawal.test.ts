@@ -163,6 +163,10 @@ describe('the server’s own balance, read again as the start is prepared', () =
   })
 
   it('refuses before the wallet: already started, practice money alone, nothing, signed out', () => {
+    // The reader may hold practice money too, which no withdrawal pays.
+    expect(ALREADY_STARTED).toBe(
+      'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.'
+    )
     expect(startRefusal(session('closing', String(20 * XLM), '0'))).toBe(
       ALREADY_STARTED
     )
