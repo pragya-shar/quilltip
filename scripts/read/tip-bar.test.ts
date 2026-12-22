@@ -976,6 +976,36 @@ describe('an earlier tip for the same choice ends', () => {
     })
   })
 
+  it.each(['failed', 'accepted'] as const)(
+    'two are open, the reader picks the other one’s amount, and that one ends (%s): a press within the hold sends nothing, one press after it sends one tip',
+    (end) => {
+      const both = (state: RecentOutcome['state']) => [
+        earlier(),
+        earlier({ requestId: 'two', amountCents: 200, state }),
+      ]
+      const one = held()
+      show({ recent: both('pending') })
+      const two = [
+        ...host.querySelectorAll<HTMLInputElement>(
+          '[data-when="held"] input[type="radio"]'
+        ),
+      ].find((radio) => radio.closest('label')?.textContent?.includes('$2'))!
+      act(() => two.click())
+      expect(one.setAmount).toHaveBeenCalledExactlyOnceWith(200)
+      const next = controller({ target: lineTarget(LINE), amount: money(200) })
+      show({}, { live: live(next) })
+      expect(button().textContent).toBe('Checking this tip $2')
+      act(() => vi.advanceTimersByTime(2000))
+      show({ recent: both(end) })
+      if (end === 'accepted') {
+        expect(button().textContent).toBe('Sent $2')
+        act(() => vi.advanceTimersByTime(3000))
+      }
+      expect(button().textContent).toBe('Tip this line $2')
+      pressWhenHeld(next)
+    }
+  )
+
   it('the sentence goes when the reader chooses another amount, and does not come back', () => {
     held()
     show({ recent: [earlier({ state: 'failed' })] })

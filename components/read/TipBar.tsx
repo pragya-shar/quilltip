@@ -1352,8 +1352,16 @@ export function TipBar({
   const pausing = paused || pauseMet
   const reads = checking || state.phase === 'checking' || !!live?.heldChoice
   const line = `${passage?.startOffset} ${passage?.endOffset}`
-  const usual = !reads && state.phase === 'idle'
-  const cents = (usual && tip.amount?.cents) || null
+  // Where a press sends the present amount (`buttonAmount`): the usual
+  // button, also over a found receipt, and Try again.
+  const sends =
+    !reads &&
+    (state.phase === 'idle' ||
+      state.phase === 'found' ||
+      state.phase === 'failed')
+  const cents = (sends && tip.amount?.cents) || null
+  // The first paint's amount stands for the line it is shown with.
+  const painted = tip === firstTip
   const tipStood = useRef(tipDrawn)
   const pauseStood = useRef(pausing)
   const tipFrom = useRef(0)
@@ -1363,7 +1371,7 @@ export function TipBar({
     const over = pauseStood.current && !pausing
     if (over) walletFrom.current = from
     const was = stated.current
-    const states = aligned && cents !== null
+    const states = (aligned || painted) && cents !== null
     if (
       over ||
       (states &&
@@ -1380,7 +1388,17 @@ export function TipBar({
     if (!states) return
     stated.current = { line, cents }
     if (picked.current === cents) picked.current = null
-  }, [tipDrawn, pausing, reads, line, cents, aligned])
+    // `tip.amount` too: a pick of an amount that is itself being checked.
+  }, [
+    tipDrawn,
+    pausing,
+    reads,
+    line,
+    cents,
+    tip.amount?.cents,
+    aligned,
+    painted,
+  ])
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
   const slotPresses = (from: { current: number }) => {

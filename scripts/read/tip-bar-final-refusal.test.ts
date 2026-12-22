@@ -521,6 +521,43 @@ describe('a tip button that turns on', () => {
       holds(back)
     })
 
+  // A press sends the present amount there too.
+  const FOUND = {
+    phase: 'found',
+    receipt: { amount: money(100), writerName: 'Tomás', targetLabel: null },
+  }
+  for (const [where, state] of [
+    ['on Try again', ORDINARY],
+    ['over a found receipt', FOUND],
+  ] as const) {
+    const show = (cents: number) => {
+      const tip = controller({
+        target,
+        state: state as never,
+        amount: money(cents),
+      })
+      render({ live: live(tip) })
+      return tip
+    }
+    for (const [from, to] of [
+      [10, 100],
+      [100, 10],
+    ] as const)
+      it(`${where}, from ${from} to ${to} cents: the same`, () => {
+        show(from)
+        act(() => vi.advanceTimersByTime(2000))
+        holds(show(to))
+      })
+
+    it(`${where}, with the same amount: the first press sends a tip`, () => {
+      show(100)
+      act(() => vi.advanceTimersByTime(2000))
+      const same = show(100)
+      act(() => tipButton().click())
+      expect(same.tip).toHaveBeenCalledTimes(1)
+    })
+  }
+
   it('with a smaller amount, after the reader’s own tip left less to spend: the same', () => {
     render({ live: live(controller({ target })) })
     for (const phase of ['sending', 'sent'] as const) {
@@ -564,6 +601,30 @@ describe('a tip button that turns on', () => {
     const ready = controller({ target, amount: money(200) })
     render({ live: live(ready) })
     holds(ready)
+  })
+
+  /** A line chosen before the layer is here: the layer comes with the
+   * article's controller, then the line's. */
+  const lineFirst = (cents: number) => {
+    firstPaint()
+    render({ chosen: LINE })
+    act(() => vi.advanceTimersByTime(2000))
+    render({ live: live(controller({ target, amount: money(cents) })) })
+    const line = controller({
+      target: lineTarget(LINE),
+      amount: money(cents),
+    })
+    render({ live: live(line) })
+    return line
+  }
+  it('with the layer’s own amount, for a line chosen before the layer is here: the same', () => {
+    holds(lineFirst(10))
+  })
+
+  it('with the amount of the first paint, for a line chosen before the layer is here: the first press sends a tip', () => {
+    const line = lineFirst(100)
+    act(() => tipButton().click())
+    expect(line.tip).toHaveBeenCalledTimes(1)
   })
 
   it('with the amount of the first paint, when the layer is here: the first press sends a tip', () => {
