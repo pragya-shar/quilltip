@@ -108,8 +108,8 @@ const focused = (page: Page) =>
 
 /** Until every finite animation (a sheet or panel arriving) has ended, so
  * colours are measured as they rest. */
-const settled = (page: Page) =>
-  page.waitForFunction(() =>
+const settled = async (page: Page) => {
+  await page.waitForFunction(() =>
     document
       .getAnimations()
       .every(
@@ -118,6 +118,16 @@ const settled = (page: Page) =>
           a.effect?.getComputedTiming().iterations === Infinity
       )
   )
+  // WebKit ends an animation by its running clock, while everything still
+  // stands where the last frame drew it. When the next frame is late, a sheet
+  // is measured far from its place: so one more frame.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        requestAnimationFrame(() => setTimeout(done, 0))
+      })
+  )
+}
 
 async function openFromBar(page: Page) {
   await press(balanceItem(page))
