@@ -10,7 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 
 const subscribe = () => () => {}
 
