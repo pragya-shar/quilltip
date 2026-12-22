@@ -31,6 +31,8 @@ const ALLOWED: Record<string, string> = {
     'the reader chooses a fresh sign-in after a stored session blocked submission. A full load discards the previous client and the unsent form',
   'components/signin/ResetPassword.tsx: <a href=':
     "after a reset, the sign-in page by a full load: the reset's session leaves no client behind",
+  'shell/PushedHeader.tsx: <a href=':
+    "a full-load back link when requested, used on /signin/reset after a finished reset so the reset's session leaves no client behind",
   'components/write/editor/SignedOutNotice.tsx: location.reload(':
     'a page retired by an account change whose own load the reader refused: the load, offered as a button',
   'components/read/ReaderIsland.tsx: location.reload(':

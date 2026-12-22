@@ -121,8 +121,27 @@ function retire(gate: Gate, move: string, load = true): Promise<null> {
   flushSync(() => gate.swap?.(fresh))
   void gate.close()
   closed(null)
-  if (load && typeof window !== 'undefined' && !onSignInPage()) reloadOnce(move)
+  // On /signin, reload its own address (keeping returnTo) as soon as the
+  // page turns out to be signed out; keep /signin/reset (never reload over
+  // its confirmation) and /signin with another account stored as before.
+  const skipLoad =
+    onSignInPage() &&
+    (window.location.pathname !== '/signin' || storedToken(gate) !== '')
+  if (load && typeof window !== 'undefined' && !skipLoad) reloadOnce(move)
   return gate.retiring
+}
+
+/**
+ * Reloads /signin once when a client-side navigation lands there on a
+ * retired or previously bound client whose stored session is gone
+ * (components/signin/SignInPage.tsx). Skips if a reload is already under
+ * way on this page load so no double reload fires.
+ */
+export function reloadFreshSignIn(): boolean {
+  if (reloading) return false
+  reloading = true
+  window.location.reload()
+  return true
 }
 
 let refusing = false
@@ -267,7 +286,14 @@ export async function checked(
   watch(gate)
   const held = await config[0](args)
   if (gate.retired) return gate.retiring ?? null
-  if (!held) return held
+  if (!held) {
+    // A bound page whose fetcher now returns nothing: reconcile only acts if
+    // the stored session is actually gone or belongs to another account, so
+    // a dropped network, slow refresh, or rejected token still in storage
+    // reloads nothing.
+    if (gate.bound && reconcile(gate)) return gate.retiring ?? null
+    return held
+  }
   const token = ownNewest(gate, held)
   const account = tokenAccount(token)
   if (!gate.bound) {
@@ -287,12 +313,13 @@ export class AccountMoved extends Error {
   }
 }
 
-/** One full load: a sign-in page's target (same site only), or this
- * address. */
-function loadAfresh() {
+/** One full load: a sign-in page's target (same site only) when a session is
+ * actually stored in this browser, or this address (keeping returnTo on
+ * /signin when signed out). */
+function loadAfresh(stored?: string) {
   const { pathname, search, href, origin } = window.location
   let to = href
-  if (isSignInPath(pathname)) {
+  if (isSignInPath(pathname) && stored !== '' && stored !== undefined) {
     try {
       const url = new URL(
         new URLSearchParams(search).get('returnTo') || '/',
@@ -344,20 +371,21 @@ export async function enter<T>(
     flow !== 'reset-verification' &&
     !(provider === 'passkey' && flow === 'register') &&
     !confirming
-  const stored =
-    guarded && !gate.retired && !gate.bound ? storedToken(gate) : ''
+  const stored = guarded ? storedToken(gate) : ''
   if (guarded && (gate.retired || gate.bound || stored !== '')) {
-    // A signed-out sign-in page can still see a stored session. Leave
-    // it untouched and let the reader choose a fresh page explicitly.
+    // On /signin, a password submit whose page is out of date (a stored
+    // session on an unbound page, unreadable storage, or an earlier account
+    // whose session has since ended) stays on /signin and says what to do
+    // rather than dropping the typed password or bouncing signed-out to
+    // returnTo.
     if (
-      !gate.retired &&
-      !gate.bound &&
       provider === 'password' &&
       (flow === 'signIn' || flow === 'signUp') &&
-      window.location.pathname === '/signin'
+      window.location.pathname === '/signin' &&
+      ((!gate.retired && !gate.bound) || stored === '' || stored === undefined)
     )
       throw new FreshSignInRequired(stored === undefined)
-    loadAfresh()
+    loadAfresh(stored)
     throw new AccountMoved()
   }
   const result = await signIn(provider, params)
@@ -365,7 +393,8 @@ export async function enter<T>(
     // Retired here: the sign-in pages asked for no load, and a load the
     // window held back is asked for now, by this sign-in. The reset signs
     // out first and loads the sign-in page itself.
-    if (!reloading && flow !== 'reset-verification') loadAfresh()
+    if (!reloading && flow !== 'reset-verification')
+      loadAfresh(storedToken(gate))
     throw new AccountMoved()
   }
   return result
