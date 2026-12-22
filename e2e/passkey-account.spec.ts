@@ -412,8 +412,9 @@ test.describe('passkey account', () => {
   })
 })
 
-/** Waits until nothing on the page is moving: a press on the Publish sheet
- * while it slides in can land beside the button. */
+/** Waits until nothing on the page is moving: while the Publish sheet slides
+ * in, a press can land beside the button and WebKit's fill can focus a field
+ * without inserting text (fill checks editable, not stable). */
 const stillPage = (page: Page) =>
   page.evaluate(() =>
     Promise.all(
@@ -536,7 +537,9 @@ async function signedOutPublish(page: Page, title: string, handle: string) {
     ),
     'the Publish sheet did not load'
   ).toEqual([])
+  await stillPage(page)
   await name.fill('Ines Duarte')
+  await expect(name).toHaveValue('Ines Duarte')
   await sheet.getByLabel('Your link').fill(handle)
   await expect(sheet.getByText('That link is free.')).toBeVisible()
   const primary = sheet.getByRole('button', {
@@ -867,8 +870,11 @@ test.describe('a page another tab signed out, its reload refused', () => {
       { exact: true }
     )
     await expect(note).toBeVisible({ timeout: 15_000 })
+    await stillPage(page)
     // A name and a link, so a press reaches the passkey step.
-    await sheet.getByLabel('Name').fill('Ines Duarte')
+    const name = sheet.getByLabel('Name')
+    await name.fill('Ines Duarte')
+    await expect(name).toHaveValue('Ines Duarte')
     await sheet.getByLabel('Your link').fill(`ines_${Date.now().toString(36)}`)
     await expect(sheet.getByText('That link is free.')).toBeVisible()
     const primary = sheet.getByRole('button', {
@@ -1114,5 +1120,119 @@ test.describe('a token the server rejected, stored with no refresh token', () =>
     await expect(
       page.getByText('Readers tip the exact line that got them.')
     ).toBeVisible({ timeout: 15_000 })
+  })
+
+  test('slow rejection before the load: the editor waits for it, and dropping the token keeps the typed name', async ({
+    page,
+  }) => {
+    let hold = true
+    let heldCount = 0
+    const held: Array<() => void> = []
+    await page.routeWebSocket(/\/sync$/, (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((message) => server.send(message))
+      server.onMessage((message) => {
+        const text = String(message)
+        if (hold && text.includes('"AuthError"')) {
+          heldCount += 1
+          held.push(() => ws.send(message))
+          return
+        }
+        ws.send(message)
+      })
+    })
+    await page.goto(onLocalhost('/robots.txt'))
+    await page.evaluate(([key, token]) => localStorage.setItem(key, token), [
+      tokenKeyHere(),
+      REJECTED_TOKEN,
+    ] as const)
+    await page.goto(onLocalhost('/write/new'))
+    await expect.poll(() => heldCount, { timeout: 15_000 }).toBeGreaterThan(0)
+    // While the server's rejection is held back, the editor does not open its
+    // body or Publish control yet.
+    await page.waitForTimeout(500)
+    await expect(page.locator('.ProseMirror')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+
+    hold = false
+    for (const release of held.splice(0)) release()
+    const body = page.locator('.ProseMirror')
+    await expect(body).toBeVisible({ timeout: 15_000 })
+    await page.getByLabel('Title').fill('Slow rejection')
+    await body.click()
+    await page.keyboard.type('Written after the held token was rejected.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    const name = sheet.getByLabel('Name')
+    await expect(name).toBeVisible()
+    await stillPage(page)
+    await name.fill('Ines Duarte')
+    await expect(name).toHaveValue('Ines Duarte')
+    const handle = `slow_${Date.now().toString(36)}`
+    await sheet.getByLabel('Your link').fill(handle)
+    // Wait until PaymentsShell drops the rejected token from storage; what
+    // was typed in the Publish sheet stays.
+    await expect
+      .poll(
+        () => page.evaluate((key) => localStorage.getItem(key), tokenKeyHere()),
+        { timeout: 15_000 }
+      )
+      .toBeNull()
+    await expect(name).toHaveValue('Ines Duarte')
+    await expect(sheet.getByLabel('Your link')).toHaveValue(handle)
+  })
+
+  test('arrives in another tab while Publish is open, slow rejection: the typed name stays', async ({
+    context,
+    page,
+  }) => {
+    let hold = false
+    let heldCount = 0
+    const held: Array<() => void> = []
+    await page.routeWebSocket(/\/sync$/, (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((message) => server.send(message))
+      server.onMessage((message) => {
+        const text = String(message)
+        if (hold && text.includes('"AuthError"')) {
+          heldCount += 1
+          held.push(() => ws.send(message))
+          return
+        }
+        ws.send(message)
+      })
+    })
+    await page.goto(onLocalhost('/write/new'))
+    const body = page.locator('.ProseMirror')
+    await expect(body).toBeVisible()
+    await page.getByLabel('Title').fill('Another tab token')
+    await body.click()
+    await page.keyboard.type('Written signed out before another tab wrote.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    const name = sheet.getByLabel('Name')
+    await expect(name).toBeVisible()
+    await stillPage(page)
+    await name.fill('Ines Duarte')
+    await expect(name).toHaveValue('Ines Duarte')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('ines_duarte')
+
+    hold = true
+    const other = await context.newPage()
+    await other.goto(onLocalhost('/robots.txt'))
+    await other.evaluate(([key, token]) => localStorage.setItem(key, token), [
+      tokenKeyHere(),
+      REJECTED_TOKEN,
+    ] as const)
+    await other.close()
+
+    await expect.poll(() => heldCount, { timeout: 15_000 }).toBeGreaterThan(0)
+    await page.waitForTimeout(500)
+    await expect(name).toHaveValue('Ines Duarte')
+    hold = false
+    for (const release of held.splice(0)) release()
+    await page.waitForTimeout(1_200)
+    await expect(name).toHaveValue('Ines Duarte')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('ines_duarte')
   })
 })

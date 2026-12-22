@@ -152,6 +152,30 @@ export function unansweredEntries(
 }
 
 /**
+ * Practice money as this phone can act on it. The server's offer of more
+ * names the key it raises: it is an offer here only when that key is the
+ * one this browser holds (id 0 is a key too). On any other phone the money
+ * could land and not be tippable there.
+ */
+function practiceOf(
+  session: NonNullable<SessionRead>,
+  phone: { practiceKeyHere?: boolean; practiceKeyId?: number }
+): NonNullable<BalanceView['practice']> {
+  const { started, grantsOn, grantWaiting, refillKeyId, refillFor } =
+    session.practice
+  const keyHere = session.status === 'open' && phone.practiceKeyHere === true
+  const raisesThisKey =
+    keyHere && refillKeyId !== undefined && refillKeyId === phone.practiceKeyId
+  return {
+    started,
+    keyHere,
+    grantsOn,
+    grantWaiting,
+    ...(raisesThisKey && refillFor !== undefined ? { refillFor } : {}),
+  }
+}
+
+/**
  * Per article, the reader's tips with no outcome yet, one entry per tip: an
  * outbox entry the server does not list as accepted, with no end reported
  * for any of its ids, and not waiting for its reader's press. Each entry
@@ -217,6 +241,8 @@ export function balanceViewOf(input: {
   pausedPriceUsd?: number | null
   pricePausedUntil?: number | null
   practiceKeyHere?: boolean
+  /** The practice key this browser holds, while `practiceKeyHere`. */
+  practiceKeyId?: number
 }): BalanceView {
   const { session } = input
   const base: BalanceView = {
@@ -256,12 +282,7 @@ export function balanceViewOf(input: {
   if (!input.signedIn || session === null)
     return { ...base, status: 'signed-out' }
   if (session === undefined) return base
-  base.practice = session.practice
-    ? {
-        ...session.practice,
-        keyHere: session.status === 'open' && input.practiceKeyHere === true,
-      }
-    : null
+  base.practice = session.practice ? practiceOf(session, input) : null
   // The price the conversion uses, the same one the server's figure used.
   // Floored to four decimals of a dollar, as every conversion is.
   const server =

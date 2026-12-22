@@ -18,6 +18,7 @@ use crate::{QuillTipTab, QuillTipTabClient, Voucher};
 
 mod admin;
 mod edge;
+mod funding;
 mod grant;
 mod grant_limits;
 mod props;

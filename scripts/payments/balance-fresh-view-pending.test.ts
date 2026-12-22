@@ -18,6 +18,7 @@ import {
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { createOutbox } from '../../lib/payments/outbox'
@@ -237,7 +238,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -300,7 +301,7 @@ describe('a fresh view while an earlier tip is not known', () => {
     start()
     fake.lose = 1_000
     earlierTipOnTheLine()
-    paymentsStore.register('control', { target: ARTICLE_TARGET, meta })
+    paymentsActions.register('control', { target: ARTICLE_TARGET, meta })
     await mountEngine()
     await tick(2_000)
     expect(paymentsStore.get().balance?.available?.cents ?? null).not.toBeNull()

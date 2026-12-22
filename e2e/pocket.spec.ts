@@ -241,7 +241,7 @@ const SCENARIOS: Record<string, Expect> = {
       'Money comes from a Stellar testnet wallet.',
       'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.',
       // Quilltip's withdrawal off, a wallet account: its own wallet.
-      'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.',
+      'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.',
       'These are your share. You keep 97.5% of every tip.',
       'Quilltip runs on Stellar testnet. Tips have no cash value.',
     ],
@@ -435,7 +435,7 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       /^Unlocked$/m,
-      'Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. After that you can tip with your practice money again.',
+      'Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee. After that you can tip with your practice money again.',
     ],
     // One set of words: none of the practice lines that say otherwise.
     absent: [
@@ -454,7 +454,7 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       /^Unlocked$/m,
-      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. Adding money cancels the withdrawal.',
+      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee. Adding money cancels the withdrawal.',
       'Add testnet money',
     ],
     absent: [/Ready to tip/, /can now be withdrawn/, /comes later/],
@@ -466,7 +466,7 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       /^Unlocked$/m,
-      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. Until it ends, no new practice money can reach your balance.',
+      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee. Until it ends, no new practice money can reach your balance.',
     ],
     absent: [
       /Ready to tip/,
@@ -536,7 +536,7 @@ test.describe('a writer with earnings and nothing to tip with', () => {
       )
       await expect(root).toContainText(
         kind === 'wallet'
-          ? 'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.'
+          ? 'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.'
           : 'Withdrawing to a passkey account comes later. Your earnings stay yours here.'
       )
       // A wallet account withdraws with its own wallet; a passkey account
@@ -710,6 +710,290 @@ test.describe('every money scenario', () => {
         root.getByRole('link', { name: 'Add testnet money' }),
         scenario
       ).toHaveCount(0)
+    }
+  })
+
+  // Practice money again for a passkey account (`PracticeRefill`), where
+  // the server offers it: one press, no approval, and one true sentence for
+  // each answer.
+  const REFILL = '/pocket?scenario=practice-spent&role=reader&passkey'
+  const refillButton = (root: Locator) =>
+    root.getByRole('button', { name: 'Get practice money' })
+  /** The press's answer: the status line beside it, not the Activity
+   * list's own. */
+  const refillSaid = (root: Locator) =>
+    root.getByRole('region', { name: 'Ready to tip' }).getByRole('status')
+  /** The offer each ask was for. */
+  const refillAsks = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { refillAsks: string[] }).refillAsks
+    )
+  /** The server's next offer; null: it offers none. */
+  const setOffer = (page: Page, next: string | null) =>
+    page.evaluate(
+      (next) =>
+        (window as unknown as { setOffer(next: string | null): void }).setOffer(
+          next
+        ),
+      next
+    )
+
+  test('a passkey reader out of practice money gets it again with one press, and tips on', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=ok`)
+    const root = page.locator('.qt-pocket:visible')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await expect(refillButton(root)).toBeVisible()
+    // What the money is, and that it is not the reader's own.
+    await expect(root).toContainText(
+      'Testnet practice money from Quilltip. It has no cash value.'
+    )
+    await expect(root).toContainText('Adding your own money comes later.')
+    await expect(root).not.toContainText(/wallet|tomorrow|once a day/i)
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    // A whole gift, added to nothing left: no more is offered, and no sheet
+    // opened.
+    await expect(refillButton(root)).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: /practice/i })).toHaveCount(0)
+    await expect(root).toContainText('It can only be tipped.')
+    await expect(root).toContainText('Adding your own money comes later.')
+    expect(await refillAsks(page)).toEqual(['offer-1'])
+  })
+
+  test('a second press while the first has no answer asks nothing more', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=slow`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    const busy = root.getByRole('button', { name: 'Getting practice money' })
+    await expect(busy).toHaveAttribute('aria-busy', 'true')
+    await busy.dispatchEvent('click')
+    await busy.dispatchEvent('click')
+    expect(await refillAsks(page)).toHaveLength(1)
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await page.evaluate(() =>
+      (window as unknown as { answerRefill(): void }).answerRefill()
+    )
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await refillAsks(page)).toHaveLength(1)
+  })
+
+  test('each refusal of practice money says its own true sentence, and stays once none is offered', async ({
+    page,
+  }) => {
+    for (const [code, said] of [
+      ['PRACTICE_TODAY_USED', 'You have had today’s practice money.'],
+      [
+        'PRACTICE_CAP_REACHED',
+        'You have had all the practice money for this account.',
+      ],
+      ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
+      [
+        'PRACTICE_BUSY',
+        'There isn’t enough in the shared practice budget for this refill.',
+      ],
+    ] as const) {
+      await page.goto(`${REFILL}&refill=${code}`)
+      const root = page.locator('.qt-pocket:visible')
+      await press(refillButton(root))
+      await expect(refillSaid(root), code).toHaveText(said)
+      await setOffer(page, null)
+      await expect(refillSaid(root), code).toHaveText(said)
+      await expect(refillButton(root), code).toHaveCount(0)
+      await expect(digits(root, 'Ready to tip'), code).toHaveText('$0.00')
+      await expect(root, code).toContainText(
+        'Adding your own money comes later.'
+      )
+      await expect(root, code).not.toContainText(/tomorrow|come back/i)
+      expect(await refillAsks(page), code).toHaveLength(1)
+    }
+  })
+
+  test('an answer that could pass asks for nothing more once none is offered', async ({
+    page,
+  }) => {
+    for (const [code, said, gone] of [
+      [
+        'PRACTICE_RATE_LIMITED',
+        'Too many requests for practice money right now.',
+        'No practice money was added.',
+      ],
+      [
+        'PRACTICE_PRICE_UNAVAILABLE',
+        'No dollar price right now, so practice money is paused.',
+        'No practice money was added.',
+      ],
+      [
+        'PRACTICE_PAUSED',
+        'Practice money is not available right now.',
+        'No practice money was added.',
+      ],
+      [
+        'none',
+        'No answer came. Check your connection and try again.',
+        'No answer came.',
+      ],
+    ] as const) {
+      await page.goto(`${REFILL}&refill=${code}`)
+      const root = page.locator('.qt-pocket:visible')
+      await press(refillButton(root))
+      await expect(refillSaid(root), code).toHaveText(said)
+      await expect(refillButton(root), code).toBeVisible()
+      await setOffer(page, null)
+      await expect(refillSaid(root), code).toHaveText(gone)
+      await expect(refillButton(root), code).toHaveCount(0)
+    }
+  })
+
+  test('a press for an offer that changed waits for the new one', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=PRACTICE_REFILL_CHANGED`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    // The balance still shows the old offer: no press for it.
+    await expect(refillSaid(root)).toHaveText(
+      'Something changed first, so this press added nothing.'
+    )
+    await expect(refillButton(root)).toHaveCount(0)
+    await setOffer(page, 'offer-2')
+    await press(refillButton(root))
+    await expect.poll(() => refillAsks(page)).toEqual(['offer-1', 'offer-2'])
+  })
+
+  test('practice money that waits for Stellar testnet is a state, with no press, until it shows', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=PRACTICE_INDEX_WAITING`)
+    let root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(refillSaid(root)).toHaveText(
+      'Waiting for Stellar testnet to confirm your last practice money.'
+    )
+    await expect(refillButton(root)).toHaveCount(0)
+
+    // Granted, not yet indexed: on its way, then in the balance.
+    await page.goto(`${REFILL}&refill=late`)
+    root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(refillSaid(root)).toHaveText(
+      'Your practice money is on its way.'
+    )
+    await expect(refillButton(root)).toHaveCount(0)
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await page.evaluate(() =>
+      (window as unknown as { landRefill(): void }).landRefill()
+    )
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await refillAsks(page)).toHaveLength(1)
+  })
+
+  test('no answer about practice money is said plainly, and a press asks again', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=none`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(refillSaid(root)).toHaveText(
+      'No answer came. Check your connection and try again.'
+    )
+    await press(refillButton(root))
+    await expect.poll(() => refillAsks(page)).toHaveLength(2)
+  })
+
+  test('with practice money left, a whole gift is added to it', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=practice&role=reader&passkey&refill=ok')
+    const root = page.locator('.qt-pocket:visible')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$4.00')
+    await expect(root).toContainText('It can only be tipped.')
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$9.00')
+    await expect(refillButton(root)).toHaveCount(0)
+  })
+
+  test('where the server offers no more practice money, nothing on the page names it', async ({
+    page,
+  }) => {
+    // The widths are set here: one phone project of each browser.
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    const LINE =
+      'Adding your own money comes later. Stellar testnet. No cash value.'
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const url of [
+        // A passkey account, with practice money left and with none.
+        REFILL,
+        '/pocket?scenario=practice&role=reader&passkey',
+        // An account with a wallet, whatever the server answers.
+        '/pocket?scenario=practice-spent&role=reader&refill=ok',
+      ]) {
+        const at = `${url} at ${width}`
+        await page.goto(url)
+        const root = page.locator('.qt-pocket:visible')
+        const section = root.getByRole('region', { name: 'Ready to tip' })
+        await expect(section.getByText(LINE), at).toBeVisible()
+        await expect(section.getByRole('button'), at).toHaveCount(0)
+        await expect(section.getByRole('status'), at).toHaveCount(0)
+        await expect(section, at).not.toContainText(
+          /get practice|refill|today|tomorrow|again|more practice/i
+        )
+        expect(await refillAsks(page), at).toEqual([])
+      }
+      // An offer that ends while the reader is on its button: the button
+      // goes, nothing takes its place, and focus stays in the section.
+      await page.goto(`${REFILL}&refill=ok`)
+      const root = page.locator('.qt-pocket:visible')
+      const section = root.getByRole('region', { name: 'Ready to tip' })
+      await refillButton(root).focus()
+      await expect(refillButton(root)).toBeFocused()
+      await setOffer(page, null)
+      await expect(refillButton(root)).toHaveCount(0)
+      await expect(section.getByText(LINE)).toBeVisible()
+      await expect(section).toBeFocused()
+      await expect(section).not.toContainText(/get practice|refill/i)
+    }
+  })
+
+  test('the answer takes the focus its button had, and every line is whole at 320 and 390', async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const code of [
+        'PRACTICE_TODAY_USED',
+        'PRACTICE_CAP_REACHED',
+        'PRACTICE_KEY_NEEDED',
+        'PRACTICE_BUSY',
+        'PRACTICE_REFILL_CHANGED',
+        'PRACTICE_INDEX_WAITING',
+      ]) {
+        const at = `${code} at ${width}`
+        await page.goto(`${REFILL}&refill=${code}`)
+        const root = page.locator('.qt-pocket:visible')
+        await refillButton(root).focus()
+        await page.keyboard.press('Enter')
+        await expect(refillSaid(root), at).not.toHaveText('')
+        await expect(refillButton(root), at).toHaveCount(0)
+        await expect(refillSaid(root), at).toBeFocused()
+        expect(await brokenOrWide(refillSaid(root)), at).toEqual([])
+        const overflow = await horizontalOverflow(page)
+        expect(
+          overflow.scrollWidth,
+          `${at}: ${overflow.offenders}`
+        ).toBeLessThanOrEqual(overflow.width)
+      }
     }
   })
 
@@ -2613,7 +2897,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     )
     // Before the wallet opens: who pays the fee, and that nothing comes.
     await expect(sheet).toContainText(
-      'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'
+      'Your wallet pays a Stellar testnet network fee for this and receives nothing.'
     )
     const facts = sheet.locator('.qt-add__facts')
     await expect(facts).toContainText('Sent to your wallet')
@@ -2662,7 +2946,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your balance is no longer held for it.'
     )
     await expect(sheet).toContainText(
-      'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'
+      'Your wallet pays a Stellar testnet network fee for this and receives nothing.'
     )
     await expect(sheet).not.toContainText(/practice money|Adding money/)
     await settledPress(
@@ -3125,7 +3409,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(facts).toContainText('GABC')
     await expect(facts).toContainText('paid by your wallet')
     await expect(sheet).toContainText(
-      'Nothing leaves your balance now. Your wallet asks you to approve the start on Stellar testnet and pays a small network fee for it. Quilltip never holds your wallet’s keys.'
+      'Nothing leaves your balance now. Your wallet asks you to approve the start on Stellar testnet and pays a network fee for it. Quilltip never holds your wallet’s keys.'
     )
     await expect(sheet).toContainText(
       'Quilltip runs on Stellar testnet. Tips have no cash value.'
@@ -4842,7 +5126,7 @@ test.describe('receipts and money sheets', () => {
   for (const [mode, message, ownWallet] of [
     [
       'off',
-      'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.',
+      'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.',
       true,
     ],
     [
@@ -4854,7 +5138,7 @@ test.describe('receipts and money sheets', () => {
     ['nothing-ready', 'Nothing is ready to withdraw yet.', false],
     [
       'allowance',
-      'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.',
+      'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.',
       true,
     ],
     [
@@ -7148,7 +7432,7 @@ test.describe('the earnings wallet', () => {
       )
       await expect(
         earnings(page).getByText(
-          'Your wallet pays a small Stellar testnet network fee to withdraw.',
+          'Your wallet pays a Stellar testnet network fee to withdraw.',
           { exact: true }
         )
       ).toBeVisible()
@@ -7210,4 +7494,187 @@ test.describe('the earnings wallet', () => {
       await expect(earnings(page)).not.toContainText('a wallet you used before')
     })
   })
+})
+
+test.describe('taking money out when the network fee is far above normal', () => {
+  // Each withdrawal, opened at its review with the wallet connected.
+  const far = (part: string, wait: string) =>
+    `The Stellar testnet fee ${part} is 7.52 XLM right now, far above normal. ${wait}`
+  const FAR_ABOVE = '75123456'
+  const SHEETS = [
+    {
+      name: 'the writer’s earnings',
+      url: '/pocket?scenario=ready&role=writer&claim-connected&open=withdraw',
+      button: 'Withdraw',
+      words: far(
+        'for this withdrawal',
+        'If you wait, your earnings stay here.'
+      ),
+      short: 'for this withdrawal',
+    },
+    {
+      name: 'the reader’s balance',
+      url: '/pocket?scenario=closing-ready&closing&balance=20&connected&open=balance-withdraw',
+      button: 'Withdraw 20 XLM',
+      words: far(
+        'for this withdrawal',
+        'If you wait, your money stays in your balance, and tipping from it stays paused.'
+      ),
+      short: 'for this withdrawal',
+    },
+    {
+      name: 'the start of a withdrawal',
+      url: '/pocket?start&role=reader&balance=20&connected&open=balance-withdraw&open-start',
+      button: 'Start the withdrawal',
+      words: far(
+        'to start this withdrawal',
+        'Your wallet pays a network fee again when you withdraw. If you wait, your balance stays as it is.'
+      ),
+      short: 'to start this withdrawal',
+    },
+    {
+      name: 'the end of an empty withdrawal',
+      url: '/pocket?scenario=closing-ready-practice&closing&balance=3&gift=3&connected&open=balance-withdraw',
+      button: 'End the withdrawal',
+      words: far(
+        'to end this withdrawal',
+        'If you wait, the withdrawal stays open.'
+      ),
+      short: 'to end this withdrawal',
+    },
+  ]
+  const flowOf = (page: Page) => page.locator('.qt-add:visible')
+  const buttonOf = (page: Page, name: string) =>
+    flowOf(page).getByRole('button', { name, exact: true })
+  /** How often a wallet was asked to sign, in either kind of sheet. */
+  const asked = (page: Page) =>
+    page.evaluate(() => {
+      const claim = (window as { __claim?: { log: { signed: number } } })
+        .__claim
+      return window.__wallet.log.signed.length + (claim?.log.signed ?? 0)
+    })
+
+  for (const c of SHEETS) {
+    test(`${c.name}: the review says the fee, and the reader decides`, async ({
+      page,
+    }) => {
+      await page.goto(`${c.url}&fee=${FAR_ABOVE}`)
+      const button = buttonOf(page, c.button)
+      await expect(button).toBeVisible()
+      await expect(button).toHaveAttribute('data-variant', 'primary')
+      // Right under the rows, so next to the row "Network fee".
+      const facts = flowOf(page).locator('.qt-add__facts')
+      await expect(facts).toContainText('7.5123456 XLM')
+      await expect(facts.locator('+ .qt-add__body')).toHaveText(c.words)
+      await expect(flowOf(page)).not.toContainText('small')
+      expect(await asked(page)).toBe(0)
+      await settledPress(button)
+      await expect.poll(() => asked(page)).toBe(1)
+    })
+
+    test(`${c.name}: at 1 XLM exactly the fee has no sentence of its own`, async ({
+      page,
+    }) => {
+      await page.goto(`${c.url}&fee=10000000`)
+      await expect(buttonOf(page, c.button)).toBeVisible()
+      await expect(flowOf(page).locator('.qt-add__facts')).toContainText(
+        '1 XLM'
+      )
+      await expect(flowOf(page)).not.toContainText('far above normal')
+    })
+
+    test(`${c.name}: a fee that rose before the press is shown before the wallet opens`, async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await page.goto(c.url)
+      const button = buttonOf(page, c.button)
+      await expect(button).toBeVisible()
+      await expect(flowOf(page)).not.toContainText('far above normal')
+      await page.evaluate((fee) => {
+        window.__wallet.fee = fee
+      }, FAR_ABOVE)
+      // The review is too old to sign: it is made again, with today's fee.
+      await page.clock.fastForward(121_000)
+      await settledPress(button)
+      await expect(flowOf(page)).toContainText(c.words)
+      expect(await asked(page)).toBe(0)
+      await settledPress(button)
+      await expect.poll(() => asked(page)).toBe(1)
+    })
+
+    test(`${c.name}: a wallet that cannot pay the fee is told so, and is not asked`, async ({
+      page,
+    }) => {
+      await page.goto(`${c.url}&fee=${FAR_ABOVE}&spendable=3.2`)
+      await expect(flowOf(page)).toContainText(
+        `The Stellar testnet fee ${c.short} is 7.52 XLM right now, far above normal. Your wallet can spend 3.2 XLM after Stellar’s reserve. Nothing was sent. Add test XLM to your wallet, or try again later.`
+      )
+      await expect(buttonOf(page, c.button)).toHaveCount(0)
+      expect(await asked(page)).toBe(0)
+      // The wallet has enough now.
+      await page.evaluate(() => {
+        window.__wallet.spendable = '75123456'
+      })
+      await settledPress(buttonOf(page, 'Try again'))
+      await expect(buttonOf(page, c.button)).toBeVisible()
+      await expect(flowOf(page)).toContainText(c.words)
+    })
+  }
+
+  for (const scale of [100, 200])
+    for (const [font, wideFont] of FONTS)
+      test(`at ${scale}% text in ${font} the four sheets stay whole on small phones, with both buttons in reach`, async ({
+        page,
+      }) => {
+        test.skip(
+          !test.info().project.name.endsWith('-390'),
+          'one project per browser'
+        )
+        await page.addInitScript((scale) => {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = `${scale}%`
+          })
+        }, scale)
+        for (const c of SHEETS)
+          for (const [width, height] of [
+            [320, 568],
+            [375, 667],
+          ] as const) {
+            const at = `${c.name} at ${width}`
+            await page.setViewportSize({ width, height })
+            await page.goto(`${c.url}&fee=${FAR_ABOVE}`)
+            if (wideFont) await setInAWideFont(page)
+            await expect(buttonOf(page, c.button), at).toBeVisible()
+            await expect(flowOf(page), at).toContainText(c.words)
+            await settled(page)
+            expect(await brokenOrWide(flowOf(page)), at).toEqual([])
+            const overflow = await horizontalOverflow(page)
+            expect(
+              overflow.scrollWidth,
+              `${at}: ${overflow.offenders}`
+            ).toBeLessThanOrEqual(overflow.width)
+            for (const name of [c.button, 'Not now']) {
+              const button = buttonOf(page, name)
+              await button.scrollIntoViewIfNeeded()
+              expect(
+                await wholeInView(button),
+                `${at}: ${name} is on the screen`
+              ).toBe(true)
+              // And nothing lies over it.
+              expect(
+                await button.evaluate((el) => {
+                  const box = el.getBoundingClientRect()
+                  return el.contains(
+                    document.elementFromPoint(
+                      box.left + box.width / 2,
+                      box.top + box.height / 2
+                    )
+                  )
+                }),
+                `${at}: ${name} takes the press`
+              ).toBe(true)
+            }
+          }
+      })
 })

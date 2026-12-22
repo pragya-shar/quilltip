@@ -1752,7 +1752,7 @@ describe('the unsent note says only what is known', () => {
       )
     )
     await flush()
-    return { text: host.textContent, said }
+    return { text: host.querySelector('.qt-read__peek')?.textContent, said }
   }
 
   it('at the opening limit: the tip was not sent, and nothing about the account', async () => {

@@ -2,10 +2,11 @@
 // The balance in the dock says "ready to tip": it is drawn only where a
 // balance can tip the article. On an article that takes no tip from a
 // balance, the bar shows no balance, also when a wallet can tip it, and also
-// when the money layer says so after the page has loaded.
+// when the money layer says so after the page has loaded. The caption is a
+// part the bar loads once the reader is signed in, so each look waits for
+// its code first: a caption missing is not drawn, not on its way.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { renderToString } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('next/navigation', () => ({
@@ -73,11 +74,30 @@ const props = (article: object, live: unknown = null) =>
     onSent: () => {},
   }) as never
 
-/** The signed-in reader's bar as the server draws it. */
+/** The caption's code, loaded by the bar once the reader is signed in:
+ * here, and its draw applied. */
+async function captionLoaded() {
+  await import('@/components/read/BalanceCaption')
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+}
+
+const drawnBars: (() => void)[] = []
+/** The signed-in reader's bar as the browser draws it, with the caption's
+ * code here. */
 async function bar(article: object, walletTip: boolean) {
   const TipBar = await tipBar(walletTip)
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
   const host = document.createElement('div')
-  host.innerHTML = renderToString(createElement(TipBar, props(article)))
+  document.body.append(host)
+  const root = createRoot(host)
+  drawnBars.push(() => {
+    act(() => root.unmount())
+    host.remove()
+  })
+  act(() => root.render(createElement(TipBar, props(article))))
+  await captionLoaded()
   return host
 }
 
@@ -112,6 +132,7 @@ const caption = (host: HTMLElement) =>
   host.querySelector('.qt-read__note-line .qt-balance-caption')
 
 afterEach(() => {
+  for (const unmount of drawnBars.splice(0)) unmount()
   vi.unstubAllEnvs()
 })
 
@@ -157,6 +178,7 @@ describe("the balance in a signed-in reader's bar", () => {
     const root = createRoot(host)
     try {
       act(() => root.render(createElement(TipBar, props(ARTICLE, live(null)))))
+      await captionLoaded()
       expect(caption(host)?.textContent).toContain('$18.40')
       act(() =>
         root.render(createElement(TipBar, props(ARTICLE, live('not-tippable'))))
@@ -193,6 +215,7 @@ describe("the price pause in a signed-in reader's bar", () => {
     const root = createRoot(host)
     try {
       act(() => root.render(createElement(TipBar, props(article, paused()))))
+      await captionLoaded()
       check(host)
     } finally {
       act(() => root.unmount())
@@ -200,7 +223,7 @@ describe("the price pause in a signed-in reader's bar", () => {
     }
   }
   const off = (host: HTMLElement) =>
-    host.querySelector('.qt-read__off')?.textContent
+    host.querySelector('.qt-read__off > p')?.textContent
 
   it('says the pause, and the figure it uses, beside the balance it draws', async () => {
     await drawn(ARTICLE, (host) => {

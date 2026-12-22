@@ -63,6 +63,19 @@ async function connectAlbedo(page: Page) {
   await press(sheet(page).getByRole('button', { name: /Albedo/ }))
 }
 
+test('a sheet draws the icon of its Close button', async ({ page }) => {
+  test.skip(!/-390$/.test(test.info().project.name), 'the same at each width')
+  await open(page, 'balance=0')
+  await press(tipButton(page))
+  const icon = sheet(page)
+    .getByRole('button', { name: 'Close', exact: true })
+    .locator('use')
+  // Without the sprite the button is an empty circle.
+  await expect
+    .poll(() => icon.evaluate((use: SVGUseElement) => use.getBBox().width))
+    .toBeGreaterThan(8)
+})
+
 test.describe('from a tip, a first deposit (A)', () => {
   test('adds money and sets up quick tips in one approval, then back to the line, with no tip sent', async ({
     page,
@@ -2373,6 +2386,51 @@ test('the smallest amount is a whole dollar a quarter above the contract floor',
   await press(s.getByRole('button', { name: /^Review/ }))
   await expect(s).toContainText('The smallest you can add is $2.')
 })
+
+for (const [font, wideFont] of FONTS)
+  for (const text of [100, 200])
+    test(`the device list at 320 px and ${text}% text in ${font} breaks no word, beside a button that is whole`, async ({
+      page,
+    }) => {
+      test.skip(!/-390$/.test(test.info().project.name), 'width set here')
+      await page.addInitScript((text) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${text}%`
+        })
+      }, text)
+      await page.setViewportSize({ width: 320, height: 640 })
+      await open(page, 'device=ready&other-key&connected', '/balance')
+      if (wideFont) await setInAWideFont(page)
+      const rows = page.locator('.qt-quick__device')
+      await expect(rows).toHaveCount(2)
+      const whole = async (row: Locator) => {
+        expect(await unreadableWords(row)).toEqual([])
+        const label = row.locator('.qt-button__label')
+        expect(
+          await label.evaluate((el) => el.scrollWidth - el.clientWidth)
+        ).toBeLessThanOrEqual(0)
+      }
+      const other = rows.filter({ hasText: 'Another device' })
+      await whole(rows.filter({ hasText: 'This device' }))
+      await whole(other)
+      // Off in Quilltip only: more words, and a longer button.
+      await press(other.getByRole('button', { name: 'Turn off' }))
+      await answer(page, 'decline')
+      await press(
+        sheet(page).getByRole('button', { name: 'Turn off quick tips' })
+      )
+      await press(sheet(page).getByRole('button', { name: 'Done' }))
+      // The short list leaves a stopped device to "Show all".
+      await press(page.getByRole('button', { name: 'Show all' }))
+      await expect(other).toContainText('Your wallet has not confirmed')
+      await whole(other)
+      // The list alone: this test page has wide buttons of its own.
+      expect(
+        await page
+          .locator('.qt-quick')
+          .evaluate((el) => el.scrollWidth - el.clientWidth)
+      ).toBeLessThanOrEqual(0)
+    })
 
 test('Balance lists five devices, this one first, then Show all', async ({
   page,

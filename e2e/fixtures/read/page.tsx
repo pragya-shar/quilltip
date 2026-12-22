@@ -65,24 +65,33 @@ const articleFixture = {
 if (query.get('pay') !== 'signed-out')
   document.documentElement.setAttribute('data-session', 'held')
 
-// `?firstTipEnd=elsewhere` (a build with the first-tip path on): a first
-// tip for another article ended unsent while no article bar was shown, with
-// the longest names the sentence takes. This article's bar says it.
-if (query.get('firstTipEnd') === 'elsewhere') {
+// A first tip that ended unsent (a build with the first-tip path on), as
+// this article's bar says it: `elsewhere`, for another article, ended while
+// no article bar was shown, with the longest title the sentence names;
+// `here`, for this one. `?firstTipEnd=` on load, `endFirstTip` later, with
+// the other article's writer.
+const endFirstTip = (
+  where: 'elsewhere' | 'here',
+  writer = 'Aleksandra Wiśniewska-Kowalczyk'
+) => {
   firstTipWriter.set({
     phase: 'refused',
     id: 'first-tip-ended',
-    articleId: 'another-article',
+    articleId: where === 'here' ? ARTICLE._id : 'another-article',
     notSent: true,
     about: {
       amount: '$10.25',
-      writer: 'Aleksandra Wiśniewska-Kowalczyk',
+      writer,
       // 32 characters: the longest title the sentence names.
       title: 'Notes from the Northwind harbour',
     },
   })
   document.documentElement.setAttribute('data-first-tip-end', '')
 }
+Object.assign(window, { endFirstTip })
+const firstTipEnd = query.get('firstTipEnd')
+if (firstTipEnd === 'elsewhere' || firstTipEnd === 'here')
+  endFirstTip(firstTipEnd, query.get('endWriter') ?? undefined)
 
 /**
  * The money layer's public tip terms as the server read them, for the tip

@@ -122,6 +122,66 @@ describe('practice grant information', () => {
       })
     }
   )
+  // The key the server would raise, and the key this browser holds. Id 0 is
+  // an account's first key.
+  it.each([
+    ['the same key', 3, 3, true],
+    ['the same key, id 0', 0, 0, true],
+    ['another phone’s key', 3, 2, false],
+    ['another phone’s key, with id 0 here', 3, 0, false],
+    ['id 0 there, another here', 0, 3, false],
+    ['a key here whose id is not read', 0, undefined, false],
+    ['no key named by the server', undefined, 0, false],
+    ['no key named, none read here', undefined, undefined, false],
+  ] as const)(
+    'offers practice money again only for this phone’s key: %s',
+    (_, refillKeyId, practiceKeyId, here) => {
+      const offered = {
+        started: true,
+        grantsOn: true,
+        grantWaiting: false,
+        giftCents: 500,
+        refillFor: 'a.b.3.500',
+        ...(refillKeyId === undefined ? {} : { refillKeyId }),
+      }
+      const view = balanceViewOf({
+        ...input,
+        practiceKeyId,
+        session: session({ practice: offered }),
+      })
+      expect(view.practice?.refillFor).toBe(here ? 'a.b.3.500' : undefined)
+      expect(view.practice).not.toHaveProperty('refillKeyId')
+      expect(view.practice).not.toHaveProperty('giftCents')
+    }
+  )
+  it('offers none with no live key here, on a balance being withdrawn, or with no offer', () => {
+    const offered = {
+      started: true,
+      grantsOn: true,
+      grantWaiting: false,
+      refillKeyId: 0,
+      refillFor: 'a.b.0.500',
+    }
+    const { refillFor: _none, ...keyOnly } = offered
+    for (const [why, over] of [
+      ['no live key', { practiceKeyHere: false }],
+      [
+        'closing',
+        { session: session({ status: 'closing', practice: offered }) },
+      ],
+      ['none', { session: session({ status: 'none', practice: offered }) }],
+      ['no offer', { session: session({ practice: keyOnly }) }],
+    ] as const) {
+      const view = balanceViewOf({
+        ...input,
+        practiceKeyId: 0,
+        session: session({ practice: offered }),
+        ...over,
+      })
+      expect(view.practice, why).toBeTruthy()
+      expect(view.practice, why).not.toHaveProperty('refillFor')
+    }
+  })
   it('drops an earlier grant state during authentication and after sign-out', () => {
     const prior = session({ practice })
     expect(

@@ -20,7 +20,7 @@ import {
 import { LargeMoney } from '../LargeMoney'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount, shareReadsZero } from '../rowAmount'
-import { paymentsStore } from '@/lib/payments/store'
+import { paymentsActions } from '@/lib/payments/storeActions'
 import { NO_THANKS, thankedBy } from '@/lib/payments/thanks'
 import { tipCounts } from '@/lib/payments/tipCounts'
 import { SupporterLine } from '@/components/payments/SupporterLine'
@@ -206,7 +206,7 @@ export default function ReceiptBody({
           <Button
             variant="primary"
             onClick={() => {
-              paymentsStore.sendWaiting(item.requestId!)
+              paymentsActions.sendWaiting(item.requestId!)
               close()
             }}
           >

@@ -51,6 +51,24 @@ describe('a practice key on this device', () => {
       NOW
     )
     expect(reading.practiceKeyHere).toBe(true)
+    expect(reading.practiceKeyId).toBe(0)
+  })
+
+  it('names the practice key itself, not a key of the reader’s own beside it', async () => {
+    const granted = await heldKey()
+    const personal = await heldKey()
+    const keys = [
+      device({ keyId: 0, publicKey: granted, granted: true }),
+      device({ keyId: 4, publicKey: personal, validUntilLedger: 90_000 }),
+    ]
+    for (const devices of [keys, [...keys].reverse()]) {
+      const reading = await createSigner(READER).deviceState(
+        devices,
+        clock,
+        NOW
+      )
+      expect(reading.practiceKeyId).toBe(0)
+    }
   })
 
   it('waits for a ledger and observes the same acceptance cutoff as signing', async () => {
@@ -95,6 +113,7 @@ describe('a practice key on this device', () => {
     )
     expect(reading.state).toBe('ready')
     expect(reading.practiceKeyHere).toBe(false)
+    expect(reading.practiceKeyId).toBeUndefined()
   })
 
   it('is not here for a granted key another browser holds', async () => {

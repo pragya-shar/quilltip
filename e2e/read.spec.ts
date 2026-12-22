@@ -23,6 +23,7 @@ import {
   UNAVAILABLE_DETAIL,
   unavailableHeading,
 } from '../lib/outage/unavailableCopy'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 
 // The article view on the application shell, on a fake payments runtime
 // (e2e/fixtures/read). Real input only: touch taps on touch contexts, keys
@@ -41,6 +42,13 @@ const isWebKit = (page: Page) =>
   page.context().browser()?.browserType().name() === 'webkit'
 /** Tab, with WebKit's option that includes buttons (as Safari's setting). */
 const tabKey = (page: Page) => (isWebKit(page) ? 'Alt+Tab' : 'Tab')
+
+/** A tip button that has just taken another control's place takes no press
+ * for a second. Past that second, it does. */
+async function tipTakesAPress(page: Page) {
+  await expect(tipButton(page)).toBeVisible()
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+}
 
 /** The embedded player's host: never reached from the suite. */
 const VIDEO_HOST = /^https:\/\/www\.youtube-nocookie\.com\//
@@ -2526,13 +2534,12 @@ test('the price pause found on load: why, on its own row; the button says the pa
   await open(page, '&pay=price-paused')
   const dock = page.locator('.qt-read__dock')
   // Nothing about sending before a press; beside the balance figure, the
-  // price it is drawn at, in Balance's words.
+  // price it is drawn at, in Balance's words. The figure is the caption,
+  // a part that loads once the reader is signed in: here, this reader has
+  // a balance.
   const off = dock.locator('[data-row="stopped"]')
-  await expect(off).toHaveText(
-    (await dock.locator('.qt-balance-caption').count())
-      ? `${PRICE_PAUSE_WORDS} ${PRICE_PAUSE_FIGURE}`
-      : PRICE_PAUSE_WORDS
-  )
+  await expect(dock.locator('.qt-balance-caption')).toHaveCount(1)
+  await expect(off).toHaveText(`${PRICE_PAUSE_WORDS} ${PRICE_PAUSE_FIGURE}`)
   await expect(off).not.toContainText('Nothing was sent')
   const button = tipButton(page)
   await expect(button).toHaveAccessibleName('Tipping is paused')
@@ -3624,6 +3631,841 @@ test('an account that cannot add money gets one line, never Add money', async ({
   await expect(addMoney).toHaveCount(0)
 })
 
+// Practice money again, where the server offers it to a passkey account on
+// this phone: one press in the bar's slot, no sheet and no other page, and
+// the tip button comes back for the line the reader chose.
+const SPENT_PASSKEY = '&pay=no-balance&holds=practice&acct=passkey'
+const refillButton = (page: Page) =>
+  page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Get practice money', exact: true })
+const refillLine = (page: Page) =>
+  page.locator('.qt-read__dock .qt-read__control .qt-read__dock-line')
+/** The offer each ask was for. */
+const refillAsks = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { refillAsks: string[] }).refillAsks
+  )
+/** The server's next offer; null: it offers none. */
+const setOffer = (page: Page, next: string | null) =>
+  page.evaluate(
+    (next) =>
+      (
+        window as unknown as { setOffer: (next: string | null) => void }
+      ).setOffer(next),
+    next
+  )
+
+test('a passkey account gets practice money again in the bar and tips the same line', async ({
+  page,
+}) => {
+  await open(page, `${SPENT_PASSKEY}&refill=ok`)
+  const dock = page.locator('.qt-read__dock')
+  await tapLine(page, 'person next to')
+  await expect(refillButton(page)).toBeVisible()
+  await expect(dock.getByRole('button', { name: /Add money/ })).toHaveCount(0)
+  await expect(refillLine(page)).toHaveCount(0)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  // The same slot, the same line, the amount it had: nothing to find again.
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(tipButton(page)).toBeFocused()
+  await expect(refillButton(page)).toHaveCount(0)
+  expect(await refillAsks(page)).toEqual(['offer-1'])
+  expect(page.url()).toContain(ARTICLE_PATH)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  // And the tip goes through from it, once the button takes a press.
+  await tipTakesAPress(page)
+  await page.keyboard.press('Enter')
+  await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+  expect((await server(page)).accepted).toHaveLength(1)
+})
+
+test('a second press while practice money is asked for sends nothing', async ({
+  page,
+}) => {
+  await open(page, `${SPENT_PASSKEY}&refill=slow`)
+  const button = refillButton(page)
+  await button.focus()
+  await page.keyboard.press('Enter')
+  // The same button, busy, and focus stays on it.
+  await expect(button).toHaveAttribute('aria-busy', 'true')
+  await expect(button).toBeFocused()
+  await page.keyboard.press('Enter')
+  await button.click({ force: true })
+  expect(await refillAsks(page)).toEqual(['offer-1'])
+  await page.evaluate(() =>
+    (window as unknown as { answerRefill: () => void }).answerRefill()
+  )
+  await expect(tipButton(page)).toBeFocused()
+  expect(await refillAsks(page)).toEqual(['offer-1'])
+})
+
+for (const [font, wideFont] of FONTS)
+  test(`each answer that is not the money is one line in the slot, whole at 320 px in ${font}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    for (const [answer, words] of [
+      ['PRACTICE_TODAY_USED', 'You have had today’s practice money.'],
+      [
+        'PRACTICE_CAP_REACHED',
+        'You have had all the practice money for this account.',
+      ],
+      ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
+      [
+        'PRACTICE_BUSY',
+        'There isn’t enough in the shared practice budget for this refill.',
+      ],
+      [
+        'PRACTICE_REFILL_CHANGED',
+        'Something changed first, so this press added nothing.',
+      ],
+      [
+        'PRACTICE_INDEX_WAITING',
+        'Waiting for Stellar testnet to confirm your last practice money.',
+      ],
+      [
+        'PRACTICE_RATE_LIMITED',
+        'Too many requests for practice money right now.',
+      ],
+      ['PRACTICE_PAUSED', 'Practice money is not available right now.'],
+      [
+        'PRACTICE_PRICE_UNAVAILABLE',
+        'No dollar price right now, so practice money is paused.',
+      ],
+      ['SIGN_IN_AGAIN', 'Sign in again to get practice money.'],
+      ['none', 'No answer came. Check your connection and try again.'],
+      ['late', 'Your practice money is on its way.'],
+    ] as const) {
+      await open(page, `${SPENT_PASSKEY}&refill=${answer}`)
+      if (wideFont) await setInAWideFont(page)
+      await refillButton(page).focus()
+      await page.keyboard.press('Enter')
+      const line = refillLine(page)
+      await expect(line, answer).toHaveText(words)
+      // Focus that was on the button is on the line now, never on the page.
+      await expect(line, answer).toBeFocused()
+      await expect(refillButton(page)).toHaveCount(0)
+      // The two-line box holds the whole sentence. Every sentence is
+      // measured, so one run names each that does not fit.
+      expect
+        .soft(
+          await line.evaluate((el) => el.scrollHeight - el.clientHeight),
+          `${answer}: "${words}" is cut at 320 px in ${font}`
+        )
+        .toBeLessThanOrEqual(1)
+      expect(await refillAsks(page)).toEqual(['offer-1'])
+    }
+  })
+
+test('a refusal that can pass gives the press back; one that cannot stays a line', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_RATE_LIMITED`)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toBeFocused()
+  await page.clock.fastForward(8000)
+  await expect(refillButton(page)).toBeFocused()
+  await expect(refillLine(page)).toHaveCount(0)
+
+  await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_TODAY_USED`)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toBeFocused()
+  await page.clock.fastForward(60_000)
+  await expect(refillLine(page)).toHaveText(
+    'You have had today’s practice money.'
+  )
+  await expect(refillButton(page)).toHaveCount(0)
+
+  // The server has no session, and this browser still shows the signed-in
+  // bar: the line is never left with no control. The press comes back, and
+  // a press asks again.
+  await open(page, `${SPENT_PASSKEY}&refill=SIGN_IN_AGAIN`)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toHaveText(
+    'Sign in again to get practice money.'
+  )
+  await page.clock.fastForward(8000)
+  await expect(refillButton(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toHaveText(
+    'Sign in again to get practice money.'
+  )
+  expect(await refillAsks(page)).toHaveLength(2)
+})
+
+test('practice money on its way turns into the tip button when it lands', async ({
+  page,
+}) => {
+  await open(page, `${SPENT_PASSKEY}&refill=late`)
+  await tapLine(page, 'person next to')
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(refillLine(page)).toHaveText(
+    'Your practice money is on its way.'
+  )
+  await expect(refillLine(page)).toBeFocused()
+  await page.evaluate(() =>
+    (window as unknown as { landRefill: () => void }).landRefill()
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(tipButton(page)).toBeFocused()
+  expect(await refillAsks(page)).toEqual(['offer-1'])
+})
+
+// The tip button takes the place of another control by itself, at a moment
+// the reader did not choose. A press meant for that control sends no tip,
+// at once or late in the hold; after it, one press sends one.
+const SWAPS: readonly {
+  what: string
+  query: string
+  /** Up to the control that stands before the tip button. */
+  before: (page: Page) => Promise<Locator>
+  /** What brings the tip button, with no press on the page. */
+  land: string
+}[] = [
+  {
+    what: 'practice money that lands while it is asked for',
+    query: `${SPENT_PASSKEY}&refill=slow`,
+    before: async (page) => {
+      await refillButton(page).focus()
+      await page.keyboard.press('Enter')
+      await expect(refillButton(page)).toHaveAttribute('aria-busy', 'true')
+      return refillButton(page)
+    },
+    land: 'answerRefill',
+  },
+  {
+    what: 'practice money on its way that lands',
+    query: `${SPENT_PASSKEY}&refill=late`,
+    before: async (page) => {
+      await refillButton(page).focus()
+      await page.keyboard.press('Enter')
+      await expect(refillLine(page)).toBeFocused()
+      return refillLine(page)
+    },
+    land: 'landRefill',
+  },
+  {
+    what: 'money that arrives with the add-money sheet closed',
+    query: '&pay=no-balance',
+    before: async (page) => {
+      const add = page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Add money to tip $1' })
+      await add.focus()
+      return add
+    },
+    land: '__moneyArrives',
+  },
+  {
+    what: 'a set-up finished in another tab',
+    query: '&pay=device',
+    before: async (page) => {
+      const setUp = page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Set up to tip $1' })
+      await setUp.focus()
+      return setUp
+    },
+    land: '__setUpElsewhere',
+  },
+]
+for (const { what, query, before, land } of SWAPS)
+  for (const by of ['a tap', 'a key'] as const)
+    test(`${what}: ${by} meant for the control before the tip button sends no tip`, async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await open(page, query)
+      const old = await before(page)
+      await expect(old).toBeFocused()
+      await settled(page)
+      const box = (await old.boundingBox())!
+      const again = async () => {
+        if (by === 'a key') {
+          await expect(tipButton(page)).toBeFocused()
+          await page.keyboard.press('Enter')
+          await page.keyboard.press('Space')
+          return
+        }
+        const x = box.x + box.width / 2
+        const y = box.y + box.height / 2
+        if (touch(page)) await page.touchscreen.tap(x, y)
+        else await page.mouse.click(x, y)
+      }
+      // The page's clock stands, so each press is at its own time in the
+      // hold on any machine.
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+      await page.evaluate(
+        (land) => (window as unknown as Record<string, () => void>)[land]!(),
+        land
+      )
+      await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+      const now = (await tipButton(page).boundingBox())!
+      // The old control's middle is on the tip button now.
+      expect(now.x).toBeLessThan(box.x + box.width / 2)
+      expect(now.x + now.width).toBeGreaterThan(box.x + box.width / 2)
+      expect(now.y).toBeLessThan(box.y + box.height / 2)
+      expect(now.y + now.height).toBeGreaterThan(box.y + box.height / 2)
+      await again()
+      await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
+      await again()
+      await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
+      await page.clock.runFor(100)
+      expect((await server(page)).requests).toBe(0)
+      // The hold is over: one press, one tip.
+      await page.clock.resume()
+      if (by === 'a key') await page.keyboard.press('Enter')
+      else await press(page, tipButton(page))
+      await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+      expect((await server(page)).accepted).toHaveLength(1)
+    })
+
+test('while the tip button that came by itself takes no press, the line and the amounts do', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await open(page, '&pay=no-balance')
+  await expect(
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Add money to tip $1' })
+  ).toBeVisible()
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+  await moneyArrives(page)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await tapLine(page, 'person next to')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await press(
+    page,
+    page.locator('.qt-read__dock').getByText('$2', { exact: true })
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+  // A press that sends nothing draws no ink over the line.
+  const ink = page.locator('#read-body .qt-line-motion')
+  await press(page, tipButton(page))
+  await page.waitForTimeout(400)
+  await expect(ink).toHaveCount(0)
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS)
+  expect((await server(page)).requests).toBe(0)
+  // One that sends draws it.
+  await page.request.post(`/api/hold?run=${run}`)
+  await page.clock.resume()
+  await press(page, tipButton(page))
+  await expect(ink).toHaveCount(1)
+})
+
+test('the tip button a page opens with takes a press at once', async ({
+  page,
+}) => {
+  // The page's own clock stands from its start: a hold would not end.
+  await page.addInitScript(() => {
+    performance.now = () => 1
+  })
+  await open(page)
+  await press(page, tipButton(page))
+  await expect(receiptIn(page)).toBeVisible()
+  expect((await server(page)).accepted).toHaveLength(1)
+})
+
+test('focus the reader moved away is not taken back when practice money lands', async ({
+  page,
+}) => {
+  await open(page, `${SPENT_PASSKEY}&refill=slow`)
+  await refillButton(page).click()
+  const title = page.getByRole('heading', { level: 1, name: TITLE })
+  await title.evaluate((el: HTMLElement) => {
+    el.tabIndex = -1
+    el.focus()
+  })
+  await page.evaluate(() =>
+    (window as unknown as { answerRefill: () => void }).answerRefill()
+  )
+  await expect(tipButton(page)).toBeVisible()
+  await expect(title).toBeFocused()
+})
+
+test('an answer stays in the slot when the offer goes, and asks for nothing more', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.clock.install()
+  for (const [answer, words] of [
+    ['PRACTICE_TODAY_USED', 'You have had today’s practice money.'],
+    [
+      'PRACTICE_CAP_REACHED',
+      'You have had all the practice money for this account.',
+    ],
+    ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
+    [
+      'PRACTICE_BUSY',
+      'There isn’t enough in the shared practice budget for this refill.',
+    ],
+    [
+      'PRACTICE_REFILL_CHANGED',
+      'Something changed first, so this press added nothing.',
+    ],
+    ['PRACTICE_RATE_LIMITED', 'No practice money was added.'],
+    ['PRACTICE_PAUSED', 'No practice money was added.'],
+    ['PRACTICE_PRICE_UNAVAILABLE', 'No practice money was added.'],
+    ['SIGN_IN_AGAIN', 'No practice money was added.'],
+    ['none', 'No answer came.'],
+  ] as const) {
+    await open(page, `${SPENT_PASSKEY}&refill=${answer}`)
+    await refillButton(page).focus()
+    await page.keyboard.press('Enter')
+    const line = refillLine(page)
+    await expect(line, answer).toBeFocused()
+    await setOffer(page, null)
+    await expect(line, answer).toHaveText(words)
+    await expect(line, answer).toBeFocused()
+    // No press comes back for an offer that is not there.
+    await page.clock.fastForward(8000)
+    await expect(line, answer).toHaveText(words)
+    await expect(refillButton(page), answer).toHaveCount(0)
+    expect(await refillAsks(page), answer).toEqual(['offer-1'])
+  }
+})
+
+test('a press for an offer that changed gives the new one back in the slot', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_REFILL_CHANGED`)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  const line = refillLine(page)
+  await expect(line).toHaveText(
+    'Something changed first, so this press added nothing.'
+  )
+  // The balance still shows the old offer: the press stays away.
+  await page.clock.fastForward(60_000)
+  await expect(line).toHaveText(
+    'Something changed first, so this press added nothing.'
+  )
+  await setOffer(page, 'offer-2')
+  await expect(line).toHaveText(
+    'Something changed first, so this press added nothing.'
+  )
+  await page.clock.fastForward(8000)
+  await expect(refillButton(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(line).toHaveText(
+    'Something changed first, so this press added nothing.'
+  )
+  expect(await refillAsks(page)).toEqual(['offer-1', 'offer-2'])
+})
+
+test('where the server offers no more practice money, the bar says only the account’s line', async ({
+  page,
+}) => {
+  const dock = page.locator('.qt-read__dock')
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    for (const [state, words] of [
+      [
+        SPENT_PASSKEY,
+        'Your practice money is spent. Adding your own money comes later.',
+      ],
+      [
+        '&pay=needs-funds&holds=practice&acct=passkey',
+        'Adding your own money comes later.',
+      ],
+    ] as const) {
+      const at = `${state} at ${width}`
+      await open(page, state)
+      await expect(refillLine(page), at).toHaveText(words)
+      await expect(refillButton(page), at).toHaveCount(0)
+      await expect(
+        dock.locator('.qt-read__control').getByRole('button'),
+        at
+      ).toHaveCount(0)
+      expect(await refillAsks(page), at).toEqual([])
+    }
+    // An offer that ends while the reader is on its button: the line takes
+    // the slot and the focus, and names no refill.
+    await open(page, `${SPENT_PASSKEY}&refill=ok`)
+    await refillButton(page).focus()
+    await expect(refillButton(page)).toBeFocused()
+    await setOffer(page, null)
+    await expect(refillLine(page)).toHaveText(
+      'Your practice money is spent. Adding your own money comes later.'
+    )
+    await expect(refillLine(page)).toBeFocused()
+    await expect(refillButton(page)).toHaveCount(0)
+  }
+})
+
+test('practice money again is offered only where a press can get it', async ({
+  page,
+}) => {
+  const dock = page.locator('.qt-read__dock')
+  // No live practice key on this phone: the line, as before.
+  await open(page, `${SPENT_PASSKEY}&practiceKey=none&refill=ok`)
+  await expect(refillLine(page)).toHaveText(
+    'Your practice money is spent. Adding your own money comes later.'
+  )
+  await expect(refillButton(page)).toHaveCount(0)
+  // A wallet account adds its own money.
+  await open(page, '&pay=no-balance&refill=ok')
+  await expect(
+    dock.getByRole('button', { name: 'Add money to tip $1' })
+  ).toBeVisible()
+  await expect(refillButton(page)).toHaveCount(0)
+  // A few cents left, short of every amount: the press is offered.
+  await open(page, '&pay=needs-funds&holds=practice&acct=passkey&refill=ok')
+  const caption = dock.locator('.qt-balance-caption')
+  await expect(caption).toContainText('$0.40')
+  await refillButton(page).click()
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  // A whole gift added to the cents left, not a top-up to one gift.
+  await expect(caption).toContainText('$5.40')
+})
+
+test('a tip this phone’s practice key cannot send after a refill is refused in plain words, and nothing more is asked', async ({
+  page,
+}) => {
+  // The grant raised the account's newest key, which is not this phone's:
+  // the money is in the balance, and the server refuses this phone's tip.
+  await open(
+    page,
+    '&pay=needs-funds&holds=practice&acct=passkey&refill=ok&afterRefill=TAB_GIFT_TOPPING_UP'
+  )
+  const dock = page.locator('.qt-read__dock')
+  const caption = dock.locator('.qt-balance-caption')
+  await refillButton(page).click()
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(caption).toContainText('$5.40')
+  await tipTakesAPress(page)
+  await press(page, tipButton(page))
+  const note = page.locator('.qt-tip__note').filter({
+    hasText: 'This tip can’t be sent with practice money right now.',
+  })
+  await expect(note).toBeVisible()
+  await expect(note).toContainText('You were not charged.')
+  await expect(dock).not.toContainText(/topped up|tomorrow/i)
+  // Nothing was sent, the money is as it was, and one grant was asked for.
+  expect((await server(page)).accepted).toHaveLength(0)
+  await expect(caption).toContainText('$5.40')
+  expect(await refillAsks(page)).toEqual(['offer-1'])
+  // Leaving it asks for no second grant and no new key: no press for
+  // either comes back.
+  await page.waitForTimeout(600)
+  await press(page, dock.getByRole('button', { name: 'Keep reading' }))
+  await expect(refillButton(page)).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await refillAsks(page)).toEqual(['offer-1'])
+  expect((await server(page)).accepted).toHaveLength(0)
+  await expect(caption).toContainText('$5.40')
+})
+
+/** A sentence as it is drawn: its rows, whether any box from it to the bar
+ * cuts it, and whether all of it is on the screen. */
+const sentenceDrawn = (at: Locator, sentence: string) =>
+  at.evaluate((el, sentence) => {
+    const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let text = words.nextNode()
+    while (text && !text.textContent!.includes(sentence))
+      text = words.nextNode()
+    if (!text) return { rows: 0, cut: true, onScreen: false }
+    const range = document.createRange()
+    const start = text.textContent!.indexOf(sentence)
+    range.setStart(text, start)
+    range.setEnd(text, start + sentence.length)
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0)
+    let cut = false
+    for (
+      let box: Element | null = el;
+      box && !box.matches('.qt-read__dock');
+      box = box.parentElement
+    )
+      if (
+        getComputedStyle(box).overflow !== 'visible' &&
+        (box.scrollHeight > box.clientHeight + 1 ||
+          box.scrollWidth > box.clientWidth + 1)
+      )
+        cut = true
+    return {
+      rows: new Set(rects.map((r) => Math.round(r.top))).size,
+      cut,
+      onScreen: rects.every(
+        (r) =>
+          r.top >= 0 &&
+          r.bottom <= innerHeight &&
+          r.left >= 0 &&
+          r.right <= innerWidth
+      ),
+    }
+  }, sentence)
+
+const CANNOT_SEND = 'This tip can’t be sent with practice money right now.'
+const REFILLED_CANNOT_SEND =
+  '&pay=needs-funds&holds=practice&acct=passkey&refill=ok&afterRefill=TAB_GIFT_TOPPING_UP'
+
+for (const [font, wideFont] of FONTS)
+  test(`at 320 in ${font} a practice tip this phone cannot send is refused whole, in at most two rows, with the way on in view`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    await open(page, REFILLED_CANNOT_SEND)
+    if (wideFont) await setInAWideFont(page)
+    await refillButton(page).click()
+    await tipTakesAPress(page)
+    await press(page, tipButton(page))
+    const note = page.locator('.qt-tip__note', { hasText: CANNOT_SEND })
+    await expect(note).toBeVisible()
+    const said = await sentenceDrawn(note, CANNOT_SEND)
+    expect(said).toMatchObject({ cut: false, onScreen: true })
+    expect(said.rows).toBeLessThanOrEqual(2)
+    await expect(
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Keep reading' })
+    ).toBeInViewport({ ratio: 1 })
+  })
+
+for (const [width, height] of [
+  [195, 422],
+  [201, 357],
+  [201, 377],
+] as const) {
+  test(`at 200% page zoom, ${width} by ${height}: a practice tip this phone cannot send is refused whole, with the way on in view`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    await pageZoom(page, 2)
+    await open(page, REFILLED_CANNOT_SEND)
+    await press(page, refillButton(page))
+    await tipTakesAPress(page)
+    await press(page, tipButton(page))
+    const note = page.locator('.qt-tip__note', { hasText: CANNOT_SEND })
+    await expect(note).toBeVisible()
+    expect(await sentenceDrawn(note, CANNOT_SEND)).toMatchObject({
+      cut: false,
+      onScreen: true,
+    })
+    await expect(
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Keep reading' })
+    ).toBeInViewport({ ratio: 1 })
+  })
+
+  for (const by of ['a key', 'a tap'] as const)
+    test(`at 200% page zoom, ${width} by ${height}: practice money asked for by ${by} lands with the tip button on the screen`, async ({
+      page,
+    }) => {
+      test.skip(!touch(page), 'Phone sizes on the touch projects')
+      await page.setViewportSize({ width, height })
+      await pageZoom(page, 2)
+      await open(page, `${SPENT_PASSKEY}&refill=slow`)
+      const dock = page.locator('.qt-read__dock')
+      const tall = () =>
+        dock.evaluate((node) => (node as HTMLElement).offsetHeight)
+      // Its height with the press, once the balance is known.
+      await expect(refillButton(page)).toBeVisible()
+      const before = await tall()
+      if (by === 'a key') {
+        await refillButton(page).focus()
+        await page.keyboard.press('Enter')
+      } else await press(page, refillButton(page))
+      await expect(refillButton(page)).toHaveAttribute('aria-busy', 'true')
+      await expect(refillButton(page)).toBeInViewport({ ratio: 1 })
+      await page.evaluate(() =>
+        (window as unknown as { answerRefill: () => void }).answerRefill()
+      )
+      await expect(tipButton(page)).toBeVisible()
+      if (by === 'a key') await expect(tipButton(page)).toBeFocused()
+      // The amounts come back with the money, so the bar is taller. It
+      // decides where it sits in the frame that draws it so.
+      await expect.poll(tall).toBeGreaterThan(before)
+      await page.evaluate(
+        () =>
+          new Promise((drawn) =>
+            requestAnimationFrame(() => requestAnimationFrame(drawn))
+          )
+      )
+      await expect(dock).not.toHaveAttribute('data-in-flow')
+      await expect(tipButton(page)).toBeInViewport({ ratio: 1 })
+    })
+
+  test(`at 200% page zoom, ${width} by ${height}: focus goes from the practice money press to its answer, and to the account’s line when the offer ends, on the screen`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    await pageZoom(page, 2)
+    await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_TODAY_USED`)
+    await refillButton(page).focus()
+    await page.keyboard.press('Enter')
+    await expect(refillLine(page)).toBeFocused()
+    await expect(refillLine(page)).toBeInViewport({ ratio: 1 })
+    await setOffer(page, null)
+    await expect(refillLine(page)).toBeFocused()
+    // An offer that ends under the reader's focus: the account's line.
+    await open(page, `${SPENT_PASSKEY}&refill=ok`)
+    await refillButton(page).focus()
+    await setOffer(page, null)
+    await expect(refillLine(page)).toBeFocused()
+    await expect(refillLine(page)).toBeInViewport({ ratio: 1 })
+  })
+}
+
+/** The key check does not answer, so a press on the set-up waits for it. */
+async function holdKeyCheck(page: Page) {
+  await page.addInitScript(() => {
+    crypto.subtle.generateKey = (() =>
+      new Promise(() => {})) as typeof crypto.subtle.generateKey
+  })
+}
+
+for (const [view, width, height] of [
+  ['320 by 568 and 200% text', 320, 568],
+  ['200% page zoom, 195 by 422', 195, 422],
+] as const)
+  for (const [name, query] of [
+    ['Get practice money', `${SPENT_PASSKEY}&refill=slow`],
+    ['Set up to tip $1', '&pay=device'],
+  ] as const)
+    test(`at ${view}, "${name}" keeps its words and the bar its height while it waits, beside a round mark`, async ({
+      page,
+    }) => {
+      test.skip(!touch(page), 'Phone sizes on the touch projects')
+      await page.setViewportSize({ width, height })
+      if (width === 320) await textSize(page, 200)
+      else await pageZoom(page, 2)
+      if (name !== 'Get practice money') await holdKeyCheck(page)
+      await open(page, query)
+      const dock = page.locator('.qt-read__dock')
+      const button = dock.getByRole('button', { name })
+      await expect(button).toBeVisible()
+      const tall = () =>
+        dock.evaluate((node) => (node as HTMLElement).offsetHeight)
+      const lines = () =>
+        button.evaluate((node) => {
+          const range = document.createRange()
+          range.selectNodeContents(node.querySelector('.qt-button__label')!)
+          const tops = [...range.getClientRects()].map((r) => Math.round(r.top))
+          return new Set(tops).size
+        })
+      const before = { tall: await tall(), lines: await lines() }
+      await press(page, button)
+      await expect(button).toHaveAttribute('aria-busy', 'true')
+      expect({ tall: await tall(), lines: await lines() }).toEqual(before)
+      // Its own box, not the one it turns in.
+      const mark = await button.evaluate((node) => {
+        const spinner = node.querySelector<HTMLElement>('.qt-spinner')!
+        const box = node.getBoundingClientRect()
+        const end =
+          box.left + node.clientLeft + spinner.offsetLeft + spinner.offsetWidth
+        const range = document.createRange()
+        range.selectNodeContents(node.querySelector('.qt-button__label')!)
+        const words = [...range.getClientRects()].map((r) => r.left)
+        return {
+          round: spinner.offsetWidth === spinner.offsetHeight,
+          inside: spinner.offsetLeft >= 0,
+          clearOfWords: end <= Math.min(...words),
+        }
+      })
+      expect(mark).toEqual({ round: true, inside: true, clearOfWords: true })
+    })
+
+for (const [way, query] of [
+  ['added', '&pay=no-balance'],
+  ['given', `${SPENT_PASSKEY}&refill=slow`],
+] as const)
+  test(`at 320 by 568 and 200% text, money ${way} from the bar leaves the chosen words above it, with the tip button on the screen`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width: 320, height: 568 })
+    await textSize(page, 200)
+    await open(page, query)
+    const dock = page.locator('.qt-read__dock')
+    // A sentence that fits above the taller bar, near the bar: the page has to
+    // move it up as the bar grows. (One taller than that room shows its start.)
+    const { y } = await pointAt(page, 'peso for', { scroll: false })
+    await page.evaluate((by) => window.scrollBy(0, by), y - 300)
+    await settled(page)
+    await tapLine(page, 'peso for', { scroll: false })
+    // A highlight paints the sentence, so no element is it. The move comes a
+    // moment after the bar grows: the two are read together, until it is done.
+    const wordsAbove = async () => {
+      await settled(page)
+      const room = () =>
+        page.evaluate(() => {
+          const line = 'A peso for the bus.'
+          const walker = document.createTreeWalker(
+            document.getElementById('read-body')!,
+            NodeFilter.SHOW_TEXT
+          )
+          while (walker.nextNode()) {
+            const text = walker.currentNode as Text
+            const at = text.data.indexOf(line)
+            if (at < 0) continue
+            const range = document.createRange()
+            range.setStart(text, at)
+            range.setEnd(text, at + line.length)
+            const { top, bottom } = range.getBoundingClientRect()
+            const bar = document.querySelector('.qt-read__dock')!
+            return {
+              onScreen: top >= 0,
+              aboveBar: bottom <= bar.getBoundingClientRect().top,
+            }
+          }
+          throw new Error('The sentence is not in the body')
+        })
+      await expect.poll(room).toEqual({ onScreen: true, aboveBar: true })
+    }
+    await wordsAbove()
+    if (way === 'added') {
+      const add = dock.getByRole('button', { name: 'Add money to tip $1' })
+      await press(page, add)
+      const sheet = page.getByRole('dialog')
+      await expect(sheet).toBeVisible()
+      await moneyArrives(page)
+      await press(page, sheet.getByRole('button', { name: 'Close' }))
+      await expect(sheet).toHaveCount(0)
+    } else {
+      await expect(refillButton(page)).toBeVisible()
+      await press(page, refillButton(page))
+      await expect(refillButton(page)).toHaveAttribute('aria-busy', 'true')
+      await wordsAbove()
+      await page.evaluate(() =>
+        (window as unknown as { answerRefill: () => void }).answerRefill()
+      )
+    }
+    await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+    await expect(tipButton(page)).toBeInViewport({ ratio: 1 })
+    await expect(dock).not.toHaveAttribute('data-in-flow')
+    await wordsAbove()
+  })
+
+test('at 320 by 568 and 200% text, an offer of practice money that ends does not move the bar', async ({
+  page,
+}) => {
+  test.skip(!touch(page), 'Phone sizes on the touch projects')
+  await page.setViewportSize({ width: 320, height: 568 })
+  await textSize(page, 200)
+  await open(page, `${SPENT_PASSKEY}&refill=ok`)
+  const dock = page.locator('.qt-read__dock')
+  const tall = () => dock.evaluate((node) => (node as HTMLElement).offsetHeight)
+  await expect(refillButton(page)).toBeVisible()
+  const before = await tall()
+  await setOffer(page, null)
+  await expect(refillButton(page)).toHaveCount(0)
+  await expect(refillLine(page)).toBeVisible()
+  // Two lines of words in the place of a button on two lines.
+  expect(Math.abs((await tall()) - before)).toBeLessThanOrEqual(4)
+})
+
 test('while the account kind is not known, nothing flashes and the row keeps its height', async ({
   page,
 }) => {
@@ -3742,6 +4584,12 @@ test('a stale or wrong-article token does nothing', async ({ page }) => {
 const balanceOpen = (page: Page) =>
   page.getByRole('dialog').or(page.locator('aside.qt-pocket-panel:visible'))
 
+/** The money the reader was short of arrives (./fixtures/read/payments.ts). */
+const moneyArrives = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+  )
+
 const mineText = (page: Page) =>
   page.evaluate(() =>
     Array.from(document.querySelectorAll('mark.qt-mark[data-state="mine"]'))
@@ -3764,6 +4612,117 @@ test('not enough balance offers Add money with the need, before any press', asyn
   await expect(balanceOpen(page).first()).toBeVisible()
   expect((await server(page)).requests).toBe(0)
 })
+
+// The amounts' row comes with the money, and takes the bar past half of
+// these views (a phone upright at 200% page zoom): it goes to the
+// article's end there for a reader who had money from the start.
+for (const height of [357, 377])
+  for (const by of ['a touch', 'a key'] as const)
+    test(`at 201x${height}, money that arrives after ${by} on the bar's button leaves the bar where the reader is, until they read on`, async ({
+      page,
+    }) => {
+      test.skip(!touch(page), 'Phone sizes on the touch projects')
+      await page.setViewportSize({ width: 201, height })
+      await open(page, '&pay=no-balance')
+      const dock = page.locator('.qt-read__dock')
+      const add = dock.getByRole('button', { name: 'Add money to tip $1' })
+      await expect(add).toBeVisible()
+      await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+      await page.evaluate(() => window.scrollTo(0, 600))
+      await expect(dock).not.toHaveAttribute('data-in-flow')
+      if (by === 'a key') {
+        await add.focus()
+        await page.keyboard.press('Enter')
+      } else await press(page, add)
+      const sheet = page.getByRole('dialog')
+      await expect(sheet).toBeVisible()
+      await moneyArrives(page)
+      if (by === 'a key') await page.keyboard.press('Escape')
+      else await press(page, sheet.getByRole('button', { name: 'Close' }))
+      await expect(sheet).toHaveCount(0)
+      const tip = tipButton(page)
+      await expect(tip).toHaveAccessibleName('Tip Tomás $1')
+      await settled(page)
+      await expect(tip).toBeInViewport({ ratio: 1 })
+      await expect(dock).not.toHaveAttribute('data-in-flow')
+      if (by === 'a key') {
+        // The bar holds the reader's focus: it goes nowhere until that
+        // leaves.
+        await expect(tip).toBeFocused()
+        await page.evaluate(() => window.scrollBy(0, innerHeight * 2))
+        await settled(page)
+        await expect(tip).toBeInViewport({ ratio: 1 })
+        await page.evaluate(() =>
+          (document.activeElement as HTMLElement).blur()
+        )
+      } else {
+        // A little reading on, then more than a screen of it.
+        await page.evaluate(() => window.scrollBy(0, innerHeight / 2))
+        await settled(page)
+        await expect(tip).toBeInViewport({ ratio: 1 })
+        await page.evaluate(() => window.scrollBy(0, innerHeight))
+      }
+      await expect(dock).toHaveAttribute('data-in-flow', '')
+    })
+
+test('at 201x357, money that arrives with no press on the bar places it as for any reader with money', async ({
+  page,
+}) => {
+  test.skip(!touch(page), 'Phone sizes on the touch projects')
+  await page.setViewportSize({ width: 201, height: 357 })
+  await open(page, '&pay=no-balance')
+  const dock = page.locator('.qt-read__dock')
+  await expect(
+    dock.getByRole('button', { name: 'Add money to tip $1' })
+  ).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+  await expect(dock).not.toHaveAttribute('data-in-flow')
+  await moneyArrives(page)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(dock).toHaveAttribute('data-in-flow', '')
+})
+
+for (const [view, width, height, scale] of [
+  ['a 390-point phone at 200% page zoom', 195, 422, 100],
+  ['a 402-point phone at 200% page zoom', 201, 357, 100],
+  ['a 320-point phone', 320, 568, 100],
+  ['a 320-point phone at 200% text', 320, 568, 200],
+  ['a 390-point phone at 200% text', 390, 664, 200],
+] as const)
+  test(`${view}: "Add money to tip $1" stands in the bar in full, and the bar keeps to half of the screen`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    await textSize(page, scale)
+    await open(page, '&pay=no-balance')
+    const add = page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Add money to tip $1' })
+    await expect(add).toBeVisible()
+    await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+    const { dock } = await dockBoxes(page, add)
+    // Every word is drawn inside the button, none cut and none broken.
+    const words = await add.evaluate((button) => {
+      const label = button.querySelector('.qt-button__label')!
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      const drawn = range.getBoundingClientRect()
+      const box = button.getBoundingClientRect()
+      return {
+        cut:
+          getComputedStyle(label).textOverflow === 'ellipsis' &&
+          label.scrollWidth > label.clientWidth,
+        inside:
+          drawn.left >= box.left &&
+          drawn.right <= box.right &&
+          drawn.top >= box.top &&
+          drawn.bottom <= box.bottom,
+      }
+    })
+    expect(words).toEqual({ cut: false, inside: true })
+    expect(dock.height).toBeLessThanOrEqual(height / 2)
+  })
 
 test('with no price known, the dock says so plainly and offers no tip', async ({
   page,
@@ -4073,6 +5032,60 @@ test('the balance caption opens the balance, and says what it holds', async ({
   await press(page, open_)
   await expect(balanceOpen(page).first()).toBeVisible()
 })
+
+// The caption is a part the bar loads once the reader is signed in. Until it
+// is here the note's line is empty: its arrival must move nothing.
+for (const [name, scale, line] of [
+  ['at the default text size', 100, false],
+  ['with a line chosen', 100, true],
+  ['at 200% text', 200, false],
+] as const) {
+  test(`the balance caption arriving late moves nothing, ${name}: the dock's height and place, and the text`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'The dock shows the caption below 1024 px')
+    if (scale !== 100) await textSize(page, scale)
+    await open(page)
+    // With a line chosen, its Keep and Share share the row: measured once
+    // they are here.
+    if (line) {
+      await tapLine(page, 'person next to')
+      await expect(page.locator('.qt-read__dock .qt-keep')).toBeVisible()
+    }
+    const caption = page.locator('.qt-read__dock .qt-balance-caption')
+    await expect(caption).toBeVisible()
+    /** Where the dock, its rows and the text are, in CSS pixels. */
+    const places = () =>
+      page.evaluate(() => {
+        const box = (selector: string) => {
+          const node = document.querySelector(selector)
+          if (!node) return null
+          const { top, height, left, width } = node.getBoundingClientRect()
+          return { top, height, left, width }
+        }
+        return {
+          scroll: window.scrollY,
+          dock: box('.qt-read__dock'),
+          top: box('.qt-read__dock .qt-read__top'),
+          testnet: box('.qt-read__dock .qt-read__testnet-first'),
+          control: box('.qt-read__dock .qt-tip__button'),
+          text: box('#s-2-0'),
+          title: box('h1'),
+        }
+      })
+    const arrived = await places()
+    // Before the code is here: the line drawn empty, the caption not laid
+    // out.
+    await page.addStyleTag({
+      content: '.qt-balance-caption { display: none !important; }',
+    })
+    await expect(caption).toBeHidden()
+    const before = await places()
+    expect(before).toEqual(arrived)
+    expect(arrived.dock?.height).toBeGreaterThan(0)
+    expect(arrived.testnet?.height).toBeGreaterThan(0)
+  })
+}
 
 test('the tip control comes back when the connection does', async ({
   page,
@@ -4633,6 +5646,7 @@ test('set-up in place: the quick-tips sheet over the same line, then the tip is 
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   expect((await server(page)).requests).toBe(0)
   // The next press tips.
+  await tipTakesAPress(page)
   await press(page, tipButton(page))
   await expect(receiptIn(page)).toBeVisible()
   expect((await server(page)).accepted).toHaveLength(1)

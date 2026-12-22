@@ -9,7 +9,8 @@
  *                      nothing (collected elsewhere meanwhile)
  *   ?claim=read-gap    what the claim paid cannot be read (the read hangs)
  *   ?claim=index-late  the earnings never read the claim back
- *   ?claim=fee-over    the network fee is above the amount
+ *   ?claim=fee-over    the network fee is above the amount (`?fee=` and
+ *                      `?spendable=`, ../add-money/emulated, work here too)
  *   ?claim=no-answer   reading the contract never answers
  *   ?claim-connected   a wallet is already connected in the page (the
  *                      writer's; `=other`: another account)
@@ -31,6 +32,7 @@ import {
   type WalletRow,
 } from '../../../lib/addMoney/services'
 import type { ClaimServices } from '../../../lib/pocket/claim'
+import { withdrawalFee } from '../add-money/emulated'
 
 const OTHER = 'GDEF' + 'X'.repeat(48) + 'QRST'
 const SENT_KEY = 'pocket-fixture:claims'
@@ -202,8 +204,9 @@ export function claimFixture(input: {
       // A claim the network has: the contract holds nothing more.
       if (mode === 'zero' || owner !== address || sentHere().length > 0)
         return { amount: '0', prepared: null }
-      const fee =
+      const fee = withdrawalFee(
         mode === 'fee-over' ? (BigInt(amount) + BigInt(1)).toString() : '105354'
+      )
       return {
         amount,
         prepared: {
@@ -213,7 +216,7 @@ export function claimFixture(input: {
           amount: '0',
           key: null,
           clock: { sequence: 1_000_000, closedAt: Date.now() },
-          fee: { stroops: fee, paidBy: 'wallet' },
+          fee,
           maxTime: Math.floor(Date.now() / 1000) + 300,
           ledgerOffset: 0,
           payload: {

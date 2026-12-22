@@ -14,7 +14,7 @@ import { watchInputModality } from '@/system/inputModality'
 import {
   MODAL_ENTRY_EVENT,
   modalDepth,
-  modalHistory,
+  watchModalHistory,
 } from '@/system/modalHistory'
 import {
   isAddressInView,
@@ -68,7 +68,7 @@ export function SheetHost() {
   const depth = useRef(0)
   useEffect(() => {
     // A page loaded on a sheet's history entry (a reload) steps off it.
-    modalHistory()?.settle()
+    watchModalHistory()
     depth.current = modalDepth(window.history.state)
     // Back that stays on this page closes a sheet (system/modalHistory.ts):
     // it leaves no page, so where the header's back goes is unchanged. It

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,7 @@ import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
 import { watchFocusSlot } from '@/system/focusSlot'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
@@ -33,7 +35,6 @@ import { targetsShown } from './targetsShown'
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import type { LineKeep } from './LineActs'
-import { BalanceCaption } from './BalanceCaption'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
 import { tipStops } from './tipStops'
@@ -54,6 +55,12 @@ const LiveArrivalSlot = lazyPart(() =>
 /** The sent state: it rises from the bar (`DockReceipt`). Loaded once a line
  * is chosen or the tip is on its way, never with the page. */
 const Receipt = lazyPart(loadReceipt)
+/** The balance in the note, with its figure: only a signed-in reader with a
+ * balance draws it, so it loads once the reader is signed in, never with
+ * the page. Until it is here the note keeps its height, empty. */
+const BalanceCaption = lazyPart(() =>
+  import('./BalanceCaption').then((module) => module.BalanceCaption)
+)
 /** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey): a
  * build constant, so a build with it off drops every use of the kit below. */
 const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
@@ -389,6 +396,11 @@ export function TipBar({
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
   const auth = reading.auth
+  // Signed in: the balance caption loads now, before the reading arrives,
+  // so it is normally here with the first amount.
+  useEffect(() => {
+    if (auth === 'signed-in') BalanceCaption.preload()
+  }, [auth])
   // A newcomer's first tip on this article: taken at a signed-out press,
   // its account and practice money opening, then handed to this bar.
   // The store's state arrives through the hand-off, mounted from the press,
@@ -1190,6 +1202,8 @@ export function TipBar({
     </p>
   )
   let held: React.ReactNode
+  /** The tip button itself stands in the slot, and tipping is on. */
+  let tipDrawn = false
   if (newcomerOpening) {
     held = newcomerOpening
   } else if (tip.unavailable === 'own-article') {
@@ -1267,6 +1281,9 @@ export function TipBar({
       tip.unavailable && !paused
         ? (live?.words?.[tip.unavailable] ?? 'Tipping is not available now')
         : (tip.blocked && live?.words?.[tip.blocked]) || null
+    // Off for a reason of its own (paused, not available, today's limit):
+    // there is no tip button to press until that ends.
+    tipDrawn = !words
     held = (
       <TipControl
         refusal={live?.refusal}
@@ -1305,6 +1322,53 @@ export function TipBar({
         }
       />
     )
+  }
+  // The tip button came by itself, where another control or a line stood
+  // (money landed, say), or tipping came back on: a tap or a key meant for
+  // what stood there must not tip.
+  // From that commit the button takes no press for a moment, as after a
+  // sheet that closes by itself (the press guard's rule 6); the rest of the
+  // page does. Never on the first draw: a first tap there is a tip.
+  // So does each tip button, the wallet's too, when a price pause ends by
+  // itself: its sentence goes, and the buttons move to where it was.
+  const pausing = paused || pauseMet
+  const tipStood = useRef(tipDrawn)
+  const pauseStood = useRef(pausing)
+  const tipFrom = useRef(0)
+  const walletFrom = useRef(0)
+  useLayoutEffect(() => {
+    const from = performance.now() + SELF_CLOSE_HOLD_MS
+    const over = pauseStood.current && !pausing
+    if (over) walletFrom.current = from
+    if (over || (tipDrawn && !tipStood.current)) tipFrom.current = from
+    tipStood.current = tipDrawn
+    pauseStood.current = pausing
+  }, [tipDrawn, pausing])
+  /** For a slot of the bar: a press on its tip button that waits (`from`)
+   * goes no further; any other goes on. */
+  const slotPresses = (from: { current: number }) => {
+    const waits = (event: React.SyntheticEvent<HTMLElement>) => {
+      // Another control was here a moment ago (holdTips.ts).
+      const dock = event.currentTarget.closest<HTMLElement>('.qt-read__dock')
+      const until = Math.max(from.current, +(dock?.dataset.tipsFrom ?? 0))
+      return (
+        performance.now() < until &&
+        !!(event.target as Element).closest('.qt-tip__button')
+      )
+    }
+    return {
+      onPointerDownCapture: (event: React.PointerEvent<HTMLElement>) => {
+        guardSelection(event)
+        if (!event.defaultPrevented && !waits(event)) ink(event)
+      },
+      onClickCapture: (event: React.MouseEvent<HTMLElement>) => {
+        if (waits(event)) {
+          // Signed out it is a link: not followed either.
+          event.preventDefault()
+          event.stopPropagation()
+        } else guardSelection(event)
+      },
+    }
   }
   // Always both, in every state, and the session marker on <html> shows
   // one (shell/shell.css): the signed-out link, or the signed-in control.
@@ -1713,19 +1777,20 @@ export function TipBar({
             priceRefused
           )
         : null}
-      {offSaid || endSaid ? (
-        // Why tipping is off here for now (a stop, or the price pause): its
-        // own row above the first row, with a line chosen or not, so the
-        // dock changes height only when tipping goes off or comes back. An
-        // earlier tip's end stands in it too.
-        <p
-          id={offId}
-          className="qt-read__off"
-          data-row={offSaid ? 'stopped' : 'earlier-end'}
-        >
-          {offSaid || endSaid}
-        </p>
-      ) : null}
+      {/* Why tipping is off here for now (a stop, or the price pause): its
+          own row above the first row, with a line chosen or not, so the
+          dock changes height only when tipping goes off or comes back. An
+          earlier tip's end stands in it too. */}
+      {offSaid || endSaid
+        ? ways?.offRow({
+            id: offId,
+            off: offSaid,
+            end: endSaid,
+            figure: pauseWords?.figure,
+            onRead: () => setSaid(''),
+            onEndRead: live?.onHeldEndRead,
+          })
+        : null}
       {receipt ? (
         <Receipt.Part
           receipt={receipt}
@@ -1777,7 +1842,7 @@ export function TipBar({
                   {(earlier > 0 && live?.earlier?.(earlier)) || 'In Balance'}
                 </button>
               ) : balanceShown ? (
-                <BalanceCaption available={available} />
+                <BalanceCaption.Part available={available} />
               ) : null}
             </div>
           )}
@@ -1810,11 +1875,7 @@ export function TipBar({
       >
         <div
           ref={controlBox}
-          onPointerDownCapture={(event) => {
-            guardSelection(event)
-            if (!event.defaultPrevented) ink(event)
-          }}
-          onClickCapture={guardSelection}
+          {...slotPresses(tipFrom)}
           className="qt-read__control"
           data-taken={taken || undefined}
           // One place whose button a state change replaces ("Add money to
@@ -1840,14 +1901,7 @@ export function TipBar({
       ) : null}
       {walletTip && WalletTipSlot ? (
         // Not known yet who is here: its row alone.
-        <div
-          className="qt-read__wallet"
-          onPointerDownCapture={(event) => {
-            guardSelection(event)
-            if (!event.defaultPrevented) ink(event)
-          }}
-          onClickCapture={guardSelection}
-        >
+        <div className="qt-read__wallet" {...slotPresses(walletFrom)}>
           {cold === 'auto' ? null : (
             <WalletTipSlot
               article={article}

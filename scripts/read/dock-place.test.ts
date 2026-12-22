@@ -282,6 +282,22 @@ function scrollCycles(): boolean[] {
   return seen
 }
 
+/** The last input: a key, or a pointer (touch, mouse, pen). */
+const lastInput = (input: 'keyboard' | 'pointer') => {
+  watchInputModality()
+  document.dispatchEvent(
+    input === 'keyboard'
+      ? new KeyboardEvent('keydown', { key: 'Escape' })
+      : new Event('pointerdown')
+  )
+}
+/** Focus goes to a control in the article, out of the bar. */
+const focusOut = () => {
+  const link = document.createElement('button')
+  document.body.prepend(link)
+  link.focus()
+}
+
 describe('iOS Safari Page Zoom, device-measured', () => {
   for (const r of DEVICE_MEASURED)
     for (const first of ['shown', 'hidden'] as const)
@@ -747,6 +763,159 @@ describe('the dock holds still from a press to its result', () => {
   })
 })
 
+describe('a press in a pinned bar asks for it: its own changes may take two thirds until the reader reads on', () => {
+  /** The page is scrolled to `y`. */
+  const scrollTo = (y: number) => {
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: y })
+    window.dispatchEvent(new Event('scroll'))
+    frames()
+  }
+  const press = () => dock().querySelector<HTMLElement>('.qt-tip button')!
+  beforeEach(() => scrollTo(1000))
+  afterEach(() => {
+    lastInput('pointer')
+    scrollTo(0)
+  })
+
+  /** A reader's own bar with one button, 133 px, on a phone upright at 200%
+   * page zoom; with the amounts' row it is 193 px. */
+  const oneButton = (small = 357) => {
+    plain(small, 201)
+    start(133)
+    expect(inFlow()).toBe(false)
+  }
+
+  it('the amounts come after the press (money arrived): the bar stays where it is; with no press it is placed at the half', () => {
+    for (const small of [357, 377])
+      for (const pressed of [true, false]) {
+        oneButton(small)
+        if (pressed) press().click()
+        grow(193)
+        expect([small, pressed, inFlow()]).toEqual([small, pressed, !pressed])
+        stop?.()
+        observers.clear()
+      }
+  })
+
+  it('no further than two thirds, with 8rem of the view above it; past that it goes in the flow, and the press is over', () => {
+    oneButton()
+    press().click()
+    grow(229)
+    expect(inFlow()).toBe(false)
+    grow(230)
+    expect(inFlow()).toBe(true)
+    grow(193)
+    expect(inFlow()).toBe(true)
+    // A tall view: two thirds.
+    plain(600, 390, 133)
+    expect(inFlow()).toBe(false)
+    press().click()
+    grow(400)
+    expect(inFlow()).toBe(false)
+    grow(401)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('until the reader reads on by more than a screen, up or down', () => {
+    for (const away of [1, -1]) {
+      scrollTo(1000)
+      oneButton()
+      press().click()
+      grow(193)
+      scrollTo(1000 + away * 357)
+      expect(inFlow()).toBe(false)
+      scrollTo(1000 + away * 358)
+      expect(inFlow()).toBe(true)
+      stop?.()
+      observers.clear()
+    }
+  })
+
+  it('a later press counts from where the page is then', () => {
+    oneButton()
+    press().click()
+    grow(193)
+    scrollTo(1300)
+    press().click()
+    scrollTo(1600)
+    expect(inFlow()).toBe(false)
+    scrollTo(1658)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a new view is placed as a fresh load is', () => {
+    oneButton()
+    press().click()
+    grow(193)
+    expect(inFlow()).toBe(false)
+    plain(377, 201)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a press in a bar that sits in the flow does not pin it', () => {
+    plain(357, 201)
+    start(193)
+    expect(inFlow()).toBe(true)
+    press().click()
+    grow(200)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a new kind (a session found) after the press is placed at the half, at once', async () => {
+    plain(400)
+    dock().setAttribute('data-rests', '')
+    start(240)
+    press().click()
+    expect(inFlow()).toBe(false)
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
+  it('read on while a press is under way: placed when it ends', async () => {
+    oneButton()
+    press().click()
+    const tip = dock().querySelector('.qt-tip')!
+    tip.setAttribute('data-phase', 'sending')
+    await settle()
+    grow(193)
+    scrollTo(1400)
+    expect(inFlow()).toBe(false)
+    tip.setAttribute('data-phase', 'idle')
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a keyboard reader’s focus in the bar holds it, however tall it grows, until focus leaves', async () => {
+    oneButton()
+    lastInput('keyboard')
+    press().focus()
+    grow(300)
+    expect(inFlow()).toBe(false)
+    // Focus moves inside the bar, and the page scrolls: still held.
+    dock().querySelector<HTMLElement>('input')!.focus()
+    press().focus()
+    scrollTo(2000)
+    await settle()
+    await settle()
+    expect(inFlow()).toBe(false)
+    focusOut()
+    await settle()
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a new view decides through the keyboard hold too', () => {
+    oneButton()
+    lastInput('keyboard')
+    press().focus()
+    grow(193)
+    expect(inFlow()).toBe(false)
+    plain(377, 201)
+    expect(inFlow()).toBe(true)
+  })
+})
+
 describe('a field with the keyboard up holds the decision until the blur', () => {
   it('a dock that grows while a field has focus moves only at the blur, once, from the sizes then', async () => {
     vi.useFakeTimers()
@@ -1174,21 +1343,6 @@ describe('while the receipt or an end stands over a capped bar, only a new view 
     control.className = 'qt-tip qt-read__wallet-tip'
     dock().append(control)
   }
-  /** The last input: a key, or a pointer (touch, mouse, pen). */
-  const lastInput = (input: 'keyboard' | 'pointer') => {
-    watchInputModality()
-    document.dispatchEvent(
-      input === 'keyboard'
-        ? new KeyboardEvent('keydown', { key: 'Escape' })
-        : new Event('pointerdown')
-    )
-  }
-  /** Focus goes to a control in the article, out of the bar. */
-  const focusOut = () => {
-    const link = document.createElement('button')
-    document.body.prepend(link)
-    link.focus()
-  }
   // The last input is kept by the page, not the test: a pointer again.
   afterEach(() => lastInput('pointer'))
 
@@ -1449,5 +1603,173 @@ describe('a capped bar brings what it says into its own view, never moving the p
     expect(document.documentElement.style.getPropertyValue('--qt-dock-h')).toBe(
       '178px'
     )
+  })
+})
+
+describe('a note never takes the pinned bar over half of the screen', () => {
+  /** What is drawn: a row with no box when `shown` says no. */
+  const drawn = (el: Element, shown: () => boolean, height = () => 0) =>
+    Object.defineProperties(el, {
+      getClientRects: {
+        configurable: true,
+        value: () => (shown() ? [{ top: 0, bottom: height() }] : []),
+      },
+      offsetHeight: {
+        configurable: true,
+        get: () => (shown() ? height() : 0),
+      },
+    })
+  const tight = () => dock().hasAttribute('data-tight')
+  const tip = () => dock().querySelector<HTMLElement>('.qt-tip button')!
+
+  /** A bar in a small viewport of 568 (half is 284): `bar` px without its
+   * note, and with it `bar` and the note, or `alone` where the note has the
+   * bar to itself. The usual rows are not drawn then. */
+  const heights = { bar: 200, note: 0, alone: 0 }
+  const startBar = (bar: number) => {
+    plain(568, 320)
+    Object.assign(heights, { bar, note: 0, alone: 0 })
+    drawn(tip(), () => !tight())
+    drawn(dock(), () => true)
+    Object.defineProperty(dock(), 'offsetHeight', {
+      configurable: true,
+      get: () => (tight() ? heights.alone : heights.bar + heights.note),
+    })
+    stop = measureDock(dock(), () =>
+      document.querySelector<HTMLElement>('.qt-dock__origin')
+    )
+    frames()
+  }
+  /** The bar's box changed: its observer is called. */
+  const changed = () => {
+    dockPinned = dockInFlow = dockPinned + 1
+    frames()
+  }
+  /** An earlier tip's end over the bar, with its way on. */
+  const end = (note: number, alone: number) => {
+    const row = document.createElement('p')
+    row.className = 'qt-read__off'
+    drawn(
+      row,
+      () => true,
+      () => heights.note
+    )
+    dock().append(row)
+    const on = document.createElement('button')
+    on.className = 'qt-read__keep-on'
+    drawn(on, tight)
+    dock().append(on)
+    Object.assign(heights, { note, alone })
+    changed()
+    return { row, on }
+  }
+  const gone = (parts: { row: Element; on: Element }) => {
+    parts.row.remove()
+    parts.on.remove()
+    heights.note = 0
+    changed()
+  }
+
+  it('past half: the note has the bar to itself, pinned; the usual bar is back when it goes', () => {
+    startBar(200)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+    const parts = end(120, 260)
+    expect([tight(), placed()]).toEqual([true, 'pinned'])
+    gone(parts)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+  })
+
+  it('at half, to the pixel: the usual bar; one more: the note alone', () => {
+    startBar(200)
+    end(84, 180)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+    heights.note = 85
+    changed()
+    expect([tight(), placed()]).toEqual([true, 'pinned'])
+  })
+
+  it('on load, with the note there already: the same', () => {
+    plain(568, 320)
+    startBar(200)
+    stop!()
+    expect(tight()).toBe(false)
+    const row = document.createElement('p')
+    row.className = 'qt-read__off'
+    drawn(
+      row,
+      () => true,
+      () => heights.note
+    )
+    dock().append(row)
+    Object.assign(heights, { note: 120, alone: 260 })
+    stop = measureDock(dock(), () =>
+      document.querySelector<HTMLElement>('.qt-dock__origin')
+    )
+    frames()
+    expect([tight(), placed()]).toEqual([true, 'pinned'])
+  })
+
+  it('a bar that stands in the page without the note keeps its place and its usual form', () => {
+    startBar(300)
+    expect(placed()).toBe('flow')
+    end(120, 260)
+    expect([tight(), placed()]).toEqual([false, 'flow'])
+  })
+
+  it('past half even alone: pinned at half, scrolled inside, until it goes', () => {
+    startBar(200)
+    const parts = end(300, 320)
+    expect([tight(), placed()]).toEqual([true, 'capped 284, 284px'])
+    gone(parts)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+  })
+
+  it('a larger view has room for both: the usual bar', () => {
+    startBar(200)
+    end(120, 260)
+    plain(700, 320)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+  })
+
+  it('from a press to its result the bar keeps its form', () => {
+    startBar(200)
+    const parts = end(120, 260)
+    const press = dock().querySelector('.qt-tip')!
+    press.setAttribute('data-phase', 'sending')
+    heights.note = 10
+    changed()
+    expect(tight()).toBe(true)
+    press.setAttribute('data-phase', 'idle')
+    changed()
+    expect(tight()).toBe(false)
+    gone(parts)
+  })
+
+  it('focus on a row the note took goes to the note, to be read; its way on is the next stop', () => {
+    startBar(200)
+    tip().focus()
+    const { row, on } = end(120, 260)
+    expect(document.activeElement).toBe(row)
+    expect(row.tabIndex).toBe(-1)
+    expect(row.nextElementSibling).toBe(on)
+  })
+
+  it('focus in the article, or on a control that stays, is left alone', () => {
+    startBar(200)
+    focusOut()
+    const reading = document.activeElement
+    const parts = end(120, 260)
+    expect(document.activeElement).toBe(reading)
+    parts.on.focus()
+    changed()
+    expect(document.activeElement).toBe(parts.on)
+  })
+
+  it('the way back to the usual bar goes with the page', () => {
+    startBar(200)
+    end(120, 260)
+    stop!()
+    stop = null
+    expect(tight()).toBe(false)
   })
 })

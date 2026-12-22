@@ -6,6 +6,7 @@
  * state. `refreshChainConfig` reads the contract views through RPC simulation
  * and caches them in `chainConfig` (hourly cron).
  */
+import { needsAttention } from '../lib/sponsor/fundingQueue'
 import { ConvexError, v } from 'convex/values'
 import {
   Account,
@@ -45,8 +46,8 @@ import {
 const VIEW_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
 
 export const getChainConfig = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { health: v.optional(v.boolean()) },
+  handler: async (ctx, { health }) => {
     const chain = readChainEnv()
     const cached = await ctx.db
       .query('chainConfig')
@@ -72,6 +73,8 @@ export const getChainConfig = query({
       // Keys and settlement ready (`tabReadiness.ts`). One boolean: which
       // check failed is for operators only (`chain/tabReadiness`).
       tabReady: evaluateTabReadiness(process.env, cached).ready,
+      // Do not subscribe ordinary readers to changes in the work queue.
+      ...(health ? { needsAttention: await needsAttention(ctx) } : {}),
     }
   },
 })

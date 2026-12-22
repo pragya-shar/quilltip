@@ -229,7 +229,7 @@ describe('the Pocket words for a closing balance', () => {
 
   it('once unlocked with nothing of the reader’s own, says ending it sends nothing and costs a fee', () => {
     const FEE =
-      'Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee.'
+      'Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee.'
     // Practice money: a practice reader cannot add money, so it is not named.
     expect(
       closingWords(closing({ ready: true }), {

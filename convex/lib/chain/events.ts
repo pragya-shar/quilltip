@@ -6,6 +6,7 @@
  * by default, the remaining fields in a map keyed by field name.
  */
 import { StrKey, scValToNative, xdr } from '@stellar/stellar-sdk'
+import { FUNDING_APPLIED, fundingWireShape } from './fundingApplied'
 import { bytesToHex } from './ids'
 
 export type DecodedContractEvent = {
@@ -65,12 +66,15 @@ export function decodeRpcEvent(event: {
   try {
     const topicVals = event.topic.map((t) => xdr.ScVal.fromXdr(t, 'base64'))
     const topics = topicVals.map((t) => scValToNative(t))
+    const value = xdr.ScVal.fromXdr(event.value, 'base64')
+    if (topics[0] === FUNDING_APPLIED && !fundingWireShape(topicVals, value))
+      throw new Error('Invalid funding receipt shape')
     return {
       contractId: event.contractId || null,
       name:
         topicVals[0] && topicIsSymbol(topicVals[0]) ? String(topics[0]) : null,
       topics,
-      data: scValToNative(xdr.ScVal.fromXdr(event.value, 'base64')),
+      data: scValToNative(value),
     }
   } catch (error) {
     throw new EventDecodeError(

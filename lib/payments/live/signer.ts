@@ -62,6 +62,9 @@ export type DeviceReading = {
   /** This browser holds a granted key that passes the normal signing
    * readiness checks at the current ledger. */
   practiceKeyHere?: boolean
+  /** That key's id on chain (0 is one). Not always `keyId`, which can be a
+   * key of the reader's own. */
+  practiceKeyId?: number
   /** First ledger that will refuse a tip from this practice key. */
   practiceCutoffLedger?: number
 }
@@ -176,6 +179,7 @@ export function createSigner(readerAddress: string): Signer {
         return {
           ...deviceReading(view),
           practiceKeyHere: !!practiceKey,
+          practiceKeyId: practiceKey?.keyId,
           practiceCutoffLedger:
             practiceKey && acceptsUntilLedger(practiceKey.validUntilLedger),
         }

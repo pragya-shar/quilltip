@@ -44,6 +44,7 @@ import { usePracticeKeyRenewal } from '@/components/pocket/practiceRenewal'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import { fakePayments } from '@/lib/payments/fake'
 import { paymentsStore } from '@/lib/payments/store'
+import { paymentsActions } from '@/lib/payments/storeActions'
 import { BalanceSourceContext } from '@/shell/balance'
 import { A, B, tokenNames, writeToken } from './sessionToken'
 
@@ -72,7 +73,7 @@ afterAll(() => {
 function signIn(pair: string) {
   tokenNames(pair)
   paymentsStore.setAuth('signed-in')
-  paymentsStore.claim(pair)
+  paymentsActions.claim(pair)
 }
 
 function Probe(props: {
@@ -191,10 +192,12 @@ describe('the quiet practice key renewal from Balance', () => {
     vi.resetModules()
     const hook = await import('@/components/pocket/practiceRenewal')
     const { paymentsStore: store } = await import('@/lib/payments/store')
+    const { paymentsActions: actions } =
+      await import('@/lib/payments/storeActions')
     writeToken(A)
     store.readSession()
     store.setAuth('signed-in')
-    store.claim(A)
+    actions.claim(A)
     return hook.usePracticeKeyRenewal
   }
 
@@ -215,7 +218,7 @@ describe('Balance itself', () => {
   async function renderBalance(p: BalanceView['practice'], token = A) {
     tokenNames(token)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     const v = fakePayments('ready', { now: Date.now() })
     const balance = { ...v.balance, practice: p }
     await act(async () =>
@@ -269,7 +272,7 @@ describe('Balance itself', () => {
     // The figures are reader A's; the token names B, so they are not shown
     // and Balance gives the hook no reader: it stops before it loads the
     // renewal's code, so it never checks reader A's binding either.
-    const bound = vi.spyOn(paymentsStore, 'bound')
+    const bound = vi.spyOn(paymentsActions, 'bound')
     try {
       await renderBalance(practice(), B)
       expect(bound).not.toHaveBeenCalledWith(A)

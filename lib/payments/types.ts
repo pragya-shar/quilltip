@@ -5,6 +5,7 @@
  * the wallet kit or `lib/stellar` directly. Type-only imports, so this file
  * adds nothing to a bundle.
  */
+import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 
@@ -233,6 +234,10 @@ export type BalanceView = {
     /** One of the reader's money grants waits for Stellar testnet's index:
      * the daily gift is asked for again only once this turns false. */
     grantWaiting: boolean
+    /** Practice money again can be asked for from this phone now, and a
+     * press sends this back (`practice.grantDaily`). Absent: nothing to
+     * offer now, whatever the reason; it says nothing of a later one. */
+    refillFor?: string
   } | null
   limits: {
     perTip: Money
@@ -320,7 +325,7 @@ export type ActivityItem = {
   /** Accepted, not on chain, and older than settlement normally takes. */
   lagging: boolean
   /** A tip kept unsent through an account switch: it waits for its
-   * reader to send it (`paymentsStore.sendWaiting`). */
+   * reader to send it (`paymentsActions.sendWaiting`). */
   waiting?: true
   /** Signed and sent, with no answer yet past the first moments: its
    * outcome is not known until the server answers for its request id. */
@@ -459,6 +464,10 @@ export type PaymentsRuntime = {
   useTip(target: TipTarget, meta: TipMeta, id?: string): TipController
   useActivity(role: 'reader' | 'writer'): ActivityView
   useEarnings(): EarningsView
+  /** Practice money again for a passkey account
+   * (`hooks/payments/usePracticeAsk.ts`), for a fixture. Absent: the live
+   * ask. */
+  usePracticeAsk?(): RefillAsk | null
 }
 
 /** Shown on the optimistic activity row until the server answers. */

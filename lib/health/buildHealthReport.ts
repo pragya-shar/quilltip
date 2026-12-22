@@ -15,6 +15,7 @@ export type HealthReport = {
    * all; null when unknown. It does not change `status`.
    */
   tabReady: boolean | null
+  needsAttention: boolean | null
   checkedAt: string
 }
 
@@ -55,40 +56,40 @@ export async function checkBackend(
   }
 }
 
-/**
- * `tabReady` from the public `chain/config:getChainConfig` query: whether
- * tab tips can be offered (keys, settlement and the Tab's state). Null when
- * the backend does not answer or has no such field. Never a reason or a key.
- */
-export async function checkTabReady(
+// Fetch both signals once. Missing or unreadable fields stay unknown.
+export async function checkChainHealth(
   convexUrl: string | undefined,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 2_000
-): Promise<boolean | null> {
-  if (!convexUrl) return null
+) {
+  const unknown = { tabReady: null, needsAttention: null }
+  if (!convexUrl) return unknown
   try {
     const response = await fetchImpl(new URL('/api/query', convexUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         path: 'chain/config:getChainConfig',
-        args: {},
+        args: { health: true },
         format: 'json',
       }),
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),
     })
-    if (!response.ok) return null
+    if (!response.ok) return unknown
     const body = (await response.json()) as {
       status?: string
-      value?: { tabReady?: unknown }
+      value?: { tabReady?: unknown; needsAttention?: unknown }
     }
-    return body.status === 'success' &&
-      typeof body.value?.tabReady === 'boolean'
-      ? body.value.tabReady
-      : null
+    if (body.status !== 'success') return unknown
+    const signal = (value: unknown) =>
+      typeof value === 'boolean' ? value : null
+    return {
+      tabReady: signal(body.value?.tabReady),
+      needsAttention: signal(body.value?.needsAttention),
+    }
   } catch {
-    return null
+    return unknown
   }
 }
 
@@ -97,7 +98,7 @@ export function buildHealthReport(input: {
   network: string
   backend: BackendStatus
   convexUrl?: string
-  /** `checkTabReady`; does not change `status`. */
+  needsAttention?: boolean | null
   tabReady?: boolean | null
   now?: Date
 }): HealthReport {
@@ -109,6 +110,7 @@ export function buildHealthReport(input: {
     backend: input.backend,
     backendDeployment: backendDeployment(input.convexUrl),
     tabReady: input.tabReady ?? null,
+    needsAttention: input.needsAttention ?? null,
     checkedAt: (input.now ?? new Date()).toISOString(),
   }
 }

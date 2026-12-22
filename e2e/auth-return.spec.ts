@@ -1461,7 +1461,11 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     await page.keyboard.type('Written signed out. Then published.')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
-    await sheet.getByLabel('Name').fill('Noor Haddad')
+    const name = sheet.getByLabel('Name')
+    await expect(name).toBeVisible()
+    await stillPage(page)
+    await name.fill('Noor Haddad')
+    await expect(name).toHaveValue('Noor Haddad')
     await sheet.getByLabel('Your link').fill(handle)
     // Publish waits for the link's check, as the person does, and for the
     // sheet to stop moving.
@@ -1538,7 +1542,11 @@ test.describe('a newcomer publishes with one press, with real sign-up', () => {
     await page.keyboard.type('Written signed out. Kept for a press.')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
-    await sheet.getByLabel('Name').fill('Noor Haddad')
+    const name = sheet.getByLabel('Name')
+    await expect(name).toBeVisible()
+    await stillPage(page)
+    await name.fill('Noor Haddad')
+    await expect(name).toHaveValue('Noor Haddad')
     await sheet.getByLabel('Your link').fill(`noor_${stamp}`)
     // Publish waits for the link's check, as the person does, and for the
     // sheet to stop moving.

@@ -15,6 +15,7 @@ import { withdrawUnlock, type WithdrawUnlock } from '@/lib/payments/format'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
 import { withdrawAmount } from './withdrawAmount'
+import { feeShortWords } from './withdrawalFee'
 
 export { withdrawAmount }
 
@@ -137,13 +138,20 @@ export function withdrawRefusalWords(code: string): string {
  * What a stopped step says in the withdraw sheet, and what the reader can
  * do next. Declining in the wallet is the reader's choice (`null`: the
  * sheet returns to the review with one neutral line). A request that the
- * network refused or that ran out of time never says money moved.
+ * network refused or that ran out of time never says money moved. `ends`:
+ * nothing of the reader's own is left, so the request only ends it.
  */
 export function withdrawFailureView(
   failure: StepFailure,
-  now?: number
+  now?: number,
+  ends = false
 ): FailureView | null {
   switch (failure.kind) {
+    case 'fee-short':
+      return {
+        body: feeShortWords(ends ? 'end' : 'balance', failure),
+        action: 'try-again',
+      }
     case 'failed':
       return {
         body: 'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',

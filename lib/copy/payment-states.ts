@@ -660,8 +660,8 @@ export const NOTICE_COPY = {
     title: 'Not enough XLM in your wallet',
     detail:
       needed && available
-        ? `This needs ${needed} plus a small network fee. Your wallet can spend ${available}.`
-        : 'Add test XLM to your wallet or choose a smaller amount. The network fee is small but not zero.',
+        ? `This needs ${needed} plus a network fee. Your wallet can spend ${available}.`
+        : 'Add test XLM to your wallet or choose a smaller amount. The network fee comes on top.',
   }),
   insufficientTab: (available?: string): CopyBlock => ({
     title: 'Not enough in your tab',
@@ -718,7 +718,7 @@ export const NOTICE_COPY = {
   settlementDelayedWriter: {
     title: 'Taking longer than usual',
     detail:
-      'Tips sent to you are recorded, and Quilltip is still trying to pay them out. You do not need to do anything.',
+      'Some tips sent to you are recorded, but not paid out yet. You do not need to do anything.',
   },
   /** Shared with components/tipping/TipsUnavailableNote. */
   tipsUnavailable: TIPS_UNAVAILABLE_COPY,

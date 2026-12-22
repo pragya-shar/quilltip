@@ -27,6 +27,9 @@
  *   ?two-here         this browser holds a second, older live approval
  *   ?limit=<xlm>      this device's quick-tips limit (default 50)
  *   ?used=<xlm>       how much of it this device has tipped (default 12)
+ *   ?fee=<stroops>    what Stellar testnet asks for a withdrawal, its start
+ *                     or its end (`window.__wallet.fee`), stopped when it
+ *                     is more than `spendable`, if that is given
  *
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
  * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
@@ -171,6 +174,11 @@ declare global {
     __wallet: {
       next: Next
       log: Log
+      /** What the network asks for taking money out, in stroops; null: its
+       * usual fee. The writer's withdrawal (`claim.ts`) reads it too. */
+      fee: string | null
+      /** What the wallet can spend after its reserve; null: not read. */
+      spendable: string | null
       /** Lets Quilltip answer the earliest link whose proof it holds
        * (`answer-held`). */
       answerLink: () => void
@@ -233,6 +241,8 @@ const heldLinks: Array<() => void> = []
 let heldConnect: ((how: 'connect' | 'decline' | 'fail') => void) | null = null
 window.__wallet = {
   next: 'approve',
+  fee: params.get('fee'),
+  spendable: params.has('spendable') ? xlm(params.get('spendable'), 0) : null,
   answerLink: () => heldLinks.shift()?.(),
   answerConnect: (how) => {
     heldConnect?.(how)
@@ -248,6 +258,16 @@ window.__wallet = {
     forgotten: [],
     woken: 0,
   },
+}
+
+/** What a withdrawal costs now, stopped as the live services stop it when
+ * the wallet cannot pay it. */
+export function withdrawalFee(usual: string): PreparedRequest['fee'] {
+  const { fee, spendable } = window.__wallet
+  const stroops = fee ?? usual
+  if (spendable !== null && BigInt(spendable) < BigInt(stroops))
+    throw new StepError({ kind: 'fee-short', feeStroops: stroops, spendable })
+  return { stroops, paidBy: 'wallet' }
 }
 
 const now = () => Date.now()
@@ -745,7 +765,7 @@ export const emulatedServices: AddMoneyServices = {
         amount: '0',
         key: null,
         clock: ledger,
-        fee: { stroops: '143210', paidBy: 'wallet' },
+        fee: withdrawalFee('143210'),
         maxTime: Math.floor(now() / 1000) + 300,
         payload: {
           kind: 'tx',
@@ -768,7 +788,7 @@ export const emulatedServices: AddMoneyServices = {
         amount: '0',
         key: null,
         clock: ledger,
-        fee: { stroops: '187654', paidBy: 'wallet' },
+        fee: withdrawalFee('187654'),
         maxTime: Math.floor(now() / 1000) + 300,
         // The hash it is sent under, as live (the signed copy matches it).
         payload: { kind: 'tx', xdr: 'withdraw', hash: 'tx-withdraw' },

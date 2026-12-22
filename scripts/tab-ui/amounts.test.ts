@@ -45,6 +45,25 @@ describe('walletFundsFromAccount', () => {
       })
     ).toEqual({ balance: xlm(100), reserve: xlm(4), spendable: xlm(96) })
   })
+  it('counts sponsored entries as Stellar does: not for the account that has a sponsor, and for the one that sponsors', () => {
+    const account = {
+      balance: xlm(10),
+      numSubEntries: 3,
+      numSponsoring: 0,
+      numSponsored: 0,
+      sellingLiabilities: '0',
+      baseReserve: '5000000',
+    }
+    const spendable = (o: Partial<typeof account>) =>
+      walletFundsFromAccount({ ...account, ...o }).spendable
+    // (2 + 3) × 0.5 XLM is its own to keep.
+    expect(spendable({})).toBe('75000000')
+    // Another account keeps the reserve of all three, and of the account.
+    expect(spendable({ numSponsored: 3 })).toBe('90000000')
+    expect(spendable({ numSponsored: 5 })).toBe(xlm(10))
+    // It keeps the reserve of two entries of another account.
+    expect(spendable({ numSponsoring: 2 })).toBe('65000000')
+  })
   it('never goes below zero', () => {
     expect(
       walletFundsFromAccount({

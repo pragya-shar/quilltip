@@ -20,6 +20,7 @@ import {
   type SignedSubmit,
 } from '../../lib/payments/outbox'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { tokenNames } from './sessionToken'
@@ -273,7 +274,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -310,7 +311,7 @@ describe('entries that change while a question is on its way', () => {
       once = true
       createOutbox().update('x-1', { submit: voucherOf('x-1') })
     }
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
     await mountEngine()
     await vi.waitFor(() => expect(control()?.ready).toBe(true), {
       timeout: 3000,
@@ -336,7 +337,7 @@ describe('entries that change while a question is on its way', () => {
       true
     )
     otherTabHolds('x-1')
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
     await mountEngine()
     await vi.waitFor(() => expect(control()?.ready).toBe(true), {
       timeout: 3000,

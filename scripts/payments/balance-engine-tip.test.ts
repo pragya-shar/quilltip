@@ -21,6 +21,7 @@ import {
   viewsOf,
 } from '../../lib/payments/runtime'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipController, TipTarget } from '../../lib/payments/types'
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
@@ -240,7 +241,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -273,7 +274,7 @@ describe('an article that is not registered on chain', () => {
   it('is not tippable before any press, and a tap sends nothing', async () => {
     start()
     answers.overrides.set('balance:tipContext', NOT_REGISTERED)
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mountEngine()
     const tip = await decided('control')
     expect(tip.unavailable).toBe('not-tippable')
@@ -288,7 +289,7 @@ describe('an article that is not registered on chain', () => {
       ...(answers.of('balance:session', fake.user) as object),
       status: 'none',
     })
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mountEngine()
     expect((await decided('control')).unavailable).toBe('not-tippable')
   })
@@ -305,7 +306,7 @@ describe('an article that is not registered on chain', () => {
       defaultTipCents: 100,
       priceUsd: 0.127328,
     })
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mountEngine()
     const tip = await decided('control')
     expect(tip.unavailable).toBe('not-tippable')
@@ -315,7 +316,7 @@ describe('an article that is not registered on chain', () => {
   it('turns the control on when registration arrives, with no reload and nothing sent', async () => {
     start()
     answers.overrides.set('balance:tipContext', NOT_REGISTERED)
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mountEngine()
     expect((await decided('control')).unavailable).toBe('not-tippable')
     // The live query answers again once the article is registered.
@@ -350,13 +351,13 @@ describe('PaymentsEngine tip()', () => {
   it('names the target each controller sends for, and follows a new one', async () => {
     start()
     const first = line('Line A', 0)
-    paymentsStore.register('control', { target: first, meta })
+    paymentsActions.register('control', { target: first, meta })
     await mountEngine()
     expect((await readyTip('control')).target).toEqual(first)
     // The control's line changes: the next controller says so.
     const second = line('Line B', 20)
     await act(async () =>
-      paymentsStore.register('control', { target: second, meta })
+      paymentsActions.register('control', { target: second, meta })
     )
     await vi.waitFor(
       () => expect(paymentsStore.get().tips.control?.target).toEqual(second),
@@ -366,7 +367,7 @@ describe('PaymentsEngine tip()', () => {
 
   it('sends one tip for two calls in the same tick', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mountEngine()
     const tip = await readyTip('control')
     await act(async () => {
@@ -399,7 +400,7 @@ describe('PaymentsEngine tip()', () => {
       ...base,
       tokens: base.tokens.map((t) => ({ ...t, contractId: token })),
     })
-    paymentsStore.register('control', {
+    paymentsActions.register('control', {
       target: line('Line A', 0),
       meta: { ...meta, payTo: 'GWRITER' },
     })
@@ -437,7 +438,7 @@ describe('PaymentsEngine tip()', () => {
 
   it('sends nothing for a call while the tip is sending', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mountEngine()
     // Waited for outside `act`, which holds React updates until it ends.
     const tip = await readyTip('control')
@@ -453,7 +454,7 @@ describe('PaymentsEngine tip()', () => {
 
   it('says Offline for a press while offline, and is ready again online; nothing is sent', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mountEngine()
     const tip = await readyTip('control')
     const setOnline = async (online: boolean) => {
@@ -489,13 +490,13 @@ describe('PaymentsEngine tip()', () => {
     start()
     const lineA = line('Line A', 0)
     const lineB = line('Line B', 40)
-    paymentsStore.register('control', { target: lineA, meta })
+    paymentsActions.register('control', { target: lineA, meta })
     // Pressed while the engine is not there yet: queued.
     await shellController('control').tip()
     const pressed = paymentsStore.get().queuedTaps.control!
     expect(pressed.target).toEqual(lineA)
     // The reader selects line B before the engine loads.
-    paymentsStore.register('control', { target: lineB, meta })
+    paymentsActions.register('control', { target: lineB, meta })
 
     await mountEngine()
     await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
@@ -521,7 +522,7 @@ describe('PaymentsEngine tip()', () => {
       ...session,
       limits: { ...session.limits, perTipCents: 50 },
     })
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await shellController('control').tip()
     expect(paymentsStore.get().queuedTaps.control?.cents).toBe(100)
 
@@ -550,7 +551,7 @@ describe('PaymentsEngine tip()', () => {
         acceptedTodayCents: 500,
       },
     })
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await shellController('control').tip()
 
     await mountEngine()
@@ -665,7 +666,7 @@ describe('a device whose approval cannot be checked yet', () => {
     answers.overrides.set('balance:session', { ...base, ledger: null })
     await mountEngine()
     const id = 'control'
-    paymentsStore.register(id, { target: line('A checked line.', 0), meta })
+    paymentsActions.register(id, { target: line('A checked line.', 0), meta })
     await vi.waitFor(
       () => {
         const s = paymentsStore.get()

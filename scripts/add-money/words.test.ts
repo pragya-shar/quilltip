@@ -124,15 +124,15 @@ describe('the line for a reader with no wallet', () => {
 describe('the fee and the signing line', () => {
   it('shows the fee in exact Lumens, to match the wallet, and dollars to the cent', () => {
     expect(feeRow('953987', 1.21)).toBe(
-      '0.0953987 XLM (≈ $0.01), paid by your wallet'
+      '0.0953987 XLM (≈\u00a0$0.01), paid by your wallet'
     )
     expect(feeRow('4213', 0.0054)).toBe(
-      '0.0004213 XLM (≈ $0.00), paid by your wallet'
+      '0.0004213 XLM (less than $0.01), paid by your wallet'
     )
     expect(feeRow('4213', null)).toBe('0.0004213 XLM, paid by your wallet')
     // A passkey account's fee is paid by Quilltip's sponsor.
     expect(feeRow('1364691', 1.7, 'quilltip')).toBe(
-      '0.1364691 XLM (≈ $0.02), paid by Quilltip'
+      '0.1364691 XLM (≈\u00a0$0.02), paid by Quilltip'
     )
   })
 
@@ -141,7 +141,7 @@ describe('the fee and the signing line', () => {
       '0.0953987 lumens, about 1 cent, paid by your wallet'
     )
     expect(feeSpoken('4213', 'wallet', 0.0054)).toBe(
-      '0.0004213 lumens, about 0 cents, paid by your wallet'
+      '0.0004213 lumens, less than 1 cent, paid by your wallet'
     )
     expect(feeSpoken('1364691', 'quilltip', 1.7)).toBe(
       '0.1364691 lumens, about 2 cents, paid by Quilltip'

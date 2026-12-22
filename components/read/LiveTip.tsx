@@ -24,7 +24,14 @@ import { targetKey } from '@/lib/payments/target'
 import { paymentsStore } from '@/lib/payments/store'
 import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
-import { dockAddMoney, type DockAddMoney } from '@/lib/pocket/addMoneyWay'
+import {
+  ADD_MONEY_LATER,
+  dockAddMoney,
+  type DockAddMoney,
+} from '@/lib/pocket/addMoneyWay'
+import { dockRefillOf } from '@/lib/pocket/practiceRefill'
+import { usePracticeRefill } from '@/lib/pocket/usePracticeRefill'
+import { usePracticeAsk } from '@/hooks/payments/usePracticeAsk'
 import { devicePressOf, KIND_WAIT_MS } from './practicePress'
 import { earlierWords } from './earlierWords'
 import { useDayLimit } from './dayLimit'
@@ -102,8 +109,10 @@ export type LiveTipValue = {
   /**
    * The way forward when no amount fits (`dockAddMoney`): the add-money
    * sheet, or a line for an account that cannot add money (a passkey
-   * account, which no wallet can fund, or only practice money); null until
-   * the account kind is known. Absent: an account a wallet funds.
+   * account, which no wallet can fund, or only practice money), or, where
+   * the server offers it, practice money again (`DockRefill`: one press, no
+   * sheet); null until the account kind is known. Absent: an account a
+   * wallet funds.
    */
   addMoney?: DockAddMoney
   /**
@@ -132,6 +141,8 @@ export type LiveTipValue = {
    * not ended here, or its end is not known.
    */
   heldEnd?: string | null
+  /** The reader moved on from it. */
+  onHeldEndRead?: () => void
   /**
    * The lines this reader has paid for on this article (accepted or
    * settled tips), for the marks of a later visit. Undefined until the
@@ -254,15 +265,17 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     line: target.kind === 'passage' ? target.passage : null,
     amountCents: tip.amount?.cents ?? null,
   }
+  const holdTrack = useHeldChoice({
+    recent,
+    choice,
+    idle: tip.state.phase === 'idle',
+    session,
+    own: usedByThisPage,
+    shown: sentByThisPage,
+  })
+  const onHeldEndRead = holdTrack.endRead
   const held = heldShown(
-    useHeldChoice({
-      recent,
-      choice,
-      idle: tip.state.phase === 'idle',
-      session,
-      own: usedByThisPage,
-      shown: sentByThisPage,
-    }),
+    holdTrack,
     tip.amount ? sentWords(short(tip.amount), article.writer.firstName) : null
   )
   const { face: heldFace, said: heldSaid, end: heldEnd } = held
@@ -331,8 +344,28 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     : shownHold === 'no' && checked?.kind === deviceKind
       ? checked.cause
       : null
+  // Practice money again, in the slot where the add-money line would
+  // stand: one press asks, and when the balance covers the tip the bar
+  // draws its tip button there, for the same line and amount.
+  const ask = usePracticeAsk()
+  const refill = usePracticeRefill(balance, passkey, ask, true)
+  const refillSlot = refill.view ? dockRefillOf(refill.view) : null
+  const refillState = refillSlot?.state
+  const refillSaid = refillSlot?.line
+  const refillPress = refill.press
   useEffect(() => {
-    const addMoney = dockAddMoney(balance, passkey)
+    const way = dockAddMoney(balance, passkey)
+    const addMoney: DockAddMoney =
+      refillState && way !== 'add' && way !== null
+        ? {
+            refill: {
+              state: refillState,
+              line: refillSaid,
+              fine: ADD_MONEY_LATER,
+              onPress: refillPress,
+            },
+          }
+        : way
     onLive({
       tip,
       balance,
@@ -358,6 +391,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       earlier: earlierWords,
       heldChoice,
       heldEnd,
+      onHeldEndRead,
       tippedLines,
       sent: (amount, writer) => sentWords(short(amount), writer),
       ways: heldWays,
@@ -372,10 +406,14 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     keyCause,
     passkey,
     kindLate,
+    refillState,
+    refillSaid,
+    refillPress,
     onLive,
     article.writer.firstName,
     heldChoice,
     heldEnd,
+    onHeldEndRead,
     refusedForOwn,
     tippedLines,
   ])

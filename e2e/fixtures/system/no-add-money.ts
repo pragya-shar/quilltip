@@ -13,6 +13,10 @@ export function liveDeps(): never {
   throw new Error('Add money is not part of the Today fixture.')
 }
 
+export function assembleWithFee(): never {
+  throw new Error('Add money is not part of the Today fixture.')
+}
+
 export function asStep(error: unknown): unknown {
   return error
 }

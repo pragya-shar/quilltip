@@ -244,7 +244,7 @@ export function EarningsSection({
       {ready ? (
         <p className="qt-pocket__plain">
           {earnings.lagging
-            ? 'Some tips are taking longer than usual. They stay On its way until they arrive.'
+            ? 'Some tips are taking longer than usual and are not paid out yet.'
             : 'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'}
         </p>
       ) : null}

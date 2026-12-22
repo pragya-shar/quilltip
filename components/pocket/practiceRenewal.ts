@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { paymentsStore } from '@/lib/payments/store'
+import { paymentsActions } from '@/lib/payments/storeActions'
 import type { BalanceView } from '@/lib/pocket/types'
 
 /** The renewal's code, only with the first tip on: the switch is a build
@@ -54,7 +54,7 @@ export function usePracticeKeyRenewal(
     void loadRenewal()
       .then((m) => {
         // The token may name another reader by now: then this asks nothing.
-        if (paymentsStore.bound(owner))
+        if (paymentsActions.bound(owner))
           m.renewPracticeKeyQuietly(Date.now(), owner)
       })
       .catch(() => {

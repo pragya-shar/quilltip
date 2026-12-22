@@ -51,6 +51,7 @@ import {
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { withdrawalMoney } from '@/lib/pocket/withdrawal'
+import { feeOverWords, withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
 import { EARNINGS_PAID_IN_XLM, EARNINGS_WITHDRAW_LEAD } from '../copy'
 import { AwayBody, type Here } from './AwayBody'
 import { Rows } from './Rows'
@@ -582,7 +583,8 @@ export function ClaimFlow({
     )
   } else if (step.at === 'review') {
     const { prepared, amount } = step
-    const feeOver = BigInt(prepared.fee.stroops) >= BigInt(amount)
+    const highFee = withdrawalFeeWords('earnings', prepared.fee)
+    const feeOver = feeOverWords(prepared.fee, amount)
     body = (
       <div className="qt-add__step">
         <p className="qt-add__lead">{EARNINGS_WITHDRAW_LEAD}</p>
@@ -604,16 +606,13 @@ export function ClaimFlow({
             },
           ]}
         />
+        {highFee ? <p className="qt-add__body">{highFee}</p> : null}
         <p className="qt-add__fine">
           Withdraws everything that has arrived, as Stellar testnet counts it
           now.
         </p>
         <p className="qt-add__fine">{EARNINGS_PAID_IN_XLM}</p>
-        {feeOver ? (
-          <p className="qt-add__fine">
-            The network fee is as much as this amount or more.
-          </p>
-        ) : null}
+        {feeOver ? <p className="qt-add__fine">{feeOver}</p> : null}
         <p className="qt-add__body">
           Your wallet asks you to approve it on {network}. Quilltip never holds
           your wallet’s keys.

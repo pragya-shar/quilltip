@@ -19,6 +19,7 @@ import {
   type SignedSubmit,
 } from '../../lib/payments/outbox'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { tokenNames } from './sessionToken'
@@ -220,7 +221,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -233,7 +234,7 @@ describe('a tip renamed by a fresh prepare, its answer lost', () => {
   it('the control that pressed it ends when the server answers for the new id', async () => {
     start()
     fake.renameFirst = true
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
     await mountEngine()
     await vi.waitFor(
       () => expect(paymentsStore.get().tips.control?.ready).toBe(true),

@@ -6,10 +6,12 @@ import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 import type { DockAddMoney } from '@/lib/pocket/addMoneyWay'
+import { REFILL_LABEL } from '@/lib/pocket/practiceRefill'
 import type { BalanceView, Money } from '@/hooks/read/payments'
 import { amountWithin } from './amountWithin'
 import type { ChosenLine } from './LineEngine'
 import type { LiveTipValue } from './LiveTip'
+import { OffRow, type OffRowProps } from './OffRow'
 import type { IslandArticle } from './readModel'
 import type { ReadRefusal } from './refusalWords'
 import { NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
@@ -62,6 +64,8 @@ function offSaid(
   const said = pauseMet ? words?.atPress : paused ? words?.before : null
   return said && figure ? `${said} ${words!.figure}` : (said ?? null)
 }
+
+const offRow = (props: OffRowProps) => <OffRow {...props} />
 
 /** The choices for a browser that cannot hold a protected key. */
 function openNoKeyChoices(
@@ -188,12 +192,50 @@ function funds({
         {amount ? `Add money to tip ${amount}` : 'Add money'}
       </Button>
     )
+  if (addMoney && 'refill' in addMoney) {
+    // Practice money again (`DockRefill`). One button for the offer and
+    // the ask: busy while it asks, still in the tab order, and a second
+    // press sends nothing. Any answer that is not the money itself is one
+    // line in the button's place; the line can take focus, so focus that
+    // was on the button goes to it (`watchFocusSlot`), and from it to the
+    // button that comes next: this one again where a press may ask again,
+    // or the tip button once the balance covers the tip.
+    const { state, line, onPress } = addMoney.refill
+    if (state === 'offer' || state === 'asking')
+      return (
+        <Button
+          className="qt-read__refill"
+          variant="primary"
+          block
+          loading={state === 'asking'}
+          onClick={onPress}
+        >
+          {REFILL_LABEL}
+        </Button>
+      )
+    return (
+      <p
+        className="qt-read__dock-line"
+        role="status"
+        tabIndex={-1}
+        data-focus-main=""
+        data-refill={state}
+      >
+        {line}
+      </p>
+    )
+  }
   // An account that cannot add money: no way to add money that would lead
   // nowhere, one line that is true for it. While the account kind is not
   // known, an empty line: nothing that may turn into another control, and
-  // the control's box keeps its height.
+  // the control's box keeps its height. The line can take focus from a
+  // press that went by itself (an offer of practice money that ended).
   return (
-    <p className="qt-read__dock-line" aria-busy={!addMoney}>
+    <p
+      className="qt-read__dock-line"
+      aria-busy={!addMoney}
+      {...(addMoney ? { tabIndex: -1, 'data-focus-main': '' } : null)}
+    >
       {addMoney?.line}
     </p>
   )
@@ -202,6 +244,7 @@ function funds({
 export const heldWays = {
   amountWithin,
   offSaid,
+  offRow,
   openAddMoney,
   openQuickTips,
   openNoKeyChoices,

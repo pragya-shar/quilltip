@@ -9,4 +9,8 @@
     overflow-wrap: anywhere;
     text-wrap: pretty;
   }
+  /* A note with the bar to itself (read.css): a title is whole or not said. */
+  .qt-read__dock[data-tight] .qt-read__peek-title {
+    display: none;
+  }
 }

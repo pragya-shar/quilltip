@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react'
 import type { ThanksView } from '@/lib/payments/thanks'
 import type { ClaimServices } from './claim'
 import { liveSource } from './liveSource'
+import type { RefillAsk } from './practiceRefill'
 import type { SentStart } from './sentStart'
 import type { ActivityView, BalanceView, EarningsView } from './types'
 import type { Withdrawal } from './useWithdrawal'
@@ -64,6 +65,11 @@ export type PocketSource = {
   /** Whether this account is a passkey account, which no wallet can fund:
    * null until known. Absent: a wallet account. */
   usePasskeyAccount?(): boolean | null
+  /** Practice money again for a passkey account
+   * (`lib/pocket/practiceRefill.ts`): the ask. Whether there is one to ask
+   * for is the balance's word (`practice.refillFor`). Null where the money
+   * layer cannot ask. Absent: never offered. */
+  usePracticeAsk?(): RefillAsk | null
   /** A start of the balance's withdrawal this tab sent, which the balance
    * read does not show yet (./sentStart). Absent: none. */
   useSentStart?(balance: BalanceView): SentStart

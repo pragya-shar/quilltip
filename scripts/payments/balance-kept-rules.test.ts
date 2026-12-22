@@ -15,6 +15,7 @@ import {
   type QueueSigner,
 } from '../../lib/payments/send-queue'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import { readerItemsOf, sendingItemOf } from '../../lib/payments/views'
 import { rowWords } from '../../components/pocket/copy'
 import { NO_ANSWER_MS, OUTBOX_MAX_AGE_MS } from '../../lib/payments/outbox'
@@ -199,23 +200,23 @@ describe('the queue never waits for a lock another tab holds', () => {
 describe('a waiting tip’s Send', () => {
   it('records the pair the token names at the press', () => {
     tokenNames(A)
-    paymentsStore.sendWaiting('w-1')
+    paymentsActions.sendWaiting('w-1')
     expect(paymentsStore.get().waitingSends).toEqual([
       { requestId: 'w-1', pair: A },
     ])
     // A second press of the same tip is one Send.
-    paymentsStore.sendWaiting('w-1')
+    paymentsActions.sendWaiting('w-1')
     expect(paymentsStore.get().waitingSends).toHaveLength(1)
   })
 
   it('goes with everything of a reader: sign-out, and another pair', () => {
     tokenNames(A)
-    paymentsStore.sendWaiting('w-1')
+    paymentsActions.sendWaiting('w-1')
     paymentsStore.setAuth('signed-out')
     expect(paymentsStore.get().waitingSends).toEqual([])
     tokenNames(A)
-    paymentsStore.claim(A)
-    paymentsStore.sendWaiting('w-2')
+    paymentsActions.claim(A)
+    paymentsActions.sendWaiting('w-2')
     tokenNames(A_AGAIN)
     expect(paymentsStore.get().waitingSends).toEqual([])
   })
