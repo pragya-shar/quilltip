@@ -217,7 +217,14 @@ function kitOperation(
     case 'tab-close':
       return { operation: { flow: 'tab-close' }, snapshot }
     case 'tab-withdraw':
-      return { operation: { flow: 'tab-withdraw' }, snapshot }
+      return {
+        operation: {
+          flow: 'tab-withdraw',
+          succeeded:
+            running.sent && running.hash !== null && running.poll === 'SUCCESS',
+        },
+        snapshot,
+      }
     case 'collect':
       // Collected earnings rise when the indexer applies `Claimed`; read as
       // a balance that must rise above its value when the claim started.
@@ -811,7 +818,11 @@ export function useTabOperation(ctx: TabOperationContext) {
         declined: running.declined,
       },
       failure: running.failure,
-      retryAllowed: !running.final,
+      // A timeout does not say whether the withdrawal went through. Once the
+      // tab is no longer closing there is nothing to send again.
+      retryAllowed:
+        !running.final &&
+        !(request.flow === 'tab-withdraw' && snapshot?.status === 'OPEN'),
       txHash: running.hash,
       amount:
         request.flow === 'tab-open' || request.flow === 'tab-top-up'

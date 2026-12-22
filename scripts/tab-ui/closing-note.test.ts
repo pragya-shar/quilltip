@@ -41,16 +41,16 @@ describe('closing tab balance note', () => {
     )
   })
 
-  it('with nothing of the reader’s own, names no Withdraw', () => {
+  it('with no known money of the reader’s own, names no Withdraw', () => {
     expect(
-      TAB_BALANCE.closingFreeNote('Monday 30 November', false, false, true)
+      TAB_BALANCE.closingFreeNote('Monday 30 November', false, false, false)
     ).toBe(
       'Unlocks around Monday 30 November. Quick tips are off while your tab closes.'
     )
-    expect(TAB_BALANCE.closingFreeNote(null, false, true, true)).toBe(
+    expect(TAB_BALANCE.closingFreeNote(null, false, true, false)).toBe(
       'Unlocks soon. Quick tips are off while your tab closes.'
     )
-    expect(TAB_BALANCE.closingFreeNote(null, true, false, true)).toBe(
+    expect(TAB_BALANCE.closingFreeNote(null, true, false, false)).toBe(
       'Unlocked.'
     )
   })

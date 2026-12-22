@@ -66,7 +66,7 @@ const EXPECT: Record<string, string | RegExp> = {
   'wallet-funded': 'Settling',
   'wallet-zero': 'Settling',
   'wallet-short-tab-loading': 'Loading your tips…',
-  'home-withdraw-ready': 'Your balance is ready to withdraw',
+  'home-withdraw-ready': 'Your withdrawal is ready',
   'home-withdraw-ready-both': 'In your balance',
   'home-withdraw-ready-practice': 'In your balance',
   'home-closed': 'Your tab is closed',
@@ -1183,7 +1183,26 @@ test('withdraws once the unlock ledger has passed', async ({ page }) => {
   await open(page, 'home-withdraw-ready')
   await page.getByRole('button', { name: /^Withdraw / }).click()
   await expect(visibleText(page, 'Withdrawal complete')).toBeVisible()
+  await expect(
+    visibleText(page, 'Your wallet shows what was sent to it.')
+  ).toBeVisible()
   await shot(page, 'withdraw-confirmed')
+})
+
+test('a withdrawal that leaves practice money in the tab is complete too', async ({
+  page,
+}) => {
+  await open(page, 'home-withdraw-ready-both')
+  await page.getByRole('button', { name: 'Withdraw 7 XLM' }).click()
+  await expect(visibleText(page, 'Withdrawal complete')).toBeVisible()
+  await expect(
+    visibleText(page, 'Your wallet shows what was sent to it.')
+  ).toBeVisible()
+  await expect(visibleText(page, 'Your tab is closed')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: /^(Withdraw|Try again)/ })
+  ).toHaveCount(0)
+  await shot(page, 'withdraw-confirmed-practice')
 })
 
 // --- Collect -----------------------------------------------------------------

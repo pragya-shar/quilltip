@@ -273,7 +273,7 @@ export function TabHome() {
                   ready: status.ready,
                   overdue: status.overdue,
                   practiceStays: withdrawal?.stays !== '0',
-                  nothingOwn: withdrawal?.amount === '0',
+                  own: withdrawal !== null && withdrawal.amount !== '0',
                 }
               : null
           }

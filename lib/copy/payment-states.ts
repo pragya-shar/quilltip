@@ -190,7 +190,9 @@ export const FLOW_COPY: Record<PaymentFlow, CopyBlock> = {
   },
   'tab-withdraw': {
     title: 'Withdrawal complete',
-    detail: 'Your tab balance is back in your wallet.',
+    // The contract may have paid less than the button said, or nothing: tips
+    // sent before the close settle first.
+    detail: 'Your wallet shows what was sent to it.',
   },
   collect: {
     title: 'Earnings collected',
@@ -732,8 +734,14 @@ export const NOTICE_COPY = {
       'Your tab is closing. Tips you already sent settle first, and quick tips are off. Adding funds before then cancels the withdrawal.',
   }),
   withdrawalReady: {
-    title: 'Your balance is ready to withdraw',
-    detail: 'The waiting period is over. Withdraw to move it to your wallet.',
+    title: 'Your withdrawal is ready',
+    detail:
+      'The waiting period is over. The money you added can now go to your wallet.',
+  },
+  /** With no amount: whether any of it is the reader's own is not known. */
+  withdrawalReadyNoAmount: {
+    title: 'Your withdrawal is ready',
+    detail: 'The waiting period is over.',
   },
   closeTabWarning: {
     title: 'Before you close your tab',

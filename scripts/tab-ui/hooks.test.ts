@@ -35,6 +35,7 @@ import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
 import { useTabOperation } from '../../hooks/tab/useTabOperation'
 import { useTabTip } from '../../hooks/tab/useTabTip'
 import { FAILURE_COPY } from '../../lib/copy/payment-states'
+import { deriveProgress } from '../../lib/payments/ui-state'
 import { TAB_KEYS } from '../../lib/copy/tab'
 import {
   createLocalLedger,
@@ -858,6 +859,112 @@ describe('useTabOperation', () => {
     }
     emit(world)
     expect(out.op!.applied).toBe(true)
+  })
+
+  /** A tab whose withdrawal can be made, and as each end leaves it. */
+  const unlocked = (): MyTab => ({
+    ...openTab('120000000'),
+    gift: '50000000',
+    status: 'CLOSING',
+    withdrawUnlockLedger: LEDGER - 1,
+  })
+  const practiceLeft = (): MyTab => ({
+    ...openTab('50000000'),
+    gift: '50000000',
+  })
+  const shownPhase = (op: Op) =>
+    op.view.kind === 'progress' ? deriveProgress(op.view.source).phase : null
+  const retryAllowed = (op: Op) =>
+    op.view.kind === 'progress' && op.view.retryAllowed
+
+  /** Withdraws on this page, or finds a withdrawal sent before a reload. */
+  const withdrawing = async (how: 'here' | 'after a reload', world: World) => {
+    if (how === 'after a reload')
+      writePendingOperation({
+        flow: 'tab-withdraw',
+        reader: READER,
+        hash: 'bb'.repeat(32),
+        maxTime: Math.floor(Date.now() / 1000) + 300,
+        startedAt: Date.now(),
+      })
+    const services = makeServices(world, createSessionKeyStore(db))
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    if (how === 'here')
+      await act(async () => {
+        await out.op!.start({ flow: 'tab-withdraw' })
+      })
+    await until(
+      () =>
+        out.op?.view.kind === 'progress' &&
+        'poll' in out.op.view.source &&
+        out.op.view.source.poll === (world.poll ?? 'SUCCESS')
+    )
+    return out as { op: Op }
+  }
+
+  for (const how of ['here', 'after a reload'] as const) {
+    const sends = how === 'here' ? ['withdraw'] : []
+
+    for (const [left, after] of [
+      ['practice money left', practiceLeft],
+      ['nothing left', () => ({ ...openTab('0'), status: 'CLOSED' as const })],
+    ] as const)
+      it(`a withdrawal sent ${how}, ${left}: done once the tab is no longer closing`, async () => {
+        const world = newWorld(unlocked())
+        const out = await withdrawing(how, world)
+        // The network took it, and the read is still behind.
+        expect(shownPhase(out.op)).toBe('checking')
+        expect(out.op.applied).toBe(false)
+        world.tab = after()
+        emit(world)
+        expect(shownPhase(out.op)).toBe('confirmed')
+        expect(out.op.applied).toBe(true)
+        expect(world.calls).toEqual(sends)
+      })
+
+    for (const [poll, phase] of [
+      ['FAILED', 'failed'],
+      ['TIMEOUT', 'expired'],
+    ] as const)
+      it(`a withdrawal sent ${how} that ${phase}: never done on a tab opened again by a deposit elsewhere`, async () => {
+        const world = newWorld(unlocked())
+        world.poll = poll
+        const out = await withdrawing(how, world)
+        expect(retryAllowed(out.op)).toBe(true)
+        world.tab = practiceLeft()
+        emit(world)
+        expect(shownPhase(out.op)).toBe(phase)
+        expect(out.op.applied).toBe(false)
+        // Nothing to send again, and nothing sent by itself.
+        expect(retryAllowed(out.op)).toBe(false)
+        expect(world.calls).toEqual(sends)
+      })
+  }
+
+  it('the closed page never says that money went to the wallet: the withdrawal can have sent nothing', async () => {
+    const world = newWorld(unlocked())
+    writePendingOperation({
+      flow: 'tab-withdraw',
+      reader: READER,
+      hash: 'bb'.repeat(32),
+      maxTime: Math.floor(Date.now() / 1000) + 300,
+      startedAt: Date.now(),
+    })
+    render(
+      makeServices(world, createSessionKeyStore(db)),
+      createElement(TabHome)
+    )
+    await until(() => world.calls.length === 0 && !!container.textContent)
+    // The last tips used all of it while the tab closed.
+    world.tab = { ...openTab('0'), status: 'CLOSED' }
+    emit(world)
+    await until(() => !!container.textContent?.includes('Withdrawal complete'))
+    const said = container.textContent!.replace(/\s+/g, ' ')
+    expect(said).toContain('Your tab is closed')
+    expect(said).toContain('Open a tab again to tip without a wallet prompt.')
+    expect(said).toContain('Your wallet shows what was sent to it.')
+    expect(said).not.toMatch(/went back|back in your wallet|your balance/i)
   })
 
   it('when the device key cannot be made: no key, nothing sent, the key state with Try again (#764)', async () => {

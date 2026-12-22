@@ -20,8 +20,8 @@ export function TabBalance({
     overdue: boolean
     /** Practice money stays in the tab, or may (`tabWithdrawal`). */
     practiceStays: boolean
-    /** Nothing in the tab goes to the wallet. */
-    nothingOwn: boolean
+    /** Money of the reader's own is known to be in the tab. */
+    own: boolean
   } | null
 }) {
   return (
@@ -50,7 +50,7 @@ export function TabBalance({
                     closing.unlocksAround,
                     closing.ready,
                     closing.overdue,
-                    closing.nothingOwn
+                    closing.own
                   )
                 : TAB_BALANCE.freeNote}
             </span>

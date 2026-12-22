@@ -10,6 +10,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { TabBalance } from '../../components/tab/TabBalance'
 import { TabCloseSection } from '../../components/tab/TabCloseSection'
 import { TabHome } from '../../components/tab/TabHome'
+import { TabOperationProgress } from '../../components/tab/TabOperationProgress'
+import { FLOW_COPY } from '../../lib/copy/payment-states'
 import { tabStatusView, tabWithdrawal } from '../../lib/tab-ui/tab-status'
 import type { ChainConfigView, MyTab } from '../../lib/tab-ui/types'
 
@@ -93,6 +95,10 @@ describe('an unlocked withdrawal', () => {
     )
     expect(buttons(both)).toEqual(['Withdraw 7 XLM'])
     expect(both.textContent).toContain('Ready to withdraw')
+    expect(both.textContent).toContain('Your withdrawal is ready')
+    expect(both.textContent).toContain(
+      'The waiting period is over. The money you added can now go to your wallet.'
+    )
     const own = section(
       tabWithdrawal({ confirmedBalance: units(12), gift: '0' })
     )
@@ -103,6 +109,8 @@ describe('an unlocked withdrawal', () => {
     const el = section(tabWithdrawal({ confirmedBalance: units(12) }))
     expect(buttons(el)).toEqual(['Withdraw'])
     expect(el.textContent).not.toContain('12')
+    expect(el.textContent).toContain('The waiting period is over.')
+    expect(el.textContent).not.toContain('money you added')
   })
 
   it('with practice money alone, offers nothing here and names Pocket', () => {
@@ -133,8 +141,45 @@ describe('an unlocked withdrawal', () => {
   })
 })
 
+describe('after a withdrawal', () => {
+  it('names no amount and no money that came back: a late tip may have used it', () => {
+    expect(FLOW_COPY['tab-withdraw']).toEqual({
+      title: 'Withdrawal complete',
+      detail: 'Your wallet shows what was sent to it.',
+    })
+    const el = words(
+      renderToStaticMarkup(
+        createElement(TabOperationProgress, {
+          view: {
+            kind: 'progress',
+            flow: 'tab-withdraw',
+            source: {
+              tabOperation: { flow: 'tab-withdraw', succeeded: true },
+              tab: { status: 'OPEN', confirmedBalance: units(5), keys: [] },
+              sent: true,
+              poll: 'SUCCESS',
+            },
+            failure: null,
+            txHash: 'ab'.repeat(32),
+            amount: null,
+            cancelledWithdrawal: false,
+            startedByUser: false,
+            retryAllowed: false,
+          },
+          onRetry: () => {},
+          onDone: () => {},
+        })
+      )
+    )
+    expect(el.textContent).toContain('Withdrawal complete')
+    expect(el.textContent).toContain('Your wallet shows what was sent to it.')
+    expect(el.textContent).not.toContain('XLM')
+    expect(el.textContent).not.toContain('back in your wallet')
+  })
+})
+
 describe('the figure of a closing tab', () => {
-  const figure = (practiceStays: boolean, nothingOwn = false) =>
+  const figure = (practiceStays: boolean, own = true) =>
     words(
       renderToStaticMarkup(
         createElement(TabBalance, {
@@ -144,7 +189,7 @@ describe('the figure of a closing tab', () => {
             ready: true,
             overdue: false,
             practiceStays,
-            nothingOwn,
+            own,
           },
         })
       )
@@ -158,7 +203,7 @@ describe('the figure of a closing tab', () => {
 
   it('names Withdraw only when there is something to withdraw', () => {
     expect(figure(true)).toContain('Choose Withdraw')
-    expect(figure(true, true)).not.toContain('Withdraw')
+    expect(figure(true, false)).not.toContain('Withdraw')
   })
 })
 
@@ -217,6 +262,7 @@ describe('the page of a closing tab', () => {
     expect(buttons(el)).toContain('Withdraw')
     expect(el.textContent).toContain('In your balance')
     expect(el.textContent).not.toContain('Comes back to you')
+    expect(el.textContent).not.toContain('money you added')
   })
 
   it('with practice money alone, never names a Withdraw to choose', () => {

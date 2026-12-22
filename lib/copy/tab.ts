@@ -24,25 +24,25 @@ export const TAB_BALANCE = {
   closingFreePractice: 'In your balance',
   /**
    * Under the closing figure: when it unlocks and what the reader does then
-   * (#671). The date is an estimate from ledger times. With nothing of the
-   * reader's own in the tab there is no Withdraw to choose.
+   * (#671). The date is an estimate from ledger times. It names Withdraw only
+   * when money of the reader's own is known to be in the tab.
    */
   closingFreeNote: (
     date: string | null,
     ready: boolean,
     overdue = false,
-    nothingOwn = false
+    own = true
   ) => {
     if (ready)
-      return nothingOwn
-        ? `${TAB_CLOSE.unlocked}.`
-        : `${TAB_CLOSE.unlocked}. Choose Withdraw to get back the money you added.`
+      return own
+        ? `${TAB_CLOSE.unlocked}. Choose Withdraw to get back the money you added.`
+        : `${TAB_CLOSE.unlocked}.`
     const when = overdue ? TAB_CLOSE.unlocksSoon : TAB_CLOSE.unlocks(date)
     const next = overdue ? 'Check back' : 'Come back then'
     const off = 'Quick tips are off while your tab closes.'
-    return nothingOwn
-      ? `${when}. ${off}`
-      : `${when}. ${next} and choose Withdraw to get back the money you added. ${off}`
+    return own
+      ? `${when}. ${next} and choose Withdraw to get back the money you added. ${off}`
+      : `${when}. ${off}`
   },
   settling: 'Settling',
   settlingNote: 'Tips sent, not settled on chain yet.',
@@ -59,8 +59,9 @@ export const TAB_EMPTY = {
   openingDetail:
     'Stellar testnet is confirming your deposit and this device’s key. This page updates by itself when it is done. There is nothing else to do.',
   closedTitle: 'Your tab is closed',
-  closedDetail:
-    'Your balance went back to your wallet. Open a tab again to tip without a wallet prompt.',
+  // Closed proves that no money is left, not that any was sent: the last
+  // tips can use it all while the tab closes.
+  closedDetail: 'Open a tab again to tip without a wallet prompt.',
 } as const
 
 export const TAB_ACTIONS = {
