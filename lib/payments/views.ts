@@ -252,8 +252,8 @@ export function balanceViewOf(input: {
   practiceKeyHere?: boolean
   /** The practice key this browser holds, while `practiceKeyHere`. */
   practiceKeyId?: number
-  /** This browser's keys were read against the ledger, it can keep one, and
-   * none of them is a working practice key. */
+  /** This browser's keys were read against the ledger, none of them is a
+   * working practice key, and it says it can make one. */
   practiceKeyMissing?: boolean
   /** The other devices' live keys; none given while not known. */
   otherKeys?: BalanceView['otherKeys']
