@@ -1,6 +1,6 @@
 import { Button } from '@/system/components/Button'
 import { Spinner } from '@/system/components/Spinner'
-import type { SentBefore } from '@/hooks/addMoney/useSentBefore'
+import type { SentBefore } from '@/hooks/addMoney/useSentRequest'
 import { SIGNED_OUT_UNSENT, SIGN_IN_FOR_BALANCE } from '../copy'
 import { SignInBody } from './SignInBody'
 

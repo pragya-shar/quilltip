@@ -52,7 +52,10 @@ import {
   whyLine,
 } from '@/lib/addMoney/words'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
-import { useSentBefore } from '@/hooks/addMoney/useSentBefore'
+import {
+  useSentRequest,
+  type SentBefore,
+} from '@/hooks/addMoney/useSentRequest'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
@@ -118,6 +121,8 @@ export function QuickTipsFlow({
   const left = useRef(false)
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
+  // Whether a request left this browser: said once nobody is signed in.
+  const { sent, sending } = useSentRequest()
   const made = useRef(false)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
@@ -152,14 +157,15 @@ export function QuickTipsFlow({
 
   // Focus follows a change of state; on opening it stays on the title.
   const nobody = nobodyHere(reading)
-  const sent = useSentBefore(
+  const sentBefore: SentBefore =
     step.at === 'setting-up'
       ? step.polled === 'SUCCESS'
         ? 'confirmed'
         : 'waiting'
-      : 'other'
-  )
-  useStepFocus(nobody ? `signed-out-${sent}` : step.at, message)
+      : sent.current
+        ? 'ended'
+        : 'no'
+  useStepFocus(nobody ? `signed-out-${sentBefore}` : step.at, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -348,7 +354,9 @@ export function QuickTipsFlow({
             sender: prepared.reader,
             late: false,
           })
-          const hash = await submitFor(services, signed, prepared)
+          const hash = await sending(() =>
+            submitFor(services, signed, prepared)
+          )
           const result = await services.poll(
             hash,
             prepared.maxTime,
@@ -368,7 +376,7 @@ export function QuickTipsFlow({
           fail(asFailure(error))
         })
     },
-    [services, fail, restart]
+    [services, fail, restart, sending]
   )
 
   const onPrimary = () => {
@@ -425,7 +433,7 @@ export function QuickTipsFlow({
   }
 
   let body: ReactNode = null
-  if (nobody) body = <SignedOutBody sent={sent} close={close} />
+  if (nobody) body = <SignedOutBody sent={sentBefore} close={close} />
   else if (step.at === 'checking') {
     body = (
       <p className="qt-add__body qt-add__status" role="status">

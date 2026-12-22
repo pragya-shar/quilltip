@@ -378,6 +378,30 @@ export function oneReaderCases(sheet: Sheet) {
         expect(log.sent).toEqual(['request 1'])
       })
 
+    if (!sheet.ends) {
+      it('refused before it is sent, then signed out: nothing was sent, and it says so', async () => {
+        await open(sheet, () => ({
+          submit: async () => {
+            const { StepError } = await import('@/lib/addMoney/services')
+            throw new StepError({ kind: 'failed' })
+          },
+        }))
+        await press(sheet.confirm)
+        await until(() => expect(button('Try again')).toBeDefined())
+        await read(NOBODY)
+        await saysSignedOut(SIGNED_OUT_UNSENT)
+      })
+
+      it('refused by the network as it is sent, then signed out: it does not say that nothing was sent', async () => {
+        await open(sheet, () => ({ poll: async () => 'FAILED' as const }))
+        await press(sheet.confirm)
+        await until(() => expect(button('Try again')).toBeDefined())
+        expect(log.sent).toEqual(['request 1'])
+        await read(NOBODY)
+        await saysSignedOut(sheet.unknown ?? SIGN_IN_FOR_BALANCE)
+      })
+    }
+
     it('opened signed out: a way to sign in, and it goes on once someone is here', async () => {
       await open(sheet, undefined, true)
       await saysSignedOut(sheet.signedOut ?? SIGNED_OUT_UNSENT)
