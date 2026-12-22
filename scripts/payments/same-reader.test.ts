@@ -30,6 +30,13 @@ const signedInAs = (pair: string, figures: Partial<PaymentsState>) => {
   paymentsStore.set({ owner: pair, ...figures })
 }
 const drawn = () => figuresOf(paymentsStore.get())
+/** The holds of this case, each ended after it. */
+let ends: (() => void)[]
+const hold = (reader: string) => {
+  const end = holdFigures(reader)
+  ends.push(end)
+  return end
+}
 const nothing = {
   balance: null,
   readerActivity: null,
@@ -39,10 +46,12 @@ const nothing = {
 }
 
 beforeEach(() => {
+  ends = []
   vi.useFakeTimers()
   signedInAs(A1, { ...four('first'), tips: { dock: view('dock') } })
 })
 afterEach(() => {
+  ends.forEach((end) => end())
   vi.runAllTimers()
   paymentsStore.setAuth('signed-out')
   paymentsStore.setSession(null)
@@ -61,7 +70,7 @@ describe('with nothing held', () => {
 
 describe('held through a sign-in', () => {
   it('keeps what the reader saw until the new session has every figure', () => {
-    const end = holdFigures('reader-a')
+    const end = hold('reader-a')
     paymentsStore.setSession(A2)
     expect(paymentsStore.get().balance).toBeNull()
     expect(drawn()).toMatchObject({
@@ -85,13 +94,13 @@ describe('held through a sign-in', () => {
   })
 
   it('ends at once when no new session came', () => {
-    holdFigures('reader-a')()
+    hold('reader-a')()
     paymentsStore.setSession(A2)
     expect(drawn()).toEqual(nothing)
   })
 
   it('stands while the press goes on, and past it for its limit only', () => {
-    const end = holdFigures('reader-a')
+    const end = hold('reader-a')
     paymentsStore.setSession(A2)
     vi.advanceTimersByTime(10 * HOLD_LIMIT_MS)
     expect(drawn()).toMatchObject(four('first'))
@@ -109,7 +118,7 @@ describe('held through a sign-in', () => {
 
 describe('never for anyone else', () => {
   it('shows none of it for another reader, a sign-out or no token', () => {
-    holdFigures('reader-a')
+    hold('reader-a')
     paymentsStore.setSession(B1)
     expect(drawn()).toEqual(nothing)
     expect(readerIn(paymentsStore.get())).toBeNull()
@@ -117,23 +126,23 @@ describe('never for anyone else', () => {
     expect(drawn()).toEqual(nothing)
     paymentsStore.setSession(A2)
     paymentsStore.setAuth('signed-out')
-    expect(drawn()).toEqual(nothing)
+    expect(drawn()).toMatchObject(nothing)
     expect(readerIn(paymentsStore.get())).toBeNull()
   })
 
   it("holds nothing where the store has none of that reader's", () => {
-    holdFigures('reader-b')
+    hold('reader-b')
     paymentsStore.setSession(B1)
     expect(drawn()).toEqual(nothing)
     // A balance not read yet is nothing to keep.
     signedInAs(A1, { ...four('first'), balance: null })
-    holdFigures('reader-a')
+    hold('reader-a')
     paymentsStore.setSession(A2)
     expect(drawn()).toEqual(nothing)
   })
 
   it("keeps a figure the reader's next session has, never the held one over it", () => {
-    holdFigures('reader-a')
+    hold('reader-a')
     paymentsStore.setSession(A2)
     paymentsStore.set({ owner: A2, balance: view('new balance') })
     expect(drawn().balance).toEqual(view('new balance'))

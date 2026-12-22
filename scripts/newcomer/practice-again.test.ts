@@ -35,6 +35,8 @@ let gift: () => Promise<RefillAnswer>
 let prompt: () => Promise<{ account: string; user: string | null }>
 let ready: () => Promise<'here' | 'refused' | 'no-answer'>
 let passkey: () => Promise<string | null>
+/** The presses this case drew: each listens to the page until it ends. */
+let ends: (() => void)[]
 
 const services = () =>
   ({
@@ -69,6 +71,7 @@ const see = (state: 'visible' | 'hidden') => {
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW })
   calls = []
+  ends = []
   tap = true
   gift = () => Promise.resolve({ ok: true, ready: true })
   prompt = () => Promise.resolve({ account: 'cred', user: READER })
@@ -83,14 +86,27 @@ beforeEach(() => {
   installNewcomerServices(services())
   localStorage.clear()
 })
-afterEach(() => {
+afterEach(async () => {
+  ends.forEach((end) => end())
+  await settle()
   installNewcomerServices(null)
   vi.useRealTimers()
 })
 
+function draw(o = offer(), reader = READER) {
+  let ended = false
+  const stop = warmAgain(page, reader, o)
+  const end = () => {
+    if (!ended) stop()
+    ended = true
+  }
+  ends.push(end)
+  return end
+}
+
 /** The offer drawn, with its challenge asked for and here. */
 async function drawn(o = offer()) {
-  const end = warmAgain(page, READER, o)
+  const end = draw(o)
   await settle()
   await settle()
   return end
@@ -321,7 +337,7 @@ describe('while the press is drawn', () => {
     const first = await drawn()
     calls = []
     first()
-    const second = warmAgain(page, READER, offer(null, 'two'))
+    const second = draw(offer(null, 'two'))
     await settle()
     expect(calls).not.toContain('rest')
     second()
@@ -340,7 +356,7 @@ it('another reader starts afresh: their own passkey, their own sign-in', async (
   calls = []
   passkey = () => Promise.resolve('other-cred')
   prompt = () => Promise.resolve({ account: 'other-cred', user: 'reader-b' })
-  warmAgain(page, 'reader-b', offer())
+  draw(offer(), 'reader-b')
   await settle()
   await settle()
   calls = []

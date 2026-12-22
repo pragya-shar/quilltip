@@ -18,7 +18,13 @@ const backend = vi.hoisted(() => ({
   signIn: () => Promise.resolve({ signingIn: true }),
 }))
 vi.mock('convex/react', () => ({ useConvex: () => backend.client }))
-vi.mock('@/hooks/auth/useSignIn', () => ({ useSignIn: () => backend.signIn }))
+vi.mock('@/hooks/auth/useSignIn', () => ({
+  useSignIn: () => {
+    // As the app's own: its provider is there only with a client.
+    if (!backend.client) throw new Error('no auth provider')
+    return backend.signIn
+  },
+}))
 
 import {
   PRACTICE_ASK_LIMIT_MS,
@@ -142,8 +148,10 @@ describe('whose ask it is', () => {
     expect(ask).toBeNull()
   })
 
-  it('none with no backend client', async () => {
+  it('none on a page with no backend client, and no sign-in is looked for', async () => {
+    await act(async () => root.unmount())
     backend.client = null
+    root = createRoot(document.createElement('div'))
     await act(async () => root.render(h(Probe)))
     expect(ask).toBeNull()
   })

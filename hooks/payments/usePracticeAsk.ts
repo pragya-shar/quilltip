@@ -50,11 +50,18 @@ function codeOf(error: unknown): string | null {
  * session of theirs, which that passkey's sign-in makes.
  */
 export function usePracticeAsk(): RefillAsk | null {
-  // A fixture's runtime answers in the server's place; the runtime is the
-  // same one for the life of the tree, so the hook called does not change.
-  const useAsk = usePaymentsRuntime().usePracticeAsk ?? useLivePracticeAsk
+  // A fixture's runtime answers in the server's place. The runtime and the
+  // client are the same ones for the life of the tree, so the hook called
+  // does not change.
+  const client = useConvex()
+  const useAsk =
+    usePaymentsRuntime().usePracticeAsk ??
+    (client ? useLivePracticeAsk : useNone)
   return useAsk()
 }
+
+/** No backend client: no sign-in to call either. */
+const useNone = () => null
 
 function useLivePracticeAsk(): RefillAsk | null {
   const client = useConvex()
@@ -65,7 +72,7 @@ function useLivePracticeAsk(): RefillAsk | null {
     () => null
   )
   return useMemo<RefillAsk | null>(() => {
-    if (!client || !reader) return null
+    if (!reader) return null
     const raise = (refillFor: string) => {
       let late: ReturnType<typeof setTimeout>
       const asked: Promise<RefillAnswer> = client

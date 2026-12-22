@@ -24,6 +24,7 @@ let root: Root
 let now: TipController
 let draws: number
 let session: string | null
+let ends: (() => void)[]
 const engines = vi.fn()
 
 function Control() {
@@ -72,6 +73,8 @@ const newSession = () =>
     paymentsStore.setSession(A2)
   })
 const press = () => act(() => now.tip())
+/** The press keeps the reader's figures until it ends. */
+const hold = () => act(() => void ends.push(holdFigures('reader-a')))
 const queued = () => paymentsStore.get().queuedTaps
 
 beforeEach(() => {
@@ -79,6 +82,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   engines.mockReset()
   draws = 0
+  ends = []
   session = A1
   vi.spyOn(paymentsStore, 'readSession').mockImplementation(() =>
     paymentsStore.setSession(session)
@@ -87,6 +91,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  ends.forEach((end) => end())
   vi.runAllTimers()
   paymentsStore.setAuth('signed-out')
   paymentsStore.setSession(null)
@@ -98,7 +103,7 @@ describe('a tip button held through a new session', () => {
   it("is the engine's own while its session stands", async () => {
     const controller = own()
     draw(controller)
-    act(() => void holdFigures('reader-a'))
+    hold()
     expect(now).toBe(controller)
     await press()
     expect(engines).toHaveBeenCalledTimes(1)
@@ -107,7 +112,7 @@ describe('a tip button held through a new session', () => {
 
   it('looks as it did, and keeps one press for the new session with the amount on it', async () => {
     draw(own())
-    act(() => void holdFigures('reader-a'))
+    hold()
     newSession()
     expect(now).toMatchObject({
       state: { phase: 'idle' },
@@ -136,7 +141,7 @@ describe('a tip button held through a new session', () => {
 
   it('says nothing was sent when no engine came in time', async () => {
     draw(own())
-    act(() => void holdFigures('reader-a'))
+    hold()
     newSession()
     await press()
     act(() => void vi.advanceTimersByTime(TAP_WAIT_MS))
@@ -153,7 +158,7 @@ describe('a tip button held through a new session', () => {
     'takes no press while a tip is %s, as before',
     async (_, state) => {
       draw(own({ state }))
-      act(() => void holdFigures('reader-a'))
+      hold()
       newSession()
       expect(now.state).toEqual(state)
       await press()
@@ -163,7 +168,7 @@ describe('a tip button held through a new session', () => {
 
   it('takes none with no amount on it', async () => {
     draw(own({ amount: null, blocked: 'balance' }))
-    act(() => void holdFigures('reader-a'))
+    hold()
     newSession()
     expect(now.blocked).toBe('balance')
     await press()
