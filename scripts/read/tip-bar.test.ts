@@ -27,6 +27,7 @@ const reading = vi.hoisted(() => ({
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar, type SentTip } from '@/components/read/TipBar'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
@@ -711,8 +712,20 @@ describe('an earlier tip for the same choice ends', () => {
     return idle
   }
 
+  /** The button came back by itself under the finger: a press at once
+   * sends nothing, one press after the moment sends one tip. */
+  const pressWhenHeld = (tip: TipController) => {
+    press()
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+    press()
+    expect(tip.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
+    press()
+    expect(tip.tip).toHaveBeenCalledTimes(1)
+  }
+
   it.each(['accepted', 'settled'])(
-    '%s: the button reads Sent with the amount and takes no press, the bar says so once, and the usual button returns after 3 s with the sentence standing',
+    '%s: the button reads Sent with the amount and takes no press, the bar says so once, and the usual button returns after 3 s with the sentence standing, and takes a press a moment later',
     (state) => {
       const idle = held()
       button().focus()
@@ -733,8 +746,7 @@ describe('an earlier tip for the same choice ends', () => {
       expect(button().textContent).toBe('Tip this line $1')
       expect(document.activeElement).toBe(button())
       expect(endRow()).toBe('Your earlier tip was sent.')
-      press()
-      expect(idle.tip).toHaveBeenCalledTimes(1)
+      pressWhenHeld(idle)
       // The press starts a tip: the sentence goes.
       show(
         {},
@@ -901,7 +913,7 @@ describe('an earlier tip for the same choice ends', () => {
     expect(button().textContent).toBe('Tip this line $1')
   })
 
-  it('failed: the usual button is back in the same render and takes the press, never Sent, and nothing is said about a charge', () => {
+  it('failed: the usual button is back in the same render and takes a press a moment later, never Sent, and nothing is said about a charge', () => {
     const idle = held()
     show({ recent: [earlier({ state: 'failed' })] })
     // No clock has moved.
@@ -910,8 +922,7 @@ describe('an earlier tip for the same choice ends', () => {
     expect(endRow()).toBe('Your earlier tip did not complete.')
     expect(barSaid()).toBe('Your earlier tip did not complete.')
     expect(host.textContent).not.toContain('charged')
-    press()
-    expect(idle.tip).toHaveBeenCalledTimes(1)
+    pressWhenHeld(idle)
   })
 
   it('the sentence goes when the reader chooses another amount, and does not come back', () => {
@@ -992,8 +1003,7 @@ describe('an earlier tip for the same choice ends', () => {
     expect(endRow()).toBe('Your tip did not complete.')
     expect(barSaid()).toBe('Your tip did not complete.')
     expect(host.textContent).not.toContain('charged')
-    press()
-    expect(idle.tip).toHaveBeenCalledTimes(1)
+    pressWhenHeld(idle)
     show({ recent: [earlier({ requestId: 'again', state: 'pending' })] })
     show({ own: ['earlier', 'again'] })
     expect(status()).toBe('Checking your tip for this.')

@@ -837,7 +837,7 @@ for (const recent of ['pending', 'refreshable']) {
   })
 }
 
-test('an earlier tip for the same choice that failed: the usual button at once, the bar says it did not complete, and a press is a new tip', async ({
+test('an earlier tip for the same choice that failed: the usual button at once, the bar says it did not complete, and a press a moment later is a new tip', async ({
   page,
 }) => {
   await open(page, '&recent=pending')
@@ -853,6 +853,7 @@ test('an earlier tip for the same choice that failed: the usual button at once, 
   await expect(end).toHaveText('Your earlier tip did not complete.')
   await expect(dock).not.toContainText('Sent')
   await expect(dock).not.toContainText('charged')
+  await tipTakesAPress(page)
   await press(page, tipButton(page))
   await expect(receiptIn(page).getByRole('heading')).toHaveText(
     'Sent $1 to Tomás Reyes'

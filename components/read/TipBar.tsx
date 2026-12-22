@@ -1331,19 +1331,33 @@ export function TipBar({
   // page does. Never on the first draw: a first tap there is a tip.
   // So does each tip button, the wallet's too, when a price pause ends by
   // itself: its sentence goes, and the buttons move to where it was.
+  // And so does the tip button that read as an earlier tip ("Checking this
+  // tip", "Sent"), when that ends by itself: for the same amount and line.
+  // Another amount or line is the reader's own choice, and its tip is ready
+  // at once. (A new line and what is known of it can come in two commits:
+  // `aligned`.)
   const pausing = paused || pauseMet
+  const reads = checking || !!live?.heldChoice
+  const choice = `${tip.amount?.cents} ${passage?.startOffset} ${passage?.endOffset}`
   const tipStood = useRef(tipDrawn)
   const pauseStood = useRef(pausing)
+  const readFor = useRef<string | null>(null)
   const tipFrom = useRef(0)
   const walletFrom = useRef(0)
   useLayoutEffect(() => {
     const from = performance.now() + SELF_CLOSE_HOLD_MS
     const over = pauseStood.current && !pausing
     if (over) walletFrom.current = from
-    if (over || (tipDrawn && !tipStood.current)) tipFrom.current = from
+    if (
+      over ||
+      (tipDrawn && !tipStood.current) ||
+      (!reads && readFor.current === choice)
+    )
+      tipFrom.current = from
     tipStood.current = tipDrawn
     pauseStood.current = pausing
-  }, [tipDrawn, pausing])
+    if (aligned) readFor.current = reads ? choice : null
+  }, [tipDrawn, pausing, reads, choice, aligned])
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
   const slotPresses = (from: { current: number }) => {
