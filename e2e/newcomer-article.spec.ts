@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { networkQuiet } from './helpers/networkQuiet'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // The article's own tip bar, built with the first-tip path and the wallet
@@ -339,7 +340,7 @@ async function signedOut(
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  await page.waitForLoadState('networkidle')
+  await networkQuiet(page)
   await expect(who(page)).toHaveText(WHOLE)
   if (!resting) await openBar(page)
 }
@@ -2160,7 +2161,7 @@ test('a phone at 200% page zoom, 201 by 357: on the writer’s page the bar is p
   await expect(
     page.getByRole('heading', { level: 1, name: 'Tomás Reyes' })
   ).toBeVisible()
-  await page.waitForLoadState('networkidle')
+  await networkQuiet(page)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
   await expect(rest(page)).toBeHidden()
   await heldStill(page)
