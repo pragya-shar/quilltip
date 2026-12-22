@@ -1,6 +1,5 @@
-import { useLayoutEffect, useRef } from 'react'
 import { Button } from '@/system/components/Button'
-import { slotControl } from '@/system/focusSlot'
+import { useFocusHome } from './focusHome'
 
 /**
  * The way on from a note that has the tip bar to itself (`data-tight`,
@@ -10,19 +9,7 @@ import { slotControl } from '@/system/focusSlot'
  * Loaded with the notes, never with the page.
  */
 export function KeepReading({ onPress }: { onPress: () => void }) {
-  const button = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
-  useLayoutEffect(() => {
-    const own = button.current
-    return () => {
-      if (!own || document.activeElement !== own) return
-      const dock = own.closest('.qt-read__dock')
-      // The usual rows first, so there is a place for it.
-      dock?.removeAttribute('data-tight')
-      slotControl(dock?.querySelector('[data-focus-slot]'))?.focus({
-        preventScroll: true,
-      })
-    }
-  }, [])
+  const button = useFocusHome<HTMLButtonElement & HTMLAnchorElement>()
   return (
     <Button
       ref={button}

@@ -1316,16 +1316,38 @@ export function TipBar({
   // From that commit the button takes no press for a moment, as after a
   // sheet that closes by itself (the press guard's rule 6); the rest of the
   // page does. Never on the first draw: a first tap there is a tip.
+  // So does each tip button, the wallet's too, when a price pause ends by
+  // itself: its sentence goes, and the buttons move to where it was.
+  const pausing = paused || pauseMet
   const tipStood = useRef(tipDrawn)
+  const pauseStood = useRef(pausing)
   const tipFrom = useRef(0)
+  const walletFrom = useRef(0)
   useLayoutEffect(() => {
-    if (tipDrawn && !tipStood.current)
-      tipFrom.current = performance.now() + SELF_CLOSE_HOLD_MS
+    const from = performance.now() + SELF_CLOSE_HOLD_MS
+    const over = pauseStood.current && !pausing
+    if (over) walletFrom.current = from
+    if (over || (tipDrawn && !tipStood.current)) tipFrom.current = from
     tipStood.current = tipDrawn
-  }, [tipDrawn])
-  const tipHeld = (target: EventTarget) =>
-    performance.now() < tipFrom.current &&
-    !!(target as Element).closest('.qt-tip__button')
+    pauseStood.current = pausing
+  }, [tipDrawn, pausing])
+  /** For a slot of the bar: a press on its tip button that waits (`from`)
+   * goes no further; any other goes on. */
+  const slotPresses = (from: { current: number }) => {
+    const waits = (event: React.SyntheticEvent) =>
+      performance.now() < from.current &&
+      !!(event.target as Element).closest('.qt-tip__button')
+    return {
+      onPointerDownCapture: (event: React.PointerEvent<HTMLElement>) => {
+        guardSelection(event)
+        if (!event.defaultPrevented && !waits(event)) ink(event)
+      },
+      onClickCapture: (event: React.MouseEvent<HTMLElement>) => {
+        if (waits(event)) event.stopPropagation()
+        else guardSelection(event)
+      },
+    }
+  }
   // Always both, in every state, and the session marker on <html> shows
   // one (shell/shell.css): the signed-out link, or the signed-in control.
   // Neither is replaced when the session answers, so a press that went
@@ -1831,14 +1853,7 @@ export function TipBar({
       >
         <div
           ref={controlBox}
-          onPointerDownCapture={(event) => {
-            guardSelection(event)
-            if (!event.defaultPrevented && !tipHeld(event.target)) ink(event)
-          }}
-          onClickCapture={(event) => {
-            if (tipHeld(event.target)) event.stopPropagation()
-            else guardSelection(event)
-          }}
+          {...slotPresses(tipFrom)}
           className="qt-read__control"
           data-taken={taken || undefined}
           // One place whose button a state change replaces ("Add money to
@@ -1864,14 +1879,7 @@ export function TipBar({
       ) : null}
       {walletTip && WalletTipSlot ? (
         // Not known yet who is here: its row alone.
-        <div
-          className="qt-read__wallet"
-          onPointerDownCapture={(event) => {
-            guardSelection(event)
-            if (!event.defaultPrevented) ink(event)
-          }}
-          onClickCapture={guardSelection}
-        >
+        <div className="qt-read__wallet" {...slotPresses(walletFrom)}>
           {cold === 'auto' ? null : (
             <WalletTipSlot
               article={article}

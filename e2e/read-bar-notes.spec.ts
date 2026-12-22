@@ -11,6 +11,7 @@ import {
   TIP_FINAL_REFUSAL_WORDS,
   TIP_UNCONFIRMED_WORDS,
 } from '../system/money/tip'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'
 import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
@@ -331,18 +332,25 @@ test('a line chosen, at 200% text: a pause said at the press leaves the line in 
   await open(page, '&wallet=connected&pay=price-at-press')
   await setInAWideFont(page)
   await tapLine(page, LINES.pesos)
-  const before = await place(page)
+  // The page brings the chosen line over the bar, in steps: done first.
+  const chosen = page.locator('mark.qt-mark[data-state="chosen"]').first()
+  await expect(tipButton(page)).toHaveAccessibleName(/^Tip this line/)
+  await stillBox(page, chosen)
+  await page.waitForTimeout(300)
+  const height = async () => (await dock(page).boundingBox())!.height
+  const before = { ...(await place(page)), height: await height() }
   await press(page)
   await expect(note(page)).toHaveText(PRICE_PAUSE_AT_PRESS)
   await stillBox(page, dock(page))
   await expect.poll(() => bar(page)).toEqual(HOLDS)
   for (const way of [BALANCE, /^Keep/, /^Share/, WALLET])
     expect(await inView(inBar(page, way)), String(way)).toEqual(IN_VIEW)
-  expect(await place(page)).toEqual(before)
-  const line = (await page
-    .locator('mark.qt-mark[data-state="chosen"]')
-    .first()
-    .boundingBox())!
+  // The page moves for the line alone, by what the bar grew at most.
+  const moved = Math.abs((await place(page)).scrolled - before.scrolled)
+  expect(moved).toBeLessThanOrEqual(
+    Math.max(0, (await height()) - before.height) + 0.5
+  )
+  const line = (await chosen.boundingBox())!
   expect(line.y + line.height).toBeLessThanOrEqual(
     (await dock(page).boundingBox())!.y
   )
@@ -487,3 +495,160 @@ test('a sentence too long for half of a very low screen: the bar stops at half, 
   await expect.poll(() => inView(inBar(page, KEEP_READING))).toEqual(IN_VIEW)
   expect(await page.evaluate(() => scrollY)).toBe(0)
 })
+
+for (const { way, query, name } of [
+  { way: 'Keep reading', query: '&firstTipEnd=here', name: KEEP_READING },
+  { way: 'the way to the balance', query: '&pay=price-paused', name: BALANCE },
+])
+  test(`focus on ${way} stays there when the bar is measured again, and goes to the sentence when the text size gives the usual bar back`, async ({
+    page,
+  }) => {
+    await onA(page, SCREENS[0]!)
+    await open(page, `&wallet=connected${query}`)
+    await inBar(page, name).focus()
+    // A bar of the browser goes: a new view.
+    await page.setViewportSize({ width: 320, height: 600 })
+    await stillBox(page, dock(page))
+    await expect(dock(page)).toHaveAttribute('data-tight', '')
+    await expect(inBar(page, name)).toBeFocused()
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '100%'
+    })
+    await expect(dock(page)).not.toHaveAttribute('data-tight')
+    await expect(note(page)).toBeFocused()
+  })
+
+test('a bar that scrolls inside keeps the place the reader scrolled it to when it is measured again', async ({
+  page,
+}) => {
+  await onA(page, { width: 699, height: 234, text: 100 }, true)
+  await open(page, '&wallet=connected')
+  await setInAWideFont(page)
+  await walletNext(page, 'fee')
+  await pressWallet(page)
+  await expect(note(page)).toHaveText(HIGH_FEE)
+  await stillBox(page, dock(page))
+  expect((await bar(page)).under).toBeGreaterThan(0)
+  await dock(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  const scrolled = () => dock(page).evaluate((el) => el.scrollTop)
+  const at = await scrolled()
+  expect(at).toBeGreaterThan(0)
+  // As when any row of the bar changes.
+  await dock(page).evaluate((el) => el.classList.add('measured-again'))
+  await stillBox(page, dock(page))
+  expect(await scrolled()).toBe(at)
+})
+
+// A pause ends by itself: the sentence goes, and the bar's buttons move to
+// where it was, at a moment the reader did not choose.
+
+/** The fixture server's count of tips asked for by this page. */
+const asked = async (page: Page) => {
+  const run = new URL(page.url()).searchParams.get('run')
+  const answer = await page.request.get(`/api/tips?run=${run}`)
+  return ((await answer.json()) as { requests: number }).requests
+}
+const approvals = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as Partial<FixturePage>).__walletTip?.approvals ?? 0
+  )
+/** The page's clock stands from here: each press is at its own time. */
+const standStill = async (page: Page) =>
+  page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+
+const PAUSES = [
+  {
+    pause: 'said at a press',
+    query: '&pay=price-at-press',
+    reach: press,
+    // By time, a moment after the press.
+    end: async (page: Page) => {
+      for (let step = 0; step < 60 && (await note(page).count()); step++)
+        await page.clock.runFor(250)
+    },
+    // The next press meets the price again.
+    sends: false,
+  },
+  {
+    pause: 'found on load',
+    query: '&pay=price-paused',
+    reach: undefined,
+    end: (page: Page) =>
+      page.evaluate(() =>
+        (window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+      ),
+    sends: true,
+  },
+]
+for (const { pause, query, reach, end, sends } of PAUSES) {
+  test(`a pause ${pause} ends by itself: a tap meant for what stood there opens no wallet and sends no tip`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await onA(page, SCREENS[0]!)
+    await open(page, `&wallet=connected${query}`)
+    await walletNext(page, 'decline')
+    await reach?.(page)
+    await expect(inBar(page, BALANCE)).toBeVisible()
+    const box = await stillBox(page, inBar(page, BALANCE))
+    await standStill(page)
+    await end(page)
+    await expect(note(page)).toHaveCount(0)
+    // One of the tip buttons stands there now.
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    expect(
+      await page.evaluate(
+        ([x, y]) =>
+          !!document.elementFromPoint(x!, y!)?.closest('.qt-tip__button'),
+        [x, y]
+      )
+    ).toBe(true)
+    await page.touchscreen.tap(x, y)
+    for (const button of [tipButton(page), fromWallet(page)]) {
+      const { x, y, width, height } = (await button.boundingBox())!
+      await page.touchscreen.tap(x + width / 2, y + height / 2)
+    }
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS - 300)
+    await expect(note(page)).toHaveCount(0)
+    expect(await approvals(page)).toBe(0)
+    expect(await asked(page)).toBe(0)
+    // The hold is over: one press is one press.
+    await page.clock.resume()
+    await page.waitForTimeout(400)
+    await pressWallet(page)
+    await expect(note(page)).toHaveText(
+      'You cancelled in your wallet. Nothing was sent.'
+    )
+    expect(await approvals(page)).toBe(1)
+  })
+
+  test(`a pause ${pause} ends by itself with focus in its row: focus goes to the tip button, and an Enter meant for the row sends no tip`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await onA(page, SCREENS[0]!)
+    await open(page, `&wallet=connected${query}`)
+    if (reach) {
+      await tipButton(page).focus()
+      await page.keyboard.press('Enter')
+      // The sentence itself has it.
+      await expect(note(page)).toBeFocused()
+    } else await inBar(page, BALANCE).focus()
+    await standStill(page)
+    await end(page)
+    await expect(note(page)).toHaveCount(0)
+    await expect(tipButton(page)).toBeFocused()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Space')
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS - 300)
+    await expect(note(page)).toHaveCount(0)
+    expect(await asked(page)).toBe(0)
+    await page.clock.resume()
+    await page.waitForTimeout(400)
+    await page.keyboard.press('Enter')
+    if (sends) await expect.poll(() => asked(page)).toBe(1)
+    else await expect(note(page)).toHaveText(PRICE_PAUSE_AT_PRESS)
+  })
+}

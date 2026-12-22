@@ -3,6 +3,7 @@ import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 
 // Tip from wallet on the article's tip bar, built with it on
 // (e2e/fixtures/read, READ_FIXTURE_WALLET_TIP=1 and READ_FIXTURE_FIRST_TIP=1). An emulated wallet and
@@ -777,6 +778,8 @@ for (const [font, wide] of FONTS) {
     await expect(tip).toBeVisible()
     await tapLine(page, LINES.pesos)
     const before = await wholeAboveTheBar(page)
+    // The button came by itself: it takes no press at first (TipBar).
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
     await tap(page, tip)
     const note = dock(page).locator('.qt-read__dock-row .qt-tip__note')
     await expect(note).toHaveText(CANNOT_SEND)

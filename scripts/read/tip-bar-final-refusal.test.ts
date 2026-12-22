@@ -43,6 +43,7 @@ import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import {
   PRICE_PAUSE_AT_PRESS,
   PRICE_PAUSE_BALANCE_WORDS,
@@ -320,6 +321,12 @@ describe('the price pause', () => {
     expect(stoppedLine()).toBeNull()
     expect(said()).toBe('')
     expect(tipButton().getAttribute('aria-disabled')).toBeNull()
+    // A press at that moment was meant for what stood there.
+    act(() => tipButton().click())
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+    act(() => tipButton().click())
+    expect(back.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
     act(() => tipButton().click())
     expect(back.tip).toHaveBeenCalledTimes(1)
   })
@@ -351,6 +358,7 @@ describe('the price pause', () => {
     act(() => vi.advanceTimersByTime(PAUSE_MET_MS))
     expect(stoppedLine()).toBeNull()
     expect(said()).toBe('')
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
     act(() => tipButton().click())
     expect(idle.tip).toHaveBeenCalledTimes(1)
   })
@@ -460,6 +468,7 @@ it('announces consecutive stops found only on pressing the button', () => {
   const retry = controller({ target: t })
   render({ live: live(retry) })
   act(() => vi.advanceTimersByTime(PAUSE_MET_MS))
+  act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
   act(() => tipButton().click())
   expect(retry.tip).toHaveBeenCalledTimes(1)
   expect(stoppedLine()).toBeNull()

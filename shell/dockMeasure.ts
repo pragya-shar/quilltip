@@ -251,6 +251,7 @@ export function measureDock(
     // The bar holds still from a tap to its result.
     if (note && node.querySelector(IN_FLIGHT)) return
     const cap = node.getAttribute('data-capped')
+    const scrolled = node.scrollTop
     const active = document.activeElement
     node.removeAttribute('data-tight')
     if (cap !== null) node.removeAttribute('data-capped')
@@ -267,10 +268,15 @@ export function measureDock(
     if (cap !== null) node.setAttribute('data-capped', cap)
     if (over || noteCap) capped(over ? Math.floor(half) : 0)
     noteCap = over
-    // Focus that was on a row the note took goes to the note, to be read;
-    // its way on is the next stop. Focus anywhere else stays.
-    if (!tight || !node.contains(active) || canTakeFocus(active)) return
-    const sentence = note!.querySelector('p') ?? note!
+    // The place the reader scrolled a capped bar to is kept.
+    if (scrolled) node.scrollTop = scrolled
+    // Focus that was on a row the note took, or on a way on that leaves when
+    // the usual rows are back, goes to the note, to be read. The next
+    // control is the next stop. Focus anywhere else stays. (A control that
+    // was away only while the bar was measured kept its focus: an engine
+    // takes focus from a hidden control at the next frame, not before.)
+    if (!note || !node.contains(active) || canTakeFocus(active)) return
+    const sentence = note.querySelector('p') ?? note
     sentence.tabIndex = -1
     sentence.focus({ preventScroll: true })
   }
