@@ -47,6 +47,7 @@ import {
   within,
 } from '@/lib/pocket/balanceWithdraw'
 import { nothingOwnWords } from '@/lib/pocket/withdrawAmount'
+import { feeOverWords, withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
@@ -214,7 +215,9 @@ export function BalanceWithdrawFlow({
 
   const fail = useCallback((failure: StepFailure) => {
     if (left.current) return
-    const view = withdrawFailureView(failure)
+    const gate = gateNow.current
+    const ends = gate.kind === 'ready' && gate.amount === '0'
+    const view = withdrawFailureView(failure, undefined, ends)
     if (view) setStep({ at: 'problem', view })
   }, [])
 
@@ -596,6 +599,7 @@ export function BalanceWithdrawFlow({
     // sends nothing and ends the withdrawal. Practice money left can be
     // tipped again; with nothing left, the balance is no longer held.
     const { prepared } = step
+    const highFee = withdrawalFeeWords('end', prepared.fee)
     const feeCents = price
       ? (Number(prepared.fee.stroops) / 1e7) * price * 100
       : null
@@ -615,8 +619,8 @@ export function BalanceWithdrawFlow({
         </p>
         <p className="qt-add__body">
           {prepared.fee.paidBy === 'quilltip'
-            ? 'Quilltip pays the small Stellar testnet network fee, and your wallet receives nothing.'
-            : 'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'}
+            ? 'Quilltip pays the Stellar testnet network fee, and your wallet receives nothing.'
+            : 'Your wallet pays a Stellar testnet network fee for this and receives nothing.'}
         </p>
         <Rows
           rows={[
@@ -636,6 +640,7 @@ export function BalanceWithdrawFlow({
             },
           ]}
         />
+        {highFee ? <p className="qt-add__body">{highFee}</p> : null}
         <p className="qt-add__body">
           Your wallet asks you to approve it on {network}. Quilltip never holds
           your wallet’s keys.
@@ -657,6 +662,8 @@ export function BalanceWithdrawFlow({
     )
   } else if (step.at === 'review' && gate.kind === 'ready') {
     const { prepared } = step
+    const highFee = withdrawalFeeWords('balance', prepared.fee)
+    const feeOver = feeOverWords(prepared.fee, gate.amount)
     const feeCents = price
       ? (Number(prepared.fee.stroops) / 1e7) * price * 100
       : null
@@ -704,6 +711,7 @@ export function BalanceWithdrawFlow({
             },
           ]}
         />
+        {highFee ? <p className="qt-add__body">{highFee}</p> : null}
         {about ? (
           <p className="qt-add__fine">
             Your wallet receives the exact amount in XLM. The dollar figure is
@@ -718,6 +726,7 @@ export function BalanceWithdrawFlow({
             stays in your balance. It can only be tipped.
           </p>
         ) : null}
+        {feeOver ? <p className="qt-add__fine">{feeOver}</p> : null}
         <p className="qt-add__body">
           Your wallet asks you to approve it on {network}. Quilltip never holds
           your wallet’s keys.

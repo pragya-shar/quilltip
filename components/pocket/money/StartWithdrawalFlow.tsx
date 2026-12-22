@@ -50,6 +50,7 @@ import {
   startFailureView,
   startWithdrawalState,
 } from '@/lib/pocket/startWithdrawal'
+import { withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
@@ -117,7 +118,7 @@ const UNSENT = new Set<Step['at']>([...BEFORE_SEND, 'signing'])
  * A reader starts the withdrawal of their open balance (`Tab.withdraw_start`)
  * in one sheet: a review that says in plain words what starting does (the
  * balance unlocks in about 3 days, tipping pauses until the withdrawal
- * ends, adding money cancels it, the wallet pays a small network fee), one
+ * ends, adding money cancels it, the wallet pays a network fee), one
  * wallet approval, then Started once Stellar testnet confirms it and the
  * balance read back shows the withdrawal, with the day it unlocks from that
  * read. The same sheet withdraws the balance once it has unlocked
@@ -550,6 +551,7 @@ export function StartWithdrawalFlow({
     )
   } else if (step.at === 'review' && gate.kind === 'ready') {
     const { prepared } = step
+    const highFee = withdrawalFeeWords('start', prepared.fee)
     const feeCents = price
       ? (Number(prepared.fee.stroops) / 1e7) * price * 100
       : null
@@ -604,6 +606,7 @@ export function StartWithdrawalFlow({
             },
           ]}
         />
+        {highFee ? <p className="qt-add__body">{highFee}</p> : null}
         {BigInt(gate.practice) > BigInt(0) ? (
           <p className="qt-add__fine">
             Your practice money stays in your balance. It cannot be tipped until
@@ -618,8 +621,8 @@ export function StartWithdrawalFlow({
         ) : null}
         <p className="qt-add__body">
           Nothing leaves your balance now. Your wallet asks you to approve the
-          start on {network} and pays a small network fee for it. Quilltip never
-          holds your wallet’s keys.
+          start on {network} and pays a network fee for it. Quilltip never holds
+          your wallet’s keys.
         </p>
         {step.note ? (
           <p className="qt-add__body" role="status">

@@ -39,7 +39,7 @@ const NOW = Date.UTC(2026, 11, 7, 21, 40, 0)
 const ON_ITS_WAY =
   'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'
 const LAGGING =
-  'Some tips are taking longer than usual. They stay On its way until they arrive.'
+  'Some tips are taking longer than usual and are not paid out yet.'
 const STAYS = 'Your earnings stay here.'
 
 let root: Root | null = null

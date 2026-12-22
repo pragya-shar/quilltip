@@ -6,5 +6,10 @@
  * approval writes the balance, the approval and their rent; on Stellar
  * testnet that costs a small part of an XLM. The ceiling bounds what a
  * misbehaving network server could ask before the wallet is asked.
+ *
+ * Taking money out does not stop there: a withdrawal, its start and a
+ * writer's collection go on at any fee the wallet can pay. Above this
+ * amount their review says the fee in a sentence of its own
+ * (`withdrawalFeeWords` in lib/pocket/withdrawalFee.ts).
  */
 export const FEE_CEILING_STROOPS = BigInt(10_000_000)

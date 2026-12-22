@@ -92,8 +92,8 @@ export function rowWords(item: ActivityItem): RowWords {
             status: 'pending',
             short: 'On its way, slower than usual',
             long: reader
-              ? 'It is taking longer than usual to reach the writer, and stays on its way until it does.'
-              : 'It is taking longer than usual to arrive, and stays on its way until it does.',
+              ? 'It is taking longer than usual and does not show as paid out to the writer yet.'
+              : 'It is taking longer than usual and does not show as paid out to you yet.',
           }
         : {
             status: 'pending',
@@ -326,7 +326,7 @@ export type ClosingReader = {
 }
 
 const ENDS_FOR_A_FEE =
-  'Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee.'
+  'Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee.'
 
 /**
  * A closing balance (#671): when it unlocks and what the reader can do.

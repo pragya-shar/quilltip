@@ -7,6 +7,7 @@
  */
 import { shortAddress } from '@/lib/payments/format'
 import { highFeeWords } from '@/lib/payments/highFee'
+import { feeShortWords } from '@/lib/pocket/withdrawalFee'
 import type { StepFailure } from './services'
 import {
   APPROVED_NOT_SENT,
@@ -75,6 +76,20 @@ export function failureView(
     case 'fee-too-high':
       return {
         body: highFeeWords('this request', failure.feeStroops),
+        action: 'try-again',
+      }
+    // Only taking money out meets these two; each of its sheets names its
+    // own step (`withdrawFailureView`, `startFailureView`).
+    case 'fee-short':
+      return { body: feeShortWords('balance', failure), action: 'try-again' }
+    case 'no-account':
+      return {
+        body: 'Your wallet has no account on Stellar testnet yet, so it cannot pay the network fee. Nothing was sent. Add test XLM to it, then try again.',
+        action: 'try-again',
+      }
+    case 'fee-unread':
+      return {
+        body: 'Quilltip could not read the Stellar testnet fee. Nothing was sent. Try again.',
         action: 'try-again',
       }
     case 'envelope-changed':
