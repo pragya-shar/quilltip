@@ -223,7 +223,7 @@ describe("the price pause in a signed-in reader's bar", () => {
     }
   }
   const off = (host: HTMLElement) =>
-    host.querySelector('.qt-read__off')?.textContent
+    host.querySelector('.qt-read__off > p')?.textContent
 
   it('says the pause, and the figure it uses, beside the balance it draws', async () => {
     await drawn(ARTICLE, (host) => {

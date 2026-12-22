@@ -1605,3 +1605,171 @@ describe('a capped bar brings what it says into its own view, never moving the p
     )
   })
 })
+
+describe('a note never takes the pinned bar over half of the screen', () => {
+  /** What is drawn: a row with no box when `shown` says no. */
+  const drawn = (el: Element, shown: () => boolean, height = () => 0) =>
+    Object.defineProperties(el, {
+      getClientRects: {
+        configurable: true,
+        value: () => (shown() ? [{ top: 0, bottom: height() }] : []),
+      },
+      offsetHeight: {
+        configurable: true,
+        get: () => (shown() ? height() : 0),
+      },
+    })
+  const tight = () => dock().hasAttribute('data-tight')
+  const tip = () => dock().querySelector<HTMLElement>('.qt-tip button')!
+
+  /** A bar in a small viewport of 568 (half is 284): `bar` px without its
+   * note, and with it `bar` and the note, or `alone` where the note has the
+   * bar to itself. The usual rows are not drawn then. */
+  const heights = { bar: 200, note: 0, alone: 0 }
+  const startBar = (bar: number) => {
+    plain(568, 320)
+    Object.assign(heights, { bar, note: 0, alone: 0 })
+    drawn(tip(), () => !tight())
+    drawn(dock(), () => true)
+    Object.defineProperty(dock(), 'offsetHeight', {
+      configurable: true,
+      get: () => (tight() ? heights.alone : heights.bar + heights.note),
+    })
+    stop = measureDock(dock(), () =>
+      document.querySelector<HTMLElement>('.qt-dock__origin')
+    )
+    frames()
+  }
+  /** The bar's box changed: its observer is called. */
+  const changed = () => {
+    dockPinned = dockInFlow = dockPinned + 1
+    frames()
+  }
+  /** An earlier tip's end over the bar, with its way on. */
+  const end = (note: number, alone: number) => {
+    const row = document.createElement('p')
+    row.className = 'qt-read__off'
+    drawn(
+      row,
+      () => true,
+      () => heights.note
+    )
+    dock().append(row)
+    const on = document.createElement('button')
+    on.className = 'qt-read__keep-on'
+    drawn(on, tight)
+    dock().append(on)
+    Object.assign(heights, { note, alone })
+    changed()
+    return { row, on }
+  }
+  const gone = (parts: { row: Element; on: Element }) => {
+    parts.row.remove()
+    parts.on.remove()
+    heights.note = 0
+    changed()
+  }
+
+  it('past half: the note has the bar to itself, pinned; the usual bar is back when it goes', () => {
+    startBar(200)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+    const parts = end(120, 260)
+    expect([tight(), placed()]).toEqual([true, 'pinned'])
+    gone(parts)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+  })
+
+  it('at half, to the pixel: the usual bar; one more: the note alone', () => {
+    startBar(200)
+    end(84, 180)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+    heights.note = 85
+    changed()
+    expect([tight(), placed()]).toEqual([true, 'pinned'])
+  })
+
+  it('on load, with the note there already: the same', () => {
+    plain(568, 320)
+    startBar(200)
+    stop!()
+    expect(tight()).toBe(false)
+    const row = document.createElement('p')
+    row.className = 'qt-read__off'
+    drawn(
+      row,
+      () => true,
+      () => heights.note
+    )
+    dock().append(row)
+    Object.assign(heights, { note: 120, alone: 260 })
+    stop = measureDock(dock(), () =>
+      document.querySelector<HTMLElement>('.qt-dock__origin')
+    )
+    frames()
+    expect([tight(), placed()]).toEqual([true, 'pinned'])
+  })
+
+  it('a bar that stands in the page without the note keeps its place and its usual form', () => {
+    startBar(300)
+    expect(placed()).toBe('flow')
+    end(120, 260)
+    expect([tight(), placed()]).toEqual([false, 'flow'])
+  })
+
+  it('past half even alone: pinned at half, scrolled inside, until it goes', () => {
+    startBar(200)
+    const parts = end(300, 320)
+    expect([tight(), placed()]).toEqual([true, 'capped 284, 284px'])
+    gone(parts)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+  })
+
+  it('a larger view has room for both: the usual bar', () => {
+    startBar(200)
+    end(120, 260)
+    plain(700, 320)
+    expect([tight(), placed()]).toEqual([false, 'pinned'])
+  })
+
+  it('from a press to its result the bar keeps its form', () => {
+    startBar(200)
+    const parts = end(120, 260)
+    const press = dock().querySelector('.qt-tip')!
+    press.setAttribute('data-phase', 'sending')
+    heights.note = 10
+    changed()
+    expect(tight()).toBe(true)
+    press.setAttribute('data-phase', 'idle')
+    changed()
+    expect(tight()).toBe(false)
+    gone(parts)
+  })
+
+  it('focus on a row the note took goes to the note, to be read; its way on is the next stop', () => {
+    startBar(200)
+    tip().focus()
+    const { row, on } = end(120, 260)
+    expect(document.activeElement).toBe(row)
+    expect(row.tabIndex).toBe(-1)
+    expect(row.nextElementSibling).toBe(on)
+  })
+
+  it('focus in the article, or on a control that stays, is left alone', () => {
+    startBar(200)
+    focusOut()
+    const reading = document.activeElement
+    const parts = end(120, 260)
+    expect(document.activeElement).toBe(reading)
+    parts.on.focus()
+    changed()
+    expect(document.activeElement).toBe(parts.on)
+  })
+
+  it('the way back to the usual bar goes with the page', () => {
+    startBar(200)
+    end(120, 260)
+    stop!()
+    stop = null
+    expect(tight()).toBe(false)
+  })
+})

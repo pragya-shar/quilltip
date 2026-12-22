@@ -42,6 +42,7 @@ import {
 } from '@/lib/walletTip/words'
 import { labelAmount } from '@/system/money/tip'
 import { focusIsOurs } from './dockFocus'
+import { holdTips } from './holdTips'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 import type { SentTip } from './TipBar'
@@ -296,7 +297,10 @@ export function WalletTipAction({
   const press = () => {
     if (busy || off) return
     focusDestination(button.current)
-    if (way === 'leave') return clear()
+    if (way === 'leave') {
+      holdTips(button.current)
+      return clear()
+    }
     setEnded(null)
     pressed.current = passage
     const asked: WalletTipProps = {
