@@ -1717,6 +1717,63 @@ for (const when of ['before the press', 'while the tip is sent'] as const)
     }).toEqual({ heading: true, page: pageAt })
   })
 
+// At 200% text on a phone the open bar is pinned and not capped. A Tab walk
+// through it moves focus only: WebKit once moved the page at each key, for
+// a control with a negative scroll margin.
+for (const [width, height] of [
+  [390, 844],
+  [320, 568],
+] as const)
+  test(`at 200% text on a phone, ${width} by ${height}: a Tab walk forward and back through the open bar leaves the page where it was`, async ({
+    page,
+    browserName,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    await cold(page, info.testId)
+    await heldStill(page)
+    await expect(bar(page)).not.toHaveAttribute('data-capped')
+    await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    const names = await controls(page)
+    expect(names.length).toBeGreaterThan(3)
+    const pageAt = await page.evaluate(() => scrollY)
+    await bar(page)
+      .locator(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+      .filter({ visible: true })
+      .first()
+      .focus()
+    const order = [...names, ...names.toReversed().slice(1)]
+    // Every step is read, then all are compared at once.
+    const walk = []
+    for (const [at] of order.entries()) {
+      if (at > 0)
+        await page.keyboard.press(tabTo(browserName, at >= names.length))
+      walk.push(
+        await page.evaluate(async () => {
+          // Once a move the key started would have run.
+          await new Promise((done) => setTimeout(done, 200))
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          )
+          const focused = document.activeElement as HTMLElement
+          return {
+            name:
+              focused.textContent!.trim() || focused.getAttribute('aria-label'),
+            page: scrollY,
+          }
+        })
+      )
+    }
+    expect(walk.map((step) => step.name)).toEqual(order)
+    expect(walk.map((step) => step.page)).toEqual(order.map(() => pageAt))
+  })
+
 // After a first tip the receipt stands over a capped bar that keeps its height
 // under it, so the bar could still be scrolled. Tab and Shift+Tab over the
 // receipt's controls scroll the receipt in its own box: each control is

@@ -949,24 +949,27 @@
   .qt-read__dock[data-capped] > .qt-receipt {
     max-height: 100%;
   }
-  /* Focus in the capped bar scrolls the bar and never the page. While focus
-   * is in it the page keeps no room at its foot, so a control in the bar
-   * needs no negative scroll margin to stay clear of that room: its box
-   * keeps its height, and WebKit has no reason to move the page for it.
-   * The bar's own end padding then only keeps a control clear of the home
-   * indicator. A browser with no :has() keeps the rules above. */
+  /* Focus in the pinned bar, capped or not, never moves the page. While
+   * focus is in it the page keeps no room at its foot, so a control in the
+   * bar needs no negative scroll margin to stay clear of that room
+   * (shell/shell.css): its box keeps its height, and WebKit has no reason to
+   * move the page for it. With a negative margin WebKit moved the page at
+   * each Tab in an open bar at large text. A bar in the page's flow keeps
+   * the page's room. The capped bar scrolls in its own box: its end padding
+   * then only keeps a control clear of the home indicator, and so does the
+   * receipt's over it. A browser with no :has() keeps the rules above. */
   @supports selector(:has(*)) {
-    :root:has(.qt-read__dock[data-capped]:focus-within) {
+    :root:has(.qt-read__dock:not([data-in-flow]):focus-within) {
       scroll-padding-bottom: 0;
     }
-    .qt-read__dock[data-capped] * {
+    .qt-read__dock:not([data-in-flow]) * {
       scroll-margin-block-end: 0;
     }
     .qt-read__dock[data-capped] {
       scroll-padding-block-end: calc(var(--qt-safe-bottom) + 6px);
     }
     /* The same for the receipt over the capped bar, which scrolls in its own
-     * box (dockReceipt.css puts back the room its controls take off there). */
+     * box. */
     :root[data-docked]
       .qt-read__dock[data-capped]:not([data-in-flow])
       > .qt-receipt {
