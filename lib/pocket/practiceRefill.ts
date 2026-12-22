@@ -40,14 +40,32 @@ export type RefillWhy =
   /** No answer: it may or may not have been asked. */
   | 'no-answer'
 
-/** The server's answer to one ask. `code` null: no answer came. */
+/** One offer of the server, as this phone can take it. */
+export type RefillOffer = {
+  /** What the press sends back: another offer is another value. */
+  refillFor: string
+  /** The press brings a new key of this phone, which the reader's passkey
+   * agrees to by a sign-in of the last ten minutes. This session's holds
+   * until `signedInUntil` (ms); null: the press opens the passkey first. */
+  newKey?: { signedInUntil: number | null }
+}
+
+/** The server's answer to one ask. `code` null: no answer came.
+ * `asked: false`: nothing was asked for (the passkey's prompt was closed, or
+ * could not open), so there is nothing to say either. */
 export type RefillAnswer =
   | { ok: true; ready: boolean }
   | { ok: false; code: string | null }
+  | { ok: false; asked: false }
 
 /** Asks once, with the offer the reader pressed. Never rejects. Another
  * account is another function: an answer is only ever its own account's. */
-export type RefillAsk = (refillFor: string) => Promise<RefillAnswer>
+export type RefillAsk = {
+  (offer: RefillOffer): Promise<RefillAnswer>
+  /** While the offer is drawn: gets what a press needs to open the passkey's
+   * prompt inside the tap. It asks for nothing. The result ends it. */
+  warm?(offer: RefillOffer): () => void
+}
 
 export type RefillState =
   | { phase: 'offer' }
@@ -86,6 +104,8 @@ const REFUSED: Record<string, RefillWhy> = {
   PRACTICE_TODAY_USED: 'today',
   PRACTICE_CAP_REACHED: 'all',
   PRACTICE_KEY_NEEDED: 'key',
+  // This browser cannot make a key that stays in it.
+  TAB_KEY_UNPROTECTED: 'key',
   PRACTICE_BUSY: 'budget',
   PRACTICE_REFILL_CHANGED: 'changed',
   PRACTICE_RATE_LIMITED: 'rate',
@@ -121,6 +141,7 @@ export function refillAfter(
   refillFor: string
 ): RefillState {
   if (answer.ok) return { phase: 'on-its-way' }
+  if ('asked' in answer) return REFILL_START
   if (answer.code === null)
     return { phase: 'said', why: 'no-answer', refillFor }
   const waits = WAITS[answer.code]
@@ -254,16 +275,21 @@ export function refillView(
 /**
  * The offer of practice money again on this phone, or null. The server
  * makes it only when a press would be given now: less than one gift left,
- * the budgets, this reader's limits and the contract's own holding one
- * more, and the key it raises being this phone's (`balanceViewOf`). The
- * page works out none of that itself. Never for a wallet account, and never
- * while the account's kind is not known.
+ * and the budgets, this reader's limits and the contract's own holding one
+ * more. It raises this phone's key, or comes with a new one
+ * (`balanceViewOf`). The page works out none of that itself. Never for a
+ * wallet account, and never while the account's kind is not known.
  */
 export function refillOffer(
   balance: Pick<BalanceView, 'practice'>,
   passkey: boolean | null
-): string | null {
-  return passkey === true ? (balance.practice?.refillFor ?? null) : null
+): RefillOffer | null {
+  if (passkey !== true) return null
+  const { refillFor, refillNew } = balance.practice ?? {}
+  if (refillFor !== undefined) return { refillFor }
+  if (!refillNew) return null
+  const { signedInUntil } = refillNew
+  return { refillFor: refillNew.refillFor, newKey: { signedInUntil } }
 }
 
 /** How long a granted refill that the index already applied may take to

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useReducer, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react'
 import type { BalanceView } from './types'
 import {
   REFILL_AGAIN_MS,
@@ -13,6 +13,7 @@ import {
   refillView,
   type RefillAsk,
   type RefillEvent,
+  type RefillOffer,
   type RefillState,
   type RefillView,
 } from './practiceRefill'
@@ -36,8 +37,9 @@ function keep(kept: Kept, event: RefillEvent & { ask: RefillAsk }): Kept {
  * with: a second press while the first has no answer sends nothing, and
  * nothing here asks again by itself. A granted refill reads "on its way"
  * until the balance shows more practice money, the server stops waiting for
- * a grant it was waiting for, or the wait for either runs out. Nothing here
- * sends a tip or opens anything.
+ * a grant it was waiting for, or the wait for either runs out. A press that
+ * asked for nothing (the passkey's prompt was closed) leaves the offer as it
+ * was. Nothing here sends a tip.
  */
 export function usePracticeRefill(
   balance: Pick<BalanceView, 'practice' | 'practiceLeft'>,
@@ -49,7 +51,20 @@ export function usePracticeRefill(
   oneControl = false
 ): { view: RefillView | null; press: () => void } {
   const [kept, dispatch] = useReducer(keep, { ask, state: REFILL_START })
-  const offer = ask ? refillOffer(balance, passkey) : null
+  const read = ask ? refillOffer(balance, passkey) : null
+  const offer = read?.refillFor ?? null
+  const newKey = read?.newKey !== undefined
+  const until = read?.newKey?.signedInUntil ?? null
+  const now = useMemo<RefillOffer | null>(
+    () =>
+      offer === null
+        ? null
+        : {
+            refillFor: offer,
+            ...(newKey ? { newKey: { signedInUntil: until } } : {}),
+          },
+    [offer, newKey, until]
+  )
   const left = balance.practiceLeft?.cents ?? 0
   const grantWaiting = balance.practice?.grantWaiting === true
   // The state as this reading of the balance leaves it, drawn at once and
@@ -74,20 +89,26 @@ export function usePracticeRefill(
   })
 
   const pressable = refillPressable(state, offer)
+  // From the offer's first drawing to the last: also while an ask is open,
+  // so a prompt that was closed can open again at the next press.
+  const warms = now !== null && (pressable || state.phase === 'asking')
+  useEffect(() => {
+    if (warms && now?.newKey) return ask?.warm?.(now)
+  }, [ask, now, warms])
   const press = useCallback(() => {
-    if (!ask || offer === null || !pressable || open.current === ask) return
+    if (!ask || now === null || !pressable || open.current === ask) return
     open.current = ask
     const own = { left, waited: false, waitMs: REFILL_INDEX_WAIT_MS }
     pressed.current = own
-    dispatch({ ask, type: 'press', refillFor: offer })
-    void ask(offer)
+    dispatch({ ask, type: 'press', refillFor: now.refillFor })
+    void ask(now)
       .catch(() => ({ ok: false as const, code: null }))
       .then((answer) => {
         if (open.current === ask) open.current = null
         if (answer.ok && answer.ready) own.waitMs = REFILL_SHOWN_WAIT_MS
         dispatch({ ask, type: 'answer', answer })
       })
-  }, [ask, offer, pressable, left])
+  }, [ask, now, pressable, left])
 
   const waiting = state.phase === 'on-its-way' || state.phase === 'confirming'
   const said = state.phase === 'said'

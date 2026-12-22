@@ -56,7 +56,7 @@ const offers = (refillFor: string, balance = spent) =>
 function account() {
   const asked: string[] = []
   const answers: ((answer: RefillAnswer) => void)[] = []
-  const ask: RefillAsk = (refillFor) => {
+  const ask: RefillAsk = ({ refillFor }) => {
     asked.push(refillFor)
     return new Promise((resolve) => answers.push(resolve))
   }

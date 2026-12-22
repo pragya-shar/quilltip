@@ -2,14 +2,32 @@
 
 import { useMemo, useSyncExternalStore } from 'react'
 import { useConvex } from 'convex/react'
+import { useSignIn } from '@/hooks/auth/useSignIn'
 import { api } from '@/lib/convex/api'
 import { usePaymentsRuntime } from '@/lib/payments/runtime'
+import { readerIn } from '@/lib/payments/sameReader'
 import { paymentsStore } from '@/lib/payments/store'
-import type { RefillAnswer, RefillAsk } from '@/lib/pocket/practiceRefill'
+import type {
+  RefillAnswer,
+  RefillAsk,
+  RefillOffer,
+} from '@/lib/pocket/practiceRefill'
 
 /** How long one ask may take before it reads as no answer, ms: a grant is
  * sent and then waits for the index, well inside this. */
 export const PRACTICE_ASK_LIMIT_MS = 60_000
+
+type Again = typeof import('@/components/newcomer/practiceAgain')
+
+/** The press that brings a new key: the passkey's prompt and the key's own
+ * request. Loaded where such an offer is drawn, so a press finds it here,
+ * and only with the passkey path on (a build constant). */
+let again: Again | undefined
+const loadAgain =
+  process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+    ? () =>
+        import('@/components/newcomer/practiceAgain').then((m) => (again = m))
+    : null
 
 function codeOf(error: unknown): string | null {
   const data = (error as { data?: unknown } | null)?.data
@@ -25,8 +43,11 @@ function codeOf(error: unknown): string | null {
  * second gift. The server holds every limit; this only asks and reports the
  * answer: granted (and whether the index has applied it), the server's
  * refusal code, or no answer (a failed or slow call: it may have been
- * asked). Null where there is no backend client, or no reader. A new
- * function for each sign-in, so an answer is only ever its own reader's.
+ * asked). An offer that comes with a new key of this phone goes through
+ * `practiceAgain`, which asks for the passkey first when it must. Null where
+ * there is no backend client, or no reader. A new function for each reader,
+ * so an answer is only ever its own reader's; the same one through a new
+ * session of theirs, which that passkey's sign-in makes.
  */
 export function usePracticeAsk(): RefillAsk | null {
   // A fixture's runtime answers in the server's place; the runtime is the
@@ -37,24 +58,55 @@ export function usePracticeAsk(): RefillAsk | null {
 
 function useLivePracticeAsk(): RefillAsk | null {
   const client = useConvex()
-  const owner = useSyncExternalStore(
+  const signIn = useSignIn()
+  const reader = useSyncExternalStore(
     paymentsStore.subscribe,
-    () => paymentsStore.get().owner,
+    () => readerIn(paymentsStore.get()),
     () => null
   )
   return useMemo<RefillAsk | null>(() => {
-    if (!client || !owner) return null
-    return (refillFor) => {
+    if (!client || !reader) return null
+    const raise = (refillFor: string) => {
+      let late: ReturnType<typeof setTimeout>
       const asked: Promise<RefillAnswer> = client
         .action(api.practice.grantDaily, { refillFor })
         .then(
           (granted) => ({ ok: true, ready: granted.ready === true }),
           (error) => ({ ok: false, code: codeOf(error) })
         )
-      const late = new Promise<RefillAnswer>((resolve) =>
-        setTimeout(resolve, PRACTICE_ASK_LIMIT_MS, { ok: false, code: null })
-      )
-      return Promise.race([asked, late])
+      const none = new Promise<RefillAnswer>((resolve) => {
+        late = setTimeout(resolve, PRACTICE_ASK_LIMIT_MS, {
+          ok: false,
+          code: null,
+        })
+      })
+      return Promise.race([asked, none]).finally(() => clearTimeout(late))
     }
-  }, [client, owner])
+    const page = { convex: client, signIn }
+    const ask = (offer: RefillOffer): Promise<RefillAnswer> => {
+      if (!offer.newKey) return raise(offer.refillFor)
+      // Loaded: called at once, so its prompt opens inside this tap.
+      if (again) return again.askAgain(page, reader, offer)
+      if (!loadAgain) return Promise.resolve({ ok: false, asked: false })
+      return loadAgain().then(
+        (m) => m.askAgain(page, reader, offer),
+        () => ({ ok: false, asked: false })
+      )
+    }
+    const warm = (offer: RefillOffer) => {
+      let ended = false
+      let end = () => {
+        ended = true
+      }
+      void loadAgain?.().then(
+        (m) => {
+          if (!ended) end = m.warmAgain(page, reader, offer)
+        },
+        // Not here: the press loads it again.
+        () => {}
+      )
+      return () => end()
+    }
+    return Object.assign(ask, { warm })
+  }, [client, signIn, reader])
 }

@@ -250,6 +250,16 @@ export type BalanceView = {
      * press sends this back (`practice.grantDaily`). Absent: nothing to
      * offer now, whatever the reason; it says nothing of a later one. */
     refillFor?: string
+    /** The same where this phone's own practice key cannot take it (it has
+     * none, or one that is full or no longer the newest): the press brings
+     * a new key. Never beside `refillFor`. */
+    refillNew?: {
+      refillFor: string
+      /** Until when (ms) this session may bring that key; null: the passkey
+       * is asked for first. The server's clock, and the answer can be kept
+       * past that time. */
+      signedInUntil: number | null
+    }
   } | null
   limits: {
     perTip: Money

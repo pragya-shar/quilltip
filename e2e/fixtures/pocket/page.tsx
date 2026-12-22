@@ -423,7 +423,7 @@ const subscribeRefill = (listener: () => void) => {
 let answerHeldRefill: (() => void) | null = null
 const refillAsks: string[] = []
 const refillAsk: RefillAsk = async (asked) => {
-  refillAsks.push(asked)
+  refillAsks.push(asked.refillFor)
   if (refill === 'slow')
     await new Promise<void>((resolve) => (answerHeldRefill = resolve))
   else await new Promise((resolve) => setTimeout(resolve, 150))

@@ -15,13 +15,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const backend = vi.hoisted(() => ({
   client: null as null | { action: (...args: unknown[]) => Promise<unknown> },
+  signIn: () => Promise.resolve({ signingIn: true }),
 }))
 vi.mock('convex/react', () => ({ useConvex: () => backend.client }))
+vi.mock('@/hooks/auth/useSignIn', () => ({ useSignIn: () => backend.signIn }))
 
 import {
   PRACTICE_ASK_LIMIT_MS,
   usePracticeAsk,
 } from '@/hooks/payments/usePracticeAsk'
+import { holdFigures } from '@/lib/payments/sameReader'
 import { paymentsStore } from '@/lib/payments/store'
 import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 
@@ -56,9 +59,9 @@ afterEach(async () => {
 
 describe('the ask', () => {
   it('sends the offer it is given, and nothing else', async () => {
-    expect(await ask!('one')).toEqual({ ok: true, ready: true })
+    expect(await ask!({ refillFor: 'one' })).toEqual({ ok: true, ready: true })
     reply = () => Promise.resolve({ ready: false })
-    expect(await ask!('two')).toEqual({ ok: true, ready: false })
+    expect(await ask!({ refillFor: 'two' })).toEqual({ ok: true, ready: false })
     expect(calls).toEqual([
       { name: 'practice:grantDaily', args: { refillFor: 'one' } },
       { name: 'practice:grantDaily', args: { refillFor: 'two' } },
@@ -73,22 +76,61 @@ describe('the ask', () => {
           message: 'Come back tomorrow.',
         })
       )
-    expect(await ask!('one')).toEqual({ ok: false, code: 'PRACTICE_BUSY' })
+    expect(await ask!({ refillFor: 'one' })).toEqual({
+      ok: false,
+      code: 'PRACTICE_BUSY',
+    })
   })
 
   it('a failed or a slow call is no answer, and is not asked again', async () => {
     reply = () => Promise.reject(new Error('offline'))
-    expect(await ask!('one')).toEqual({ ok: false, code: null })
+    expect(await ask!({ refillFor: 'one' })).toEqual({ ok: false, code: null })
     vi.useFakeTimers()
     reply = () => new Promise(() => {})
-    const slow = ask!('one')
+    const slow = ask!({ refillFor: 'one' })
     await vi.advanceTimersByTimeAsync(PRACTICE_ASK_LIMIT_MS)
     expect(await slow).toEqual({ ok: false, code: null })
     expect(calls).toHaveLength(2)
   })
 })
 
+describe('an offer that comes with a new key', () => {
+  const offer = { refillFor: 'one', newKey: { signedInUntil: null } }
+  it('asks for nothing in a build without the passkey path', async () => {
+    expect(await ask!(offer)).toEqual({ ok: false, asked: false })
+    ask!.warm!(offer)()
+    expect(calls).toEqual([])
+  })
+})
+
 describe('whose ask it is', () => {
+  it('the same function through a new session of the same reader', async () => {
+    paymentsStore.setAuth('signed-in')
+    paymentsStore.setSession('reader-a|session-1')
+    await act(async () =>
+      paymentsStore.set({
+        owner: 'reader-a|session-1',
+        balance: { status: 'open' } as never,
+      })
+    )
+    const first = ask
+    const end = holdFigures('reader-a')
+    await act(async () => paymentsStore.setSession('reader-a|session-2'))
+    expect(paymentsStore.get().owner).toBeNull()
+    expect(ask).toBe(first)
+    await act(async () =>
+      paymentsStore.set({
+        owner: 'reader-a|session-2',
+        balance: { status: 'open' } as never,
+      })
+    )
+    await act(async () => end())
+    expect(ask).toBe(first)
+    await act(async () => paymentsStore.setSession('reader-b|session-3'))
+    expect(ask).toBeNull()
+    await act(async () => paymentsStore.setAuth('signed-out'))
+  })
+
   it('the same function for one sign-in, another for another, none for no one', async () => {
     const first = ask
     await act(async () => root.render(h(Probe)))

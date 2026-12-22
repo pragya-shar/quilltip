@@ -21,7 +21,8 @@ import {
 } from 'react'
 import { tipAmount } from './money'
 import { targetKey } from './target'
-import { figuresShown, paymentsStore, type PaymentsState } from './store'
+import { figuresOf } from './sameReader'
+import { paymentsStore, type PaymentsState } from './store'
 import { paymentsActions } from './storeActions'
 import type {
   ActivityView,
@@ -108,15 +109,15 @@ const EARNINGS: Record<Blank, EarningsView> = {
 /**
  * The views the hooks read: the engine's, else the blank one (stable). The
  * engine's views show only while they are held for the user in this
- * session (`figuresShown`).
+ * session, or through a new session of the same user (`figuresOf`).
  */
 export const viewsOf = (s: PaymentsState) => {
-  const shown = figuresShown(s)
+  const shown = figuresOf(s)
   return {
-    balance: (shown && s.balance) || BALANCE[blankOf(s)],
-    readerActivity: (shown && s.readerActivity) || ACTIVITY[blankOf(s)],
-    writerActivity: (shown && s.writerActivity) || ACTIVITY[blankOf(s)],
-    earnings: (shown && s.earnings) || EARNINGS[blankOf(s)],
+    balance: shown.balance ?? BALANCE[blankOf(s)],
+    readerActivity: shown.readerActivity ?? ACTIVITY[blankOf(s)],
+    writerActivity: shown.writerActivity ?? ACTIVITY[blankOf(s)],
+    earnings: shown.earnings ?? EARNINGS[blankOf(s)],
   }
 }
 
@@ -198,7 +199,7 @@ function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
   // updates the registration and keeps a press queued under this id.
   useEffect(() => () => paymentsActions.unregister(id), [id])
   return useStore((s) => {
-    const computed = figuresShown(s) ? s.tips[id] : undefined
+    const computed = figuresOf(s).tips[id]
     if (computed) return computed
     const reg = s.registrations[id]
     const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${id in s.missedTaps}:${reg ? targetKey(reg.target) : ''}`

@@ -1,0 +1,316 @@
+// @vitest-environment happy-dom
+/**
+ * Practice money again with a new key of this phone
+ * (components/newcomer/practiceAgain.ts): one press opens at most one
+ * passkey prompt and makes at most one ask, the prompt opens only inside the
+ * tap, and a press whose prompt did not end in a sign-in asks for nothing.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  ASK_WAY_MS,
+  SIGN_IN_GOOD_MS,
+  askAgain,
+  resetPracticeAgain,
+  warmAgain,
+} from '@/components/newcomer/practiceAgain'
+import {
+  NewcomerError,
+  installNewcomerServices,
+  type NewcomerServices,
+} from '@/components/newcomer/services'
+import type { RefillAnswer } from '@/lib/pocket/practiceRefill'
+import { KEY_SESSION_MS } from '../../convex/lib/passkey/sessionCredential'
+
+const READER = 'reader-a'
+const NOW = Date.UTC(2026, 11, 22, 12, 0, 0)
+const page = { convex: {} as never, signIn: undefined }
+const offer = (signedInUntil: number | null = null, refillFor = 'one') => ({
+  refillFor,
+  newKey: { signedInUntil },
+})
+
+let calls: string[]
+let tap: boolean
+let gift: () => Promise<RefillAnswer>
+let prompt: () => Promise<{ account: string; user: string | null }>
+let ready: () => Promise<boolean>
+let passkey: () => Promise<string | null>
+
+const services = () =>
+  ({
+    accountPasskey: () => {
+      calls.push('read')
+      return passkey()
+    },
+    readySignIn: () => {
+      calls.push('challenge')
+      return ready()
+    },
+    restSignIn: () => void calls.push('rest'),
+    signInWithPasskey: ({ passkey: p }: { passkey: { lost: string } }) => {
+      calls.push(`prompt ${p.lost}`)
+      return prompt()
+    },
+    giftAgain: ({ refillFor }: { refillFor: string }) => {
+      calls.push(`ask ${refillFor}`)
+      return gift()
+    },
+  }) as unknown as NewcomerServices
+
+const settle = () => vi.advanceTimersByTimeAsync(0)
+const see = (state: 'visible' | 'hidden') => {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW })
+  calls = []
+  tap = true
+  gift = () => Promise.resolve({ ok: true, ready: true })
+  prompt = () => Promise.resolve({ account: 'cred', user: READER })
+  ready = () => Promise.resolve(true)
+  passkey = () => Promise.resolve('cred')
+  Object.defineProperty(navigator, 'userActivation', {
+    configurable: true,
+    get: () => ({ isActive: tap }),
+  })
+  see('visible')
+  resetPracticeAgain()
+  installNewcomerServices(services())
+  localStorage.clear()
+})
+afterEach(() => {
+  installNewcomerServices(null)
+  vi.useRealTimers()
+})
+
+/** The offer drawn, with its challenge asked for and here. */
+async function drawn(o = offer()) {
+  const end = warmAgain(page, READER, o)
+  await settle()
+  await settle()
+  return end
+}
+
+it("counts a sign-in as the server's own check does", () => {
+  expect(SIGN_IN_GOOD_MS).toBe(KEY_SESSION_MS)
+})
+
+describe('a press', () => {
+  it('opens the prompt inside the tap, then asks once', async () => {
+    await drawn()
+    expect(calls).toEqual(['read', 'challenge'])
+    calls = []
+    const answer = askAgain(page, READER, offer())
+    // Before anything was awaited.
+    expect(calls).toEqual(['prompt cred'])
+    expect(await answer).toEqual({ ok: true, ready: true })
+    expect(calls).toEqual(['prompt cred', 'ask one'])
+  })
+
+  it('opens no prompt while the sign-in stands, and one near its end', async () => {
+    const until = NOW + ASK_WAY_MS + 1_000
+    await drawn(offer(until))
+    calls = []
+    await askAgain(page, READER, offer(until))
+    expect(calls).toEqual(['ask one'])
+    vi.setSystemTime(until - ASK_WAY_MS)
+    calls = []
+    await askAgain(page, READER, offer(until))
+    expect(calls).toEqual(['prompt cred', 'ask one'])
+  })
+
+  it("asks again with no prompt for as long as this page's own sign-in stands", async () => {
+    await drawn()
+    gift = () => Promise.resolve({ ok: false, code: null })
+    await askAgain(page, READER, offer())
+    calls = []
+    vi.setSystemTime(NOW + SIGN_IN_GOOD_MS - ASK_WAY_MS - 1)
+    await askAgain(page, READER, offer())
+    expect(calls).toEqual(['ask one'])
+    vi.setSystemTime(NOW + SIGN_IN_GOOD_MS - ASK_WAY_MS)
+    calls = []
+    await askAgain(page, READER, offer())
+    expect(calls).toEqual(['prompt cred', 'ask one'])
+  })
+
+  it.each([
+    ['closed', () => Promise.reject(new NewcomerError('cancelled'))],
+    ['with no answer', () => Promise.reject(new NewcomerError('network'))],
+    [
+      'answered for another account',
+      () => Promise.resolve({ account: 'cred', user: 'reader-b' }),
+    ],
+    [
+      'answered with no session',
+      () => Promise.resolve({ account: 'cred', user: null }),
+    ],
+  ])(
+    'asks for nothing after a prompt %s, and the next one opens again',
+    async (_, end) => {
+      await drawn()
+      calls = []
+      prompt = end
+      expect(await askAgain(page, READER, offer())).toEqual({
+        ok: false,
+        asked: false,
+      })
+      expect(calls).toEqual(['prompt cred'])
+      prompt = () => Promise.resolve({ account: 'cred', user: READER })
+      expect(await askAgain(page, READER, offer())).toEqual({
+        ok: true,
+        ready: true,
+      })
+      expect(calls).toEqual(['prompt cred', 'prompt cred', 'ask one'])
+    }
+  )
+
+  it('marks this phone only once the money was given', async () => {
+    await drawn()
+    const { giftMark } = await import('@/components/newcomer/giftMark')
+    gift = () => Promise.resolve({ ok: false, code: 'PRACTICE_BUSY' })
+    await askAgain(page, READER, offer())
+    expect(giftMark.had(READER)).toBe(false)
+    gift = () => Promise.resolve({ ok: true, ready: false })
+    await askAgain(page, READER, offer())
+    expect(giftMark.had(READER)).toBe(true)
+  })
+
+  it('when the server wants a newer sign-in: says so, and the next press opens the prompt whatever the clocks say', async () => {
+    const until = NOW + SIGN_IN_GOOD_MS
+    await drawn(offer(until))
+    calls = []
+    gift = () => Promise.resolve({ ok: false, code: 'SIGN_IN_AGAIN' })
+    expect(await askAgain(page, READER, offer(until))).toEqual({
+      ok: false,
+      code: 'SIGN_IN_AGAIN',
+    })
+    // Its challenge is on its way before the next press.
+    expect(calls).toEqual(['ask one', 'challenge'])
+    calls = []
+    gift = () => Promise.resolve({ ok: true, ready: true })
+    await askAgain(page, READER, offer(until))
+    expect(calls).toEqual(['prompt cred', 'ask one'])
+  })
+})
+
+describe('a press that comes before the challenge', () => {
+  beforeEach(() => {
+    let first = true
+    prompt = () => {
+      if (first) {
+        first = false
+        return Promise.reject(new NewcomerError('not-ready'))
+      }
+      return Promise.resolve({ account: 'cred', user: READER })
+    }
+  })
+
+  it('waits for it while the tap counts, and opens the prompt then', async () => {
+    let here = (_: boolean) => {}
+    await drawn()
+    calls = []
+    ready = () => new Promise((resolve) => (here = resolve))
+    const answer = askAgain(page, READER, offer())
+    await settle()
+    expect(calls).toEqual(['prompt cred', 'challenge'])
+    await vi.advanceTimersByTimeAsync(900)
+    here(true)
+    expect(await answer).toEqual({ ok: true, ready: true })
+    expect(calls).toEqual([
+      'prompt cred',
+      'challenge',
+      'prompt cred',
+      'ask one',
+    ])
+  })
+
+  it('ends with the tap: no late prompt, and nothing asked', async () => {
+    let here = (_: boolean) => {}
+    await drawn()
+    calls = []
+    ready = () => new Promise((resolve) => (here = resolve))
+    const answer = askAgain(page, READER, offer())
+    await vi.advanceTimersByTimeAsync(400)
+    tap = false
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await answer).toEqual({ ok: false, asked: false })
+    here(true)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(calls).toEqual(['prompt cred', 'challenge'])
+  })
+
+  it('and with the challenge refused, or no passkey named, asks for nothing', async () => {
+    await drawn()
+    calls = []
+    ready = () => Promise.resolve(false)
+    expect(await askAgain(page, READER, offer())).toEqual({
+      ok: false,
+      asked: false,
+    })
+    resetPracticeAgain()
+    passkey = () => Promise.resolve(null)
+    calls = []
+    expect(await askAgain(page, READER, offer())).toEqual({
+      ok: false,
+      asked: false,
+    })
+    expect(calls).not.toContain('ask one')
+  })
+})
+
+describe('while the press is drawn', () => {
+  it('asks for the challenge a minute before the sign-in counts as over', async () => {
+    const until = NOW + 5 * 60_000
+    await drawn(offer(until))
+    expect(calls).toEqual(['read'])
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - ASK_WAY_MS - 60_000 - 1)
+    expect(calls).toEqual(['read'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls).toEqual(['read', 'challenge'])
+  })
+
+  it('asks for none on a page that is hidden, and for one when it is shown', async () => {
+    see('hidden')
+    await drawn()
+    expect(calls).not.toContain('challenge')
+    see('visible')
+    await settle()
+    await settle()
+    expect(calls).toContain('challenge')
+  })
+
+  it('lets the challenge go when no press is drawn any more, not when another took its place', async () => {
+    const first = await drawn()
+    calls = []
+    first()
+    const second = warmAgain(page, READER, offer(null, 'two'))
+    await settle()
+    expect(calls).not.toContain('rest')
+    second()
+    await settle()
+    expect(calls).toContain('rest')
+    calls = []
+    see('visible')
+    await settle()
+    expect(calls).toEqual([])
+  })
+})
+
+it('another reader starts afresh: their own passkey, their own sign-in', async () => {
+  await drawn()
+  await askAgain(page, READER, offer())
+  calls = []
+  passkey = () => Promise.resolve('other-cred')
+  prompt = () => Promise.resolve({ account: 'other-cred', user: 'reader-b' })
+  warmAgain(page, 'reader-b', offer())
+  await settle()
+  await settle()
+  calls = []
+  await askAgain(page, 'reader-b', offer())
+  expect(calls).toEqual(['prompt other-cred', 'ask one'])
+})

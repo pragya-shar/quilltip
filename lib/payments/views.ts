@@ -152,27 +152,36 @@ export function unansweredEntries(
 }
 
 /**
- * Practice money as this phone can act on it. The server's offer of more
- * names the key it raises: it is an offer here only when that key is the
- * one this browser holds (id 0 is a key too). On any other phone the money
- * could land and not be tippable there.
+ * Practice money as this phone can act on it. The server does not know which
+ * phone asks, so it can offer more in two ways at once. The one that raises
+ * a key is an offer here only when that key is the one this browser holds
+ * (id 0 is a key too): on any other phone the money could land and not be
+ * tippable there. Every other phone takes the one that comes with a new key,
+ * and so does this one while its own key is full. Neither while this
+ * browser's keys are not read: a key it holds would be replaced for nothing.
  */
 function practiceOf(
   session: NonNullable<SessionRead>,
-  phone: { practiceKeyHere?: boolean; practiceKeyId?: number }
-): NonNullable<BalanceView['practice']> {
-  const { started, grantsOn, grantWaiting, refillKeyId, refillFor } =
-    session.practice
-  const keyHere = session.status === 'open' && phone.practiceKeyHere === true
-  const raisesThisKey =
-    keyHere && refillKeyId !== undefined && refillKeyId === phone.practiceKeyId
-  return {
-    started,
-    keyHere,
-    grantsOn,
-    grantWaiting,
-    ...(raisesThisKey && refillFor !== undefined ? { refillFor } : {}),
+  phone: {
+    practiceKeyHere?: boolean
+    practiceKeyId?: number
+    practiceKeyMissing?: boolean
   }
+): NonNullable<BalanceView['practice']> {
+  const { started, grantsOn, grantWaiting, refillKeyId, refillFor, refillNew } =
+    session.practice
+  const open = session.status === 'open'
+  const keyHere = open && phone.practiceKeyHere === true
+  const keyId = keyHere ? phone.practiceKeyId : undefined
+  const offer =
+    keyId !== undefined && keyId === refillKeyId && refillFor !== undefined
+      ? { refillFor }
+      : refillNew &&
+          (keyId !== undefined ||
+            (open && !keyHere && phone.practiceKeyMissing === true))
+        ? { refillNew }
+        : null
+  return { started, keyHere, grantsOn, grantWaiting, ...offer }
 }
 
 /**
@@ -243,6 +252,9 @@ export function balanceViewOf(input: {
   practiceKeyHere?: boolean
   /** The practice key this browser holds, while `practiceKeyHere`. */
   practiceKeyId?: number
+  /** This browser's keys were read against the ledger, it can keep one, and
+   * none of them is a working practice key. */
+  practiceKeyMissing?: boolean
   /** The other devices' live keys; none given while not known. */
   otherKeys?: BalanceView['otherKeys']
 }): BalanceView {

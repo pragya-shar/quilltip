@@ -466,7 +466,7 @@ function landRefill() {
   set({ available: left + GIFT_CENTS })
 }
 const refillAsk: RefillAsk = async (asked) => {
-  refillWindow.refillAsks.push(asked)
+  refillWindow.refillAsks.push(asked.refillFor)
   if (refill === 'slow') await new Promise<void>((go) => (answerRefill = go))
   if (refill === 'none') return { ok: false, code: null }
   if (refill === 'ok' || refill === 'slow') {

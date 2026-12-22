@@ -965,6 +965,13 @@ export function PaymentsEngine() {
   const practiceKeyHere =
     practiceDeadline !== null && Date.now() < practiceDeadline
   const practiceKeyId = practiceKeyHere ? reading?.practiceKeyId : undefined
+  // Said only of the keys the server lists now, with a ledger to judge them
+  // by. Where this browser keeps no key, nothing was read (undefined).
+  const practiceKeyMissing =
+    readingState?.devicesKey === devicesKey &&
+    !!ledger &&
+    reading?.practiceKeyHere !== undefined &&
+    !practiceKeyHere
   // The other devices' live keys, only from a reading of the keys the server
   // lists now: beside an older one, a key this browser has just made would
   // look like another device's.
@@ -999,6 +1006,7 @@ export function PaymentsEngine() {
         pricePausedUntil: pausedUntil,
         practiceKeyHere,
         practiceKeyId,
+        practiceKeyMissing,
         otherKeys,
       }),
     [
@@ -1010,6 +1018,7 @@ export function PaymentsEngine() {
       reading,
       practiceKeyHere,
       practiceKeyId,
+      practiceKeyMissing,
       otherKeys,
       online,
       now,
