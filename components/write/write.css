@@ -32,6 +32,14 @@
     padding-block: var(--qt-space-14) var(--qt-space-8);
     text-align: center;
   }
+  /* Until the desk knows its drafts, the mark set before the first paint
+   * (DeskFirstPaint) says which of the two is shown: the empty desk to a
+   * browser that keeps nothing, else the space for drafts. */
+  :root:not([data-desk-empty]) .qt-write-desk__empty[data-undecided],
+  :root[data-desk-empty] .qt-write-desk__loading,
+  :root[data-desk-empty] .qt-write-desk__head > a {
+    display: none;
+  }
   .qt-write-desk__empty-line {
     margin: 0;
     font-family: var(--qt-font-read);

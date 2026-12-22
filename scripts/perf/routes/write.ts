@@ -24,14 +24,12 @@ export const routes: PerfRoutes = {
   // Their first response with JavaScript off (a plain page that says Write
   // needs it, never indexed): scripts/app-checks/write.ts.
   noScript: ['/write', '/write/[id]'],
-  // The desk, signed out at first load. Its content is this device's drafts
-  // (kept in the browser, written signed out too), so the server cannot know
-  // whether the desk is empty: the server HTML holds the heading and the
-  // skeleton that keeps the space, and the largest paint (the empty desk's
-  // line, or the draft last edited) comes after the device read. Budgets:
-  // measured on a production build (server HTML 31 KB, CSS 19 KB, fonts
-  // 59 KB; CLS 0.000 on both profiles) plus 2 KB; the phone largest paint
-  // gated at 2500 ms.
+  // The desk, signed out, in a browser that keeps no draft: the invitation
+  // and its link are in the server HTML and in the first paint
+  // (components/write/DeskFirstPaint.tsx). A browser that keeps a draft sees
+  // the space for it first, then the draft once the device has been read.
+  // Budgets: measured on a production build (server HTML 31 KB, CSS 19 KB,
+  // fonts 59 KB; CLS 0.000 on both profiles) plus 2 KB.
   pageLoad: [
     {
       name: 'write desk',
@@ -41,11 +39,7 @@ export const routes: PerfRoutes = {
         cssKb: 21,
         fontKb: 61,
         cls: 0.05,
-        // As the routes drawn from the browser's session: CI measured a
-        // median of 2284 ms (2272 to 2316) on the phone profile.
-        lcpMobileMs: 2500,
-        lcpInServerHtml: false,
-        deviceHeld: true,
+        lcpMobileMs: 2000,
       },
     },
   ],

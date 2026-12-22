@@ -17,6 +17,7 @@ import { OPEN_SLOW_MS } from '@/lib/drafts/openSlow'
 import type { DeskDevice } from './deskDevice'
 import type { DraftRecord } from '@/lib/drafts/record'
 import { deskDrafts, type DeskDraft } from '@/lib/drafts/desk'
+import { markDraftsHere } from '@/lib/drafts/draftsHere'
 import type { DeskTips } from '@/lib/drafts/deskTips'
 import { DESK_PAGE, deskDraftsQuery, deskPublishedQuery } from './deskQueries'
 
@@ -108,6 +109,8 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
       clearTimeout(slow)
       setDeviceSlow(false)
       setRecords(listed)
+      // For the next visit's first paint: what the desk shows signed out.
+      markDraftsHere(local, deskDrafts([], listed, null).length > 0)
       if (!auth.userId) return
       const open = await device.openDraftIds()
       // Held only once the account's first page is here (the desk never
