@@ -1279,6 +1279,32 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   })
 
 for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
+  test(`at 200% text in ${font} the words for a balance that did not load stay whole at 320 and 375`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    await page.setViewportSize({ width: 320, height: 844 })
+    await page.goto('/pocket?page=fails')
+    await setFonts(page)
+    const place = page.locator('[data-when="held"]')
+    await expect(place).toContainText('The balance did not load')
+    await expect(place.getByRole('button', { name: 'Try again' })).toBeVisible()
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 844 })
+      await settled(page)
+      expect.soft(await unreadableWords(place), `at ${width}`).toEqual([])
+    }
+  })
+
+for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} a receipt and the earnings Withdraw sheet keep every amount whole at 320, 375 and 390`, async ({
     page,
   }) => {

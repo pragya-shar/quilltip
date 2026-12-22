@@ -29,6 +29,12 @@ const result = await Bun.build({
             ? { path: path.join(here, 'convex-react.ts') }
             : undefined
         )
+        // The balance's own code, failed by `?page=fails`.
+        build.onResolve({ filter: /^\.\/PocketPage$/ }, (args) =>
+          args.importer.endsWith('/PocketPageLoader.tsx')
+            ? { path: path.join(here, 'pageChunk.ts') }
+            : undefined
+        )
         build.onResolve({ filter: /^\/fonts\// }, (args) => ({
           path: args.path,
           external: true,
