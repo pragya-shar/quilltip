@@ -17,6 +17,7 @@ import type { TipController, TipPhase } from '@/lib/payments/types'
 
 const A1 = 'reader-a|session-1'
 const A2 = 'reader-a|session-2'
+const B1 = 'reader-b|session-9'
 const TARGET = { kind: 'article', articleId: 'article-1' } as never
 const META = { title: 'An article' } as never
 
@@ -174,6 +175,41 @@ describe('a tip button held through a new session', () => {
     await press()
     expect(queued()).toEqual({})
   })
+
+  it('takes none once the token names another reader, also before the page has heard of it', async () => {
+    draw(own())
+    hold()
+    newSession()
+    const theirs = now
+    // Another tab signs in as someone else: no event has come here yet.
+    session = B1
+    await press()
+    await act(() => theirs.tip())
+    expect(queued()).toEqual({})
+    act(() => paymentsActions.claim(B1))
+    expect(paymentsActions.takeTap('dock', B1)).toBeUndefined()
+  })
+
+  it.each([
+    ['refused', { phase: 'failed' }],
+    ['offline', { phase: 'offline' }],
+  ] as unknown as [string, TipPhase][])(
+    'after a tip that was %s, says of the next press that nothing was sent',
+    async (_, state) => {
+      draw(own({ state }))
+      hold()
+      newSession()
+      expect(now.state).toEqual(state)
+      await press()
+      expect(now).toMatchObject({ queued: true, state: { phase: 'idle' } })
+      act(() => void vi.advanceTimersByTime(TAP_WAIT_MS))
+      expect(now).toMatchObject({
+        queued: false,
+        missed: true,
+        state: { phase: 'idle' },
+      })
+    }
+  )
 
   it("is the shell's own for a reader whose figures are not held", async () => {
     draw(own())

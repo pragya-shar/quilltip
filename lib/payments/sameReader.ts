@@ -11,61 +11,20 @@
  * (`paymentsActions.bound`), which holds for no earlier session. Another
  * reader never sees a kept figure: it stands only while this browser's
  * session token names the reader it was held for, and the page is signed in.
+ * The store has what is held, and `figuresOf` to read it; this, which only a
+ * press needs, is not in a page's first load.
  */
-import { figuresShown, paymentsStore, type PaymentsState } from './store'
-
-type Views = Pick<
-  PaymentsState,
-  'balance' | 'readerActivity' | 'writerActivity' | 'earnings'
->
-type Figures = Views & Pick<PaymentsState, 'tips'>
+import { figuresShown, paymentsStore, readerOf, type Figures } from './store'
 
 const VIEWS = [
   'balance',
   'readerActivity',
   'writerActivity',
   'earnings',
-] as const satisfies readonly (keyof Views)[]
+] as const satisfies readonly (keyof Figures)[]
 
 /** How long after the press the new session's figures may take, ms. */
 export const HOLD_LIMIT_MS = 10_000
-
-const NONE: Figures = {
-  balance: null,
-  readerActivity: null,
-  writerActivity: null,
-  earnings: null,
-  tips: {},
-}
-
-const readerOf = (pair: string | null) => pair?.split('|')[0] ?? null
-
-let held: { reader: string; seen: Figures } | null = null
-
-const heldIn = (s: PaymentsState) =>
-  held && s.auth === 'signed-in' && readerOf(s.session) === held.reader
-    ? held
-    : null
-
-/** The figures to draw: the store's, while they are this session's
- * (`figuresShown`), else the ones held for its reader, else none. */
-export function figuresOf(s: PaymentsState): Figures {
-  const own = figuresShown(s) ? s : NONE
-  const kept = heldIn(s)?.seen
-  if (!kept) return own
-  return {
-    balance: own.balance ?? kept.balance,
-    readerActivity: own.readerActivity ?? kept.readerActivity,
-    writerActivity: own.writerActivity ?? kept.writerActivity,
-    earnings: own.earnings ?? kept.earnings,
-    tips: { ...kept.tips, ...own.tips },
-  }
-}
-
-/** The reader the store holds figures for, also between two sessions of
- * theirs while they are held. */
-export const readerIn = (s: PaymentsState): string | null =>
-  readerOf(s.owner) ?? heldIn(s)?.reader ?? null
 
 const figuresFor = (reader: string): Figures | null => {
   const s = paymentsStore.get()
@@ -85,15 +44,12 @@ export function holdFigures(reader: string): () => void {
   const first = figuresFor(reader)
   if (!first) return () => {}
   const mine = { reader, seen: first }
-  held = mine
+  paymentsStore.set({ held: mine })
   let late: ReturnType<typeof setTimeout> | undefined
   const end = () => {
     stop()
     clearTimeout(late)
-    if (held !== mine) return
-    held = null
-    // What is drawn may change now, with nothing changed in the store.
-    paymentsStore.set({})
+    if (paymentsStore.get().held === mine) paymentsStore.set({ held: null })
   }
   const look = () => {
     const now = figuresFor(reader)

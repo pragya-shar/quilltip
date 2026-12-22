@@ -2,8 +2,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { useConvexAuth } from 'convex/react'
-import { figuresOf } from '@/lib/payments/sameReader'
-import { paymentsStore } from '@/lib/payments/store'
+import { figuresOf, paymentsStore } from '@/lib/payments/store'
 import type { BalanceReading } from './balance'
 
 /** The balance, only while it is held for the user in this session. */

@@ -5,13 +5,13 @@
  * limit, and nothing of it sends a tip.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HOLD_LIMIT_MS, holdFigures } from '@/lib/payments/sameReader'
 import {
-  HOLD_LIMIT_MS,
   figuresOf,
-  holdFigures,
+  paymentsStore,
   readerIn,
-} from '@/lib/payments/sameReader'
-import { paymentsStore, type PaymentsState } from '@/lib/payments/store'
+  type PaymentsState,
+} from '@/lib/payments/store'
 
 const A1 = 'reader-a|session-1'
 const A2 = 'reader-a|session-2'

@@ -93,6 +93,12 @@ export type QueuedTap = TipRegistration & {
 /** How long a press made before the engine was ready may wait for it. */
 export const TAP_WAIT_MS = 3000
 
+/** What is drawn of one reader. */
+export type Figures = Pick<
+  PaymentsState,
+  'balance' | 'readerActivity' | 'writerActivity' | 'earnings' | 'tips'
+>
+
 export type PaymentsState = {
   auth: AuthState
   engine: EngineState
@@ -131,6 +137,9 @@ export type PaymentsState = {
   /** The pair in this deployment's session token, as last read
    * (`readSession`); null when there is none or it cannot be read. */
   session: string | null
+  /** One reader's figures, kept through a new session of their own by
+   * `holdFigures` (sameReader.ts), which also keeps `seen` the last ones. */
+  held: { reader: string; seen: Figures } | null
 }
 
 // Nothing of one reader is shown to the next, or after a failure.
@@ -155,6 +164,7 @@ let state: PaymentsState = {
   watches: { writer: 0, earnings: 0 },
   shells: 0,
   session: null,
+  held: null,
 }
 
 const listeners = new Set<() => void>()
@@ -179,6 +189,44 @@ export function figuresShown(s: PaymentsState): boolean {
   if (s.auth !== 'signed-in') return true
   return s.owner !== null && s.session === s.owner
 }
+
+const NONE: Figures = {
+  balance: null,
+  readerActivity: null,
+  writerActivity: null,
+  earnings: null,
+  tips: {},
+}
+
+/** The user a pair names. */
+export const readerOf = (pair: string | null) => pair?.split('|')[0] ?? null
+
+/** What is held, only for its own reader: while the page is signed in and
+ * this browser's session token names them. */
+const heldIn = (s: PaymentsState) =>
+  s.held && s.auth === 'signed-in' && readerOf(s.session) === s.held.reader
+    ? s.held
+    : null
+
+/** The figures to draw: the store's, while they are this session's
+ * (`figuresShown`), else the ones held for its reader, else none. */
+export function figuresOf(s: PaymentsState): Figures {
+  const own = figuresShown(s) ? s : NONE
+  const kept = heldIn(s)?.seen
+  if (!kept) return own
+  return {
+    balance: own.balance ?? kept.balance,
+    readerActivity: own.readerActivity ?? kept.readerActivity,
+    writerActivity: own.writerActivity ?? kept.writerActivity,
+    earnings: own.earnings ?? kept.earnings,
+    tips: { ...kept.tips, ...own.tips },
+  }
+}
+
+/** The reader the store holds figures for, also between two sessions of
+ * theirs while they are held. */
+export const readerIn = (s: PaymentsState): string | null =>
+  readerOf(s.owner) ?? heldIn(s)?.reader ?? null
 
 /** Taps made in `pair`'s session; the others are dropped. */
 export function tapsOf(pair: string | null) {

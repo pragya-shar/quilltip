@@ -159,6 +159,15 @@ async function confirm(page: Page, me: Mine): Promise<RefillAnswer | null> {
 const kindOf = (error: unknown) =>
   error instanceof NewcomerError ? error.kind : null
 
+/** The server answered the sign-in with a no of its own, which
+ * `signInWithPasskey` keeps as the cause. `PASSKEY_FAILED` names none: it
+ * also stands for an answer that never came (lib/passkey/ceremony.ts). */
+const refusedBy = (error: unknown) => {
+  const cause = error instanceof NewcomerError ? error.cause : null
+  const { kind, code } = (cause ?? {}) as { kind?: unknown; code?: unknown }
+  return kind === 'refused' && code !== 'PASSKEY_FAILED'
+}
+
 /** The ends of a press that say nothing: the reader closed the prompt (a
  * closed prompt may also answer what became of its passkey), it did not
  * open yet, or the reader is no longer here. */
@@ -205,9 +214,11 @@ export async function askAgain(
     }
     return answer
   } catch (error) {
-    // No ask left this page. Said, unless it is the reader's own choice: no
-    // answer came to the sign-in, or to a read the ask needs.
-    return UNSAID.has(kindOf(error)) ? NOT_ASKED : { ok: false, code: null }
+    // No ask left this page. Said, unless it is the reader's own choice: the
+    // server refused the sign-in, or no answer came to it or to a read the
+    // ask needs.
+    if (UNSAID.has(kindOf(error))) return NOT_ASKED
+    return refusedBy(error) ? NOT_NOW : { ok: false, code: null }
   } finally {
     release()
   }

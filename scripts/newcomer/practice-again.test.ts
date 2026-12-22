@@ -18,6 +18,7 @@ import {
   installNewcomerServices,
   type NewcomerServices,
 } from '@/components/newcomer/services'
+import { paymentsStore } from '@/lib/payments/store'
 import type { RefillAnswer } from '@/lib/pocket/practiceRefill'
 import { KEY_SESSION_MS } from '../../convex/lib/passkey/sessionCredential'
 
@@ -212,6 +213,58 @@ describe('a press', () => {
     }
   )
 
+  it('after the server refused the sign-in says it cannot go now, not that no answer came', async () => {
+    await drawn()
+    calls = []
+    prompt = () =>
+      Promise.reject(
+        new NewcomerError('network', { kind: 'refused', code: 'BUSY' })
+      )
+    expect(await askAgain(page, READER, offer())).toEqual({
+      ok: false,
+      code: 'PASSKEY_NOT_NOW',
+    })
+    // The passkey code's own word for an answer that did not come.
+    for (const cause of [
+      { kind: 'refused', code: 'PASSKEY_FAILED' },
+      { kind: 'offline' },
+    ]) {
+      prompt = () => Promise.reject(new NewcomerError('network', cause))
+      expect(await askAgain(page, READER, offer())).toEqual({
+        ok: false,
+        code: null,
+      })
+    }
+    expect(calls).not.toContain('ask one')
+  })
+
+  it("keeps the reader's figures while the prompt is open, and lets them go after it", async () => {
+    paymentsStore.setAuth('signed-in')
+    paymentsStore.setSession(`${READER}|session-1`)
+    paymentsStore.set({
+      owner: `${READER}|session-1`,
+      balance: { status: 'none' } as never,
+    })
+    ends.push(() => {
+      paymentsStore.setAuth('signed-out')
+      paymentsStore.setSession(null)
+    })
+    await drawn()
+    for (const end of [
+      () => Promise.reject(new NewcomerError('cancelled')),
+      () => Promise.resolve({ account: 'cred', user: READER }),
+    ]) {
+      const seen: unknown[] = []
+      prompt = () => {
+        seen.push(paymentsStore.get().held?.reader)
+        return end()
+      }
+      await askAgain(page, READER, offer())
+      expect(seen).toEqual([READER])
+      expect(paymentsStore.get().held).toBeNull()
+    }
+  })
+
   it('marks this phone only once the money was given', async () => {
     await drawn()
     const { giftMark } = await import('@/components/newcomer/giftMark')
@@ -238,6 +291,15 @@ describe('a press', () => {
     gift = () => Promise.resolve({ ok: true, ready: true })
     await askAgain(page, READER, offer(until))
     expect(calls).toEqual(['prompt cred', 'ask one'])
+  })
+
+  it("also when that sign-in was this page's own a moment ago", async () => {
+    await drawn()
+    gift = () => Promise.resolve({ ok: false, code: 'SIGN_IN_AGAIN' })
+    await askAgain(page, READER, offer())
+    calls = []
+    await askAgain(page, READER, offer())
+    expect(calls).toEqual(['prompt cred', 'ask one', 'challenge'])
   })
 })
 
@@ -287,6 +349,20 @@ describe('a press that comes before the challenge', () => {
     expect(calls).toEqual(['prompt cred', 'challenge'])
   })
 
+  it('opens none either when the challenge comes just after the tap ended', async () => {
+    let here = (_: 'here') => {}
+    await drawn()
+    calls = []
+    ready = () => new Promise((resolve) => (here = resolve))
+    const answer = askAgain(page, READER, offer())
+    await vi.advanceTimersByTimeAsync(450)
+    // Between two looks at the tap.
+    tap = false
+    here('here')
+    expect(await answer).toEqual({ ok: false, asked: false })
+    expect(calls).toEqual(['prompt cred', 'challenge'])
+  })
+
   it('and with the challenge refused, or no passkey named, says it cannot go now', async () => {
     const notNow = { ok: false, code: 'PASSKEY_NOT_NOW' }
     await drawn()
@@ -331,6 +407,18 @@ describe('while the press is drawn', () => {
     await settle()
     await settle()
     expect(calls).toContain('challenge')
+  })
+
+  it('asks for none when its time comes on a page that was put away since', async () => {
+    const until = NOW + 5 * 60_000
+    await drawn(offer(until))
+    see('hidden')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(calls).toEqual(['read'])
+    see('visible')
+    await settle()
+    await settle()
+    expect(calls).toEqual(['read', 'challenge'])
   })
 
   it('lets the challenge go when no press is drawn any more, not when another took its place', async () => {

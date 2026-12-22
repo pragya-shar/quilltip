@@ -21,8 +21,13 @@ import {
 } from 'react'
 import { tipAmount } from './money'
 import { targetKey } from './target'
-import { figuresOf } from './sameReader'
-import { figuresShown, paymentsStore, type PaymentsState } from './store'
+import {
+  figuresOf,
+  figuresShown,
+  paymentsStore,
+  readerIn,
+  type PaymentsState,
+} from './store'
 import { paymentsActions } from './storeActions'
 import type {
   ActivityView,
@@ -195,22 +200,29 @@ const TAKES_NO_PRESS: ReadonlySet<TipPhase['phase']> = new Set([
  * as it did, `seen`, but the session it sends in is over. So a press waits
  * for the new session's engine, with the amount on the button, as any press
  * made before the engine is ready does: it is sent once, or the control says
- * that nothing was sent.
+ * that nothing was sent. Only that reader's press: when the token names
+ * another one by now, as after a sign-in in another tab that this page has
+ * not heard of yet, the button was never theirs and takes nothing.
  */
 function heldController(id: string, seen: TipController): TipController {
   const state = paymentsStore.get()
+  const reader = readerIn(state)
   const queued = id in state.queuedTaps
+  const missed = id in state.missedTaps
   const { ready, unavailable, amount } = seen
   const takes =
     ready && !unavailable && !TAKES_NO_PRESS.has(seen.state.phase) && amount
   return {
     ...seen,
-    state: queued ? IDLE : seen.state,
+    // What this press came to is said, not how the one before it ended.
+    state: queued || missed ? IDLE : seen.state,
     tip: async () => {
-      if (takes) pressEarly(id, takes.cents)
+      paymentsStore.readSession()
+      if (takes && readerIn(paymentsStore.get()) === reader)
+        pressEarly(id, takes.cents)
     },
     queued,
-    missed: id in state.missedTaps,
+    missed,
   }
 }
 

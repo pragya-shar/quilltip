@@ -249,6 +249,16 @@ describe('after an answer', () => {
     )
   })
 
+  it("that was lost: another reader's offer of the same name takes a key of its own", async () => {
+    const { services, store } = await live()
+    answers = [lost, given()]
+    await services.giftAgain!(ask())
+    store.setSession('reader-2|s2')
+    bearer = readerToken('reader-2')
+    await services.giftAgain!({ refillFor: 'one', reader: 'reader-2' })
+    expect(keysSent()).toEqual([K1, K2])
+  })
+
   it('that this key was used before: the same offer goes once more with a new key, and no third time', async () => {
     const { services } = await live()
     answers = [refused('PRACTICE_KEY_USED'), given()]

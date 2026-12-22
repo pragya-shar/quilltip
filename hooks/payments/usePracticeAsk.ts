@@ -5,8 +5,7 @@ import { useConvex } from 'convex/react'
 import { useSignIn } from '@/hooks/auth/useSignIn'
 import { api } from '@/lib/convex/api'
 import { usePaymentsRuntime } from '@/lib/payments/runtime'
-import { readerIn } from '@/lib/payments/sameReader'
-import { paymentsStore } from '@/lib/payments/store'
+import { paymentsStore, readerIn } from '@/lib/payments/store'
 import type {
   RefillAnswer,
   RefillAsk,
