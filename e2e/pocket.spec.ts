@@ -1486,6 +1486,55 @@ for (const view of [
       expect(await wholeInView(button), 'the button, after Tab').toBe(true)
     })
 
+// On a slow connection the sheet opens before its code is there: its title
+// has the focus, over a placeholder. The code that then comes leaves the
+// focus, and so the top of the sheet, as they are.
+for (const view of [
+  { width: 201, height: 357 },
+  { width: 188, height: 277 },
+  { width: 406, height: 146 },
+  { width: 390, height: 844 },
+])
+  test(`at ${view.width} by ${view.height}, a Withdraw sheet whose code comes late shows its amount first, and Tab brings its button whole into view`, async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.setViewportSize(view)
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&cents=70&withdraw=ready&late-sheet=withdraw'
+    )
+    await press(
+      page
+        .locator('.qt-pocket:visible')
+        .getByRole('button', { name: 'Withdraw $0.6825' })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Withdraw', exact: true })
+    await expect(sheet.locator('.qt-sheet-loading')).toBeVisible()
+    await settled(page)
+    const title = sheet.locator('[data-modal-title]')
+    await expect(title).toBeFocused()
+    await page.evaluate(() =>
+      (window as unknown as { answerSheet: () => void }).answerSheet()
+    )
+    const button = sheet.locator('.qt-pocket__act button')
+    await expect(button).toBeVisible()
+    await settled(page)
+    await page.waitForTimeout(700)
+    expect(
+      await wholeInView(sheet.locator('.qt-money__digits')),
+      'the amount, once the code came'
+    ).toBe(true)
+    await expect(title).toBeFocused()
+    await page.keyboard.press(tabKey(browserName))
+    await expect(button).toBeFocused()
+    await settled(page)
+    expect(await wholeInView(button), 'the button, after Tab').toBe(true)
+  })
+
 // A step's message taller than the sheet's body: at 320 with 200% text, and
 // at Safari's Page Zoom at 200% on an iPhone SE.
 for (const view of [
