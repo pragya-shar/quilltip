@@ -15,6 +15,7 @@ import Withdraw from '@/components/pocket/sheets/Withdraw'
 import { StepError } from '@/lib/addMoney/services'
 import { fakePayments } from '@/lib/payments/fake'
 import type { ClaimServices } from '@/lib/pocket/claim'
+import type { EarningsView } from '@/lib/pocket/types'
 import { BalanceSourceContext, type BalanceReading } from '@/shell/balance'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import type { WithdrawalStatus } from '@/lib/pocket/withdrawal'
@@ -54,7 +55,21 @@ let held: Promise<void> | null = null
 /** What the contract holds for the writer now, in stroops; null: as at
  * first. */
 let holds: string | null = null
+/** A wallet is connected in the page as the sheet opens. */
+let connected = true
+/** The earnings as the page reads them, with this much arrived, in stroops;
+ * null: the exact figure is not known. */
+const earningsRead = (arrived: string | null): EarningsView => ({
+  ...earnings,
+  exact: arrived ? { ...earnings.exact!, available: arrived } : null,
+})
+const ARRIVED = '162000000'
+let page = earningsRead(ARRIVED)
 const listeners = new Set<() => void>()
+const subscribe = (changed: () => void) => {
+  listeners.add(changed)
+  return () => listeners.delete(changed)
+}
 const link = (
   address: string | null | undefined,
   signIn: BalanceReading['auth'] = 'signed-out'
@@ -68,6 +83,15 @@ const link = (
 const reads = (own: WithdrawalStatus | undefined) =>
   act(async () => {
     quilltips = own
+    listeners.forEach((changed) => changed())
+  })
+
+/** The page reads other earnings; the contract holds as much, unless
+ * `held` says how much. */
+const arrive = (read: string | null, held = read) =>
+  act(async () => {
+    holds = held
+    page = earningsRead(read)
     listeners.forEach((changed) => changed())
   })
 
@@ -89,6 +113,8 @@ beforeEach(() => {
   unseen = undefined
   held = null
   holds = null
+  connected = true
+  page = earningsRead(ARRIVED)
   Object.assign(log, {
     prepared: [],
     asked: [],
@@ -128,7 +154,7 @@ const toReview = () => until(() => expect(withdraw()).toBeDefined())
 
 /** The network took the claim: nothing of it is written after the test. */
 const taken = () =>
-  until(() => expect(host.textContent).toMatch(/Withdrawn|confirmed it/))
+  until(() => expect(host.textContent).toMatch(/Withdrawn|confirmed (it|your)/))
 
 /** Opens the sheet up to its review, with the first writer's wallet
  * connected. */
@@ -139,7 +165,7 @@ async function open(over: Partial<ClaimServices> = {}) {
 }
 
 async function show(over: Partial<ClaimServices> = {}) {
-  history.replaceState(null, '', '/?claim-connected')
+  history.replaceState(null, '', connected ? '/?claim-connected' : '/')
   vi.resetModules()
   const { claimFixture } = await import('../../e2e/fixtures/pocket/claim')
   const emulated = claimFixture({
@@ -181,12 +207,8 @@ async function show(over: Partial<ClaimServices> = {}) {
             ...unwiredSource,
             claimServices,
             usePasskeyAccount: () => false,
-            useEarnings: () => earnings,
+            useEarnings: () => useSyncExternalStore(subscribe, () => page),
             useWithdraw() {
-              const subscribe = (changed: () => void) => {
-                listeners.add(changed)
-                return () => listeners.delete(changed)
-              }
               const walletAddress = useSyncExternalStore(
                 subscribe,
                 () => linked
@@ -225,13 +247,7 @@ async function show(over: Partial<ClaimServices> = {}) {
 }
 
 const useSignIn = (): BalanceReading => ({
-  auth: useSyncExternalStore(
-    (changed) => {
-      listeners.add(changed)
-      return () => listeners.delete(changed)
-    },
-    () => auth
-  ),
+  auth: useSyncExternalStore(subscribe, () => auth),
   available: null,
   status: 'unavailable',
 })
@@ -701,6 +717,144 @@ for (const [way, refuse] of [
       expect(log.asked).toEqual([])
     })
   }
+
+/** Withdraw pressed with no wallet connected: the wallets are listed. */
+async function listed() {
+  connected = false
+  await open()
+  await press()
+  await until(() => expect(button(/Freighter/)).toBeDefined())
+}
+// The wallets are listed, or the review is open, when the page reads other
+// earnings: these are shown first, for a new press.
+const WAYS = [
+  ['the installed wallet chosen', listed, () => choose(/Freighter/)],
+  ['a web wallet chosen', listed, () => choose(/Albedo/)],
+  ['Withdraw pressed with a wallet connected', open, press],
+] as const
+for (const [how, ready, goOn] of WAYS) {
+  it(`earnings that changed since the review, then ${how}: a new review with the new amount, and the wallet is asked for that one`, async () => {
+    await ready()
+    await arrive('197000000')
+    await goOn()
+    await until(() => expect(log.prepared).toEqual([FIRST, FIRST]))
+    await toReview()
+    expect(host.textContent).toContain('19.7 XLM')
+    expect(host.textContent).not.toContain('16.2 XLM')
+    expect(log.asked).toEqual([])
+    await press()
+    await taken()
+    expect(log.asked).toEqual(['claim-2'])
+    expect(log.sent).toEqual(['claim-2'])
+  })
+
+  it(`earnings that fell to zero since the review, then ${how}: nothing to withdraw, and no wallet is asked`, async () => {
+    await ready()
+    await arrive('0')
+    await goOn()
+    await until(() =>
+      expect(host.textContent).toContain('Nothing is ready to withdraw')
+    )
+    expect(withdraw()).toBeUndefined()
+    expect(log.asked).toEqual([])
+  })
+}
+
+// What the page reads can trail the contract, and it can be not known: no
+// change of the earnings, and no new review.
+for (const [state, first, then] of [
+  ['read less than the contract holds, before and after', '1500', '1500'],
+  ['not known at the review', null, ARRIVED],
+  ['not known any more', ARRIVED, null],
+] as const)
+  for (const [how, ready, goOn] of [WAYS[0], WAYS[2]])
+    it(`earnings ${state}, then ${how}: the wallet is asked at once`, async () => {
+      page = earningsRead(first)
+      await ready()
+      await arrive(then)
+      await goOn()
+      await until(() => expect(log.asked).toEqual(['claim-1']))
+      await taken()
+      expect(log.prepared).toEqual([FIRST])
+    })
+
+for (const [read, shown] of [
+  ['197000000', '19.7 XLM'],
+  ['0', 'Nothing is ready to withdraw'],
+  [ARRIVED, null],
+] as const)
+  it(`a connection that the writer cancelled, then ${read} stroops of earnings, then the wallet again: ${shown ? 'they are shown first' : 'the wallet is asked'}`, async () => {
+    await listed()
+    window.__claim.next = 'decline'
+    await choose(/Freighter/)
+    const busy = () => button(/Freighter/)?.getAttribute('aria-busy')
+    expect(busy()).toBe('true')
+    await until(() => expect(busy()).toBeNull())
+    await arrive(read)
+    await choose(/Freighter/)
+    if (shown) {
+      await until(() => expect(host.textContent).toContain(shown))
+      expect(log.prepared).toEqual([FIRST, FIRST])
+      expect(log.asked).toEqual([])
+      return
+    }
+    await taken()
+    expect(log.prepared).toEqual([FIRST])
+    expect(log.asked).toEqual(['claim-1'])
+  })
+
+for (const [how, cancel] of [
+  ['declined there', (decline: () => void) => decline()],
+  ['cancelled in the sheet', () => button(/Cancel/)!.click()],
+] as const)
+  it(`earnings that changed with the wallet open, then ${how}: Withdraw shows the new amount first`, async () => {
+    let decline = () => {}
+    await open({
+      approve({ requestId }) {
+        log.asked.push(requestId)
+        return new Promise((_, refuse) => {
+          decline = () => refuse(new StepError({ kind: 'cancelled' }))
+        })
+      },
+    })
+    await press()
+    await arrive('197000000')
+    await act(async () => cancel(decline))
+    expect(host.textContent).toContain('Nothing was withdrawn')
+    await press()
+    await until(() => expect(host.textContent).toContain('19.7 XLM'))
+    expect(log.prepared).toEqual([FIRST, FIRST])
+    expect(log.asked).toEqual(['claim-1'])
+  })
+
+it('earnings that changed while the contract was read: Withdraw reads it once more', async () => {
+  await show()
+  expect(log.prepared).toEqual([FIRST])
+  await arrive('197000000', ARRIVED)
+  await toReview()
+  expect(host.textContent).toContain('16.2 XLM')
+  await arrive('197000000')
+  await press()
+  await until(() => expect(host.textContent).toContain('19.7 XLM'))
+  expect(log.asked).toEqual([])
+  await press()
+  await taken()
+  expect(log.prepared).toEqual([FIRST, FIRST])
+  expect(log.asked).toEqual(['claim-2'])
+})
+
+it('earnings first known while the contract was read, then changed: Withdraw shows the new amount first', async () => {
+  page = earningsRead(null)
+  await show()
+  expect(log.prepared).toEqual([FIRST])
+  await arrive(ARRIVED)
+  await toReview()
+  await arrive('197000000')
+  await press()
+  await until(() => expect(host.textContent).toContain('19.7 XLM'))
+  expect(log.prepared).toEqual([FIRST, FIRST])
+  expect(log.asked).toEqual([])
+})
 
 it('its send has no answer yet: the sheet does not say that it waits for Stellar testnet', async () => {
   let send = () => {}

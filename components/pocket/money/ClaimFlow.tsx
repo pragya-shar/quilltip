@@ -71,6 +71,8 @@ type Ready = {
   preparedAt: number
   /** Stroops the contract held for the writer when this was prepared. */
   amount: string
+  /** Stroops the earnings read as available then; null when not known. */
+  read: string | null
 }
 
 type Step =
@@ -167,10 +169,12 @@ export function ClaimFlow({
   const message = useRef<HTMLDivElement>(null)
   const shown = who === 'here' ? step.at : who
   const settle = useSettlingPresses<HTMLDivElement>(shown)
-  // The server's paid figure now, for the press: never a render's copy.
+  // The server's figures now, for the press: never a render's copy.
+  const exact = earnings.status === 'ready' ? earnings.exact : null
   const collected = useRef<string | null>(null)
-  collected.current =
-    earnings.status === 'ready' ? (earnings.exact?.collected ?? null) : null
+  collected.current = exact?.collected ?? null
+  const available = useRef<string | null>(null)
+  available.current = exact?.available ?? null
   // A claim this tab sent and has not seen end (session storage), read
   // only: the checking step follows it.
   const pending = peekSentClaim(address, services.now())
@@ -260,6 +264,7 @@ export function ClaimFlow({
       return
     }
     const n = ++attempt.current
+    const read = available.current
     bounded(services.prepareClaim(address), PREPARE_MS)
       .then(({ amount, prepared }) => {
         if (!isCurrent(n)) return
@@ -270,6 +275,7 @@ export function ClaimFlow({
                 prepared,
                 preparedAt: services.now(),
                 amount,
+                read: read ?? available.current,
                 note: null,
               }
             : { at: 'nothing' }
@@ -304,6 +310,15 @@ export function ClaimFlow({
     again()
     return false
   }, [isTheirs, again])
+  // The earnings changed since this review was made: another amount, or
+  // nothing, is shown first. Reading against reading: the contract can be
+  // ahead of what the earnings read, and that is no change. Neither is a
+  // reading that is not known.
+  const changed = useCallback(
+    ({ read }: Ready) =>
+      read !== null && available.current !== null && read !== available.current,
+    []
+  )
   // Signed out before the request is sent: it ends, also with the wallet
   // open. A problem stays for its writer.
   useLayoutEffect(() => {
@@ -421,9 +436,14 @@ export function ClaimFlow({
       prepared: step.prepared,
       preparedAt: step.preparedAt,
       amount: step.amount,
+      read: step.read,
     }
-    // Old, or near its time bound: read and built again, shown again first.
-    if (needsNewRequest(step.prepared, step.preparedAt, now)) {
+    // Old, near its time bound, or of earnings that changed since: read and
+    // built again, shown again first.
+    if (
+      needsNewRequest(step.prepared, step.preparedAt, now) ||
+      changed(ready)
+    ) {
       setStep({ at: 'checking' })
       return
     }
@@ -437,7 +457,7 @@ export function ClaimFlow({
       return
     }
     sign(ready)
-  }, [step, services, address, allowed, stillTheirs, fail, sign])
+  }, [step, services, address, allowed, stillTheirs, changed, fail, sign])
 
   const choose = useCallback(
     (row: WalletRow) => {
@@ -446,6 +466,7 @@ export function ClaimFlow({
         prepared: step.prepared,
         preparedAt: step.preparedAt,
         amount: step.amount,
+        read: step.read,
       }
       setStep({ ...step, pendingId: row.id })
       const n = attempt.current
@@ -465,6 +486,7 @@ export function ClaimFlow({
             })
             return
           }
+          if (changed(ready)) return again()
           // An extension answers in this page: this press asks it to sign.
           // A web wallet opens a window, which needs a fresh press.
           if (
@@ -488,7 +510,7 @@ export function ClaimFlow({
           else fail(failure)
         })
     },
-    [step, services, address, fail, sign]
+    [step, services, address, changed, again, fail, sign]
   )
 
   // The dollars "Your earnings" states for the amount under review
@@ -651,6 +673,7 @@ export function ClaimFlow({
               prepared: step.prepared,
               preparedAt: step.preparedAt,
               amount: step.amount,
+              read: step.read,
               note: NOTHING_WITHDRAWN,
             })
           }}
