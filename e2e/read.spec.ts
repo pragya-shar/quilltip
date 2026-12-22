@@ -5401,7 +5401,9 @@ test('a press before the money layer sends only the amount its button stated', a
   await expect(page.locator('.qt-read__dock .qt-read__said')).toHaveText(
     'Nothing was sent. Tap to tip again.'
   )
-  await page.waitForTimeout(500)
+  // The second tap of a double tap was for $0.10 too: it sends nothing.
+  await press(page, missed)
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
   expect((await server(page)).requests).toBe(0)
   // A press now states $1 and sends $1.
   await press(page, missed)
