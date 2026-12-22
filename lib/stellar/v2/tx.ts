@@ -14,6 +14,7 @@ import {
   type Transaction,
   type xdr,
 } from '@stellar/stellar-sdk'
+import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import { bytesToHex } from '../bytes'
 import { isWalletError, type WalletError } from './wallet-errors'
 import {
@@ -60,12 +61,23 @@ export type TxDeps = {
    * Core codes); otherwise the failure is generic.
    */
   contracts?: KnownContracts
+  /**
+   * `any`: the call goes on at any fee. Only for calls that take money out
+   * or end a wait (lib/tab-ui/liveSend.ts); every other call stops above
+   * `FEE_CEILING_STROOPS`.
+   */
+  feeLimit?: 'ceiling' | 'any'
 }
 
 export type TxStep = 'simulating' | 'signing' | 'sending'
 
 export type TxOutcome =
   | { status: 'simulation_failed'; error: V2ErrorInfo; detail: string }
+  /**
+   * The assembled fee is above `FEE_CEILING_STROOPS`: stopped before the
+   * wallet is asked. Nothing was signed or sent.
+   */
+  | { status: 'fee_too_high'; feeStroops: string }
   | { status: 'wallet_failed'; error: WalletError }
   | { status: 'send_error'; error: V2ErrorInfo; detail: string }
   /** `sendTransaction` accepted it; the hash is recorded next. */
@@ -86,6 +98,14 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * The assembled fee in stroops, or null when it is not a whole number of
+ * stroops: such a fee is never read as one under the ceiling.
+ */
+export function readFee(fee: unknown): bigint | null {
+  return typeof fee === 'string' && /^\d+$/.test(fee) ? BigInt(fee) : null
+}
+
 /** Builds the invocation with fee `BASE_FEE` and time bounds `[0, maxTime]`. */
 export async function buildCall(
   server: RpcLike,
@@ -103,7 +123,8 @@ export async function buildCall(
 
 /**
  * Build, simulate, sign and send. Stops at the first failure; a simulation
- * failure is decoded to a contract error and nothing is submitted.
+ * failure is decoded to a contract error and nothing is submitted. A fee
+ * above the ceiling stops before `beforeSign` and the wallet.
  */
 export async function sendContractCall(
   deps: TxDeps,
@@ -138,6 +159,21 @@ export async function sendContractCall(
       error: describeContractFailure(detail),
       detail,
     }
+  }
+
+  // The whole fee the wallet would show, resources included, before the
+  // wallet is asked.
+  const fee = readFee(prepared.fee)
+  if (fee === null) {
+    const detail = `Unreadable fee: ${String(prepared.fee)}`
+    return {
+      status: 'simulation_failed',
+      error: describeContractFailure(detail),
+      detail,
+    }
+  }
+  if (deps.feeLimit !== 'any' && fee > FEE_CEILING_STROOPS) {
+    return { status: 'fee_too_high', feeStroops: fee.toString() }
   }
 
   if (deps.beforeSign) await deps.beforeSign(simulationLedger)

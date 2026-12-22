@@ -39,7 +39,7 @@ import type {
   WalletTipRequest,
   WalletTipServices,
 } from './services'
-import { WORDS, refusalWords } from './words'
+import { WORDS, refusalWords, type WalletTipWay } from './words'
 
 export type WalletTipPhase =
   /** Reading this browser's open tip and the connected wallet. */
@@ -56,8 +56,9 @@ export type WalletTipPhase =
   /** Verified on chain by the server. */
   | { phase: 'sent'; receipt: WalletTipReceiptView }
   | { phase: 'cancelled' }
-  /** Stopped before anything was signed or sent. */
-  | { phase: 'not-sent'; message: string }
+  /** Stopped before anything was signed or sent. `way`: the one way on,
+   * when the words alone do not say it. */
+  | { phase: 'not-sent'; message: string; way?: WalletTipWay }
   /** Money may have moved but did not match: never offered again. */
   | { phase: 'review'; message: string }
 
@@ -256,7 +257,11 @@ export function walletTipRun(
         end(pending, { phase: 'not-sent', message: refusalWords(result.code) })
         return
       case 'not-sent':
-        end(pending, { phase: 'not-sent', message: result.message })
+        end(pending, {
+          phase: 'not-sent',
+          message: result.message,
+          ...(result.way ? { way: result.way } : {}),
+        })
         return
     }
   }

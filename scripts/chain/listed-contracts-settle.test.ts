@@ -27,6 +27,7 @@ import {
   MAX_PARK_RETURNS,
   MAX_SETTLE_BATCH,
   PARK_RETURNS_PER_RUN,
+  SETTLE_FEE_LAST,
   SETTLE_TX_WINDOW_SECONDS,
   newRun,
   noteIncluded,
@@ -1814,7 +1815,8 @@ describe('the time a USDC cycle may take', () => {
       status: 'confirmed',
       submitted: 3,
       rejected: 1,
-      remainingDue: 3,
+      // The 28 it did not take apart, and the 3 past the batch.
+      remainingDue: 31,
     })
     expect(
       account.steps().filter((s) => s.startsWith('usdc simulate'))
@@ -1840,6 +1842,44 @@ describe('the time a USDC cycle may take', () => {
     expect(second).toMatchObject({ status: 'confirmed', submitted: 31 })
   })
 
+  it('dear USDC pairs hold neither XLM nor the USDC pairs behind them', async () => {
+    const t = await deployment()
+    const xlm = await addPair(t, TAB)
+    const pairs = [
+      await addPair(t, USDC_TAB, { ageMs: 100_000 }),
+      await addPair(t, USDC_TAB, { ageMs: 99_000 }),
+      await addPair(t, USDC_TAB, { ageMs: 98_000 }),
+      await addPair(t, USDC_TAB, { ageMs: 97_000 }),
+      await addPair(t, USDC_TAB),
+      await addPair(t, USDC_TAB),
+    ]
+    const account = new FakeAccount()
+    // The first four, which one run of this contract takes apart.
+    for (const p of pairs.slice(0, 4)) account.dear.add(p.writer)
+    const deps = runDeps(t, account)
+    const result = await runSettlementCycle(deps)
+    expect(result).toMatchObject({
+      status: 'confirmed',
+      submitted: 1,
+      extras: [
+        {
+          status: 'confirmed',
+          submitted: 2,
+          held: { reason: 'fee_ceiling', count: 4 },
+        },
+      ],
+    })
+    expect(result.held).toBeUndefined()
+    expect(deps.logs).toEqual([
+      expect.objectContaining({
+        code: 'TAB_SETTLER_FEE_CEILING',
+        tabContractId: USDC_TAB,
+        count: 4,
+      }),
+    ])
+    expect((await voucherOf(t, xlm))!.paidOnChain).toBe(XLM.toString())
+  })
+
   it('makes 12 simulations at most', async () => {
     const t = await deployment()
     for (let i = 0; i < 6; i++) await addPair(t, USDC_TAB)
@@ -1852,7 +1892,9 @@ describe('the time a USDC cycle may take', () => {
     // 1 for the batch, 7 for its first four, 5 for the three that are left.
     const simulate = async (vouchers: unknown[]) => {
       simulations++
-      if (vouchers.length === 1 && ++alone !== 4) return { ok: true as const }
+      if (vouchers.length === 1 && ++alone !== 4) {
+        return { ok: true as const, fee: BigInt(5_000) }
+      }
       return {
         ok: false as const,
         kind: 'contract' as const,
@@ -1953,9 +1995,9 @@ describe('before a settlement is sent', () => {
       } as unknown as rpc.Server,
       rpcClient: {} as RpcClient,
     })
-    await expect(submitter.prepare([], T0 / 1000)).rejects.toThrow(
-      'Not a settlement on this balance contract'
-    )
+    await expect(
+      submitter.prepare([], T0 / 1000, SETTLE_FEE_LAST)
+    ).rejects.toThrow('Not a settlement on this balance contract')
     expect(signed).not.toHaveBeenCalled()
   })
 

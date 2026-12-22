@@ -89,7 +89,7 @@ type World = {
   tips: MyTabTips
   /** 'refused': the network refuses the request after the note. */
   /** 'late': the wallet answers after the request's time bound. */
-  send: 'sent' | 'rejected' | 'balance' | 'refused' | 'late'
+  send: 'sent' | 'rejected' | 'balance' | 'refused' | 'late' | 'fee'
   prepareCode: string | null
   listeners: Set<() => void>
   calls: string[]
@@ -188,6 +188,10 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     send: async (request, onStep, beforeSend) => {
       world.calls.push(request.call.method)
       onStep?.('simulating')
+      // As the real send at a fee far above normal: stopped before the
+      // wallet is asked.
+      if (world.send === 'fee')
+        return { status: 'fee_too_high', feeStroops: '75200000' }
       onStep?.('signing')
       world.atSigning = sentKeyRequests(TAB, READER, world.page.storage)
       if (world.send === 'rejected')
@@ -831,6 +835,84 @@ describe('useTabOperation', () => {
     expect(out.op!.view).toMatchObject({
       kind: 'notice',
       notice: { kind: 'insufficient-balance', source: 'wallet' },
+    })
+  })
+
+  describe('a network fee far above normal', () => {
+    const keyOff = (device: string) =>
+      `Quick tips are off for ${device} device in Quilltip. Stellar testnet has not recorded it yet, because the fee is 7.52 XLM right now, far above normal. Try again later.`
+
+    it.each(['this', 'that'] as const)(
+      'turning off %s device’s key: Quilltip turned it off, the network has not recorded it',
+      async (device) => {
+        const world = newWorld(openTab())
+        world.send = 'fee'
+        const prepared = vi.fn()
+        const services = makeServices(world, createSessionKeyStore(db))
+        const revoke = services.prepareRevokeKey
+        services.prepareRevokeKey = async (args) => {
+          prepared()
+          return revoke(args)
+        }
+        const out: { op?: Op } = {}
+        render(
+          services,
+          createElement(OperationProbe, { services, world, out })
+        )
+        await act(async () => {
+          await out.op!.start({ flow: 'tab-revoke-key', keyId: 3, device })
+        })
+        expect(prepared).toHaveBeenCalledTimes(1)
+        expect(world.calls).toEqual(['revoke_key'])
+        expect(out.op!.view).toMatchObject({
+          kind: 'progress',
+          failure: {
+            title: 'The network fee is far above normal',
+            detail: keyOff(device),
+          },
+        })
+      }
+    )
+
+    it('a refused turn-off shows its refusal and never says the key is off', async () => {
+      const world = newWorld(openTab())
+      world.send = 'fee'
+      world.prepareCode = 'TAB_KEY_UNKNOWN'
+      const services = makeServices(world, createSessionKeyStore(db))
+      const out: { op?: Op } = {}
+      render(services, createElement(OperationProbe, { services, world, out }))
+      await act(async () => {
+        await out.op!.start({
+          flow: 'tab-revoke-key',
+          keyId: 3,
+          device: 'this',
+        })
+      })
+      expect(world.calls).toEqual([])
+      expect(out.op!.view).toMatchObject({
+        kind: 'refusal',
+        refusal: { kind: 'notice', notice: { kind: 'session-key-none' } },
+      })
+      expect(JSON.stringify(out.op!.view)).not.toContain('Quick tips are off')
+    })
+
+    it('adding money says the fee stopped this request', async () => {
+      const world = newWorld(openTab())
+      world.send = 'fee'
+      const services = makeServices(world, createSessionKeyStore(db))
+      const out: { op?: Op } = {}
+      render(services, createElement(OperationProbe, { services, world, out }))
+      await act(async () => {
+        await out.op!.start({ flow: 'tab-top-up', amount: '1' })
+      })
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: {
+          title: 'The network fee is far above normal',
+          detail:
+            'The Stellar testnet fee for this request is 7.52 XLM right now. Nothing was sent. Try again later.',
+        },
+      })
     })
   })
 

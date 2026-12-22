@@ -40,6 +40,7 @@ import {
   type PaymentFailure,
   type TabRefusal,
 } from '@/lib/payments/failures'
+import { HIGH_FEE_TITLE, keyOffFeeWords } from '@/lib/payments/highFee'
 import {
   tabOperationApplied,
   type ClientStep,
@@ -83,7 +84,12 @@ export type OperationRequest =
   | { flow: 'tab-open'; amount: string }
   | { flow: 'tab-top-up'; amount: string; cancelUnlockLedger?: number | null }
   | { flow: 'tab-new-key' }
-  | { flow: 'tab-revoke-key'; keyId: number }
+  | {
+      flow: 'tab-revoke-key'
+      keyId: number
+      /** `this` only when this browser holds the key; `that` otherwise. */
+      device?: 'this' | 'that'
+    }
   | { flow: 'tab-close' }
   | { flow: 'tab-withdraw' }
   | { flow: 'collect' }
@@ -666,7 +672,28 @@ export function useTabOperation(ctx: TabOperationContext) {
           })
           return
         case 'not-sent': {
-          const view = viewFromTxOutcome(result.outcome)
+          const { outcome } = result
+          // The key is off in Quilltip (its prepare answered); the network
+          // has not recorded it, because the fee is far above normal.
+          if (
+            outcome.status === 'fee_too_high' &&
+            request.flow === 'tab-revoke-key'
+          ) {
+            setRunning({
+              ...base,
+              step: null,
+              poll: 'FAILED',
+              failure: {
+                title: HIGH_FEE_TITLE,
+                detail: keyOffFeeWords(
+                  outcome.feeStroops,
+                  request.device ?? 'that'
+                ),
+              },
+            })
+            return
+          }
+          const view = viewFromTxOutcome(outcome, { what: 'this request' })
           switch (view.show.kind) {
             case 'cancelled':
               setRunning(null)

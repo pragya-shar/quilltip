@@ -126,6 +126,9 @@ type Next =
   | 'held'
   /** The server refuses the next prepare: payments are switched off. */
   | 'paused'
+  /** The next prepare meets a network fee far above normal (33.5 XLM):
+   * refused before the fee row, as the live services refuse it. */
+  | 'fee'
   /** The wallet takes 1.5 s to sign a link; the account's read names it
    * 1.5 s after that. */
   | 'late-read'
@@ -715,6 +718,14 @@ export const emulatedServices: AddMoneyServices = {
     if (window.__wallet.next === 'paused') {
       window.__wallet.next = 'approve'
       throw new StepError({ kind: 'refused', message: WITHDRAW_PAUSED })
+    }
+    if (window.__wallet.next === 'fee') {
+      window.__wallet.next = 'approve'
+      throw new StepError({
+        kind: 'fee-too-high',
+        feeStroops: '334912345',
+        ceilingStroops: '10000000',
+      })
     }
     if (op.kind === 'withdraw-start') {
       // As the live services refuse it, from the server's balance.

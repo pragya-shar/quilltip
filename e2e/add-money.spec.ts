@@ -1363,6 +1363,44 @@ test.describe('what is not a choice stays in the sheet', () => {
     ).toBeVisible()
   })
 
+  for (const { width, height, text } of [
+    { width: 390, height: 844, text: 100 },
+    { width: 320, height: 568, text: 100 },
+    { width: 320, height: 568, text: 200 },
+  ])
+    test(`a network fee far above normal, ${width} wide at ${text}% text: refused before the fee row, in one sentence, nothing sent`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height })
+      await open(page, 'balance=0&connected')
+      await page.evaluate((text) => {
+        document.documentElement.style.fontSize = `${text}%`
+      }, text)
+      await press(tipButton(page))
+      await answer(page, 'fee')
+      await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+      const words = sheet(page).getByText(
+        'The Stellar testnet fee for this request is 33.5 XLM right now, far above normal. Nothing was sent. Try again later.'
+      )
+      await expect(words).toBeVisible()
+      expect((await log(page)).sent).toEqual([])
+      // Whole, on the screen, with no sideways scroll; its button in reach.
+      const box = (await words.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width + 0.5)
+      expect(
+        await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth <=
+            document.documentElement.clientWidth
+        )
+      ).toBe(true)
+      const again = sheet(page).getByRole('button', { name: 'Try again' })
+      await again.scrollIntoViewIfNeeded()
+      const button = (await again.boundingBox())!
+      expect(button.y + button.height).toBeLessThanOrEqual(height + 0.5)
+    })
+
   test('a signature made for another network is refused, nothing sent', async ({
     page,
   }) => {

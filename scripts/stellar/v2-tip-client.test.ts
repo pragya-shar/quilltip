@@ -427,6 +427,8 @@ function fakeServer(options: {
   simulationError?: string
   events?: unknown[]
   send?: 'PENDING' | 'ERROR' | 'TRY_AGAIN_LATER'
+  /** The whole assembled fee, in stroops. */
+  fee?: number
 }): RpcLike {
   return {
     getAccount: async (id: string) => new Account(id, '1'),
@@ -444,7 +446,10 @@ function fakeServer(options: {
             latestLedger: 1,
             events: [],
             _parsed: true,
-            transactionData: new SorobanDataBuilder(),
+            transactionData:
+              options.fee === undefined
+                ? new SorobanDataBuilder()
+                : new SorobanDataBuilder().setResourceFee(options.fee - 100),
             minResourceFee: '100',
             result: { auth: [], retval: xdr.ScVal.scvVoid() },
           } as unknown as rpc.Api.SimulateTransactionSuccessResponse),
@@ -797,5 +802,78 @@ describe('tip runner', () => {
     })
     expect((await runTip(d)).kind).toBe('sent')
     expect(signs).toBe(1)
+  })
+})
+
+describe('a tip at a network fee far above normal', () => {
+  it('stops before the wallet, says so and closes the record', async () => {
+    let signs = 0
+    const { deps: d, calls } = deps({
+      server: fakeServer({ fee: 334_912_345 }),
+      sign: async () => {
+        signs++
+        return ''
+      },
+    })
+    const result = await runTip(d)
+    expect(result).toEqual({
+      kind: 'stopped',
+      prepared: expect.anything(),
+      feeStroops: '334912345',
+      view: {
+        show: {
+          kind: 'failed',
+          failure: {
+            title: 'The network fee is far above normal',
+            detail:
+              'The Stellar testnet fee for this tip is 33.5 XLM right now. Nothing was sent. Try again later.',
+          },
+        },
+        record: { reason: 'simulation_failed', detail: 'fee_above_ceiling' },
+      },
+    })
+    expect(signs).toBe(0)
+    expect(calls.steps).toEqual(['simulating'])
+    expect(calls.failed).toEqual([
+      ['sub-1', 'simulation_failed', 'fee_above_ceiling'],
+    ])
+    expect(calls.submitted).toEqual([])
+  })
+
+  it('names the basket as these tips', async () => {
+    const { deps: d } = deps({
+      server: fakeServer({ fee: 520_710_000 }),
+      response: prepared([
+        item({}, 'a1'),
+        item(
+          {
+            client_ref: receipts[1]!.client_ref,
+            highlight_id: VECTOR.highlight_id,
+          },
+          'a2'
+        ),
+      ]),
+      request: [
+        { articleId: 'a1', articleKey: ARTICLE_KEY },
+        { articleId: 'a2', highlight: PASSAGE },
+      ],
+    })
+    const result = await runTip(d)
+    expect(result.kind === 'stopped' && result.view.show).toEqual({
+      kind: 'failed',
+      failure: {
+        title: 'The network fee is far above normal',
+        detail:
+          'The Stellar testnet fee for these tips is 52.08 XLM right now. Nothing was sent. Try again later.',
+      },
+    })
+  })
+
+  it('asks the wallet at exactly 1 XLM', async () => {
+    const { deps: d, calls } = deps({
+      server: fakeServer({ fee: 10_000_000 }),
+    })
+    expect((await runTip(d)).kind).toBe('sent')
+    expect(calls.steps).toEqual(['simulating', 'signing', 'sending'])
   })
 })

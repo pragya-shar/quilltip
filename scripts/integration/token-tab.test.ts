@@ -43,6 +43,7 @@ import { createRpcClient, type RpcFetch } from '../../convex/lib/chain/rpc'
 import {
   parseSettlementEvents,
   runSettlementCycle,
+  SETTLE_FEE_LAST,
   type SettleCandidate,
   type SettlementLedger,
   type SettlementOutcome,
@@ -1065,7 +1066,8 @@ describe('a balance contract that holds an issued asset', () => {
     ): Promise<SettlementOutcome[]> {
       const prepared = await submitter.prepare(
         vouchers,
-        Math.floor(Date.now() / 1000) + 300
+        Math.floor(Date.now() / 1000) + 300,
+        SETTLE_FEE_LAST
       )
       expect((await submitter.send(prepared)).status).toBe('sent')
       for (let i = 0; i < 30; i++) {

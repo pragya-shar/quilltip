@@ -49,7 +49,7 @@ export function highFeeDetail(
 /**
  * Turning off quick tips for a device when the network fee is far above
  * normal: Quilltip has already turned the key off, the network has not.
- * `that`: only where the page knows the key belongs to another device.
+ * `this`: only where the page knows that this browser holds the key.
  */
 export function keyOffFeeWords(
   stroops: string,

@@ -190,7 +190,7 @@ fn settle_own(e: Env, writer: Address, vouchers: Vec<Voucher>) -> SettleSummary
   - `WrongWriter`
   - an invalid acceptance signature (a host trap)
 
-  The writer's client verifies both signatures off-chain before it submits, and the dashboard does this check when it stores a voucher.
+  The writer's client verifies both signatures off-chain before it submits.
 
 - **Purpose:** the countersignature proves that Convex accepted the voucher under its rate and balance rules. A session key used outside the app therefore cannot self-settle to an arbitrary address. This keeps the writers' liveness path without widening the stolen-key exposure ([section 3.5](#35-session-keys)).
 
@@ -358,9 +358,9 @@ root.
 
 **Writer recourse:**
 
-- Convex delivers every accepted, countersigned latest voucher to the writer's dashboard.
-- The dashboard stores it in the writer's browser and offers a JSON download.
-- `settle_own` accepts such a file.
+- The contract accepts a countersigned latest voucher from the writer through `settle_own`.
+- The Convex query `getLatestVouchersForWriter` returns those vouchers to the signed-in writer.
+- **Not built:** no page calls that query, stores a voucher or offers it for download. Until one does, a writer cannot use `settle_own` from Quilltip.
 
 Settlement through `settle_own` does not need the settler to be live. It does
 need the writer to have fetched the voucher while Convex was reachable. This
@@ -447,6 +447,16 @@ when any of these holds:
   voucher for a parked pair stays available
   (`tabs:getLatestVouchersForWriter`), so the writer can submit it with
   `settle_own` ([section 3.7](#37-liveness-and-disputes)).
+- A pair that would cost too much waits in the queue. The limit is 0.7 XLM of
+  network fee for each pair in the batch, as simulated and again when it is
+  signed. A batch over it is taken apart, so a dear pair does not hold up the
+  others. Its receipts stay accepted, the reader's reservation stays, and
+  every run asks the price again (`TAB_SETTLER_FEE_CEILING`). A pair due by
+  rule 3 or 4 cannot wait: it settles alone and first, for up to 100 XLM, but
+  never takes the account under its alert balance. Over that too, nothing is
+  sent and `TAB_SETTLER_TIP_AT_RISK` is logged in every run. If the price
+  stays there until the reader takes the balance out, or until the window
+  ends, the pair becomes `UNPAID` and the writer loses the tip.
 - A pair whose voucher fails the pre-checks, or fails simulation on its own
   for a reason that voucher causes (an invalid signature, `AccountMissing`,
   `Overflow`), becomes `REJECTED` for review. A failure that every voucher
@@ -457,8 +467,8 @@ when any of these holds:
 
 1. Run the pre-checks.
 2. Simulate.
-3. Bisect on failure.
-4. Submit.
+3. Bisect on failure, and on a fee over the limit.
+4. Sign within the limit, and submit.
 5. Apply the `TabSettled` and `VoucherSkipped` events.
 
 **Balance alert.** An alert fires when the settler account's XLM balance falls

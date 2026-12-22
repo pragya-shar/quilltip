@@ -782,11 +782,7 @@ export const STATES: FixtureState[] = [
   ),
   notice(
     'notice-settlement-delayed-writer',
-    <PaymentNotice
-      kind="settlement-delayed"
-      audience="writer"
-      action={{ onClick: record('settle-own') }}
-    />
+    <PaymentNotice kind="settlement-delayed" audience="writer" />
   ),
   notice(
     'notice-tips-unregistered',

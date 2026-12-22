@@ -10,11 +10,16 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Buffer } from 'buffer'
 import {
+  Account,
   Address,
   Keypair,
+  SorobanDataBuilder,
   StrKey,
+  TransactionBuilder,
   nativeToScVal,
+  rpc,
   xdr,
+  type Transaction,
 } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
@@ -22,11 +27,13 @@ import type { Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx, MutationCtx } from '../../convex/_generated/server'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import {
+  BALANCE_ALERT_STROOPS,
   DEFAULT_DUE_RULE,
   DUE_AGE_MS,
   DUE_AMOUNT,
   EXPIRING_LEDGERS,
   FALLBACK_STEP_MS,
+  FeeCeiling,
   HOLD_DUE_RULE,
   LAG_ALERT_MS,
   MAX_PARK_RETURNS,
@@ -37,6 +44,8 @@ import {
   logsLag,
   orderDue,
   runSettlementCycle,
+  SETTLE_FEE_LAST,
+  SETTLE_FEE_PER_PAIR,
   SETTLER_STALE_ALERT_MS,
   SETTLER_STALE_WARN_MS,
   settlerFreshness,
@@ -75,7 +84,10 @@ import {
 } from '../../convex/lib/chain/settleSchedule'
 import crons from '../../convex/crons'
 import { createBackendRpcClient } from '../../convex/lib/chain/rpc'
-import { localKeySubmitter } from '../../convex/lib/chain/settlementSubmitter'
+import {
+  SETTLE_INCLUSION_FEE,
+  localKeySubmitter,
+} from '../../convex/lib/chain/settlementSubmitter'
 import { signEd25519 } from '../../lib/stellar/v2/tab/encoding'
 import shared from '../../contracts/shared/test-vectors.json'
 import { rpcEventId } from './coreEvents'
@@ -467,7 +479,20 @@ class FakeTab {
   simulateSystemic: string | null = null
   /** A sent transaction is included only after this many more lookups. */
   includeAfter = 0
+  /** What a writer's voucher adds to the fee, in stroops. */
+  costs = new Map<string, bigint>()
+  /** The network's price rises by this between `simulate` and `prepare`. */
+  rise = BigInt(0)
+  stroops = BigInt(1_000_000) * XLM
   txSeq = 0
+
+  /** The whole envelope: 20,000, and for each voucher its own cost. */
+  fee(vouchers: SettleVoucher[]) {
+    return vouchers.reduce(
+      (sum, v) => sum + (this.costs.get(v.writer) ?? BigInt(5_000)),
+      BigInt(20_000)
+    )
+  }
 
   pairKey(v: SettleVoucher) {
     return `${v.reader}|${v.keyId}|${v.writer}`
@@ -579,11 +604,13 @@ class FakeTab {
             message: 'HostError: Error(Crypto, InvalidInput)',
           }
         }
-        return { ok: true }
+        return { ok: true, fee: this.fee(vouchers) }
       },
-      prepare: async (vouchers): Promise<PreparedSubmission> => {
+      prepare: async (vouchers, _, maxFee): Promise<PreparedSubmission> => {
         this.calls.prepare++
         if (this.prepareThrows) throw new Error('process stopped')
+        const fee = this.fee(vouchers) + this.rise
+        if (fee > maxFee) throw new FeeCeiling(fee)
         const hash = (++this.txSeq).toString(16).padStart(64, '0')
         this.txs.set(hash, { vouchers, included: false, events: [] })
         return { reference: hash, txHash: hash, envelopeXdr: `env-${hash}` }
@@ -620,7 +647,7 @@ class FakeTab {
           contractEventsXdr: [record.events.map(eventXdr)],
         }
       },
-      balance: async () => BigInt(100) * XLM,
+      balance: async () => this.stroops,
     }
   }
 }
@@ -2206,6 +2233,414 @@ describe('settlement soon after acceptance, by default', () => {
       )
       expect(packed.xlm).toBeLessThan(even.xlm)
     })
+  })
+})
+
+describe('the price of a settlement', () => {
+  const LIMIT = SETTLE_FEE_PER_PAIR
+  /** The fake envelope's own part, beside its vouchers. */
+  const BASE = BigInt(20_000)
+  const ONE = BigInt(1)
+
+  const paidOf = async (t: T, pair: Pair) =>
+    (await voucher(t, pair.voucherId)).paidOnChain
+  const sentWriters = (fake: FakeTab) =>
+    [...fake.txs.values()].map((tx) => tx.vouchers.map((v) => v.writer))
+  const codes = (deps: { logs: Array<Record<string, unknown>> }) =>
+    deps.logs.map((l) => l.code)
+
+  it('holds a pair over the limit, and settles it once when the price falls', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, { ageMs: OLD })
+    const before = await voucher(t, pair.voucherId)
+    fake.costs.set(pair.writer, LIMIT - BASE + ONE)
+    for (let i = 0; i < 3; i++) {
+      const deps = depsFor(t, fake)
+      const r = await runSettlementCycle(deps)
+      // `nothing_due`, so the run still sends withdrawals and starts no chain.
+      expect(r).toMatchObject({
+        status: 'nothing_due',
+        submitted: 0,
+        rejected: 0,
+        remainingDue: 0,
+        held: { reason: 'fee_ceiling', count: 1 },
+      })
+      expect(nextRun(r, { requested: true, followUp: 0 })).toBeNull()
+      expect(deps.logs).toEqual([
+        {
+          code: 'TAB_SETTLER_FEE_CEILING',
+          reason: 'fee_ceiling',
+          count: 1,
+          voucherIds: [pair.voucherId],
+          lowestFee: (LIMIT + ONE).toString(),
+          limit: LIMIT.toString(),
+        },
+      ])
+    }
+    // The tip is as it was: accepted, in the queue, in no settlement.
+    expect(fake.calls).toMatchObject({ simulate: 3, prepare: 0, send: 0 })
+    expect(await settlements(t)).toEqual([])
+    expect(await voucher(t, pair.voucherId)).toEqual(before)
+    expect(await receipts(t, pair)).toEqual(['ACCEPTED'])
+
+    fake.costs.set(pair.writer, LIMIT - BASE)
+    const r = await runSettlementCycle(depsFor(t, fake))
+    expect(r).toMatchObject({ status: 'confirmed', submitted: 1 })
+    expect(r.held).toBeUndefined()
+    expect(await paidOf(t, pair)).toBe(pair.cumulative.toString())
+    const after = await runSettlementCycle(depsFor(t, fake))
+    expect(after).toMatchObject({ status: 'nothing_due', submitted: 0 })
+    expect(fake.calls.send).toBe(1)
+  })
+
+  it('settles the other pairs of a batch, and holds only the dear ones', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pairs: Pair[] = []
+    for (let i = 0; i < 8; i++) pairs.push(await seedPair(t, { ageMs: OLD }))
+    const dear = [pairs[2]!, pairs[7]!]
+    for (const p of dear) fake.costs.set(p.writer, LIMIT * BigInt(20))
+    const deps = depsFor(t, fake)
+    const r = await runSettlementCycle(deps)
+    expect(r).toMatchObject({
+      status: 'confirmed',
+      submitted: 6,
+      settled: 6,
+      rejected: 0,
+      remainingDue: 0,
+      held: { reason: 'fee_ceiling', count: 2 },
+    })
+    // Held pairs are not work left over: they start no chain of runs.
+    expect(nextRun(r, { requested: true, followUp: 0 })).toBeNull()
+    expect(codes(deps)).toEqual(['TAB_SETTLER_FEE_CEILING'])
+    for (const p of pairs) {
+      const held = dear.includes(p)
+      expect(await voucher(t, p.voucherId)).toMatchObject({
+        paidOnChain: held ? '0' : p.cumulative.toString(),
+        settleQueue: held ? 'ready' : 'done',
+      })
+    }
+  })
+
+  it('counts the limit for each pair, so a full batch at the limit goes as one', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const writer = newAddress()
+    fake.costs.set(writer, LIMIT - BASE)
+    await seedPairs(t, MAX_SETTLE_BATCH, { writer, ageMs: OLD })
+    const r = await runSettlementCycle(depsFor(t, fake))
+    expect(r).toMatchObject({
+      status: 'confirmed',
+      submitted: MAX_SETTLE_BATCH,
+    })
+    expect(fake.calls).toMatchObject({ simulate: 1, send: 1 })
+  })
+
+  it('a whole batch of dear pairs does not keep the pairs behind it waiting', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const writer = newAddress()
+    fake.costs.set(writer, LIMIT * BigInt(20))
+    await seedPairs(t, MAX_SETTLE_BATCH, { writer, ageMs: 2 * OLD })
+    const behind = await seedPair(t, { ageMs: OLD })
+    const r = await runSettlementCycle(depsFor(t, fake))
+    expect(r).toMatchObject({
+      status: 'confirmed',
+      submitted: 1,
+      held: { count: MAX_SETTLE_BATCH },
+    })
+    expect(await paidOf(t, behind)).toBe(behind.cumulative.toString())
+  })
+
+  it('stays inside its simulations however many pairs are dear', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const writer = newAddress()
+    fake.costs.set(writer, LIMIT * BigInt(20))
+    await seedPairs(t, 3 * MAX_SETTLE_BATCH, { writer, ageMs: OLD })
+    const r = await runSettlementCycle(depsFor(t, fake))
+    // 63 take the first batch apart, and 16 the first eight of the second.
+    expect(fake.calls).toMatchObject({ simulate: 79, prepare: 0 })
+    expect(r).toMatchObject({
+      status: 'nothing_due',
+      remainingDue: 56,
+      held: { count: 40 },
+    })
+    expect(nextRun(r, { requested: true, followUp: 0 })).toBeNull()
+  })
+
+  it('reaches every cheap pair behind the dear ones, a few in each run', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const writer = newAddress()
+    const dearer = newAddress()
+    fake.costs.set(writer, LIMIT * BigInt(20))
+    // Enough to hold a whole batch of cheap ones with it.
+    fake.costs.set(dearer, LIMIT * BigInt(40))
+    await seedPairs(t, MAX_SETTLE_BATCH, { writer, ageMs: 3 * OLD })
+    await seedPairs(t, 1, { writer: dearer, ageMs: 2 * OLD })
+    await seedPairs(t, MAX_SETTLE_BATCH - 1, { ageMs: OLD })
+    const submitted: number[] = []
+    for (let followUp = 0; ; followUp++) {
+      const r = await runSettlementCycle(depsFor(t, fake))
+      submitted.push(r.submitted)
+      if (nextRun(r, { requested: false, followUp }) !== 'drain') break
+    }
+    expect(submitted.reduce((a, b) => a + b, 0)).toBe(MAX_SETTLE_BATCH - 1)
+    const sent = sentWriters(fake).flat()
+    expect(sent).not.toContain(writer)
+    expect(sent).not.toContain(dearer)
+  })
+
+  it.each([
+    ['a closing balance', { accountStatus: 'CLOSING' }],
+    ['a key near the end of its window', { windowLedgers: EXPIRING_LEDGERS }],
+  ] as const)(
+    'settles %s up to the last limit, alone and first',
+    async (_name, waitsNot) => {
+      const t = convexTest(schema, modules)
+      const fake = new FakeTab()
+      const other = await seedPair(t, { ageMs: 2 * OLD })
+      const dear = await seedPair(t, { ageMs: 2 * OLD })
+      const pair = await seedPair(t, waitsNot)
+      const second = await seedPair(t, waitsNot)
+      fake.costs.set(dear.writer, SETTLE_FEE_LAST - BASE)
+      for (const p of [pair, second]) {
+        fake.costs.set(p.writer, SETTLE_FEE_LAST - BASE)
+      }
+      const first = await runSettlementCycle(depsFor(t, fake))
+      expect(first).toMatchObject({
+        status: 'confirmed',
+        submitted: 1,
+        // The second such pair and the cheap one: the next run starts at once.
+        remainingDue: 2,
+        held: { count: 1 },
+      })
+      expect(nextRun(first, { requested: false, followUp: 0 })).toBe('drain')
+      const next = await runSettlementCycle(depsFor(t, fake))
+      expect(next).toMatchObject({ submitted: 1, remainingDue: 1 })
+      const third = await runSettlementCycle(depsFor(t, fake))
+      expect(third).toMatchObject({ submitted: 1, remainingDue: 0 })
+      const sent = sentWriters(fake)
+      expect(sent.slice(0, 2).flat().sort()).toEqual(
+        [pair.writer, second.writer].sort()
+      )
+      expect(sent.slice(2)).toEqual([[other.writer]])
+      // The pair that can wait does, at the same price.
+      expect(await paidOf(t, dear)).toBe('0')
+    }
+  )
+
+  it('says so when a tip that cannot wait is over the last limit, and loses nothing yet', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const closing = await seedPair(t, { accountStatus: 'CLOSING' })
+    const ending = await seedPair(t, { windowLedgers: DAY_LEDGERS })
+    const other = await seedPair(t, { ageMs: OLD })
+    await run(t, (ctx) =>
+      ctx.db.patch(closing.accountId, { withdrawUnlockLedger: LEDGER + 100 })
+    )
+    fake.costs.set(closing.writer, SETTLE_FEE_LAST - BASE + ONE)
+    fake.costs.set(ending.writer, SETTLE_FEE_LAST * BigInt(2))
+    // As dear, but it can wait: it is no part of the line below.
+    const waiting = await seedPair(t, { ageMs: OLD })
+    fake.costs.set(waiting.writer, SETTLE_FEE_LAST)
+    const deps = depsFor(t, fake)
+    const r = await runSettlementCycle(deps)
+    // The others go on.
+    expect(r).toMatchObject({
+      status: 'confirmed',
+      submitted: 1,
+      held: { count: 3 },
+    })
+    expect(await paidOf(t, other)).toBe(other.cumulative.toString())
+    const line = deps.logs.find((l) => l.code === 'TAB_SETTLER_TIP_AT_RISK')
+    expect(line).toEqual({
+      code: 'TAB_SETTLER_TIP_AT_RISK',
+      reason: 'fee_ceiling',
+      count: 2,
+      voucherIds: expect.arrayContaining([closing.voucherId, ending.voucherId]),
+      lowestFee: (SETTLE_FEE_LAST + ONE).toString(),
+      limit: SETTLE_FEE_LAST.toString(),
+      amount: (closing.cumulative + ending.cumulative).toString(),
+      // From there the reader can take the closing balance out.
+      deadlineLedger: LEDGER + 100,
+    })
+    for (const p of [closing, ending]) {
+      expect(await voucher(t, p.voucherId)).toMatchObject({
+        state: 'ACTIVE',
+        settleQueue: 'ready',
+        paidOnChain: '0',
+      })
+    }
+    // It is said again by every run, until the price falls.
+    fake.costs.delete(closing.writer)
+    const again = depsFor(t, fake)
+    expect(await runSettlementCycle(again)).toMatchObject({ submitted: 1 })
+    expect(again.logs).toContainEqual(
+      expect.objectContaining({
+        code: 'TAB_SETTLER_TIP_AT_RISK',
+        voucherIds: [ending.voucherId],
+        deadlineLedger: LEDGER + DAY_LEDGERS,
+      })
+    )
+    fake.costs.clear()
+    const settled = depsFor(t, fake)
+    expect(await runSettlementCycle(settled)).toMatchObject({ submitted: 2 })
+    expect(codes(settled)).not.toContain('TAB_SETTLER_TIP_AT_RISK')
+  })
+
+  it('a pair that can wait is never called a tip at risk', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, {
+      ageMs: OLD,
+      windowLedgers: EXPIRING_LEDGERS + 1,
+    })
+    fake.costs.set(pair.writer, SETTLE_FEE_LAST * BigInt(2))
+    const deps = depsFor(t, fake)
+    await runSettlementCycle(deps)
+    expect(codes(deps)).toEqual(['TAB_SETTLER_FEE_CEILING'])
+  })
+
+  it('never spends the account below its alert balance on one dear pair', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const closing = await seedPair(t, { accountStatus: 'CLOSING' })
+    const other = await seedPair(t, { ageMs: OLD })
+    const cost = LIMIT * BigInt(20)
+    fake.costs.set(closing.writer, cost)
+    fake.stroops = BALANCE_ALERT_STROOPS + cost + BASE - ONE
+    const deps = depsFor(t, fake)
+    // Sent, it would fail for want of balance, first in every run.
+    expect(await runSettlementCycle(deps)).toMatchObject({ submitted: 1 })
+    expect(await paidOf(t, other)).toBe(other.cumulative.toString())
+    expect(await paidOf(t, closing)).toBe('0')
+    expect(deps.logs).toContainEqual(
+      expect.objectContaining({
+        code: 'TAB_SETTLER_TIP_AT_RISK',
+        limit: (cost + BASE - ONE).toString(),
+      })
+    )
+    fake.stroops += ONE
+    expect(await runSettlementCycle(depsFor(t, fake))).toMatchObject({
+      submitted: 1,
+    })
+    expect(await paidOf(t, closing)).toBe(closing.cumulative.toString())
+  })
+
+  it('signs nothing when the price rises after the simulation, and tries again', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, { ageMs: OLD })
+    fake.rise = LIMIT
+    const deps = depsFor(t, fake)
+    const r = await runSettlementCycle(deps)
+    expect(r).toMatchObject({
+      status: 'nothing_due',
+      submitted: 0,
+      held: { reason: 'fee_ceiling', count: 1 },
+    })
+    expect(codes(deps)).toEqual(['TAB_SETTLER_FEE_CEILING'])
+    expect(fake.calls).toMatchObject({ prepare: 1, send: 0 })
+    // The record says why, and holds neither the pair nor the account.
+    expect(await settlements(t)).toEqual([
+      expect.objectContaining({ status: 'FAILED', lastError: 'fee_ceiling' }),
+    ])
+    expect(await voucher(t, pair.voucherId)).toMatchObject({
+      settleQueue: 'ready',
+      state: 'ACTIVE',
+    })
+    fake.rise = BigInt(0)
+    expect(await runSettlementCycle(depsFor(t, fake))).toMatchObject({
+      status: 'confirmed',
+      submitted: 1,
+    })
+    expect(fake.calls.send).toBe(1)
+  })
+
+  it('a price that rises past the last limit is said too', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const closing = await seedPair(t, { accountStatus: 'CLOSING' })
+    fake.costs.set(closing.writer, LIMIT)
+    fake.rise = SETTLE_FEE_LAST
+    const deps = depsFor(t, fake)
+    await runSettlementCycle(deps)
+    expect(codes(deps)).toEqual([
+      'TAB_SETTLER_FEE_CEILING',
+      'TAB_SETTLER_TIP_AT_RISK',
+    ])
+    expect(fake.calls.send).toBe(0)
+  })
+
+  it('still sends withdrawals while every due pair waits', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, { ageMs: OLD })
+    fake.costs.set(pair.writer, LIMIT * BigInt(20))
+    const dispatch = vi.fn(async () => false)
+    await runSettlementCycle(
+      depsFor(t, fake, {
+        withdrawal: { recover: async () => false, dispatch },
+      })
+    )
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a bad voucher beside a dear one, and settles the rest', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pairs: Pair[] = []
+    for (let i = 0; i < 4; i++) pairs.push(await seedPair(t, { ageMs: OLD }))
+    fake.poisoned.add(pairs[0]!.writer)
+    fake.costs.set(pairs[1]!.writer, LIMIT * BigInt(20))
+    expect(await runSettlementCycle(depsFor(t, fake))).toMatchObject({
+      status: 'confirmed',
+      submitted: 2,
+      rejected: 1,
+      held: { count: 1 },
+    })
+    expect((await voucher(t, pairs[0]!.voucherId)).state).toBe('REJECTED')
+    expect((await voucher(t, pairs[1]!.voucherId)).state).toBe('ACTIVE')
+  })
+
+  it('the settler key signs no envelope over the limit it is given', async () => {
+    const RESOURCE = BigInt(4_321_000)
+    const WHOLE = RESOURCE + BigInt(SETTLE_INCLUSION_FEE)
+    const simulation = {
+      id: 'fixture',
+      latestLedger: LEDGER,
+      _parsed: true,
+      events: [],
+      transactionData: new SorobanDataBuilder().setResourceFee(RESOURCE),
+      minResourceFee: RESOURCE.toString(),
+      result: { auth: [], retval: xdr.ScVal.scvVoid() },
+    } as unknown as rpc.Api.SimulateTransactionSuccessResponse
+    const signed = vi.spyOn(Keypair.prototype, 'sign')
+    const submitter = localKeySubmitter({
+      keypair: SETTLER,
+      passphrase: PASSPHRASE,
+      tabContractId: TAB,
+      server: {
+        getAccount: async (id: string) => new Account(id, '1'),
+        simulateTransaction: async () => simulation,
+        prepareTransaction: async (tx: Transaction) =>
+          rpc.assembleTransaction(tx, simulation).build(),
+      } as unknown as rpc.Server,
+      rpcClient: {} as never,
+    })
+    // What a run compares is the fee of the envelope it would sign.
+    expect(await submitter.simulate([])).toEqual({ ok: true, fee: WHOLE })
+    await expect(
+      submitter.prepare([], T0 / 1000 + 300, WHOLE - ONE)
+    ).rejects.toMatchObject({ message: 'fee_ceiling', fee: WHOLE })
+    expect(signed).not.toHaveBeenCalled()
+    const { envelopeXdr } = await submitter.prepare([], T0 / 1000 + 300, WHOLE)
+    expect(signed).toHaveBeenCalledTimes(1)
+    const sent = TransactionBuilder.fromXDR(envelopeXdr!, PASSPHRASE)
+    expect(sent.fee).toBe(WHOLE.toString())
   })
 })
 

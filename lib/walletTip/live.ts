@@ -16,6 +16,7 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Runtime } from '@/lib/stellar/v2/chain-runtime'
+import { highFeeWords } from '@/lib/payments/highFee'
 import { runTip } from '@/lib/stellar/v2/tip-actions'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
@@ -150,6 +151,15 @@ export function createLiveWalletTipServices(
               kind: 'refused',
               code: 'PAYOUT_ADDRESS_CHANGED',
               submissionId,
+            }
+          // A fee far above normal: the wallet was not asked, and a try
+          // at once meets the same fee, so the reader reads on.
+          if (result.feeStroops)
+            return {
+              kind: 'not-sent',
+              submissionId,
+              message: highFeeWords('this tip', result.feeStroops),
+              way: 'leave',
             }
           const show = result.view.show
           if (show.kind === 'cancelled' || show.kind === 'declined')
