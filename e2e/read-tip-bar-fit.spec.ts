@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { ARTICLE_PATH, TITLE } from './fixtures/read/article'
+import { networkQuiet } from './helpers/networkQuiet'
 import { setInAWideFont } from './helpers/wideFont'
 
 // The tip bar fits the screen at large text (system/components/money.css):
@@ -226,7 +227,7 @@ for (const phase of phases)
     if (phase.offline) {
       // The bar's code is here, so the press is its own.
       await expect(tipButton(page)).not.toHaveAttribute('data-early-tip')
-      await page.waitForLoadState('networkidle')
+      await networkQuiet(page)
       await page.context().setOffline(true)
     }
     if (phase.press) await tipButton(page).tap()

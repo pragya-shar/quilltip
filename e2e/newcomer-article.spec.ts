@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { networkQuiet } from './helpers/networkQuiet'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // The article's own tip bar, built with the first-tip path and the wallet
@@ -288,7 +289,7 @@ async function signedOut(
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  await page.waitForLoadState('networkidle')
+  await networkQuiet(page)
   await expect(who(page)).toHaveText(WHOLE)
   if (!resting) await openBar(page)
 }
