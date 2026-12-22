@@ -1366,6 +1366,185 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
     )
   })
 
+/** Whether the whole of `target` shows: inside the visible area and inside
+ * every box around it that clips (the sheet's body, its panel). */
+const wholeInView = (target: Locator) =>
+  target.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const view = window.visualViewport
+    const edges = [
+      {
+        top: view?.offsetTop ?? 0,
+        bottom: (view?.offsetTop ?? 0) + (view?.height ?? innerHeight),
+      },
+    ]
+    for (let up = el.parentElement; up; up = up.parentElement)
+      if (getComputedStyle(up).overflowY !== 'visible')
+        edges.push(up.getBoundingClientRect())
+    return edges.every(
+      (edge) => box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5
+    )
+  })
+
+// Safari's Page Zoom at 200% on an iPhone 17, an iPhone SE and an iPhone
+// 17 on its side, then a phone at 100%.
+for (const view of [
+  { width: 201, height: 357 },
+  { width: 188, height: 277 },
+  { width: 406, height: 146 },
+  { width: 390, height: 844 },
+])
+  for (const by of ['a tap', 'a key'] as const)
+    test(`opened by ${by} at ${view.width} by ${view.height}, the Withdraw sheet shows its amount first, and Tab brings its button whole into view`, async ({
+      page,
+      browserName,
+    }) => {
+      test.skip(
+        !test.info().project.name.endsWith('-390'),
+        'one project per browser'
+      )
+      await page.setViewportSize(view)
+      await page.goto(
+        '/pocket?scenario=ready&role=writer&cents=70&withdraw=ready'
+      )
+      const opener = page
+        .locator('.qt-pocket:visible')
+        .getByRole('button', { name: 'Withdraw $0.6825' })
+      if (by === 'a tap') await press(opener)
+      else {
+        await opener.focus()
+        await page.keyboard.press('Enter')
+      }
+      const sheet = page.getByRole('dialog', { name: 'Withdraw', exact: true })
+      const button = sheet.locator('.qt-pocket__act button')
+      await expect(button).toBeVisible()
+      await settled(page)
+      // The sheet's late parts (its body, the fit to the view) have landed.
+      await page.waitForTimeout(700)
+      const amount = sheet.locator('.qt-money__digits')
+      expect(await wholeInView(amount), 'the amount, as it opens').toBe(true)
+      // Focus is on the button only where it shows whole; else on the title.
+      const shown = await wholeInView(button)
+      await expect(
+        shown ? button : sheet.locator('[data-modal-title]')
+      ).toBeFocused()
+      for (let i = 0; i < 8; i += 1) {
+        if (await button.evaluate((el) => el === document.activeElement)) break
+        await page.keyboard.press(tabKey(browserName))
+      }
+      await expect(button).toBeFocused()
+      await settled(page)
+      expect(await wholeInView(button), 'the button, after Tab').toBe(true)
+    })
+
+// A step's message taller than the sheet's body: at 320 with 200% text, and
+// at Safari's Page Zoom at 200% on an iPhone SE.
+for (const view of [
+  { width: 320, height: 568, text: 200 },
+  { width: 188, height: 277, text: 100 },
+])
+  test(`at ${view.width} by ${view.height} with ${view.text}% text, after a press the next step of Withdraw your balance shows from its first line`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.setViewportSize(view)
+    await page.goto('/pocket?start&role=reader&balance=20&connected')
+    await page.evaluate((text) => {
+      document.documentElement.style.fontSize = `${text}%`
+    }, view.text)
+    await press(
+      page
+        .locator('.qt-pocket:visible')
+        .getByRole('button', { name: 'Start a withdrawal' })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Withdraw your balance' })
+    await settledPress(
+      sheet.getByRole('button', { name: 'Start the withdrawal' })
+    )
+    await settled(page)
+    await page.waitForTimeout(700)
+    // The step's message holds the focus; its first line shows whole.
+    const message = sheet.locator('.qt-modal__body [tabindex="-1"]:focus')
+    await expect(message).toHaveCount(1)
+    // The first word of the message, as drawn: its first line.
+    const first = await message.evaluate((el) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+        const text = t.textContent!
+        const start = text.search(/\S/)
+        if (start < 0 || !t.parentElement!.getClientRects().length) continue
+        const word = document.createRange()
+        word.setStart(t, start)
+        word.setEnd(t, start + text.slice(start).search(/\s|$/))
+        const box = word.getBoundingClientRect()
+        const view = window.visualViewport!
+        const edges = [
+          { top: view.offsetTop, bottom: view.offsetTop + view.height },
+        ]
+        for (let up = t.parentElement; up; up = up.parentElement)
+          if (getComputedStyle(up).overflowY !== 'visible')
+            edges.push(up.getBoundingClientRect())
+        return {
+          text: text.trim().slice(0, 40),
+          whole: edges.every(
+            (edge) =>
+              box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5
+          ),
+        }
+      }
+      return { text: '', whole: false }
+    })
+    expect(first.text).not.toBe('')
+    expect(first.whole, `"${first.text}", the first line of the step`).toBe(
+      true
+    )
+  })
+
+// A screen reader moves focus with no key and no press in the page. A plain
+// focus() scrolls the button into view by itself in Chromium; one that
+// does not scroll leaves that to the sheet in both engines.
+for (const scroll of [true, false])
+  test(`at 188 by 277, focus moved to the Withdraw button with no key and no press${scroll ? '' : ' and no scroll'} stays there, whole in view, also after the view changes`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.setViewportSize({ width: 188, height: 277 })
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&cents=70&withdraw=ready'
+    )
+    await press(
+      page
+        .locator('.qt-pocket:visible')
+        .getByRole('button', { name: 'Withdraw $0.6825' })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Withdraw', exact: true })
+    const button = sheet.locator('.qt-pocket__act button')
+    await expect(button).toBeVisible()
+    await settled(page)
+    await page.waitForTimeout(700)
+    await expect(sheet.locator('[data-modal-title]')).toBeFocused()
+    await button.evaluate(
+      (el, scroll) => (el as HTMLElement).focus({ preventScroll: !scroll }),
+      scroll
+    )
+    await settled(page)
+    await page.waitForTimeout(300)
+    await expect(button).toBeFocused()
+    expect(await wholeInView(button), 'the button, focused').toBe(true)
+    // The phone turned on its side.
+    await page.setViewportSize({ width: 277, height: 188 })
+    await settled(page)
+    await page.waitForTimeout(300)
+    await expect(button).toBeFocused()
+    expect(await wholeInView(button), 'the button, after the turn').toBe(true)
+  })
+
 for (const [font, wideFont] of FONTS)
   test(`the icon of the earnings Withdraw button stays beside a long amount at 320 in ${font}, and over it only at 200% text`, async ({
     page,

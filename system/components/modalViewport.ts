@@ -1,3 +1,4 @@
+import { focusDestination } from '../inputModality'
 import { keyboardInset } from '../keyboardInset'
 
 /**
@@ -19,22 +20,32 @@ import { keyboardInset } from '../keyboardInset'
  * A block taller than the body is shown from the field down, so as much of
  * what acts on the field shows under it as fits. "The field" is the whole
  * field (`fieldOf`: its label, the control, its hint and error), so a label
- * is never cut off above its input. Known limit: a field
- * taller than the body itself (a long textarea) is scrolled to its bottom,
- * so its top leaves the view; no sheet has one today.
+ * is never cut off above its input. A place that holds the
+ * focus and is no control (a step's message, `tabindex="-1"`) and is
+ * taller than the body shows from its first line, so it reads from its
+ * start. Known limit: a field taller than the body itself (a long
+ * textarea) is scrolled to its bottom, so its top leaves the view; no
+ * sheet has one today.
  */
 type Span = { top: number; bottom: number; height: number }
 
 /**
  * How far the body scrolls (positive: down) to bring the field, or its keep
- * block, into view as described above. Pure, on client rectangles.
+ * block, into view as described above; `place` when the focus is on a
+ * place, not a control. Pure, on client rectangles.
  */
 export function keepInViewDelta(
   box: Span,
   own: Span,
   block: Span | null,
-  room = 16
+  room = 16,
+  place = false
 ): number {
+  if (place && own.height > box.height) {
+    // From its first line: already there at the top, else to it.
+    const top = own.top - room
+    return top > box.top || own.top < box.top ? top - box.top : 0
+  }
   let top: number
   let bottom: number
   if (block && block.height <= box.height) {
@@ -125,6 +136,61 @@ function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
   }
 }
 
+/** Whether a control takes text, so the on-screen keyboard comes up for it:
+ * a text field, a text area, a list to choose from, or editable text. */
+export function takesText(control: HTMLElement): boolean {
+  if (control.isContentEditable) return true
+  if (control instanceof HTMLTextAreaElement) return true
+  if (control instanceof HTMLSelectElement) return true
+  return (
+    control instanceof HTMLInputElement &&
+    !/^(button|submit|reset|checkbox|radio|range|color|file|image)$/.test(
+      control.type
+    )
+  )
+}
+
+/** Whether all of `own` shows inside `box`, with half a pixel for rounding.
+ * Pure, on client rectangles. */
+export function wholeIn(box: Span, own: Span): boolean {
+  return own.top >= box.top - 0.5 && own.bottom <= box.bottom + 0.5
+}
+
+/** Dialogs closed by their own controls whose exit is still drawn: opened
+ * again in that time, a modal goes on as it was. */
+const exiting = new WeakSet<HTMLDialogElement>()
+
+/**
+ * Focus the sheet gave a control in its body as it opened: the sheet stays
+ * at its top, so the reader meets what it says (an amount) before what
+ * acts on it. If that control does not show whole there, focus goes to
+ * the title. A control that takes text is left to `revealFocused`, with
+ * the keyboard. Says whether it placed the focus.
+ */
+function placeOwnFocus(dialog: HTMLDialogElement): boolean {
+  const own = focusedIn(dialog)
+  if (!own || takesText(own)) return false
+  const box = own.closest<HTMLElement>(
+    dialog.hasAttribute('data-whole') ? '.qt-modal__panel' : '.qt-modal__body'
+  )
+  if (
+    box &&
+    !wholeIn(box.getBoundingClientRect(), fieldOf(own).getBoundingClientRect())
+  )
+    focusDestination(dialog.querySelector<HTMLElement>('[data-modal-title]'))
+  return true
+}
+
+/** A place that holds the focus and is no control: a step's message,
+ * focusable only by script (`tabindex="-1"`). */
+function isPlace(el: HTMLElement): boolean {
+  return (
+    el.getAttribute('tabindex') === '-1' &&
+    !el.matches('a[href], button, input, select, textarea, summary') &&
+    !el.isContentEditable
+  )
+}
+
 function revealFocused(dialog: HTMLDialogElement) {
   const field = focusedIn(dialog)
   if (!field) return
@@ -136,7 +202,9 @@ function revealFocused(dialog: HTMLDialogElement) {
   body.scrollTop += keepInViewDelta(
     body.getBoundingClientRect(),
     fieldOf(field).getBoundingClientRect(),
-    keep?.getBoundingClientRect() ?? null
+    keep?.getBoundingClientRect() ?? null,
+    16,
+    isPlace(field)
   )
 }
 
@@ -153,6 +221,19 @@ export function fitToViewport(
   pageAt: { x: number; y: number } = { x: window.scrollX, y: window.scrollY }
 ): () => void {
   const viewport = window.visualViewport
+  // The focus the modal has as the fit starts is the one it placed as it
+  // opened (placeOwnFocus). It stays its own until the reader presses or
+  // uses a key in it, or focus moves to anything but the title: a screen
+  // reader moves focus with no key and no press. A modal opened again
+  // during its exit goes on as it was.
+  let readerActed = exiting.has(dialog)
+  exiting.delete(dialog)
+  const acted = () => {
+    readerActed = true
+  }
+  const place = () => {
+    if (readerActed || !placeOwnFocus(dialog)) revealFocused(dialog)
+  }
   const fit = () => {
     if (!viewport) return
     // The page is locked while a modal is open, yet iOS scrolls it to
@@ -178,19 +259,32 @@ export function fitToViewport(
       dialog.removeAttribute('data-keyboard')
     }
     fitWhole(dialog, below > 0)
-    revealFocused(dialog)
+    place()
   }
-  const onFocusIn = () => {
+  const onFocusIn = (event: FocusEvent) => {
+    // The title takes focus from placeOwnFocus; that is not the reader.
+    if (!(event.target as Element).matches('[data-modal-title]'))
+      readerActed = true
     fitWhole(dialog, dialog.hasAttribute('data-keyboard'))
-    revealFocused(dialog)
+    place()
   }
+  const onClose = () => exiting.delete(dialog)
   fit()
   viewport?.addEventListener('resize', fit)
   viewport?.addEventListener('scroll', fit)
   dialog.addEventListener('focusin', onFocusIn)
+  // In the capture phase, so a Tab counts before the modal moves focus.
+  dialog.addEventListener('keydown', acted, true)
+  dialog.addEventListener('pointerdown', acted, true)
   return () => {
     viewport?.removeEventListener('resize', fit)
     viewport?.removeEventListener('scroll', fit)
     dialog.removeEventListener('focusin', onFocusIn)
+    dialog.removeEventListener('keydown', acted, true)
+    dialog.removeEventListener('pointerdown', acted, true)
+    if (dialog.open) {
+      exiting.add(dialog)
+      dialog.addEventListener('close', onClose, { once: true })
+    }
   }
 }
