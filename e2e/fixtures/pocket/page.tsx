@@ -62,6 +62,7 @@ import { holdReceipts } from './convex-react'
 //   ?auth=      signed-in (default), signed-out, loading
 //   ?cents=     one tip of this many cents on each side, arrived, and
 //               earnings of its share
+//   ?on-its-way= earnings of this many cents that have not arrived
 //   ?withdraw=  a withdrawal state or transition (./withdrawal)
 //   ?ready=     with ?withdraw=long: the amount ready, in base units
 //   ?act=       add, add-fail: a stand-in money act. The Add money sheet
@@ -183,6 +184,11 @@ if (params.has('writer'))
         ? { ...item.counterparty, name: writerName }
         : { name: 'Writer', username: null },
     })),
+  }
+if (params.has('on-its-way') && base.earnings.status === 'ready')
+  base.earnings = {
+    ...base.earnings,
+    pending: money(Number(params.get('on-its-way'))),
   }
 // `?waiting-tip`: see above. Its receipt offers Send.
 if (params.has('waiting-tip'))

@@ -7,9 +7,9 @@ import {
 } from './helpers/systemAudit'
 import {
   FONTS,
+  FONTS_WITH_AMOUNTS,
   notWhole,
   setInAWideFont,
-  setReadingFace,
   unreadableWords,
 } from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
@@ -1088,7 +1088,7 @@ test.describe('a balance being withdrawn', () => {
   })
 
   for (const scale of [100, 200])
-    for (const [font, wideFont] of FONTS)
+    for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       test(`at ${scale}% text in ${font} every closing form stays whole at 320, 375 and 1440`, async ({
         page,
       }) => {
@@ -1117,7 +1117,7 @@ test.describe('a balance being withdrawn', () => {
             const at = `${scenario} at ${width}`
             await page.setViewportSize({ width, height: 844 })
             await page.goto(`/pocket?scenario=${scenario}`)
-            if (wideFont) await setInAWideFont(page)
+            await setFonts(page)
             const root = page.locator('.qt-pocket:visible')
             await expect(notice(root), at).toBeVisible()
             await settled(page)
@@ -1187,7 +1187,26 @@ const brokenOrWide = (root: Locator) =>
     return bad
   })
 
-for (const [font, wideFont] of FONTS)
+/** The large amounts that run past their own section of the balance. The page
+ * has a margin beside it, so its edge does not tell. */
+const pastTheirSection = (root: Locator) =>
+  root.evaluate((el) =>
+    [
+      ...el.querySelectorAll(
+        '.qt-money__digits, .qt-pocket__token-figure, .qt-pocket__withdraw-words'
+      ),
+    ].flatMap((amount) => {
+      const section = amount.closest('.qt-pocket__spend, .qt-pocket__earn')
+      return section &&
+        amount.checkVisibility() &&
+        amount.getBoundingClientRect().right >
+          section.getBoundingClientRect().right + 0.5
+        ? [amount.textContent]
+        : []
+    })
+  )
+
+for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} every word and amount of the balance page stays whole at 320 and 375`, async ({
     page,
   }) => {
@@ -1215,23 +1234,28 @@ for (const [font, wideFont] of FONTS)
       'closing-ready',
       'closing-ready-practice',
       'closing-ready-empty',
+      // An amount in XLM: what is ready to tip, and what is ready to withdraw.
+      'no-price',
+      'ready&role=writer&withdraw=long&ready=1199484795',
+      // Earnings with five places after the point, here and on their way.
+      'ready&role=writer&cents=25&on-its-way=24.375',
     ]) {
       await page.setViewportSize({ width: 320, height: 844 })
       await page.goto(`/pocket?scenario=${scenario}`)
-      if (wideFont) await setInAWideFont(page)
+      await setFonts(page)
       const root = page.locator('.qt-pocket:visible')
       await expect(root.locator('.qt-pocket__spend')).toBeVisible()
       for (const width of [320, 375]) {
         await page.setViewportSize({ width, height: 844 })
         await settled(page)
-        expect
-          .soft(await unreadableWords(root), `${scenario} at ${width}`)
-          .toEqual([])
+        const at = `${scenario} at ${width}`
+        expect.soft(await unreadableWords(root), at).toEqual([])
+        expect.soft(await pastTheirSection(root), at).toEqual([])
       }
     }
   })
 
-for (const [font, wideFont] of FONTS)
+for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} a receipt and the earnings Withdraw sheet keep every amount whole at 320, 375 and 390`, async ({
     page,
   }) => {
@@ -1248,8 +1272,7 @@ for (const [font, wideFont] of FONTS)
      * around it. */
     const whole = async (part: Locator, amount: Locator, what: string) => {
       await expect(amount, what).toBeVisible()
-      if (wideFont) await setInAWideFont(page)
-      await setReadingFace(page)
+      await setFonts(page)
       for (const width of [320, 375, 390]) {
         await page.setViewportSize({ width, height: 844 })
         await settled(page)
@@ -1308,6 +1331,15 @@ for (const [font, wideFont] of FONTS)
       sheet,
       sheet.locator('.qt-pocket__token-figure'),
       'the Withdraw sheet for 119.9484795 XLM'
+    )
+    // The exact amount behind a converted balance of over a thousand dollars.
+    await page.goto('/pocket?scenario=awkward&role=reader')
+    await press(root.locator('.qt-pocket__figure-button'))
+    const exact = page.locator('.qt-pocket__sheet')
+    await whole(
+      exact,
+      exact.locator('.qt-pocket__token-figure'),
+      'the exact amount of a large balance'
     )
   })
 
@@ -3352,7 +3384,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       })
 
   for (const scale of [100, 200])
-    for (const [font, wideFont] of FONTS)
+    for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       test(`at ${scale}% text in ${font} the words for a balance that is behind stay whole at 320 and 375`, async ({
         page,
       }) => {
@@ -3377,7 +3409,7 @@ test.describe('starting the withdrawal of an open balance', () => {
           // A start with no answer and a balance that does not show it yet:
           // the time-out, then the note outside.
           const sheet = await openSheet(page, '&connected')
-          if (wideFont) await setInAWideFont(page)
+          await setFonts(page)
           await page.evaluate(() => {
             window.__chain.pollUnanswered = true
             window.__chain.withhold = true
@@ -3393,7 +3425,7 @@ test.describe('starting the withdrawal of an open balance', () => {
           // A deposit that Stellar testnet confirmed.
           await page.evaluate(() => sessionStorage.clear())
           await seedAdded(page)
-          if (wideFont) await setInAWideFont(page)
+          await setFonts(page)
           await expect(addedLine(page)).toBeVisible()
           await whole(spend(page), `added at ${width}`)
         }

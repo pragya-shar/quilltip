@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
 import {
   FONTS,
+  FONTS_WITH_AMOUNTS,
   notWhole,
   setInAWideFont,
   unreadableWords,
@@ -1729,6 +1730,42 @@ for (const [font, wideFont] of FONTS)
       for (const name of names)
         await expect(s.getByRole('button', { name, exact: true })).toBeVisible()
       expect(await unreadableWords(s.locator('.qt-add')), state).toEqual([])
+    }
+  })
+
+for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
+  test(`at 200% text in ${font} the balance after a deposit stays whole at 320 and 375`, async ({
+    page,
+  }) => {
+    test.skip(!/-390$/.test(test.info().project.name), 'widths set here')
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    await page.setViewportSize({ width: 320, height: 844 })
+    await open(page, 'connected&balance=900', '/balance')
+    await setFonts(page)
+    await press(page.getByRole('button', { name: 'Add money' }))
+    const s = sheet(page)
+    await press(s.getByRole('button', { name: 'Review $10' }))
+    await press(s.getByRole('button', { name: 'Add $10', exact: true }))
+    await expect(s).toContainText('Added $10.00.')
+    const figure = s.locator('.qt-add__figure')
+    const amount = figure.locator('.qt-money__digits')
+    await expect(amount).toHaveText(/^≈\$1\d\d\.\d{2}$/)
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 844 })
+      expect(await unreadableWords(s.locator('.qt-add')), `${width}`).toEqual(
+        []
+      )
+      const right = async (part: Locator) => {
+        const box = (await part.boundingBox())!
+        return box.x + box.width
+      }
+      expect(await right(amount), `${width}`).toBeLessThanOrEqual(
+        (await right(figure)) + 0.5
+      )
     }
   })
 

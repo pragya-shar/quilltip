@@ -47,10 +47,53 @@ export const setReadingFace = async (page: Page) => {
   expect(loaded, 'Literata did not load').toEqual(['loaded'])
 }
 
+/**
+ * A page with no font of the product's to set an amount in. Literata is
+ * optional, and its fallback needs Times New Roman or Liberation Serif, which
+ * an Android phone lacks (system/font-fallbacks.css), so the system's own
+ * serif is drawn. DejaVu Serif is that serif in WebKit on Linux. Verdana, where
+ * it is absent, has figures as wide.
+ */
+export const setAmountsInAWideSerif = async (page: Page) => {
+  const wide = "'DejaVu Serif', Verdana"
+  await page.addStyleTag({
+    content: `:root { --qt-face-read: ${wide} !important; }`,
+  })
+  const widthInEm = await page.evaluate((wide) => {
+    const context = document.createElement('canvas').getContext('2d')!
+    context.font = `600 100px ${wide}, monospace`
+    return context.measureText('$0.24375').width / 100
+  }, wide)
+  // Literata draws it 4.4 em wide.
+  expect(
+    widthInEm,
+    'No wide serif here. Install DejaVu Serif or Verdana.'
+  ).toBeGreaterThan(5)
+}
+
 /** Both fonts a layout must hold in, with whether it is the wide one. */
 export const FONTS = [
   ['its usual font', false],
   ['a wide font', true],
+] as const
+
+/** The fonts a page with amounts must hold in, with what sets each. */
+export const FONTS_WITH_AMOUNTS = [
+  ['its usual font', setReadingFace],
+  [
+    'a wide font',
+    async (page: Page) => {
+      await setInAWideFont(page)
+      await setReadingFace(page)
+    },
+  ],
+  [
+    'a wide font, and amounts in a wide serif,',
+    async (page: Page) => {
+      await setInAWideFont(page)
+      await setAmountsInAWideSerif(page)
+    },
+  ],
 ] as const
 
 /** The words in an element that are broken, or run out of its box. */
