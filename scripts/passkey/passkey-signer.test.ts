@@ -238,7 +238,16 @@ async function authenticator(returnedId = CRED) {
       },
     } as unknown as Credential
   })
-  return { keys, publicKey, get, calls, authData }
+  return {
+    keys,
+    publicKey,
+    get,
+    calls,
+    authData,
+    useRequestedId: () => {
+      returnedId = CRED
+    },
+  }
 }
 
 /** r ‖ s as DER, the form an authenticator returns. */
@@ -304,6 +313,9 @@ describe('the passkey BalanceSigner', () => {
       )
     expect(a.get).toHaveBeenCalledTimes(1)
     expect(outcome).toBe('PASSKEY_FAILED')
+    a.useRequestedId()
+    await signer(a).approve(request([{ b64: preparedEntry().toXDR('base64') }]))
+    expect(a.get).toHaveBeenCalledTimes(2)
   })
 
   it('ignores a digest the server sends beside the entry', async () => {

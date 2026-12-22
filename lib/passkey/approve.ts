@@ -231,7 +231,16 @@ function approve(
       const r = assertion?.response as
         | AuthenticatorAssertionResponse
         | undefined
-      if (!r) refused('PASSKEY_FAILED')
+      if (
+        !r ||
+        assertion?.type !== 'public-key' ||
+        assertion.id !== o.credentialId ||
+        assertion.rawId?.byteLength !== credentialId.length ||
+        !new Uint8Array(assertion.rawId).every(
+          (byte, i) => byte === credentialId[i]
+        )
+      )
+        refused('PASSKEY_FAILED')
       const signature = compactLowS(new Uint8Array(r.signature))
       const sigData = webAuthnSigData(
         new Uint8Array(r.authenticatorData),
