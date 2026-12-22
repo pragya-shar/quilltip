@@ -262,17 +262,24 @@ export type AddMoneyServices = {
    * `consent.cancelsWithdrawal`: the reader pressed the button that says
    * adding this money cancels the withdrawal the review showed. Without
    * it, a call that adds money is refused while a wait is under way.
+   *
+   * `still`: whether the request is still for whoever is signed in. Asked
+   * after everything the approval waits for, directly before the wallet:
+   * if not, no wallet is asked and it throws `ReaderChanged`.
    */
   approve(
     prepared: PreparedRequest,
     address: string,
-    consent?: { cancelsWithdrawal: boolean }
+    consent?: { cancelsWithdrawal: boolean },
+    still?: () => boolean
   ): Promise<SignedBalanceCall>
   /** Sends a signed call; resolves its transaction hash. Throws
-   * `StepError`. */
+   * `StepError`. `still` is asked directly before the first send: if not,
+   * nothing is sent and it throws `ReaderChanged`. */
   submit(
     signed: SignedBalanceCall,
-    prepared: PreparedBalanceCall
+    prepared: PreparedBalanceCall,
+    still?: () => boolean
   ): Promise<string>
   /**
    * Tells Quilltip that Stellar testnet confirmed a wallet's deposit or
