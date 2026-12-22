@@ -950,9 +950,12 @@ test('with practice money alone, the page offers no withdrawal and links Pocket'
     )
   ).toBeVisible()
   await expect(page.getByRole('button', { name: /Withdraw/ })).toHaveCount(0)
-  await expect(
-    page.locator('.tab-ui').getByRole('link', { name: 'Pocket', exact: true })
-  ).toHaveAttribute('href', '/pocket')
+  const pocket = page
+    .locator('.tab-ui')
+    .getByRole('link', { name: 'Pocket', exact: true })
+  await expect(pocket).toHaveAttribute('href', '/pocket')
+  // It reads as a link among the words around it.
+  await expect(pocket).toHaveCSS('text-decoration-line', 'underline')
 })
 
 test('the stats cover the same tips in XLM, dollars and count (#552)', async ({
