@@ -344,6 +344,37 @@ test('DNT and GPC suppress the block, create no ID, and send nothing', async () 
   }
 })
 
+test('omits the consent question on /search before a choice while still counting /search page views after Allow', async () => {
+  // Before any choice: /search renders no prompt and sends nothing.
+  currentPathname = '/search'
+  window.history.replaceState(null, '', '/search?q=secret')
+  const ShellAnalyticsConsent = await renderShellConsent()
+  await settle()
+  expect(container!.textContent).toBe('')
+  expect(sent).toEqual([])
+  expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
+
+  // Move to Today, click Allow, then move back to /search: still no prompt on
+  // /search, and one $pageview is sent with path '/search' (query stripped).
+  currentPathname = '/'
+  window.history.pushState(null, '', '/')
+  await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+  await settle()
+  expect(container!.textContent).toContain('Allow analytics?')
+  await act(async () => button('Allow').click())
+  await settle()
+
+  currentPathname = '/search'
+  window.history.pushState(null, '', '/search?q=secret')
+  await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+  await settle()
+
+  expect(container!.textContent).toBe('')
+  const views = sent.filter((e) => e.event === '$pageview')
+  expect(views.map((v) => v.path)).toEqual(['/', '/search'])
+  expect(JSON.stringify(sentRequests)).not.toContain('secret')
+})
+
 test('excludes /privacy prompt duplication and excludes /contact, /signin, and private routes on load and SPA navigation', async () => {
   // On /privacy before choice: no duplicate block in afterMain.
   currentPathname = '/privacy'

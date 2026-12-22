@@ -33,7 +33,7 @@ const WebVitalsReporter = dynamic(
  * `AppShell`'s `afterMain` slot only after hydration and only when product
  * analytics is enabled at build time and configured on the server. Never fixed
  * or floating, never steals focus on load, and never renders on `/privacy`,
- * `/contact`, `/signin`, not-found pages, or private routes.
+ * `/search`, `/contact`, `/signin`, not-found pages, or private routes.
  */
 export function ShellAnalyticsConsent() {
   const pathname = usePathname()
@@ -85,8 +85,11 @@ export function ShellAnalyticsConsent() {
 
   const safeRoutePath = safeAnalyticsPath(pathname)
   const isPublicPath = safeRoutePath !== null && !notFound
-  // `/privacy` renders AnalyticsChoice in page flow; do not duplicate it here.
-  const canPromptHere = isPublicPath && safeRoutePath !== '/privacy'
+  // `/privacy` renders AnalyticsChoice in page flow; `/search` opens with an
+  // empty search prompt above the fold, so omit the question there too.
+  // Counting on `/search` after consent is granted elsewhere stays enabled.
+  const canPromptHere =
+    isPublicPath && safeRoutePath !== '/privacy' && safeRoutePath !== '/search'
 
   useEffect(() => {
     if (
