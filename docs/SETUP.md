@@ -424,7 +424,9 @@ limit too: act on it at once, as in the
 `TAB_SETTLER_PAIR_PARKED` (a confirmed settlement skipped a pair for a reason
 the settler does not handle; the fallback puts it back an hour later, at most
 6 times; `tabSettlement:parkedPairs` shows the count and the oldest),
-`TAB_SETTLER_REJECTED` and `TAB_SETTLER_RUN_FAILED`.
+`TAB_SETTLER_REJECTED` and `TAB_SETTLER_RUN_FAILED`. Tips at risk and pairs
+set aside also make `needsAttention` true in `GET /api/health`
+([runbook](operations/chain-runbook.md#tips-that-need-a-person)).
 
 Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and
 `tabs:voidResetEpoch` marks a closed epoch's unsettled receipts `VOID_RESET`

@@ -95,6 +95,27 @@ describe('a fee or a wallet the network cannot answer for', () => {
   })
 })
 
+describe('a fee that no transaction can carry', () => {
+  const most: StepFailure = {
+    kind: 'fee-too-high',
+    feeStroops: '4605604483',
+    ceilingStroops: '4294967295',
+  }
+
+  it('is told as a fee, never as a wallet or a network that failed', () => {
+    for (const [view, part] of [
+      [claimFailureView(most), 'for this withdrawal'],
+      [withdrawFailureView(most), 'for this withdrawal'],
+      [withdrawFailureView(most, undefined, true), 'to end this withdrawal'],
+      [startFailureView(most), 'to start this withdrawal'],
+    ] as const)
+      expect(view).toEqual({
+        body: `The Stellar testnet fee ${part} is 460.57 XLM right now, far above normal. Nothing was sent. Try again later.`,
+        action: 'try-again',
+      })
+  })
+})
+
 describe('a wallet that cannot pay the fee', () => {
   const short = (feeStroops: string, spendable: string): StepFailure => ({
     kind: 'fee-short',

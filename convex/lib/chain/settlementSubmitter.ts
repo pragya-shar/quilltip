@@ -16,6 +16,7 @@ import {
   rpc,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
+import { FeeOverMaximum, assembleEnvelope } from '../../../lib/stellar/envelope'
 import type { RpcClient } from './rpc'
 import {
   CycleWait,
@@ -160,10 +161,14 @@ export function localKeySubmitter(args: {
           }
         }
         // The fee of the envelope `prepare` would build from this answer.
-        const { fee } = rpc.assembleTransaction(tx, sim).build()
-        return { ok: true, fee: BigInt(fee) }
+        return { ok: true, fee: BigInt(assembleEnvelope(tx, sim).fee) }
       } catch (error) {
         if (error instanceof CycleWait) throw error
+        // The network answered. The run compares this fee with its limits, as
+        // any other: it takes a dear batch apart, and holds a dear pair alone.
+        if (error instanceof FeeOverMaximum) {
+          return { ok: true, fee: error.fee }
+        }
         return { ok: false, kind: 'transient', message: message(error) }
       }
     },

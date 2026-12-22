@@ -10,6 +10,7 @@ import {
   type Transaction,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
+import { FeeOverMaximum, assembleEnvelope } from '../../../lib/stellar/envelope'
 import type { WithdrawalChange } from '../../schema/tabWithdrawals'
 import { decodeContractEventXdr } from './events'
 import type { GetTransactionResult, RpcClient } from './rpc'
@@ -350,11 +351,14 @@ export function withdrawalWorker(deps: WorkerDeps): WithdrawalRun {
         const bounded = TransactionBuilder.cloneFrom(draft.draft, {
           timebounds: { minTime: 0, maxTime },
         }).build()
-        prepared = rpc.assembleTransaction(bounded, draft.simulation).build()
-      } catch {
+        prepared = assembleEnvelope(bounded, draft.simulation)
+      } catch (error) {
         await advance(job._id, {
           kind: 'stop',
-          reason: 'simulation_unavailable',
+          reason:
+            error instanceof FeeOverMaximum
+              ? 'fee_ceiling'
+              : 'simulation_unavailable',
         })
         return false
       }

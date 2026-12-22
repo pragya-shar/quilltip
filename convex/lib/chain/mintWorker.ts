@@ -23,6 +23,7 @@ import {
   type Transaction,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
+import { FeeOverMaximum, assembleEnvelope } from '../../../lib/stellar/envelope'
 import type {
   NftAutoMintChange,
   NftAutoMintHeldReason,
@@ -255,16 +256,18 @@ export function mintWorker(deps: WorkerDeps): MintWorker {
     if (late()) return 'stop'
     let envelope: Transaction
     try {
-      envelope = rpc
-        .assembleTransaction(
-          TransactionBuilder.cloneFrom(call, {
-            timebounds: { minTime: 0, maxTime },
-          }).build(),
-          simulation
-        )
-        .build()
-    } catch {
-      return step({ kind: 'retry', reason: 'simulation_unusable' })
+      envelope = assembleEnvelope(
+        TransactionBuilder.cloneFrom(call, {
+          timebounds: { minTime: 0, maxTime },
+        }).build(),
+        simulation
+      )
+    } catch (error) {
+      return step(
+        error instanceof FeeOverMaximum
+          ? { kind: 'hold', reason: 'fee_ceiling' }
+          : { kind: 'retry', reason: 'simulation_unusable' }
+      )
     }
     if (BigInt(envelope.fee) > MINT_ENVELOPE_CEILING) {
       return step({ kind: 'hold', reason: 'fee_ceiling' })

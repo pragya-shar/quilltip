@@ -323,7 +323,8 @@ first `grant_session`. Four warnings stop the offer and
 `passkeyTipAvailable`:
 
 - `deploy_fee_over_cap`, `grant_fee_over_cap`: the simulated fee is over
-  `DEPLOY_RESOURCE_FEE_CAP` or `GRANT_FEE_CAP`;
+  `DEPLOY_RESOURCE_FEE_CAP` or `GRANT_FEE_CAP`, also when it is more than any
+  transaction can carry (429.5 XLM);
 - `deploy_not_simulated`, `grant_not_simulated`: the network refused the call
   or did not answer.
 

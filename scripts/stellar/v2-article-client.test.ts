@@ -720,6 +720,29 @@ describe('transaction lifecycle', () => {
       expect(sent).toHaveLength(1)
     })
 
+    it('stops at a fee that no transaction can carry, whatever the limit', async () => {
+      for (const feeLimit of ['ceiling', 'any'] as const) {
+        const { server, sent } = fakeServer([], whole(4_294_967_296))
+        const { seen, deps } = watched()
+        expect(
+          await sendContractCall({ server, ...deps, feeLimit }, call)
+        ).toEqual({ status: 'fee_too_high', feeStroops: '4294967296' })
+        expect(seen).toMatchObject({ signed: 0, beforeSign: 0 })
+        expect(sent).toEqual([])
+      }
+    })
+
+    it('goes on at the most a transaction can carry', async () => {
+      const { server, sent } = fakeServer(
+        [{ status: 'PENDING' }],
+        whole(4_294_967_295)
+      )
+      await sendContractCall({ server, sign, feeLimit: 'any' }, call)
+      expect(TransactionBuilder.fromXDR(sent[0]!, Networks.TESTNET).fee).toBe(
+        '4294967295'
+      )
+    })
+
     it('keeps a failed simulation as it is', async () => {
       const { server, sent } = fakeServer([], {
         simulateError: 'HostError: Error(Contract, #19)',

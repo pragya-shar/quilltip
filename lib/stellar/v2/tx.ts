@@ -16,6 +16,7 @@ import {
 } from '@stellar/stellar-sdk'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import { bytesToHex } from '../bytes'
+import { FeeOverMaximum, assembleEnvelope } from '../envelope'
 import { isWalletError, type WalletError } from './wallet-errors'
 import {
   describeContractFailure,
@@ -150,9 +151,13 @@ export async function sendContractCall(
         detail,
       }
     }
-    prepared = rpc.assembleTransaction(tx, simulation).build()
+    prepared = assembleEnvelope(tx, simulation)
     simulationLedger = simulation.latestLedger
   } catch (error) {
+    // Over every limit, `any` too: the wallet could not sign it.
+    if (error instanceof FeeOverMaximum) {
+      return { status: 'fee_too_high', feeStroops: error.fee.toString() }
+    }
     const detail = message(error)
     return {
       status: 'simulation_failed',

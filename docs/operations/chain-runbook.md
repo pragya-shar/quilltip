@@ -1125,7 +1125,8 @@ the target size. The settler pays at most 0.7 XLM for each pair in a batch
 in stroops. Nothing is lost and nothing needs doing: the tips stay accepted,
 every run asks the price again, and `TAB_SETTLER_LAG` comes with it once they
 have waited 5 minutes. Mostly these are first tips to a writer. A second tip
-costs much less.
+costs much less. `windowCounts:tips` counts what waits
+([Tips that need a person](#tips-that-need-a-person)).
 
 `TAB_SETTLER_TIP_AT_RISK` needs action at once. Its pairs cannot wait: their
 balance is closing or their key is within 2 days of the end of its window.
@@ -1146,6 +1147,53 @@ ledger at which it can be lost.
    writer.
 
 What is still unsettled after the deadline ends `UNPAID`.
+
+## Tips that need a person
+
+`GET /api/health` answers `needsAttention: true` while an accepted tip is at
+risk or was set aside, and the hourly production check fails. The answer comes
+from the stored rows, so it also covers a settler that is off or that fails in
+every run.
+
+1. Read the counts. They hold no address and no amount.
+
+   ```bash
+   bunx convex run windowCounts:tips '{}'
+   ```
+
+   | Field      | Pairs of one reader, key and writer, in the contracts the settler settles                      |
+   | ---------- | ---------------------------------------------------------------------------------------------- |
+   | `unpaid`   | All with an accepted tip that is not paid. Alone it is no alarm: most wait for a lower price   |
+   | `ending`   | Of them, within 2 days of the end of their settle window, or past it and not closed            |
+   | `closing`  | Of them, those of a balance that is closing, or that the reader has taken out                  |
+   | `setAside` | Of them, those that a confirmed settlement skipped for a reason the settler does not handle    |
+   | `complete` | `false`: each count is a lower bound (over 200 pairs in one queue), or the ledger is not known |
+
+   One pair can be in more than one of the last three counts. `ending` and
+   `closing` start about 15 minutes after the pair became due, so a tip that is
+   only being paid does not count. Both leave out a pair that waits for the
+   reader's deposit. With `complete: false` and nothing in the last three, the
+   health answer is `null`, which passes the hourly check.
+
+2. For `ending` or `closing`, look for `TAB_SETTLER_TIP_AT_RISK` in the logs.
+   With it, follow [A settlement costs too much](#a-settlement-costs-too-much).
+   Without it, the settler does not reach these pairs: follow
+   [Settler not running](#settler-not-running). For a contract beside
+   `TAB_CONTRACT_ID`, `ending` can also be pairs that no sweep closes: see
+   [Pairs past their window](#pairs-past-their-window).
+3. For `setAside`, `TAB_SETTLER_PAIR_PARKED` gives the `voucherId`, the `reason`
+   and the number of `returns`. `NOT_ACCEPTED`: the contract did not take the
+   server's countersignature. Compare the contract's acceptor keys with the
+   deployment's ([Tab tips not ready](#tab-tips-not-ready)). `UNKNOWN`: the
+   contract gave a reason that the code does not know, or named no result for
+   the pair. Read the settlement's transaction, then correct the code.
+   The settler tries the pair again an hour later, at most 6 times. After that
+   only the reader's next deposit puts it back in the queue.
+
+Nothing clears the answer but the result: it goes back to `false` once the tips
+are paid, or once their window has ended and they are `UNPAID`. A pair that
+waits only for the reader's deposit (`SHORTFALL`) and a `REJECTED` one do not
+count.
 
 ## A second balance contract
 
