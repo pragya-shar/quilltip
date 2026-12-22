@@ -212,6 +212,21 @@ export function scenario(
   }
 }
 
+/**
+ * One 10¢ tip of the reader's as the server lists it, arrived (with its
+ * public record) or sent. For up to an hour after it settles, a confirmed
+ * payment shows as sent until its index evidence is there, so the same tip
+ * can move both ways.
+ */
+export function liveTip(
+  now: number,
+  status: 'on-chain' | 'sent'
+): ActivityItem {
+  const views = fakePayments(status === 'on-chain' ? 'ready' : 'sent', { now })
+  const tip = views.readerActivity.items[0]!
+  return { ...tip, id: 'reader-live', requestId: 'request-live', at: now }
+}
+
 /** A 25¢ tip sent from another page or device, as the server lists it. */
 export function elsewhereTip(now: number): ActivityItem {
   const sent = fakePayments('sent', { now }).readerActivity.items[0]!

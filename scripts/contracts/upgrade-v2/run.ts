@@ -35,20 +35,31 @@ import { accessOf, checkEnvelope, type Access } from './envelope'
 import { ReadFailed, Refusal } from './errors'
 import {
   CODE_PINS,
+  accountFor,
+  rolesFor,
+  sequenceFor,
+  isResume,
+  checkReview,
   SIGNER,
   WAY_BACK,
   checkQuiet,
   parseExpectation,
   wayOf,
   type CodePins,
-  type Expectation,
+  stepCeiling,
+  stepsFor,
+  type UpgradeExpectation as Expectation,
   type SignerRole,
   type StepName,
 } from './expect'
-import { StepLog } from './log'
+import { StepLog, type StartAcknowledgements } from './log'
+import { parseJson } from './files'
+import { checkOrder, installedWindow } from './installed'
+import { INSTALLED_NFT } from './installed-id'
 import {
   STEP,
   checkInterface,
+  requireCodeWindow,
   type Given,
   type Planned,
   type Step,
@@ -99,6 +110,11 @@ export type RunOptions = {
   wasm?: Uint8Array
   /** Reads the quiet statement from its source, every time it is called. */
   quiet?: () => unknown
+  /** Reopen on every check. The independent reviewer supplies the pin separately. */
+  review?: () => Uint8Array
+  reviewSha256?: string
+  /** Required for every v3 journal-writing invocation. */
+  startAcknowledgements?: StartAcknowledgements
   submit?: boolean
   confirm?: string
   signers?: (role: SignerRole, address: string) => Promise<StepSigner>
@@ -108,6 +124,8 @@ export type RunOptions = {
 export type Plan = {
   call: string[]
   signer: string
+  /** Exact bytes cleared by the independent reviewer for this resume only. */
+  reviewSha256?: string
   /**
    * The most this approval covers, in stroops: the ceiling of the step. The
    * fee is simulated again before the send and may come out higher than now.
@@ -220,6 +238,12 @@ export async function build(
       footprint: { readOnly: [], readWrite: [] },
     }
   const { raw, restores, footprint } = await chain.simulate(tx)
+  if (
+    expect.version === 3 &&
+    BigInt(expect.fees.inclusion) + BigInt(raw.minResourceFee!) >
+      BigInt(4_294_967_295)
+  )
+    throw new Refusal('CEILING', 'the total fee exceeds the envelope field')
   return {
     tx: sdk.assembleTransaction(tx, raw).build(),
     maxTime,
@@ -255,7 +279,7 @@ export function checkFee(
   step: StepName,
   bid: bigint
 ): void {
-  const ceiling = expect.fees.steps[step]
+  const ceiling = stepCeiling(expect, step)
   if (bid > BigInt(ceiling))
     throw new Refusal(
       'CEILING',
@@ -274,12 +298,10 @@ export function entryName(expect: Expectation, key: string): string {
   if (key === codeKey(expect.newWasmSha256)) return 'new code'
   if (key === codeKey(expect.oldWasmSha256)) return 'old code'
   if (key === instanceKey(expect.nftContractId)) return 'instance'
-  for (const role of ROLES)
-    if (key === accountKey(expect[role])) return `${role} account`
+  for (const role of rolesFor(expect))
+    if (key === accountKey(accountFor(expect, role))) return `${role} account`
   return storedName(key, expect.nftContractId) ?? key
 }
-
-const ROLES: SignerRole[] = ['deployer', 'admin', 'upgrader']
 
 /**
  * Finds out what became of the envelope that an earlier run left open. From
@@ -318,13 +340,19 @@ export async function readSequences(
   log: StepLog
 ): Promise<Sequence[]> {
   const read: Sequence[] = []
-  for (const role of ROLES) {
-    const address = expect[role]
-    const account = await chain.account(address)
+  const accounts =
+    expect.version === 3
+      ? await chain.snapshot(
+          rolesFor(expect).map((role) => accountKey(expect[role]))
+        )
+      : chain
+  for (const role of rolesFor(expect)) {
+    const address = accountFor(expect, role)
+    const account = await accounts.account(address)
     read.push({
       role,
       expected:
-        BigInt(expect.startSequences[role]) + BigInt(log.consumed(address)),
+        BigInt(sequenceFor(expect, role)) + BigInt(log.consumed(address)),
       chain: account?.sequence ?? null,
       account,
     })
@@ -332,14 +360,20 @@ export async function readSequences(
   return read
 }
 
-/**
- * Throws unless the log accounts for everything the signing accounts sent
- * since the start. A log that is new, shortened or another one does not.
- */
-function checkSequences(sequences: Sequence[]): void {
-  for (const { role, expected, chain } of sequences) {
+function checkSequences(
+  sequences: Sequence[],
+  expect: Expectation,
+  step: StepName
+): void {
+  for (const { role, expected, chain, account } of sequences) {
+    // An admin grant can itself be the reason to roll back. Only the
+    // upgrader signs that call. The report still flags all accounts.
+    if (expect.version !== 1 && step === 'rollback-code' && role !== 'upgrader')
+      continue
     if (chain === null)
       throw new Refusal('SIGNER', `the ${role} account does not exist`)
+    if (expect.version === 3 && !account?.onlyMasterSigns)
+      throw new Refusal('SIGNER', 'signer policy differs for ' + role)
     if (chain > expected)
       throw new Refusal(
         'UNKNOWN_SEND',
@@ -370,11 +404,14 @@ export function deployerNeeds(
 ): bigint {
   const left = log.left('forward')
   const fees = left > BigInt(0) ? left : BigInt(0)
-  return minterIsThere ? fees : fees + BigInt(expect.minterFunding)
+  return expect.version !== 1 || minterIsThere
+    ? fees
+    : fees + BigInt(expect.minterFunding)
 }
 
 /** Refuses a funding that the network does not let an account hold. */
 export function checkFunding(expect: Expectation, reserve: bigint): void {
+  if (expect.version !== 1) return
   const least = reserve * BigInt(2)
   if (BigInt(expect.minterFunding) < least)
     throw new Refusal(
@@ -384,11 +421,23 @@ export function checkFunding(expect: Expectation, reserve: bigint): void {
 }
 
 /** The ceilings of the steps with which this account undoes the others. */
-export const keptForWayBack = (expect: Expectation, role: SignerRole) =>
-  WAY_BACK.filter((step) => expect[SIGNER[step]] === expect[role]).reduce(
-    (sum, step) => sum + BigInt(expect.fees.steps[step]),
-    BigInt(0)
-  )
+export function keptForWayBack(
+  expect: Expectation,
+  role: SignerRole,
+  upgraded = false
+) {
+  if (expect.version === 3 && role === 'admin') {
+    // Before activation only one of these mutually exclusive exits can land.
+    const recover = BigInt(expect.fees.steps['resume-rollback'])
+    const abort = BigInt(expect.fees.steps['resume-abort'])
+    return upgraded || recover >= abort ? recover : abort
+  }
+  return WAY_BACK.filter(
+    (step) =>
+      stepsFor(expect).includes(step) &&
+      accountFor(expect, SIGNER[step]) === accountFor(expect, role)
+  ).reduce((sum, step) => sum + BigInt(stepCeiling(expect, step)), BigInt(0))
+}
 
 /**
  * Refuses a step forward that its signer cannot pay for. What the signer needs
@@ -406,7 +455,7 @@ export function checkFunds(
 ): void {
   const role = SIGNER[step]
   const held = account ? spendable(account, reserve) : BigInt(0)
-  const kept = keptForWayBack(expect, role)
+  const kept = keptForWayBack(expect, role, Boolean(log.landed('upgrade')))
   if (held - bid < kept)
     throw new Refusal(
       'FUNDS',
@@ -439,17 +488,25 @@ function checkProven(log: StepLog, step: StepName): void {
       'UNPROVEN',
       `step ${step} landed and is not proven; its rerun proves it and sends nothing`
     )
-  if (unproven.length > 0 && wayOf(step) === 'forward')
+  if (unproven.length > 0 && (wayOf(step) === 'forward' || isResume(step)))
     throw new Refusal(
       'UNPROVEN',
       `step ${unproven[0]} landed and is not proven; run it again first`
     )
 }
 
+async function readWindow(c: StepContext, log: StepLog, name: StepName) {
+  if (c.expect.version === 1) return undefined
+  if (c.expect.version === 3 && name !== 'rollback-code')
+    return installedWindow(c, log, name)
+  return requireCodeWindow(c, wayOf(name))
+}
+
 export type Ready = Built & {
   planned: Planned
   bid: bigint
   source: string
+  codeWindow?: Awaited<ReturnType<typeof requireCodeWindow>>
 }
 
 /**
@@ -465,12 +522,17 @@ export async function gate(
   c: StepContext
 ): Promise<'done' | Ready> {
   const { expect, chain } = opened
-  checkSequences(sequences)
+  checkSequences(sequences, expect, step.name)
   checkProven(log, step.name)
+  if (expect.version === 3) {
+    log.assertCurrent()
+    checkOrder(expect, log, step.name)
+  }
+  const codeWindow = await readWindow(c, log, step.name)
   if ((await step.state(c)) === 'done') return 'done'
 
   const role = SIGNER[step.name]
-  const source = expect[role]
+  const source = accountFor(expect, role)
   const { expected: sequence, account } = sequences.find(
     (line) => line.role === role
   )!
@@ -483,6 +545,11 @@ export async function gate(
     : undefined
   const access = accessOf(step.name, expect, running)
   const archived = await archivedOf(chain, access)
+  if (expect.version === 3 && step.name !== 'restore-roles' && archived.length)
+    throw new Refusal(
+      'RESTORE',
+      'installed steps cannot restore entries inline'
+    )
   const from = { address: source, sequence }
   const built = await build(opened, planned, from, step.soroban)
   checkBuilt(expect, built.tx, planned, access, archived)
@@ -490,7 +557,44 @@ export async function gate(
   checkFee(expect, log, step.name, bid)
   if (wayOf(step.name) === 'forward')
     checkFunds(expect, log, step.name, account, bid, await chain.baseReserve())
-  return { ...built, planned, bid, source }
+  if (expect.version === 3) {
+    if (
+      wayOf(step.name) === 'back' &&
+      (!account || spendable(account, await chain.baseReserve()) < bid)
+    )
+      throw new Refusal('FUNDS', 'insufficient balance for ' + step.name)
+    if (step.name === 'pause') {
+      const admin = sequences.find((s) => s.role === 'admin')?.account
+      if (
+        !admin ||
+        spendable(admin, await chain.baseReserve()) <
+          keptForWayBack(expect, 'admin')
+      )
+        throw new Refusal('FUNDS', 'reserve the admin exit fee before pausing')
+    }
+    if (step.name !== 'resume-rollback' && step.name !== 'resume-abort') {
+      const recover = BigInt(expect.fees.steps['resume-rollback'])
+      const rollback = BigInt(expect.fees.steps['rollback-code'])
+      const left = log.left('back')
+      if (
+        left < recover + (step.name === 'rollback-code' ? bid : rollback) ||
+        (!log.landed('upgrade') &&
+          left < BigInt(expect.fees.steps['resume-abort']))
+      )
+        throw new Refusal(
+          'CEILING',
+          'keep enough for recovery and admin resume'
+        )
+    }
+  }
+  return {
+    ...built,
+    restores: step.name === 'restore-roles' ? archived : built.restores,
+    planned,
+    bid,
+    source,
+    codeWindow,
+  }
 }
 
 /**
@@ -559,12 +663,22 @@ async function signed(tx: Transaction, signer: StepSigner): Promise<string> {
 
 export async function runStep(options: RunOptions): Promise<RunResult> {
   const { submit = false, deps = realDeps } = options
-  const step = STEP[options.step]
   const opened = open({ ...options, deps })
   const { net, expect, chain, wasm } = opened
+  if (submit && expect.nftContractId === INSTALLED_NFT && expect.version !== 3)
+    throw new Refusal(
+      'BAD_FILE',
+      'the installed collectible requires the four-account journal'
+    )
+  const ceiling = stepCeiling(expect, options.step)
+  const step = STEP[options.step]
   const log = new StepLog(expect, deps.now)
   try {
     if (submit) log.lock()
+    const start =
+      submit && expect.version === 3
+        ? log.recordStart(step.name, options.startAcknowledgements)
+        : undefined
     await confirmNetwork(net, deps.fetcher)
     await settleOpen(chain, log)
     const c: StepContext = {
@@ -580,6 +694,8 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     /** Reads the result back, and writes down how that went. */
     const prove = async (given: Given) => {
       try {
+        if (expect.version === 3 && name !== 'rollback-code')
+          await installedWindow(c, log, name)
         const { lines } = await step.prove(c, given)
         note('passed', lines)
         return lines
@@ -592,10 +708,43 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     const sequences = await readSequences(opened, log)
     const unproven = log.unproven()
     if (unproven.includes(name)) {
-      checkSequences(sequences)
+      checkSequences(sequences, expect, name)
       const proof = await prove({ sent: false, ...log.landed(name) })
       return { step: name, status: 'done', proof }
     }
+    const reviewPin = options.reviewSha256
+    const reviewNow = () => {
+      if (expect.version !== 3 || !isResume(name)) return undefined
+      log.requireReviewedHistory()
+      // The reviewer pinned the journal just before the start was recorded.
+      // A newly resolved envelope requires fresh review of its outcome first.
+      if (start && log.journalSha256() !== start.after)
+        throw new Refusal(
+          'LOG_ANCHOR',
+          'review the updated journal before resuming'
+        )
+      if (!options.review || !reviewPin)
+        throw new Refusal('LOG_ANCHOR', 'no independent resume review')
+      const bytes = Buffer.from(options.review())
+      if (sha256(bytes) !== reviewPin)
+        throw new Refusal('LOG_ANCHOR', 'independent review digest differs')
+      const review = checkReview(
+        parseJson(bytes, 'the resume review'),
+        {
+          step: name,
+          runId: expect.runId,
+          expectation: digest(expect),
+          journalSha256: start?.before ?? log.journalSha256(),
+          runningHash:
+            name === 'resume' ? expect.newWasmSha256 : expect.oldWasmSha256,
+        },
+        log.latestLedger(),
+        deps.now()
+      )
+      chain.floor = Math.max(chain.floor, review.ledger)
+      return reviewPin
+    }
+    const review = reviewNow()
     const passed = unproven
     const ready = await gate(opened, log, step, sequences, c)
     if (ready === 'done') {
@@ -614,18 +763,18 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       return checkQuiet(await options.quiet(), expect, deps.now())
     }
     const quiet =
-      step.quiet && (submit || options.quiet !== undefined)
+      step.quiet && (isResume(name) || submit || options.quiet !== undefined)
         ? await quietNow()
         : undefined
     const { tx, maxTime, restores, planned, source } = ready
     const bid = String(ready.bid)
-    const ceiling = expect.fees.steps[name]
     const notes = (await step.notes?.(c)) ?? []
     const before = submit ? await step.before?.(c) : undefined
     const latest = await chain.closeTime()
     const plan: Plan = {
       call: planned.call,
       signer: source,
+      ...(review ? { reviewSha256: review } : {}),
       approvedUpTo: ceiling,
       bidEstimate: bid,
       restores: restores.map((key) => entryName(expect, key)),
@@ -636,6 +785,8 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
       // next transaction of the signer.
       confirm: digest([
         digest(expect),
+        ...(review ? [review] : []),
+        ...(ready.codeWindow ? [ready.codeWindow] : []),
         quiet && [
           quiet.nftContractId,
           quiet.coreContractId,
@@ -660,10 +811,34 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
         `this call has the confirmation value ${plan.confirm}; compare it with the dry run`
       )
 
+    // A human may wait at either signer prompt. A different running hash,
+    // storage, required role, pause or signing sequence invalidates this simulation.
+    const recheck = async () => {
+      if (!ready.codeWindow) return
+      if (expect.version === 3) {
+        log.assertCurrent()
+        reviewNow()
+        if (step.quiet) await quietNow()
+      }
+      checkSequences(await readSequences(opened, log), expect, name)
+      // Keep the complete installed snapshot as the final state read.
+      const due = expect.version === 3 ? await step.state(c) : undefined
+      const current = await readWindow(c, log, name)
+      if (
+        digest(current) !== digest(ready.codeWindow) ||
+        (due ?? (await step.state(c))) !== 'due'
+      )
+        throw new Refusal(
+          'STATE_DIFFERS',
+          'the contract changed after simulation'
+        )
+    }
+    if (expect.version === 3) await recheck()
     const signer = await options.signers?.(SIGNER[name], source)
     if (!signer) throw new Refusal('SIGNER', 'no signer is given')
     if (signer.address !== source)
       throw new Refusal('SIGNER', `the signer is not ${source}`)
+    await recheck()
     // The last thing before the signature: getting the signer can take long.
     if (maxTime - (await chain.closeTime()) < SIGN_SECONDS)
       throw new Refusal(
@@ -675,8 +850,12 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
     // Signing can wait for a person: what may have changed is read again.
     let closedAt: number
     try {
-      if (step.quiet) await quietNow()
+      if (expect.version !== 3) {
+        await recheck()
+        if (step.quiet) await quietNow()
+      }
       await confirmNetwork(net, deps.fetcher)
+      if (expect.version === 3) await recheck()
       closedAt = await chain.closeTime()
       const now = Math.max(closedAt, Math.floor(deps.now() / 1000))
       if (maxTime - now < SEND_SECONDS)
@@ -684,6 +863,9 @@ export async function runStep(options: RunOptions): Promise<RunResult> {
           'TOO_LATE',
           `the signature took too long: under ${SEND_SECONDS} seconds are left; run the step again`
         )
+      // The last network read can also take time. Check the independent
+      // pin and age before recording the dispatch, with no further wait.
+      reviewNow()
     } catch (error) {
       const reason = error instanceof Refusal ? error.code : 'a failed read'
       log.append({ event: 'unsent', step: name, hash, reason })

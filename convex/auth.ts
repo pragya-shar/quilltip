@@ -1,5 +1,6 @@
 import {
   CREATE_ONLY_PREFIX,
+  MAX_PASSWORD_TIMING_MS,
   hashNewPassword,
   passwordAction,
   preparedCrypto,
@@ -393,6 +394,22 @@ const baseAuthorize = passwordOptions.authorize
 
 const PASSWORD_ATTEMPTS_PER_HOUR = 10
 
+// Action logs reach the caller. Keep this line inside an internal mutation
+// with no database writes and no identity, credential or result arguments.
+export const passwordTiming = internalMutation({
+  args: {
+    kind: v.union(v.literal('hash'), v.literal('verify')),
+    ms: v.number(),
+  },
+  returns: v.null(),
+  handler: async (_ctx, { kind, ms }) => {
+    if (!Number.isInteger(ms) || ms < 0 || ms > MAX_PASSWORD_TIMING_MS)
+      return null
+    console.info(`password-work ${kind} ${ms}ms`)
+    return null
+  },
+})
+
 // A server-only preview. The SDK rechecks its limiter and current secret
 // atomically in the store, including concurrent failures. Mirror the pinned
 // SDK's refill here to skip expensive verification while already limited.
@@ -515,7 +532,7 @@ const config: ConvexAuthConfig = {
             if (state !== 'new') {
               // Sign-up only ever makes new accounts. Both refusals take one
               // hash, as a new account costs, so they take the same time.
-              await hashNewPassword(secret)
+              await hashNewPassword(ctx, secret)
               throw new ConvexError(
                 state === 'limited'
                   ? SIGN_UP_RATE_LIMITED

@@ -858,8 +858,11 @@ describe('turning tips on with a passkey', () => {
     await reach(w, 'ready')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     w.tips.run()
-    // Real waits only: a fake-timer wait would move the fake clock.
-    for (let i = 0; i < 500 && w.tips.state() !== 'confirming'; i++) {
+    // Real waits only: a fake-timer wait would move the fake clock. Bounded by
+    // time, not by a count of turns: hashing runs on a background thread, and
+    // a busy machine can keep it waiting through any number of turns.
+    const until = performance.now() + 20_000
+    while (w.tips.state() !== 'confirming' && performance.now() < until) {
       await macrotask()
     }
     expect(w.tips.state()).toBe('confirming')

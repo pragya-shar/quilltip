@@ -6,6 +6,7 @@ import {
   horizontalOverflow,
 } from './helpers/systemAudit'
 import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
+import { PRESS_HOLD_MS } from '../system/pressGuard'
 import {
   EARNINGS_PAID_IN_XLM,
   EARNINGS_WITHDRAW_LABEL,
@@ -2549,6 +2550,111 @@ test.describe('receipts and money sheets', () => {
     await press(row)
     await expect(receipt).toContainText('Writer’s share')
     await expect(receipt.getByText(/supporter/)).toHaveCount(0)
+  })
+
+  test('a tip that arrived with no public record keeps its amount and its words', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&role=reader&no-record')
+    const open = page.getByRole('button', {
+      name: 'Wen Hsu, minus 50 cents, open receipt',
+      exact: true,
+    })
+    // The button holds the name alone; the amount stands beside it in the row.
+    await expect(page.locator('.qt-activity', { has: open })).toContainText(
+      '$0.50'
+    )
+    await press(open)
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt.locator('.qt-money__digits').first()).toHaveText(
+      '$0.50'
+    )
+    const fact = (label: string) =>
+      receipt.locator('.qt-pocket__facts > div').filter({
+        has: page.locator('dt', { hasText: label }),
+      })
+    await expect(fact('Status').locator('dd')).toHaveText('Arrived')
+    await expect(receipt.getByText('It reached the writer.')).toBeVisible()
+    await expect(fact('Writer’s share').locator('dd')).toHaveText(
+      '$0.4875, after Quilltip’s $0.0125'
+    )
+    await expect(fact('Exact amount').locator('dd')).not.toBeEmpty()
+    // No transaction is known, so no record and no link: nothing else goes.
+    await expect(receipt).not.toContainText('Public record')
+    await expect(receipt.getByRole('link', { name: /^View/ })).toHaveCount(0)
+    await expect(receipt.getByRole('button', { name: /^Send/ })).toHaveCount(0)
+    const facts = await receipt
+      .locator('.qt-pocket__facts dd')
+      .evaluateAll((all) => all.map((dd) => dd.textContent?.trim() ?? ''))
+    expect(facts.length).toBeGreaterThanOrEqual(5)
+    expect(facts.filter((text) => text === '')).toEqual([])
+  })
+
+  test('a tip that goes from arrived back to on its way and arrives again stays one row', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=empty&role=reader&live-tip')
+    const rows = page.getByRole('button', { name: /^Wen Hsu, / })
+    // The status stands beside the button, which holds the name alone.
+    const drawn = page.locator('.qt-activity', { has: rows })
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    const move = (status: 'sent' | 'on-chain') =>
+      page.evaluate(
+        (status) =>
+          (
+            window as unknown as {
+              moveLiveTip(status: 'sent' | 'on-chain'): void
+            }
+          ).moveLiveTip(status),
+        status
+      )
+    // Opens the receipt of the one row, checks it, and puts it away.
+    const check = async (arrived: boolean) => {
+      await expect(rows).toHaveCount(1)
+      await press(rows)
+      await expect(receipt).toBeVisible()
+      await expect(receipt.locator('.qt-money__digits').first()).toHaveText(
+        '$0.10'
+      )
+      if (arrived) {
+        await expect(receipt.getByText('Arrived', { exact: true })).toHaveCount(
+          1
+        )
+        await expect(receipt.getByText('It reached the writer.')).toHaveCount(1)
+        await expect(receipt).toContainText('Public record')
+      } else {
+        await expect(
+          receipt.getByText('On its way', { exact: true })
+        ).toHaveCount(1)
+        await expect(receipt).not.toContainText('Arrived')
+        await expect(receipt).not.toContainText('Public record')
+      }
+      await expect(receipt.getByRole('button', { name: /^Send/ })).toHaveCount(
+        0
+      )
+      await page.keyboard.press('Escape')
+      await expect(receipt).toBeHidden()
+      // A pointer press right after a sheet closes does nothing
+      // (system/pressGuard.ts): the reader's next press comes later.
+      await page.waitForTimeout(PRESS_HOLD_MS + 100)
+    }
+    await expect(rows).toHaveAccessibleName(
+      'Wen Hsu, minus 10 cents, open receipt'
+    )
+    await check(true)
+    await move('sent')
+    // The row's status and its name both say the change.
+    await expect(drawn).toContainText('On its way')
+    await expect(rows).toHaveAccessibleName(
+      'Wen Hsu, On its way, minus 10 cents, open receipt'
+    )
+    await check(false)
+    await move('on-chain')
+    await expect(drawn).not.toContainText('On its way')
+    await expect(rows).toHaveAccessibleName(
+      'Wen Hsu, minus 10 cents, open receipt'
+    )
+    await check(true)
   })
 
   test('a partly paid tip says what arrived and what waits', async ({

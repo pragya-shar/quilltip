@@ -7,6 +7,24 @@ import { v } from 'convex/values'
  * `convex/schema.ts`.
  */
 export const practiceTables = {
+  // Transient, UTC-day only. No network value on the account or grant.
+  practiceFirstConnections: defineTable({
+    day: v.string(),
+    caller: v.string(),
+    reservedStroops: v.string(),
+  }).index('by_day_caller', ['day', 'caller']),
+  practiceFirstCharges: defineTable({
+    day: v.string(),
+    grantId: v.id('practiceGrants'),
+    connectionId: v.id('practiceFirstConnections'),
+    /** Only this press may retry a refunded gift, even if its hold was late. */
+    requestId: v.optional(v.string()),
+    /** Once known, only this signed hold may ask again without a page. */
+    retryFor: v.optional(v.id('firstTipHolds')),
+  })
+    .index('by_grant', ['grantId'])
+    .index('by_day', ['day']),
+
   practiceGrants: defineTable({
     userId: v.id('users'),
     /** The reader's passkey account (contract address). */
