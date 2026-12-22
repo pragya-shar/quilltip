@@ -16,6 +16,7 @@ import {
 import { usePocketSource } from '@/lib/pocket/source'
 import { addedDepositWords } from '@/lib/pocket/addedDeposit'
 import { AddMoneyLink } from './money/AddMoneyLink'
+import { PracticeRefill } from './PracticeRefill'
 import type { AddMoneyProps } from './sheets/AddMoney'
 import { figureWidthStyle, tokenWidth } from './figureWidth'
 import { LargeMoney } from './LargeMoney'
@@ -55,6 +56,9 @@ import {
  * its exact dollars, no token amount, no wallet and no quick tips, since a
  * reader who holds it approves nothing for it. In a balance that also holds
  * the reader's own money, one line says how much of the figure it is.
+ * Where the server offers a passkey account more of it, one press asks from
+ * here (`PracticeRefill`); "Adding your own money comes later." stays beside
+ * it, since practice money is never the reader's own.
  *
  * A balance being withdrawn is what comes back to the reader, not what can
  * be tipped: two lines say when it unlocks (a day, "soon", or unlocked,
@@ -285,14 +289,26 @@ export function SpendableSection({
                 : null}
               It can only be tipped.
             </p>
-          ) : balance.practice?.grantWaiting ? (
-            <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
           ) : null}
-          {/* The figure's own group says testnet: "practice money" alone
-              does not. */}
-          <p className="qt-pocket__fine">
-            {ADD_MONEY_LATER} {TESTNET_NOTE_SHORT}
-          </p>
+          {/* Practice money again, where the server offers it on this
+              phone; else the account's lines, as they always were. */}
+          <PracticeRefill
+            balance={balance}
+            passkey={passkey}
+            otherwise={
+              <>
+                {balance.practice?.grantWaiting &&
+                !(available && available.cents > 0) ? (
+                  <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
+                ) : null}
+                {/* The figure's own group says testnet: "practice money"
+                    alone does not. */}
+                <p className="qt-pocket__fine">
+                  {ADD_MONEY_LATER} {TESTNET_NOTE_SHORT}
+                </p>
+              </>
+            }
+          />
         </div>
       ) : addMoney && way === 'add' ? (
         <Button

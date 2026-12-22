@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 /**
- * Practice money limits (convex/practiceStore.ts): the two limits (once a day
- * per account, a daily treasury budget), the order (one first grant, gifts
+ * Practice money limits (convex/practiceStore.ts): reader and treasury
+ * budgets, the order (one first grant, gifts
  * after it), a gift raising only a live granted key, and the pending rules:
  * a failed grant gives its budget back, a sent or hashed one never fails
  * without the network's answer. The sign-in gate of the actions too.
@@ -24,7 +24,9 @@ import { GRANT_FEE_CAP } from '../../convex/practice'
 import {
   LATER_FEES_PER_DAY,
   limits as limitsQuery,
+  utcDay,
 } from '../../convex/practiceStore'
+import { REFILL_DAY_ROWS } from '../../convex/lib/practiceTotals'
 import { RENEWAL_PASSKEY_DAYS } from '../../convex/lib/practiceKeyDays'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -243,6 +245,7 @@ const reserve = async (
   const { priceUsd, ...asked } = withSession
   await price(t, priceUsd)
   const r = await t.mutation(internal.practiceStore.reserve, asked)
+  if ('alreadyFull' in r) throw Error('Expected a new grant')
   if ('refused' in r) {
     throw Object.assign(new Error(r.refused), { data: { code: r.refused } })
   }
@@ -708,7 +711,7 @@ describe('practice money limits', () => {
     ).toBe('ALLOWED')
   })
 
-  it('once a day per account, again the next day', async () => {
+  it('an unversioned ask stays limited to once per day per account', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
     expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
@@ -1160,6 +1163,11 @@ describe('a daily grant whose tokens are already there sends nothing', () => {
     const r = await reserve(t, args(id))
     expect(r.amount).toBe('0')
     expect(r.raiseKeyId).toBe(0)
+    expect(await t.run((ctx) => ctx.db.get(r.grantId))).toMatchObject({
+      status: 'sent',
+      indexedAt: NOW,
+    })
+    // A late finish from an old action cannot credit it twice.
     await t.mutation(internal.practiceStore.finish, {
       grantId: r.grantId,
       noSend: true,
@@ -1817,7 +1825,14 @@ describe('a top-up waits for the index, and every grant that landed counts its c
       })
       const r = await reserve(t, args(id))
       expect(r.amount).toBe('0')
-      await t.run((ctx) => ctx.db.patch(r.grantId, patch))
+      // A pending no-send row left by the previous two-step path.
+      await t.run((ctx) =>
+        ctx.db.patch(r.grantId, {
+          status: 'pending',
+          indexedAt: undefined,
+          ...patch,
+        })
+      )
       expect(
         await code(
           t.mutation(internal.practiceStore.finish, {
@@ -2075,6 +2090,63 @@ describe('a new granted key for an unspent gift', () => {
     expect((await given(t))?.givenStroops).toBe(before)
     // A key grant does not use the day's money grant.
     expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
+  })
+
+  it('waits while a later gift is on its way: its cap would miss that gift', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const gift = await reserve(t, args(id))
+    expect(BigInt(gift.amount)).toBeGreaterThan(BigInt(0))
+    const d = device()
+    const key = () =>
+      code(reserve(t, args(id, { kind: 'key', devicePublicKey: d })))
+    expect(await key()).toBe('PRACTICE_INDEX_WAITING')
+    // Even when the last of the older gift is spent meanwhile.
+    const pot = (value: string) =>
+      t.run(async (ctx) => {
+        const account = (await ctx.db.query('tabAccounts').first())!
+        await ctx.db.patch(account._id, { gift: value })
+      })
+    await pot('0')
+    expect(await key()).toBe('PRACTICE_INDEX_WAITING')
+    await t.mutation(internal.practiceStore.finish, {
+      grantId: gift.grantId,
+      txHash: 'second',
+      keyId: 0,
+      now: NOW,
+    })
+    expect(await key()).toBe('PRACTICE_INDEX_WAITING')
+    await seenAll(t)
+    await pot(gift.amount)
+    // The same device key goes on: nothing was held for it.
+    expect(await key()).toBe('ALLOWED')
+  })
+
+  it('goes on when the later gift failed, or sent nothing', async () => {
+    const t = convexTest(schema, modules)
+    const failed = await started(t)
+    const gift = await reserve(t, args(failed))
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: gift.grantId,
+      error: 'SPONSOR_SIMULATION_FAILED',
+      now: NOW,
+    })
+    const covered = await started(t)
+    await t.run(async (ctx) => {
+      const account = (await ctx.db
+        .query('tabAccounts')
+        .filter((q) => q.eq(q.field('userId'), covered))
+        .unique())!
+      const ten = (AMOUNT * BigInt(10)).toString()
+      await ctx.db.patch(account._id, { gift: ten, confirmedBalance: ten })
+    })
+    expect((await reserve(t, args(covered))).amount).toBe('0')
+    for (const id of [failed, covered])
+      expect(
+        await code(
+          reserve(t, args(id, { kind: 'key', devicePublicKey: device() }))
+        )
+      ).toBe('ALLOWED')
   })
 
   it('one granted key per device key, ever, and at most two new keys a day', async () => {
@@ -2973,10 +3045,98 @@ describe('the caps on practice money (per reader, per day, in all)', () => {
     const id = await started(t)
     expect(
       await code(reserve(t, args(id, { readerDaily: AMOUNT - BigInt(1) })))
-    ).toBe('PRACTICE_CAP_REACHED')
+    ).toBe('PRACTICE_TODAY_USED')
     expect(await code(reserve(t, args(id, { readerDaily: AMOUNT })))).toBe(
       'ALLOWED'
     )
+  })
+
+  it('later gifts together take one quarter of the day: two readers race for the last one', async () => {
+    const t = convexTest(schema, modules)
+    const budget = AMOUNT * BigInt(4)
+    const [a, b] = [await started(t), await started(t)]
+    // One stroop less in the quarter, rounded down, holds no whole gift.
+    expect(
+      await code(reserve(t, args(a, { budget: budget - BigInt(1) })))
+    ).toBe('PRACTICE_BUSY')
+    // The day before's first grants are not in this day's share.
+    const answers = await Promise.all([
+      code(reserve(t, args(a, { budget }))),
+      code(reserve(t, args(b, { budget }))),
+    ])
+    expect(answers.sort()).toEqual(['ALLOWED', 'PRACTICE_BUSY'])
+    // The other three quarters stay for newcomers.
+    for (let n = 0; n < 3; n++) {
+      expect(
+        await code(reserve(t, args(await user(t), { kind: 'session', budget })))
+      ).toBe('ALLOWED')
+    }
+    expect(
+      await code(reserve(t, args(await user(t), { kind: 'session', budget })))
+    ).toBe('PRACTICE_BUSY')
+  })
+
+  it("newcomers' first grants take none of the later gifts' quarter", async () => {
+    const t = convexTest(schema, modules)
+    const budget = AMOUNT * BigInt(4)
+    const id = await started(t)
+    for (let n = 0; n < 3; n++)
+      await reserve(t, args(await user(t), { kind: 'session', budget }))
+    expect(await code(reserve(t, args(id, { budget })))).toBe('ALLOWED')
+  })
+
+  it('a later gift gives its share back only when it is known not to have landed', async () => {
+    const t = convexTest(schema, modules)
+    const budget = AMOUNT * BigInt(4)
+    const [a, b] = [await started(t), await started(t)]
+    const held = await reserve(t, args(a, { budget }))
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: held.grantId,
+      error: 'SPONSOR_SIMULATION_FAILED',
+      now: NOW,
+    })
+    // Closed with an unknown outcome, it counts as landed.
+    await t.run((ctx) => ctx.db.patch(held.grantId, { closedUnknownAt: NOW }))
+    expect(await code(reserve(t, args(b, { budget })))).toBe('PRACTICE_BUSY')
+    await t.run((ctx) =>
+      ctx.db.patch(held.grantId, { closedUnknownAt: undefined })
+    )
+    expect(await code(reserve(t, args(b, { budget })))).toBe('ALLOWED')
+  })
+
+  it('a day with too many rows to add up gives no later gift, and still a first one', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const other = await user(t)
+    const row = {
+      userId: other,
+      reader: Keypair.random().publicKey(),
+      kind: 'session' as const,
+      amount: '1',
+      day: utcDay(NOW),
+      status: 'failed' as const,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    await t.run(async (ctx) => {
+      for (let n = 0; n < REFILL_DAY_ROWS; n++)
+        await ctx.db.insert('practiceGrants', row)
+    })
+    const last = await t.run((ctx) => ctx.db.insert('practiceGrants', row))
+    expect(await code(reserve(t, args(id)))).toBe('PRACTICE_BUSY')
+    expect(
+      await code(reserve(t, args(await user(t), { kind: 'session' })))
+    ).toBe('ALLOWED')
+    // That first grant is a row of the day too, so two rows go.
+    await t.run(async (ctx) => {
+      await ctx.db.delete(last)
+      const first = (await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_user', (q) => q.eq('userId', other))
+        .first())!
+      await ctx.db.delete(first._id)
+    })
+    expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
   })
 
   it('per reader in all: the first grant and later gifts count; a failed one does not', async () => {

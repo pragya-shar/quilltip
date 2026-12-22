@@ -597,6 +597,8 @@ import { HOLD_LIFE_MS } from '../../convex/lib/chain/firstTipHold'
 import { renewalMessage } from '../../lib/balance/renewal'
 import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
+import { tokensFor } from '../../convex/lib/practiceTokens'
+import { refillRoom } from '../../convex/practiceStore'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 import { loadOnce } from './loadOnce'
 import { gateFor } from '../../lib/passkey/routeGate'
@@ -3041,6 +3043,36 @@ describe("readiness reads the Tab's grant limits", () => {
   // 471,327,572 stroops.
   const GIFT = BigInt(471_327_572)
 
+  it('keeps the limits it read with the check, and none past a check that could not read them', async () => {
+    const { t } = await setup()
+    const stored = () =>
+      t.run(async (ctx) => (await ctx.db.query('signerReadiness').unique())!)
+    node.limitOf = {
+      daily_cap: BigInt(3_000_000_000),
+      reader_cap: BigInt(2_000_000_000),
+      key_cap: BigInt(1_000_000_000),
+    }
+    await t.action(internal.practice.checkReadiness, {})
+    const limits = {
+      dailyCap: '3000000000',
+      readerCap: '2000000000',
+      keyCap: '1000000000',
+    }
+    expect((await stored()).grantLimits).toEqual(limits)
+    for (const how of ['error', 'throw'] as const) {
+      node.grantLimitsFails = how
+      await t.action(internal.practice.checkReadiness, {})
+      expect((await stored()).grantLimits).toBeUndefined()
+      node.grantLimitsFails = null
+      await t.action(internal.practice.checkReadiness, {})
+      expect((await stored()).grantLimits).toEqual(limits)
+    }
+    node.grantLimits = null
+    node.limitOf = {}
+    await t.action(internal.practice.checkReadiness, {})
+    expect((await stored()).grantLimits).toBeUndefined()
+  })
+
   it.each([
     ['a read the RPC refuses (the Tab before its upgrade)', 'error' as const],
     ['a read that throws', 'throw' as const],
@@ -3114,15 +3146,20 @@ describe("the Tab's grant refusals as the server's own", () => {
       expect(node.sent).toEqual([])
     }
   )
+})
 
-  /** A reader whose first grant was yesterday, with a live granted key 0. */
-  async function liveKey(s: Awaited<ReturnType<typeof setup>>) {
+describe('practice money again with a live granted key', () => {
+  type Reader = Awaited<ReturnType<typeof setup>>
+  async function liveKey(s: Reader, today = false) {
     expect((await first(s.as)).code).toBe('ALLOWED')
     const chain = readChainEnv()
     await s.t.run(async (ctx) => {
       const user = (await ctx.db.query('users').first())!
       for (const g of await ctx.db.query('practiceGrants').collect()) {
-        await ctx.db.patch(g._id, { day: '2000-01-01', indexedAt: Date.now() })
+        await ctx.db.patch(g._id, {
+          day: today ? g.day : '2000-01-01',
+          indexedAt: Date.now(),
+        })
       }
       await ctx.db.insert('chainCursor', {
         network: 'TESTNET',
@@ -3170,6 +3207,578 @@ describe("the Tab's grant refusals as the server's own", () => {
       })
     })
   }
+
+  const balance = async (s: Reader) =>
+    (await s.as.query(api.balance.session, {}))!
+  const ask = (s: Reader, refillFor: string) => {
+    // Without an offer this would be an older page's call, with other rules.
+    expect(refillFor).toBeTruthy()
+    return outcome(s.as.action(api.practice.grantDaily, { refillFor }))
+  }
+  const left = (s: Reader, cents: number, cover = '50000000') =>
+    s.t.run(async (ctx) => {
+      const row = (await ctx.db.query('practiceCents').unique())!
+      await ctx.db.patch(row._id, { spentCents: row.grantedCents - cents })
+      const account = (await ctx.db.query('tabAccounts').unique())!
+      await ctx.db.patch(account._id, { gift: cover, confirmedBalance: cover })
+    })
+
+  it.each([false, true])(
+    'one refill across two sessions, a lost reply and later spending (covered: %s)',
+    async (covered) => {
+      const s = await setup({ PRACTICE_READER_DAILY_STROOPS: '2000000000' })
+      await liveKey(s, true)
+      const sid = await s.t.run(async (ctx) => {
+        const id = await ctx.db.insert('authSessions', {
+          userId: s.id,
+          expirationTime: Date.now() + 86_400_000,
+        })
+        await bindFixtureSession(ctx, id)
+        return id
+      })
+      const other = {
+        ...s,
+        sessionId: sid,
+        as: s.t.withIdentity({ subject: `${s.id}|${sid}` }),
+      }
+      expect((await balance(s)).practice.refillFor).toBeUndefined()
+      const cover = covered ? '1000000000' : '50000000'
+      await left(s, 100, cover)
+      const { practice } = await balance(s)
+      expect(practice).toMatchObject({
+        giftCents: 500,
+        refillKeyId: 0,
+        grantWaiting: false,
+      })
+      const press = practice.refillFor!
+      expect(press).toBeTruthy()
+      expect((await balance(other)).practice.refillFor).toBe(press)
+      const sent = node.sent.length
+      const signed = signs.n
+      const replies = await Promise.all([ask(s, press), ask(other, press)])
+      expect(replies.map((r) => r.code).sort()).toEqual([
+        'ALLOWED',
+        covered ? 'ALLOWED' : 'PRACTICE_INDEX_WAITING',
+      ])
+      const rows = await grants(s.t)
+      expect(rows).toHaveLength(2)
+      const gift = rows[1]!
+      expect(gift).toMatchObject({
+        kind: 'gift',
+        keyId: 0,
+        status: 'sent',
+        cents: 500,
+      })
+      expect(gift.devicePublicKey).toBeUndefined()
+      expect(gift.amount === '0').toBe(covered)
+      if (!covered) {
+        expect((await balance(other)).practice.grantWaiting).toBe(true)
+        expect((await ask(other, press)).code).toBe('PRACTICE_INDEX_WAITING')
+        await s.t.run((ctx) =>
+          ctx.db.patch(gift._id, { indexedAt: Date.now() })
+        )
+      }
+      const full = await balance(other)
+      expect(full.tokens[0]!.pots.gift.availableCents).toBe(600)
+      expect(full.practice.grantWaiting).toBe(false)
+      expect(full.practice.refillFor).toBeUndefined()
+      expect((await ask(other, press)).value).toMatchObject({
+        ready: true,
+        txHash: '',
+        amount: '0',
+      })
+      // Even with the exact same remainder again, a late request cannot
+      // claim the next gift. A fresh press sees another offer.
+      await left(s, 100, cover)
+      const fresh = (await balance(s)).practice.refillFor!
+      expect(fresh).toBeTruthy()
+      expect(fresh).not.toBe(press)
+      expect((await ask(other, press)).code).toBe('PRACTICE_REFILL_CHANGED')
+      expect(node.sent.length - sent).toBe(covered ? 0 : 1)
+      expect(signs.n - signed).toBe(covered ? 0 : 1)
+      expect(await grants(s.t)).toHaveLength(2)
+      expect((await balance(s)).tokens[0]!.pots.gift.availableCents).toBe(100)
+      expect((await ask(s, fresh)).code).toBe('ALLOWED')
+      expect(await grants(s.t)).toHaveLength(3)
+    }
+  )
+
+  // The first gift (500 cents) and one more with 100 cents left and 5 XLM
+  // still there, both with the 20% margin at 0.1273 USD.
+  const FIRST = tokensFor(500, 0.1273, 20)
+  const MORE = tokensFor(600, 0.1273, 20) - BigInt(50_000_000)
+  const set = (name: string) => async (_s: Reader, n: bigint) => {
+    vi.stubEnv(name, n.toString())
+  }
+  const onTab = (name: string) => async (s: Reader, n: bigint) => {
+    node.limitOf = { [name]: n }
+    await s.t.action(internal.practice.checkReadiness, {})
+  }
+
+  it.each([
+    [
+      "a quarter of the day's budget",
+      set('PRACTICE_DAILY_BUDGET_STROOPS'),
+      MORE * BigInt(4),
+      'PRACTICE_BUSY',
+    ],
+    [
+      'the budget in all',
+      async (s: Reader, n: bigint) =>
+        s.t.run(async (ctx) => {
+          // What is left of the default 2,000 XLM.
+          const row = (await ctx.db.query('practiceTotals').unique())!
+          await ctx.db.patch(row._id, {
+            givenStroops: (BigInt(20_000_000_000) - n).toString(),
+          })
+        }),
+      MORE,
+      'PRACTICE_BUSY',
+    ],
+    [
+      "the reader's day",
+      set('PRACTICE_READER_DAILY_STROOPS'),
+      FIRST + MORE,
+      'PRACTICE_TODAY_USED',
+    ],
+    [
+      "the reader's amount in all",
+      async (s: Reader, n: bigint) => {
+        await set('PRACTICE_READER_DAILY_STROOPS')(s, n)
+        await set('PRACTICE_READER_TOTAL_STROOPS')(s, n)
+      },
+      FIRST + MORE,
+      'PRACTICE_CAP_REACHED',
+    ],
+    [
+      "later grants' half of the day's fees",
+      set('PRACTICE_DAILY_FEE_BUDGET_STROOPS'),
+      GRANT_FEE_COMMIT * BigInt(2),
+      'PRACTICE_BUSY',
+    ],
+    [
+      "the Tab's limit for one reader",
+      onTab('reader_cap'),
+      FIRST + MORE,
+      'PRACTICE_CAP_REACHED',
+    ],
+    [
+      // The answer that stays: never "come back tomorrow" to a reader who
+      // can have no more.
+      "the Tab's limit for one reader and the reader's day together",
+      async (s: Reader, n: bigint) => {
+        await set('PRACTICE_READER_DAILY_STROOPS')(s, n)
+        await onTab('reader_cap')(s, n)
+      },
+      FIRST + MORE,
+      'PRACTICE_CAP_REACHED',
+    ],
+    [
+      "the Tab's limit for one key",
+      onTab('key_cap'),
+      BigInt(50_000_000) + MORE,
+      'PRACTICE_KEY_NEEDED',
+    ],
+    [
+      "the Tab's limit for one day",
+      onTab('daily_cap'),
+      FIRST + MORE,
+      'PRACTICE_BUSY',
+    ],
+  ] as const)(
+    '%s: one stroop short offers nothing and refuses an older press; just enough gives it',
+    async (_name, limit, enough, refusal) => {
+      const s = await setup()
+      await liveKey(s, true)
+      await left(s, 100)
+      const press = (await balance(s)).practice.refillFor!
+      expect(press).toBeTruthy()
+      const sent = node.sent.length
+
+      await limit(s, enough - BigInt(1))
+      const { practice } = await balance(s)
+      expect(practice.giftCents).toBe(500)
+      expect(practice.refillFor).toBeUndefined()
+      expect(practice.refillKeyId).toBeUndefined()
+      expect((await ask(s, press)).code).toBe(refusal)
+      expect(await grants(s.t)).toHaveLength(1)
+
+      await limit(s, enough)
+      expect((await balance(s)).practice.refillFor).toBe(press)
+      expect((await ask(s, press)).code).toBe('ALLOWED')
+      expect((await grants(s.t)).at(-1)!.amount).toBe(MORE.toString())
+      expect(node.sent).toHaveLength(sent + 1)
+    }
+  )
+
+  it("offers nothing while the first gift nearly fills the Tab's limits, and by itself once they are raised", async () => {
+    const s = await setup()
+    const limits = async (n: number) => {
+      node.limitOf = { reader_cap: BigInt(n), key_cap: BigInt(n) }
+      await s.t.action(internal.practice.checkReadiness, {})
+    }
+    await limits(660_000_000)
+    await liveKey(s, true)
+    await left(s, 0, '0')
+    expect((await balance(s)).practice).toMatchObject({
+      started: true,
+      grantsOn: true,
+      grantWaiting: false,
+      giftCents: 500,
+    })
+    expect((await balance(s)).practice.refillFor).toBeUndefined()
+    // Another day changes nothing: the limit is for all time.
+    await s.t.run(async (ctx) => {
+      for (const g of await ctx.db.query('practiceGrants').collect())
+        await ctx.db.patch(g._id, { day: '2000-01-01' })
+    })
+    expect((await balance(s)).practice.refillFor).toBeUndefined()
+    await limits(3_300_000_000)
+    const { practice } = await balance(s)
+    expect((await ask(s, practice.refillFor!)).code).toBe('ALLOWED')
+  })
+
+  it("offers a gift whose tokens are already there, also when the Tab's limits are below what the reader had", async () => {
+    const s = await setup()
+    await liveKey(s)
+    // Two gifts so far, and then the limits went down to one.
+    const had = (FIRST * BigInt(2)).toString()
+    await s.t.run(async (ctx) => {
+      const grant = (await ctx.db.query('practiceGrants').unique())!
+      await ctx.db.patch(grant._id, { amount: had })
+      const key = (await ctx.db.query('tabSessionKeys').unique())!
+      await ctx.db.patch(key._id, { spendLimit: had })
+    })
+    node.limitOf = { reader_cap: FIRST, key_cap: FIRST }
+    await s.t.action(internal.practice.checkReadiness, {})
+    await left(s, 100, '1000000000')
+    const { practice } = await balance(s)
+    expect((await ask(s, practice.refillFor!)).code).toBe('ALLOWED')
+    expect((await grants(s.t)).at(-1)!.amount).toBe('0')
+  })
+
+  it('offers nothing without a passing check, its limits, a price, or with an open alert; a press then says why', async () => {
+    const s = await setup()
+    await liveKey(s, true)
+    await left(s, 100)
+    const press = (await balance(s)).practice.refillFor!
+    const offered = async () => (await balance(s)).practice.refillFor === press
+    const readiness = (patch: Record<string, unknown>) =>
+      s.t.run(async (ctx) => {
+        const row = (await ctx.db.query('signerReadiness').unique())!
+        await ctx.db.patch(row._id, patch)
+        return row
+      })
+
+    const row = await readiness({ grantLimits: undefined })
+    expect(await offered()).toBe(false)
+    expect((await ask(s, press)).code).toBe('PRACTICE_NOT_READY')
+    await readiness({ grantLimits: row.grantLimits })
+    expect(await offered()).toBe(true)
+
+    const priced = (fetchedAt: number) =>
+      s.t.run(async (ctx) => {
+        const price = (await ctx.db.query('xlmPriceCache').first())!
+        await ctx.db.patch(price._id, { fetchedAt })
+      })
+    await priced(0)
+    expect(await offered()).toBe(false)
+    expect((await ask(s, press)).code).toBe('PRACTICE_PRICE_UNAVAILABLE')
+    await priced(Date.now())
+    expect(await offered()).toBe(true)
+
+    const alert = await s.t.run(async (ctx) => {
+      const first = (await ctx.db.query('practiceGrants').first())!
+      const { _id, _creationTime, ...grant } = first
+      return ctx.db.insert('practiceGrants', {
+        ...grant,
+        userId: await ctx.db.insert('users', {
+          username: 'reader2',
+          email: 'reader2@example.test',
+          createdAt: 0,
+          updatedAt: 0,
+        }),
+        reader: 'another reader',
+        day: '2000-01-01',
+        indexedAt: undefined,
+        updatedAt: 0,
+      })
+    })
+    expect(await offered()).toBe(false)
+    expect((await ask(s, press)).code).toBe('PRACTICE_NOT_READY')
+    await s.t.run((ctx) => ctx.db.delete(alert))
+    expect(await offered()).toBe(true)
+
+    // A check that ran out offers nothing until the next one. A press from
+    // before it asks for that check itself.
+    await readiness({ ready: false, checkedAt: 0 })
+    expect(await offered()).toBe(false)
+    expect((await ask(s, press)).code).toBe('ALLOWED')
+  })
+
+  it("offers nothing once the reader's grants of the day that cost a fee are used", async () => {
+    const s = await setup()
+    await liveKey(s, true)
+    await left(s, 100)
+    const { day } = (await grants(s.t))[0]!
+    const add = () =>
+      s.t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId: s.id,
+          reader: READER,
+          kind: 'key',
+          amount: '0',
+          feeStroops: '1',
+          day,
+          status: 'sent',
+          indexedAt: Date.now(),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      )
+    await add()
+    await add()
+    const press = (await balance(s)).practice.refillFor!
+    expect(press).toBeTruthy()
+    const third = await add()
+    expect((await balance(s)).practice.refillFor).toBeUndefined()
+    await s.t.run((ctx) => ctx.db.delete(third))
+    expect((await ask(s, press)).code).toBe('ALLOWED')
+  })
+
+  it('tells an operator yes or no about room for one more gift, and no value', async () => {
+    const s = await setup()
+    const room = () => s.t.query(internal.practiceStore.refillRoom, {})
+    const all = {
+      ready: true,
+      dayShare: true,
+      readerDay: true,
+      readerTotal: true,
+      tabKey: true,
+      tabReader: true,
+    }
+    // Nothing checked yet: the Tab's limits are not known.
+    expect(await room()).toEqual({
+      ...all,
+      ready: false,
+      tabKey: false,
+      tabReader: false,
+    })
+    await s.t.action(internal.practice.checkReadiness, {})
+    expect(await room()).toEqual(all)
+
+    const two = FIRST * BigInt(2)
+    const day = 'PRACTICE_DAILY_BUDGET_STROOPS'
+    vi.stubEnv(day, (FIRST * BigInt(4)).toString())
+    expect(await room()).toEqual(all)
+    vi.stubEnv(day, (FIRST * BigInt(4) - BigInt(1)).toString())
+    expect(await room()).toEqual({ ...all, dayShare: false })
+    vi.stubEnv(day, '5000000000')
+    vi.stubEnv('PRACTICE_READER_DAILY_STROOPS', two.toString())
+    vi.stubEnv('PRACTICE_READER_TOTAL_STROOPS', two.toString())
+    expect(await room()).toEqual(all)
+    vi.stubEnv('PRACTICE_READER_DAILY_STROOPS', (two - BigInt(1)).toString())
+    expect(await room()).toEqual({ ...all, readerDay: false })
+    vi.stubEnv('PRACTICE_READER_TOTAL_STROOPS', (two - BigInt(1)).toString())
+    expect(await room()).toEqual({
+      ...all,
+      readerDay: false,
+      readerTotal: false,
+    })
+    vi.stubEnv('PRACTICE_READER_DAILY_STROOPS', two.toString())
+    vi.stubEnv('PRACTICE_READER_TOTAL_STROOPS', two.toString())
+    for (const [name, answer] of [
+      ['key_cap', 'tabKey'],
+      ['reader_cap', 'tabReader'],
+    ] as const) {
+      await onTab(name)(s, two)
+      expect(await room()).toEqual(all)
+      await onTab(name)(s, two - BigInt(1))
+      expect(await room()).toEqual({ ...all, [answer]: false })
+    }
+
+    await s.t.run(async (ctx) => {
+      const price = (await ctx.db.query('xlmPriceCache').first())!
+      await ctx.db.patch(price._id, { fetchedAt: 0 })
+    })
+    expect(await room()).toBeNull()
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+    expect(await room()).toBeNull()
+    const fn = refillRoom as unknown as Record<string, unknown>
+    expect([fn.isInternal, !!fn.isPublic]).toEqual([true, false])
+  })
+
+  it('keeps an indexed grant pending until its cents arrive, including a legacy zero-token reservation', async () => {
+    const s = await setup()
+    await liveKey(s, true)
+    await left(s, 50)
+    const press = (await balance(s)).practice.refillFor!
+    const pending = await s.t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: s.id,
+        reader: READER,
+        kind: 'gift',
+        keyId: 0,
+        cents: 500,
+        amount: '1',
+        day: '2000-01-01',
+        status: 'pending',
+        indexedAt: Date.now(),
+        createdAt: 1,
+        updatedAt: Date.now(),
+      })
+    )
+    for (const amount of ['1', '0']) {
+      await s.t.run((ctx) => ctx.db.patch(pending, { amount }))
+      const { practice } = await balance(s)
+      expect(practice.grantWaiting).toBe(true)
+      expect(practice.refillFor).toBeUndefined()
+      expect((await ask(s, press)).code).toBe('PRACTICE_INDEX_WAITING')
+    }
+    await s.t.mutation(internal.practiceStore.finish, {
+      grantId: pending,
+      noSend: true,
+      now: Date.now(),
+    })
+    await left(s, 50)
+    expect((await ask(s, press)).code).toBe('PRACTICE_REFILL_CHANGED')
+    expect(await grants(s.t)).toHaveLength(2)
+  })
+
+  it('offers nothing while a new key is being registered, and then the new key', async () => {
+    const s = await setup()
+    await liveKey(s, true)
+    await left(s, 100)
+    const old = (await balance(s)).practice.refillFor!
+    const renewal = await s.t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: s.id,
+        reader: READER,
+        kind: 'key',
+        replaces: 0,
+        amount: '0',
+        day: '2000-01-01',
+        status: 'pending',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    for (const status of ['pending', 'sent'] as const) {
+      await s.t.run((ctx) => ctx.db.patch(renewal, { status }))
+      const { practice } = await balance(s)
+      expect(practice.refillFor).toBeUndefined()
+      expect(practice.refillKeyId).toBeUndefined()
+      // No money is on its way, so the page does not wait for a gift.
+      expect(practice.grantWaiting).toBe(false)
+      expect((await ask(s, old)).code).toBe('PRACTICE_REFILL_CHANGED')
+    }
+    // The index sees the new key and its grant in one write.
+    await s.t.run(async (ctx) => {
+      const { _id, _creationTime, ...key } = (await ctx.db
+        .query('tabSessionKeys')
+        .unique())!
+      await ctx.db.insert('tabSessionKeys', {
+        ...key,
+        keyId: 1,
+        publicKey: 'cd'.repeat(32),
+      })
+      await ctx.db.patch(renewal, { indexedAt: Date.now(), keyId: 1 })
+    })
+    const { practice } = await balance(s)
+    expect(practice.refillKeyId).toBe(1)
+    expect((await ask(s, old)).code).toBe('PRACTICE_REFILL_CHANGED')
+    expect((await ask(s, practice.refillFor!)).code).toBe('ALLOWED')
+    // The signed call raises the new key (the fixture's answer names no key).
+    const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
+    expect(scValToNative(sent.args[3] as xdr.ScVal)).toEqual(['Raise', 1])
+  })
+
+  it("a press refused at the key's cap sends nothing, and is not offered again that day", async () => {
+    const s = await setup()
+    await liveKey(s, true)
+    await left(s, 100)
+    const press = (await balance(s)).practice.refillFor!
+    const sent = node.sent.length
+    node.tabRefuses = { code: 56, raiseOnly: true }
+    expect((await ask(s, press)).code).toBe('PRACTICE_KEY_NEEDED')
+    const refused = (await grants(s.t)).at(-1)!
+    expect(refused).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_KEY_CAP',
+    })
+    const { practice } = await balance(s)
+    expect(practice.grantWaiting).toBe(false)
+    expect(practice.refillFor).toBeUndefined()
+    expect((await ask(s, press)).code).toBe('PRACTICE_REFILL_CHANGED')
+    expect(await grants(s.t)).toHaveLength(2)
+    expect(node.sent).toHaveLength(sent)
+    expect((await balance(s)).tokens[0]!.pots.gift.availableCents).toBe(100)
+    // Another day asks the Tab again.
+    await s.t.run((ctx) => ctx.db.patch(refused._id, { day: '2000-01-01' }))
+    node.tabRefuses = null
+    const next = (await balance(s)).practice.refillFor!
+    expect(next).not.toBe(press)
+    expect((await ask(s, next)).code).toBe('ALLOWED')
+  })
+
+  it('offers again when the new key did not come', async () => {
+    const s = await setup()
+    await liveKey(s, true)
+    await left(s, 100)
+    await s.t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: s.id,
+        reader: READER,
+        kind: 'key',
+        amount: '0',
+        day: '2000-01-01',
+        status: 'failed',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    const { practice } = await balance(s)
+    expect(practice.refillKeyId).toBe(0)
+    expect((await ask(s, practice.refillFor!)).code).toBe('ALLOWED')
+  })
+
+  it('rechecks the phone, key, gift size, pause and closing state before reserving', async () => {
+    const s = await setup()
+    await liveKey(s, true)
+    await left(s, 100)
+    const press = (await balance(s)).practice.refillFor!
+    const { account, key } = await s.t.run(async (ctx) => {
+      const { _id, _creationTime, ...old } = (await ctx.db
+        .query('tabSessionKeys')
+        .unique())!
+      const key = await ctx.db.insert('tabSessionKeys', {
+        ...old,
+        keyId: 1,
+        publicKey: 'cd'.repeat(32),
+      })
+      return { account: old.tabAccountId, key }
+    })
+    const next = (await balance(s)).practice
+    expect(next.refillKeyId).toBe(1)
+    expect(next.refillFor).not.toBe(press)
+    expect((await ask(s, press)).code).toBe('PRACTICE_REFILL_CHANGED')
+    await s.t.run((ctx) => ctx.db.patch(key, { revoked: true }))
+    expect((await balance(s)).practice.refillKeyId).toBe(0)
+    expect((await ask(s, next.refillFor!)).code).toBe('PRACTICE_REFILL_CHANGED')
+    vi.stubEnv('PRACTICE_GIFT_CENTS', '300')
+    expect((await balance(s)).practice.giftCents).toBe(300)
+    expect((await ask(s, press)).code).toBe('PRACTICE_REFILL_CHANGED')
+    vi.stubEnv('PRACTICE_GIFT_CENTS', '500')
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+    expect((await balance(s)).practice.refillFor).toBeUndefined()
+    expect((await ask(s, press)).code).toBe('PRACTICE_PAUSED')
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
+    await s.t.run((ctx) => ctx.db.patch(account, { status: 'CLOSING' }))
+    expect((await balance(s)).practice.refillFor).toBeUndefined()
+    expect((await ask(s, press)).code).toBe('PRACTICE_REFILL_CHANGED')
+    expect(await grants(s.t)).toHaveLength(1)
+    expect(node.sent).toHaveLength(1)
+  })
 
   it('a raise refused at the key cap comes with a new key at once, when the browser presents one', async () => {
     const s = await setup()

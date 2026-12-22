@@ -253,6 +253,17 @@
     font-weight: 600;
     color: var(--qt-ink);
   }
+  /* Practice money again: the press, its answer, what the money is. The
+     answer's line is always there for a screen reader and takes no room
+     while it is empty. */
+  .qt-pocket__refill {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .qt-pocket__refill > :not(:empty) ~ :not(:empty) {
+    margin-block-start: var(--qt-space-2);
+  }
   /* A balance being withdrawn: when it unlocks, then what that means. */
   .qt-pocket__closing {
     display: flex;

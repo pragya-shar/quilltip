@@ -5,6 +5,7 @@ import { useConvex } from 'convex/react'
 import { useActivity } from '@/hooks/payments/useActivity'
 import { useBalance } from '@/hooks/payments/useBalance'
 import { useEarnings } from '@/hooks/payments/useEarnings'
+import { usePracticeAsk } from '@/hooks/payments/usePracticeAsk'
 import { useSupporterNumber } from '@/hooks/payments/useSupporterNumber'
 import { useSayThanks, useThanks } from '@/hooks/payments/useThanks'
 import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
@@ -44,6 +45,7 @@ export const liveSource: PocketSource = {
   // reached through the "Add testnet money" link, which opens it.
   useAddMoney: () => null,
   usePasskeyAccount,
+  usePracticeAsk,
   useSentStart: (balance) =>
     useSentStart(
       useSyncExternalStore(paymentsStore.subscribe, shownAccount, () => null),

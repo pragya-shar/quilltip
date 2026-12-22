@@ -561,7 +561,7 @@ What the chain enforces and what only the server does:
 
 - **The chain:** everything in G-1 to G-9. A granted key, hostile or stolen, can cost at most the unspent gift of that reader. It can never touch the reader's own money.
 - **A stolen grantor key:** it can register keys on readers who were granted before and fund new gifts from its own balance. It can also pay the treasury's own balance out directly, in an ordinary payment the Tab never sees. Settling tips needs the settler role or an acceptor signature, so with a settler or acceptor key as well it can also spend unspent gifts through granted keys. The loss is bounded by the treasury's own balance and the unspent gifts, never a reader's own money. Keep the treasury's balance small: it is the bound. Alone, it can also fill a reader's balance to `max_balance` with a gift on its own key, which blocks that reader's deposits; the admin's `set_limits` lifts the block.
-- **The server only:** which device key is granted (the browser's key, from the signed-in request); once a day per account; at most two new keys a day; a per-user window; the daily treasury budget; the treasury balance floor; the kill switch; the reservation per pot. No tips to yourself is a server rule for all money.
+- **The server only:** which device key is granted (the browser's key, from the signed-in request); a reader's daily and total caps; one gift per press of the current offer; later gifts within a quarter of the day's budget; at most two new keys a day; a per-user window; the daily treasury budget; the treasury balance floor; the kill switch; the reservation per pot. No tips to yourself is a server rule for all money.
 
 Storage:
 

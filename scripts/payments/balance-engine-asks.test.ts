@@ -304,7 +304,13 @@ describe('a practice key reaching its signing cutoff', () => {
   function practiceSession() {
     start()
     const session = answers.of('balance:session', fake.user, fake.recent) as {
-      practice?: { started: boolean; grantsOn: boolean; grantWaiting: boolean }
+      practice?: {
+        started: boolean
+        grantsOn: boolean
+        grantWaiting: boolean
+        refillKeyId?: number
+        refillFor?: string
+      }
       ledger: { sequence: number; closedAt: number }
     }
     session.practice = { started: true, grantsOn: true, grantWaiting: false }
@@ -337,6 +343,35 @@ describe('a practice key reaching its signing cutoff', () => {
     await tick(50_000)
     expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
     expect(fake.reads).toBeGreaterThan(reads)
+  })
+
+  it('offers practice money again while the key it raises is this phone’s, and not past its cutoff', async () => {
+    const session = practiceSession()
+    Object.assign(session.practice!, { refillKeyId: 0, refillFor: 'one' })
+    const first = fake.readings[0] as DeviceReading
+    // The key that signs here is another one: its id says nothing of this.
+    Object.assign(first, { keyId: 1, practiceKeyId: 0 })
+    await mountEngine()
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().balance?.practice?.refillFor).toBe('one')
+    )
+    await tick(50_000)
+    expect(paymentsStore.get().balance?.practice?.keyHere).toBe(false)
+    expect(paymentsStore.get().balance?.practice?.refillFor).toBeUndefined()
+  })
+
+  it('offers none when the server raises another phone’s key', async () => {
+    const session = practiceSession()
+    Object.assign(session.practice!, { refillKeyId: 1, refillFor: 'one' })
+    Object.assign(fake.readings[0] as DeviceReading, {
+      keyId: 1,
+      practiceKeyId: 0,
+    })
+    await mountEngine()
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().balance?.practice?.keyHere).toBe(true)
+    )
+    expect(paymentsStore.get().balance?.practice?.refillFor).toBeUndefined()
   })
 
   it('expires the cached approval while the newer ledger’s device read is pending', async () => {

@@ -495,15 +495,6 @@
     color: var(--qt-ink);
     font-size: min(var(--qt-text-ui), max(20px, (100vw - 17rem) * 9999));
   }
-  /* Its longest reasons took eight lines in a wide font, at twice the text
-     size on a small phone. A little smaller there, they keep the bar under
-     half of the screen and the chosen line whole above it. */
-  .qt-read__wallet-tip .qt-tip__note {
-    font-size: min(
-      var(--qt-text-ui),
-      max(22px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
-    );
-  }
   .qt-read__wallet-tip .qt-tip__button[aria-disabled]:not([aria-busy]) {
     color: var(--qt-ink-3);
     cursor: default;
@@ -608,6 +599,44 @@
 
   .qt-read__when > .qt-tip__bar {
     flex: 1;
+  }
+  /* "Add money to tip $1", "Set up to tip $1": every word, on two lines
+   * where one is too short (a narrow phone, 200% page zoom, large text).
+   * At the usual text size two lines fit in the control's height, so the
+   * bar does not grow. */
+  .qt-read__when > .qt-button[data-block] {
+    padding: 2px min(var(--qt-space-3), 14px);
+  }
+  .qt-read__when > .qt-button[data-block] > .qt-button__label {
+    overflow: visible;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  /* The mark of a wait takes the icon's room and no more, and stays round,
+   * so the words keep their lines and the bar its height. */
+  .qt-read__when > .qt-button[data-block] > .qt-spinner {
+    flex: none;
+    width: min(1.125rem, 20px);
+    height: min(1.125rem, 20px);
+  }
+  /* "Get practice money" has no icon: its mark stands beside the words and
+   * takes no room from them. 7.5rem is half of its words and a gap. A
+   * button too narrow for both keeps the mark's room at its start, with
+   * and without the mark, so no font puts the words under it. */
+  .qt-read__when > .qt-read__refill[data-block] {
+    font-size: min(var(--qt-text-ui-l), max(1rem, (100vw - 19rem) * 9999));
+    padding-inline-start: max(
+      min(var(--qt-space-3), 14px),
+      min(22px, (15.5rem - 100%) * 9999)
+    );
+  }
+  .qt-read__when > .qt-read__refill[data-block] > .qt-spinner {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: max(4px, calc(50% - 7.5rem));
+    margin-block: auto;
+    width: 16px;
+    height: 16px;
   }
   /* Signed out: the same button, as a link to sign in. */
   .qt-read__signin {

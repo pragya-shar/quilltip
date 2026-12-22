@@ -812,6 +812,93 @@ for (const { width, height, text, wide } of [
       expect((await wallet(page)).approvals).toBe(1)
     })
 
+// The balance tip's longest reason, and the bar whose code did not load, on
+// the smallest phone at 200% text: the bar stays under half of the screen, and
+// a line that was whole above it stays whole.
+const CANNOT_SEND =
+  'This tip can’t be sent with practice money right now. You were not charged.'
+for (const [font, wide] of FONTS) {
+  /** The smallest phone at 200% text, before the bar is placed. */
+  const openSmall = async (page: Page, query: string) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    if (wide) await wideFromTheStart(page)
+    await page.addInitScript(() =>
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    )
+    await open(page, query)
+    if (wide) await setInAWideFont(page)
+  }
+  const chosen = (page: Page) =>
+    page.locator('.qt-read__tick[data-kind="chosen"]')
+  /** The chosen line whole on the screen, above a bar under half of it. */
+  const wholeAboveTheBar = async (page: Page) => {
+    const bar = await stillBox(page, dock(page))
+    const line = await stillBox(page, chosen(page))
+    expect(bar.height).toBeLessThan(568 / 2)
+    expect(line.y).toBeGreaterThanOrEqual(0)
+    expect(line.y + line.height).toBeLessThanOrEqual(bar.y + 0.5)
+    return line
+  }
+
+  test(`a practice tip this phone cannot send, a line, 320 by 568 at 200% text (${font}): the reason and the line are whole`, async ({
+    page,
+  }, info) => {
+    test.skip(
+      info.project.name === 'chromium-320',
+      'chromium-390 sets the same size'
+    )
+    await openSmall(
+      page,
+      '&pay=needs-funds&holds=practice&acct=passkey&refill=ok&afterRefill=TAB_GIFT_TOPPING_UP'
+    )
+    await tap(
+      page,
+      dock(page).getByRole('button', { name: 'Get practice money' })
+    )
+    const tip = dock(page).locator('.qt-read__dock-row button.qt-tip__button')
+    await expect(tip).toBeVisible()
+    await tapLine(page, LINES.pesos)
+    const before = await wholeAboveTheBar(page)
+    await tap(page, tip)
+    const note = dock(page).locator('.qt-read__dock-row .qt-tip__note')
+    await expect(note).toHaveText(CANNOT_SEND)
+    await expect(tip).toHaveText('Keep reading')
+    const after = await wholeAboveTheBar(page)
+    expect(after.height).toBe(before.height)
+    // Every word is in the bar, above its button.
+    const said = await stillBox(page, note)
+    const bar = await stillBox(page, dock(page))
+    const button = await stillBox(page, tip)
+    expect(await note.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+    expect(said.y).toBeGreaterThanOrEqual(bar.y)
+    expect(said.y + said.height).toBeLessThanOrEqual(button.y + 0.5)
+    expect(button.y + button.height).toBeLessThanOrEqual(568.5)
+    await page.screenshot({
+      path: info.outputPath(`cannot-send-320-200${wide ? '-wide' : ''}.png`),
+    })
+  })
+
+  test(`a bar whose code did not load, a line, 320 by 568 at 200% text (${font}): the line stays whole`, async ({
+    page,
+  }, info) => {
+    test.skip(
+      info.project.name === 'chromium-320',
+      'chromium-390 sets the same size'
+    )
+    await openSmall(page, '&wallet=connected&tipbar=fail')
+    await expect(
+      dock(page).getByText('Tipping did not load.', { exact: false })
+    ).toBeVisible()
+    await tapLine(page, LINES.pesos)
+    await wholeAboveTheBar(page)
+    await expect(
+      dock(page).getByRole('button', { name: 'Try again' })
+    ).toBeInViewport({ ratio: 1 })
+  })
+}
+
 test('a reload before the check ends keeps the tip and never sends another', async ({
   page,
 }) => {
