@@ -153,6 +153,21 @@
     min-width: 0;
   }
 
+  /* Words that change in place (Held.tsx): their longest form keeps
+   * its room, unseen, so nothing below them moves. */
+  .qt-add__held {
+    display: grid;
+  }
+  .qt-add__held > span,
+  .qt-add__held::after {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+  .qt-add__held::after {
+    content: attr(data-room);
+    visibility: hidden;
+  }
+
   /* A switch's words keep a readable width. In large text on a narrow phone
    * its state and its track move under them. */
   .qt-add .qt-switch__control {

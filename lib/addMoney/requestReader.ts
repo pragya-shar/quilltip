@@ -51,17 +51,18 @@ export async function prepareFor(
   return { ...(await services.prepare(op, reader.address)), reader }
 }
 
-/** Whether the request is for whoever is signed in now, asked at the call:
- * a change that no render has shown yet counts. */
+/** Whether the request (or what a sheet was opened for) is for whoever is
+ * signed in now, asked at the call: a change that no render has shown yet
+ * counts. */
 export function isForReaderNow(
   services: AddMoneyServices,
-  prepared: ReaderRequest
+  { reader }: Pick<ReaderRequest, 'reader'>
 ): boolean {
   const now = services.reader()
   return (
     now !== null &&
-    now.userId === prepared.reader.userId &&
-    now.address === prepared.reader.address
+    now.userId === reader.userId &&
+    now.address === reader.address
   )
 }
 

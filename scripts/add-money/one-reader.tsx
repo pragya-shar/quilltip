@@ -40,6 +40,9 @@ export let again = async () => {}
 let instead: Partial<Reading> | 'unknown' | null = null
 /** The client's own latest answer, when no render has shown it yet. */
 let unseen: Sender | null | undefined
+export const changeUnseen = (now: Sender | null) => {
+  unseen = now
+}
 const listeners = new Set<() => void>()
 export const read = (reading: typeof instead) =>
   act(async () => {
@@ -90,6 +93,9 @@ export type Sheet = {
   first?: string
   /** The press that asks the wallet. */
   confirm: string | RegExp
+  /** What the review shows once that press can ask the wallet, where the
+   * press is there before that. */
+  known?: string
   /** Closes on a change, as what it names is not the next reader's. */
   ends?: true
   /** It keeps a note of what it sent, and follows it when opened again. */
@@ -204,7 +210,13 @@ export async function toReview(sheet: Sheet) {
   await until(() =>
     expect(button(sheet.confirm), host.textContent!).toBeDefined()
   )
+  if (sheet.known)
+    await until(() => expect(host.textContent).toContain(sheet.known))
 }
+/** The words on the sheet now, and its buttons. */
+export const words = () => host.textContent!
+export const buttons = () =>
+  [...host.querySelectorAll('button')].map((b) => b.textContent!.trim())
 
 /** Nothing of the first request goes on: the sheet closed, or it shows a
  * new review of a request prepared for `address`. */
