@@ -24,6 +24,7 @@ import { centsToBaseUnits } from '../../lib/payments/money'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { rowWords } from '../../components/pocket/copy'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipTarget } from '../../lib/payments/types'
 import type { TabTipOutcome } from '../../lib/tab-ui/tip-flow'
 import { useLiveBalance } from '../../shell/liveBalance'
@@ -337,7 +338,7 @@ afterEach(async () => {
   stopWatch?.()
   stopWatch = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -349,7 +350,7 @@ afterEach(async () => {
 describe('a tip in the balance at the press', () => {
   it('lowers the figure and adds a Sending row in the press, before the signer is asked', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mount()
     const at = await press('control')
     expect(at).toMatchObject({
@@ -365,7 +366,7 @@ describe('a tip in the balance at the press', () => {
 
   it('accepted: the figure stays down through the answer and the server’s snapshot, never rising', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mount()
     const { requestId } = await press('control')
     const send = await sendOf(requestId!)
@@ -387,7 +388,7 @@ describe('a tip in the balance at the press', () => {
 
   it('refused: the figure returns, the row goes, and the control keeps the refusal', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mount()
     const { requestId } = await press('control')
     const send = await sendOf(requestId!)
@@ -405,7 +406,7 @@ describe('a tip in the balance at the press', () => {
 
   it('not known: the figure stays down and the row says it is being checked', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mount()
     const { requestId } = await press('control')
     const send = await sendOf(requestId!)
@@ -419,8 +420,8 @@ describe('a tip in the balance at the press', () => {
 
   it('two tips in a row: each press drops the figure at once', async () => {
     start()
-    paymentsStore.register('a', { target: line('Line A', 0), meta })
-    paymentsStore.register('b', { target: line('Line B', 20), meta })
+    paymentsActions.register('a', { target: line('Line A', 0), meta })
+    paymentsActions.register('b', { target: line('Line B', 20), meta })
     await mount()
     const first = await press('a')
     expect(first.figure).toBe(154)
@@ -475,7 +476,7 @@ describe('a tip in the balance at the press', () => {
 
   it('a reload while a tip is on its way draws the lowered figure from its first figure', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mount()
     const { requestId } = await press('control')
     await sendOf(requestId!)
@@ -484,7 +485,7 @@ describe('a tip in the balance at the press', () => {
     await act(async () => root!.unmount())
     forgetEngineMemory()
     freshWebLocks()
-    paymentsStore.unregister('control')
+    paymentsActions.unregister('control')
     paymentsStore.setAuth('loading')
     paymentsStore.setSession(null)
     paymentsStore.setAuth('signed-in')
@@ -501,7 +502,7 @@ describe('a tip in the balance at the press', () => {
   it('accepted for a base unit more or less than the estimate, as when the price moved: the figure never rises', async () => {
     for (const off of [BigInt(1), BigInt(-1)]) {
       start()
-      paymentsStore.register('control', { target: line('Line A', 0), meta })
+      paymentsActions.register('control', { target: line('Line A', 0), meta })
       await mount()
       const { requestId } = await press('control')
       const send = await sendOf(requestId!)
@@ -521,7 +522,7 @@ describe('a tip in the balance at the press', () => {
       await act(async () => root?.unmount())
       root = null
       for (const id of Object.keys(paymentsStore.get().registrations))
-        paymentsStore.unregister(id)
+        paymentsActions.unregister(id)
       stopWatch?.()
       detach?.()
     }
@@ -529,7 +530,7 @@ describe('a tip in the balance at the press', () => {
 
   it('not known: the row’s words promise no money back, now or once it is being checked', async () => {
     start()
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mount()
     const { requestId } = await press('control')
     const send = await sendOf(requestId!)
@@ -556,7 +557,7 @@ describe('a tip in the balance at the press', () => {
 
   it('practice money: the exact figure drops at the press, before the signer or any mutation is called', async () => {
     start({ practice: true })
-    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    paymentsActions.register('control', { target: line('Line A', 0), meta })
     await mount()
     await vi.waitFor(() =>
       expect(paymentsStore.get().balance?.holds).toBe('practice')

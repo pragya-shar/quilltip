@@ -22,6 +22,7 @@ import {
 import { tipAmount } from './money'
 import { targetKey } from './target'
 import { figuresShown, paymentsStore, type PaymentsState } from './store'
+import { paymentsActions } from './storeActions'
 import type {
   ActivityView,
   BalanceView,
@@ -148,7 +149,7 @@ export function shellController(id: string): TipController {
       if (pair === null) return
       // The engine sends it once, when ready, for what was pressed: this
       // target and amount, under this request id, and only for this pair.
-      paymentsStore.queueTap(id, {
+      paymentsActions.queueTap(id, {
         ...reg,
         cents: ONE.cents,
         requestId: crypto.randomUUID(),
@@ -191,11 +192,11 @@ function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
   const own = useId()
   const id = controlId ?? own
   useEffect(() => {
-    paymentsStore.register(id, { target, meta })
+    paymentsActions.register(id, { target, meta })
   }, [id, target, meta])
   // Only when the control goes, or takes another id: a new target or meta
   // updates the registration and keeps a press queued under this id.
-  useEffect(() => () => paymentsStore.unregister(id), [id])
+  useEffect(() => () => paymentsActions.unregister(id), [id])
   return useStore((s) => {
     const computed = figuresShown(s) ? s.tips[id] : undefined
     if (computed) return computed
@@ -214,7 +215,7 @@ export const shellRuntime: PaymentsRuntime = {
   useTip: useShellTip,
   useActivity: (role) => {
     useEffect(
-      () => (role === 'writer' ? paymentsStore.watch('writer') : undefined),
+      () => (role === 'writer' ? paymentsActions.watch('writer') : undefined),
       [role]
     )
     return useStore((s) =>
@@ -222,7 +223,7 @@ export const shellRuntime: PaymentsRuntime = {
     )
   },
   useEarnings: () => {
-    useEffect(() => paymentsStore.watch('earnings'), [])
+    useEffect(() => paymentsActions.watch('earnings'), [])
     return useStore((s) => viewsOf(s).earnings)
   },
 }

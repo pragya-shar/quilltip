@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { BalanceView } from '../../lib/payments/types'
 import { BalanceSourceContext } from '../../shell/balance'
 import { BalanceItem, balanceFigureCode } from '../../shell/BalanceItem'
@@ -63,7 +64,7 @@ describe('the balance amount’s code', () => {
       detach = paymentsStore.attachShell()
       tokenNames(A)
       paymentsStore.setAuth('signed-in')
-      paymentsStore.claim(A)
+      paymentsActions.claim(A)
       paymentsStore.set({ balance: BALANCE })
       root = createRoot(
         document.body.appendChild(document.createElement('div'))

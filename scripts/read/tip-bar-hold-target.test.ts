@@ -39,6 +39,7 @@ import {
 import { noKeep } from './lineActsFirst'
 import { loadReceipt } from '@/components/read/receiptLoader'
 import { paymentsStore } from '@/lib/payments/store'
+import { paymentsActions } from '@/lib/payments/storeActions'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
@@ -528,7 +529,7 @@ describe('an earlier tip of this reader still being checked', () => {
     act(() => {
       paymentsStore.setAuth('signed-in')
       paymentsStore.readSession()
-      paymentsStore.claim(paymentsStore.get().session!)
+      paymentsActions.claim(paymentsStore.get().session!)
     })
     // The bar on the article, nothing chosen, idle.
     render({ chosen: null, live: lineState({ phase: 'idle' }) })
@@ -642,7 +643,7 @@ describe("the bar's own tip and its words", () => {
     act(() => {
       paymentsStore.setAuth('signed-in')
       paymentsStore.readSession()
-      paymentsStore.claim(paymentsStore.get().session!)
+      paymentsActions.claim(paymentsStore.get().session!)
     })
   })
   afterEach(() => {

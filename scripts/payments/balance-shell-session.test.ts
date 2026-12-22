@@ -14,6 +14,7 @@ import {
 } from '../../components/payments/PaymentsShell'
 import { viewsOf } from '../../lib/payments/runtime'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { BalanceView } from '../../lib/payments/types'
 import { A, B, storageEvent, writeToken } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
@@ -152,7 +153,7 @@ describe('the payments shell and the session token', () => {
     await mountShell()
     expect(paymentsStore.get().session).toBe(A)
     await act(async () => {
-      paymentsStore.claim(A)
+      paymentsActions.claim(A)
       paymentsStore.set({ balance: READY })
     })
     expect(viewsOf(paymentsStore.get()).balance).toBe(READY)
@@ -216,7 +217,7 @@ describe('the payments shell and the session token', () => {
     expect(paymentsStore.get().session).toBeNull()
     // A sign-in in this tab writes the token; the engine claims that pair.
     writeToken(A)
-    await act(async () => paymentsStore.claim(A))
+    await act(async () => paymentsActions.claim(A))
     expect(paymentsStore.get().session).toBe(A)
   })
 

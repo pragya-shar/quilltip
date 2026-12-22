@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 import { shellController, viewsOf } from '../../lib/payments/runtime'
 import { TAP_WAIT_MS, paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { BalanceView, TipTarget } from '../../lib/payments/types'
 import { A, tokenNames } from './sessionToken'
 
@@ -56,7 +57,7 @@ describe('the views before the engine writes them', () => {
   it('shows nothing of one reader to the next', () => {
     tokenNames(A)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     const ready = { status: 'ready' } as BalanceView
     paymentsStore.set({ balance: ready })
     expect(viewsOf(paymentsStore.get()).balance).toBe(ready)
@@ -126,30 +127,30 @@ describe('a press before the engine loads', () => {
     passage: { text: 'Line B', startOffset: 40, endOffset: 46 },
   }
 
-  afterEach(() => paymentsStore.unregister('passage'))
+  afterEach(() => paymentsActions.unregister('passage'))
 
   it('keeps the target, amount and request id of the press', async () => {
     detach = paymentsStore.attachShell()
     tokenNames(A)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.register('passage', { target: lineA, meta })
+    paymentsActions.register('passage', { target: lineA, meta })
     await shellController('passage').tip()
     expect(shellController('passage').queued).toBe(true)
     const pressed = paymentsStore.get().queuedTaps.passage!
 
     // The reader selects line B before the engine is ready, and presses again.
-    paymentsStore.register('passage', { target: lineB, meta })
+    paymentsActions.register('passage', { target: lineB, meta })
     await shellController('passage').tip()
 
     // The engine claims the store for this reader, then takes the press.
-    paymentsStore.claim(A)
-    const tap = paymentsStore.takeTap('passage', A)
+    paymentsActions.claim(A)
+    const tap = paymentsActions.takeTap('passage', A)
     expect(tap?.target).toEqual(lineA)
     expect(tap?.cents).toBe(100)
     expect(tap?.requestId).toBe(pressed.requestId)
     expect(tap?.requestId).toMatch(/^[0-9a-f-]{36}$/)
     // Taken once: the engine cannot send it twice.
-    expect(paymentsStore.takeTap('passage', A)).toBeUndefined()
+    expect(paymentsActions.takeTap('passage', A)).toBeUndefined()
   })
 
   describe('a press that waits too long', () => {
@@ -161,16 +162,16 @@ describe('a press before the engine loads', () => {
       detach = paymentsStore.attachShell()
       tokenNames(A)
       paymentsStore.setAuth('signed-in')
-      paymentsStore.register('passage', { target: lineA, meta })
+      paymentsActions.register('passage', { target: lineA, meta })
       await shellController('passage').tip()
-      paymentsStore.claim(A)
+      paymentsActions.claim(A)
     }
 
     it('is sent when the engine is ready within 3 s', async () => {
       vi.useFakeTimers()
       await press()
       vi.advanceTimersByTime(TAP_WAIT_MS - 1)
-      expect(paymentsStore.takeTap('passage', A)?.target).toEqual(lineA)
+      expect(paymentsActions.takeTap('passage', A)?.target).toEqual(lineA)
       expect(shellController('passage').missed).toBe(false)
     })
 
@@ -178,7 +179,7 @@ describe('a press before the engine loads', () => {
       vi.useFakeTimers()
       await press()
       vi.advanceTimersByTime(TAP_WAIT_MS)
-      expect(paymentsStore.takeTap('passage', A)).toBeUndefined()
+      expect(paymentsActions.takeTap('passage', A)).toBeUndefined()
       expect(shellController('passage').queued).toBe(false)
       expect(shellController('passage').missed).toBe(true)
 
@@ -193,7 +194,7 @@ describe('a press before the engine loads', () => {
       await press()
       // A hidden tab can run a timer late: the clock alone decides.
       vi.setSystemTime(Date.now() + TAP_WAIT_MS + 1)
-      expect(paymentsStore.takeTap('passage', A)).toBeUndefined()
+      expect(paymentsActions.takeTap('passage', A)).toBeUndefined()
       expect(paymentsStore.get().missedTaps.passage).toBe(true)
     })
 
@@ -207,17 +208,17 @@ describe('a press before the engine loads', () => {
   })
 
   it('queues nothing without a shell, signed out, or unregistered', async () => {
-    paymentsStore.register('passage', { target: lineA, meta })
+    paymentsActions.register('passage', { target: lineA, meta })
     await shellController('passage').tip()
-    expect(paymentsStore.takeTap('passage', A)).toBeUndefined()
+    expect(paymentsActions.takeTap('passage', A)).toBeUndefined()
 
     detach = paymentsStore.attachShell()
     paymentsStore.setAuth('signed-out')
     await shellController('passage').tip()
-    expect(paymentsStore.takeTap('passage', A)).toBeUndefined()
+    expect(paymentsActions.takeTap('passage', A)).toBeUndefined()
 
     paymentsStore.setAuth('signed-in')
     await shellController('other').tip()
-    expect(paymentsStore.takeTap('other', A)).toBeUndefined()
+    expect(paymentsActions.takeTap('other', A)).toBeUndefined()
   })
 })

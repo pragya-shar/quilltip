@@ -15,6 +15,7 @@ import {
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { tokenNames } from './sessionToken'
@@ -216,7 +217,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -230,7 +231,7 @@ const show = () => control().state as { phase: string; final?: string }
 async function pressAndStop(stop: string) {
   start()
   fake.stop = stop
-  paymentsStore.register('control', { target: LINE, meta })
+  paymentsActions.register('control', { target: LINE, meta })
   await mountEngine()
   await vi.waitFor(() => expect(control()?.ready).toBe(true), {
     timeout: 3000,

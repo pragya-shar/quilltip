@@ -15,6 +15,7 @@ import type { Id } from '../../convex/_generated/dataModel'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import type { OutboxEntry } from '../../lib/payments/outbox'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipTarget } from '../../lib/payments/types'
 import { A, writeToken } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
@@ -150,7 +151,7 @@ async function tipInFlight() {
   writeToken(A)
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () => root!.render(h(PaymentsShell)))
-  paymentsStore.register('control', { target, meta })
+  paymentsActions.register('control', { target, meta })
   await vi.waitFor(
     () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
     { timeout: 4000 }
