@@ -687,6 +687,13 @@ describe('readiness fails closed', () => {
     expect(over).toMatchObject({ ready: true, failed: [] })
     expect(over?.warnings).toContain('deploy_fee_over_cap')
     expect((await outcome(prepare(as))).code).toBe('ALLOWED')
+    // More than any transaction can carry: over the cap, not unanswered.
+    node.simFee = 4_605_604_383
+    const most = await t.action(internal.sponsor.checkReadiness, {})
+    expect(most?.warnings).toEqual([
+      'deploy_fee_over_cap',
+      'no_confirmed_call_yet',
+    ])
     node.simError = 'HostError: Error(Storage, MissingValue)'
     const refused = await t.action(internal.sponsor.checkReadiness, {})
     expect(refused).toMatchObject({ ready: true, failed: [] })

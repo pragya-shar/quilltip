@@ -883,6 +883,11 @@ describe('server withdrawals', () => {
     const highFee = await f.request()
     await f.run()
     expect((await f.status(highFee.jobId)).reason).toBe('fee_ceiling')
+    // More than any transaction can carry.
+    rpc.setFee(BigInt(4_605_604_383))
+    const most = await f.request()
+    await f.run()
+    expect((await f.status(most.jobId)).reason).toBe('fee_ceiling')
     expect((await f.allowance()).unitsUsed).toBe(0)
     expect(rpc.sends).toHaveLength(0)
   })

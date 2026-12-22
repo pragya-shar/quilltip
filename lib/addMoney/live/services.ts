@@ -34,6 +34,11 @@ import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { atTime } from '@/lib/scheduling/atTime'
 import { bytesToHex } from '@/lib/stellar/bytes'
+import {
+  FeeOverMaximum,
+  MAX_ENVELOPE_FEE,
+  assembleEnvelope,
+} from '@/lib/stellar/envelope'
 import { v2Config, type V2ClientConfig } from '@/lib/stellar/v2/config'
 import { buildCall, pollTransaction, readFee } from '@/lib/stellar/v2/tx'
 import { wallet as walletKit } from '@/lib/stellar/v2/wallet-kit'
@@ -284,7 +289,7 @@ export function liveDeps(): LiveDeps {
       const simulation = await rpcs.simulateTransaction(built)
       if (rpc.Api.isSimulationError(simulation))
         throw new SimulationRefused(simulation.error)
-      const prepared = rpc.assembleTransaction(built, simulation).build()
+      const prepared = assembleEnvelope(built, simulation)
       return {
         xdr: prepared.toXDR(),
         hash: bytesToHex(prepared.hash()),
@@ -422,7 +427,9 @@ export const FUNDS_READ_MS = 5_000
  * one. `ceiling` stops above `FEE_CEILING_STROOPS`. `any` is for a request
  * that takes the reader's own money out: it goes on at any fee, because the
  * review says the fee and the reader decides; only a fee the wallet cannot
- * pay stops it, here and not after the reader approved it.
+ * pay stops it, here and not after the reader approved it. A fee that no
+ * transaction can carry stops both, and is told as a fee: the network was
+ * reached, and test XLM in the wallet would not help.
  *
  * An envelope cannot be built for an account the network does not have. The
  * SDK says "Account not found" for a read that failed too, so only the
@@ -438,19 +445,22 @@ export async function assembleWithFee(
     limit === 'any'
       ? within(deps.walletFunds(call.source, c), FUNDS_READ_MS, null)
       : Promise.resolve(null)
+  const most = limit === 'ceiling' ? FEE_CEILING_STROOPS : MAX_ENVELOPE_FEE
+  const tooHigh = (fee: bigint) =>
+    new StepError({
+      kind: 'fee-too-high',
+      feeStroops: fee.toString(),
+      ceilingStroops: most.toString(),
+    })
   const built = await deps.assemble(call, c).catch(async (error: unknown) => {
+    if (error instanceof FeeOverMaximum) throw tooHigh(error.fee)
     if ((await reading) === 'no-account')
       throw new StepError({ kind: 'no-account' })
     throw error
   })
   const fee = readFee(built.fee)
   if (fee === null) throw new StepError({ kind: 'fee-unread' })
-  if (limit === 'ceiling' && fee > FEE_CEILING_STROOPS)
-    throw new StepError({
-      kind: 'fee-too-high',
-      feeStroops: built.fee,
-      ceilingStroops: FEE_CEILING_STROOPS.toString(),
-    })
+  if (fee > most) throw tooHigh(fee)
   // The network takes the whole fee from what the account can spend. When
   // that was not read in time, the request goes on and the wallet decides.
   const funds = await reading

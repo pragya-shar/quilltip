@@ -4351,6 +4351,16 @@ describe('the signed-out offer', () => {
     expect(node.sent).toEqual([])
   })
 
+  it('a first grant that no transaction could pay for is over its cap, not unanswered', async () => {
+    const { t } = await ready()
+    node.grantSimFee = 4_605_604_383
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('grant_fee_over_cap')
+    expect(r?.warnings).not.toContain('grant_not_simulated')
+    expect(await offer(t)).toEqual(NONE)
+  })
+
   it('a first grant the Tab refuses to simulate: no offer', async () => {
     const { t } = await ready()
     node.tabRefuses = { code: 54 }

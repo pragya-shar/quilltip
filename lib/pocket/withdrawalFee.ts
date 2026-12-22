@@ -3,7 +3,8 @@
  * opens. A withdrawal goes on at any fee the wallet can pay: it is the
  * reader's own money. Above `FEE_CEILING_STROOPS` the review says the fee
  * in a sentence of its own, with what stays as it is if they wait, and the
- * reader decides. A fee Quilltip pays costs the reader nothing, so it says
+ * reader decides. A fee that no transaction can carry stops it, whatever the
+ * wallet holds. A fee Quilltip pays costs the reader nothing, so it says
  * nothing.
  */
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
@@ -56,6 +57,18 @@ export function feeOverWords(fee: Fee, amount: string): string | null {
   return fee.paidBy === 'wallet' && BigInt(fee.stroops) >= BigInt(amount)
     ? 'The network fee is as much as this amount or more.'
     : null
+}
+
+/** No wallet can pay the fee: more test XLM would not help. */
+export function feeTooHighWords(
+  step: WithdrawalStep,
+  failure: Extract<StepFailure, { kind: 'fee-too-high' }>
+): string {
+  return highFeeChoice(
+    WORDS[step].what,
+    failure.feeStroops,
+    'Nothing was sent. Try again later.'
+  )
 }
 
 /** The wallet cannot pay the fee: said before it is asked to approve. */

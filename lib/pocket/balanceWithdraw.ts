@@ -15,7 +15,7 @@ import { withdrawUnlock, type WithdrawUnlock } from '@/lib/payments/format'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
 import { withdrawAmount } from './withdrawAmount'
-import { feeShortWords } from './withdrawalFee'
+import { feeShortWords, feeTooHighWords } from './withdrawalFee'
 
 export { withdrawAmount }
 
@@ -147,6 +147,11 @@ export function withdrawFailureView(
   ends = false
 ): FailureView | null {
   switch (failure.kind) {
+    case 'fee-too-high':
+      return {
+        body: feeTooHighWords(ends ? 'end' : 'balance', failure),
+        action: 'try-again',
+      }
     case 'fee-short':
       return {
         body: feeShortWords(ends ? 'end' : 'balance', failure),
