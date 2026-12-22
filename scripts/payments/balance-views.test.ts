@@ -151,6 +151,7 @@ describe('practice grant information', () => {
       })
       expect(view.practice?.refillFor).toBe(here ? 'a.b.3.500' : undefined)
       expect(view.practice).not.toHaveProperty('refillKeyId')
+      expect(view.practice).not.toHaveProperty('giftCents')
     }
   )
   it('offers none with no live key here, on a balance being withdrawn, or with no offer', () => {

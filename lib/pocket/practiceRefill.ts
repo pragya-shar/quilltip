@@ -163,12 +163,17 @@ export function refillNext(
     case 'read':
       // Only an answer is changed by a later reading: a grant that waits is
       // on its way whatever the press was told, and an offer that comes
-      // after there was none is newer than the "no".
+      // after there was none is newer than the "no". So is another offer
+      // after a "no" for good, also when the page never read the time
+      // between them (a phone that slept, a key made anew).
       if (state.phase !== 'said') return state
       if (event.waiting) return { phase: 'on-its-way' }
       if (event.offer === null)
         return state.gone ? state : { ...state, gone: true }
-      return state.gone ? REFILL_START : state
+      return state.gone ||
+        (!CAN_PASS.has(state.why) && event.offer !== state.refillFor)
+        ? REFILL_START
+        : state
     case 'landed':
       // The money came, so "no answer" and "none was added" are not true.
       return state.phase === 'on-its-way' ||

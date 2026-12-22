@@ -221,6 +221,19 @@ describe('the answer stays when the offer goes', () => {
     }
   })
 
+  it('a final "no" ends with another offer, also with no "none" read between', async () => {
+    const reader = account()
+    await show(offers('one'), reader.ask)
+    await press()
+    await reader.refuse('PRACTICE_KEY_NEEDED')
+    expect(button()).toBeNull()
+    // This phone's key was made anew: the offer names the new one.
+    await show(offers('two'), reader.ask)
+    expect(line()).toBe('')
+    await press()
+    expect(reader.asked).toEqual(['one', 'two'])
+  })
+
   it('one that can pass has the press back only while there is an offer', async () => {
     for (const [code, words, gone] of [
       [

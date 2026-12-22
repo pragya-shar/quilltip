@@ -230,6 +230,16 @@ describe('each answer that is not the money', () => {
     }
   })
 
+  it('another offer replaces a final "no", also when the page never read "none" between them', () => {
+    for (const why of FINAL)
+      expect(refillNext(said(why), read(NEXT)), why).toBe(REFILL_START)
+    // One that can pass keeps its line: its press is for the new offer.
+    for (const why of PASSES) {
+      expect(refillNext(said(why), read(NEXT)), why).toEqual(said(why))
+      expect(refillPressable(said(why), NEXT), why).toBe(true)
+    }
+  })
+
   it('a grant that waits after all is on its way, whatever the press was told', () => {
     for (const why of EVERY)
       expect(refillNext(said(why), read(null, true)), why).toEqual({

@@ -161,13 +161,16 @@ function practiceOf(
   session: NonNullable<SessionRead>,
   phone: { practiceKeyHere?: boolean; practiceKeyId?: number }
 ): NonNullable<BalanceView['practice']> {
-  const { refillKeyId, refillFor, ...practice } = session.practice
+  const { started, grantsOn, grantWaiting, refillKeyId, refillFor } =
+    session.practice
   const keyHere = session.status === 'open' && phone.practiceKeyHere === true
   const raisesThisKey =
     keyHere && refillKeyId !== undefined && refillKeyId === phone.practiceKeyId
   return {
-    ...practice,
+    started,
     keyHere,
+    grantsOn,
+    grantWaiting,
     ...(raisesThisKey && refillFor !== undefined ? { refillFor } : {}),
   }
 }
