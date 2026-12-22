@@ -32,6 +32,7 @@ import type { MutationCtx } from '../../_generated/server'
 import { syncCollectedCents } from './balanceFigures'
 import { passkeyAccountOf } from '../passkey/accountOf'
 import { readChainEnv } from './env'
+import { fundingAppliedOf } from './fundingApplied'
 import { isHexOfLength } from './ids'
 import type { ChainEventHandler, IndexedEvent } from './indexerStore'
 import { recordOutsideEvent, settledHere } from './tabOutside'
@@ -357,7 +358,7 @@ const deposited: ChainEventHandler = async (ctx, event) => {
     balance,
     statusChange(account, event.doc.eventId, 'OPEN', undefined)
   )
-  await unblockAccountPairs(ctx, account._id, event.now)
+  await unblockAccountPairs(ctx, account._id, event.now, event.doc.eventId)
   return 'done'
 }
 
@@ -1018,6 +1019,10 @@ const claimed: ChainEventHandler = async (ctx, event) => {
 /** Registered in `EVENT_HANDLERS` (`indexerStore.ts`). */
 export const TAB_EVENT_HANDLERS: Readonly<Record<string, ChainEventHandler>> = {
   'tab:deposited': deposited,
+  // The receipt stays in chainEvents for reconciliation, even when the
+  // deposit is on another indexer page. Only deposited applies the add.
+  'tab:funding_applied': async (_, { doc }) =>
+    fundingAppliedOf(doc) ? 'done' : 'error',
   'tab:key_registered': keyRegistered,
   'tab:key_revoked': keyRevoked,
   'tab:tab_settled': tabSettled,

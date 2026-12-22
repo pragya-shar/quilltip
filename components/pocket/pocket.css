@@ -26,6 +26,100 @@
   .qt-pocket__spend > .qt-button {
     margin-block-start: var(--qt-space-2);
   }
+  /* Large text on a narrow phone. A button that may not wrap makes its whole
+   * column wider than the page, the lines above it too, and the page hides
+   * what is past its edge. So the columns stop at the page and a long label
+   * takes a second row. The side padding gives way first: "withdrawal" is
+   * nearly as wide as a 320 px screen at 200% text in a wide font. At 100%
+   * text none of this changes a button. */
+  .qt-pocket__add,
+  .qt-pocket__closing,
+  .qt-pocket__wallet {
+    max-width: 100%;
+  }
+  :is(
+      .qt-pocket__spend,
+      .qt-pocket__add,
+      .qt-pocket__closing,
+      .qt-pocket__wallet,
+      .qt-pocket__earn
+    )
+    > .qt-button {
+    max-width: 100%;
+    padding-block: var(--qt-space-1);
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-5));
+    white-space: normal;
+    text-wrap: balance;
+  }
+  :is(.qt-pocket__spend, .qt-pocket__add, .qt-pocket__closing)
+    > .qt-button[data-variant='quiet'] {
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-3));
+  }
+  :is(
+      .qt-pocket__spend,
+      .qt-pocket__add,
+      .qt-pocket__closing,
+      .qt-pocket__wallet
+    )
+    > .qt-button
+    > .qt-button__label {
+    overflow: visible;
+  }
+  /* An amount never runs past the page either: "$0.6825" cut at the edge
+   * reads as "$0.682". It stops growing with the text at 17% of the screen's
+   * width, which is above its size at 100% text on a 320 px screen. A long
+   * one stops sooner, where it fills its section or sheet in the widest font
+   * it can be drawn in (`--qt-figure-em`, figureWidth.ts). */
+  .qt-pocket__spend,
+  .qt-pocket__earn,
+  .qt-pocket__slip,
+  .qt-pocket__sheet {
+    container-type: inline-size;
+  }
+  .qt-pocket__large {
+    display: contents;
+  }
+  /* Words in the place of an amount wrap: "Not available right now". */
+  .qt-pocket .qt-money__unavailable {
+    white-space: normal;
+  }
+  .qt-pocket .qt-money[data-size='xl'] .qt-money__figure {
+    font-size: min(var(--qt-money-xl), 17vw, 100cqi / var(--qt-figure-em, 1));
+  }
+  .qt-pocket .qt-money[data-size='m'] .qt-money__figure {
+    font-size: min(var(--qt-money-m), 17vw, 100cqi / var(--qt-figure-em, 1));
+  }
+  /* What is on its way stays below what can be withdrawn now: an amount of
+   * that in XLM stops at 12.5% of the screen's width. */
+  .qt-pocket .qt-money[data-size='pending'] .qt-money__figure {
+    font-size: min(
+      var(--qt-money-pending),
+      10.5vw,
+      100cqi / var(--qt-figure-em, 1)
+    );
+  }
+  /* The same on a receipt and in the sheet that withdraws earnings, at 44 px
+   * on a 320 px screen: its size there at 100% text. */
+  :is(.qt-pocket__slip, .qt-pocket__sheet)
+    .qt-money[data-size='l']
+    .qt-money__figure {
+    font-size: min(var(--qt-money-l), 13.75vw, 100cqi / var(--qt-figure-em, 1));
+  }
+  .qt-pocket__sheet .qt-pocket__token-figure {
+    font-size: min(var(--qt-money-m), 11.25vw, 100cqi / var(--qt-figure-em, 1));
+  }
+  /* A button of theirs fills the row, so its side padding shows only when
+   * the words need the room. */
+  :is(.qt-pocket__receipt, .qt-pocket__sheet) .qt-button:where([data-block]) {
+    padding: var(--qt-space-1);
+    white-space: normal;
+    text-wrap: balance;
+  }
+  :is(.qt-pocket__receipt, .qt-pocket__sheet)
+    .qt-button:where([data-block])
+    > .qt-button__label {
+    overflow: visible;
+  }
   /* A converted Ready to tip is a button that opens the exact amount. */
   .qt-pocket__figure-button {
     display: inline-flex;
@@ -57,7 +151,9 @@
   .qt-pocket__token-figure {
     margin: 0;
     font-family: var(--qt-font-read);
-    font-size: var(--qt-money-m);
+    /* Seven places after the point: in one piece, "19.9484795" is not read
+     * as two numbers. Above its size at 100% text on a 320 px screen. */
+    font-size: min(var(--qt-money-m), 12.5vw, 100cqi / var(--qt-figure-em, 1));
     line-height: 1.1;
     font-weight: 600;
     font-variant-numeric: tabular-nums lining-nums;
@@ -85,6 +181,15 @@
   .qt-pocket__line > svg {
     flex-shrink: 0;
     margin-block-start: 0.15em;
+  }
+  /* A notice gives its side padding to its words when they need the room. */
+  .qt-pocket .qt-notice {
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-4));
+  }
+  .qt-pocket .qt-notice__action > .qt-button {
+    max-width: 100%;
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-3));
+    white-space: normal;
   }
   .qt-pocket__line .qt-money,
   .qt-pocket__plain .qt-money,
@@ -325,6 +430,13 @@
   .qt-pocket__act[data-phase='failed'] .qt-pocket__act-message {
     color: var(--qt-danger);
   }
+  /* Where earnings go, and the way to confirm or change it. */
+  .qt-pocket__wallet {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--qt-space-2);
+  }
   .qt-pocket__withdraw .qt-button__label,
   .qt-pocket__withdraw-figure .qt-money__figure {
     min-inline-size: 0;
@@ -333,6 +445,26 @@
     overflow-wrap: anywhere;
     overflow: visible;
     text-overflow: clip;
+  }
+  /* In large text the icon takes a row of its own, and leaves the words the
+   * whole width. Beside it they have room for nine letters or more. */
+  .qt-pocket__earn > .qt-pocket__withdraw {
+    flex-wrap: wrap;
+  }
+  .qt-pocket__earn > .qt-pocket__withdraw > svg + .qt-button__label {
+    max-inline-size: max(9em, 100% - 20px - var(--qt-space-2));
+  }
+  /* The amount on the button stays in one piece as well: the room is the
+   * section's, less the button's border and its side padding above. */
+  .qt-pocket__withdraw-words {
+    font-size: min(
+      1em,
+      (
+          100cqi - 2px - 2 *
+            clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-5))
+        ) /
+        var(--qt-figure-em, 1)
+    );
   }
   .qt-pocket__act-message span {
     min-inline-size: 0;
@@ -365,7 +497,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--qt-space-4);
-    padding: var(--qt-space-5);
+    /* In large text the sides give way to "$0.24375", a 25 cent tip's share. */
+    padding: var(--qt-space-5) min(var(--qt-space-5), 6.25vw);
     border: 1px dashed var(--qt-line-strong);
     border-radius: var(--qt-radius-card);
     min-width: 0;

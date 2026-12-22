@@ -1,3 +1,7 @@
+import { SUPPORT_PATH } from './supportPath'
+
+export { SUPPORT_PATH }
+
 export type SiteNavigationLink = { href: string; label: string }
 
 export const PRIMARY_NAVIGATION_LINKS: SiteNavigationLink[] = [
@@ -9,7 +13,6 @@ export const PRIMARY_NAVIGATION_LINKS: SiteNavigationLink[] = [
 // The account's place: You (the old settings path redirects there).
 export const SETTINGS_PATH = '/you'
 export const WELCOME_PATH = '/welcome'
-export const SUPPORT_PATH = '/support'
 
 /** The account menu, in order. Sign out follows these links. */
 export function getAccountNavigationLinks(

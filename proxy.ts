@@ -225,7 +225,8 @@ async function hedgedRouteRead(target: {
 
 /**
  * Check `/articles`, writer and article URLs before the page renders, so a
- * missing one answers 404, an earlier handle redirects, and an unreachable
+ * missing one's page answers 404 at once (its notFound(), told by the
+ * route header), an earlier handle redirects, and an unreachable
  * backend answers 503 (#609). (These pages once streamed behind a root
  * loading boundary that fixed the status at 200; they no longer do, #428.)
  * Every full load of these pages makes one backend read here; `/` makes none.
@@ -330,10 +331,10 @@ async function checkPublicContent(
   // A declared outage answers every public reading path at once, writer
   // pages inside their "found" window included.
   if (Date.now() < outageUntil) return { kind: 'outage' }
-  // Only full page loads carry a status that crawlers read; this skip is meant
-  // for client navigations and link prefetches (RSC requests). Under
-  // `next start`, Next.js removes the RSC header before the proxy runs
-  // (next/dist/server/web/adapter.js), so those are checked as well.
+  // This skip is meant for client navigations and link prefetches (RSC
+  // requests), whose status no crawler reads. Next.js removes the RSC header
+  // before the proxy runs (next/dist/server/web/adapter.js), under
+  // `next start` and on the host alike, so those are checked as well.
   if (request.headers.get('rsc') === '1') return null
 
   if (pathKind === 'articles') {
@@ -403,6 +404,40 @@ function outageResponse(
   })
   setSecurityHeaders(response, outageContentSecurityPolicy(nonce))
   return response
+}
+
+/**
+ * One-segment addresses with a handle's shape that the host answers with a
+ * page of its own instead of the writer page: Next.js's status pages at
+ * `/404` and `/500`, and the home page at `/index`. (Under `next start`,
+ * `/index` reaches the writer page, which answers 404 too.) Exact case, and
+ * only without a second segment: `/500/x` and `/INDEX` have no page of their
+ * own.
+ */
+const ANSWERED_BEFORE_THE_WRITER_PAGE: ReadonlySet<string> = new Set([
+  '404',
+  '500',
+  'index',
+])
+
+/**
+ * Whether a "missing" answer for an address keeps the proxy's 404, because
+ * Next.js or the host may answer it with a page of its own, which never calls
+ * notFound() (one has status 500, one is the home page). That is the fixed
+ * list above, and every first segment that starts with "_": some of those are
+ * Next.js's own pages, and none is a link to a writer or an article, because
+ * a handle starts with a letter or digit (HANDLE_PATTERN,
+ * lib/profile/handleRules.ts).
+ */
+function mayHaveAnotherPage(target: {
+  username: string
+  slug?: string
+}): boolean {
+  return (
+    target.username.startsWith('_') ||
+    (target.slug === undefined &&
+      ANSWERED_BEFORE_THE_WRITER_PAGE.has(target.username))
+  )
 }
 
 function movedUrl(request: NextRequest, username: string) {
@@ -483,23 +518,29 @@ export async function proxy(request: NextRequest) {
     requestHeaders.set(NONCE_HEADER, nonce)
   }
 
-  // Missing: the page still renders its not-found screen; only the status
-  // changes. Not a rewrite to the same address: Next.js compares a
-  // rewrite's host with the one the server was started on, and a server
-  // bound to one interface (127.0.0.1) took it for another site and fetched
-  // it from localhost, which timed out (#542). Moved: a temporary redirect
-  // to the writer's current handle. Writers can switch back to an earlier
-  // handle, so browsers must not cache the redirect (a cached Alice -> Bob
-  // would loop once Alice is current).
+  // Missing: the request goes on like any other, with the "missing" answer
+  // in its headers. The page reads it and calls notFound(), which sets the
+  // 404 and renders the route's not-found screen in the shell, per request,
+  // with this request's nonce. No status here: a host that sees a 404 from
+  // the proxy serves the site's prerendered 404 instead, a bare page whose
+  // inline scripts carry no nonce, so the policy refuses them. Not a rewrite
+  // to the same address: Next.js compares a rewrite's host with the one the
+  // server was started on, and a server bound to one interface (127.0.0.1)
+  // took it for another site and fetched it from localhost, which timed out
+  // (#542). The one exception: an address that Next.js or the host may answer
+  // with a page of its own (mayHaveAnotherPage) keeps the 404, as before.
+  // Moved: a temporary redirect to the writer's current handle. Writers can
+  // switch back to an earlier handle, so browsers must not cache the
+  // redirect (a cached Alice -> Bob would loop once Alice is current).
+  const keepsNotFoundStatus =
+    check?.kind === 'missing' && target !== null && mayHaveAnotherPage(target)
   const response =
-    check?.kind === 'missing'
-      ? NextResponse.next({
-          status: 404,
+    check?.kind === 'moved'
+      ? NextResponse.redirect(movedUrl(request, check.username), 307)
+      : NextResponse.next({
+          ...(keepsNotFoundStatus && { status: 404 }),
           request: { headers: requestHeaders },
         })
-      : check?.kind === 'moved'
-        ? NextResponse.redirect(movedUrl(request, check.username), 307)
-        : NextResponse.next({ request: { headers: requestHeaders } })
 
   if (check?.kind === 'moved') {
     response.headers.set('Cache-Control', 'no-store')

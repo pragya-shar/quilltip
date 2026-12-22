@@ -255,7 +255,7 @@ const SCREENS: Screen[] = [
   {
     state: 'protect-withdraw',
     name: 'withdraw-ready',
-    shows: ['Your balance is ready to withdraw'],
+    shows: ['Your withdrawal is ready'],
     offers: [/^Withdraw /],
     withholds: ['Set up quick tips', 'Replace key'],
     order: [],

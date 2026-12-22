@@ -84,10 +84,11 @@ async function say({
   receiptId,
 }: FunctionArgs<Say>): Promise<FunctionReturnType<Say>> {
   thanksSaid.push(receiptId)
-  if (mode === 'slow')
+  if (mode === 'slow' || mode === 'slow-fail')
     await new Promise<void>((resolve) => (answerSay = resolve))
   else await new Promise((resolve) => setTimeout(resolve, 150))
-  if (mode === 'fail') throw new Error('[CONVEX] Server Error')
+  if (mode === 'fail' || mode === 'slow-fail')
+    throw new Error('[CONVEX] Server Error')
   if (/^[A-Z_]+$/.test(mode)) throw refusal(mode)
   const receipt = receipts.get(receiptId)
   if (receipt?.role !== 'writer') throw refusal('THANKS_NOT_ALLOWED')
@@ -105,7 +106,7 @@ async function say({
 Object.assign(window, {
   /** Every `thanks.say` that was sent. */
   thanksSaid,
-  /** Answers the tap held by `?thanks=slow`. */
+  /** Answers the tap held by `?thanks=slow` or `?thanks=slow-fail`. */
   answerThanks: () => answerSay(),
   /** Answers the reads held by `?thanks=held` and `?receipt=held`. */
   answerThanksRead: () => {

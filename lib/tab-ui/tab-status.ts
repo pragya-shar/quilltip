@@ -10,6 +10,7 @@ import {
   withdrawUnlock,
 } from '@/lib/payments/format'
 import { isSettlementDelayed } from '@/lib/payments/settlement-delay'
+import { withdrawAmount } from '@/lib/pocket/withdrawAmount'
 import { DAY_LEDGERS } from '@/lib/stellar/v2/tab'
 import { isPositive } from './amounts'
 import type {
@@ -111,6 +112,20 @@ export function tabBalances(tab: MyTab): TabBalances {
     committed: tab.outstanding,
     free: BigInt(tab.available) > BigInt(0) ? tab.available : '0',
   }
+}
+
+/**
+ * What a withdrawal does with the tab balance, as the contract pays it:
+ * `amount` goes to the wallet and `stays` is practice money, which does not.
+ * Null when money is there and the server does not say how much of it is
+ * practice money (a backend from before `gift`): the screens then name no
+ * amount.
+ */
+export function tabWithdrawal(
+  tab: Pick<MyTab, 'confirmedBalance'> & { gift?: string }
+): { amount: string; stays: string } | null {
+  if (tab.gift === undefined && isPositive(tab.confirmedBalance)) return null
+  return withdrawAmount({ confirmed: tab.confirmedBalance, gift: tab.gift })
 }
 
 export type SettlementHealth =

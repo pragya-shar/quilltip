@@ -73,6 +73,18 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--qt-space-2);
+    margin: var(--qt-space-3) 0 0;
+    font-family: var(--qt-font-ui);
+  }
+  .qt-resource__actions .qt-button {
+    max-width: 100%;
+    padding-block: var(--qt-space-2);
+    white-space: normal;
+    font-family: var(--qt-font-ui);
+  }
+  .qt-resource__actions .qt-button__label {
+    overflow: visible;
+    text-overflow: clip;
   }
   .qt-resource__footer {
     margin-block-start: var(--qt-space-10);

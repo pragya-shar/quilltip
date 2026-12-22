@@ -626,8 +626,12 @@ ten faces.** Screenshots at 375 and 1440 px are in the report for #405.
 ### Field data
 
 Real-visit page speed is recorded only where product analytics is enabled
-(`NEXT_PUBLIC_ANALYTICS_ENABLED=true` and `ANALYTICS_POSTHOG_KEY` set) and
-only after a visitor allows analytics; it is off locally and by default.
+(`NEXT_PUBLIC_ANALYTICS_ENABLED=true`, `ANALYTICS_POSTHOG_KEY` set, and
+`ANALYTICS_REGION` matching any configured `ANALYTICS_POSTHOG_HOST`), only on
+safe public routes as page kinds (`/[writer]`, `/[writer]/[article]`, or a
+fixed public static page, excluding private account, writing, wallet,
+dashboard, operator, sign-in, reset, contact, and share-code routes), and only
+after a visitor allows analytics; it is off locally and by default.
 After consent, `components/analytics/WebVitalsReporter.tsx` (loaded on
 demand, not in any first load) sends one `web_vital` event per measure
 through the existing same-origin relay (`/api/analytics`). Each event carries
@@ -639,14 +643,13 @@ fixed values only (`lib/analytics/webVitals.ts`):
 | `rating` | `good`, `needs-improvement`, `poor` (the web-vitals thresholds)                                                                  |
 | `band`   | timing: `<1000`, `1000-1499`, `1500-1999`, `2000-2499`, `2500-3999`, `>=4000` ms; INP `<200` to `>=500`; CLS `<0.05` to `>=0.25` |
 | `route`  | `landing`, `login`, `articles`, `article`, `other`                                                                               |
-| `device` | `mobile` (viewport under 768 px), `desktop`                                                                                      |
 
 To read it in PostHog: Insights, event `web_vital`, filter `metric = LCP`
-(or `CLS`), break down by `route` and `band`, and split by `device`. The
-target holds on a route when at least 75 percent of its mobile LCP events
+(or `CLS`), and break down by `route` and `band`. The
+target holds on a route when at least 75 percent of its LCP events
 fall in bands under 2000 ms (`<1000`, `1000-1499`, `1500-1999`), and 75
 percent of its CLS events in `<0.05` or `0.05-0.099`. The privacy page says
-that page-speed ratings are recorded with consent.
+that page-speed ratings and ranges are recorded with consent.
 
 ## Public reading without scripts (#428)
 

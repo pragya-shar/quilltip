@@ -14,6 +14,9 @@
 import { withdrawUnlock, type WithdrawUnlock } from '@/lib/payments/format'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
+import { withdrawAmount } from './withdrawAmount'
+
+export { withdrawAmount }
 
 export type BalanceWithdrawState =
   | { kind: 'loading' }
@@ -47,21 +50,6 @@ export type BalanceWithdrawState =
    * it ends (`WithdrawPending`).
    */
   | { kind: 'ready'; amount: string; stays: string }
-
-/** What `Tab.withdraw` pays: the balance less unspent practice money. */
-export function withdrawAmount(reading: Pick<Reading, 'confirmed' | 'gift'>): {
-  amount: string
-  stays: string
-} {
-  const confirmed = BigInt(reading.confirmed)
-  const gift = BigInt(reading.gift ?? '0')
-  const stays = gift < confirmed ? gift : confirmed
-  const amount = confirmed - stays
-  return {
-    amount: (amount > BigInt(0) ? amount : BigInt(0)).toString(),
-    stays: (stays > BigInt(0) ? stays : BigInt(0)).toString(),
-  }
-}
 
 /**
  * Where the reader's withdrawal stands, from the sheet's own reading (the
@@ -120,7 +108,7 @@ export const WITHDRAW_PAUSED =
 /**
  * The server's refusals of `tabs.prepareWithdraw` in the reader's words,
  * never the server's own (it names the tab and the ledger). The failure
- * view adds "Nothing was sent."
+ * view adds "No money was sent."
  */
 const REFUSALS: Record<string, string> = {
   TAB_NO_WITHDRAWAL: NO_WITHDRAWAL,
@@ -163,7 +151,7 @@ export function withdrawFailureView(
       }
     case 'expired':
       return {
-        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance shows it in a few minutes; check before you try again.',
+        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance will show it, but that can take a while. Check before you try again.',
         action: 'try-again',
       }
     default:
@@ -189,7 +177,24 @@ export type SentWithdrawal = {
   /** It sends nothing to the wallet: it only ends the withdrawal (always
    * true for a start, which moves nothing). */
   nothingSent: boolean
+  /** The account that sent it, where the sheet knows it: the balance
+   * outside the sheet reads a start by its account (`peekSentStart`). */
+  userId?: string
+  /** A start only: when Stellar testnet confirmed it (ms), by this tab's
+   * own poll. From then the note lasts `CONFIRMED_START_MS`, not to its
+   * time bound: the start is a fact the balance read has yet to show. */
+  confirmedAt?: number
+  /** A start only: the balance has read as being withdrawn since. The note
+   * then says nothing more outside the sheet, so it never speaks for a
+   * later, open balance. */
+  shown?: true
 }
+
+/** How long a confirmed start is held for the balance read to show it. The
+ * index runs each minute; past this the page goes by the read alone, so a
+ * tab that never sees the withdrawal (it was cancelled from another device
+ * meanwhile) is not held for good. */
+export const CONFIRMED_START_MS = 15 * 60_000
 
 /** A note as written: a withdrawal unless it says otherwise. */
 export type NoteInput = Omit<SentWithdrawal, 'kind'> & { kind?: NoteKind }
@@ -236,6 +241,11 @@ function stored(storage: NoteStorage | null): SentWithdrawal | null {
           hash: value.hash,
           maxTime: value.maxTime,
           nothingSent: value.nothingSent === true,
+          ...(typeof value.userId === 'string' ? { userId: value.userId } : {}),
+          ...(typeof value.confirmedAt === 'number'
+            ? { confirmedAt: value.confirmedAt }
+            : {}),
+          ...(value.shown === true ? { shown: true as const } : {}),
         }
       : null
   } catch {
@@ -243,15 +253,31 @@ function stored(storage: NoteStorage | null): SentWithdrawal | null {
   }
 }
 
+const noteListeners = new Set<() => void>()
+
+/**
+ * Told when this page writes or clears its note, so the balance outside
+ * the sheet can say a request is on its way (session storage tells only
+ * other pages, and the note is this tab's alone).
+ */
+export function onSentWithdrawalChange(listener: () => void): () => void {
+  noteListeners.add(listener)
+  return () => {
+    noteListeners.delete(listener)
+  }
+}
+
 function store(storage: NoteStorage | null, note: SentWithdrawal | null) {
   inPage = note
-  if (!storage) return
-  try {
-    if (note) storage.setItem(SENT_WITHDRAWAL_KEY, JSON.stringify(note))
-    else storage.removeItem(SENT_WITHDRAWAL_KEY)
-  } catch {
-    // Quota or a blocked store: the note in this page still holds.
+  if (storage) {
+    try {
+      if (note) storage.setItem(SENT_WITHDRAWAL_KEY, JSON.stringify(note))
+      else storage.removeItem(SENT_WITHDRAWAL_KEY)
+    } catch {
+      // Quota or a blocked store: the note in this page still holds.
+    }
   }
+  for (const listener of [...noteListeners]) listener()
 }
 
 export function noteSentWithdrawal(
@@ -264,12 +290,20 @@ export function noteSentWithdrawal(
     hash: note.hash,
     maxTime: note.maxTime,
     nothingSent: note.nothingSent,
+    ...(note.userId ? { userId: note.userId } : {}),
   })
 }
 
-/** Past its time bound and a minute, a request can no longer land. */
+/** When a note ends (ms): past its time bound and a minute a request can
+ * no longer land; a start the network confirmed is held longer, for the
+ * balance read (`CONFIRMED_START_MS`). */
+export const sentWithdrawalEnds = (note: SentWithdrawal) =>
+  note.confirmedAt !== undefined
+    ? note.confirmedAt + CONFIRMED_START_MS
+    : note.maxTime * 1000 + 60_000
+
 const expired = (note: SentWithdrawal, now: number) =>
-  now > note.maxTime * 1000 + 60_000
+  now > sentWithdrawalEnds(note)
 
 /**
  * The note of `kind` for `address`, while its time bound (and a minute)
@@ -305,6 +339,45 @@ export function sentWithdrawal(
   return note
 }
 
+/**
+ * The start of a withdrawal this account sent from this tab, while its note
+ * lasts: for the balance outside the sheet, which knows the account and not
+ * its wallet. Reads only: safe during a render.
+ */
+export function peekSentStart(
+  userId: string | null,
+  now: number,
+  storage: NoteStorage | null = sessionNotes()
+): SentWithdrawal | null {
+  const note = stored(storage) ?? inPage
+  if (!note || !userId || note.userId !== userId || note.kind !== 'start')
+    return null
+  return note.shown || expired(note, now) ? null : note
+}
+
+/** Stellar testnet confirmed the start with this hash: the note is held
+ * for the balance read from now. Nothing for another hash or a withdrawal. */
+export function confirmSentStart(
+  hash: string,
+  now: number,
+  storage: NoteStorage | null = sessionNotes()
+): void {
+  const note = stored(storage) ?? inPage
+  if (note?.hash !== hash || note.kind !== 'start' || note.confirmedAt) return
+  store(storage, { ...note, confirmedAt: now })
+}
+
+/** The balance read as being withdrawn while this start's note lasted: the
+ * note stays for the sheet that follows it, and says nothing more outside. */
+export function markSentStartShown(
+  hash: string,
+  storage: NoteStorage | null = sessionNotes()
+): void {
+  const note = stored(storage) ?? inPage
+  if (note?.hash !== hash || note.kind !== 'start' || note.shown) return
+  store(storage, { ...note, shown: true })
+}
+
 export function clearSentWithdrawal(
   hash: string,
   storage: NoteStorage | null = sessionNotes()
@@ -325,6 +398,8 @@ export async function sendNotedWithdrawal(input: {
   /** A withdrawal unless it says otherwise. */
   kind?: NoteKind
   address: string
+  /** The account that sends it (see `SentWithdrawal.userId`). */
+  userId?: string | null
   preparedHash: string | null
   maxTime: number
   nothingSent: boolean
@@ -340,6 +415,7 @@ export async function sendNotedWithdrawal(input: {
         hash,
         maxTime: input.maxTime,
         nothingSent: input.nothingSent,
+        ...(input.userId ? { userId: input.userId } : {}),
       },
       storage
     )

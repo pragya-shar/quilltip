@@ -352,8 +352,17 @@ test('the code is square and retains dark ink on light paper in forced colors', 
   await expect(symbol.locator('rect').first()).toHaveCSS('fill', paper)
   await expect(symbol).toHaveCSS('border-top-left-radius', '0px')
   await expect(card).not.toHaveCSS('border-top-left-radius', '0px')
-  const outer = (await card.boundingBox())!
-  const inner = (await symbol.boundingBox())!
+  // One read for both boxes: the sheet can still be moving.
+  const { outer, inner } = await card.evaluate(
+    (element, other) => {
+      const box = (one: Element) => {
+        const { x, y, width, height } = one.getBoundingClientRect()
+        return { x, y, width, height }
+      }
+      return { outer: box(element), inner: box(other!) }
+    },
+    await symbol.elementHandle()
+  )
   expect(inner.width).toBeCloseTo(inner.height, 0)
   expect(inner.x - outer.x).toBeGreaterThan(0)
   expect(inner.y - outer.y).toBeGreaterThan(0)

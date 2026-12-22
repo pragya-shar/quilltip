@@ -1,4 +1,9 @@
-import { spawn, spawnSync, type ChildProcess } from 'child_process'
+import {
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type SpawnSyncOptions,
+} from 'child_process'
 import { createHash } from 'crypto'
 import { once } from 'events'
 import { setTimeout as delay } from 'timers/promises'
@@ -21,6 +26,7 @@ import {
   reportPrivateGitCheck,
   runWithPrivateResult,
 } from '../lib/live-private-output'
+import { systemBinary } from '../lib/live-build'
 
 let dir: string
 const checkout = '/fixture/checkout'
@@ -34,6 +40,43 @@ vi.mock('child_process', async (importOriginal) => {
   }
 })
 
+// Most cases start real processes, which a busy machine slows down.
+vi.setConfig({ testTimeout: 30_000 })
+
+const actualSpawnSync = (
+  await vi.importActual<typeof import('child_process')>('child_process')
+).spawnSync
+
+/** What git prints outside any repository: the destination check accepts it. */
+const OUTSIDE_GIT = {
+  pid: 0,
+  output: [],
+  status: 128,
+  stdout: '',
+  stderr:
+    'fatal: not a git repository (or any of the parent directories): .git\n',
+  signal: null,
+}
+
+/**
+ * The destination check starts git once each time it runs, up to three times
+ * in one private result. Where that check is not what a case tests, this
+ * answers it, so the case starts only the file helper it tests. Every other
+ * spawnSync stays real.
+ */
+function answerGitCheck() {
+  const git = systemBinary('git')
+  expect(git).not.toBeNull()
+  vi.mocked(spawnSync).mockImplementation(((
+    file: string,
+    args?: readonly string[],
+    options?: SpawnSyncOptions
+  ) =>
+    file === git && args?.[0] === 'rev-parse'
+      ? OUTSIDE_GIT
+      : actualSpawnSync(file, args, options)) as unknown as typeof spawnSync)
+}
+
 beforeEach(() => {
   dir = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), 'operator-test-'))
@@ -43,6 +86,7 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true })
   vi.clearAllMocks()
+  vi.mocked(spawnSync).mockImplementation(actualSpawnSync)
 })
 
 it('closes stdin and sets a wall-clock limit for a captured command', async () => {
@@ -162,6 +206,7 @@ it('requires an owner-only directory outside any checkout and refuses symlinks',
 })
 
 it('reserves a new private result before the child and will not overwrite a collision', async () => {
+  answerGitCheck()
   const file = path.join(dir, 'result.json')
   const destination = privateDestination(file, checkout)
   fs.writeFileSync(file, 'previous result')
@@ -177,6 +222,7 @@ it('reserves a new private result before the child and will not overwrite a coll
 })
 
 it('publishes the result with an owner-only mode under an open mask', async () => {
+  answerGitCheck()
   const file = path.join(dir, 'result.json')
   const original = process.umask(0)
   try {
@@ -218,6 +264,7 @@ it('refuses a bare Git directory among the destination ancestors', () => {
 it.each([7, null])(
   'publishes nothing when the child exits %s',
   async (status) => {
+    answerGitCheck()
     const file = path.join(dir, 'result.json')
     const result = await runWithPrivateResult(
       privateDestination(file, checkout),
@@ -234,6 +281,7 @@ it.each([7, null])(
 )
 
 it('checks the original destination identity and cleans up after a parent swap', async () => {
+  answerGitCheck()
   const parent = path.join(dir, 'parent')
   const moved = path.join(dir, 'moved')
   fs.mkdirSync(parent, { mode: 0o700 })
@@ -252,6 +300,7 @@ it('checks the original destination identity and cleans up after a parent swap',
 })
 
 it('leaves an existing final directory or file untouched', async () => {
+  answerGitCheck()
   const file = path.join(dir, 'result.json')
   fs.mkdirSync(file, { mode: 0o700 })
   expect(() => privateDestination(file, checkout)).toThrow()
@@ -269,6 +318,7 @@ it('leaves an existing final directory or file untouched', async () => {
 })
 
 it('publishes only when the staging folder holds nothing else', async () => {
+  answerGitCheck()
   const file = path.join(dir, 'result.json')
   const extra = await runWithPrivateResult(
     privateDestination(file, checkout),
@@ -412,6 +462,7 @@ it('refuses to reuse a parent with leftover owned staging and reports only its c
 })
 
 it('reports the on-disk digest before exposing the final name', async () => {
+  answerGitCheck()
   const file = path.join(dir, 'result.json')
   const bytes = 'fixture result'
   const reportReady = vi.fn(() => expect(fs.existsSync(file)).toBe(false))
@@ -565,6 +616,12 @@ process.exitCode = await runOperatorExecutable((signal) => {
 })
 `
 
+/**
+ * How long a stop may take on a busy machine. The fixture's child stays for
+ * 30 seconds, so a wrapper that waits for it still fails.
+ */
+const STOP_LIMIT_MS = 10_000
+
 async function waitForReady(
   ready: string,
   wrapper: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
@@ -644,7 +701,7 @@ it.each([
       expect(wrapper.kill(signal)).toBe(true)
       const stopped = await Promise.race([
         closed,
-        delay(2500, 'still running', { ref: false }),
+        delay(STOP_LIMIT_MS, 'still running', { ref: false }),
       ])
       expect(stopped).toBe(exitCode)
       expect(() => process.kill(childPid!, 0)).toThrow(
@@ -669,8 +726,7 @@ it.each([
       }
       await closed
     }
-  },
-  25_000
+  }
 )
 
 it('refuses an unexpected Git exit 128 even if its diagnostic contains the canonical words', () => {
@@ -731,7 +787,7 @@ it.each([
       expect(
         await Promise.race([
           closed,
-          delay(2500, 'still running', { ref: false }),
+          delay(STOP_LIMIT_MS, 'still running', { ref: false }),
         ])
       ).toBe(exitCode)
       expect(
@@ -777,6 +833,5 @@ it.each([
         wrapper.kill('SIGKILL')
       await closed
     }
-  },
-  25_000
+  }
 )

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { consentFigures, keyUntil } from '@/lib/addMoney/consent'
+import { consentFigures, keyUntil, limitCents } from '@/lib/addMoney/consent'
 import { failureView } from '@/lib/addMoney/failures'
+import type { StepFailure } from '@/lib/addMoney/services'
 import {
   heldElsewhereWords,
   balanceQuickTipsLine,
@@ -8,6 +9,7 @@ import {
   capWords,
   consentLine,
   feeRow,
+  feeSpoken,
   formatUntil,
   networkName,
   addedToast,
@@ -15,10 +17,15 @@ import {
   NOTHING_SET_UP,
   QUICK_TIPS_NOT_ON,
   noWalletLine,
+  priceWords,
   quickTipsOnToast,
   replacesLine,
   signingLine,
+  TESTNET_SHORT,
+  WITHDRAWAL_UNCHECKED,
 } from '@/lib/addMoney/words'
+import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
+import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 import { stepFailureFromWallet } from '@/lib/addMoney/walletFailure'
 import {
   SIGNED_FOR_ANOTHER_NETWORK,
@@ -47,6 +54,31 @@ describe('the consent, from the prepared request', () => {
   it('leads with Lumens, and drops the dollars with no price', () => {
     expect(capWords('500000000', null)).toBe('50 XLM')
     expect(capWords('500000000', 637)).toBe('50 XLM (≈ $6.37)')
+  })
+
+  it('one limit is one dollar figure in the consent line, the line it replaces and the list of devices', () => {
+    // A $50 limit at $0.123 a Lumen is 406.5040650 XLM: rounded it is
+    // $50.00, floored it would be $49.99.
+    const spendLimit = '4065040650'
+    expect(limitCents(spendLimit, 0.123)).toBe(5000)
+    expect(baseUnitsToCents(BigInt(spendLimit), 0.123)).toBe(4999)
+    const consent = consentFigures(
+      { validUntil: 100 + 8 * DAY_LEDGERS, spendLimit },
+      { sequence: 100, closedAt: 0 },
+      0.123,
+      'UTC'
+    ).cap
+    const replaced = replacesLine({
+      signer: 'wallet',
+      spendLimit,
+      capCents: limitCents(spendLimit, 0.123),
+      until: null,
+    })
+    expect(consent).toBe('406.504065 XLM (≈ $50.00)')
+    expect(replaced).toContain(consent)
+    // No price, or one that is not a price: no dollars.
+    for (const price of [null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(limitCents(spendLimit, price)).toBeNull()
   })
 
   it('says what the current approval allows when a new one replaces it: XLM exact for a wallet, dollars and the day for a passkey', () => {
@@ -104,6 +136,34 @@ describe('the fee and the signing line', () => {
     )
   })
 
+  it('says the fee as the row shows it: Lumens, the dollars, and who pays', () => {
+    expect(feeSpoken('953987', 'wallet', 1.21)).toBe(
+      '0.0953987 lumens, about 1 cent, paid by your wallet'
+    )
+    expect(feeSpoken('4213', 'wallet', 0.0054)).toBe(
+      '0.0004213 lumens, about 0 cents, paid by your wallet'
+    )
+    expect(feeSpoken('1364691', 'quilltip', 1.7)).toBe(
+      '0.1364691 lumens, about 2 cents, paid by Quilltip'
+    )
+    // No price: no dollars in the row, and none spoken.
+    expect(feeSpoken('4213', 'wallet', null)).toBe(
+      '0.0004213 lumens, paid by your wallet'
+    )
+    expect(feeSpoken('4213')).toBe('0.0004213 lumens, paid by your wallet')
+  })
+
+  it("states one Lumen's price in four decimals, floored, as the balance sheet does", () => {
+    expect(priceWords(0.123457)).toBe('$0.1234')
+    expect(priceWords(0.1235)).toBe('$0.1235')
+    expect(priceWords(0.5)).toBe('$0.50')
+    // The money layer's own form (lib/payments/views.ts, `price.perToken`).
+    for (const usd of [0.08, 0.123457, 0.29999, 1.23456789])
+      expect(priceWords(usd)).toBe(
+        formatMoney(Math.floor(usd * 10_000 + 1e-6) / 100)
+      )
+  })
+
   it('names the network from the configuration', () => {
     expect(networkName('TESTNET')).toBe('Stellar testnet')
     expect(networkName(undefined)).toBe('Stellar testnet')
@@ -132,6 +192,47 @@ describe('wallet errors, from the existing mapping', () => {
     expect(
       failureView({ kind: 'cancelled' }, { balance: null, verb: 'add' })
     ).toBeNull()
+  })
+
+  it('says a request the wallet approved and Quilltip dropped in its own sentence, apart from one the wallet was never asked for', () => {
+    const changed =
+      'A withdrawal of your balance just started, changed or ended. Check your balance before you try again.'
+    const unread =
+      'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
+    const view = (failure: StepFailure) =>
+      failureView(failure, { balance: null, verb: 'add' })
+    // Never asked: the reason, and that nothing was sent.
+    expect(
+      view({ kind: 'withdrawal-check', reason: 'changed', message: changed })
+    ).toEqual({ body: `${changed} Nothing was sent.`, action: 'try-again' })
+    expect(
+      view({ kind: 'withdrawal-check', reason: 'unavailable', message: unread })
+    ).toEqual({ body: `${unread} Nothing was sent.`, action: 'try-again' })
+    // Approved: what the reader did, what became of it, then the reason.
+    expect(
+      view({
+        kind: 'withdrawal-check',
+        reason: 'changed',
+        message: changed,
+        approved: true,
+      })
+    ).toEqual({
+      body: `You approved this in your wallet, but Quilltip did not send it. ${changed}`,
+      action: 'try-again',
+    })
+    expect(
+      view({
+        kind: 'withdrawal-check',
+        reason: 'unavailable',
+        message: unread,
+        approved: true,
+      })
+    ).toEqual({
+      body: `You approved this in your wallet, but Quilltip did not send it. ${unread}`,
+      action: 'try-again',
+    })
+    // One sentence for a wait that could not be read, whoever found it.
+    expect(WITHDRAWAL_UNCHECKED).toBe(unread)
   })
 
   it('keeps a blocked window in the sheet, naming the wallet', () => {
@@ -226,19 +327,29 @@ describe('the toast when money added from a tip is in', () => {
       })
     ).toEqual({
       title: '$10.00 added',
-      description: 'Quick tips are on until Fri 4 Dec, 02:33. No tip was sent.',
+      description:
+        'Quick tips are on until Fri 4 Dec, 02:33. No tip was sent. Stellar testnet. No cash value.',
     })
     expect(toast({ quickTips: null, ready: true, short: null })).toBe(
-      'Ready to tip. No tip was sent.'
+      'Ready to tip. No tip was sent. Stellar testnet. No cash value.'
     )
     expect(toast({ quickTips: null, ready: false, short: null })).toBe(
-      'No tip was sent.'
+      'No tip was sent. Stellar testnet. No cash value.'
     )
+  })
+
+  it('a toast with a figure ends with the testnet line, in the short form the app already has', () => {
+    expect(TESTNET_SHORT).toBe(TESTNET_NOTE_SHORT)
+    expect(toast({ quickTips: null, ready: true, short: null })).toMatch(
+      /No tip was sent\. Stellar testnet\. No cash value\.$/
+    )
+    // No figure, no testnet line: the quick tips toast.
+    expect(quickTipsOnToast('U').description).not.toMatch(/testnet/i)
   })
 
   it('never says Ready to tip when the balance cannot cover the tip', () => {
     expect(toast({ quickTips: null, ready: false, short: '$5' })).toBe(
-      'Still not enough to tip $5. No tip was sent.'
+      'Still not enough to tip $5. No tip was sent. Stellar testnet. No cash value.'
     )
     expect(
       toast({
@@ -247,7 +358,7 @@ describe('the toast when money added from a tip is in', () => {
         short: '$5',
       })
     ).toBe(
-      'Quick tips are on until Fri 4 Dec, 02:33. Still not enough to tip $5. No tip was sent.'
+      'Quick tips are on until Fri 4 Dec, 02:33. Still not enough to tip $5. No tip was sent. Stellar testnet. No cash value.'
     )
   })
 })
@@ -278,7 +389,10 @@ describe('words after a signature', () => {
     ]
     for (const line of said) {
       expect(line).not.toMatch(/nothing was (sent|signed)/i)
-      expect(line).toMatch(/No tip was sent\.$/)
+      // The last words about the act; only the testnet line may follow.
+      expect(line.replace(` ${TESTNET_SHORT}`, '')).toMatch(
+        /No tip was sent\.$/
+      )
     }
   })
 })
@@ -306,13 +420,33 @@ describe('a refusal that cannot be tried again', () => {
         { kind: 'refused', message: 'Wait.', retry: false },
         { balance: null, verb: 'add' }
       )
-    ).toEqual({ body: 'Wait. Nothing was sent.', action: 'none' })
+    ).toEqual({ body: 'Wait. No money was sent.', action: 'none' })
     expect(
       failureView(
         { kind: 'refused', message: 'Busy.' },
         { balance: null, verb: 'add' }
       )
-    ).toEqual({ body: 'Busy. Nothing was sent.', action: 'try-again' })
+    ).toEqual({ body: 'Busy. No money was sent.', action: 'try-again' })
+  })
+
+  it('speaks of the new request only where another one may still add money', () => {
+    const context = { balance: null, verb: 'add', now: 1_000 } as const
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Wait.', retry: false, otherRequest: true },
+        context
+      )
+    ).toEqual({
+      body: 'Wait. This new request sent no money.',
+      action: 'none',
+    })
+    expect(
+      failureView({ kind: 'held-elsewhere', until: 1_000 }, context)
+    ).toEqual({
+      body: 'Quick tips are being set up in another Quilltip tab. Finish there, or try again here now. This new request sent no money.',
+      action: 'try-again',
+      retryAt: 1_000,
+    })
   })
 })
 

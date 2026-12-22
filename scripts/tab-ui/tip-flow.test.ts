@@ -107,7 +107,7 @@ describe('runTabTip', () => {
     const { deps, requests } = await setup()
     const sign = vi.fn<TabTipDeps['sign']>().mockResolvedValue({
       kind: 'retry_prepare',
-      reason: 'concurrent_update',
+      reason: 'server_behind',
     } as never)
     deps.sign = sign
     const out = await runTabTip(deps, input)
@@ -116,37 +116,46 @@ describe('runTabTip', () => {
     expect(requests).toEqual(['req-1', 'req-2'])
   })
 
-  it('retries once from prepare after a stale submit (another browser tab won the seq)', async () => {
-    const { deps, server, requests, signing } = await setup()
-    const submit = deps.submitTip
-    let stale = true
-    deps.submitTip = async (args) => {
-      if (stale) {
-        stale = false
-        // Another browser tab's tip for the same pair is accepted first.
-        const other = server.prepare({
-          keyId: 0,
-          writer: WRITER_G,
-          amount: BigInt(5),
-        })
-        const signed = await signTabTip(other, signing)
-        if (signed.kind !== 'signed')
-          throw new Error('other tab could not sign')
-        await commitAcceptedTip(server.submit(signed.submit), signing)
-        throw refusal('TAB_STALE_PREPARE')
-      }
-      return submit(args)
+  it('names the unsigned prepare being replaced and respects another open press', async () => {
+    const { deps } = await setup()
+    const prepare = deps.prepareTip
+    const replacements: (string | undefined)[] = []
+    deps.prepareTip = async (args) => {
+      replacements.push(args.replacesRequestId)
+      if (replacements.length === 2) throw refusal('TAB_TIP_PENDING')
+      return prepare(args)
     }
-    const out = await runTabTip(deps, input)
-    expect(requests).toHaveLength(2)
-    expect(out).toMatchObject({ kind: 'accepted', amount: '1000000' })
-    expect(server.pairs.get(`0|${WRITER_G}`)?.seq).toBe(2)
-    expect(server.pairs.get(`0|${WRITER_G}`)?.cumulative).toBe(
-      BigInt(1_000_005)
-    )
+    const sign = vi
+      .fn<TabTipDeps['sign']>()
+      .mockResolvedValue({ kind: 'retry_prepare', reason: 'server_behind' })
+    deps.sign = sign
+    expect(await runTabTip(deps, input)).toMatchObject({
+      kind: 'refused',
+      code: 'TAB_TIP_PENDING',
+    })
+    expect(replacements).toEqual([undefined, 'req-1'])
+    expect(sign).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the refusal when the second submit is refused too', async () => {
+  it('after signing, neither a concurrent update nor a stale refusal authorizes another signature', async () => {
+    const { deps, requests } = await setup()
+    deps.submitTip = async () => {
+      throw refusal('TAB_STALE_PREPARE')
+    }
+    expect(await runTabTip(deps, input)).toMatchObject({
+      kind: 'refused',
+      code: 'TAB_STALE_PREPARE',
+    })
+    expect(requests).toHaveLength(1)
+    deps.sign = async () => ({
+      kind: 'retry_prepare',
+      reason: 'concurrent_update',
+    })
+    expect(await runTabTip(deps, input)).toEqual({ kind: 'unconfirmed' })
+    expect(requests).toHaveLength(2)
+  })
+
+  it('shows a balance refusal without another submit', async () => {
     const { deps } = await setup()
     deps.submitTip = async () => {
       throw refusal('TAB_OVER_BALANCE')
@@ -180,6 +189,8 @@ describe('runTabTip', () => {
     const { deps } = await setup()
     deps.sign = async () =>
       ({ kind: 'stop', reason: 'key_missing', message: 'gone' }) as never
+    const release = vi.fn().mockResolvedValue(true)
+    deps.releasePrepare = release
     const submit = vi.fn()
     deps.submitTip = submit
     expect(await runTabTip(deps, input)).toEqual({
@@ -188,6 +199,9 @@ describe('runTabTip', () => {
       message: 'gone',
     })
     expect(submit).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: 'req-1' })
+    )
   })
 
   it('retries an unreachable prepare with the same requestId, then gives up', async () => {
@@ -203,6 +217,18 @@ describe('runTabTip', () => {
 })
 
 describe('convexErrorCode', () => {
+  it('keeps the exact earlier request id for a blocked press, never for a different error', () => {
+    const data = {
+      code: 'TAB_TIP_PENDING',
+      message: 'Checking',
+      earlierRequestId: 'first',
+    }
+    expect(convexErrorCode({ data: JSON.stringify(data) })).toEqual(data)
+    expect(
+      convexErrorCode({ data: { ...data, code: 'TAB_CLOSING' } })
+    ).not.toHaveProperty('earlierRequestId')
+  })
+
   it('reads the code from object or JSON data, and ignores other errors', () => {
     expect(convexErrorCode(refusal('TAB_CLOSING'))).toEqual({
       code: 'TAB_CLOSING',

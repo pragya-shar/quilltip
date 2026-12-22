@@ -16,6 +16,7 @@ import {
   NOTHING_OF_YOUR_OWN,
   NOTHING_TO_WITHDRAW,
   UNLOCK_DAYS,
+  alreadyStartedWords,
   startFailureView,
   startRefusal,
   startRefusalWords,
@@ -24,8 +25,14 @@ import {
 import {
   SENT_WITHDRAWAL_KEY,
   WITHDRAW_PAUSED,
+  CONFIRMED_START_MS,
   clearSentWithdrawal,
+  confirmSentStart,
+  markSentStartShown,
   noteSentWithdrawal,
+  onSentWithdrawalChange,
+  peekSentStart,
+  sentWithdrawalEnds,
   peekSentWithdrawal,
   sendNotedWithdrawal,
   sentWithdrawal,
@@ -157,6 +164,10 @@ describe('the server’s own balance, read again as the start is prepared', () =
   })
 
   it('refuses before the wallet: already started, practice money alone, nothing, signed out', () => {
+    // The reader may hold practice money too, which no withdrawal pays.
+    expect(ALREADY_STARTED).toBe(
+      'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.'
+    )
     expect(startRefusal(session('closing', String(20 * XLM), '0'))).toBe(
       ALREADY_STARTED
     )
@@ -169,6 +180,39 @@ describe('the server’s own balance, read again as the start is prepared', () =
       NOTHING_TO_WITHDRAW
     )
     expect(startRefusal(null)).toBe(NOTHING_TO_WITHDRAW)
+  })
+
+  it('names no money of the reader’s own where none is left in a balance being withdrawn', () => {
+    // Tips sent before the start settled, and used the last of it.
+    const practice = { confirmed: String(3 * XLM), gift: String(3 * XLM) }
+    const empty = { confirmed: '0', gift: '0' }
+    const own = { confirmed: String(3 * XLM + 1), gift: String(3 * XLM) }
+    expect(alreadyStartedWords(practice)).toBe(
+      'A withdrawal of your balance has already started. Nothing of your own is left to withdraw, only practice money.'
+    )
+    expect(alreadyStartedWords(practice, true)).toBe(
+      'A withdrawal of your balance has already started, and it has unlocked. Nothing of your own is left to withdraw, only practice money.'
+    )
+    expect(alreadyStartedWords(empty)).toBe(
+      'A withdrawal of your balance has already started. Nothing is left in your balance to withdraw.'
+    )
+    expect(alreadyStartedWords(empty, true)).toBe(
+      'A withdrawal of your balance has already started, and it has unlocked. Nothing is left in your balance to withdraw.'
+    )
+    // One stroop above the practice money, and an answer without the gift.
+    for (const balance of [own, { confirmed: String(3 * XLM) }]) {
+      expect(alreadyStartedWords(balance)).toBe(ALREADY_STARTED)
+      expect(alreadyStartedWords(balance, true)).toBe(
+        'A withdrawal of your balance has already started, and it has unlocked. The money you added can now be withdrawn.'
+      )
+    }
+    // The server's own balance, before the wallet is asked.
+    expect(
+      startRefusal(session('closing', String(3 * XLM), String(3 * XLM)))
+    ).toBe(alreadyStartedWords(practice))
+    expect(startRefusal({ status: 'closing', tokens: [] })).toBe(
+      ALREADY_STARTED
+    )
   })
 
   it('says the server’s refusals in the reader’s words', () => {
@@ -190,7 +234,7 @@ describe('a start that stopped', () => {
       action: 'try-again',
     })
     expect(startFailureView({ kind: 'expired' })?.body).toMatch(
-      /^This timed out\. .*check before you try again\.$/
+      /^This timed out\. .*can take a while\. Check before you try again\.$/
     )
     // Declining is the reader's choice: no message.
     expect(startFailureView({ kind: 'cancelled' })).toBeNull()
@@ -317,6 +361,166 @@ describe('a start this tab sent', () => {
     )
     clearSentWithdrawal('tx-start', storage)
     expect(sentWithdrawal(ADDRESS, NOW, storage, 'start')).toBeNull()
+  })
+})
+
+describe('a start this tab sent, for the balance outside the sheet', () => {
+  function memoryStorage() {
+    const items = new Map<string, string>()
+    return {
+      items,
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+      removeItem: (k: string) => void items.delete(k),
+    }
+  }
+  const maxTime = Math.floor(NOW / 1000) + 300
+  const sent = (storage: ReturnType<typeof memoryStorage>, userId?: string) =>
+    sendNotedWithdrawal({
+      kind: 'start',
+      address: ADDRESS,
+      userId,
+      preparedHash: 'tx-start',
+      maxTime,
+      nothingSent: true,
+      submit: async () => 'tx-start',
+      storage,
+    })
+
+  it('is read by the account that sent it, and by no other account or none', async () => {
+    const storage = memoryStorage()
+    await sent(storage, 'reader')
+    expect(peekSentStart('reader', NOW, storage)?.hash).toBe('tx-start')
+    expect(peekSentStart('another-reader', NOW, storage)).toBeNull()
+    expect(peekSentStart(null, NOW, storage)).toBeNull()
+    // The sheet still follows it by the wallet's address.
+    expect(sentWithdrawal(ADDRESS, NOW, storage, 'start')?.hash).toBe(
+      'tx-start'
+    )
+  })
+
+  it('is not read from a note that names no account', async () => {
+    const storage = memoryStorage()
+    await sent(storage)
+    expect(peekSentStart('reader', NOW, storage)).toBeNull()
+    expect(
+      JSON.parse(storage.items.get(SENT_WITHDRAWAL_KEY)!)
+    ).not.toHaveProperty('userId')
+  })
+
+  it('is a start only: a withdrawal after the unlock is never read as one', () => {
+    const storage = memoryStorage()
+    noteSentWithdrawal(
+      {
+        address: ADDRESS,
+        userId: 'reader',
+        hash: 'tx-withdraw',
+        maxTime,
+        nothingSent: false,
+      },
+      storage
+    )
+    expect(peekSentStart('reader', NOW, storage)).toBeNull()
+  })
+
+  it('lasts to its time bound and a minute, and peeking never forgets it', async () => {
+    const storage = memoryStorage()
+    await sent(storage, 'reader')
+    const end = maxTime * 1000 + 60_000
+    expect(peekSentStart('reader', end, storage)?.hash).toBe('tx-start')
+    expect(peekSentStart('reader', end + 1, storage)).toBeNull()
+    expect(storage.items.has(SENT_WITHDRAWAL_KEY)).toBe(true)
+  })
+
+  it('is held for the balance read once the network confirmed it: 15 minutes from then, past its time bound, for the page and for the sheet', async () => {
+    const storage = memoryStorage()
+    await sent(storage, 'reader')
+    const at = NOW + 20_000
+    confirmSentStart('tx-start', at, storage)
+    const note = peekSentStart('reader', at, storage)!
+    expect(note.confirmedAt).toBe(at)
+    expect(sentWithdrawalEnds(note)).toBe(at + CONFIRMED_START_MS)
+    const unconfirmedEnd = maxTime * 1000 + 60_000
+    expect(at + CONFIRMED_START_MS).toBeGreaterThan(unconfirmedEnd)
+    expect(peekSentStart('reader', unconfirmedEnd + 1, storage)?.hash).toBe(
+      'tx-start'
+    )
+    // The sheet follows the same request for as long.
+    expect(
+      sentWithdrawal(ADDRESS, unconfirmedEnd + 1, storage, 'start')?.hash
+    ).toBe('tx-start')
+    expect(
+      peekSentStart('reader', at + CONFIRMED_START_MS, storage)?.hash
+    ).toBe('tx-start')
+    expect(
+      peekSentStart('reader', at + CONFIRMED_START_MS + 1, storage)
+    ).toBeNull()
+    // Confirmed once: a later poll of the same request does not extend it.
+    confirmSentStart('tx-start', at + 60_000, storage)
+    expect(peekSentStart('reader', at, storage)?.confirmedAt).toBe(at)
+  })
+
+  it('is confirmed by its own hash only, and a withdrawal after the unlock is never held as a start', async () => {
+    const storage = memoryStorage()
+    await sent(storage, 'reader')
+    confirmSentStart('tx-other', NOW, storage)
+    expect(peekSentStart('reader', NOW, storage)?.confirmedAt).toBeUndefined()
+    noteSentWithdrawal(
+      {
+        address: ADDRESS,
+        userId: 'reader',
+        hash: 'tx-withdraw',
+        maxTime,
+        nothingSent: false,
+      },
+      storage
+    )
+    confirmSentStart('tx-withdraw', NOW, storage)
+    expect(sentWithdrawal(ADDRESS, NOW, storage)?.confirmedAt).toBeUndefined()
+  })
+
+  it('says nothing more outside the sheet once the balance showed it, and the sheet still follows it', async () => {
+    const storage = memoryStorage()
+    await sent(storage, 'reader')
+    confirmSentStart('tx-start', NOW, storage)
+    markSentStartShown('tx-other', storage)
+    expect(peekSentStart('reader', NOW, storage)?.hash).toBe('tx-start')
+    markSentStartShown('tx-start', storage)
+    expect(peekSentStart('reader', NOW, storage)).toBeNull()
+    expect(sentWithdrawal(ADDRESS, NOW, storage, 'start')?.hash).toBe(
+      'tx-start'
+    )
+    // A reload reads the mark from the tab's storage.
+    expect(JSON.parse(storage.items.get(SENT_WITHDRAWAL_KEY)!)).toMatchObject({
+      shown: true,
+      confirmedAt: NOW,
+    })
+  })
+
+  it('tells the page when it is written and when it is cleared, and no longer once the page stops listening', async () => {
+    const storage = memoryStorage()
+    let told = 0
+    const stop = onSentWithdrawalChange(() => {
+      told += 1
+    })
+    await sent(storage, 'reader')
+    expect(told).toBe(1)
+    // Another request's hash clears nothing, and tells nothing.
+    clearSentWithdrawal('tx-other', storage)
+    expect(told).toBe(1)
+    clearSentWithdrawal('tx-start', storage)
+    expect(told).toBe(2)
+    expect(peekSentStart('reader', NOW, storage)).toBeNull()
+    // A confirmation and a mark are told too, each once.
+    await sent(storage, 'reader')
+    confirmSentStart('tx-start', NOW, storage)
+    confirmSentStart('tx-start', NOW, storage)
+    markSentStartShown('tx-start', storage)
+    markSentStartShown('tx-start', storage)
+    expect(told).toBe(5)
+    stop()
+    clearSentWithdrawal('tx-start', storage)
+    expect(told).toBe(5)
   })
 })
 

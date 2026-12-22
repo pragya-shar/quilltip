@@ -15,6 +15,7 @@ import {
   type AddedInput,
   type AddedOutcome,
 } from '@/lib/addMoney/addedOutcome'
+import { depositStroops } from '@/lib/addMoney/amounts'
 import type { DeviceKey, Reading } from '@/lib/addMoney/services'
 import {
   NEW_APPROVAL_LATE,
@@ -125,7 +126,7 @@ const noWaitOutlastsItsTime = (table: Row[]) =>
   firstFailure(table, ({ input, outcome: o }) => {
     if (input.late) {
       if (o.waiting) return 'still waiting once late'
-      if (o.line && /in a moment/.test(o.line)) return '"in a moment" once late'
+      if (o.line && /turning on/.test(o.line)) return '"turning on" once late'
       if (input.receipt && input.path === 'tip' && input.signed !== 'key')
         if (!o.closes) return 'a tip that has not closed once late'
       if (input.receipt && input.signed === 'key')
@@ -133,8 +134,8 @@ const noWaitOutlastsItsTime = (table: Row[]) =>
           return 'quick tips with no final word once late'
     } else {
       // `late` is set only by the timer, which runs only while it waits.
-      if (o.line && /in a moment/.test(o.line) && !o.waiting)
-        return '"in a moment" with no wait running'
+      if (o.line && /turning on/.test(o.line) && !o.waiting)
+        return '"turning on" with no wait running'
       if (input.path === 'tip' && input.receipt && !o.closes && !o.problem)
         if (!o.waiting) return 'a tip that neither closes nor waits'
     }
@@ -152,7 +153,7 @@ const claimsFollowARead = (table: Row[]) =>
         return `"${s}" with no earlier approval`
       if (saysOn(s) || saysOff(s) || QUICK_TIPS_SENTENCES.includes(s)) {
         if (!withKey(input)) return `"${s}" with no key signed`
-        // The conditional ones ("once they are on", "in a moment") claim
+        // The conditional ones ("once they are on", "turning on") claim
         // nothing of the device now.
         if (!CONDITIONAL.includes(s) && !completedRead(input))
           return `"${s}" with no completed read`
@@ -186,7 +187,13 @@ const nothingMovedThatDidNot = (table: Row[]) =>
     }
     if (o.toast) {
       if (!input.receipt) return 'a toast before the confirmation'
-      if (!/No tip was sent\.$/.test(o.toast.description))
+      // A deposit's toast names a figure, so the testnet line follows; a
+      // key's toast has no figure and ends on the sentence itself.
+      const end =
+        input.signed === 'key'
+          ? /No tip was sent\.$/
+          : /No tip was sent\. Stellar testnet\. No cash value\.$/
+      if (!end.test(o.toast.description))
         return 'a toast that does not say no tip was sent'
       if (input.signed !== 'key' && o.toast.title !== '$10.00 added')
         return 'a deposit toast that does not name the amount'
@@ -224,11 +231,11 @@ const FAULTS: Array<{
   outcomeOf: Outcome
 }> = [
   {
-    name: 'a stuck "in a moment": the line promises a change, nothing waits',
+    name: 'a stuck "turning on": the line promises a change, nothing waits',
     property: 'no wait outlasts its time',
     outcomeOf: (i, w) => {
       const o = addedOutcome(i, w)
-      return o.line && /in a moment/.test(o.line) ? { ...o, waiting: false } : o
+      return o.line && /turning on/.test(o.line) ? { ...o, waiting: false } : o
     },
   },
   {
@@ -378,5 +385,27 @@ describe('the state, from the reading', () => {
     expect(
       input(reading({ keys: [key(7, { spendLimit: null }), key(8)] })).room
     ).toBe('unknown')
+  })
+
+  it('$1.00 added for a $1 tip covers the tip, and the toast does not say "still not enough"', () => {
+    // $0.123 a Lumen: the plain conversion of $1.00 read back as 99 cents.
+    const priceUsd = 0.123
+    const added = depositStroops(100, priceUsd)!
+    const state = addedInput({
+      path: 'tip',
+      publicKey: null,
+      known: reading({ available: added, confirmed: added, priceUsd }),
+      needCents: 100,
+      receipt: true,
+      late: false,
+    })
+    expect(state.balance).toBe('covers')
+    const { toast } = addedOutcome(state, {
+      amount: '$1.00',
+      until: null,
+      tip: '$1',
+    })
+    expect(toast?.title).toBe('$1.00 added')
+    expect(toast?.description).not.toMatch(/Still not enough/)
   })
 })

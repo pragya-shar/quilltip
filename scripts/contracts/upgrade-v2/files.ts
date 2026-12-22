@@ -53,7 +53,12 @@ export function readInput(path: string, what: string): Buffer {
 
 /** A JSON file in which no object names a field twice. */
 export function readJson(path: string, what: string): unknown {
-  const text = readInput(path, what).toString('utf8')
+  return parseJson(readInput(path, what), what)
+}
+
+/** Parse exactly the bytes whose digest was checked, without reopening a path. */
+export function parseJson(bytes: Buffer, what: string): unknown {
+  const text = bytes.toString('utf8')
   let value: unknown
   try {
     value = JSON.parse(text)

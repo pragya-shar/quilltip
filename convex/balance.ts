@@ -14,8 +14,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { practiceConfig } from './lib/practiceConfig'
-import { openedPractice } from './lib/practiceTotals'
-import { waitsForIndex } from './practiceStore'
+import { practiceHistory, refillOffer, utcDay } from './practiceStore'
 import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
 import {
   listedKeys,
@@ -66,17 +65,14 @@ async function cursorClock(
  *   holds: testnet, `PRACTICE_GRANTS_ENABLED`, valid settings). False
  *   exactly when a grant is refused for that reason; readiness, the price
  *   and the budgets are checked by the grant itself.
- * - `grantWaiting`: one of the reader's money grants is not seen by the
- *   index yet (`practiceStore.waitsForIndex`, the rule the reservation
- *   uses), or is still pending: an indexed grant whose cents are not
- *   recorded yet (`practiceStore.finish`) cannot be tipped from, so the page
- *   that watches for its gift (`grantShows`) does not take it as ready.
- *   Whenever a daily grant answers `PRACTICE_INDEX_WAITING`, it is true; the
- *   reverse holds unless any refusal checked before the wait answers first
- *   (practice money paused or not ready, an open alert, not started, a
- *   malformed or used device key, a replay of the same request, no price,
- *   not a passkey account, or today's grant already given), or the grant
- *   is indexed and still pending.
+ * - `grantWaiting`: a money grant still needs its record or index entry.
+ * - `giftCents`: one configured testnet gift.
+ * - `refillKeyId`, `refillFor`: practice money again. Present only when a
+ *   press would be given now (`practiceStore.refillOffer`): the reader has
+ *   less than one gift, and the budgets, the reader's caps and the Tab's
+ *   own limits hold one more. The phone holding `refillKeyId` offers it,
+ *   and echoes `refillFor` on that press and its retries. Neither field
+ *   signs a tip.
  *
  * Only the signed-in reader's own grants are read; `grantsOn` tells the
  * reader only what their own grant would answer (`PRACTICE_PAUSED` or
@@ -85,33 +81,51 @@ async function cursorClock(
 async function practiceStatus(
   ctx: QueryCtx,
   userId: Id<'users'>,
-  keys: Array<{ granted?: boolean }> = []
-): Promise<{ started: boolean; grantsOn: boolean; grantWaiting: boolean }> {
-  let started = keys.some((k) => k.granted === true)
-  let grantWaiting = false
-  const grants = ctx.db
+  open?: {
+    account: Doc<'tabAccounts'>
+    keys: Array<{ granted?: boolean }>
+    practiceCents: number | null
+  }
+): Promise<{
+  started: boolean
+  grantsOn: boolean
+  grantWaiting: boolean
+  giftCents?: number
+  refillKeyId?: number
+  refillFor?: string
+}> {
+  const now = Date.now()
+  const grants = await ctx.db
     .query('practiceGrants')
     .withIndex('by_user', (q) => q.eq('userId', userId))
-  for await (const g of grants) {
-    // Sent, or closed as unknown and proven by the Tab (`openedPractice`):
-    // what the daily and key grants accept as started.
-    if (openedPractice(g)) started = true
-    if (waitsForIndex(g) || moneyPending(g)) grantWaiting = true
-  }
-  let grantsOn = true
+    .collect()
+  const history = await practiceHistory(grants, utcDay(now))
+  const started = history.started || !!open?.keys.some((k) => k.granted)
+  const grantWaiting = history.grantWaiting
+  let cfg: ReturnType<typeof practiceConfig>
   try {
-    practiceConfig(process.env)
+    cfg = practiceConfig(process.env)
   } catch {
-    grantsOn = false
+    return { started, grantsOn: false, grantWaiting }
   }
-  return { started, grantsOn, grantWaiting }
-}
-
-/** A money grant still pending: its cents are recorded only at `finish`. */
-function moneyPending(g: Doc<'practiceGrants'>): boolean {
-  return (
-    g.status === 'pending' && g.kind !== 'key' && BigInt(g.amount) > BigInt(0)
-  )
+  const offer =
+    open && open.practiceCents !== null
+      ? await refillOffer(ctx, {
+          account: open.account,
+          grants,
+          history,
+          left: open.practiceCents,
+          cfg,
+          now,
+        })
+      : null
+  return {
+    started,
+    grantsOn: true,
+    grantWaiting,
+    giftCents: cfg.giftCents,
+    ...offer,
+  }
 }
 
 /**
@@ -329,7 +343,11 @@ export const session = query({
       onChain:
         account.balanceEventId !== undefined ||
         account.statusEventId !== undefined,
-      practice: await practiceStatus(ctx, me.userId, keys),
+      practice: await practiceStatus(ctx, me.userId, {
+        account,
+        keys,
+        practiceCents,
+      }),
     }
   },
 })

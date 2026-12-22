@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { networkQuiet } from './helpers/networkQuiet'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // The article's own tip bar, built with the first-tip path and the wallet
@@ -177,8 +178,13 @@ const rest = (page: Page) => bar(page).locator('.qt-read__rest')
 /** Where the bar is, and where its rule puts it (shell/dockMeasure.ts): in
  * the page's flow when the open bar takes more than two thirds of the small
  * view, or more than half of it with less than 8rem left over the bar, and
- * pinned otherwise. The bar is measured open, as the page measures it, so
- * the answer holds in any font. */
+ * pinned otherwise. A bar that rests and is too tall for that stays pinned
+ * all the same, its height capped to leave the larger of 8rem and half the
+ * view over it, while its first rows fit under the cap: down to the tip
+ * button's row, where that row is under the first one (side by side, the
+ * bar is placed as before). The bar is measured open and whole, as the page
+ * measures it, so the answer holds in any font. `capped`: the cap the rule
+ * gives, in CSS px, or 0; `cappedAt`: the one the bar has. */
 const placing = (page: Page) =>
   bar(page).evaluate((el) => {
     const dock = el as HTMLElement
@@ -191,19 +197,52 @@ const placing = (page: Page) =>
       document.documentElement.clientHeight
     ruler.remove()
     const rests = dock.hasAttribute('data-rests')
+    const cappedAt = Number(dock.getAttribute('data-capped') ?? 0)
+    const scrolled = dock.scrollTop
+    // Whole: no cap while it is read, then the bar as it was.
+    if (cappedAt) dock.removeAttribute('data-capped')
     if (rests) dock.setAttribute('data-measure', '')
+    const box = dock.getBoundingClientRect()
     const open = dock.offsetHeight
+    const first = dock.querySelector(':scope > .qt-read__top')
+    const button = dock.querySelector(':scope > .qt-read__dock-row')
+    const inRows =
+      !!first &&
+      !!button &&
+      button.getBoundingClientRect().top >=
+        first.getBoundingClientRect().bottom - 0.5
+    const firstRows =
+      inRows && button ? button.getBoundingClientRect().bottom - box.top : open
     if (rests) dock.removeAttribute('data-measure')
+    if (cappedAt) dock.setAttribute('data-capped', String(cappedAt))
+    dock.scrollTop = scrolled
     const rem =
       parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
     const share = open / view
+    const tooTall = rests
+      ? share > 2 / 3 || (share > 1 / 2 && view - open < 8 * rem)
+      : share > 1 / 2
+    const cap = Math.floor(view - Math.max(8 * rem, view / 2))
+    const capped =
+      rests && tooTall && inRows && firstRows <= cap + 0.5 ? cap : 0
     return {
       inFlow: dock.hasAttribute('data-in-flow'),
-      byRule: rests
-        ? share > 2 / 3 || (share > 1 / 2 && view - open < 8 * rem)
-        : share > 1 / 2,
+      byRule: tooTall && !capped,
+      capped,
+      cappedAt,
     }
   })
+/** "by the rule" when the bar is placed and capped as its rule says, else
+ * both, for the failure's message. */
+const placedByRule = async (page: Page) => {
+  const { inFlow, byRule, capped, cappedAt } = await placing(page)
+  return inFlow === byRule && cappedAt === capped
+    ? 'by the rule'
+    : JSON.stringify({
+        placed: { inFlow, capped: cappedAt },
+        rule: { inFlow: byRule, capped },
+      })
+}
 /** The article's tip, asked for from the bar at rest. */
 async function openBar(page: Page) {
   await rest(page).getByRole('link', { name: 'Tip the article' }).tap()
@@ -271,6 +310,19 @@ async function tapLine(page: Page, phrase: string) {
   await page.touchscreen.tap(at.x, at.y)
 }
 
+/** A system that draws the interface in a wide font draws it so from the
+ * first frame, before the bar is placed (setInAWideFont, once the page is
+ * there, adds the same rule and checks the font is wide). */
+const wideFromTheStart = (page: Page) =>
+  page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent =
+        ":root { --qt-font-ui: Verdana, 'DejaVu Sans' !important; }"
+      document.head.append(style)
+    })
+  })
+
 /** The article signed out, with nothing chosen, and the bar opened for the
  * article's tip (`resting`: left as the page opens, one row). */
 async function signedOut(
@@ -288,14 +340,21 @@ async function signedOut(
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  await page.waitForLoadState('networkidle')
+  await networkQuiet(page)
   await expect(who(page)).toHaveText(WHOLE)
   if (!resting) await openBar(page)
 }
 
-/** Then a line chosen, and its press made ready. */
-async function cold(page: Page, run: string, query = '') {
+/** Then a line chosen, and its press made ready (`loaded`: a step once the
+ * page is there, before the line is chosen). */
+async function cold(
+  page: Page,
+  run: string,
+  query = '',
+  loaded?: (page: Page) => Promise<void>
+) {
   await signedOut(page, run, query, { resting: true })
+  await loaded?.(page)
   await tapPesos(page)
   await expect(who(page)).toHaveText(LINE)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
@@ -476,9 +535,12 @@ test('signed out, the bar rests as one row until the reader reaches for it', asy
   expect(atRest).toBeLessThanOrEqual(page.viewportSize()!.height / 8)
   expect((await passkey(page)).asked).toBe(0)
 
-  // Its link opens the bar on the article's tip, with focus on it.
+  // Its link opens the bar on the article's tip, with focus on it. The
+  // whole bar is pinned: no cap at a phone's own size.
   await openBar(page)
   await expect(rest(page)).toBeHidden()
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  await expect(bar(page)).not.toHaveAttribute('data-capped')
   await expect(tip(page)).toBeFocused()
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
   expect((await asks(page)).prepared).toBe(0)
@@ -882,59 +944,211 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
   await nothing()
 })
 
-// Where the open bar sits: past two thirds of the view it is in the page's
-// flow. A view as narrow as a phone at 200% page zoom is near that line, and
-// the font's width decides the side: there the place is asserted from the
-// rule and the bar's measured height, and at 200% text as a fixed answer too.
-for (const [name, width, height, size, flow] of [
-  ['a phone on its side at 200% text', 740, 360, '200%', true],
-  ['a phone at 200% page zoom', 195, 422, '100%', false],
-] as const)
-  test(`${name}: after a closed passkey the bar, its sentence and its button are in view`, async ({
-    page,
-  }, info) => {
-    await page.setViewportSize({ width, height })
-    await page.addInitScript((size) => {
-      addEventListener('DOMContentLoaded', () => {
-        document.documentElement.style.fontSize = size
-      })
-    }, size)
-    await cold(page, info.testId)
-    if (flow) await expect(bar(page)).toHaveAttribute('data-in-flow', '')
-    await expect
-      .poll(async () => {
-        const { inFlow, byRule } = await placing(page)
-        return inFlow === byRule
-      })
-      .toBe(true)
-    await tip(page).scrollIntoViewIfNeeded()
-    await page.waitForTimeout(500)
-    await tip(page).tap()
-    await expect.poll(async () => (await passkey(page)).asked).toBe(1)
-    await answer(page, 'cancelled')
-    await expect(who(page)).toHaveText(NOT_MADE)
-    // Longer than a move of the page takes.
-    await page.waitForTimeout(900)
-    // Every line of each, with nothing over it (the page's header is).
-    for (const part of [who(page), tip(page)]) {
-      await expect(part).toBeInViewport({ ratio: 1 })
-      expect(
-        await part.evaluate((el) => {
-          const words = document.createRange()
-          words.selectNodeContents(el)
-          return [...words.getClientRects()]
-            .filter((line) => line.width > 1 && line.height > 1)
-            .filter((line) => {
-              const top = document.elementFromPoint(
-                line.left + line.width / 2,
-                line.top + line.height / 2
-              )
-              return !top || !el.contains(top)
-            }).length
+/** Waits until the page and the bar hold still: the bar's box, the chosen
+ * line and the page's scroll read the same twice, 450 ms apart. A move of
+ * the page (a line brought above the bar, the bar put in the flow) has
+ * then ended, and so has the check of a smooth move (300 ms after it was
+ * asked, in LineEngine). Each read waits for two of the page's frames first, so still
+ * means still across frames: a page that draws no frame for a while is
+ * waited for, not read as still. */
+const heldStill = async (page: Page) => {
+  let last = ''
+  await expect
+    .poll(
+      async () => {
+        const now = await page.evaluate(async () => {
+          await new Promise((drawn) =>
+            requestAnimationFrame(() => requestAnimationFrame(drawn))
+          )
+          const box = document
+            .querySelector('.qt-read__dock')
+            ?.getBoundingClientRect()
+          const line = [
+            ...document.querySelectorAll('mark.qt-mark[data-state~="chosen"]'),
+          ].flatMap((mark) =>
+            [...mark.getClientRects()].map((row) => Math.round(row.top))
+          )
+          return JSON.stringify([
+            box && [Math.round(box.top), Math.round(box.height)],
+            line,
+            Math.round(scrollY),
+          ])
         })
-      ).toBe(0)
-    }
-  })
+        const same = now === last
+        last = now
+        return same
+      },
+      { intervals: [450] }
+    )
+    .toBe(true)
+}
+
+/** A classic scrollbar in the bar, 30 px wide, where the engine draws one
+ * so (the bar's own view is then that much narrower). */
+const CLASSIC_SCROLLBAR = '.qt-read__dock::-webkit-scrollbar { width: 30px; }'
+
+/** The key that walks the bar's controls: WebKit on macOS tabs to buttons
+ * and links with Alt+Tab, unless the system's keyboard navigation is on. */
+const tabTo = (browserName: string, back = false) =>
+  `${browserName === 'webkit' ? 'Alt+' : ''}${back ? 'Shift+' : ''}Tab`
+
+// Where the open bar sits: at 200% text on a phone on its side it is in
+// the page's flow. A view as narrow as a phone at 200% page zoom is near
+// the shares, and the font's width decides the side: there the place is
+// asserted from the rule and the bar's measured height, and at 200% text as
+// a fixed answer too. With larger text there, in the wide font (as wide on
+// every machine), the words of a closed passkey push the button's row past
+// the cap as the capped bar draws them: the bar is then in the flow, in view
+// with its words. In the usual font, and with a classic scrollbar, the
+// machine's font and engine decide which; the bar, its words and its button
+// are in view either way.
+for (const [name, width, height, size, flow, fonts, style, after] of [
+  [
+    'a phone on its side at 200% text',
+    740,
+    360,
+    '200%',
+    true,
+    [FONTS[0]],
+    '',
+    'flow',
+  ],
+  [
+    'a phone at 200% page zoom, 195 by 422',
+    195,
+    422,
+    '100%',
+    false,
+    FONTS,
+    '',
+    'either',
+  ],
+  [
+    'a phone at 200% page zoom, 201 by 357',
+    201,
+    357,
+    '100%',
+    false,
+    FONTS,
+    '',
+    'either',
+  ],
+  [
+    'a phone at 200% page zoom, 201 by 377',
+    201,
+    377,
+    '100%',
+    false,
+    FONTS,
+    '',
+    'either',
+  ],
+  [
+    'a phone at 200% page zoom and 137.5% text, 201 by 357',
+    201,
+    357,
+    '137.5%',
+    false,
+    [FONTS[0]],
+    '',
+    'either',
+  ],
+  [
+    'a phone at 200% page zoom and 137.5% text, 201 by 357',
+    201,
+    357,
+    '137.5%',
+    false,
+    [FONTS[1]],
+    '',
+    'flow',
+  ],
+  [
+    'a phone at 200% page zoom and 125% text with a classic scrollbar, 201 by 357',
+    201,
+    357,
+    '125%',
+    false,
+    [FONTS[0]],
+    CLASSIC_SCROLLBAR,
+    'either',
+  ],
+] as const)
+  for (const [font, wide] of fonts)
+    test(`${name}, in ${font}: after a closed passkey the bar, its sentence and its button are in view`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height })
+      await page.addInitScript(
+        ([size, style]) => {
+          addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = size
+            if (!style) return
+            const sheet = document.createElement('style')
+            sheet.textContent = style
+            document.head.append(sheet)
+          })
+        },
+        [size, style] as const
+      )
+      if (wide) await wideFromTheStart(page)
+      await cold(page, info.testId, '', async (page) => {
+        if (wide) await setInAWideFont(page)
+      })
+      if (flow) await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+      await expect.poll(() => placedByRule(page)).toBe('by the rule')
+      await tip(page).scrollIntoViewIfNeeded()
+      await heldStill(page)
+      // With larger text the bar is capped until the passkey's words.
+      if (after === 'flow' && !flow)
+        await expect(bar(page)).toHaveAttribute('data-capped')
+      await tip(page).tap()
+      await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+      // The reader reads on in the bar, to its foot, while the passkey is
+      // asked for (a bar with nothing more to show does not move).
+      await bar(page).evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+      })
+      await answer(page, 'cancelled')
+      await expect(who(page)).toHaveText(NOT_MADE)
+      await heldStill(page)
+      if (after === 'flow') {
+        await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+        await expect(bar(page)).not.toHaveAttribute('data-capped')
+      }
+      // In a capped bar the words take its width, with Keep and Share
+      // under them.
+      if ((await bar(page).getAttribute('data-capped')) !== null) {
+        const words = (await who(page).boundingBox())!
+        for (const name of ['Keep this line', 'Share']) {
+          const under = (await bar(page)
+            .getByRole('button', { name })
+            .boundingBox())!
+          expect(under.y, name).toBeGreaterThanOrEqual(
+            words.y + words.height - 0.5
+          )
+        }
+      }
+      // Every line of each, with nothing over it (the page's header is).
+      for (const part of [who(page), tip(page)]) {
+        await expect.poll(() => wholeInView(part)).toBe(true)
+        expect(
+          await part.evaluate((el) => {
+            const words = document.createRange()
+            words.selectNodeContents(el)
+            return [...words.getClientRects()]
+              .filter((line) => line.width > 1 && line.height > 1)
+              .filter((line) => {
+                const top = document.elementFromPoint(
+                  line.left + line.width / 2,
+                  line.top + line.height / 2
+                )
+                return !top || !el.contains(top)
+              }).length
+          })
+        ).toBe(0)
+      }
+    })
 
 /** Where the chosen line is, top to bottom, with the header's room (the
  * page's `scroll-padding-top`) and how many rows it takes. */
@@ -1077,11 +1291,13 @@ for (const [name, width, height, phrase, kept, style, wide] of [
     await tapLine(page, phrase)
     await expect(who(page)).toHaveText(LINE)
     await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
-    // Longer than the page takes to bring the line over the bar.
-    await page.waitForTimeout(900)
+    // Once the page has brought the line over the bar.
+    await heldStill(page)
     // Open: more of the view than at rest (half or more in a narrow one),
-    // still pinned at the foot of the view, with its button in view.
+    // still pinned at the foot of the view, with its button in view, and
+    // whole: no cap.
     await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    await expect(bar(page)).not.toHaveAttribute('data-capped')
     const barTop = await top()
     expect(height - barTop).toBeGreaterThan(atRest + 24)
     // On its side the bar keeps under half of the view, inset and all. A
@@ -1145,6 +1361,853 @@ for (const [name, width, height, phrase, kept, style, wide] of [
     }
   })
 
+/** The controls a keyboard reaches in the bar, in order, as their names. */
+const controls = (page: Page) =>
+  bar(page).evaluate((el) =>
+    [
+      ...el.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      ),
+    ]
+      .filter((part) => part.getClientRects().length > 0)
+      .filter((part) => getComputedStyle(part).visibility === 'visible')
+      .map(
+        (part) => part.textContent!.trim() || part.getAttribute('aria-label')!
+      )
+  )
+
+/** Whether a part of the bar is whole inside the bar's own view and the
+ * page's, to half a pixel: a scroll inside the bar stops at a whole pixel,
+ * and a bar drawn in a wide font may be a part of one taller. */
+const wholeInView = (part: Locator) =>
+  part.evaluate((el) => {
+    const view = el.closest('.qt-read__dock')!.getBoundingClientRect()
+    const box = el.getBoundingClientRect()
+    return (
+      box.height > 0 &&
+      box.top >= Math.max(0, view.top) - 0.5 &&
+      box.bottom <= Math.min(innerHeight, view.bottom) + 0.5
+    )
+  })
+
+/** Whether the focused element is whole inside the bar's own view and the
+ * page's, and where the page and the bar are scrolled. */
+const focusPlace = (page: Page) =>
+  page.evaluate(async () => {
+    // Once the frame after the focus is drawn.
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done))
+    )
+    const focused = document.activeElement as HTMLElement
+    const dock = document.querySelector('.qt-read__dock')!
+    const view = dock.getBoundingClientRect()
+    const box = focused.getBoundingClientRect()
+    return {
+      name: focused.textContent!.trim() || focused.getAttribute('aria-label'),
+      inBar: dock.contains(focused),
+      whole:
+        box.top >= view.top - 0.5 &&
+        box.bottom <= view.bottom + 0.5 &&
+        box.top >= 0 &&
+        box.bottom <= innerHeight + 0.5,
+      page: Math.round(scrollY),
+    }
+  })
+
+// Page Zoom 200% on a phone upright: a view 201 px wide, 357 high with its
+// bars shown and 377 with them put away (and 195 by 422, the view earlier
+// cases here used for it). The open bar is near two thirds of such a view,
+// and on
+// which side of it depends on the font. Either way it stays pinned: whole
+// where it fits, else no taller than leaves the article its room, the rest
+// of it scrolled inside. So nothing here asserts which.
+for (const [width, height] of [
+  [195, 422],
+  [201, 357],
+  [201, 377],
+] as const)
+  for (const [font, wide] of FONTS)
+    for (const [sentence, phrase] of [
+      ['a sentence', LINES.pesos],
+      ['a long sentence', LONGER],
+    ] as const)
+      test(`a phone at 200% page zoom, ${width} by ${height}, in ${font}, ${sentence} chosen: the bar stays pinned under it with the article's room over it, and every control is in reach`, async ({
+        page,
+        browserName,
+      }, info) => {
+        await page.setViewportSize({ width, height })
+        if (wide) await wideFromTheStart(page)
+        await signedOut(page, info.testId, '', { resting: true })
+        if (wide) await setInAWideFont(page)
+        const rem = await page.evaluate(() =>
+          parseFloat(getComputedStyle(document.documentElement).fontSize)
+        )
+        const top = () =>
+          bar(page).evaluate((el) => el.getBoundingClientRect().top)
+        // At rest: pinned, one row, placed and capped as its rule says.
+        await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+        await expect.poll(() => placedByRule(page)).toBe('by the rule')
+        await expect(rest(page)).toBeInViewport({ ratio: 1 })
+        expect(height - (await top())).toBeLessThan(height / 3)
+
+        // A chosen sentence opens it pinned at the foot of the view, never
+        // more than two thirds of it, with 8rem over it, its button whole
+        // in view and the sentence's start under the header.
+        await tapLine(page, phrase)
+        await expect(who(page)).toHaveText(LINE)
+        await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+        await heldStill(page)
+        await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+        await expect.poll(() => placedByRule(page)).toBe('by the rule')
+        const barTop = await top()
+        const placed = await bar(page).evaluate((el) => ({
+          bottom: Math.round(el.getBoundingClientRect().bottom),
+          height: el.getBoundingClientRect().height,
+          // The whole open bar, the part scrolled inside it too.
+          whole: el.scrollHeight,
+          cap: Number(el.getAttribute('data-capped') ?? Infinity),
+          sideways: el.scrollWidth - el.clientWidth,
+        }))
+        info.annotations.push({
+          type: 'open bar',
+          description: `${placed.whole} of ${height} px (${Math.round((placed.whole / height) * 100)}%), ${Number.isFinite(placed.cap) ? `capped at ${placed.cap}` : 'whole'}`,
+        })
+        expect(placed.bottom).toBe(height)
+        expect(placed.height).toBeLessThanOrEqual(placed.cap)
+        expect(placed.sideways).toBe(0)
+        expect(height - barTop).toBeLessThanOrEqual((height * 2) / 3 + 0.5)
+        expect(barTop).toBeGreaterThanOrEqual(8 * rem - 0.5)
+        await expect(tip(page)).toBeInViewport({ ratio: 1 })
+        const button = (await tip(page).boundingBox())!
+        expect(button.y).toBeGreaterThanOrEqual(barTop - 0.5)
+        expect(button.y + button.height).toBeLessThanOrEqual(height + 0.5)
+        const line = await chosenLine(page)
+        expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
+        expect(line.top).toBeLessThan(barTop)
+
+        // "Use a wallet" is in reach: in view, or a scroll inside the bar
+        // away, and the page stays where it is.
+        const wallet = bar(page).getByRole('button', { name: 'Use a wallet' })
+        const pageAt = await page.evaluate(() => Math.round(scrollY))
+        const more = await bar(page).evaluate(
+          (el) => el.scrollHeight - el.clientHeight
+        )
+        if (more > 0) {
+          await page.mouse.move(width / 2, height - 40)
+          await page.mouse.wheel(0, 600)
+          await expect
+            .poll(() =>
+              bar(page).evaluate((el) =>
+                Math.round(el.scrollHeight - el.clientHeight - el.scrollTop)
+              )
+            )
+            .toBeLessThanOrEqual(1)
+        }
+        expect(await page.evaluate(() => Math.round(scrollY))).toBe(pageAt)
+        await expect.poll(() => wholeInView(wallet)).toBe(true)
+        await expect(who(page)).toHaveText(LINE)
+
+        // Every control is reached by Tab, and each is whole in the bar's
+        // view and the page's when focused, back up as well.
+        const names = await controls(page)
+        expect(names).toEqual([
+          'Keep this line',
+          'Share',
+          'Tip Tomás $1',
+          'Terms',
+          'I have an account',
+          'Use a wallet',
+        ])
+        await bar(page).evaluate((el) => {
+          el.scrollTop = 0
+        })
+        await bar(page).getByRole('button', { name: names[0] }).focus()
+        const order = [...names, ...names.toReversed().slice(1)]
+        for (const [at, name] of order.entries()) {
+          if (at > 0)
+            await page.keyboard.press(tabTo(browserName, at >= names.length))
+          const place = await focusPlace(page)
+          expect({
+            name: place.name,
+            inBar: place.inBar,
+            whole: place.whole,
+          }).toEqual({
+            name,
+            inBar: true,
+            whole: true,
+          })
+          // A capped bar scrolls itself for focus, never the page.
+          if (more > 0) expect(place.page).toBe(pageAt)
+        }
+      })
+
+// A view so short that the capped bar is little taller than a control (320
+// by 256, a cap of 128 px): a control reached by Tab, forward or back, is
+// brought whole into the bar's view with only the home indicator's room
+// under it (read.css), and the page never moves for it.
+test('a short view, 320 by 256: every control reached by Tab in the capped bar is whole in its view, and the page holds still', async ({
+  page,
+  browserName,
+}, info) => {
+  await page.setViewportSize({ width: 320, height: 256 })
+  await signedOut(page, info.testId, '', { resting: true })
+  await tapLine(page, LINES.pesos)
+  await expect(who(page)).toHaveText(LINE)
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  const names = await controls(page)
+  expect(names).toContain('Tip Tomás $1')
+  const pageAt = await page.evaluate(() => {
+    document.querySelector('.qt-read__dock')!.scrollTop = 0
+    const at = scrollY
+    const moved = { far: 0 }
+    ;(window as { moved?: typeof moved }).moved = moved
+    addEventListener('scroll', () => {
+      moved.far = Math.max(moved.far, Math.abs(scrollY - at))
+    })
+    return Math.round(at)
+  })
+  await bar(page).getByRole('button', { name: names[0] }).focus()
+  const order = [...names, ...names.toReversed().slice(1)]
+  for (const [at, name] of order.entries()) {
+    if (at > 0)
+      await page.keyboard.press(tabTo(browserName, at >= names.length))
+    expect(await focusPlace(page)).toEqual({
+      name,
+      inBar: true,
+      whole: true,
+      page: pageAt,
+    })
+  }
+  // Not even for a frame between the keys.
+  expect(
+    await page.evaluate(
+      () => (window as { moved?: { far: number } }).moved!.far
+    )
+  ).toBe(0)
+})
+
+// During a first tip the capped bar keeps its height (its parts are only
+// unseen), so the reader may have scrolled it when the receipt comes. The
+// receipt stands over the bar from its top, in a bar that no longer
+// scrolls (read.css): its heading is whole in the bar's view all the same.
+for (const when of ['before the press', 'while the tip is sent'] as const)
+  test(`a phone at 200% page zoom, 201 by 357: the reader scrolls the capped bar ${when}, and the receipt's heading is whole in its view, the page held still`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 201, height: 357 })
+    // The bar's scroll at the moment the receipt is put in it. Observers
+    // are called in the order they were made, so this one, made before the
+    // page's own code, reads the scroll before the bar's own watch acts.
+    await page.addInitScript(() => {
+      const receiptAt: number[] = []
+      Object.assign(window, { receiptAt })
+      new MutationObserver((records) => {
+        for (const record of records)
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue
+            const receipts = node.matches('.qt-receipt')
+              ? [node]
+              : [...node.querySelectorAll('.qt-receipt')]
+            for (const part of receipts)
+              if (part.parentElement?.matches('.qt-read__dock'))
+                receiptAt.push(part.parentElement.scrollTop)
+          }
+      }).observe(document, { childList: true, subtree: true })
+    })
+    await cold(page, info.testId)
+    await heldStill(page)
+    await expect(bar(page)).toHaveAttribute('data-capped')
+    await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    // A turn of the wheel over the bar, as far as the room over its
+    // button's row allows: the bar scrolls, and the button stays whole in
+    // view.
+    let room = 0
+    const scrollBar = async () => {
+      const over = await bar(page).evaluate((el) => {
+        const view = el.getBoundingClientRect()
+        const row = el
+          .querySelector(':scope > .qt-read__dock-row')!
+          .getBoundingClientRect()
+        const top =
+          view.top + (parseFloat(getComputedStyle(el).paddingTop) || 0)
+        return {
+          room: Math.min(
+            row.top - top,
+            el.scrollHeight - el.clientHeight - el.scrollTop
+          ),
+          x: view.left + view.width / 2,
+          y: view.top + view.height / 2,
+        }
+      })
+      room = over.room
+      expect(room).toBeGreaterThan(8)
+      await page.mouse.move(over.x, over.y)
+      await page.mouse.wheel(0, Math.floor(room) - 4)
+      await expect
+        .poll(() => bar(page).evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0)
+      await heldStill(page)
+    }
+    const late = when === 'while the tip is sent'
+    if (!late) await scrollBar()
+    await expect.poll(() => wholeInView(tip(page))).toBe(true)
+    // The answer to the tip waits until it is let go.
+    if (late) await page.request.get(`/api/hold?run=${info.testId}`)
+    // A tap where the button is drawn: a tap on the locator could scroll
+    // the bar to it first.
+    const button = (await tip(page).boundingBox())!
+    await page.touchscreen.tap(
+      button.x + button.width / 2,
+      button.y + button.height / 2
+    )
+    await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+    await answer(page, 'make')
+    if (late) {
+      await expect
+        .poll(async () => (await sent(page, info.testId)).requests, {
+          timeout: 15_000,
+        })
+        .toBe(1)
+      await scrollBar()
+    }
+    const pageAt = await page.evaluate(() => Math.round(scrollY))
+    if (late) await page.request.get(`/api/release?run=${info.testId}`)
+    const heading = receipt(page).getByRole('heading')
+    await expect(heading).toHaveText('Sent $1 to Tomás Reyes', {
+      timeout: 15_000,
+    })
+    // Once the receipt has risen: read on its way up, its heading passes
+    // through the view.
+    await receipt(page).evaluate((el) =>
+      Promise.all(
+        el
+          .getAnimations({ subtree: true })
+          .filter(
+            (run) => run.effect?.getComputedTiming().iterations !== Infinity
+          )
+          .map((run) => run.finished.catch(() => undefined))
+      )
+    )
+    await heldStill(page)
+    // How far the heading stands under the receipt's top, and the bar's
+    // scroll as the receipt came: a scroll no greater than that would leave
+    // the heading whole even in a receipt drawn that far up.
+    const under = await heading.evaluate(
+      (el) =>
+        el.getBoundingClientRect().top -
+        el.closest('.qt-receipt')!.getBoundingClientRect().top
+    )
+    const at = await page.evaluate(
+      () => (window as unknown as { receiptAt: number[] }).receiptAt
+    )
+    info.annotations.push({
+      type: 'receipt scroll',
+      description: `scroll ${at.join(', ')} as the receipt came; heading ${under} px under its top; room ${room}`,
+    })
+    expect(at).toHaveLength(1)
+    expect(
+      at[0],
+      `the bar's scroll as the receipt came, over the heading's ${under} px under the receipt's top (room ${room})`
+    ).toBeGreaterThan(under)
+    expect({
+      heading: await wholeInView(heading),
+      page: await page.evaluate(() => Math.round(scrollY)),
+    }).toEqual({ heading: true, page: pageAt })
+  })
+
+// At 200% text on a phone the open bar is pinned and not capped. A Tab walk
+// through it moves focus only: WebKit once moved the page at each key, for
+// a control with a negative scroll margin.
+for (const [width, height] of [
+  [390, 844],
+  [320, 568],
+] as const)
+  test(`at 200% text on a phone, ${width} by ${height}: a Tab walk forward and back through the open bar leaves the page where it was`, async ({
+    page,
+    browserName,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    await cold(page, info.testId)
+    await heldStill(page)
+    await expect(bar(page)).not.toHaveAttribute('data-capped')
+    await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+    const names = await controls(page)
+    expect(names.length).toBeGreaterThan(3)
+    const pageAt = await page.evaluate(() => scrollY)
+    await bar(page)
+      .locator(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+      .filter({ visible: true })
+      .first()
+      .focus()
+    const order = [...names, ...names.toReversed().slice(1)]
+    // Every step is read, then all are compared at once.
+    const walk = []
+    for (const [at] of order.entries()) {
+      if (at > 0)
+        await page.keyboard.press(tabTo(browserName, at >= names.length))
+      walk.push(
+        await page.evaluate(async () => {
+          // Once a move the key started would have run.
+          await new Promise((done) => setTimeout(done, 200))
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          )
+          const focused = document.activeElement as HTMLElement
+          return {
+            name:
+              focused.textContent!.trim() || focused.getAttribute('aria-label'),
+            page: scrollY,
+          }
+        })
+      )
+    }
+    expect(walk.map((step) => step.name)).toEqual(order)
+    expect(walk.map((step) => step.page)).toEqual(order.map(() => pageAt))
+  })
+
+// After a first tip the receipt stands over a capped bar that keeps its height
+// under it, so the bar could still be scrolled. Tab and Shift+Tab over the
+// receipt's controls scroll the receipt in its own box: each control is
+// whole in it, the bar under it stays at its top, and the page stays.
+test('a phone at 200% page zoom, 320 by 256: after a first tip, Tab and Shift+Tab over the receipt over the capped bar bring each control whole into it, and neither the bar nor the page moves', async ({
+  page,
+  browserName,
+}, info) => {
+  await page.setViewportSize({ width: 320, height: 256 })
+  await cold(page, info.testId)
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  await expect.poll(() => wholeInView(tip(page))).toBe(true)
+  // A tap where the button is drawn: a tap on the locator could scroll the
+  // bar to it first.
+  const button = (await tip(page).boundingBox())!
+  await page.touchscreen.tap(
+    button.x + button.width / 2,
+    button.y + button.height / 2
+  )
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+  // Once the receipt has risen.
+  await receipt(page).evaluate((el) =>
+    Promise.all(
+      el
+        .getAnimations({ subtree: true })
+        .filter(
+          (run) => run.effect?.getComputedTiming().iterations !== Infinity
+        )
+        .map((run) => run.finished.catch(() => undefined))
+    )
+  )
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  // The bar under the receipt has room to scroll: a walk that kept it still
+  // proves something only then.
+  expect(
+    await bar(page).evaluate((el) => el.scrollHeight - el.clientHeight)
+  ).toBeGreaterThan(0)
+  const controls = receipt(page)
+    .locator('a[href], button')
+    .filter({ visible: true })
+  const names = await controls.evaluateAll((els) =>
+    els.map((el) => (el as HTMLElement).innerText.trim())
+  )
+  expect(names.length).toBeGreaterThan(1)
+  const pageAt = await page.evaluate(() => Math.round(scrollY))
+  await controls.first().focus()
+  const order = [...names, ...names.toReversed().slice(1)]
+  // Every step is read, then all are compared at once, so a failure shows
+  // where the bar and the receipt were at each control.
+  const places = []
+  for (const [at] of order.entries()) {
+    if (at > 0)
+      await page.keyboard.press(tabTo(browserName, at >= names.length))
+    const place = await page.evaluate(async () => {
+      // Once the frame after the key is drawn.
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done))
+      )
+      const focused = document.activeElement as HTMLElement
+      const dock = document.querySelector<HTMLElement>('.qt-read__dock')!
+      const stands = dock.querySelector(':scope > .qt-receipt')!
+      const view = stands.getBoundingClientRect()
+      const box = focused.getBoundingClientRect()
+      return {
+        name: focused.innerText.trim(),
+        whole:
+          stands.contains(focused) &&
+          box.top >= Math.max(0, view.top) - 0.5 &&
+          box.bottom <= Math.min(innerHeight, view.bottom) + 0.5,
+        bar: dock.scrollTop,
+        // The receipt's top against the bar's top, inside its edge.
+        top: Math.round(
+          view.top - (dock.getBoundingClientRect().top + dock.clientTop)
+        ),
+        page: Math.round(scrollY),
+      }
+    })
+    places.push(place)
+  }
+  info.annotations.push({
+    type: 'receipt walk',
+    description: places
+      .map((place) => `${place.name}: bar ${place.bar}, top ${place.top}`)
+      .join('; '),
+  })
+  expect(places).toEqual(
+    order.map((name) => ({ name, whole: true, bar: 0, top: 0, page: pageAt }))
+  )
+})
+
+// A newcomer's first tip, from the capped bar: its receipt rises over the bar,
+// and the reader's session is found under it (the bar no longer rests).
+const firstTipReceipt = async (page: Page, run: string) => {
+  await cold(page, run)
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  await expect.poll(() => wholeInView(tip(page))).toBe(true)
+  // A tap where the button is drawn: a tap on the locator could scroll the
+  // bar to it first.
+  const button = (await tip(page).boundingBox())!
+  await page.touchscreen.tap(
+    button.x + button.width / 2,
+    button.y + button.height / 2
+  )
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  const heading = receipt(page).getByRole('heading')
+  await expect(heading).toHaveText('Sent $1 to Tomás Reyes', {
+    timeout: 15_000,
+  })
+  // Once the receipt has risen.
+  await receipt(page).evaluate((el) =>
+    Promise.all(
+      el
+        .getAnimations({ subtree: true })
+        .filter(
+          (run) => run.effect?.getComputedTiming().iterations !== Infinity
+        )
+        .map((run) => run.finished.catch(() => undefined))
+    )
+  )
+  await heldStill(page)
+  await expect(bar(page)).not.toHaveAttribute('data-rests')
+  return heading
+}
+
+/** Where the bar is, and the receipt's heading, as the page shows them. */
+const barPlace = (page: Page) =>
+  bar(page).evaluate((el) => ({
+    capped: el.getAttribute('data-capped'),
+    inFlow: el.hasAttribute('data-in-flow'),
+    top: Math.round(el.getBoundingClientRect().top),
+    height: Math.round(el.getBoundingClientRect().height),
+    page: Math.round(scrollY),
+    view: `${innerWidth} by ${innerHeight}`,
+  }))
+
+/** The focused element: whether it is in the bar, in the receipt's row,
+ * and whole in the page's view (and in the bar's own, when in the bar). */
+const focusedPlace = (page: Page) =>
+  page.evaluate(async () => {
+    await new Promise((drawn) =>
+      requestAnimationFrame(() => requestAnimationFrame(drawn))
+    )
+    const focused = document.activeElement as HTMLElement
+    const dock = document.querySelector('.qt-read__dock')!
+    const box = focused.getBoundingClientRect()
+    const inBar = dock.contains(focused)
+    const view = inBar
+      ? dock.getBoundingClientRect()
+      : { top: 0, bottom: innerHeight }
+    return {
+      focus: focused.tagName.toLowerCase(),
+      inBar,
+      inRow: focused.closest('.qt-tipped') !== null,
+      top: Math.round(box.top),
+      bottom: Math.round(box.bottom),
+      whole:
+        box.height > 0 &&
+        box.top >= Math.max(0, view.top) - 0.5 &&
+        box.bottom <= Math.min(innerHeight, view.bottom) + 0.5,
+      page: Math.round(scrollY),
+    }
+  })
+
+// The session found under the receipt is no new view: the bar stays pinned and
+// capped, and nothing in it moves, until the reader puts the receipt away. A
+// keyboard reader who puts it away with Escape has focus on its row: the bar
+// stays where it is until focus leaves it, then it is placed as for any
+// signed-in reader.
+for (const [width, height] of [
+  [201, 357],
+  [320, 256],
+] as const)
+  test(`a phone at 200% page zoom, ${width} by ${height}: the session found under the first receipt leaves the capped bar pinned; Escape puts the receipt away with focus on its row, whole in view, and the bar stays capped until Shift+Tab takes focus out of it`, async ({
+    page,
+    browserName,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    const heading = await firstTipReceipt(page, info.testId)
+    const standing = await barPlace(page)
+    info.annotations.push({
+      type: 'receipt stands',
+      description: JSON.stringify(standing),
+    })
+    expect({
+      capped: standing.capped !== null,
+      inFlow: standing.inFlow,
+      heading: await wholeInView(heading),
+    }).toEqual({ capped: true, inFlow: false, heading: true })
+    // The receipt's title takes focus when the press was made from the bar
+    // (DockReceipt); a tap does not focus a button in every browser.
+    await heading.focus()
+    const pageAt = await page.evaluate(() => Math.round(scrollY))
+    await page.keyboard.press('Escape')
+    await expect(bar(page).locator('.qt-tipped')).toBeAttached()
+    await heldStill(page)
+    const folded = await focusedPlace(page)
+    const foldedBar = await barPlace(page)
+    const steps = []
+    let out = folded
+    for (let step = 0; step < 30 && out.inBar; step++) {
+      await page.keyboard.press(tabTo(browserName, true))
+      out = await focusedPlace(page)
+      steps.push(out.focus)
+    }
+    await heldStill(page)
+    out = await focusedPlace(page)
+    const outBar = await barPlace(page)
+    info.annotations.push({
+      type: 'receipt leaves',
+      description: JSON.stringify({
+        folded,
+        bar: foldedBar,
+        steps: steps.length,
+        out,
+        outBar,
+      }),
+    })
+    expect({
+      page: folded.page,
+      row: folded.inRow,
+      whole: folded.whole,
+      capped: foldedBar.capped !== null,
+      inFlow: foldedBar.inFlow,
+    }).toEqual({
+      page: pageAt,
+      row: true,
+      whole: true,
+      capped: true,
+      inFlow: false,
+    })
+    expect({
+      inBar: out.inBar,
+      whole: out.whole,
+      inFlow: outBar.inFlow,
+    }).toEqual({ inBar: false, whole: true, inFlow: true })
+  })
+
+// A touch reader reads on: a scroll past the fold distance puts the receipt
+// away, and the bar is placed at once, giving the article its room back. The
+// page moves only by the reader's scroll. (The scroll is a wheel after the
+// tap: the last input is still a pointer, and WebKit in Playwright has no
+// touch scroll.)
+test('a phone at 200% page zoom, 201 by 357: a touch reader scrolls on past the first receipt, which goes away, and the bar is placed in the flow at once, the page moved only by the scroll', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 201, height: 357 })
+  await firstTipReceipt(page, info.testId)
+  const standing = await barPlace(page)
+  expect({ capped: standing.capped !== null, inFlow: standing.inFlow }).toEqual(
+    { capped: true, inFlow: false }
+  )
+  const from = await page.evaluate(() => Math.round(scrollY))
+  // Over the article, above the bar.
+  const delta = 240
+  await page.mouse.move(100, 40)
+  await page.mouse.wheel(0, delta)
+  await expect(bar(page).locator('.qt-tipped')).toBeAttached()
+  await heldStill(page)
+  const after = await barPlace(page)
+  const moved = after.page - from
+  info.annotations.push({
+    type: 'receipt read on',
+    description: JSON.stringify({ from, delta, moved, bar: after }),
+  })
+  expect({
+    inFlow: after.inFlow,
+    capped: after.capped,
+    byScroll: moved >= 96 && moved <= delta,
+  }).toEqual({ inFlow: true, capped: null, byScroll: true })
+})
+
+// A rotation is a new view: under the receipt the bar gets the cap of that
+// view, and the receipt's heading is whole in it.
+test("a phone at 200% page zoom, 201 by 357, turned on its side and back with the first receipt over the capped bar: each view caps the bar, and the receipt's heading is whole in it", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 201, height: 357 })
+  const heading = await firstTipReceipt(page, info.testId)
+  const places = []
+  for (const [width, height] of [
+    [357, 201],
+    [201, 357],
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await heldStill(page)
+    places.push({
+      ...(await barPlace(page)),
+      heading: await wholeInView(heading),
+    })
+  }
+  info.annotations.push({
+    type: 'receipt turned',
+    description: JSON.stringify(places),
+  })
+  expect(
+    places.map((place) => ({
+      capped: place.capped !== null,
+      inFlow: place.inFlow,
+      heading: place.heading,
+    }))
+  ).toEqual([
+    { capped: true, inFlow: false, heading: true },
+    { capped: true, inFlow: false, heading: true },
+  ])
+})
+
+// Focus that comes into a capped bar scrolls the bar and leaves the page where
+// it is (read.css): the chosen line, brought above a capped bar at once, stays
+// there, and a scroll of the page already under way goes on to its end.
+for (const motion of ['no-preference', 'reduce'] as const)
+  test(`a phone at 200% page zoom, 201 by 357, ${motion === 'reduce' ? 'with less motion asked for' : 'with motion'}: focus and a Tab in the bar while the chosen line is still being brought above it leave the line above the bar`, async ({
+    page,
+    browserName,
+  }, info) => {
+    // Over a capped bar the line comes at once, with motion or without: its
+    // move and the focus may fall in one frame.
+    await page.emulateMedia({ reducedMotion: motion })
+    await page.setViewportSize({ width: 201, height: 357 })
+    await signedOut(page, info.testId, '', { resting: true })
+    await tapLine(page, LINES.pesos)
+    // At once: before the line is brought above the bar, or in its frame.
+    await bar(page).getByRole('button', { name: 'Keep this line' }).focus()
+    await page.keyboard.press(tabTo(browserName))
+    await expect(bar(page).getByRole('button', { name: 'Share' })).toBeFocused()
+    await heldStill(page)
+    await expect(bar(page)).toHaveAttribute('data-capped')
+    await expect.poll(() => placedByRule(page)).toBe('by the rule')
+    const barTop = await bar(page).evaluate(
+      (el) => el.getBoundingClientRect().top
+    )
+    const line = await chosenLine(page)
+    expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
+    expect(line.bottom).toBeLessThanOrEqual(barTop)
+  })
+
+test('a phone at 200% page zoom, 201 by 357: focus in the bar during a scroll of the page leaves the scroll to its end', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 201, height: 357 })
+  await signedOut(page, info.testId, '', { resting: true })
+  await tapLine(page, LINES.pesos)
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  const start = await page.evaluate(() => Math.round(scrollY))
+  // A scroll of the page under way (as a fling's), a few frames in.
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        window.scrollBy({ top: 600, behavior: 'smooth' })
+        let frames = 3
+        const next = () => (--frames ? requestAnimationFrame(next) : done(null))
+        requestAnimationFrame(next)
+      })
+  )
+  expect(await page.evaluate(() => Math.round(scrollY))).toBeGreaterThan(start)
+  await bar(page).getByRole('button', { name: 'Keep this line' }).focus()
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  expect(await page.evaluate(() => Math.round(scrollY))).toBe(start + 600)
+})
+
+// The writer's page has the same bar, with no line to choose and its note
+// under the button. It never rests there, so it is never capped (a cap is
+// for a bar that rests): at 200% page zoom it is open in the page's flow, as
+// its rule says, with its button and its note whole in view when reached.
+test('a phone at 200% page zoom, 201 by 357: on the writer’s page the bar is placed by its rule, in the flow, with its button and its note whole in view', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 201, height: 357 })
+  await page.goto(
+    `${ARTICLE_PATH}?run=${info.testId}&pay=signed-out&offer=high&cold=1&page=writer`
+  )
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Tomás Reyes' })
+  ).toBeVisible()
+  await networkQuiet(page)
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(rest(page)).toBeHidden()
+  await heldStill(page)
+  await expect(bar(page)).not.toHaveAttribute('data-rests')
+  await expect(bar(page)).not.toHaveAttribute('data-capped')
+  await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+  await expect.poll(() => placedByRule(page)).toBe('by the rule')
+  await tip(page).scrollIntoViewIfNeeded()
+  await expect(tip(page)).toBeInViewport({ ratio: 1 })
+  const note = bar(page).getByText('Goes to')
+  await note.scrollIntoViewIfNeeded()
+  await expect.poll(() => wholeInView(note)).toBe(true)
+})
+
+// Page Zoom 200% on a phone on its side: a view 406 by 146, with its
+// insets. Even the bar's first rows leave the article no room there, so
+// the bar sits open in the page's flow, at rest and with a line chosen.
+for (const [font, wide] of FONTS)
+  test(`a phone on its side at 200% page zoom, in ${font}: the bar is open in the flow, with no cap`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 406, height: 146 })
+    await page.addInitScript((css) => {
+      addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style')
+        style.textContent = css
+        document.head.append(style)
+      })
+    }, SIDEWAYS_INSETS)
+    if (wide) await wideFromTheStart(page)
+    await signedOut(page, info.testId, '', { resting: true })
+    if (wide) await setInAWideFont(page)
+    await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+    await expect(bar(page)).not.toHaveAttribute('data-capped')
+    await expect.poll(() => placedByRule(page)).toBe('by the rule')
+    await expect(rest(page)).toBeHidden()
+    await tapLine(page, LINES.pesos)
+    await expect(who(page)).toHaveText(LINE)
+    await heldStill(page)
+    await expect(bar(page)).toHaveAttribute('data-in-flow', '')
+    await expect(bar(page)).not.toHaveAttribute('data-capped')
+    await expect.poll(() => placedByRule(page)).toBe('by the rule')
+    const line = await chosenLine(page)
+    expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
+  })
+
 test('at 200% text on a narrow phone the resting row keeps its link inside the bar', async ({
   page,
 }, info) => {
@@ -1188,7 +2251,7 @@ test('a view too short for the bar on a phone on its side: the bar is open in th
   await expect(rest(page)).toBeHidden()
   await tapPesos(page)
   await expect(who(page)).toHaveText(LINE)
-  await page.waitForTimeout(900)
+  await heldStill(page)
   await expect(bar(page)).toHaveAttribute('data-in-flow', '')
   // Nothing covers the line: it is where the reader tapped it.
   const line = await chosenLine(page)

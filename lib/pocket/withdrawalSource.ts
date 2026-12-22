@@ -58,6 +58,15 @@ function useLiveWithdrawal(earnings: EarningsView) {
       return expectedUserId ? mutate({ expectedUserId, address }) : null
     },
     walletAddress: identity?.writerAddress,
+    walletNow() {
+      if (client.retired) return undefined
+      try {
+        return client.watchQuery(api.earnings.mine, {}).localQueryResult()
+          ?.writerAddress
+      } catch {
+        return undefined
+      }
+    },
     earnings,
     formatToken: formatTokenAmount,
   })

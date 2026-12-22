@@ -13,6 +13,7 @@ import {
 } from '../../convex/lib/chain/ids'
 import type { ArticleUpload } from '../../lib/arweave/articleUpload'
 import vectorsFile from '../../contracts/shared/test-vectors.json'
+import { publishDraft } from './publishDraft'
 
 // No network: the Turbo upload is replaced by a recorder.
 const uploads = vi.hoisted(() => [] as ArticleUpload[])
@@ -117,7 +118,7 @@ test.each(vectorsFile.canonical_articles.cases)(
 test('publish records content_hash over the canonical article bytes', async () => {
   const { t, author, authorId, id } = await setup()
   // Arweave disabled: Convex still computes the same bytes for registration.
-  const result = await author.mutation(api.articles.publishArticle, { id })
+  const result = await publishDraft(author, id)
 
   const hash = await expectedHash(id, authorId)
   expect(result).toMatchObject({ contentHash: hash, contentVersion: 1 })
@@ -144,7 +145,7 @@ test('the Arweave body is the canonical bytes and hashes to contentHash', async 
   vi.stubEnv('ARWEAVE_ENABLED', 'true')
   vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')
   const { t, author, authorId, id } = await setup()
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id, { permanentCopy: true })
   // Run the upload that publish scheduled, once. The verification it
   // schedules later is not run.
   vi.runOnlyPendingTimers()
@@ -206,12 +207,11 @@ test('an article published before keeps its stored hash and is not re-uploaded',
 
 test('republishing changed content moves to the next content version', async () => {
   const { t, author, authorId, id } = await setup()
-  await t.run((ctx) => ctx.db.patch(id, { arweaveStatus: 'verified' }))
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id)
 
   // Same bytes after a return to draft: same version and hash.
   await t.run((ctx) => ctx.db.patch(id, { published: false }))
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id)
   let row = await t.run((ctx) => ctx.db.get(id))
   expect(row).toMatchObject({
     contentVersion: 1,
@@ -222,7 +222,7 @@ test('republishing changed content moves to the next content version', async () 
   await t.run((ctx) =>
     ctx.db.patch(id, { published: false, title: 'Anchored words, again' })
   )
-  await author.mutation(api.articles.publishArticle, { id })
+  await publishDraft(author, id)
   row = await t.run((ctx) => ctx.db.get(id))
   expect(row?.contentVersion).toBe(2)
   expect(row?.contentHash).toBe(

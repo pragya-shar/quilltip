@@ -32,6 +32,31 @@ export function countsAsGiven(g: {
   return g.status !== 'failed' || g.closedUnknownAt !== undefined
 }
 
+// Default fee budget: 50 signed grants per day. Bound the read even on
+// days with many unsigned failures or credits that cost nothing to send.
+export const REFILL_DAY_ROWS = 1000
+
+/** All readers' refills together may use a quarter of the UTC day's
+ * principal. Include open reservations and unknown closes. Never authorize
+ * from a partial sum. This indexed read and the insert share a mutation. */
+export async function refillBudgetAllows(
+  ctx: QueryCtx,
+  day: string,
+  amount: bigint,
+  budget: bigint
+): Promise<boolean> {
+  const rows = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_day_status', (q) => q.eq('day', day))
+    .take(REFILL_DAY_ROWS + 1)
+  if (rows.length > REFILL_DAY_ROWS) return false
+  let used = amount
+  for (const g of rows) {
+    if (g.kind === 'gift' && countsAsGiven(g)) used += BigInt(g.amount)
+  }
+  return used <= budget / BigInt(4)
+}
+
 /**
  * A first grant that opened the reader's practice money: sent, or closed as
  * unknown and then proven by the Tab (`startProvenAt`). A first grant closed

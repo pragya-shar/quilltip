@@ -4,7 +4,7 @@ import { QUICK_TIPS_KEY_REFUSED } from './words'
  * The server's refusals of a balance request, in the reader's words. The
  * server's own message is never shown: it names the ledger, the tab and the
  * contract, which readers never see. Each sentence says what to do; the
- * failure view adds "Nothing was sent."
+ * failure view adds "No money was sent."
  */
 const REFUSAL_WORDS: Record<string, string> = {
   // The indexer is behind, missing or reset.
@@ -12,6 +12,8 @@ const REFUSAL_WORDS: Record<string, string> = {
     'Quilltip is catching up with Stellar testnet. Try again in a minute.',
   TAB_ACCOUNT_OTHER_USER:
     'This wallet’s balance belongs to another Quilltip account.',
+  TAB_READER_CHANGED:
+    'Your account or its linked wallet has changed. Open your balance again.',
   TAB_READER_UNVERIFIED: 'Link your wallet to your Quilltip account first.',
   TAB_KEY_UNKNOWN:
     'Quilltip does not list this approval yet. Try again in a minute.',

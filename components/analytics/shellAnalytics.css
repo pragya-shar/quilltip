@@ -1,0 +1,43 @@
+/*
+ * Quiet in-flow analytics consent block for the main application shell.
+ * Imported only by components/analytics/ShellAnalyticsConsent.tsx so it loads
+ * exclusively with that late chunk and adds zero CSS bytes when analytics is
+ * off or before hydration. Tokens only.
+ */
+@layer base, components, surfaces;
+
+@layer components {
+  .qt-analytics-consent {
+    width: 100%;
+    max-width: calc(var(--qt-measure) + 2 * var(--qt-gutter-read));
+    margin-block: var(--qt-space-10) var(--qt-space-4);
+    margin-inline: auto;
+    padding: var(--qt-space-5);
+    border: 1px solid var(--qt-line);
+    border-radius: var(--qt-radius-card);
+    background: var(--qt-surface);
+    color: var(--qt-ink);
+  }
+  .qt-analytics-consent__title {
+    margin: 0 0 var(--qt-space-2);
+  }
+  .qt-analytics-consent__body,
+  .qt-analytics-consent__status {
+    margin: 0;
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    text-wrap: pretty;
+  }
+  .qt-analytics-consent__status:focus-visible {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: var(--qt-focus-offset);
+    border-radius: var(--qt-radius-tag);
+  }
+  .qt-analytics-consent__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--qt-space-3);
+    margin-block-start: var(--qt-space-4);
+  }
+}

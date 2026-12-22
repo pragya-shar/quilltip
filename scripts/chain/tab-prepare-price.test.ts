@@ -28,6 +28,7 @@ import {
   modules,
   prepare,
   seed,
+  submit,
   withTabEnv,
 } from './tab-kit'
 
@@ -75,6 +76,8 @@ describe('the session’s price and the prepare’s price', () => {
         expect(named).toBe(centsToBaseUnits(cents, pressed.usd))
         expect(named >= minAmountFor(cents, pressed.usd)).toBe(true)
         expect(named <= maxAmountFor(cents, pressed.usd)).toBe(true)
+        // Complete this choice before asking for it again at another price.
+        await submit(t, s, prepared)
       }
     }
   })

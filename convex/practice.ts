@@ -12,7 +12,7 @@
  *   (its registration, or a sign-in with it) in the last ten minutes, and
  *   records that passkey's credential id with the grant. It is refused
  *   while the Tab's settlement is off (`settlement_off`).
- * - `grantDaily` (signed in, once a day after the first): `grant_gift` adds
+ * - `grantDaily` (signed in, within the daily caps): `grant_gift` adds
  *   the gift and raises the newest live granted key's cap by it, so there is
  *   no new approval; with no live granted key it registers the device key
  *   the browser presents as a new granted key.
@@ -29,7 +29,7 @@
  * - `checkReadiness` (internal, cron): the treasury's readiness check.
  *
  * Order: sign-in, the testnet guard, `PRACTICE_GRANTS_ENABLED`, the price,
- * the limits (`practiceStore.reserve`: once a day per account, a daily
+ * the limits (`practiceStore.reserve`: reader and refill caps, a daily
  * treasury budget, a daily fee budget, a per-user window), and only then
  * the network: the
  * latest ledger (for a new key's life), readiness, the treasury key for
@@ -61,7 +61,7 @@ import {
 import { Buffer } from 'buffer'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
-import type { PreparedTabTip } from './lib/chain/tabLedger'
+import { validRequestId, type PreparedTabTip } from './lib/chain/tabLedger'
 import { parseTipFields } from './lib/chain/tipArgs'
 import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
@@ -95,6 +95,8 @@ import {
   practiceConfig,
   type EnvLike,
 } from './lib/practiceConfig'
+import type { CallerGate } from './lib/passkey/callerGate'
+import { firstGate } from './lib/practiceConnection'
 import { tokensFor } from './lib/practiceTokens'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
 import { NotQueued, READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
@@ -114,6 +116,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_NOT_READY',
   'PRACTICE_EMPTY',
   'PRACTICE_BUSY',
+  'PRACTICE_CONNECTION_LIMIT',
   'PRACTICE_TODAY_USED',
   'PRACTICE_ALREADY_STARTED',
   'PRACTICE_NOT_STARTED',
@@ -144,13 +147,15 @@ export { GRANT_FEE_CAP, practiceConfig }
 
 type Config = ReturnType<typeof practiceConfig>
 
-type PracticeErrorData = { code: string; message: string }
+type PracticeErrorData = { code: string; message: string; resetAt?: number }
 
 /** Refusals of ours whose sentences were written for the client. */
 const CLIENT_CODES = new Set([
   'NOT_SIGNED_IN',
+  'PRACTICE_REFILL_CHANGED',
   'PRACTICE_PAUSED',
   'PRACTICE_BUSY',
+  'PRACTICE_CONNECTION_LIMIT',
   'PRACTICE_TODAY_USED',
   'PRACTICE_ALREADY_STARTED',
   'PRACTICE_NOT_STARTED',
@@ -195,6 +200,11 @@ function toPracticeError(
       error instanceof ConvexError
         ? (error.data as PracticeErrorData).message
         : (error as Error).message
+    if (code === 'PRACTICE_CONNECTION_LIMIT' && error instanceof ConvexError) {
+      const { resetAt } = error.data as PracticeErrorData
+      if (typeof resetAt === 'number')
+        return new ConvexError({ code, message, resetAt })
+    }
     return new ConvexError({ code, message })
   }
   if (code && !code.startsWith('SPONSOR_')) {
@@ -268,6 +278,8 @@ type Readiness = {
   failed: string[]
   warnings: string[]
   fingerprint: string
+  /** The Tab's own limits, for the refill offer (`practiceStore.refillOffer`). */
+  grantLimits?: { dailyCap: string; readerCap: string; keyCap: string }
 }
 
 /**
@@ -519,6 +531,7 @@ async function checkTreasury(
   } catch {
     failed.push('config_unreadable')
   }
+  let grantLimits: Readiness['grantLimits']
   try {
     // The Tab's grant limits, set by its admin: with none set every grant
     // is refused, and a limit below the gift refuses every gift.
@@ -550,12 +563,21 @@ async function checkTreasury(
         : null
       if (!limits || limits.daily_cap === undefined) {
         failed.push('grant_limits_unset')
-      } else if (price) {
-        const gift = tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
-        const least = [limits.daily_cap, limits.reader_cap, limits.key_cap]
-          .map((x) => BigInt(String(x ?? 0)))
-          .reduce((a, b) => (b < a ? b : a))
-        if (least < gift) failed.push('grant_limits_below_gift')
+      } else {
+        const caps = [limits.daily_cap, limits.reader_cap, limits.key_cap].map(
+          (x) => BigInt(String(x ?? 0))
+        )
+        const [dailyCap, readerCap, keyCap] = caps.map(String)
+        grantLimits = {
+          dailyCap: dailyCap!,
+          readerCap: readerCap!,
+          keyCap: keyCap!,
+        }
+        if (price) {
+          const gift = tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
+          const least = caps.reduce((a, b) => (b < a ? b : a))
+          if (least < gift) failed.push('grant_limits_below_gift')
+        }
       }
     }
   } catch {
@@ -582,7 +604,13 @@ async function checkTreasury(
   }
   const last = await ctx.runQuery(internal.practiceStore.lastGoodGrant, {})
   if (last === null) warnings.push('no_confirmed_grant_yet')
-  return { ready: failed.length === 0, failed, warnings, fingerprint: fp }
+  return {
+    ready: failed.length === 0,
+    failed,
+    warnings,
+    fingerprint: fp,
+    ...(grantLimits ? { grantLimits } : {}),
+  }
 }
 
 async function runCheck(
@@ -682,6 +710,10 @@ export const checkReadiness = internalAction({
 type GrantArgs =
   | {
       kind: 'session'
+      gate?: CallerGate
+      requestId?: string
+      /** Only the hold's scheduled retry can continue without a page. */
+      retryHoldId?: Id<'firstTipHolds'>
       devicePublicKey: string
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
@@ -692,6 +724,7 @@ type GrantArgs =
     }
   | {
       kind: 'gift'
+      refillFor?: string
       devicePublicKey?: string
       /** For a gift that comes with a new key (`reserve`). */
       sessionId: Id<'authSessions'> | null
@@ -1189,6 +1222,14 @@ async function grantSteps(
   const reserved = await ctx.runMutation(internal.practiceStore.reserve, {
     userId,
     kind: g.kind,
+    ...(g.kind === 'session' && g.gate ? { gate: g.gate } : {}),
+    ...(g.kind === 'session' && g.requestId ? { requestId: g.requestId } : {}),
+    ...(g.kind === 'session' && g.retryHoldId
+      ? { retryHoldId: g.retryHoldId }
+      : {}),
+    ...(g.kind === 'gift' && g.refillFor !== undefined
+      ? { refillFor: g.refillFor }
+      : {}),
     cents: g.kind === 'key' ? 0 : cfg.giftCents,
     marginPct: cfg.marginPct,
     minGrantStroops: cfg.minGrantStroops.toString(),
@@ -1240,28 +1281,27 @@ async function grantSteps(
           : 'This renewal could not be checked. Try again.',
     })
   }
-  const { grantId, reader, raiseKeyId, newKey, deployed } = reserved
-  if (g.kind === 'session') noteStage('grant_reserved')
-  const amount = BigInt(reserved.amount)
-  // A daily grant whose tokens are already there sends nothing: only its
-  // cents count. It raises a live key, so its account is deployed.
-  if (g.kind === 'gift' && amount === BigInt(0) && raiseKeyId !== null) {
-    await ctx.runMutation(internal.practiceStore.finish, {
-      grantId,
-      noSend: true,
-      keyId: raiseKeyId,
-      now: Date.now(),
-    })
+  // A whole gift was already available, or the reservation credited its
+  // cents atomically because the existing tokens covered them.
+  if (
+    'alreadyFull' in reserved ||
+    (g.kind === 'gift' &&
+      reserved.amount === '0' &&
+      reserved.raiseKeyId !== null)
+  ) {
     return {
       txHash: '',
       ledger: 0,
       amount: '0',
-      keyId: raiseKeyId,
+      keyId: 'alreadyFull' in reserved ? null : reserved.raiseKeyId,
       spendLimit: null,
       validUntil: null,
       ready: true,
     }
   }
+  const { grantId, reader, raiseKeyId, newKey, deployed } = reserved
+  if (g.kind === 'session') noteStage('grant_reserved')
+  const amount = BigInt(reserved.amount)
   const reservation: Reservation = {
     grantId,
     userId,
@@ -2228,6 +2268,7 @@ export const askGiftAgain = internalAction({
     try {
       granted = await grant(ctx, ask.userId, {
         kind: 'session',
+        retryHoldId: args.holdId,
         devicePublicKey: ask.devicePublicKey,
         sessionId: ask.sessionId,
       })
@@ -2354,6 +2395,7 @@ export const warm = action({
  */
 export const grantFirst = action({
   args: {
+    gate: firstGate,
     devicePublicKey: v.string(),
     extractable: v.optional(v.boolean()),
     /**
@@ -2413,6 +2455,9 @@ export const grantFirst = action({
           userId,
           {
             kind: 'session',
+            gate: args.gate,
+            requestId:
+              tip && validRequestId(tip.requestId) ? tip.requestId : undefined,
             devicePublicKey: args.devicePublicKey,
             sessionId,
             // A mark that failed only means no early reads.
@@ -2455,14 +2500,20 @@ export const grantFirst = action({
       })
       if (held) {
         if (held.status === 'unsigned') return granted
-        if (held.status === 'failed') return { ...granted, hold: 'failed' }
-        const answer = await acceptHold(ctx, { holdId: held.holdId }).catch(
-          (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
+        const answer: AcceptAnswer =
+          held.status === 'failed'
+            ? { status: 'failed', failure: held.failure ?? 'HOLD_FAILED' }
+            : await acceptHold(ctx, { holdId: held.holdId }).catch(
+                (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
+              )
+        // Follow the original receipt through firstTips.state. A receipt
+        // that closed after acceptance cannot promise a reader no charge.
+        if (
+          answer.status === 'none' ||
+          (answer.status === 'failed' && answer.failure === 'TAB_NOT_ACCEPTED')
         )
-        return {
-          ...granted,
-          hold: answer.status === 'none' ? 'waiting' : answer.status,
-        }
+          return { ...granted, hold: 'waiting' }
+        return { ...granted, hold: answer.status }
       }
       if (!granted.ready || granted.keyId === null) return granted
       try {
@@ -2482,11 +2533,13 @@ export const grantFirst = action({
 })
 
 /**
- * Practice money again (once a day). It raises the newest live granted key;
- * with none, the device key the browser presents becomes a new granted key.
+ * Practice money again. The balance's refillFor binds this press to the
+ * newest live granted key. Older callers retain their daily limit and
+ * may present a new key with the original passkey consent.
  */
 export const grantDaily = action({
   args: {
+    refillFor: v.optional(v.string()),
     devicePublicKey: v.optional(v.string()),
     extractable: v.optional(v.boolean()),
   },
@@ -2496,6 +2549,7 @@ export const grantDaily = action({
       requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
       kind: 'gift',
+      refillFor: args.refillFor,
       ...(args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),

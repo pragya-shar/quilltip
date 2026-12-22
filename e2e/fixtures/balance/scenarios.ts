@@ -69,6 +69,11 @@ export const SCENARIOS: Record<string, (s: FixtureState) => void> = {
     s.accounts.a = { confirmed: XLM(20) }
     s.failSubmit = 'TAB_STALE_PREPARE'
   },
+  'reader-closed-receipt': (s) => {
+    s.user = 'a'
+    s.accounts.a = { confirmed: XLM(20) }
+    s.failSubmit = 'TAB_NOT_ACCEPTED'
+  },
   'reader-history': (s) => {
     s.user = 'a'
     s.accounts.a = { confirmed: XLM(20) }

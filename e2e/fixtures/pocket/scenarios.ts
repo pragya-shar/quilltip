@@ -15,6 +15,7 @@
  *   balance being withdrawn, as the server sends it, through the money
  *   layer's own view (./closingSessions): a day, "soon", unlocked, and an
  *   older deployment's answer with no unlock ledger;
+ *   `closing-ready-both`: unlocked, with practice money in it too;
  *   `closing-ready-practice` and `closing-ready-empty`: unlocked, with
  *   only practice money left, and with nothing left;
  *   `closing-ready-practice-spent`: nothing left for a practice reader.
@@ -59,6 +60,7 @@ const EXTRAS = [
   'closing-overdue',
   'closing-ready',
   'closing-no-day',
+  'closing-ready-both',
   'closing-ready-practice',
   'closing-ready-empty',
   'closing-ready-practice-spent',
@@ -200,6 +202,7 @@ export function scenario(
     case 'closing-overdue':
     case 'closing-ready':
     case 'closing-no-day':
+    case 'closing-ready-both':
     case 'closing-ready-practice':
     case 'closing-ready-empty':
     case 'closing-ready-practice-spent': {
@@ -210,6 +213,49 @@ export function scenario(
     default:
       return fromFake(name, now, role)
   }
+}
+
+/**
+ * One tip of this many cents that arrived, on each side: sent by the reader,
+ * and to the writer, whose earnings are its share and nothing else.
+ */
+export function oneTip(v: FixtureViews, cents: number): FixtureViews {
+  const share = Math.round(cents * 975) / 1000
+  const tip = (i: ActivityItem): ActivityItem => ({
+    ...i,
+    amount: money(cents),
+    net: money(share),
+    paid: money(cents),
+    paidNet: money(share),
+    fee: money(Math.round(cents * 25) / 1000),
+    exact: { token: 'XLM', gross: baseUnits(cents), net: baseUnits(share) },
+  })
+  return {
+    ...v,
+    earnings: {
+      ...v.earnings,
+      available: money(share),
+      total: money(share),
+      exact: { token: 'XLM', available: baseUnits(share), collected: '0' },
+    },
+    reader: { ...v.reader, items: v.reader.items.slice(0, 1).map(tip) },
+    writer: { ...v.writer, items: v.writer.items.slice(0, 1).map(tip) },
+  }
+}
+
+/**
+ * One 10¢ tip of the reader's as the server lists it, arrived (with its
+ * public record) or sent. For up to an hour after it settles, a confirmed
+ * payment shows as sent until its index evidence is there, so the same tip
+ * can move both ways.
+ */
+export function liveTip(
+  now: number,
+  status: 'on-chain' | 'sent'
+): ActivityItem {
+  const views = fakePayments(status === 'on-chain' ? 'ready' : 'sent', { now })
+  const tip = views.readerActivity.items[0]!
+  return { ...tip, id: 'reader-live', requestId: 'request-live', at: now }
 }
 
 /** A 25¢ tip sent from another page or device, as the server lists it. */

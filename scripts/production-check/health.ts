@@ -7,6 +7,14 @@ export const DEPLOY_GRACE_MS = 30 * 60 * 1000
 
 export type MainHead = { commit: string; committedAt: Date }
 
+/**
+ * Only a bare true from the current build proves the caller gate works.
+ * Do not print the body of a failed or unexpectedly shaped response.
+ */
+export function gateAgrees(status: number, body: unknown): boolean {
+  return status === 200 && body === true
+}
+
 /** Problems with the health answer; empty when production is as expected. */
 export function healthProblems(
   httpStatus: number,
@@ -34,6 +42,8 @@ export function healthProblems(
   // missing is unknown (a slow read), and stays quiet.
   if (report.tabReady === false)
     problems.push('tabReady is false: tab tips cannot be offered')
+  if (report.needsAttention === true)
+    problems.push('needsAttention is true: check the operator counts')
   if (report.commit !== head.commit) {
     const ageMs = now.getTime() - head.committedAt.getTime()
     // An unreadable date gives NaN, which must fail too.

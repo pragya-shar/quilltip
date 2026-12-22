@@ -112,7 +112,6 @@ import {
 } from '@/lib/payments/views'
 import { EarningsWatch } from './EarningsWatch'
 import { useAsOf } from './useAsOf'
-import { OwnTipsWatch } from './OwnTipsWatch'
 import { TipContextWatch } from './TipContextWatch'
 import { WriterWatch } from './WriterWatch'
 
@@ -159,6 +158,7 @@ const kept: {
     context: QueueContext
     mutations: {
       prepareTip: ReactMutation<typeof api.tabs.prepareTip>
+      releasePrepare: ReactMutation<typeof api.tabs.releasePrepare>
       submitTip: ReactMutation<typeof api.tabs.submitTip>
     } | null
     onJobs:
@@ -284,6 +284,7 @@ export function PaymentsEngine() {
   const readerListedRef = useRef(false)
   readerListedRef.current = reader.status !== 'LoadingFirstPage'
   const prepareTip = useMutation(api.tabs.prepareTip)
+  const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
   const checkTipRequests = useMutation(api.tabs.checkTipRequests)
@@ -464,7 +465,8 @@ export function PaymentsEngine() {
         .filter((d) => !d.revoked)
         .map((d) => d.keyId),
       heldKeyIds: () => signer.heldKeyIds(),
-      stop: (keyId) => stopKey({ keyId }),
+      stop: (keyId) =>
+        stopKey({ keyId, readerAddress: signer.scope.readerAddress }),
     })
   }, [signer, bindingKey, devicesKey, stopKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -495,7 +497,9 @@ export function PaymentsEngine() {
         } else readWait.current = READ_AGAIN_MS
         // A new approval this browser sent is bound now: its older keys
         // go, even when the sheet that sent it was closed meanwhile.
-        return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))
+        return signer.retireAfterBind?.((keyId) =>
+          stopKey({ keyId, readerAddress: signer.scope.readerAddress })
+        )
       })
       .catch(() => {})
     return () => {
@@ -557,7 +561,7 @@ export function PaymentsEngine() {
     signer,
     keyId: reading?.state === 'ready' ? reading.keyId : null,
   }
-  kept.live.mutations = { prepareTip, submitTip }
+  kept.live.mutations = { prepareTip, releasePrepare, submitTip }
 
   const queue = useMemo<SendQueue | null>(() => {
     if (!binding) return null
@@ -586,10 +590,19 @@ export function PaymentsEngine() {
           return kept.live
             .mutations!.prepareTip({
               ...args,
+              expectedReader: {
+                userId: binding.userId as Id<'users'>,
+                readerAddress: binding.readerAddress,
+              },
               articleId: args.articleId as Id<'articles'>,
             })
             .then((p) => ({ ...p, prepareId: p.prepareId as string }))
         },
+        releasePrepare: (args) =>
+          kept.live.mutations!.releasePrepare({
+            ...args,
+            prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
+          }),
         submitTip: (args) =>
           kept.live
             .mutations!.submitTip({
@@ -1002,13 +1015,22 @@ export function PaymentsEngine() {
 
   // The reader's tips with no outcome yet, per article: from the outbox,
   // as it is put, renamed, removed or changed by another tab.
+  const recovered = useSteadyQuery(
+    api.tabs.recentTipOutcomes,
+    isAuthenticated && userId ? {} : 'skip'
+  )
+  const remoteTips =
+    recovered?.userId === userId ? recovered?.outcomes : undefined
   const recentAccepted = session?.recentRequestIds
   const pending = useMemo(
     () =>
-      pendingByArticle(entries, recentAccepted ?? [], (id) =>
-        ENDED.has(jobs[id]?.status ?? '')
+      pendingByArticle(
+        entries,
+        recentAccepted ?? [],
+        (id) => ENDED.has(jobs[id]?.status ?? ''),
+        remoteTips
       ),
-    [entries, recentAccepted, jobs]
+    [entries, recentAccepted, jobs, remoteTips]
   )
   const pendingKey = JSON.stringify(pending)
   useEffect(() => {
@@ -1567,14 +1589,6 @@ export function PaymentsEngine() {
               all[articleId] === value ? all : { ...all, [articleId]: value }
             )
           }
-        />
-      ))}
-      {articleIds.map((articleId) => (
-        <OwnTipsWatch
-          key={`own:${articleId}`}
-          articleId={articleId as Id<'articles'>}
-          enabled={isAuthenticated && !isLoading}
-          live={live}
         />
       ))}
       {watches.writer > 0 ? <WriterWatch now={now} live={live} /> : null}

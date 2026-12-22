@@ -144,28 +144,42 @@ const failLoads = () =>
   act(async () => {
     for (const settle of loads.open.splice(0)) settle(false)
   })
+/** The most rounds a helper goes before it fails its case. A drawn part is
+ * failed after its first load and one more for each wait. */
+const ROUNDS = 10
+/** The part's state, for a failed helper's message. */
+const partState = () =>
+  `status ${LineActsPart.status()}, ` +
+  `${loads.open.length} of ${loads.count} loads on their way`
 /** Fails the part's loads until it is failed: while it is drawn, a
- * failed load is tried again after each wait (fake timers). */
+ * failed load is tried again after each wait (fake timers). A part that
+ * is not failed after `ROUNDS` is not drawn, or its draws did not run:
+ * the case fails with the part's state. */
 const failDrawn = async () => {
-  for (;;) {
+  for (let round = 0; round < ROUNDS; round++) {
     await failLoads()
     if (LineActsPart.status() === 'failed') return
     await act(async () => {
       vi.advanceTimersByTime(5000)
     })
   }
+  throw new Error(`The part did not fail: ${partState()}.`)
 }
 const fakeTimers = () =>
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-/** Lets every load of the part's file on its way come, until it is here. */
+/** Lets every load of the part's file on its way come, until it is here.
+ * Each round's `act` is awaited to its end. A wait that gave up on an
+ * `act` still waiting for the file would leave it open into the next case,
+ * and no draw of that case would run. */
 const letLoads = async () => {
-  await vi.waitFor(async () => {
+  for (let round = 0; LineActsPart.status() !== 'ready'; round++) {
+    if (round === ROUNDS)
+      throw new Error(`The part's code did not come: ${partState()}.`)
     await act(async () => {
       for (const settle of loads.open.splice(0)) settle(true)
       await vi.dynamicImportSettled()
     })
-    expect(LineActsPart.status()).toBe('ready')
-  })
+  }
   await act(async () => {})
 }
 /** The part's code here before the case chooses a line. */
@@ -198,6 +212,10 @@ beforeEach(async () => {
   vi.resetModules()
   ;({ ReaderIsland } = await import('@/components/read/ReaderIsland'))
   ;({ LineActsPart } = await import('@/components/read/lineActsPart'))
+  // The part's file is read here, outside `act` and within the hook's own
+  // limit, so that no `act` of a case waits for a file read for the first
+  // time. The part is not told: its load is still the case's to settle.
+  await import('@/components/read/LineActs')
   seen.part = LineActsPart as never
   seen.engine = seen.bar = seen.keptRead = null
   loads.open.splice(0)

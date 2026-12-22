@@ -362,6 +362,31 @@ describe('tab operations confirm from indexed tab state', () => {
     ).toBe('confirmed')
   })
 
+  test('a withdrawal that leaves money in the tab confirms with its own success only', () => {
+    const open = tab
+    const closing = { ...tab, status: 'CLOSING' }
+    const phase = (
+      succeeded: boolean | undefined,
+      read: TabSnapshot,
+      poll: 'SUCCESS' | 'FAILED' | 'TIMEOUT' | null = null
+    ) =>
+      phaseFromTabOperation({ flow: 'tab-withdraw', succeeded }, read, {
+        sent: true,
+        poll,
+      })
+    expect(phase(true, open, 'SUCCESS')).toBe('confirmed')
+    // The read is behind, or there is none: not yet.
+    expect(phase(true, closing, 'SUCCESS')).toBe('checking')
+    expect(phase(true, null, 'SUCCESS')).toBe('checking')
+    // Open for another reason: a deposit cancelled the withdrawal.
+    expect(phase(false, open)).toBe('checking')
+    expect(phase(undefined, open)).toBe('checking')
+    expect(phase(false, open, 'FAILED')).toBe('failed')
+    expect(phase(false, open, 'TIMEOUT')).toBe('expired')
+    // Closed needs no more than the read, as before.
+    expect(phase(undefined, { ...tab, status: 'CLOSED' })).toBe('confirmed')
+  })
+
   test('RPC failure and a timeout allow retry; indexed state still wins', () => {
     const op = { flow: 'tab-top-up', before: '200' } as const
     expect(
@@ -816,6 +841,12 @@ describe('Convex tab refusals', () => {
       TAB_BELOW_MINIMUM: 'refused:belowMinimum',
       TAB_SELF_TIP: 'refused:selfTip',
       TAB_PRICE_UNAVAILABLE: 'refused:noPrice',
+      TAB_FIRST_TIP_HELD: 'refused:earlierTip',
+      TAB_TIP_PENDING: 'refused:earlierTip',
+      TAB_NOT_ACCEPTED: 'refused:notAccepted',
+      TAB_WRITER_REQUIRED: 'refused:writerRequired',
+      TAB_VOUCHER_INCOMPLETE: 'refused:voucherIncomplete',
+      TAB_PAGE_REQUIRED: 'refused:pageRequired',
       TAB_PREPARE_EXPIRED: 'refused:timedOut',
       TAB_DUPLICATE_REFERENCE: 'refused:duplicate',
       TAB_NO_WITHDRAWAL: 'refused:noWithdrawal',
@@ -843,6 +874,16 @@ describe('Convex tab refusals', () => {
       expect([code, key(code)]).toEqual([code, want])
     }
     expect(key('TAB_SOMETHING_NEW')).toBe('refused:generic')
+  })
+
+  test('a closed receipt points to Activity before another payment', () => {
+    expect(refusalFromTabError('TAB_NOT_ACCEPTED')).toEqual({
+      kind: 'refused',
+      copy: {
+        title: 'That tip did not complete',
+        detail: 'Check the amount in Activity before you tip again.',
+      },
+    })
   })
 
   test('every TAB_ code the tab functions throw is mapped', () => {

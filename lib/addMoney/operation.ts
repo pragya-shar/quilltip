@@ -55,16 +55,15 @@ export function readingFromSession(
     device: input.address ? input.device : null,
     deviceKeyId: input.deviceKeyId,
     ledger: session.ledger,
-    // A withdrawal's unlock, only while closing. The unspent practice
-    // money in the balance, whenever there is a balance: what a withdrawal
-    // leaves, and how an open balance tells a paid withdrawal from a
-    // deposit that cancelled it.
+    // A withdrawal's unlock, only while closing.
     ...(session.status === 'closing' && {
       withdrawUnlockLedger: session.withdrawUnlockLedger ?? null,
-      gift: session.tokens[0]?.gift ?? '0',
     }),
-    // An older answer without the gift leaves it out: not known.
-    ...(session.status === 'open' &&
+    // The unspent practice money in the balance, whenever there is a
+    // balance: what a withdrawal leaves, and how an open balance tells a
+    // paid withdrawal from a deposit that cancelled it. An older answer
+    // without the gift leaves it out: not known.
+    ...(session.status !== 'none' &&
       session.tokens[0]?.gift !== undefined && {
         gift: session.tokens[0].gift,
       }),
@@ -75,14 +74,19 @@ export function readingFromSession(
  * Adding `cents`, with or without quick tips, at the reading's price. The
  * approval's cap counts from what the balance can tip with after the
  * deposit (`available`), the figure the review shows as the balance after.
+ * The deposit is sized to read back as `cents` (`depositStroops`), within
+ * `maxStroops`: the room the amounts were offered from. Null with no
+ * price, and when no such deposit exists: nothing is then prepared.
  */
 export function addOperation(
   reading: Pick<Reading, 'priceUsd' | 'available'>,
   cents: number,
-  withQuickTips: boolean
+  withQuickTips: boolean,
+  maxStroops: string | null = null
 ): Extract<Operation, { kind: 'add' }> | null {
   if (!reading.priceUsd) return null
-  const amount = depositStroops(cents, reading.priceUsd)
+  const amount = depositStroops(cents, reading.priceUsd, maxStroops)
+  if (amount === null) return null
   return {
     kind: 'add',
     amount,

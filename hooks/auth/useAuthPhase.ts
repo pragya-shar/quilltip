@@ -8,6 +8,7 @@ import {
   signInSession,
   type AuthPhase,
 } from '@/lib/auth/session'
+import { atTime } from '@/lib/scheduling/atTime'
 
 /**
  * Who is here, with the moment after a sign-in read as "confirming" rather
@@ -26,12 +27,9 @@ export function useAuthPhase(): AuthPhase {
   useEffect(() => {
     if (phase === 'signed-in') signInSession.settle()
     if (phase !== 'confirming' || since === null) return
-    // Re-read when the confirming window ends.
-    const id = window.setTimeout(
-      () => setNow(Date.now()),
-      Math.max(0, since + CONFIRM_MS - Date.now()) + 1
-    )
-    return () => window.clearTimeout(id)
+    // Re-read when the confirming window ends, never before: an early read
+    // still says confirming, and nothing would read again.
+    return atTime(since + CONFIRM_MS, Date.now, () => setNow(Date.now()))
   }, [phase, since])
   return phase
 }

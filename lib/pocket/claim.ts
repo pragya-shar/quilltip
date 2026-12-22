@@ -312,17 +312,19 @@ export function bounded<T>(work: Promise<T>, ms: number): Promise<T> {
   })
 }
 
-/** Quilltip's own withdrawal came on while the sheet was open: the wallet
- * is not asked, and the earnings offer Quilltip's way instead. */
+/** Quilltip's own withdrawal came on while the sheet was open: nothing is
+ * sent, and the earnings offer Quilltip's way instead. Said before the wallet
+ * is asked and after it has signed; the failure view adds that no money was
+ * sent. Never said while that withdrawal is not read. */
 export const SERVER_WITHDRAWAL_ON =
-  'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings.'
+  'Quilltip can withdraw your earnings for you now. Close this and withdraw from your earnings.'
 
 /**
  * Asks the wallet to sign the claim, then asks again whether Quilltip's
  * own withdrawal is still off: a claim signed while it came on is dropped,
  * never sent, and refused with `SERVER_WITHDRAWAL_ON`. A request that is no
- * longer current (cancelled, or the sheet left) is dropped too, and the
- * answer is null. The contract pays once either way; this keeps the
+ * longer current (cancelled, the sheet left, or its writer not known to be
+ * here) is dropped too, and the answer is null. The contract pays once either way; this keeps the
  * writer's fee and the sheet's words true.
  */
 export async function approveWhileOff<S>(input: {
@@ -365,7 +367,7 @@ export function claimFailureView(
       }
     case 'expired':
       return {
-        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your earnings show it in a few minutes; check before you try again.',
+        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your earnings will show it, but that can take a while. Check before you try again.',
         action: 'try-again',
       }
     default:

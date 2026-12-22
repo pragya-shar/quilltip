@@ -66,7 +66,9 @@ const EXPECT: Record<string, string | RegExp> = {
   'wallet-funded': 'Settling',
   'wallet-zero': 'Settling',
   'wallet-short-tab-loading': 'Loading your tips…',
-  'home-withdraw-ready': 'Your balance is ready to withdraw',
+  'home-withdraw-ready': 'Your withdrawal is ready',
+  'home-withdraw-ready-both': 'In your balance',
+  'home-withdraw-ready-practice': 'In your balance',
   'home-closed': 'Your tab is closed',
   'key-none': 'Quick tips aren’t set up on this device',
   'key-pending': 'Setting up quick tips',
@@ -102,8 +104,8 @@ const EXPECT: Record<string, string | RegExp> = {
   'collect-none': 'No tab tips yet',
   'collect-delayed': 'Taking longer than usual',
   'collect-settlement-off': 'Tab settlement is paused on Stellar testnet',
-  'collect-shortfall': /from one reader whose tab ran short/,
-  'collect-unpaid': /tips will not be paid/,
+  'collect-shortfall': /is from tabs that ran short/,
+  'collect-unpaid': /The unpaid part will not arrive/,
   'collect-unverified': 'Confirm this wallet is yours',
   'collect-disconnected': 'Connect your wallet',
   'collect-paused': 'Ready to collect',
@@ -539,7 +541,7 @@ test('recent tab tips label every receipt status', async ({ page }) => {
     'Settling',
     'Settled',
     'Waiting for balance',
-    'Not paid',
+    'Not paid in full',
     'Not settled',
     'Cleared by reset',
   ])
@@ -675,12 +677,66 @@ test('the writer sees which waiting tips depend on a reader top-up', async ({
   await expect(
     visibleText(
       page,
-      '0.4875 XLM of what is waiting is from one reader whose tab ran short. It settles after that reader adds funds to their tab.'
+      '0.4875 XLM of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.'
     )
   ).toBeVisible()
 })
 
+test('the collect notes count no readers, and an unpaid tip is unpaid only in part', async ({
+  page,
+}) => {
+  // One reader with two keys to this writer: the server's count is 2.
+  await open(page, 'collect-unpaid')
+  const panel = page.locator('main')
+  await expect(
+    visibleText(
+      page,
+      'Some tips were paid only in part, or not paid, when a reader’s tab closed or its key ran out. The unpaid part will not arrive.'
+    )
+  ).toBeVisible()
+  // The part that was paid is in the writer's share, to the stroop.
+  await expect(visibleText(page, '0.14625 XLM').first()).toBeVisible()
+  await expect(panel).not.toContainText(/will not be paid/)
+  await expect(panel).not.toContainText(/\d+ readers|One reader/)
+
+  await open(page, 'collect-shortfall')
+  await expect(
+    visibleText(
+      page,
+      '0.4875 XLM of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.'
+    )
+  ).toBeVisible()
+  await expect(panel).not.toContainText(
+    /\d+ readers|one reader|It settles after/
+  )
+})
+
 // --- Fund form bounds ---------------------------------------------------------
+
+test('adding money while waiting requires a separate cancellation choice', async ({
+  page,
+}) => {
+  await open(page, 'home-closing')
+  const topUp = page.getByRole('button', { name: 'Top up', exact: true })
+  await topUp.click()
+  const consent = page.getByRole('checkbox', { name: /Cancel my withdrawal/ })
+  const add = page.getByRole('button', { name: /^Add .*XLM/ })
+  await expect(consent).not.toBeChecked()
+  await expect(add).toBeDisabled()
+  await page.getByLabel('Amount in XLM').press('Enter')
+  await expect(add).toBeDisabled()
+  await consent.check()
+  await expect(add).toBeEnabled()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await topUp.click()
+  await expect(consent).not.toBeChecked()
+  await expect(add).toBeDisabled()
+  await consent.check()
+  await add.click()
+  await expect(
+    visibleText(page, 'Your withdrawal was cancelled because you added funds.')
+  ).toBeVisible()
+})
 
 test('a wallet below the minimum deposit is told so, with no inverted range', async ({
   page,
@@ -811,7 +867,7 @@ test('while the tab is closing, the free balance is not offered for quick tips (
   // Beside the figure: when it unlocks and what to do then (#671).
   await expect(
     balance.getByText(
-      /^Unlocks around .+\. Come back then and choose Withdraw to move it to your wallet\. Quick tips are off while your tab closes\.$/
+      /^Unlocks around .+\. Come back then and choose Withdraw to get back the money you added\. Quick tips are off while your tab closes\.$/
     )
   ).toBeVisible()
   // The withdrawal timeline comes before the tip history on a closing tab,
@@ -843,7 +899,7 @@ test('after the estimated day, a closing tab says "soon", never a past date (#67
   const balance = page.getByRole('region', { name: 'Balance' })
   await expect(
     balance.getByText(
-      'Unlocks soon. Check back and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.',
+      'Unlocks soon. Check back and choose Withdraw to get back the money you added. Quick tips are off while your tab closes.',
       { exact: true }
     )
   ).toBeVisible()
@@ -863,11 +919,43 @@ test('once a closing tab unlocks, the balance note says so and names Withdraw (#
   await open(page, 'home-withdraw-ready')
   const balance = page.getByRole('region', { name: 'Balance' })
   await expect(
-    balance.getByText('Unlocked. Choose Withdraw to move it to your wallet.', {
-      exact: true,
-    })
+    balance.getByText(
+      'Unlocked. Choose Withdraw to get back the money you added.',
+      {
+        exact: true,
+      }
+    )
   ).toBeVisible()
   await expect(page.getByRole('button', { name: 'Withdraw' })).toBeVisible()
+})
+
+test('with practice money in it, the button names only the reader’s own money', async ({
+  page,
+}) => {
+  await open(page, 'home-withdraw-ready-both')
+  await expect(
+    page.getByRole('button', { name: 'Withdraw 7 XLM', exact: true })
+  ).toBeVisible()
+  await expect(visibleText(page, 'Comes back to you')).toHaveCount(0)
+})
+
+test('with practice money alone, the page offers no withdrawal and links Pocket', async ({
+  page,
+}) => {
+  await open(page, 'home-withdraw-ready-practice')
+  await expect(
+    visibleText(
+      page,
+      'Nothing of your own is left to withdraw, only practice money.'
+    )
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: /Withdraw/ })).toHaveCount(0)
+  const pocket = page
+    .locator('.tab-ui')
+    .getByRole('link', { name: 'Pocket', exact: true })
+  await expect(pocket).toHaveAttribute('href', '/pocket')
+  // It reads as a link among the words around it.
+  await expect(pocket).toHaveCSS('text-decoration-line', 'underline')
 })
 
 test('the stats cover the same tips in XLM, dollars and count (#552)', async ({
@@ -1095,7 +1183,26 @@ test('withdraws once the unlock ledger has passed', async ({ page }) => {
   await open(page, 'home-withdraw-ready')
   await page.getByRole('button', { name: /^Withdraw / }).click()
   await expect(visibleText(page, 'Withdrawal complete')).toBeVisible()
+  await expect(
+    visibleText(page, 'Your wallet shows what was sent to it.')
+  ).toBeVisible()
   await shot(page, 'withdraw-confirmed')
+})
+
+test('a withdrawal that leaves practice money in the tab is complete too', async ({
+  page,
+}) => {
+  await open(page, 'home-withdraw-ready-both')
+  await page.getByRole('button', { name: 'Withdraw 7 XLM' }).click()
+  await expect(visibleText(page, 'Withdrawal complete')).toBeVisible()
+  await expect(
+    visibleText(page, 'Your wallet shows what was sent to it.')
+  ).toBeVisible()
+  await expect(visibleText(page, 'Your tab is closed')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: /^(Withdraw|Try again)/ })
+  ).toHaveCount(0)
+  await shot(page, 'withdraw-confirmed-practice')
 })
 
 // --- Collect -----------------------------------------------------------------

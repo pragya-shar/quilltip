@@ -8,7 +8,7 @@ import type {
   WithdrawalJob,
   WithdrawalStatus,
 } from '../../../lib/pocket/withdrawal'
-import { claimFixture, claimTaken } from './claim'
+import { claimFixture, claimTaken, type SignIn } from './claim'
 
 const address = 'GABC' + 'X'.repeat(48) + 'WXYZ'
 const passkeyAddress = 'CABC' + 'X'.repeat(48) + 'WXYZ'
@@ -18,7 +18,10 @@ export function withdrawalFixture(
   params: URLSearchParams,
   initialEarnings: EarningsView,
   formatToken: PocketSource['format']['token']
-): Pick<PocketSource, 'useEarnings' | 'useWithdraw' | 'claimServices'> {
+): Pick<PocketSource, 'useEarnings' | 'useWithdraw' | 'claimServices'> & {
+  /** The page's own sign-in (`window.__claim.signIn`). */
+  useSignIn: () => SignIn
+} {
   // `?passkey=linked`: a passkey account with a classic wallet linked.
   const passkey =
     params.has('passkey') &&
@@ -64,7 +67,8 @@ export function withdrawalFixture(
     mismatch: ready,
     long: {
       ...ready,
-      amountBaseUnits: '12345678901234567890123456789012345678',
+      amountBaseUnits:
+        params.get('ready') ?? '12345678901234567890123456789012345678',
     },
     'request-fails': ready,
     sending: state('sending', { jobId }),
@@ -78,6 +82,9 @@ export function withdrawalFixture(
   }
   let latest = initial[mode] ?? off
   let earnings = initialEarnings
+  let auth: SignIn = 'signed-in'
+  let walletUnread = false
+  let statusUnread = false
   let walletAddress =
     mode === 'wallet-loading'
       ? undefined
@@ -119,6 +126,7 @@ export function withdrawalFixture(
   }
 
   function readStatus(selected: WithdrawalJob | null | undefined) {
+    if (statusUnread) return undefined
     return selected === null
       ? latest
       : selected
@@ -222,25 +230,50 @@ export function withdrawalFixture(
       latest = ready
       notify()
     },
+    linkOther() {
+      walletAddress = 'GDEF' + 'X'.repeat(48) + 'QRST'
+      notify()
+    },
+    signIn(next) {
+      auth = next
+      notify()
+    },
+    walletUnread(yes) {
+      walletUnread = yes
+      notify()
+    },
+    statusUnread(yes) {
+      statusUnread = yes
+      notify()
+    },
   })
+  const useSignIn = () => {
+    const snapshot = () => auth
+    return useSyncExternalStore(subscribe, snapshot, snapshot)
+  }
 
   return {
     claimServices,
+    useSignIn,
     useEarnings() {
       const snapshot = () => earnings
       return useSyncExternalStore(subscribe, snapshot, snapshot)
     },
     useWithdraw(earnings) {
-      const snapshot = () => walletAddress
+      const snapshot = () => (walletUnread ? undefined : walletAddress)
       const wallet = useSyncExternalStore(subscribe, snapshot, snapshot)
-      return useWithdrawal(store, {
+      // As live: read for a signed-in writer only.
+      const here = useSignIn() === 'signed-in'
+      const withdrawal = useWithdrawal(store, {
         useStatus,
         readStatus,
         request,
         walletAddress: wallet,
+        walletNow: () => (auth === 'signed-in' ? snapshot() : undefined),
         earnings,
         formatToken,
       })
+      return here ? withdrawal : null
     },
   }
 }

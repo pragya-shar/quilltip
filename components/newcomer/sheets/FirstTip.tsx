@@ -300,7 +300,9 @@ export default function FirstTipBody({
       ? !elsewhere && flow.canSignInAgain()
         ? `${words.signInAgainWhy[refusal.why]} ${words.signInToSend}`
         : words.signInAgainWhy[refusal.why]
-      : words.refused[refusal.reason]
+      : refusal.reason === 'connection-limit' && refusal.resetAt
+        ? words.refused[refusal.reason] + words.connectionReset(refusal.resetAt)
+        : words.refused[refusal.reason]
 
   // Opened for a press's refusal: nothing is drawn until the flow has it
   // (its effect), never the start for a moment.
@@ -680,6 +682,7 @@ export default function FirstTipBody({
         view.reason === 'key-unprotected' ||
         view.reason === 'elsewhere' ||
         view.reason === 'rate-limited' ||
+        view.reason === 'connection-limit' ||
         view.reason === 'price' ||
         view.reason === 'empty' ||
         view.reason === 'not-passkey' ||
@@ -695,7 +698,9 @@ export default function FirstTipBody({
                 ? words.otherAccountTitle
                 : view.reason === 'reader-changed'
                   ? words.readerChangedTitle
-                  : words.readyTitle}
+                  : view.reason === 'connection-limit'
+                    ? words.notSentTitle
+                    : words.readyTitle}
             </h3>
             {named}
             <p className="qt-newcomer__notice">{refusedWords}</p>

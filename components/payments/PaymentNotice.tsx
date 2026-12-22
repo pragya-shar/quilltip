@@ -170,7 +170,9 @@ function look(props: PanelNotice): Look {
       return {
         tone: 'success',
         icon: <CircleCheck />,
-        copy: NOTICE_COPY.withdrawalReady,
+        copy: props.amount
+          ? NOTICE_COPY.withdrawalReady
+          : NOTICE_COPY.withdrawalReadyNoAmount,
         action: props.action,
         defaultLabel: props.amount
           ? `${NOTICE_ACTION.withdraw} ${formatXlm(props.amount)}`

@@ -703,18 +703,19 @@ describe('errors are plain and specific', () => {
   it('tells a network failure from a wrong password', () => {
     expect(authFailure(new TypeError('Failed to fetch'), 'sign-in')).toEqual({
       field: null,
-      message: AUTH_MESSAGES.network,
+      message: AUTH_MESSAGES.unconfirmed,
+      code: 'lost-reply',
     })
     expect(authFailure(new Error('x'), 'sign-in', false).message).toBe(
-      AUTH_MESSAGES.network
+      AUTH_MESSAGES.unconfirmed
     )
     expect(authFailure({ data: 'INVALID_CREDENTIALS' }, 'sign-in')).toEqual({
       field: 'password',
       message: AUTH_MESSAGES.wrongPassword,
     })
     expect(authFailure({ data: 'TOO_MANY_ATTEMPTS' }, 'sign-in')).toEqual({
-      field: null,
-      message: AUTH_MESSAGES.tooMany,
+      field: 'password',
+      message: AUTH_MESSAGES.wrongPassword,
     })
   })
 
@@ -741,7 +742,7 @@ describe('errors are plain and specific', () => {
           expect(offline.message, `${mode} ${code}`).not.toBe(
             mode === 'create'
               ? AUTH_MESSAGES.networkCreate
-              : AUTH_MESSAGES.network
+              : AUTH_MESSAGES.unconfirmed
           )
         }
     expect(
@@ -822,13 +823,15 @@ describe('errors are plain and specific', () => {
     })
   })
 
-  it('says plainly that nothing was sent, and on sign-up that no account was made', () => {
-    for (const mode of ['sign-in', 'create'] as const)
-      for (const error of [new TypeError('Failed to fetch'), new Error('x')]) {
-        const message = authFailure(error, mode).message
-        expect(message).toContain('nothing was sent')
-        if (mode === 'create') expect(message).toContain('no account was made')
-      }
+  it('distinguishes a refusal from a lost reply', () => {
+    for (const mode of ['sign-in', 'create'] as const) {
+      const message = authFailure(new Error('x'), mode).message
+      expect(
+        authFailure(new TypeError('Failed to fetch'), mode).message
+      ).toContain('couldn’t confirm')
+      expect(message).toContain('nothing was sent')
+      if (mode === 'create') expect(message).toContain('no account was made')
+    }
     expect(authFailure(new TypeError('x'), 'create').message).toBe(
       AUTH_MESSAGES.networkCreate
     )

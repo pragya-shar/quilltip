@@ -3,7 +3,11 @@
  * figures they carry. The reader never sees "tab", "contract", "key" or
  * "session": the balance, this device, your wallet, quick tips.
  */
-import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import {
+  formatMoney,
+  formatTokenAmount,
+  spokenMoney,
+} from '@/lib/payments/money'
 import { shortAddress } from '@/lib/payments/format'
 import type { QuickTipsVariant } from './plan'
 
@@ -33,6 +37,11 @@ export function noWalletLine(passkeyTipAvailable: boolean): string {
 export const TESTNET_FOOT =
   'Quilltip runs on Stellar testnet. Tips have no cash value.'
 
+/** The testnet line's short form, as the dock and a receipt say it
+ * (`TESTNET_NOTE_SHORT`, system/components/TestnetNote): where a figure
+ * shows away from a sheet's foot, in a toast. */
+export const TESTNET_SHORT = 'Stellar testnet. No cash value.'
+
 /** The one definition, in these words wherever the choice appears. */
 export const QUICK_TIPS_DEFINITION =
   'Quick tips: tip from your balance on this device without approving each tip.'
@@ -50,6 +59,39 @@ export const MONEY_ONLY_LINE =
   'Only money is added. This device will ask your wallet before it tips.'
 
 export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
+/** While the wallet is asked to confirm it is the reader's. The way back is
+ * said: a request the wallet does not answer is the reader's to leave. */
+export const LINK_WAITING =
+  'Waiting for your wallet. Don’t see the request? Open your wallet. To choose another wallet, press Cancel.'
+/** Over the amounts, when the reader pressed Cancel after the wallet's
+ * confirmation had already reached Quilltip: the wallet is linked, and the
+ * sheet says so. No money moved, as the line before it said. */
+export const LINKED_AFTER_CANCEL =
+  'Your wallet is linked. Its confirmation reached Quilltip before you pressed Cancel.'
+
+/** Before an amount, and where a request that adds money is stopped
+ * because the reader did not choose to cancel the withdrawal. */
+export const WITHDRAWAL_UNDER_WAY =
+  'A withdrawal of your balance is under way. Adding money cancels it.'
+
+/**
+ * On the review, when the withdrawal it would cancel can be made now
+ * (`withdrawalReady`): what the reader has, what adding money does to it,
+ * and the wait that starts over. Practice money is never paid out, so with
+ * some of it in the balance only the money the reader added is named.
+ */
+export const withdrawalReadyLine = (days: number, practiceStays: boolean) =>
+  `${practiceStays ? 'The money you added' : 'Your balance'} can now be withdrawn to your wallet. Adding money cancels the withdrawal, and your balance stays here. To withdraw it later, you start again and wait about ${days} days.`
+
+/** The check for a withdrawal had no answer: the sentence the check itself
+ * gives for a wait it could not read (lib/tab-ui/depositWithdrawal). */
+export const WITHDRAWAL_UNCHECKED =
+  'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
+
+/** Before the reason, when the wallet had approved a request that the check
+ * then stopped. The reader did something, and is told what became of it. */
+export const APPROVED_NOT_SENT =
+  'You approved this in your wallet, but Quilltip did not send it.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
 /**
@@ -57,6 +99,8 @@ export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
  * closes over the tip. `amount` is the figure as shown ("≈" when it is
  * converted). The reader signed and sent a deposit (and a key with it,
  * with quick tips), so it says no tip was sent, never that nothing was.
+ * It shows a figure over the page, away from the sheet's foot, so it ends
+ * with the testnet line's short form.
  */
 export function addedToast(
   amount: string,
@@ -75,7 +119,7 @@ export function addedToast(
     parts.push(`Quick tips are on until ${state.quickTips.until}.`)
   if (state.short) parts.push(`Still not enough to tip ${state.short}.`)
   else if (state.ready && !state.quickTips) parts.push('Ready to tip.')
-  parts.push('No tip was sent.')
+  parts.push('No tip was sent.', TESTNET_SHORT)
   return { title: `${amount} added`, description: parts.join(' ') }
 }
 
@@ -89,12 +133,12 @@ export const QUICK_TIPS_OFF_HERE = 'Quick tips are not on for this device.'
 /** A completed read: the new key is off; an earlier approval works here. */
 export const NEW_APPROVAL_NOT_ON = 'The new approval is not on for this device.'
 /** No approval works here; the new key is not this device's yet. */
-export const QUICK_TIPS_SOON = 'Quick tips turn on for this device in a moment.'
+export const QUICK_TIPS_SOON = 'Quick tips are turning on for this device.'
 /** As above, after the wait. */
 export const QUICK_TIPS_LATE = 'Balance shows quick tips once they are on.'
 /** An earlier approval works here; the new one is not this device's yet. */
 export const NEW_APPROVAL_SOON =
-  'The new approval turns on for this device in a moment.'
+  'The new approval is turning on for this device.'
 /** As above, after the wait. */
 export const NEW_APPROVAL_LATE = 'Balance shows when the new approval is on.'
 /** The quick tips sheet from a tip, closing after the wait: the approval
@@ -147,6 +191,11 @@ export function formatUntil(date: Date, timeZone?: string): string {
 export function formatTime(at: number, timeZone?: string): string {
   return formatUntil(new Date(at), timeZone).split(', ')[1] ?? ''
 }
+
+/** The ending where another request of the reader's, in this page or
+ * another tab, may still go through and add money: it speaks of the new
+ * request only. */
+export const OTHER_REQUEST_ENDING = 'This new request sent no money.'
 
 /**
  * Another tab holds the reader's quick tips setup until `until` (device
@@ -211,6 +260,15 @@ export function replacesLine(input: {
     : `${lead} ${cap}.`
 }
 
+/**
+ * "$0.1234": one Lumen's price as the balance's own sheet states it (the
+ * money layer's `price.perToken`, lib/payments/views.ts): four decimals,
+ * floored. One price, one form.
+ */
+export function priceWords(priceUsd: number): string {
+  return formatMoney(Math.floor(priceUsd * 10_000 + 1e-6) / 100)
+}
+
 /** "≈ $0.01": a fee in dollars, to the cent. */
 export function feeDollars(feeCents: number): string {
   return formatMoney(Math.round(feeCents), { converted: true })
@@ -235,12 +293,19 @@ export function feeRow(
     : `${xlm} (${feeDollars(feeCents)}), ${who}`
 }
 
-/** The fee as a screen reader says it, in Lumens. */
+/** The fee as a screen reader says it: Lumens, then the dollars the row
+ * shows ("about 1 cent"), so the spoken row says what the visible one does. */
 export function feeSpoken(
   feeStroops: string,
-  paidBy: 'wallet' | 'quilltip' = 'wallet'
+  paidBy: 'wallet' | 'quilltip' = 'wallet',
+  feeCents: number | null = null
 ): string {
-  return `${formatTokenAmount(feeStroops).replace('XLM', 'lumens')}, ${paidByWords(paidBy)}`
+  const lumens = formatTokenAmount(feeStroops).replace('XLM', 'lumens')
+  const dollars =
+    feeCents === null
+      ? ''
+      : `, ${spokenMoney(Math.round(feeCents), { converted: true })}`
+  return `${lumens}${dollars}, ${paidByWords(paidBy)}`
 }
 
 /** "Albedo · GABC…WXYZ" */

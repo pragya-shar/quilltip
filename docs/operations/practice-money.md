@@ -7,14 +7,11 @@ What a grant puts at stake is the treasury's money. These settings bound it.
 
 ## Caps and budgets
 
-Every value is a positive integer, written in digits only. The four caps
-and budgets in stroops are checked in the reservation
-(`practiceStore.reserve`), in the same transaction that records the grant,
-before the treasury signs anything and before any network read. A failed
-grant gives its amount back. The gift and the key's life set what a grant
-is; the floor and the ceiling are readiness checks. The caps are per
-account: a person with many accounts is bound only by the budgets for
-everyone.
+Every value is a positive integer, written in digits only. The reservation
+(`practiceStore.reserve`) checks the reader caps and shared budgets in
+the transaction that records the grant, before the treasury signs. First
+gifts also share a limit on the connection they come from. The floor and
+ceiling are readiness checks.
 
 | Setting                             | Default                 | First contact (one synthetic reader)                        | What it bounds                               |
 | ----------------------------------- | ----------------------- | ----------------------------------------------------------- | -------------------------------------------- |
@@ -32,8 +29,51 @@ The settings must hold together: the ceiling above the floor, a reader's
 daily cap at most the reader's total, the daily budget at most the total
 budget. Otherwise every grant answers `PRACTICE_CONFIG_INVALID`.
 
-A reader past a cap gets `PRACTICE_CAP_REACHED`; a budget that is used up
+A reader past the cap in all gets `PRACTICE_CAP_REACHED`. A later gift past
+the reader's daily cap gets `PRACTICE_TODAY_USED`. A budget that is used up
 gives `PRACTICE_BUSY`.
+
+### Practice money again
+
+A reader whose practice money is below one whole gift can ask again on the
+same UTC day, until the reader's daily cap. No approval is needed: the gift
+raises the newest live granted key.
+
+- **The offer.** `balance.session` gives `practice.refillKeyId` and
+  `refillFor` only when a press would be given now. It makes the checks the
+  reservation makes: the share below, the budgets, the reader's caps, the
+  fees, a current price, no open alert, a passing readiness check, and the
+  Tab's own grant limits as that check read them. A setting or a limit too
+  small for one more gift therefore means no offer, never a button that can
+  only be refused, and the offer comes back by itself within one readiness
+  check (10 minutes) once the limit is raised. Only the phone that holds that
+  key can spend the gift. There is no offer while a new or renewed key is
+  being registered: the Tab caps that key at the gift it finds, so a gift
+  landing after it on the older key could not be spent. The page sends
+  `refillFor` back with the press (`practice.grantDaily`), and sends the same
+  value on a retry.
+- **One press, one gift.** `refillFor` names the account, the reader's last
+  grant, the key and the gift's size. The reservation compares it in the
+  same write that reserves the gift. A press whose reply was lost, a second
+  tab and a second phone cannot give a second gift, even after the reader
+  has spent the first one: the answer is `PRACTICE_REFILL_CHANGED`, and the
+  balance shows the current offer.
+- **A whole gift is already there.** The answer is ready, and nothing is
+  given.
+- **A money grant is still open.** The answer is `PRACTICE_INDEX_WAITING`
+  until its cents are counted.
+- **The share.** Later gifts of all readers together take at most one
+  quarter of `PRACTICE_DAILY_BUDGET_STROOPS` per UTC day, rounded down: 125
+  XLM with the default. The rest stays for first gifts. When a quarter is
+  smaller than one top-up, no later gift that sends tokens is offered. A day
+  with more than 1,000 grant records (`REFILL_DAY_ROWS`) gives no later gift.
+- **Is there room?** `npx convex run practiceStore:refillRoom` (an internal
+  read) answers yes or no, never a value: whether a quarter of the day, one
+  reader's day, one reader's amount in all, and the Tab's limits for one key
+  and one reader each hold what one more gift needs at the current price.
+  Null means practice money is off or there is no current price.
+- **A call without `refillFor`** (an older page) keeps the earlier limit: one
+  gift per UTC day.
 
 The fee budget counts every grant that signs, key grants too, at the most
 its envelope may cost: the grant fee cap plus the inclusion fee, 15,000,100
@@ -54,6 +94,45 @@ fee at most 3 times a UTC day (`LATER_FEES_PER_DAY`); the fourth answers
 The Tab also limits grants made through it, per reader, per key and per UTC
 day (below). A granted key lives at most 7 days. How many keys a reader gets,
 and re-keying a gift with no money, are limited by the server only.
+
+### First gifts on a shared connection
+
+Each IPv4 address or IPv6 /64 can reserve up to one quarter of
+`PRACTICE_DAILY_BUDGET_STROOPS` each UTC day, rounded down. With the
+default budget that is 125 XLM. The first gift on an unused connection
+can exceed that share if all the other budgets allow it. Count the actual
+principal reserved in stroops. Daily renewals, additional keys and tips
+from an existing balance use none of this allowance.
+
+The site sends the signed-in request through `POST /api/practice/first`.
+New hosted reservations require the site's trusted caller header and the
+existing passkey gate secret on both services. The production check reads
+`GET /api/practice/first` on the new build. A bare `true` verifies agreement
+without reading either secret or requesting a gift.
+The proof is specific to first gifts and the current UTC day. The two
+temporary tables retain a daily group identifier and the grant's link to
+its counter, without the raw address. The passkey limits job prunes past
+days after a 20-minute grace period for a late hold and its retry. A
+browser on an earlier build can still recover its existing grant.
+Refresh an old page before requesting a new gift.
+
+An identical retry gets the existing outcome before the limit is checked.
+An unsigned failure or a transfer the node did not queue frees its share
+once. A new ask that straddles UTC midnight waits for a fresh proof.
+A page retry with a matching live hold keeps the original connection,
+principal day and fee day, even across midnight. This also applies while
+the hold awaits a signature. A scheduled retry requires the original live
+signed hold. The request ID binds a late hold to the same press if the
+gift failed before the hold arrived. Once the hold ends, or if another
+press owns the live hold, the page needs a fresh connection proof. A lost
+reply leaves the reservation counted until its outcome is known.
+
+The public offer checks shared readiness and cannot predict whether this
+connection has room. A refusal (`PRACTICE_CONNECTION_LIMIT`) offers
+**Keep reading**. It shows the next UTC midnight in local time only for a
+current-day limit. A hold still using yesterday's counter has no future
+reset to show. A reset does not guarantee a gift. Never ask a reader to
+repeat an uncertain payment.
 
 ## A grant before the passkey account is deployed
 
@@ -144,12 +223,19 @@ key only from a session the reader's passkey has just made:
   account signs in with that passkey only: no password or other sign-in
   method (otherwise `PRACTICE_NOT_PASSKEY`). The first-tip sheet makes only
   passkey-only accounts;
-- the caller's session started at, or up to 2 minutes after, the passkey's
-  last use: its registration, or a sign-in with it;
+- registration or sign-in bound this exact session to the account's
+  current signer and generation. The session still exists, has the same
+  expiry and has not expired. The binding records the passkey's latest use.
+  A nearby timestamp alone never establishes consent;
+- session creation and verification are at most two minutes apart in
+  either clock order;
 - the session is at most 10 minutes old.
 
 Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
-passkey sign-in makes a new session that passes. Two consequences:
+passkey sign-in makes a new session that passes. Sessions from before
+the change stay signed in. They have no binding and need confirmation for
+a new key or first-tip hold. A refused first ask does not use up the first
+ask. Existing reservations and holds can finish. Two consequences:
 
 - The rule is checked when the grant is reserved, which can be before the
   account's deploy (above). A request answered `PRACTICE_ACCOUNT_WAITING`,
@@ -271,12 +357,12 @@ The tokens behind it carry a margin for price moves:
 
 - The first grant sends the gift's cents plus `PRACTICE_PRICE_MARGIN_PCT`
   (default 20, a whole number from 0 to 100) at that moment's price.
-- A daily grant sets the gift's tokens to all the cents left plus the
+- A later gift sets the gift's tokens to all the cents left plus the
   margin at that moment's price, reusing the tokens already there. It sends
   the difference, or nothing when the tokens already cover it or the
   difference is below `PRACTICE_MIN_GRANT_STROOPS` (default 10000000, the
-  Tab's `min_deposit`). A grant that sends nothing still adds its cents,
-  and closes with nothing to index (no never-indexed alert).
+  Tab's `min_deposit`). A gift that sends nothing adds its cents in the
+  write that reserves it, and has nothing to index (no never-indexed alert).
 - Readiness fails (`min_grant_below_min_deposit`) when
   `PRACTICE_MIN_GRANT_STROOPS` is below the Tab's `min_deposit`, since the
   Tab would refuse a top-up between the two.
@@ -292,7 +378,9 @@ The tokens behind it carry a margin for price moves:
   answer is `PRACTICE_INDEX_WAITING` ("Waiting for Stellar testnet to
   confirm your last practice money."): nothing is held, so ask again once
   the last grant is seen. It is never `PRACTICE_PENDING`, which means a
-  reservation the server sends. Only a daily grant can meet this: a first
+  reservation the server sends. A later gift can meet this, and so can a
+  new or renewed key while a later gift is on its way (its cap would miss
+  that gift; the page asks again by itself). A first grant cannot: a first
   grant has no grant before it.
 - A sent grant never indexed whose alert an operator acknowledged no longer
   makes the reader wait. It is counted as landed, the safe side for the
@@ -326,7 +414,10 @@ reads them (`grant_limits()`) and fails when none are set
 (`grant_limits_unreadable`). So readiness fails until the Tab with grant
 limits is deployed and its admin has set them: the Tab from before the grant
 work has no `grant_limits()`. Set the server's caps at or below the
-contract's. A grant the Tab refuses with its codes 53 to 57 answers with the
+contract's. `reader_cap` counts everything a reader ever received, and
+`key_cap` everything one key was ever given, so both must hold the first gift
+and each later one: with room for one gift only, no later gift is offered. A
+grant the Tab refuses with its codes 53 to 57 answers with the
 server's own refusal (`PRACTICE_NOT_READY`, `PRACTICE_BUSY` or
 `PRACTICE_CAP_REACHED`). A raise refused at the Tab's key cap closes with
 `PRACTICE_KEY_CAP`, and the next gift that day comes with a new key. A 56 on

@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
 import { usePocketSource } from '@/lib/pocket/source'
+import { ADD_MONEY_LATER } from '@/lib/pocket/addMoneyWay'
 import type { BalanceView } from '@/lib/pocket/types'
 import {
   REFILL_ASKING,
@@ -40,21 +41,24 @@ export function PracticeRefill({
   if (!ask || !refillApplies(balance, passkey) || !refillLow(balance))
     return <>{otherwise}</>
   return (
-    <div className="qt-pocket__refill">
-      {view.button ? (
-        <Button
-          variant="secondary"
-          loading={view.button === 'busy'}
-          onClick={press}
-        >
-          {view.button === 'busy' ? REFILL_ASKING : REFILL_LABEL}
-        </Button>
-      ) : null}
-      {/* Always in the page, so a screen reader hears each new answer. */}
-      <p className="qt-pocket__fine" role="status">
-        {view.line}
-      </p>
-      <p className="qt-pocket__fine">{REFILL_FINE}</p>
-    </div>
+    <>
+      <div className="qt-pocket__refill">
+        {view.button ? (
+          <Button
+            variant="secondary"
+            loading={view.button === 'busy'}
+            onClick={press}
+          >
+            {view.button === 'busy' ? REFILL_ASKING : REFILL_LABEL}
+          </Button>
+        ) : null}
+        {/* Always in the page, so a screen reader hears each new answer. */}
+        <p className="qt-pocket__fine" role="status">
+          {view.line}
+        </p>
+        <p className="qt-pocket__fine">{REFILL_FINE}</p>
+      </div>
+      <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
+    </>
   )
 }

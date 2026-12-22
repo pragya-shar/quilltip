@@ -14,9 +14,17 @@ import { shortAddress, withdrawUnlock } from '@/lib/payments/format'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import type { FailureView } from '@/lib/addMoney/failures'
 import {
+  ReaderChanged,
+  approveFor,
+  followedAt,
+  nobodyHere,
+  prepareFor,
+  submitFor,
+  type ReaderRequest,
+} from '@/lib/addMoney/requestReader'
+import {
   StepError,
   type AddMoneyServices,
-  type PreparedRequest,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -29,22 +37,25 @@ import {
 } from '@/lib/addMoney/words'
 import {
   clearSentWithdrawal,
+  confirmSentStart,
   peekSentWithdrawal,
   sendNotedWithdrawal,
   sentWithdrawal,
 } from '@/lib/pocket/balanceWithdraw'
 import {
-  ALREADY_STARTED,
   NOTHING_OF_YOUR_OWN,
   NOTHING_TO_WITHDRAW,
   UNLOCK_DAYS,
+  alreadyStartedWords,
   startFailureView,
   startWithdrawalState,
 } from '@/lib/pocket/startWithdrawal'
+import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { START_WITHDRAWAL_CONFIRM, closingWords } from '../copy'
 import { Rows } from './Rows'
+import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 
 /** After this long, the waiting line says the network is slow. */
@@ -52,6 +63,8 @@ const SLOW_MS = 20_000
 
 /** Said when the reader declines in the wallet: their choice, no error. */
 const NOTHING_STARTED = 'No withdrawal started, and nothing was sent.'
+
+const CONFIRMED = 'Stellar testnet confirmed it.'
 
 /** One note kind: this flow follows starts only, never a withdrawal. */
 const START = 'start' as const
@@ -61,29 +74,31 @@ type Step =
   | { at: 'preparing' }
   | {
       at: 'review'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       preparedAt: number
       note: string | null
     }
   | {
       at: 'wallets'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       preparedAt: number
       pendingId: string | null
     }
-  | { at: 'signing'; prepared: PreparedRequest; preparedAt: number }
+  | { at: 'signing'; prepared: ReaderRequest; preparedAt: number }
   /** No wallet can connect on this device. */
   | { at: 'elsewhere' }
   | {
       at: 'sending'
+      /** The wallet it comes from: only that wallet's balance ends it. */
+      address: string
       hash: string | null
       /** The network's own answer for this request; Started also waits for
        * the balance read back to show the withdrawal. */
-      polled: 'SUCCESS' | null
+      polled?: 'SUCCESS' | null
       slow: boolean
     }
   /** Confirmed, and the balance read back is being withdrawn. */
-  | { at: 'done' }
+  | { at: 'done'; address: string }
   | { at: 'problem'; view: FailureView }
 
 /** Steps that wait on the reader, where the balance read decides first. */
@@ -95,6 +110,8 @@ const BEFORE_SEND = new Set<Step['at']>([
   'elsewhere',
   'problem',
 ])
+/** Steps whose request ends with a change of reader: nothing is sent yet. */
+const UNSENT = new Set<Step['at']>([...BEFORE_SEND, 'signing'])
 
 /**
  * A reader starts the withdrawal of their open balance (`Tab.withdraw_start`)
@@ -137,6 +154,19 @@ export function StartWithdrawalFlow({
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
   const gate = startWithdrawalState(reading)
   const address = reading?.address ?? null
+  const userId = reading?.userId ?? null
+  // The review to return to: connecting another wallet keeps it.
+  const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
+  if (step.at === 'review') lastReview.current = step
+  // Another account, or another wallet: the request was not theirs. It ends
+  // as after a Cancel, also with the wallet open, and the sheet checks and
+  // reviews again for whoever is signed in now.
+  const restart = useCallback(() => {
+    attempt.current++
+    lastReview.current = null
+    setStep({ at: 'checking' })
+  }, [])
+  useReaderChange(reading, UNSENT.has(step.at), restart)
   // A start this tab sent and has not seen end, read only: an expired note
   // is forgotten by the checking step.
   const pending = peekSentWithdrawal(address, services.now(), undefined, START)
@@ -146,7 +176,9 @@ export function StartWithdrawalFlow({
   const blocked = BEFORE_SEND.has(step.at) && gate.kind !== 'ready' && !pending
   const shown = blocked ? `gate-${gate.kind}` : step.at
 
-  useStepFocus(shown, message)
+  const nobody = nobodyHere(reading)
+  const followed = followedAt(step)
+  useStepFocus(nobody ? `signed-out-${followed}` : shown, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -172,8 +204,7 @@ export function StartWithdrawalFlow({
     if (!address) return
     const n = ++attempt.current
     setStep({ at: 'preparing' })
-    services
-      .prepare({ kind: 'withdraw-start' }, address)
+    prepareFor(services, { kind: 'withdraw-start' }, { userId, address })
       .then((prepared) => {
         if (!isCurrent(n)) return
         setStep({
@@ -193,7 +224,7 @@ export function StartWithdrawalFlow({
             })
           )
       )
-  }, [address, services, fail])
+  }, [address, userId, services, fail])
 
   /** Follows a sent start to its answer: the network's, then the balance
    * read back (the effect below). */
@@ -203,6 +234,11 @@ export function StartWithdrawalFlow({
         .poll(hash, maxTime, new AbortController().signal)
         .then((result) => {
           if (result === 'SUCCESS') {
+            // Also with the sheet closed: the balance outside it says the
+            // withdrawal started, until the balance read shows it.
+            confirmSentStart(hash, services.now())
+            // Quilltip is asked to read the network soon. Best effort.
+            services.wake?.()
             if (!left.current)
               setStep((s) =>
                 s.at === 'sending' ? { ...s, polled: 'SUCCESS' } : s
@@ -227,8 +263,14 @@ export function StartWithdrawalFlow({
   useEffect(() => {
     if (step.at !== 'checking') return
     const earlier = sentWithdrawal(address, services.now(), undefined, START)
-    if (earlier) {
-      setStep({ at: 'sending', hash: earlier.hash, polled: null, slow: false })
+    if (earlier && address) {
+      setStep({
+        at: 'sending',
+        address,
+        hash: earlier.hash,
+        polled: null,
+        slow: false,
+      })
       follow(earlier.hash, earlier.maxTime)
       return
     }
@@ -236,31 +278,39 @@ export function StartWithdrawalFlow({
   }, [step.at, gate.kind, address, services, prepare, follow])
 
   const sign = useCallback(
-    (prepared: PreparedRequest, preparedAt: number) => {
-      if (!address) return
+    (prepared: ReaderRequest, preparedAt: number) => {
+      const { address, userId } = prepared.reader
       const n = ++attempt.current
       setStep({ at: 'signing', prepared, preparedAt })
-      services
-        .approve(prepared, address)
+      approveFor(services, prepared)
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent.
           if (!isCurrent(n)) return services.drop(signed)
-          setStep({ at: 'sending', hash: null, polled: null, slow: false })
+          setStep({
+            at: 'sending',
+            address,
+            hash: null,
+            slow: false,
+          })
           // Noted before it is sent (lib/pocket/balanceWithdraw.ts).
           const hash = await sendNotedWithdrawal({
             kind: START,
             address,
+            userId,
             preparedHash:
               prepared.payload.kind === 'tx' ? prepared.payload.hash : null,
             maxTime: prepared.maxTime,
             nothingSent: true,
-            submit: () => services.submit(signed, prepared),
+            submit: () => submitFor(services, signed, prepared),
           })
-          setStep((s) => (s.at === 'sending' ? { ...s, hash } : s))
+          setStep((s) =>
+            s.at === 'sending' ? { ...s, hash, polled: null } : s
+          )
           follow(hash, prepared.maxTime)
         })
         .catch((error) => {
           if (!isCurrent(n)) return
+          if (error instanceof ReaderChanged) return restart()
           const failure = asFailure(error, {
             kind: 'wallet-failed',
             message: 'Your wallet reported a problem.',
@@ -275,16 +325,18 @@ export function StartWithdrawalFlow({
           else fail(failure)
         })
     },
-    [address, services, fail, follow]
+    [services, fail, follow, restart]
   )
 
   // Started: this request confirmed by the network, and the balance read
-  // back being withdrawn. The poll alone is not enough.
+  // back being withdrawn. The poll alone is not enough, and neither is the
+  // balance of another wallet, which the account can confirm meanwhile on
+  // another device.
   useEffect(() => {
     if (step.at !== 'sending' || step.polled !== 'SUCCESS' || !reading) return
-    if (reading.status !== 'closing') return
+    if (reading.address !== step.address || reading.status !== 'closing') return
     if (step.hash) clearSentWithdrawal(step.hash)
-    setStep({ at: 'done' })
+    setStep({ at: 'done', address: step.address })
   }, [step, reading])
 
   // Timed from the send, as the withdrawal's: past it, a confirmation whose
@@ -300,22 +352,23 @@ export function StartWithdrawalFlow({
     return () => clearTimeout(timer)
   }, [step.at, slow])
 
-  const press = useRef(0)
+  // The review a press acted on: a second press on the same review, before
+  // the sheet moves on, does nothing. A review shown again (after a
+  // decline, or a wallet connected) is a new one and takes a press.
+  const pressed = useRef<Step | null>(null)
   const onStart = useCallback(() => {
     // Refused before the wallet when the balance read no longer allows it.
     if (step.at !== 'review' || gate.kind !== 'ready') return
-    // One request per press: a second press while the first is handled
-    // does nothing.
+    if (pressed.current === step) return
+    pressed.current = step
     const now = services.now()
-    if (now - press.current < 1_000) return
-    press.current = now
     // Old, or near its time bound: built again and shown again first.
     if (needsNewRequest(step.prepared, step.preparedAt, now)) {
       prepare()
       return
     }
     const current = services.connection()
-    if (!current || current.address !== address) {
+    if (!current || current.address !== step.prepared.reader.address) {
       setStep({
         at: 'wallets',
         prepared: step.prepared,
@@ -325,7 +378,7 @@ export function StartWithdrawalFlow({
       return
     }
     sign(step.prepared, step.preparedAt)
-  }, [step, gate.kind, services, address, prepare, sign])
+  }, [step, gate.kind, services, prepare, sign])
 
   const choose = useCallback(
     (row: WalletRow) => {
@@ -341,10 +394,10 @@ export function StartWithdrawalFlow({
           setConnection(c)
           // Another account than the one linked: refused before the
           // wallet is asked to sign anything.
-          if (address && c.address !== address) {
+          if (c.address !== prepared.reader.address) {
             fail({
               kind: 'wrong-account',
-              expected: address,
+              expected: prepared.reader.address,
               actual: c.address,
             })
             return
@@ -366,18 +419,16 @@ export function StartWithdrawalFlow({
             })
         })
         .catch((error) => {
+          // The request it was for ended meanwhile: its end says nothing.
+          if (!isCurrent(n)) return
           const failure = asFailure(error, { kind: 'cancelled' })
           if (failure.kind === 'cancelled')
             setStep({ at: 'wallets', prepared, preparedAt, pendingId: null })
           else fail(failure)
         })
     },
-    [step, services, address, gate.kind, fail, sign]
+    [step, services, gate.kind, fail, sign]
   )
-
-  // The review to return to: connecting another wallet keeps it.
-  const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
-  if (step.at === 'review') lastReview.current = step
 
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
@@ -414,10 +465,14 @@ export function StartWithdrawalFlow({
       {label}
     </Button>
   )
+  // Whether the balance read is still the one the sent start is about. Once
+  // another reader, or nobody, is signed in here, or another wallet is
+  // linked, the sheet says only what the network did.
+  const own = 'address' in step && reading?.address === step.address
   // The day it unlocks, from the server's read (S2's words): never from
-  // the review.
+  // the review, and once started, only from the same wallet's balance.
   const unlockWords =
-    reading?.status === 'closing'
+    reading?.status === 'closing' && (step.at !== 'done' || own)
       ? (() => {
           const unlock = withdrawUnlock({
             unlockLedger: reading.withdrawUnlockLedger ?? null,
@@ -434,7 +489,9 @@ export function StartWithdrawalFlow({
       : null
 
   let body: ReactNode = null
-  if (blocked && gate.kind === 'loading') {
+  if (nobody) {
+    body = <SignedOutBody followed={followed} close={close} />
+  } else if (blocked && gate.kind === 'loading') {
     body = (
       <p
         className="qt-add__body qt-add__status"
@@ -442,15 +499,6 @@ export function StartWithdrawalFlow({
       >
         <Spinner /> Checking your balance.
       </p>
-    )
-  } else if (blocked && gate.kind === 'signed-out') {
-    body = (
-      <>
-        <p className="qt-add__body">
-          Sign in to withdraw your balance. It is safe.
-        </p>
-        {closeButton()}
-      </>
     )
   } else if (blocked && gate.kind === 'no-wallet') {
     body = (
@@ -469,9 +517,9 @@ export function StartWithdrawalFlow({
           <p className="qt-add__lead">{unlockWords.title}</p>
         ) : null}
         <p className="qt-add__body" role="status">
-          {unlockWords?.form === 'unlocked'
-            ? 'A withdrawal of your balance has already started, and it has unlocked. Withdraw it from your balance.'
-            : ALREADY_STARTED}
+          {reading
+            ? alreadyStartedWords(reading, unlockWords?.form === 'unlocked')
+            : null}
         </p>
         {closeButton()}
       </>
@@ -513,7 +561,8 @@ export function StartWithdrawalFlow({
         <p className="qt-add__lead">Withdraw in about {UNLOCK_DAYS} days.</p>
         <p className="qt-add__body">
           Starting a withdrawal locks your balance for about {UNLOCK_DAYS} days.
-          Once it unlocks, you withdraw it to your wallet from here.
+          Once it unlocks, the money you added can be withdrawn to your wallet
+          from here.
         </p>
         <p className="qt-add__body">
           Until the withdrawal ends, tipping from your balance is paused, quick
@@ -547,7 +596,11 @@ export function StartWithdrawalFlow({
                 feeCents,
                 prepared.fee.paidBy
               ),
-              spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
+              spoken: feeSpoken(
+                prepared.fee.stroops,
+                prepared.fee.paidBy,
+                feeCents
+              ),
             },
           ]}
         />
@@ -640,13 +693,19 @@ export function StartWithdrawalFlow({
       <>
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
-          {step.polled === 'SUCCESS'
-            ? step.slow
-              ? ' Stellar testnet confirmed it, and Quilltip has not read it back yet. You need not do anything, and you can close this: your balance shows the withdrawal in a few minutes.'
-              : ' Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
-            : step.slow
-              ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
-              : ' Starting the withdrawal. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.'}
+          {!own
+            ? step.polled === 'SUCCESS'
+              ? ` ${CONFIRMED}`
+              : followed
+                ? ' Waiting for Stellar testnet to confirm.'
+                : ' Starting the withdrawal.'
+            : step.polled === 'SUCCESS'
+              ? step.slow
+                ? ' Stellar testnet confirmed it. Your balance is updating. You need not do anything, and you can close this.'
+                : ` ${CONFIRMED} Your balance shows it as soon as Quilltip reads it back.`
+              : step.slow
+                ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
+                : ` Starting the withdrawal.${followed ? ' Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.' : ''}`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close
@@ -657,16 +716,19 @@ export function StartWithdrawalFlow({
     body = (
       <div className="qt-add__step">
         <p className="qt-add__done" role="status">
-          <Icon icon={DoneIcon} size={20} /> Withdrawal started.
+          <Icon icon={DoneIcon} size={20} />{' '}
+          {own ? 'Withdrawal started.' : CONFIRMED}
         </p>
-        {unlockWords ? (
+        {own && unlockWords ? (
           <p className="qt-add__body">{unlockWords.title}.</p>
         ) : null}
-        <p className="qt-add__fine">
-          Tipping from your balance stays paused until the withdrawal ends. Once
-          it unlocks, withdraw it to your wallet from your balance. Adding money
-          cancels the withdrawal.
-        </p>
+        {own ? (
+          <p className="qt-add__fine">
+            Tipping from your balance stays paused until the withdrawal ends.
+            Once it unlocks, the money you added can be withdrawn to your
+            wallet. Adding money cancels the withdrawal.
+          </p>
+        ) : null}
         {closeButton('Done')}
       </div>
     )

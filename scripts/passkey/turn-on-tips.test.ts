@@ -149,7 +149,7 @@ async function authenticator() {
   const publicKey = Buffer.from(
     await crypto.subtle.exportKey('raw', keys.publicKey)
   ).toString('hex')
-  let answer: 'sign' | 'cancel' = 'sign'
+  let answer: 'sign' | 'cancel' | 'wrong-id' = 'sign'
   const get = vi.fn(async (options: CredentialRequestOptions) => {
     if (answer === 'cancel') {
       throw Object.assign(new Error('cancelled'), { name: 'NotAllowedError' })
@@ -182,6 +182,9 @@ async function authenticator() {
     const ab = (b: Uint8Array) =>
       b.buffer.slice(b.byteOffset, b.byteOffset + b.length)
     return {
+      type: 'public-key',
+      id: CRED.toString('base64url'),
+      rawId: ab(answer === 'wrong-id' ? Buffer.alloc(CRED.length, 6) : CRED),
       response: {
         authenticatorData: ab(authData),
         clientDataJSON: ab(clientData),
@@ -194,6 +197,9 @@ async function authenticator() {
     get,
     cancelNext: () => {
       answer = 'cancel'
+    },
+    wrongId: () => {
+      answer = 'wrong-id'
     },
     signNext: () => {
       answer = 'sign'
@@ -614,6 +620,22 @@ describe('turning tips on with a passkey', () => {
     expect(w.prepare).toHaveBeenCalledTimes(2)
   })
 
+  it('submits nothing for a wrong raw ID and accepts an explicit retry', async () => {
+    const w = await world()
+    w.a.wrongId()
+    start(w)
+    await reach(w, 'ready')
+    w.tips.run()
+    await reach(w, 'refused')
+    expect(w.submit).not.toHaveBeenCalled()
+    w.a.signNext()
+    w.tips.retry()
+    await reach(w, 'ready')
+    w.tips.run()
+    await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
+    expect(w.a.get).toHaveBeenCalledTimes(2)
+  })
+
   it('a prompt opened by the writer’s own press and closed: held again, and one press opens it, with no new request', async () => {
     const w = await world()
     w.a.cancelNext()
@@ -858,8 +880,11 @@ describe('turning tips on with a passkey', () => {
     await reach(w, 'ready')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     w.tips.run()
-    // Real waits only: a fake-timer wait would move the fake clock.
-    for (let i = 0; i < 500 && w.tips.state() !== 'confirming'; i++) {
+    // Real waits only: a fake-timer wait would move the fake clock. Bounded by
+    // time, not by a count of turns: hashing runs on a background thread, and
+    // a busy machine can keep it waiting through any number of turns.
+    const until = performance.now() + 20_000
+    while (w.tips.state() !== 'confirming' && performance.now() < until) {
       await macrotask()
     }
     expect(w.tips.state()).toBe('confirming')

@@ -1,5 +1,6 @@
 import type { ActivityStatus } from '@/system/components/ActivityRow'
 import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
+import { NOTHING_LEFT, ONLY_PRACTICE_LEFT } from '@/lib/pocket/withdrawAmount'
 
 /**
  * The Pocket's words. Second person, plain, no jargon. One word for one
@@ -14,6 +15,19 @@ import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
  * writer and no line. */
 export const KEPT_TITLE = 'A tip from before you signed out'
 
+/** A money sheet with nobody signed in. It never says whether something was
+ * sent: an earlier request of the same reader is not known to it. */
+export const SIGNED_OUT_BALANCE =
+  'You are signed out. Sign in to see your balance.'
+export const SIGNED_OUT_EARNINGS =
+  'You are signed out. Sign in to see your earnings.'
+/** The sheet itself followed the request until this answer. */
+export const SIGNED_OUT_CONFIRMED =
+  'Stellar testnet confirmed it. Sign in to see your balance.'
+/** Quilltip took the withdrawal of the earnings. */
+export const SIGN_IN_FOR_WITHDRAWAL =
+  'Sign in to see where this withdrawal stands.'
+
 /** The earnings' button for the writer's own wallet withdrawal: it names
  * the money, apart from the balance's "Withdraw to your wallet". It opens
  * the Withdraw sheet, which reads the contract before any wallet step. */
@@ -21,6 +35,13 @@ export const EARNINGS_WITHDRAW_LABEL = 'Withdraw earnings'
 
 /** The first line of that withdrawal's review in the Withdraw sheet. */
 export const EARNINGS_WITHDRAW_LEAD = 'Withdraw your earnings to your wallet.'
+
+/**
+ * Why a withdrawal of earnings names XLM where "Your earnings" names
+ * dollars: beside every XLM figure of that withdrawal.
+ */
+export const EARNINGS_PAID_IN_XLM =
+  'Tips are counted in dollars when they arrive. You are paid in XLM, so the same tips can be worth more or less today.'
 
 export type RowWords = {
   /** How the row draws (ActivityRow): sending, pending, done or failed. */
@@ -193,8 +214,12 @@ export const recordHref = (hash: string) =>
   `https://stellar.expert/explorer/testnet/tx/${hash}`
 
 /** The figure's label while a balance is being withdrawn: it cannot be
- * tipped, it comes back to the reader. */
+ * tipped, it comes back to the reader. `closingLabel` picks it. */
 export const CLOSING_LABEL = 'Comes back to you'
+
+/** The same figure when practice money is in it, which does not come back
+ * (`practiceStaysBehind`): only where the money is. */
+export const CLOSING_PRACTICE_LABEL = 'In your balance'
 
 export type ClosingWords = {
   /** `day`: unlocks around a day; `soon`: that day has passed; `unlocked`;
@@ -219,6 +244,20 @@ export const BALANCE_END_WITHDRAWAL_LABEL = 'End the withdrawal'
  * own: it opens the same sheet at its first step, the start of the
  * withdrawal (`Tab.withdraw_start`). Never the primary control. */
 export const START_WITHDRAWAL_LABEL = 'Start a withdrawal'
+
+/** In place of that control while a start this tab sent is not in the
+ * balance read yet, and this page knows no answer from the network. No time
+ * is named: how long the balance takes to follow is not known. */
+export const START_SENT_NOTE =
+  'You asked to start a withdrawal, and this page has no answer from Stellar testnet yet. If it went through, your balance will show it.'
+
+/** The same, once Stellar testnet confirmed the start. */
+export const START_CONFIRMED_NOTE =
+  'Your withdrawal started on Stellar testnet. Your balance is updating.'
+
+/** Its control: the same sheet, which follows the request already sent and
+ * never asks the wallet again. */
+export const START_SENT_LABEL = 'Check the withdrawal'
 
 /** The start's own button in that sheet, after its review. */
 export const START_WITHDRAWAL_CONFIRM = 'Start the withdrawal'
@@ -250,10 +289,33 @@ export function unlockedLeft(
   return (balance.available?.cents ?? 0) > 0 ? 'own' : 'nothing'
 }
 
+/**
+ * Whether practice money stays behind when the reader's own money is
+ * withdrawn: the contract pays the balance less the practice money. Also
+ * true when practice money started and the server does not say how much is
+ * left, as on the review of Add money (`withdrawalReady`,
+ * lib/addMoney/withdrawalReady.ts).
+ */
+export function practiceStaysBehind(
+  balance: Pick<BalanceView, 'holds' | 'practice' | 'practiceLeft'>
+): boolean {
+  if (balance.holds !== 'own') return true
+  return balance.practice?.started === true && !balance.practiceLeft
+}
+
+/** The label over a closing balance's figure, which is the whole balance. */
+export const closingLabel = (
+  balance: Pick<BalanceView, 'holds' | 'practice' | 'practiceLeft'>
+): string =>
+  practiceStaysBehind(balance) ? CLOSING_PRACTICE_LABEL : CLOSING_LABEL
+
 /** Who this balance belongs to, for the words a closing balance gets. */
 export type ClosingReader = {
   /** What an unlocked balance has to withdraw (`unlockedLeft`). */
   left?: 'own' | 'practice' | 'nothing'
+  /** Practice money stays behind (`practiceStaysBehind`): the words then name the
+   * money the reader added, never the whole balance. */
+  practiceStays?: boolean
   /** The reader can add money now (`addMoneyWay` is `add`): only then do
    * the words say that adding money cancels the withdrawal. */
   canAdd?: boolean
@@ -282,6 +344,7 @@ export function closingWords(
 ): ClosingWords {
   const {
     left = 'own',
+    practiceStays = false,
     canAdd = true,
     passkey = false,
     grantsOn = false,
@@ -294,16 +357,16 @@ export function closingWords(
       body: passkey
         ? `Your balance has unlocked. Withdrawing or ending it is not offered for a passkey account here, so tipping stays paused.${cancels}`
         : left === 'practice'
-          ? `Nothing of your own is left to withdraw, only practice money. ${ENDS_FOR_A_FEE} After that you can tip with your practice money again.${cancels}`
+          ? `${ONLY_PRACTICE_LEFT} ${ENDS_FOR_A_FEE} After that you can tip with your practice money again.${cancels}`
           : left === 'nothing'
-            ? `Nothing is left in your balance to withdraw. ${ENDS_FOR_A_FEE}${
+            ? `${NOTHING_LEFT} ${ENDS_FOR_A_FEE}${
                 canAdd
                   ? cancels
                   : grantsOn
                     ? ' Until it ends, no new practice money can reach your balance.'
                     : ''
               }`
-            : `Your balance can now be withdrawn to your wallet. Tipping stays paused.${cancels}`,
+            : `${practiceStays ? 'The money you added' : 'Your balance'} can now be withdrawn to your wallet. Tipping stays paused.${cancels}`,
     }
   if (closing?.overdue)
     return {

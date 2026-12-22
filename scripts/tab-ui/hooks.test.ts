@@ -35,6 +35,7 @@ import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
 import { useTabOperation } from '../../hooks/tab/useTabOperation'
 import { useTabTip } from '../../hooks/tab/useTabTip'
 import { FAILURE_COPY } from '../../lib/copy/payment-states'
+import { deriveProgress } from '../../lib/payments/ui-state'
 import { TAB_KEYS } from '../../lib/copy/tab'
 import {
   createLocalLedger,
@@ -43,6 +44,7 @@ import {
   type SessionKeyStore,
 } from '../../lib/stellar/v2/tab'
 import { writePendingOperation } from '../../lib/tab-ui/device-memory'
+import { DepositWithdrawalStop } from '../../lib/tab-ui/operation-flow'
 import { KeyStepTimeout, deviceKeyWithinLimit } from '../../lib/tab-ui/key-step'
 import type { MyTab, MyTabTips, TabServices } from '../../lib/tab-ui/types'
 import {
@@ -69,6 +71,7 @@ function openTab(balance = '200000000', keys: MyTab['keys'] = []): MyTab {
     readerAddress: READER,
     status: 'OPEN',
     confirmedBalance: balance,
+    gift: '0',
     outstanding: '0',
     available: balance,
     acceptedToday: '0',
@@ -150,6 +153,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     useWalletAccess: () =>
       useWorld(() => ({
         gate: { kind: 'ready' as const },
+        userId: 'reader-1',
         address: world.address === undefined ? READER : world.address,
       })),
     prepareOpen: async (args) => (
@@ -170,6 +174,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
       refusal(),
       { ...context, withdrawUnlockLedger: null }
     ),
+    checkEarlierTip: async () => 'unknown',
     prepareTip: async () => {
       throw new Error('set per test')
     },
@@ -330,6 +335,111 @@ function newWorld(tab: MyTab | null): World {
 }
 
 describe('useTabOperation', () => {
+  it('requires a new choice when the reviewed withdrawal changes and returns to the balance on a stop', async () => {
+    const world = newWorld({
+      ...openTab(),
+      status: 'CLOSING',
+      withdrawUnlockLedger: LEDGER + 10,
+    })
+    const services = makeServices(world, createSessionKeyStore(db))
+    const send = vi
+      .spyOn(services, 'send')
+      .mockRejectedValue(new DepositWithdrawalStop('Check your balance again.'))
+    render(services, createElement(TabHome))
+    const button = (name: string) =>
+      [...container.querySelectorAll('button')].find(
+        (b) => b.textContent === name
+      )!
+    const choice = () =>
+      container.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    const submit = () =>
+      container.querySelector<HTMLButtonElement>('button[type=submit]')!
+    await act(async () => {
+      button('Top up').click()
+    })
+    expect(submit().disabled).toBe(true)
+    act(() => choice().click())
+    expect(submit().disabled).toBe(false)
+    world.tab = { ...world.tab!, withdrawUnlockLedger: LEDGER + 11 }
+    await act(async () => {
+      emit(world)
+    })
+    expect(choice().checked).toBe(false)
+    expect(submit().disabled).toBe(true)
+    // Exercise the form itself, independently of the disabled button.
+    await act(async () => {
+      submit().form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true })
+      )
+    })
+    expect(send).not.toHaveBeenCalled()
+    act(() => choice().click())
+    await act(async () => {
+      submit().click()
+    })
+    expect(send.mock.calls[0]?.[0].call).toMatchObject({
+      method: 'deposit',
+      cancelUnlockLedger: LEDGER + 11,
+    })
+    expect(container.textContent).toContain('Check your balance again.')
+    expect(container.textContent).toContain('No money was added')
+    // A deposit made elsewhere must not confirm this refused request.
+    world.tab = openTab('210000000')
+    await act(async () => {
+      emit(world)
+    })
+    expect(container.textContent).toContain('No money was added')
+    expect(button('Try again')).toBeUndefined()
+    act(() => button('Done').click())
+    expect(button('Top up')).toBeDefined()
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('a retry cannot silently approve a wait that started after the first press', async () => {
+    const world = newWorld(openTab())
+    world.send = 'rejected'
+    const services = makeServices(world, createSessionKeyStore(db))
+    const send = vi.spyOn(services, 'send')
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    world.tab = {
+      ...openTab(),
+      status: 'CLOSING',
+      withdrawUnlockLedger: LEDGER + 5,
+    }
+    emit(world)
+    await act(async () => {
+      out.op!.retry()
+    })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]?.[0].call).toEqual({
+      method: 'deposit',
+      amount: '10000000',
+    })
+    expect(out.op!.view).toMatchObject({ cancelledWithdrawal: false })
+  })
+
+  it('keeps the approved cancellation in the result even if the index still shows an open tab', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await act(async () => {
+      await out.op!.start({
+        flow: 'tab-top-up',
+        amount: '10000000',
+        cancelUnlockLedger: LEDGER + 5,
+      })
+    })
+    world.tab = openTab('210000000')
+    emit(world)
+    expect(out.op!.applied).toBe(true)
+    expect(out.op!.view).toMatchObject({ cancelledWithdrawal: true })
+  })
+
   it('top-up: checking once sent, confirmed only when the indexed balance rises', async () => {
     const world = newWorld(openTab())
     const services = makeServices(world, createSessionKeyStore(db))
@@ -750,6 +860,112 @@ describe('useTabOperation', () => {
     }
     emit(world)
     expect(out.op!.applied).toBe(true)
+  })
+
+  /** A tab whose withdrawal can be made, and as each end leaves it. */
+  const unlocked = (): MyTab => ({
+    ...openTab('120000000'),
+    gift: '50000000',
+    status: 'CLOSING',
+    withdrawUnlockLedger: LEDGER - 1,
+  })
+  const practiceLeft = (): MyTab => ({
+    ...openTab('50000000'),
+    gift: '50000000',
+  })
+  const shownPhase = (op: Op) =>
+    op.view.kind === 'progress' ? deriveProgress(op.view.source).phase : null
+  const retryAllowed = (op: Op) =>
+    op.view.kind === 'progress' && op.view.retryAllowed
+
+  /** Withdraws on this page, or finds a withdrawal sent before a reload. */
+  const withdrawing = async (how: 'here' | 'after a reload', world: World) => {
+    if (how === 'after a reload')
+      writePendingOperation({
+        flow: 'tab-withdraw',
+        reader: READER,
+        hash: 'bb'.repeat(32),
+        maxTime: Math.floor(Date.now() / 1000) + 300,
+        startedAt: Date.now(),
+      })
+    const services = makeServices(world, createSessionKeyStore(db))
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    if (how === 'here')
+      await act(async () => {
+        await out.op!.start({ flow: 'tab-withdraw' })
+      })
+    await until(
+      () =>
+        out.op?.view.kind === 'progress' &&
+        'poll' in out.op.view.source &&
+        out.op.view.source.poll === (world.poll ?? 'SUCCESS')
+    )
+    return out as { op: Op }
+  }
+
+  for (const how of ['here', 'after a reload'] as const) {
+    const sends = how === 'here' ? ['withdraw'] : []
+
+    for (const [left, after] of [
+      ['practice money left', practiceLeft],
+      ['nothing left', () => ({ ...openTab('0'), status: 'CLOSED' as const })],
+    ] as const)
+      it(`a withdrawal sent ${how}, ${left}: done once the tab is no longer closing`, async () => {
+        const world = newWorld(unlocked())
+        const out = await withdrawing(how, world)
+        // The network took it, and the read is still behind.
+        expect(shownPhase(out.op)).toBe('checking')
+        expect(out.op.applied).toBe(false)
+        world.tab = after()
+        emit(world)
+        expect(shownPhase(out.op)).toBe('confirmed')
+        expect(out.op.applied).toBe(true)
+        expect(world.calls).toEqual(sends)
+      })
+
+    for (const [poll, phase] of [
+      ['FAILED', 'failed'],
+      ['TIMEOUT', 'expired'],
+    ] as const)
+      it(`a withdrawal sent ${how} that ${phase}: never done on a tab opened again by a deposit elsewhere`, async () => {
+        const world = newWorld(unlocked())
+        world.poll = poll
+        const out = await withdrawing(how, world)
+        expect(retryAllowed(out.op)).toBe(true)
+        world.tab = practiceLeft()
+        emit(world)
+        expect(shownPhase(out.op)).toBe(phase)
+        expect(out.op.applied).toBe(false)
+        // Nothing to send again, and nothing sent by itself.
+        expect(retryAllowed(out.op)).toBe(false)
+        expect(world.calls).toEqual(sends)
+      })
+  }
+
+  it('the closed page never says that money went to the wallet: the withdrawal can have sent nothing', async () => {
+    const world = newWorld(unlocked())
+    writePendingOperation({
+      flow: 'tab-withdraw',
+      reader: READER,
+      hash: 'bb'.repeat(32),
+      maxTime: Math.floor(Date.now() / 1000) + 300,
+      startedAt: Date.now(),
+    })
+    render(
+      makeServices(world, createSessionKeyStore(db)),
+      createElement(TabHome)
+    )
+    await until(() => world.calls.length === 0 && !!container.textContent)
+    // The last tips used all of it while the tab closed.
+    world.tab = { ...openTab('0'), status: 'CLOSED' }
+    emit(world)
+    await until(() => !!container.textContent?.includes('Withdrawal complete'))
+    const said = container.textContent!.replace(/\s+/g, ' ')
+    expect(said).toContain('Your tab is closed')
+    expect(said).toContain('Open a tab again to tip without a wallet prompt.')
+    expect(said).toContain('Your wallet shows what was sent to it.')
+    expect(said).not.toMatch(/went back|back in your wallet|your balance/i)
   })
 
   it('when the device key cannot be made: no key, nothing sent, the key state with Try again (#764)', async () => {
@@ -1296,6 +1512,139 @@ function TipProbe(props: { out: { tip?: Tip }; recipientCount?: number }) {
 }
 
 describe('useTabTip', () => {
+  it.each([
+    'accepted',
+    'closed',
+    'unknown',
+    'account change',
+    'timeout',
+    'refreshed',
+    'refreshed and closed',
+    'replacement limit',
+    'replacement cycle',
+    'replacement timeout',
+    'network failure',
+  ] as const)('follows the original request only, even on %s', async (end) => {
+    const store = createSessionKeyStore({ ...db, forceFallback: true })
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    const key = await store.generate(scope)
+    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
+    const world = newWorld(
+      openTab('200000000', [
+        {
+          keyId: 0,
+          publicKey: key.info.publicKey,
+          validUntilLedger: LEDGER + 7 * 17_280,
+          spendLimit: '500000000',
+          spentOnChain: '0',
+          acceptedTotal: '0',
+          revoked: false,
+          extractable: true,
+        },
+      ])
+    )
+    const services = makeServices(world, store)
+
+    const prepare = vi.fn<TabServices['prepareTip']>(async () => {
+      throw Object.assign(new Error(), {
+        data: { code: 'TAB_TIP_PENDING', earlierRequestId: 'original' },
+      })
+    })
+    services.prepareTip = prepare
+    const submit = vi.fn(services.submitTip)
+    services.submitTip = submit
+    type Answer = Awaited<ReturnType<TabServices['checkEarlierTip']>>
+    let finish!: (value: Answer) => void
+    let fail!: () => void
+    const check = vi.fn<TabServices['checkEarlierTip']>(
+      () =>
+        new Promise((resolve, reject) => {
+          finish = resolve
+          fail = () => reject(new Error('offline'))
+        })
+    )
+    services.checkEarlierTip = check
+    const out: { tip?: Tip } = {}
+    render(services, createElement(TipProbe, { out }))
+    await until(() => out.tip?.availability.kind === 'ready')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await act(async () => {
+        await out.tip!.send(25)
+      })
+      expect(out.tip!.earlier).toBe('checking')
+      expect(prepare.mock.calls[0]?.[0].expectedReader).toEqual({
+        userId: 'reader-1',
+        readerAddress: READER,
+      })
+      expect(check).toHaveBeenCalledWith('original')
+      if (end === 'account change') {
+        world.address = READER_B
+        emit(world)
+        await act(async () => finish('accepted'))
+        expect(out.tip!.earlier).toBeNull()
+      } else if (end === 'network failure') {
+        await act(async () => fail())
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000)
+        })
+        expect(out.tip!.earlier).toBe('unknown')
+        expect(check).toHaveBeenCalledTimes(1)
+      } else if (end === 'replacement cycle') {
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        await act(async () => finish({ replacedByRequestId: 'original' }))
+        expect(check).toHaveBeenCalledTimes(2)
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'replacement limit') {
+        for (let i = 1; i <= 4; i++) {
+          await act(async () => finish({ replacedByRequestId: 'new-' + i }))
+          expect(check).toHaveBeenLastCalledWith('new-' + i)
+          expect(out.tip!.earlier).toBe('checking')
+        }
+        await act(async () => finish({ replacedByRequestId: 'new-5' }))
+        expect(check).toHaveBeenCalledTimes(5)
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'replacement timeout') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(360_000)
+        })
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        expect(check).toHaveBeenLastCalledWith('fresh')
+        expect(out.tip!.earlier).toBe('checking')
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000)
+        })
+        await act(async () => finish('accepted'))
+        expect(out.tip!.earlier).toBe('unknown')
+      } else if (end === 'refreshed' || end === 'refreshed and closed') {
+        await act(async () => finish({ replacedByRequestId: 'fresh' }))
+        expect(check).toHaveBeenLastCalledWith('fresh')
+        expect(out.tip!.earlier).toBe('checking')
+        await act(async () => finish('open'))
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500)
+        })
+        expect(check.mock.calls).toEqual([['original'], ['fresh'], ['fresh']])
+        const result = end === 'refreshed' ? 'accepted' : 'closed'
+        await act(async () => finish(result))
+        expect(out.tip!.earlier).toBe(result)
+      } else if (end === 'timeout') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(362_000)
+        })
+        await act(async () => finish('closed'))
+        expect(out.tip!.earlier).toBe('unknown')
+      } else {
+        await act(async () => finish(end))
+        expect(out.tip!.earlier).toBe(end)
+      }
+      expect(submit).not.toHaveBeenCalled()
+      expect(out.tip!.receiptStatus).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('tips with the device key and no wallet, then follows the receipt to settled', async () => {
     const store = createSessionKeyStore({ ...db, forceFallback: true })
     const scope = { tabContractId: TAB, readerAddress: READER }

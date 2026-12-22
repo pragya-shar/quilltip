@@ -18,7 +18,6 @@ import { targetKey } from '../../../lib/payments/target'
 import type {
   BalanceView,
   Money,
-  OwnTipsView,
   PaymentsRuntime,
   TipController,
   TipPhase,
@@ -46,6 +45,10 @@ export type Scenario =
   | 'late'
   /** Sent, and no answer says whether the tip went through. */
   | 'unconfirmed'
+  /** The press prepares (the read lists its request as pending, with
+   * `recent=own`), and the next prepare for the same choice is refused
+   * with `TAB_TIP_PENDING`: the first prepare holds it. */
+  | 'pending-own'
   /** An accepted tip whose "Sent" stays: the bar's return to idle is off. */
   | 'sent-stays'
   | 'needs-funds'
@@ -244,6 +247,23 @@ async function tip(target: TipTarget) {
   const entry: Sent = { requestId, cents: state.cents, target }
   writeOutbox([...readOutbox(), entry])
   set({ phase: { phase: 'sending', requestId, amount } })
+  if (scenario === 'pending-own')
+    (
+      window as unknown as { recent?: { add(outcome: unknown): void } }
+    ).recent?.add({
+      requestId,
+      articleId: target.articleId,
+      amountCents: state.cents,
+      state: 'pending',
+      passage:
+        target.kind === 'passage'
+          ? {
+              text: target.passage.text,
+              startOffset: target.passage.startOffset,
+              endOffset: target.passage.endOffset,
+            }
+          : null,
+    })
   // A late answer: the money layer checks the tip while it waits.
   const late =
     scenario === 'late'
@@ -262,7 +282,8 @@ async function tip(target: TipTarget) {
       scenario === 'failed-final' ||
       scenario === 'price-at-press' ||
       scenario === 'failed-unknown' ||
-      scenario === 'unconfirmed'
+      scenario === 'unconfirmed' ||
+      scenario === 'pending-own'
         ? await fetch(`/api/wait?run=${run}`).then(() => false)
         : await post(entry)
   } catch {
@@ -296,7 +317,12 @@ async function tip(target: TipTarget) {
                 }
               : {
                   phase: 'failed',
-                  code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
+                  code:
+                    scenario === 'failed'
+                      ? 'TAB_DAILY_LIMIT'
+                      : scenario === 'pending-own'
+                        ? 'TAB_TIP_PENDING'
+                        : 'FIXTURE',
                   amount,
                 },
     })
@@ -462,13 +488,8 @@ let cached: { key: unknown; target: TipTarget; value: TipController } | null =
   null
 let cachedBalance: { key: unknown; value: BalanceView } | null = null
 
-/** The reader's own tips on an article: none here, so a tipped line is
- * marked on the visit it was tipped. */
-const NO_OWN_TIPS: OwnTipsView = { status: 'ready', tips: [], complete: true }
-
 /** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
 export const fakeRuntime: PaymentsRuntime = {
-  useOwnTips: () => NO_OWN_TIPS,
   // Absent `?refill=`, no ask: the account's line, as before the refill.
   usePracticeAsk: () => (refill ? refillAsk : null),
   useActivity: (role) =>

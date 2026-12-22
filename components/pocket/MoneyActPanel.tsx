@@ -25,9 +25,23 @@ export function MoneyActPanel({
 }) {
   const replacement = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
+  const shown = useRef(action)
   useEffect(() => {
+    // Not a change of the action: the panel is drawn for the first time.
+    const arriving = shown.current === action
+    shown.current = action
     const target = button.current ?? replacement.current
-    if (document.activeElement?.closest('dialog button, dialog a')) return
+    const focused = document.activeElement
+    if (focused?.closest('dialog button, dialog a')) return
+    // Code that came after the sheet opened: the sheet's title has the
+    // focus and keeps it, so a short sheet is not scrolled past the amount
+    // to its button.
+    if (
+      arriving &&
+      focused?.matches('[data-modal-title]') &&
+      focused.closest('dialog')?.contains(target)
+    )
+      return
     focusDestination(target)
   }, [action])
 

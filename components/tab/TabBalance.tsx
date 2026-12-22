@@ -5,7 +5,9 @@ import type { TabBalances } from '@/lib/tab-ui/tab-status'
 /**
  * The three tab figures, from indexed chain values. While the tab is
  * closing, the free figure is what comes back, not what quick tips can use,
- * and its note says when it unlocks and what to do then (#671).
+ * and its note says when it unlocks and what to do then (#671). Practice
+ * money does not come back, so with any in it, or perhaps in it, the label
+ * says only where the money is.
  */
 export function TabBalance({
   balances,
@@ -16,6 +18,10 @@ export function TabBalance({
     unlocksAround: string | null
     ready: boolean
     overdue: boolean
+    /** Practice money stays in the tab, or may (`tabWithdrawal`). */
+    practiceStays: boolean
+    /** Money of the reader's own is known to be in the tab. */
+    own: boolean
   } | null
 }) {
   return (
@@ -29,7 +35,13 @@ export function TabBalance({
           data-primary={closing ? undefined : ''}
           data-closing={closing ? true : undefined}
         >
-          <dt>{closing ? TAB_BALANCE.closingFree : TAB_BALANCE.free}</dt>
+          <dt>
+            {!closing
+              ? TAB_BALANCE.free
+              : closing.practiceStays
+                ? TAB_BALANCE.closingFreePractice
+                : TAB_BALANCE.closingFree}
+          </dt>
           <dd>
             <XlmAmount amount={balances.free} />
             <span className="tab-figure-note">
@@ -37,7 +49,8 @@ export function TabBalance({
                 ? TAB_BALANCE.closingFreeNote(
                     closing.unlocksAround,
                     closing.ready,
-                    closing.overdue
+                    closing.overdue,
+                    closing.own
                   )
                 : TAB_BALANCE.freeNote}
             </span>

@@ -6,6 +6,7 @@ import { ToastRegion } from '../../../system/components/ToastRegion'
 import { AppShell } from '../../../shell/AppShell'
 import { sheetStack } from '../../../shell/sheetStack'
 import { SheetHost } from '../../../shell/SheetHost'
+import { declaredSheet } from '../../../shell/sheets'
 import {
   BalanceSourceContext,
   type BalanceReading,
@@ -19,6 +20,7 @@ import {
 } from '../../../lib/pocket/source'
 import { useSayThanks, useThanks } from '../../../hooks/payments/useThanks'
 import { useSupporterNumber } from '../../../hooks/payments/useSupporterNumber'
+import { money } from '../../../lib/payments/money'
 import { paymentsStore } from '../../../lib/payments/store'
 import { tipCounts } from '../../../lib/payments/tipCounts'
 import type {
@@ -33,6 +35,8 @@ import { practiceAgainSession, practiceView } from './practiceSessions'
 import {
   SCENARIOS,
   elsewhereTip,
+  liveTip,
+  oneTip,
   exactCents,
   scenario,
   tokenAmount,
@@ -50,6 +54,8 @@ import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
 import { chainView } from './closingSessions'
+import { useSentStart } from '@/lib/pocket/sentStart'
+import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
 
 // The balance inside the real application shell, on the money layer's own
@@ -58,12 +64,21 @@ import { holdReceipts } from './convex-react'
 //   ?scenario=  one of SCENARIOS (default ready)
 //   ?role=      both (default), reader, writer
 //   ?auth=      signed-in (default), signed-out, loading
+//   ?cents=     one tip of this many cents on each side, arrived, and
+//               earnings of its share
+//   ?on-its-way= earnings of this many cents that have not arrived
 //   ?withdraw=  a withdrawal state or transition (./withdrawal)
+//   ?ready=     with ?withdraw=long: the amount ready, in base units
 //   ?act=       add, add-fail: a stand-in money act. The Add money sheet
 //               uses the emulated wallet and network.
 //   ?paged      lists come in pages of two ("Show more")
 //   ?earnings=, ?earnings-later=  loading or unavailable, from the start
 //               or after a first answer
+//   ?earlier=   the writer's articles pay a wallet they changed from
+//               (EARLIER_WALLET): old (every article), mixed (some pay the
+//               verified wallet too), partial (not every article read,
+//               none of those read on an earlier wallet), partial-old (not
+//               every article read, one of those read on EARLIER_WALLET)
 //   ?writer-converted, ?unwired  see below
 //   ?refill=    practice money again can be asked for (with ?passkey and
 //               a practice scenario): `ok` (granted, and the balance shows
@@ -72,6 +87,7 @@ import { holdReceipts } from './convex-react'
 //               `none` (no answer came), or a code of `practice.grantDaily`
 //               (PRACTICE_TODAY_USED, ...). `refillAsks` counts the asks.
 //               `?giftCents=` is the gift's size, when the server says it.
+//   ?page=fails the balance's own code does not load (./pageChunk)
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
 //               ?passkey=linked: a passkey account with a classic wallet
@@ -84,8 +100,9 @@ import { holdReceipts } from './convex-react'
 //               (said, once `answerThanksRead()` is called), error (the
 //               read failed), or a refusal of the tap: fail, or a code of
 //               `thanks.say`. `thanksSaid` is what was sent; ?thanks=slow
-//               holds the tap until `answerThanks()`. `thankNow(id)`: the
-//               writer of a tip sent thanks it now.
+//               holds the tap until `answerThanks()`, and slow-fail fails
+//               it then. `thankNow(id)`: the writer of a tip sent thanks
+//               it now.
 //               ./convex-react answers for the server.
 //   ?receipt=held  a receipt's own read of its thanks has no answer until
 //               `answerThanksRead()`; the lists' reads have theirs
@@ -93,6 +110,8 @@ import { holdReceipts } from './convex-react'
 //   ?tips       Today's row for the tips a writer has not seen, at /
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
+//   ?late-sheet=  a declared sheet whose code has no answer until
+//               `answerSheet()`, as on a slow connection
 //   ?closing    with a closing scenario: the balance follows the emulated
 //               chain (../add-money/emulated, which starts closing too), so
 //               a withdrawal or a deposit that ends it shows without a
@@ -103,6 +122,11 @@ import { holdReceipts } from './convex-react'
 //               without a reload
 //   ?open-start with ?open=balance-withdraw: the sheet at its first step,
 //               the start of the withdrawal
+//   ?waiting-tip  the reader's tip that is sending was kept unsent (an
+//               account switch): a $1 tip that goes only on their press
+//   ?no-record  the reader's tips that arrived have no public record yet
+//   ?live-tip   one tip in the server's list that `moveLiveTip()` moves
+//               between arrived and sent while the page is open
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
 // fixture's server, so they survive a reload the way the server's do.
 
@@ -123,6 +147,14 @@ const session = auth === 'signed-in' ? 'person1|session1' : null
 paymentsStore.readSession = () => paymentsStore.setSession(session)
 paymentsStore.set({ auth, session })
 const actKind = params.get('act')
+const lateSheet = declaredSheet(params.get('late-sheet') ?? '')
+if (lateSheet) {
+  const { load } = lateSheet
+  const answered = new Promise<void>((resolve) => {
+    Object.assign(window, { answerSheet: resolve })
+  })
+  lateSheet.load = () => answered.then(load)
+}
 
 const SERVER_KEY = 'pocket-fixture:server'
 const readServer = (): string => localStorage.getItem(SERVER_KEY) ?? '[]'
@@ -142,11 +174,27 @@ export function sendElsewhere() {
   window.dispatchEvent(new Event('pocket-fixture:server'))
 }
 
+// `?live-tip`: one tip of the reader's in the server's list, arrived at
+// first; `moveLiveTip('sent' | 'on-chain')` changes it while the list is
+// open, as the live read answers anew when the row changes.
+const LIVE_AT = Date.now()
+function moveLiveTip(status: 'on-chain' | 'sent') {
+  localStorage.setItem(SERVER_KEY, JSON.stringify([liveTip(LIVE_AT, status)]))
+  window.dispatchEvent(new Event('pocket-fixture:server'))
+}
+if (params.has('live-tip')) {
+  moveLiveTip('on-chain')
+  Object.assign(window, { moveLiveTip })
+}
+
 const NOW = Date.now()
 // `?writer-converted`: the money layer marks the writer's figures as
 // converted at today's price: two decimals and the flag; the figure adds
 // the approximate mark.
-const base = scenario(name, NOW, role)
+const cents = Number(params.get('cents'))
+const base = cents
+  ? oneTip(scenario(name, NOW, role), cents)
+  : scenario(name, NOW, role)
 // `?writer=`: as the server names a tip's writer (convex/activity.ts).
 const writerName = params.get('writer') ?? 'Wen Hsu'
 if (params.has('writer'))
@@ -158,6 +206,33 @@ if (params.has('writer'))
         ? { ...item.counterparty, name: writerName }
         : { name: 'Writer', username: null },
     })),
+  }
+if (params.has('on-its-way') && base.earnings.status === 'ready')
+  base.earnings = {
+    ...base.earnings,
+    pending: money(Number(params.get('on-its-way'))),
+  }
+// `?waiting-tip`: see above. Its receipt offers Send.
+if (params.has('waiting-tip'))
+  base.reader = {
+    ...base.reader,
+    items: base.reader.items.map((item) =>
+      item.status === 'sending'
+        ? {
+            ...item,
+            waiting: true as const,
+            requestId: item.requestId ?? 'request-waiting',
+            amount: money(100),
+          }
+        : item
+    ),
+  }
+// `?no-record`: the reader's tips that arrived have no transaction of their
+// own, as the server sends them until the payment's own event is known.
+if (params.has('no-record'))
+  base.reader = {
+    ...base.reader,
+    items: base.reader.items.map((item) => ({ ...item, txHash: null })),
   }
 holdReceipts(
   [...base.reader.items, ...base.writer.items].map((item) => ({
@@ -266,7 +341,21 @@ function usePaged(view: ActivityView): ActivityView {
  * `?earnings-later=loading|unavailable`: earnings answer first, then fall
  * into that state, as when figures reload or the server stops answering.
  */
-function useEarningsState(view: EarningsView): EarningsView {
+export const EARLIER_WALLET =
+  'GOLDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWXYZ'
+const earlierWallets = {
+  old: { earlier: EARLIER_WALLET, current: false, complete: true },
+  mixed: { earlier: EARLIER_WALLET, current: true, complete: true },
+  partial: { earlier: null, current: false, complete: false },
+  'partial-old': { earlier: EARLIER_WALLET, current: false, complete: false },
+} as const
+const earlier = params.get('earlier') as keyof typeof earlierWallets | null
+
+function useEarningsState(given: EarningsView): EarningsView {
+  const view =
+    earlier && earlierWallets[earlier] && given.status === 'ready'
+      ? { ...given, wallets: earlierWallets[earlier] }
+      : given
   const later = params.get('earnings-later')
   const [fallen, setFallen] = useState(false)
   useEffect(() => {
@@ -395,6 +484,18 @@ const source: PocketSource = {
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
   ...(refill ? { usePracticeAsk: () => refillAsk } : {}),
+  // The emulated reader's own note, as the live source reads the account's.
+  useSentStart: (balance) =>
+    useSentStart(
+      useSyncExternalStore(subscribeChain, readingNow).userId,
+      balance.status === 'closing'
+    ),
+  // The emulated reader's own note and the emulated index's receipt.
+  useAddedDeposit: () =>
+    useAddedDeposit(
+      useSyncExternalStore(subscribeChain, readingNow).userId,
+      emulatedServices.useDepositReceipt
+    ),
   // The real hooks, over ./convex-react.
   useSupporterNumber,
   useThanks,
@@ -411,7 +512,12 @@ const reading: BalanceReading = {
         ? 'loading'
         : 'unavailable',
 }
-const useFakeBalance = () => reading
+const useFakeBalance = (): BalanceReading => {
+  const auth = withdrawals.useSignIn()
+  return auth === 'signed-in'
+    ? reading
+    : { auth, available: null, status: 'unavailable' }
+}
 
 const pages: Record<string, () => React.ReactNode> = {
   '/': () => <TodayStandIn />,

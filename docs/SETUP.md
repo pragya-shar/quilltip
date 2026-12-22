@@ -175,14 +175,15 @@ Production releases follow [deployment](DEPLOYMENT.md) and are outside the guard
 `SITE_URL` is the app/auth redirect origin on Convex; `CONVEX_SITE_URL` is Convex's
 own HTTP-action origin, provided by Convex and used in `convex/auth.config.ts`.
 
-| Feature                | Local Next.js environment                                                                                                | Convex deployment environment                                      |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| App/auth               | Generated Convex URL                                                                                                     | `SITE_URL`; Auth signing configuration                             |
-| Article/highlight tips | `NEXT_PUBLIC_CORE_CONTRACT_ID`, `NEXT_PUBLIC_TOKEN_CONTRACT_ID`                                                          | `CHAIN_V2_ENABLED`, `CORE_CONTRACT_ID`, `STELLAR_NETWORK=TESTNET`  |
-| Article NFT            | `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID`                                                                                    | `NFT_CONTRACT_ID`; `SITE_URL` sets each token's metadata URL       |
-| Permanent publishing   | `ARWEAVE_ENABLED=false` by default                                                                                       | `ARWEAVE_ENABLED`, `ARWEAVE_WALLET_KEY` when intentionally enabled |
-| Product analytics      | `NEXT_PUBLIC_ANALYTICS_ENABLED=false` by default; server-only `ANALYTICS_POSTHOG_KEY`, optional `ANALYTICS_POSTHOG_HOST` | None                                                               |
-| Password reset         | None                                                                                                                     | `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`; uses `SITE_URL` for the link |
+| Feature                | Local Next.js environment                                                                                                                                          | Convex deployment environment                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| App/auth               | Generated Convex URL                                                                                                                                               | `SITE_URL`; Auth signing configuration                             |
+| Article/highlight tips | `NEXT_PUBLIC_CORE_CONTRACT_ID`, `NEXT_PUBLIC_TOKEN_CONTRACT_ID`                                                                                                    | `CHAIN_V2_ENABLED`, `CORE_CONTRACT_ID`, `STELLAR_NETWORK=TESTNET`  |
+| Article NFT            | `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID`                                                                                                                              | `NFT_CONTRACT_ID`; `SITE_URL` sets each token's metadata URL       |
+| Permanent publishing   | `ARWEAVE_ENABLED=false` by default                                                                                                                                 | `ARWEAVE_ENABLED`, `ARWEAVE_WALLET_KEY` when intentionally enabled |
+| Product analytics      | `NEXT_PUBLIC_ANALYTICS_ENABLED=false` by default; server-only `ANALYTICS_POSTHOG_KEY`, `ANALYTICS_REGION=eu` (EU only), optional matching `ANALYTICS_POSTHOG_HOST` | None                                                               |
+| Password reset         | None                                                                                                                                                               | `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`; uses `SITE_URL` for the link |
+| Feedback notice        | None                                                                                                                                                               | `SUPPORT_NOTICE_TO`; uses `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`     |
 
 Frontend/backend tipping IDs and network must match. `NEXT_PUBLIC_STELLAR_NETWORK`
 and `STELLAR_NETWORK` take `TESTNET`, `MAINNET`, or `LOCAL`; the guard refuses
@@ -206,7 +207,24 @@ the article will be stored permanently.
   `waitlist:invite` (dry run unless `"apply": true`) and send the invitation
   yourself. A new account with the same email marks the entry `joined`.
 - **Feedback:** signed-in people send feedback from Send feedback on `/you`
-  (5 per person per hour). Read it with `feedback:listRecent`.
+  (5 per person per hour). Read it with `feedback:listRecent`;
+  `feedback:counts` gives the numbers of new, reviewed and new deletion
+  requests only.
+- **Feedback notice:** `SUPPORT_NOTICE_TO` on Convex is the one address told
+  when feedback or a deletion request arrives. The mail is fixed text and goes
+  through the password reset mail's provider and sender (`AUTH_RESEND_KEY`,
+  `AUTH_EMAIL_FROM`). Without `SUPPORT_NOTICE_TO` no notice is sent.
+  - Because the key is shared with reset mail, notices have two small daily
+    budgets, so they cannot use up the provider's daily allowance that reset
+    codes need: 10 a day for deletion requests and 10 a day for all other
+    feedback, each counted on its own. A burst of ordinary feedback cannot
+    spend the deletion notices. Past a budget the row is stored as usual and
+    only the notice is skipped.
+  - Without `AUTH_EMAIL_FROM`, Resend's shared test sender is used. It
+    delivers only to the Resend account owner, so a notice to any other
+    address is refused and nobody is told; set a verified sender first.
+  - When a budget was spent, `feedback:counts` (internal) shows how many new
+    rows and new deletion requests are waiting.
 - **Usage metrics:** `betaMetrics:getUsageMetrics` is an internal action for
   people with deployment access. It reads each table in pages and excludes
   test accounts unless called with `{"excludeTestAccounts": false}`.
@@ -221,15 +239,39 @@ the article will be stored permanently.
   `testAccounts:backfillInternalAccountsByDomain '{"domain":"example.com"}'`
   (dry run unless `"apply": true`; pass `continueCursor` back as `cursor`
   until `isDone`). It only sets the flag and never runs on its own.
-- **Product analytics:** PostHog (EU cloud), off by default. Set
-  `NEXT_PUBLIC_ANALYTICS_ENABLED=true` and the server-only
-  `ANALYTICS_POSTHOG_KEY` (the project API key) on the Next.js deployment.
-  Visitors see a consent prompt; nothing is sent until they allow it, and Do
-  Not Track or Global Privacy Control count as a refusal. Events go through
-  `/api/analytics`, so visitor IP addresses are not shared with PostHog, and
-  only `$pageview`, `waitlist_joined` and `feedback_sent` are accepted, with
-  no free-text properties. The prompt and relay stay off until both variables
-  are set.
+- **Product analytics:** PostHog (EU cloud only), off by default. Set
+  `NEXT_PUBLIC_ANALYTICS_ENABLED=true`, `ANALYTICS_REGION=eu` (default; only
+  `eu` is accepted, and `us` or any other value fails closed with `503`), and
+  the server-only `ANALYTICS_POSTHOG_KEY` (the EU project API key) on the
+  Next.js deployment. If `ANALYTICS_POSTHOG_HOST` is set, it must equal
+  `https://eu.i.posthog.com`; otherwise the relay fails closed (`503`) and
+  analytics controls stay off. (For local non-Vercel verification against a
+  loopback sink, set `ANALYTICS_ALLOW_LOOPBACK_HOST=true` alongside an
+  `http://127.0.0.1:<port>` host.) Nothing is sent until a visitor allows
+  analytics, and Do Not Track or Global Privacy Control count as a refusal on
+  both the browser (clearing any stored identifier) and the server relay.
+  Events go through `/api/analytics` with same-origin header verification so
+  visitor IP addresses are not shared with PostHog. Same-origin header
+  verification stops third-party pages in a browser, not a forged request from
+  a non-browser script; the relay's 2,048-byte body limit, fixed event list,
+  property allowlists, UUID-only `distinct_id`, and path allowlist limit what
+  such a request can carry, though they do not stop it from being counted. Only
+  `$pageview`, `waitlist_joined`, `feedback_sent`, and `web_vital` are
+  accepted, with fixed allowlisted properties and public page-kind paths only
+  (`/[writer]`, `/[writer]/[article]`, and fixed public static pages, never
+  individual article links or writer handles; private account, writing, wallet,
+  dashboard, operator, sign-in, reset, contact, and share-code routes are
+  excluded; `feedback_sent` carries only `category` and no page path;
+  `web_vital` carries `metric`, `rating`, `band`, and `route`, with no device
+  class). Upstream rejections return `502` and log status and region only.
+  - **Before enabling collection on a live deployment:** confirm the PostHog
+    EU project settings (event retention period matching the privacy page,
+    "Discard client IP data" on, GeoIP enrichment off, session recording off,
+    autocapture off, person profiles "identified only", and Data Processing
+    Agreement accepted).
+  - **Rollback:** set `NEXT_PUBLIC_ANALYTICS_ENABLED=false` (or remove
+    `ANALYTICS_POSTHOG_KEY`) and redeploy to stop collection immediately with
+    no data migration; code changes can also be reverted cleanly.
 
 ### Password reset
 
@@ -244,9 +286,10 @@ expire after 15 minutes, and work once. Email goes through
   which delivers only to the Resend account owner.
 
 Without `AUTH_RESEND_KEY` the request step says reset email is unavailable and
-sends nothing. The response is the same for known and unknown emails; requests
-are limited to 3 per email per hour and 50 per 10 minutes overall, and wrong
-codes count toward Convex Auth's failed sign-in limit. A completed reset signs
+sends nothing. The limits of 3 requests per address per hour, 300 counted requests
+for unknown addresses per 10 minutes and 50 email deliveries per 10 minutes
+are silent and give every address the same response.
+Wrong codes count toward Convex Auth's failed sign-in limit. A completed reset signs
 out other sessions and returns the person to log in.
 
 ### Payments v2

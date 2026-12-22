@@ -316,7 +316,15 @@ export async function setLedger(t: T, latestLedger: number) {
 }
 
 /** Users, a registered article, config, cursor, price, and an open tab. */
-export async function seed(t: T, options: { open?: boolean } = {}) {
+/**
+ * `requests`: also write the registration request the account writes with
+ * each chain row, for reads that find articles through them (the earnings
+ * wallets). Off by default, so row-for-row baselines stay as recorded.
+ */
+export async function seed(
+  t: T,
+  options: { open?: boolean; requests?: boolean } = {}
+) {
   const now = Date.now()
   const ids = await t.run(async (ctx) => {
     const db = ctx.db
@@ -375,12 +383,15 @@ export async function seed(t: T, options: { open?: boolean } = {}) {
     const articleId = await article(authorId, 'on-writing-well')
     const otherArticleId = await article(otherAuthorId, 'other-article')
     const unregisteredId = await article(authorId, 'not-registered')
-    const register = (
+    // A chain row and the registration request the account writes with
+    // it (`convex/chain/articles.ts`, `prepareRegister`).
+    const register = async (
+      userId: Id<'users'>,
       articleId: Id<'articles'>,
       articleKey: string,
       authorAddress: string
-    ) =>
-      db.insert('chainArticles', {
+    ) => {
+      const id = await db.insert('chainArticles', {
         network: 'TESTNET',
         chainEpoch: EPOCH,
         articleId,
@@ -393,12 +404,31 @@ export async function seed(t: T, options: { open?: boolean } = {}) {
         status: 'REGISTERED',
         updatedAt: now,
       })
+      if (options.requests)
+        await db.insert('chainSubmissions', {
+          network: 'TESTNET',
+          chainEpoch: EPOCH,
+          kind: 'register',
+          userId,
+          contractId: 'CCORE',
+          requestId: `seed-register-${articleKey}`,
+          clientRefs: [],
+          maxTime: 0,
+          status: 'CONFIRMED',
+          attempts: 1,
+          related: [{ table: 'chainArticles', id }],
+          createdAt: now,
+          updatedAt: now,
+        })
+      return id
+    }
     const chainArticleId = await register(
+      authorId,
       articleId,
       VECTOR_RECEIPTS[0]!.article_id,
       WRITER
     )
-    await register(otherArticleId, 'cd'.repeat(32), OTHER_WRITER)
+    await register(otherAuthorId, otherArticleId, 'cd'.repeat(32), OTHER_WRITER)
     await db.insert('chainConfig', {
       network: 'TESTNET',
       chainEpoch: EPOCH,

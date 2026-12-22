@@ -5,7 +5,7 @@
 // fixture's plain stand-ins, and the money from ./scenarios.ts. No backend,
 // no secrets.
 import path from 'node:path'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
 
@@ -27,6 +27,12 @@ const result = await Bun.build({
             args.importer
           )
             ? { path: path.join(here, 'convex-react.ts') }
+            : undefined
+        )
+        // The balance's own code, failed by `?page=fails`.
+        build.onResolve({ filter: /^\.\/PocketPage$/ }, (args) =>
+          args.importer.endsWith('/PocketPageLoader.tsx')
+            ? { path: path.join(here, 'pageChunk.ts') }
             : undefined
         )
         build.onResolve({ filter: /^\/fonts\// }, (args) => ({
@@ -54,11 +60,14 @@ const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
 
 // /pocket-no-script: the page as the server renders it before any script
 // (React's server renderer over the same components), served with no
-// script at all, for the no-script projects.
+// script at all, for the no-script projects. The folder is this process's
+// own: two suites start this server, and a build writes its file in place,
+// so in a shared folder one of them could load a half-written page.
+const ssrOut = await mkdtemp(path.join(tmpdir(), 'pocket-fixture-'))
 const ssr = await Bun.build({
   entrypoints: [path.join(here, 'static.tsx')],
   target: 'bun',
-  outdir: path.join(tmpdir(), 'quilltip-pocket-fixture-ssr'),
+  outdir: ssrOut,
   define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
   plugins: [
     {

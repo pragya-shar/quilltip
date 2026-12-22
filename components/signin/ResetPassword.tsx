@@ -1,8 +1,15 @@
 'use client'
 
+import { PasswordProgress } from './PasswordProgress'
 import { signInHref } from '@/shell/signIn'
 import './signin.css'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
@@ -10,10 +17,7 @@ import { focusDestination } from '@/system/inputModality'
 import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
 import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { usePasswordReset } from '@/hooks/auth/usePasswordReset'
-import {
-  RESET_CODE_TTL_MINUTES,
-  recallResetEmail,
-} from '@/lib/auth/passwordReset'
+import { recallResetEmail } from '@/lib/auth/passwordReset'
 import {
   PASSWORD_RULES_ATTRIBUTE,
   passwordRuleMessage,
@@ -35,9 +39,10 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const [step, setStep] = useState<Step>('request')
   const [errors, setErrors] = useState<Errors>({})
   const [formError, setFormError] = useState<string | null>(null)
-  const [sentTo, setSentTo] = useState('')
-  const { requestCode, setNewPassword, pending } = usePasswordReset()
+  const [uncertain, setUncertain] = useState(false)
+  const { requestCode, setNewPassword, pending, saving } = usePasswordReset()
   const email = useRef<HTMLInputElement>(null)
+  const linkEmail = useRef<HTMLInputElement>(null)
   const code = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
   const notice = useRef<HTMLDivElement>(null)
@@ -47,7 +52,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const earlyRequest = useEarlySubmit('reset-request')
   const earlyVerify = useEarlySubmit('reset-verify')
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const fragment = new URLSearchParams(location.hash.slice(1))
     const fromLink = (fragment.get('code') ?? '').replace(/\D/g, '').slice(0, 8)
     // The code leaves the address as soon as it is read, so it is not kept
@@ -58,11 +63,26 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
         '',
         location.pathname + location.search
       )
-    setPrefill({ email: recallResetEmail(), code: fromLink })
-    if (fromLink) setStep('verify')
+    // The request form is replaced on a link visit. Keep anything already
+    // typed or autofilled before this effect, ahead of a remembered address.
+    const address = email.current?.value || recallResetEmail()
+    // Strict Mode can repeat the effect after the fragment has gone.
+    setPrefill((old) => ({ email: address, code: fromLink || old.code }))
+    if (fromLink) {
+      linkEmail.current = email.current
+      setStep('verify')
+    }
     // A kept intent the sheet did not hand to this page is not its own.
     keepHandedIntent({ consume: false })
   }, [])
+  useLayoutEffect(() => {
+    if (step !== 'verify' || !linkEmail.current) return
+    // Autofill can write without an event after the fragment read. Take the
+    // outgoing field's final value before the replacement form paints.
+    const latest = linkEmail.current.value
+    linkEmail.current = null
+    if (latest && email.current) email.current.value = latest
+  }, [step])
   useEffect(() => {
     if (formError) focusDestination(notice.current)
   }, [formError])
@@ -91,7 +111,6 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     const result = await requestCode(value)
     if (result === null) return
     if (result === 'sent') {
-      setSentTo(value.trim())
       setPrefill((p) => ({ ...p, email: value.trim() }))
       setStep('sent')
     } else setFormError(result.message)
@@ -117,6 +136,11 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     const result = await setNewPassword(values)
     if (result === null) return
     if (result === 'done') return setStep('done')
+    if (result.uncertain) {
+      if (password.current) password.current.value = ''
+      if (code.current) code.current.value = ''
+      setUncertain(true)
+    }
     if (result.field) {
       setErrors({ [result.field]: result.message })
       focusFirst({ [result.field]: result.message })
@@ -150,8 +174,8 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
           Check your email
         </p>
         <p className="qt-signin__switch">
-          If {sentTo} has an account, we sent it a code. It works once and
-          expires in {RESET_CODE_TTL_MINUTES} minutes.
+          If this email has an account and we can send a code, check your inbox.
+          Delivery may take a few minutes.
         </p>
         <Button
           variant="primary"
@@ -171,7 +195,18 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
           <Notice tone="failure">{formError}</Notice>
         </div>
       ) : null}
-      {step === 'request' ? (
+      {saving ? <PasswordProgress initial="Saving your password…" /> : null}
+      {uncertain ? (
+        <a
+          className="qt-button"
+          data-variant="primary"
+          data-size="l"
+          data-block
+          href={signInHref(returnTo === '/' ? undefined : returnTo)}
+        >
+          Sign in
+        </a>
+      ) : step === 'request' ? (
         <form
           {...earlyRequest}
           key="request"
@@ -211,7 +246,11 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
             <button
               type="button"
               className="qt-signin__text-button"
-              onClick={() => setStep('verify')}
+              onClick={() => {
+                const address = email.current?.value ?? ''
+                setPrefill((old) => ({ ...old, email: address }))
+                setStep('verify')
+              }}
             >
               Enter it
             </button>
@@ -276,6 +315,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
             <button
               type="button"
               className="qt-signin__text-button"
+              disabled={pending}
               onClick={() => setStep('request')}
             >
               Send one

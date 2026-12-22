@@ -6,9 +6,9 @@ import { Icon } from '@/system/components/Icon'
 import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
-import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
+import { formatMoney } from '@/lib/payments/money'
 import type { Money } from '@/lib/payments/types'
-import { consentFigures } from '@/lib/addMoney/consent'
+import { consentFigures, limitCents } from '@/lib/addMoney/consent'
 import { quickTipsOperation } from '@/lib/addMoney/operation'
 import { isSender, readerChanged } from '@/lib/addMoney/devices'
 import {
@@ -20,11 +20,20 @@ import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import {
+  ReaderChanged,
+  approveFor,
+  followedAt,
+  nobodyHere,
+  prepareFor,
+  submitFor,
+  type ReaderRequest,
+} from '@/lib/addMoney/requestReader'
 import { quickTipsVariant, type QuickTipsVariant } from '@/lib/addMoney/plan'
 import {
   StepError,
   type AddMoneyServices,
-  type PreparedRequest,
+  type Reading,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -43,9 +52,11 @@ import {
   quickTipsSigningLine,
   whyLine,
 } from '@/lib/addMoney/words'
+import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
+import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
 
@@ -53,15 +64,15 @@ const SLOW_MS = 20_000
 
 type Step =
   | { at: 'checking' }
-  | { at: 'review'; prepared: PreparedRequest; preparedAt: number }
+  | { at: 'review'; prepared: ReaderRequest; preparedAt: number }
   | { at: 'wallets'; pendingId: string | null }
-  | { at: 'signing'; prepared: PreparedRequest }
+  | { at: 'signing'; prepared: ReaderRequest }
   | {
       at: 'setting-up'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       slow: boolean
       /** This request's own confirmation; Done waits for it. */
-      polled: 'SUCCESS' | null
+      polled?: 'SUCCESS' | null
       /** The reader and wallet it was sent for. */
       sender: { userId: string | null; address: string }
       /** The wait for this device after the confirmation is over. */
@@ -113,12 +124,36 @@ export function QuickTipsFlow({
   // The review to return to after a wallet connects, with the time it was
   // prepared: connecting does not make an old request new.
   const lastReview = useRef<{
-    prepared: PreparedRequest
+    prepared: ReaderRequest
     preparedAt: number
   } | null>(null)
+  // Another account, or another wallet, before anything is sent: the
+  // request was not theirs. It ends as after a Cancel, also with the wallet
+  // open, and this device is checked again for whoever is signed in now.
+  // With no wallet linked the sheet ends, as it does for another reader once
+  // the request is sent. With nobody signed in it says so.
+  const [limit, setLimit] = useState(limitReached)
+  const restart = useCallback(
+    (now: Pick<Reading, 'userId' | 'address'> | null) => {
+      attempt.current++
+      lastReview.current = null
+      if (now?.userId && !now.address) {
+        left.current = true
+        close()
+        return
+      }
+      setLimit(false)
+      setVariant(null)
+      setStep({ at: 'checking' })
+    },
+    [close]
+  )
+  useReaderChange(reading, step.at !== 'setting-up', restart)
 
   // Focus follows a change of state; on opening it stays on the title.
-  useStepFocus(step.at, message)
+  const nobody = nobodyHere(reading)
+  const followed = followedAt(step)
+  useStepFocus(nobody ? `signed-out-${followed}` : step.at, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -159,8 +194,10 @@ export function QuickTipsFlow({
     }
     const n = ++attempt.current
     setStep({ at: 'checking' })
-    services
-      .prepare(quickTipsOperation(reading), reading.address)
+    prepareFor(services, quickTipsOperation(reading), {
+      userId: reading.userId,
+      address: reading.address,
+    })
       .then((prepared) => {
         if (!isCurrent(n)) return
         const preparedAt = services.now()
@@ -188,12 +225,12 @@ export function QuickTipsFlow({
       })
       return
     }
-    const why = quickTipsVariant(reading.device, limitReached)
+    const why = quickTipsVariant(reading.device, limit)
     setVariant(why)
     // Already sent and being confirmed: a second approval is never asked.
     if (why === 'pending') setStep({ at: 'confirming' })
     else prepare()
-  }, [step.at, reading, variant, limitReached, prepare])
+  }, [step.at, reading, variant, limit, prepare])
 
   // Once this request is confirmed, for the reader and wallet that sent
   // it, what the sheet says comes from one place (`addedOutcome`, as Add
@@ -267,10 +304,11 @@ export function QuickTipsFlow({
     )
     return () => clearTimeout(timer)
   }, [waiting])
-  // Another reader, or nobody, signed in while quick tips are set up: the
-  // set-up was not theirs, so the sheet ends with nothing said.
+  // Another reader signed in while quick tips are set up: the set-up was not
+  // theirs, so the sheet ends with nothing said. With nobody signed in it is
+  // followed.
   useEffect(() => {
-    if (step.at !== 'setting-up' || !reading || left.current) return
+    if (step.at !== 'setting-up' || !reading?.userId || left.current) return
     if (!readerChanged(reading, step.sender)) return
     left.current = true
     close()
@@ -285,12 +323,10 @@ export function QuickTipsFlow({
   }, [step])
 
   const sign = useCallback(
-    (prepared: PreparedRequest) => {
-      if (!reading?.address) return
+    (prepared: ReaderRequest) => {
       const n = ++attempt.current
       setStep({ at: 'signing', prepared })
-      services
-        .approve(prepared, reading.address)
+      approveFor(services, prepared)
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent, and its
           // reservation goes.
@@ -302,11 +338,11 @@ export function QuickTipsFlow({
             at: 'setting-up',
             prepared,
             slow: false,
-            polled: null,
-            sender: { userId: reading.userId, address: reading.address! },
+            sender: prepared.reader,
             late: false,
           })
-          const hash = await services.submit(signed, prepared)
+          const hash = await submitFor(services, signed, prepared)
+          setStep((s) => (s.at === 'setting-up' ? { ...s, polled: null } : s))
           const result = await services.poll(
             hash,
             prepared.maxTime,
@@ -320,9 +356,13 @@ export function QuickTipsFlow({
               s.at === 'setting-up' ? { ...s, polled: 'SUCCESS' } : s
             )
         })
-        .catch((error) => isCurrent(n) && fail(asFailure(error)))
+        .catch((error) => {
+          if (!isCurrent(n)) return
+          if (error instanceof ReaderChanged) return restart(null)
+          fail(asFailure(error))
+        })
     },
-    [reading, services, fail]
+    [services, fail, restart]
   )
 
   const onPrimary = () => {
@@ -331,7 +371,7 @@ export function QuickTipsFlow({
     if (needsNewRequest(step.prepared, step.preparedAt, services.now()))
       return prepare()
     const current = services.connection()
-    if (!current || current.address !== reading?.address)
+    if (!current || current.address !== step.prepared.reader.address)
       return setStep({ at: 'wallets', pendingId: null })
     sign(step.prepared)
   }
@@ -345,16 +385,15 @@ export function QuickTipsFlow({
         if (!isCurrent(n)) return
         made.current = true
         setConnection(c)
-        if (reading?.address && c.address !== reading.address)
-          return fail({
-            kind: 'wrong-account',
-            expected: reading.address,
-            actual: c.address,
-          })
         const review = lastReview.current
+        const expected = review?.prepared.reader.address
+        if (expected && c.address !== expected)
+          return fail({ kind: 'wrong-account', expected, actual: c.address })
         if (review) setStep({ at: 'review', ...review })
       })
       .catch((error) => {
+        // The request it was for ended meanwhile: its end says nothing.
+        if (!isCurrent(n)) return
         const failure = asFailure(error)
         if (failure.kind === 'cancelled')
           setStep({ at: 'wallets', pendingId: null })
@@ -371,15 +410,17 @@ export function QuickTipsFlow({
   let limitDollars: string | null = null
   if (variant === 'limit' && price && reading?.deviceKeyId != null) {
     const key = reading.keys.find((k) => k.keyId === reading.deviceKeyId)
-    if (key?.acceptedTotal)
-      limitDollars = formatMoney(
-        baseUnitsToCents(BigInt(key.acceptedTotal), price),
-        { converted: true }
-      )
+    // By the rule a limit is stated with, as the list of devices reads the
+    // same amount (`usedLine`): a limit tipped in full is the limit's figure.
+    const cents = key?.acceptedTotal
+      ? limitCents(key.acceptedTotal, price)
+      : null
+    if (cents !== null) limitDollars = formatMoney(cents, { converted: true })
   }
 
   let body: ReactNode = null
-  if (step.at === 'checking') {
+  if (nobody) body = <SignedOutBody followed={followed} close={close} />
+  else if (step.at === 'checking') {
     body = (
       <p className="qt-add__body qt-add__status" role="status">
         <Spinner /> Checking this device.
@@ -427,7 +468,8 @@ export function QuickTipsFlow({
               ),
               spoken: feeSpoken(
                 step.prepared.fee.stroops,
-                step.prepared.fee.paidBy
+                step.prepared.fee.paidBy,
+                feeCents
               ),
             },
           ]}
@@ -497,7 +539,7 @@ export function QuickTipsFlow({
             ? ` ${outcome.line}`
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You can close this; tipping turns on by itself when it is confirmed.'
-              : ' Setting up. Waiting for Stellar testnet to confirm.'}
+              : ` Setting up.${followed ? ' Waiting for Stellar testnet to confirm.' : ''}`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close

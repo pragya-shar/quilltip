@@ -136,6 +136,9 @@ async function copyPairToUsdc(t: T) {
     const tipRowId = await ctx.db.insert('tips', {
       ...bare(row),
       requestId: 'usdc-1',
+      clientRef: 'ef'.repeat(16),
+      tabPrepare: { ...row.tabPrepare!, tabAccountId: to._id },
+      tokenContractId: USDC_SAC,
     })
     const receiptId = await ctx.db.insert('tabReceipts', {
       ...bare(receipt),

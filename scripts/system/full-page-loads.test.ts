@@ -27,6 +27,8 @@ const ALLOWED: Record<string, string> = {
     'a sign-in on a sign-in page whose page load holds an account, or is retired: a full load of its target instead',
   'shell/signOut/SignOutControl.tsx: location.assign(':
     "sign-out: the account's end is the page's end; no copy of the session may stay in memory",
+  'components/signin/SignInForm.tsx: <a href=':
+    'the reader chooses a fresh sign-in after a stored session blocked submission. A full load discards the previous client and the unsent form',
   'components/signin/ResetPassword.tsx: <a href=':
     "after a reset, the sign-in page by a full load: the reset's session leaves no client behind",
   'components/write/editor/SignedOutNotice.tsx: location.reload(':
@@ -75,6 +77,8 @@ const LEGACY_LINKS: Record<string, string> = {
 
 /** Modules whose path strings are not links. */
 const NOT_LINKS = new Set([
+  'lib/analytics/paths.ts',
+  'lib/analytics/webVitals.ts',
   'lib/routing/publicContentPath.ts',
   'lib/security/imageSources.ts',
   'lib/tiptap/sanitizeReadingDoc.ts',

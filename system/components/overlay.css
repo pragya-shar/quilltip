@@ -27,8 +27,10 @@
     border: 0;
     background: transparent;
     color: var(--qt-ink);
-    overflow: hidden;
-    overscroll-behavior: contain;
+    /* Not hidden: a hidden overflow still scrolls to what takes focus, and
+     * the title takes it while the sheet is drawn below the screen, so the
+     * sheet would come in too high and drop back. */
+    overflow: clip;
   }
   .qt-modal:not([open]) {
     display: none;
@@ -64,17 +66,18 @@
     animation: qt-sheet-in var(--qt-dur-sheet) var(--qt-ease-sheet);
     transition: transform var(--qt-dur-sheet) var(--qt-ease-sheet);
   }
-  /* The keyboard is up (modalViewport.ts): the dialog's foot is under it,
-   * and the sheet's surface fills that foot, so the page never shows
-   * between the sheet and the keyboard. The home indicator is under the
-   * keyboard, so the panel needs no room for it. */
-  .qt-modal[data-keyboard][open] {
+  /* The layout goes on below the visible area (modalViewport.ts: the
+   * keyboard is up, or the page is pinch-zoomed): the dialog's foot is
+   * under it, and the sheet's surface fills that foot, so the page never
+   * shows between the sheet and the keyboard or the browser's bar. The home
+   * indicator is down there too, so the panel needs no room for it. */
+  .qt-modal[data-below][open] {
     padding-block-end: var(--qt-modal-below, 0px);
   }
-  .qt-modal[data-keyboard] .qt-modal__panel {
+  .qt-modal[data-below] .qt-modal__panel {
     padding-block-end: 0;
   }
-  .qt-modal[data-keyboard][data-kind='sheet'] .qt-modal__panel::after {
+  .qt-modal[data-below][data-kind='sheet'] .qt-modal__panel::after {
     content: '';
     position: absolute;
     inset-inline: -1px;
@@ -118,6 +121,16 @@
     transform: translateY(100%);
     transition: transform var(--qt-dur-sheet-exit) var(--qt-ease-in);
   }
+  /* The close button and the spaces beside it in large text: each grows
+   * with the text only to its share of the width (its size on a 320 phone
+   * at 100%), so a title of one long word still has a line of its own.
+   * Never larger than its token, never smaller than at 100%. The start
+   * stays the body's, so the title keeps the body's edge. */
+  .qt-modal__head,
+  .qt-modal__close {
+    --qt-modal-close: min(var(--qt-hit), max(13.75vw, 44px));
+    --qt-modal-close-end: min(var(--qt-space-3), max(3.75vw, 12px));
+  }
   .qt-modal__head {
     position: relative;
     display: flex;
@@ -125,7 +138,11 @@
     gap: var(--qt-space-3);
     /* Room at the end for the close button, which sits in this corner. */
     padding-block: var(--qt-space-6) var(--qt-space-2);
-    padding-inline: var(--qt-space-5) calc(var(--qt-hit) + var(--qt-space-4));
+    padding-inline: var(--qt-space-5)
+      calc(
+        var(--qt-modal-close) + var(--qt-modal-close-end) +
+          min(var(--qt-space-1), max(1.25vw, 4px))
+      );
     touch-action: none;
   }
   .qt-modal__grip {
@@ -156,7 +173,11 @@
   .qt-modal__title {
     border-radius: var(--qt-radius-tag);
     font-family: var(--qt-font-read);
-    font-size: var(--qt-text-title);
+    /* In large text on a phone, and on a page zoomed to 188 px wide, at
+     * most 10% of the width ("Withdraw" stays whole in Literata, its
+     * fallbacks and DejaVu Serif), and never under 1.25 times the body
+     * text. */
+    font-size: max(var(--qt-text-ui) * 1.25, min(var(--qt-text-title), 10vw));
     line-height: var(--qt-lh-title);
     font-weight: var(--qt-weight-title);
   }
@@ -167,12 +188,12 @@
   .qt-modal__close {
     position: absolute;
     inset-block-start: var(--qt-space-5);
-    inset-inline-end: var(--qt-space-3);
+    inset-inline-end: var(--qt-modal-close-end);
     display: inline-grid;
     place-items: center;
     flex-shrink: 0;
-    width: var(--qt-hit);
-    height: var(--qt-hit);
+    width: var(--qt-modal-close);
+    height: var(--qt-modal-close);
     border-radius: var(--qt-radius-pill);
     background: var(--qt-sunk);
     color: var(--qt-ink);
@@ -206,9 +227,9 @@
   /* Dialog: centred, compact, on every width. */
   .qt-modal[data-kind='dialog'][open] {
     justify-content: center;
-    padding: var(--qt-gutter);
+    padding: var(--qt-gutter) min(var(--qt-gutter), max(5vw, 16px));
   }
-  .qt-modal[data-keyboard][data-kind='dialog'][open] {
+  .qt-modal[data-below][data-kind='dialog'][open] {
     padding-block-end: calc(var(--qt-gutter) + var(--qt-modal-below, 0px));
   }
   .qt-modal[data-kind='dialog'] .qt-modal__panel {
@@ -218,14 +239,16 @@
     box-shadow: var(--qt-shadow-float);
     animation: qt-pop var(--qt-dur-base) var(--qt-ease-out);
   }
+  /* The dialog's side space in large text, for its title and its buttons
+   * alike: as the head's, its share of the width and never under 100%. */
   .qt-modal[data-kind='dialog'] .qt-modal__titles {
-    padding: 0 var(--qt-space-6);
+    padding: 0 min(var(--qt-space-6), max(7.5vw, 24px));
   }
   .qt-modal[data-kind='dialog'] .qt-modal__title {
-    font-size: 1.375rem;
+    font-size: max(var(--qt-text-ui) * 1.25, min(1.375rem, 10vw));
   }
   .qt-modal[data-kind='dialog'] .qt-modal__actions {
-    padding: var(--qt-space-6);
+    padding: var(--qt-space-6) min(var(--qt-space-6), max(7.5vw, 24px));
   }
   .qt-modal[data-kind='dialog'][data-closing] .qt-modal__panel {
     opacity: 0;
@@ -255,10 +278,10 @@
       justify-content: center;
       padding: var(--qt-space-8);
     }
-    .qt-modal[data-keyboard][data-kind='sheet'][open] {
+    .qt-modal[data-below][data-kind='sheet'][open] {
       padding-block-end: calc(var(--qt-space-8) + var(--qt-modal-below, 0px));
     }
-    .qt-modal[data-keyboard][data-kind='sheet'] .qt-modal__panel::after,
+    .qt-modal[data-below][data-kind='sheet'] .qt-modal__panel::after,
     .qt-modal[data-whole][data-kind='sheet']::after {
       content: none;
     }

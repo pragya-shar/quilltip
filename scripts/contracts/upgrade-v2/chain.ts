@@ -110,7 +110,11 @@ export const accountKey = (id: string) =>
     })
   ).toXDR('base64')
 
-function storedKey(contract: string, name: string, ...rest: xdr.ScVal[]) {
+export function storedKey(
+  contract: string,
+  name: string,
+  ...rest: xdr.ScVal[]
+) {
   const key = xdr.ScVal.scvVec([symbol(name), ...rest]).toXDR('base64')
   return dataEntry('nft', contract, key, 'file').ledgerKey
 }
@@ -242,6 +246,17 @@ export class Chain {
     /** For a report: the same question is asked once. */
     private readonly kept?: Kept
   ) {}
+
+  /** One batch for an installed-state comparison. The next comparison
+   * gets its own read, including after a signer prompt. */
+  async snapshot(keys: string[]) {
+    const copy = new Chain(this.net, this.fetcher, this.sleep, new Kept())
+    copy.floor = this.floor
+    const { ledger } = await copy.entries([...new Set(keys)])
+    this.floor = ledger
+    this.kept?.ledgers.push(ledger)
+    return copy
+  }
 
   private async call<T>(method: string, params: unknown): Promise<T> {
     try {

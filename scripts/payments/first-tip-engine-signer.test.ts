@@ -67,9 +67,11 @@ const world = vi.hoisted(() => ({
     submit: (args: unknown) => unknown
   },
   calls: { prepare: 0, submit: 0 },
+  readers: [] as unknown[],
   /** The next this many submits are refused as expired, as the server
    * refuses a prepare older than 5 minutes. */
   expiredSubmits: 0,
+  releases: [] as { requestId: string; prepareId: string }[],
   /** Each voucher submitted, in order, as sent. */
   vouchers: [] as string[],
   /** The receipt's article, as Core derives it for the page's writer. */
@@ -144,8 +146,13 @@ vi.mock('convex/react', async () =>
     useMutation: (fn: unknown) => {
       const name = getFunctionName(fn as never)
       if (name === 'tabs:prepareTip')
-        return async (args: { amountCents: number; keyId: number }) => {
+        return async (args: {
+          amountCents: number
+          keyId: number
+          expectedReader: unknown
+        }) => {
           world.calls.prepare += 1
+          world.readers.push(args.expectedReader)
           // The server prices the tip at its price now.
           return world.server.prepare({
             keyId: args.keyId,
@@ -153,6 +160,13 @@ vi.mock('convex/react', async () =>
             writer: world.writer,
             articleId: world.article,
           })
+        }
+      if (name === 'tabs:releasePrepare')
+        return async (args: { requestId: string; prepareId: string }) => {
+          world.releases.push(args)
+          return world.vouchers.some(
+            (v) => JSON.parse(v).prepareId === args.prepareId
+          )
         }
       if (name === 'tabs:submitTip')
         return async (args: unknown) => {
@@ -197,7 +211,9 @@ beforeEach(async () => {
   window.localStorage.clear()
   world.user = `reader-${++users}`
   world.calls = { prepare: 0, submit: 0 }
+  world.readers = []
   world.expiredSubmits = 0
+  world.releases = []
   world.vouchers = []
   world.writer = WRITER_G
   world.article = bytesToHex(articleId(WRITER_G, articleRef(ARTICLE)))
@@ -364,6 +380,12 @@ describe('a handed first tip, through the engine and the real signer', () => {
       })
       expect(world.calls.prepare).toBe(0)
       expect(new Set(world.vouchers).size).toBe(1)
+      expect(world.releases).toEqual([
+        {
+          requestId: 'first-tip-1',
+          prepareId: JSON.parse(world.vouchers[0]!).prepareId,
+        },
+      ])
       expect(
         (world.server as unknown as { accepted: Map<string, unknown> }).accepted
           .size
@@ -378,6 +400,12 @@ describe('a handed first tip, through the engine and the real signer', () => {
       })
       expect(world.calls.prepare).toBe(1)
       expect(new Set(world.vouchers).size).toBe(1)
+      expect(world.releases).toEqual([
+        {
+          requestId: expect.any(String),
+          prepareId: JSON.parse(world.vouchers[0]!).prepareId,
+        },
+      ])
     })
   })
 
@@ -395,6 +423,9 @@ describe('a handed first tip, through the engine and the real signer', () => {
     await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
       timeout: 5000,
     })
+    expect(world.readers).toEqual([
+      { userId: world.user, readerAddress: READER },
+    ])
     expect({
       prepared: world.calls.prepare,
       submitted: world.calls.submit,

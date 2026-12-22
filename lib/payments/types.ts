@@ -379,6 +379,18 @@ export type EarningsView = {
    */
   oldestPendingAt?: number | null
   exact: { token: 'XLM'; available: string; collected: string } | null
+  /**
+   * The wallets the writer's articles pay (`convex/earnings.ts`,
+   * `walletsOf`): `earlier`, a wallet the writer changed from that some
+   * articles still pay; `current`, whether any article pays the verified
+   * wallet; `complete` false when not every article was read. Null while
+   * not read, and from a server that does not say.
+   */
+  wallets?: {
+    earlier: string | null
+    current: boolean
+    complete: boolean
+  } | null
   /** As `BalanceView.asOf`. */
   asOf?: number | null
 }
@@ -444,25 +456,6 @@ export type TipController = {
 }
 
 /** What each screen reads. The live provider and the fixture supply it. */
-/** One of the signed-in reader's own tips on an article (accepted or
- * settled), with the tipped passage's stored text and offsets. */
-export type OwnTip = {
-  requestId: string | null
-  passage: PassageRef | null
-  amount: Money
-  state: 'accepted' | 'on-chain'
-  at: number
-}
-
-/** The signed-in reader's own tips on one article, newest first, at most a
- * bounded number (`complete` is false when there are more). Only while a
- * tip control for that article is on the page. */
-export type OwnTipsView = {
-  status: 'loading' | 'signed-out' | 'ready' | 'unavailable'
-  tips: OwnTip[]
-  complete: boolean
-}
-
 export type PaymentsRuntime = {
   useBalance(): BalanceView
   /** `id`: a control id the caller keeps across remounts (one per target),
@@ -470,8 +463,6 @@ export type PaymentsRuntime = {
   useTip(target: TipTarget, meta: TipMeta, id?: string): TipController
   useActivity(role: 'reader' | 'writer'): ActivityView
   useEarnings(): EarningsView
-  /** This reader's own tips on an article with a tip control on the page. */
-  useOwnTips(articleId: string): OwnTipsView
   /** Practice money again for a passkey account
    * (`hooks/payments/usePracticeAsk.ts`), for a fixture. Absent: the live
    * ask. */

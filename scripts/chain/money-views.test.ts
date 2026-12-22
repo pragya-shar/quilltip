@@ -1853,6 +1853,25 @@ describe('balance session', () => {
     expect(reopened).not.toHaveProperty('withdrawUnlockLedger')
   })
 
+  it('gives both reads the same unspent practice money', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const both = async () => {
+      const session = await reader.query(api.balance.session, {})
+      const tab = await reader.query(api.tabs.getMyTab, {})
+      return [session!.tokens[0]!.gift, tab!.gift]
+    }
+    // An account that never had practice money has no such field stored.
+    expect(await both()).toEqual(['0', '0'])
+    const gift = (BigInt(5) * XLM).toString()
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(account._id, { gift })
+    })
+    expect(await both()).toEqual([gift, gift])
+  })
+
   it('says whether an article can take a balance tip', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
@@ -1946,12 +1965,15 @@ describe('settlement soon after acceptance', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     // A tip the server refuses is not accepted, so no run follows it.
-    const refused = await prepare(t, s, { cents: 10 })
+    const p = await prepare(t, s, { cents: 10 })
     expect(
-      await errorCode(submit(t, s, refused, { signature: '00'.repeat(64) }))
+      await errorCode(submit(t, s, p, { signature: '00'.repeat(64) }))
     ).not.toBe('no error')
     expect(await scheduled(t)).toHaveLength(0)
-    const p = await prepare(t, s, { cents: 10 })
+    // The original prepare is still open. Only its valid submit schedules work.
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe(
+      'TAB_TIP_PENDING'
+    )
     await submit(t, s, p)
     expect(await scheduled(t)).toHaveLength(1)
     // The same submit again returns the same acceptance and schedules nothing,
@@ -2066,6 +2088,10 @@ describe('settlement soon after acceptance', () => {
         refreshedAt: Date.now(),
       })
     })
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe(
+      'TAB_TIP_PENDING'
+    )
+    await submit(t, s, prepared)
     expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe('no error')
     errors.mockRestore()
   })

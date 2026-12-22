@@ -90,6 +90,25 @@ function generate(wasmPath: string, className: string): Map<string, string> {
   }
 }
 
+/** The committed files of one contract that differ from those of its Wasm. */
+export function staleBindings(
+  c: (typeof CONTRACTS)[number],
+  wasmPath: string
+): string[] {
+  const files = generate(wasmPath, c.className)
+  const dir = join(BINDINGS_DIR, c.name)
+  const stale: string[] = []
+  const committed = existsSync(dir) ? readdirSync(dir).sort() : []
+  if (committed.join(',') !== [...GENERATED_FILES].sort().join(','))
+    stale.push(`${c.name}/ (file set)`)
+  for (const [file, text] of files) {
+    const path = join(dir, file)
+    if (!existsSync(path) || readFileSync(path, 'utf8') !== text)
+      stale.push(`${c.name}/${file}`)
+  }
+  return stale
+}
+
 function main(argv: string[]): number {
   const dirIndex = argv.indexOf('--wasm-dir')
   const check = argv.includes('--check')
@@ -107,18 +126,11 @@ function main(argv: string[]): number {
       console.error(`Missing ${wasmPath}`)
       return 2
     }
-    const files = generate(wasmPath, c.className)
-    const dir = join(BINDINGS_DIR, c.name)
     if (check) {
-      const committed = existsSync(dir) ? readdirSync(dir).sort() : []
-      if (committed.join(',') !== [...GENERATED_FILES].sort().join(','))
-        stale.push(`${c.name}/ (file set)`)
-      for (const [file, text] of files) {
-        const path = join(dir, file)
-        if (!existsSync(path) || readFileSync(path, 'utf8') !== text)
-          stale.push(`${c.name}/${file}`)
-      }
+      stale.push(...staleBindings(c, wasmPath))
     } else {
+      const files = generate(wasmPath, c.className)
+      const dir = join(BINDINGS_DIR, c.name)
       rmSync(dir, { recursive: true, force: true })
       mkdirSync(dir, { recursive: true })
       for (const [file, text] of files) writeFileSync(join(dir, file), text)

@@ -12,8 +12,11 @@ import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import {
   needsRequestDetail,
+  SET_UP_TIPS,
   tipsState,
   tipsStepView,
+  type LedgerRead,
+  type MoveStep,
   type RegistrarPhase,
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
@@ -29,6 +32,16 @@ import {
   shownAddress,
 } from '@/lib/drafts/shareArticle'
 import { showToast } from '@/system/toast'
+import { sheetStack } from '@/shell/sheetStack'
+import { warmSheet } from '@/shell/sheets/preload'
+import { WALLET_SHEET } from '@/components/pocket/walletSheet'
+
+const ACTION_WORDS = {
+  'turn-on': 'Turn on tips',
+  'try-again': 'Try again: turn on tips',
+  move: 'Move tips to your wallet',
+  accept: 'Accept the move',
+} as const
 
 const shorten = (address: string) =>
   `${address.slice(0, 4)}…${address.slice(-4)}`
@@ -86,6 +99,9 @@ export function TipsStep({
   const [phase, setPhase] = useState<RegistrarPhase | null>(null)
   const [fee, setFee] = useState<string | null>(null)
   const [result, setResult] = useState<RegistrarResult | null>(null)
+  // Which request `phase` and `result` are of: turning tips on, or a step
+  // of moving a paused article to the confirmed address.
+  const [run, setRun] = useState<'turn-on' | MoveStep>('turn-on')
   const [now, setNow] = useState(() => Date.now())
   const running = useRef(false)
   const request = useRef<AbortController | null>(null)
@@ -95,7 +111,51 @@ export function TipsStep({
   // still open closes, and the wallet is never asked to sign.
   useEffect(() => () => request.current?.abort(), [])
 
-  const recorded = tipsState(registration, detail ?? undefined, now)
+  // A move waiting for its acceptance is offered only once the network's
+  // own latest ledger says it is still open (`moveState`): the account's
+  // indexer can be behind. Read again at its last ledger, and after each
+  // acceptance pressed.
+  const liveUntil =
+    detail?.canAccept === true
+      ? (detail.registration?.pendingAuthorLiveUntil ?? null)
+      : null
+  const [reread, setReread] = useState(0)
+  const [ledger, setLedger] = useState<{
+    of: string
+    read: LedgerRead
+  } | null>(null)
+  const readKey = liveUntil === null ? null : `${liveUntil}|${reread}`
+  useEffect(() => {
+    if (readKey === null) return
+    let live = true
+    loadRegistrar()
+      .then((registrars) => registrars.latestLedger())
+      .then(
+        (read) => live && setLedger({ of: readKey, read }),
+        () => live && setLedger({ of: readKey, read: null })
+      )
+    return () => {
+      live = false
+    }
+  }, [readKey])
+  const ledgerRead: LedgerRead | undefined =
+    readKey === null
+      ? undefined
+      : ledger?.of === readKey
+        ? ledger.read
+        : 'reading'
+  useEffect(() => {
+    if (typeof ledgerRead !== 'number' || liveUntil === null) return
+    if (ledgerRead > liveUntil) return
+    // Ledgers close about every five seconds.
+    const timer = setTimeout(
+      () => setReread((n) => n + 1),
+      Math.max(5_000, (liveUntil - ledgerRead + 1) * 5_000)
+    )
+    return () => clearTimeout(timer)
+  }, [ledgerRead, liveUntil])
+
+  const recorded = tipsState(registration, detail ?? undefined, now, ledgerRead)
   // A request prepared but not sent stops blocking at its time bound.
   const until = recorded.kind === 'unfinished' ? recorded.until : null
   useEffect(() => {
@@ -117,28 +177,43 @@ export function TipsStep({
     title,
     address,
     noWallet: link?.state === 'none',
+    run,
   })
   // A second tap never presses what a result put in the first one's place.
   const settle = useSettlingPresses<HTMLDivElement>(
     `${view.action ?? ''}|${view.busy}`
   )
 
-  const turnOn = async () => {
+  const start = async () => {
     // One request at a time; the account refuses a second while one is open.
-    if (running.current || view.action === null) return
+    const action = view.action
+    if (running.current || action === null) return
     running.current = true
     const controller = new AbortController()
     request.current = controller
+    const next =
+      action === 'move' ? 'propose' : action === 'accept' ? 'accept' : 'turn-on'
+    setRun(next)
     setResult(null)
     setFee(null)
     setPhase('preparing')
     try {
-      const { default: registerTips } = await loadRegistrar()
+      const registrars = await loadRegistrar()
+      const registrar =
+        next === 'propose'
+          ? registrars.proposeMove
+          : next === 'accept'
+            ? registrars.acceptMove
+            : registrars.default
       setResult(
-        await registerTips({
+        await registrar({
           articleId,
           convex,
           signal: controller.signal,
+          to:
+            link?.state === 'verified' && link.address
+              ? link.address
+              : undefined,
           onPhase: (next, detail) => {
             setPhase(next)
             if (detail) setFee(detail.feeStroops)
@@ -149,12 +224,16 @@ export function TipsStep({
       setResult({
         status: 'failed',
         code: null,
-        title: 'Tips were not turned on',
+        title:
+          next === 'turn-on'
+            ? 'Tips were not turned on'
+            : 'Tips were not moved',
         detail: 'Something stopped the request. Nothing was signed.',
       })
     } finally {
       running.current = false
       if (request.current === controller) request.current = null
+      if (next === 'accept') setReread((n) => n + 1)
       setNow(Date.now())
       setPhase(null)
     }
@@ -241,10 +320,21 @@ export function TipsStep({
               {view.notice.text}
             </Notice>
           ) : null}
-          {view.fix ? (
-            <Button variant="secondary" href={view.fix.href}>
-              {view.fix.label}
-            </Button>
+          {view.wallet ? (
+            <div className="qt-write-publish__actions">
+              {/* Opens the Pocket's earnings wallet sheet over this step;
+              closing it returns here, where Turn on tips then shows. Set
+              up tips is quiet: a newcomer is not pressed toward a wallet. */}
+              <Button
+                variant={view.wallet === SET_UP_TIPS ? 'quiet' : 'primary'}
+                size="l"
+                block
+                {...warmSheet(WALLET_SHEET)}
+                onClick={() => sheetStack.open(WALLET_SHEET, { from: 'write' })}
+              >
+                {view.wallet}
+              </Button>
+            </div>
           ) : null}
           {view.action ? (
             <div className="qt-write-publish__actions">
@@ -255,16 +345,23 @@ export function TipsStep({
                 size="l"
                 block
                 loading={view.busy}
-                onClick={() => void turnOn()}
+                onClick={() => void start()}
               >
-                {view.action === 'try-again'
-                  ? 'Try again: turn on tips'
-                  : 'Turn on tips'}
+                {ACTION_WORDS[view.action]}
               </Button>
               {view.foot ? (
                 <p className="qt-write-publish__note">{view.foot}</p>
               ) : null}
             </div>
+          ) : null}
+          {/* After the action: the way on when it cannot help. */}
+          {view.fix ? (
+            <Button
+              variant={view.action ? 'quiet' : 'secondary'}
+              href={view.fix.href}
+            >
+              {view.fix.label}
+            </Button>
           ) : null}
         </>
       )}

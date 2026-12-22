@@ -245,7 +245,7 @@ Try again appears at that time, with no countdown, and the sentence then ends
 
 While a request of the reader's may still register its key, it stops with:
 
-> Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.
+> Quick tips on this device are still being confirmed. Nothing was sent.
 
 These three offer no Try again. When the request's note could not be saved, it stops with Try again:
 
@@ -301,6 +301,7 @@ when the tab functions throw a code this table does not list.
 | `TAB_DUPLICATE_REFERENCE`                                                                                                                          | Refused: already sent                |
 | `TAB_NO_WITHDRAWAL`                                                                                                                                | Refused: no withdrawal waiting       |
 | `TAB_ACCOUNT_OTHER_USER`                                                                                                                           | Refused: tab of another account      |
+| `TAB_READER_CHANGED`                                                                                                                               | Refused: account or wallet changed   |
 | `TAB_INVALID_SIGNATURE`, `TAB_RECEIPT_MISMATCH`                                                                                                    | Refused: voucher not accepted        |
 | `TAB_ACCEPTOR_UNAVAILABLE`, `TAB_CHAIN_STATE_UNKNOWN`, `TAB_ACCEPTOR_MISMATCH`, `TAB_CONTRACT_MISMATCH`, `TAB_EPOCH_CURRENT`, `TAB_CONFIG_INVALID` | Refused: quick tips unavailable      |
 
@@ -382,10 +383,10 @@ Set `resultPlace` to where the result shows later, for example "your tab".
 | Expired                               | This request timed out                              | Stellar testnet did not include it in time, so nothing was paid. Try again to start a new request.                                                                       | Try again           | warning | assertive |
 | Tab tip accepted                      | Tip sent from your tab                              | Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.                                                                     | none                | info    | polite    |
 | Tab tip shortfall                     | Waiting for the tab balance                         | This tip is recorded, but the tab ran short. It settles after the next top-up.                                                                                           | none                | warning | polite    |
-| Tab tip unpaid, reader                | Not paid                                            | This tip was not settled before its quick-tip key ran out, so it was not paid. The amount is back in your tab balance.                                                   | none                | danger  | polite    |
-| Tab tip unpaid, writer                | Not paid                                            | This tip was not settled in time, so it will not be paid.                                                                                                                | none                | danger  | polite    |
-| Tab tip rejected, reader              | Not settled                                         | Quilltip could not settle this tip, so it was not paid and your tab was not charged for it. We are checking it.                                                          | Get help            | warning | polite    |
-| Tab tip rejected, writer              | Not settled                                         | Quilltip could not settle this tip, so it was not paid to you. We are checking it.                                                                                       | Get help            | warning | polite    |
+| Tab tip unpaid, reader                | Not paid in full                                    | This tip was not settled in full before its quick-tip key ran out. Your tab shows its current balance.                                                                   | none                | danger  | polite    |
+| Tab tip unpaid, writer                | Not paid in full                                    | This tip was not settled in full in time. The rest will not be paid.                                                                                                     | none                | danger  | polite    |
+| Tab tip rejected, reader              | Not settled                                         | Quilltip could not settle this tip in full. Your tab shows its current balance. We are checking it.                                                                      | Get help            | warning | polite    |
+| Tab tip rejected, writer              | Not settled                                         | Quilltip could not settle this tip in full. We are checking it.                                                                                                          | Get help            | warning | polite    |
 | Tab tip void reset                    | Cleared by a testnet reset                          | Stellar testnet was reset before this tip settled. No real money was involved.                                                                                           | none                | neutral | polite    |
 
 Every result can lead with a summary line, "{amount} to {recipient}" (for
@@ -418,7 +419,7 @@ Confirmed copy per flow:
 | New key             | Quick tips are on for this device  | This browser can tip from your tab without a wallet prompt.                       |
 | Revoke key          | Quick tips are off for this device | This browser can no longer tip from your tab. Tips you already sent still settle. |
 | Close tab (start)   | Withdrawal started                 | Your balance unlocks after about 3 days. Tips you already sent settle first.      |
-| Withdraw            | Withdrawal complete                | Your tab balance is back in your wallet.                                          |
+| Withdraw            | Withdrawal complete                | Your wallet shows what was sent to it.                                            |
 | Collect             | Earnings collected                 | They are in your wallet now.                                                      |
 | Settle own voucher  | Voucher settled                    | These tips are paid. Collect them to move them to your wallet.                    |
 | Mint                | Article NFT minted                 | The NFT is in your wallet on Stellar testnet.                                     |
@@ -481,6 +482,11 @@ Convex tab refusals with no notice of their own (`kind="refused"`):
 | Own article            | You can’t tip your own article               | This tip was not accepted.                                                          |
 | No price               | No XLM price right now                       | Quilltip can’t convert this amount yet. Try again in a minute.                      |
 | Balance being checked  | Your tab balance is being checked            | Quick tips are paused until it matches Stellar again. Tip from your wallet for now. |
+| Earlier tip            | Checking your earlier tip                    | You can keep reading. Wait for the result before sending it again.                  |
+| Closed tip             | That tip did not complete                    | Check the amount in Activity before you tip again.                                  |
+| Earnings address       | Verify your earnings address                 | Use the address where you receive tips to view these payments.                      |
+| Incomplete voucher     | Your payment file is incomplete              | Quilltip couldn’t verify all the details needed to settle these tips.               |
+| More pages             | There’s more payment history                 | Load every page before using the total or saving a file.                            |
 | Practice money short   | Practice money is topping up                 | Try again tomorrow.                                                                 |
 | Took too long          | This tip took too long                       | This tip was not accepted. Send it again.                                           |
 | Already sent           | This tip was already sent                    | Your tab already counts it.                                                         |
@@ -515,7 +521,7 @@ condition there when the page loads) it is not announced.
 | Settlement delayed, writer   | Taking longer than usual                                                                  | Tips sent to you are recorded. You can settle them yourself with your saved voucher.                                                                                                                                                                             | Settle it yourself                 | secondary | info    |
 | Basket item unavailable      | An article in your basket can’t take tips right now                                       | Remove it to send the rest. Nothing was sent.                                                                                                                                                                                                                    | Remove it                          | secondary | warning |
 | Withdrawal pending           | Your balance unlocks around {date} (without a date: Your withdrawal is waiting to unlock) | Your tab is closing. Tips you already sent settle first, and quick tips are off. Adding funds before then cancels the withdrawal.                                                                                                                                | none                               |           | info    |
-| Withdrawal ready             | Your balance is ready to withdraw                                                         | The waiting period is over. Withdraw to move it to your wallet.                                                                                                                                                                                                  | Withdraw {amount}                  | primary   | success |
+| Withdrawal ready             | Your withdrawal is ready                                                                  | The waiting period is over. The money you added can now go to your wallet.                                                                                                                                                                                       | Withdraw {amount}                  | primary   | success |
 | Before closing the tab       | Before you close your tab                                                                 | Closing locks your tab balance for about 3 days. Tips you already sent settle first. Adding funds before then cancels it.                                                                                                                                        | the flow's "Close tab"             | secondary | info    |
 | NFT threshold                | {tipped} of {threshold} tipped                                                            | Minting unlocks at {threshold}.                                                                                                                                                                                                                                  | none                               |           | neutral |
 | Network busy                 | Stellar testnet is busy                                                                   | Stellar testnet did not accept it. Try again in a minute.                                                                                                                                                                                                        | none                               |           | warning |
@@ -648,9 +654,11 @@ Notes:
 9. One line, "Sending your tip…", while `submitTip` runs (`{ clientStep: 'sending' }`).
 10. `accepted` first ("Tip sent from your tab"), `settled` later. `shortfall`,
     `unpaid`, `rejected` and `void-reset` follow the result table.
-11. A refused submission (balance, limit or key changed) retries once
-    automatically from prepare, as the flow requires. If it still fails, show
-    the refusal.
+11. One press signs at most one voucher. Before signing, a stale ledger
+    sequence can trigger one fresh prepare. If a reply is lost after signing,
+    retry only the same signed voucher. Show a definite refusal and wait for a
+    new press before preparing another tip. For an unknown result or
+    `TAB_TIP_PENDING`, check the earlier tip without signing again.
 12. Only if Convex refuses tab tips while Core is paused. Settlement itself is
     never paused.
 13. These flows move no XLM from the wallet beyond the network fee, so the

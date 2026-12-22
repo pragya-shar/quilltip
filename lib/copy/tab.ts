@@ -20,16 +20,30 @@ export const TAB_BALANCE = {
   freeNote: 'What quick tips can use now.',
   /** The same figure while the tab is closing: quick tips are off (#547). */
   closingFree: 'Comes back to you',
+  /** The same figure when practice money is in it, or may be: that stays. */
+  closingFreePractice: 'In your balance',
   /**
    * Under the closing figure: when it unlocks and what the reader does then
-   * (#671). The date is an estimate from ledger times.
+   * (#671). The date is an estimate from ledger times. It names Withdraw only
+   * when money of the reader's own is known to be in the tab.
    */
-  closingFreeNote: (date: string | null, ready: boolean, overdue = false) =>
-    ready
-      ? 'Unlocked. Choose Withdraw to move it to your wallet.'
-      : overdue
-        ? `${TAB_CLOSE.unlocksSoon}. Check back and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.`
-        : `${TAB_CLOSE.unlocks(date)}. Come back then and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.`,
+  closingFreeNote: (
+    date: string | null,
+    ready: boolean,
+    overdue = false,
+    own = true
+  ) => {
+    if (ready)
+      return own
+        ? `${TAB_CLOSE.unlocked}. Choose Withdraw to get back the money you added.`
+        : `${TAB_CLOSE.unlocked}.`
+    const when = overdue ? TAB_CLOSE.unlocksSoon : TAB_CLOSE.unlocks(date)
+    const next = overdue ? 'Check back' : 'Come back then'
+    const off = 'Quick tips are off while your tab closes.'
+    return own
+      ? `${when}. ${next} and choose Withdraw to get back the money you added. ${off}`
+      : `${when}. ${off}`
+  },
   settling: 'Settling',
   settlingNote: 'Tips sent, not settled on chain yet.',
   confirmed: 'Tab balance',
@@ -45,8 +59,9 @@ export const TAB_EMPTY = {
   openingDetail:
     'Stellar testnet is confirming your deposit and this device’s key. This page updates by itself when it is done. There is nothing else to do.',
   closedTitle: 'Your tab is closed',
-  closedDetail:
-    'Your balance went back to your wallet. Open a tab again to tip without a wallet prompt.',
+  // Closed proves that no money is left, not that any was sent: the last
+  // tips can use it all while the tab closes.
+  closedDetail: 'Open a tab again to tip without a wallet prompt.',
 } as const
 
 export const TAB_ACTIONS = {
@@ -83,8 +98,9 @@ export const TAB_FUND_FORM = {
     'Opening also sets up quick tips on this device for 7 days, in the same wallet approval.',
   submitOpen: (amount: string) => `Open tab with ${amount}`,
   submitTopUp: (amount: string) => `Add ${amount}`,
-  cancelsWithdrawal:
-    'Adding funds cancels your withdrawal. Your tab opens again.',
+  cancelChoice: 'Cancel my withdrawal and reopen my tab when I add money.',
+  waitUnknown:
+    'Your withdrawal is still updating. Check your balance again later.',
   errors: {
     empty: 'Enter an amount.',
     invalid: 'Enter an amount in XLM, with up to 7 decimals.',
@@ -184,7 +200,12 @@ export const TAB_CLOSE = {
   /** The estimated day has passed, the unlock ledger has not (#671). */
   unlocksSoon: 'Unlocks soon',
   ready: 'Ready to withdraw',
+  /** Unlocked, with nothing of the reader's own to withdraw. */
+  unlocked: 'Unlocked',
   nothingLeft: 'Nothing is left to withdraw.',
+  /** Then a link to Pocket, and a full stop. */
+  practiceOnly:
+    'Nothing of your own is left to withdraw, only practice money. You can end the withdrawal in',
 } as const
 
 export const TAB_SETTLEMENT = {
@@ -212,6 +233,12 @@ export const TAB_TIP = {
   send: (amount: string) => `Tip ${amount} from tab`,
   sending: 'Sending…',
   another: 'Send another',
+  earlier: {
+    accepted: 'Your earlier tip was sent.',
+    closed: 'Your earlier tip did not complete.',
+    unknown:
+      'We could not confirm your earlier tip. Check Activity before sending again.',
+  },
   unavailable: 'Quick tips are unavailable right now',
   settlementOff:
     'Quilltip is not accepting tips from tabs on Stellar testnet right now. Tip from your wallet instead.',
@@ -240,14 +267,15 @@ export const COLLECT = {
   collect: (amount: string) => `Collect ${amount}`,
   nothing: 'Nothing to collect yet. Settled tips show here.',
   none: 'No tab tips yet. When readers tip you from a tab, they show here.',
-  unpaid: (n: number) =>
-    n === 1
-      ? 'One reader’s tab closed or its key ran out before some tips settled, so those tips will not be paid.'
-      : `${n} readers’ tabs closed or their keys ran out before some tips settled, so those tips will not be paid.`,
-  shortfall: (n: number, amount: string) =>
-    n === 1
-      ? `${amount} of what is waiting is from one reader whose tab ran short. It settles after that reader adds funds to their tab.`
-      : `${amount} of what is waiting is from ${n} readers whose tabs ran short. It settles after they add funds to their tabs.`,
+  // No count of readers in either note: the server counts a reader's key
+  // with this writer, and one reader can hold several keys. A tip that
+  // closed unpaid may be paid in part, and that part is in the totals
+  // above, so the note speaks only of the part that is not paid.
+  unpaid:
+    'Some tips were paid only in part, or not paid, when a reader’s tab closed or its key ran out. The unpaid part will not arrive.',
+  // No promise: a reader may never add funds.
+  shortfall: (amount: string) =>
+    `${amount} of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.`,
   feeExplainer:
     'The fee and your share are from the settlement events on chain.',
 } as const

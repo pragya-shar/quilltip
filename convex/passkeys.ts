@@ -32,6 +32,7 @@
  * made does not. The sponsor's key and the account caps are also checked
  * before the ceremony, so a device is not left with a passkey for nothing.
  */
+import { HOLD_LIFE_MS } from './lib/chain/firstTipHold'
 import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import { checkAccountPassword } from './lib/passwordWork'
 import { StrKey } from '@stellar/stellar-sdk'
@@ -64,10 +65,15 @@ import {
   type CallerGate,
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
-import { callerSignedIn } from './lib/liveSession'
+import { callerSignedIn, insertSessionBinding } from './lib/liveSession'
 import { readChainEnv } from './lib/chain/env'
 import { payoutWallet, walletNetwork } from './lib/chain/payoutWallet'
-import { passkeyAccountOf } from './lib/passkey/accountOf'
+import {
+  accountGeneration,
+  originalCredential,
+  passkeyAccountOf,
+  soleSigner,
+} from './lib/passkey/accountOf'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
   READER_HANDLE_ALPHABET,
@@ -992,6 +998,56 @@ async function insertCredential(
   return rowId
 }
 
+type BoundSession = { userId: Id<'users'>; sessionId: Id<'authSessions'> }
+
+// Nested mutation, in the same transaction as the verified ceremony.
+// Omit sessionId here so the SDK replaces the caller's session and its
+// refresh rows. The provider passes this new ID back for minting only.
+async function bindSession(
+  ctx: MutationCtx,
+  rowId: Id<'passkeyCredentials'>
+): Promise<BoundSession> {
+  const row = await ctx.db.get(rowId)
+  if (
+    !row ||
+    row.convertedGeneration !== undefined ||
+    (await originalCredential(ctx, row.userId))?._id !== rowId
+  )
+    fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
+  const userId = row.userId
+  const previous = await getAuthSessionId(ctx)
+  const created: unknown = await ctx.runMutation(internal.auth.store, {
+    args: { type: 'signIn', userId, generateTokens: false },
+  })
+  if (
+    !created ||
+    typeof created !== 'object' ||
+    !('sessionId' in created) ||
+    typeof created.sessionId !== 'string'
+  )
+    throw new ConvexError('SIGN_IN_AGAIN')
+  const sessionId = ctx.db.normalizeId('authSessions', created.sessionId)
+  if (!sessionId || (previous && (await ctx.db.get(previous))))
+    throw new ConvexError('SIGN_IN_AGAIN')
+  const session = await ctx.db.get(sessionId)
+  if (session?.userId !== userId) throw new ConvexError('SIGN_IN_AGAIN')
+  const bindingId = await insertSessionBinding(ctx, {
+    parentId: row._id,
+    credentialId: row.credentialId,
+    generation: accountGeneration(row),
+    sessionId,
+    userId,
+    verifiedAt: row.lastUsedAt,
+    expiresAt: session.expirationTime,
+  })
+  await ctx.db.insert('passkeySessionIssuances', {
+    sessionId,
+    bindingId,
+    expiresAt: Math.min(session.expirationTime, Date.now() + 60_000),
+  })
+  return { userId, sessionId }
+}
+
 /** Writes a new passkey account. Refuses a credential id already known. */
 export const createAccount = internalMutation({
   args: {
@@ -1013,7 +1069,7 @@ export const createAccount = internalMutation({
      */
     address: v.optional(v.string()),
   },
-  returns: v.id('users'),
+  returns: v.object({ userId: v.id('users'), sessionId: v.id('authSessions') }),
   handler: async (ctx, args) => {
     registrationOpen()
     checkSalt(args.salt)
@@ -1057,7 +1113,7 @@ export const createAccount = internalMutation({
       createdAt: now,
       updatedAt: now,
     })
-    await insertCredential(
+    const rowId = await insertCredential(
       ctx,
       userId,
       args.verified,
@@ -1071,7 +1127,7 @@ export const createAccount = internalMutation({
     if (used) await ctx.db.patch(used, { outcome: 'account' })
     // convex/auth.ts's after-create steps match by email; this account has
     // none, so there is nothing to run.
-    return userId
+    return bindSession(ctx, rowId)
   },
 })
 
@@ -1194,6 +1250,7 @@ export const recordSignIn = internalMutation({
       backedUp: args.backedUp,
       lastUsedAt: now,
     })
+    return bindSession(ctx, row._id)
   },
 })
 
@@ -1204,7 +1261,7 @@ export const recordSignIn = internalMutation({
 export async function authorizePasskey(
   params: Partial<Record<string, unknown>>,
   ctx: ActionCtx
-): Promise<{ userId: Id<'users'> }> {
+): Promise<BoundSession> {
   try {
     const challengeId = String(params.challengeId ?? '')
     if (params.flow === 'register') {
@@ -1223,7 +1280,7 @@ export async function authorizePasskey(
         const verified = await checkRegistration(response, issued)
         // The salt and deployer chosen with the challenge (a challenge
         // issued before they were stored gets a new salt here).
-        const userId = await ctx.runMutation(internal.passkeys.createAccount, {
+        return await ctx.runMutation(internal.passkeys.createAccount, {
           verified,
           userHandle: issued.userHandle!,
           username: issued.username,
@@ -1238,7 +1295,6 @@ export async function authorizePasskey(
             ? { address: params.address }
             : {}),
         })
-        return { userId }
       } catch (error) {
         await ctx.runMutation(internal.passkeys.recordRegistrationRefusal, {
           challengeId,
@@ -1276,7 +1332,7 @@ export async function authorizePasskey(
         fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
       }
       const result = await checkAssertion(response, issued, stored)
-      await ctx.runMutation(internal.passkeys.recordSignIn, {
+      return await ctx.runMutation(internal.passkeys.recordSignIn, {
         rowId: stored.rowId,
         counter: result.counter,
         backedUp: result.backedUp,
@@ -1285,7 +1341,6 @@ export async function authorizePasskey(
         rpId: issued.rpId,
         expiresAt: issued.expiresAt,
       })
-      return { userId: stored.userId }
     }
     return fail('PASSKEY_INVALID', 'Unknown passkey step.')
   } catch (error) {
@@ -1418,6 +1473,10 @@ export const myPasskey = query({
     v.null(),
     v.object({
       backedUp: v.boolean(),
+      signer: v.union(
+        v.null(),
+        v.object({ credentialId: v.string(), publicKey: v.string() })
+      ),
       account: v.union(
         v.null(),
         v.object({
@@ -1451,11 +1510,9 @@ export const myPasskey = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return null
-    const row = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', userId))
-      .first()
+    const row = await originalCredential(ctx, userId)
     if (!row) return null
+    const signer = await soleSigner(ctx, row)
     const a = row.account
     const birth =
       a?.stage === 'deployed' &&
@@ -1491,7 +1548,15 @@ export const myPasskey = query({
       ? { contractId: scoped.contractId, network: scoped.network }
       : null
     return {
-      backedUp: row.backedUp,
+      backedUp: signer?.backedUp ?? false,
+      // Keep the same disclosure boundary as the original birth proof.
+      signer:
+        birth && signer
+          ? {
+              credentialId: signer.credentialId,
+              publicKey: signer.publicKeyRaw,
+            }
+          : null,
       account:
         a && !signInOnly
           ? {
@@ -1570,7 +1635,58 @@ export const pruneLimits = internalMutation({
       }
       if (rows.length === PRUNE_PAGE) full = true
     }
+    // A practice connection is scoped to one UTC calendar day, not a
+    // rolling window. Allow an in-flight hold and its retry to finish
+    // across midnight before pruning its original counter and link.
+    const day = new Date(Date.now() - 2 * HOLD_LIFE_MS)
+      .toISOString()
+      .slice(0, 10)
+    const charges = await ctx.db
+      .query('practiceFirstCharges')
+      .withIndex('by_day', (q) => q.lt('day', day))
+      .take(PRUNE_PAGE)
+    const connections = await ctx.db
+      .query('practiceFirstConnections')
+      .withIndex('by_day_caller', (q) => q.lt('day', day))
+      .take(PRUNE_PAGE)
+    for (const old of [...charges, ...connections]) await ctx.db.delete(old._id)
+    removed += charges.length + connections.length
+    if (charges.length === PRUNE_PAGE || connections.length === PRUNE_PAGE)
+      full = true
     if (full) await ctx.scheduler.runAfter(0, internal.passkeys.pruneLimits, {})
     return removed
+  },
+})
+
+// Abandoned issuance never minted a token. Delete the unused session
+// with it. Other bindings die with the SDK session even before pruning.
+export const pruneSessionBindings = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now()
+    const abandoned = await ctx.db
+      .query('passkeySessionIssuances')
+      .withIndex('by_expires', (q) => q.lte('expiresAt', now))
+      .take(PRUNE_PAGE)
+    for (const permit of abandoned) {
+      const binding = await ctx.db.get(permit.bindingId)
+      if (binding && binding.sessionId === permit.sessionId) {
+        if (await ctx.db.get(permit.sessionId))
+          await ctx.db.delete(permit.sessionId)
+        await ctx.db.delete(binding._id)
+      }
+      await ctx.db.delete(permit._id)
+    }
+    const expired = await ctx.db
+      .query('passkeySessionBindings')
+      .withIndex('by_expires', (q) => q.lte('expiresAt', now))
+      .take(PRUNE_PAGE)
+    for (const binding of expired) await ctx.db.delete(binding._id)
+    if (expired.length === PRUNE_PAGE || abandoned.length === PRUNE_PAGE)
+      await ctx.scheduler.runAfter(
+        0,
+        internal.passkeys.pruneSessionBindings,
+        {}
+      )
   },
 })

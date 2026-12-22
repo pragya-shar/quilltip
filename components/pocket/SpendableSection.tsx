@@ -3,6 +3,7 @@
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 import { AddIcon, ForwardIcon, PendingIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
@@ -13,16 +14,24 @@ import {
   type BalanceWithdrawProps,
 } from './sheetIds'
 import { usePocketSource } from '@/lib/pocket/source'
+import { addedDepositWords } from '@/lib/pocket/addedDeposit'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import { PracticeRefill } from './PracticeRefill'
+import type { AddMoneyProps } from './sheets/AddMoney'
+import { figureWidthStyle, tokenWidth } from './figureWidth'
+import { LargeMoney } from './LargeMoney'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import {
   BALANCE_END_WITHDRAWAL_LABEL,
   BALANCE_WITHDRAW_LABEL,
-  CLOSING_LABEL,
+  closingLabel,
+  START_CONFIRMED_NOTE,
+  START_SENT_LABEL,
+  START_SENT_NOTE,
   START_WITHDRAWAL_LABEL,
   closingWords,
+  practiceStaysBehind,
   unlockedLeft,
 } from './copy'
 import type { BalanceView } from '@/lib/pocket/types'
@@ -89,7 +98,24 @@ export function SpendableSection({
   const addMoney = source.useAddMoney()
   const usePasskeyAccount = source.usePasskeyAccount ?? walletAccount
   const passkey = usePasskeyAccount()
-  if (quiet) return <QuietAdd balance={balance} passkey={passkey} />
+  const startSent = (source.useSentStart ?? noStartSent)(balance)
+  const added = (source.useAddedDeposit ?? noDepositAdded)()
+  // A deposit Stellar testnet confirmed that the figure does not hold yet:
+  // said until the balance read shows it, so the earlier figure is never
+  // the only word after "Added". A first deposit has no balance yet
+  // (`none`): the zero there is an answered one too.
+  const addedLine =
+    added &&
+    (balance.status === 'ready' ||
+      balance.status === 'closing' ||
+      balance.status === 'none') ? (
+      <p className="qt-pocket__line" role="status">
+        <Icon icon={PendingIcon} size={16} />
+        <span>{addedDepositWords(source.format.money(added.cents))}</span>
+      </p>
+    ) : null
+  if (quiet)
+    return <QuietAdd balance={balance} passkey={passkey} lead={addedLine} />
   // How this account can add money (`addMoneyWay`): a passkey account,
   // which no wallet can fund, is never sent to the wallet's page.
   const way = addMoneyWay(balance, passkey)
@@ -128,6 +154,7 @@ export function SpendableSection({
     balance.status === 'closing'
       ? closingWords(balance.closing, {
           left,
+          practiceStays: practiceStaysBehind(balance),
           canAdd: way === 'add',
           passkey: passkey === true,
           grantsOn: balance.practice?.grantsOn === true,
@@ -150,31 +177,31 @@ export function SpendableSection({
     balance.practiceLeft.cents > 0
       ? balance.practiceLeft
       : null
+  // Practice money does not come back: the label then says where it is.
+  const figureLabel = closing ? closingLabel(balance) : 'Ready to tip'
   const figure = tokenFigure ? (
     <span className="qt-money qt-pocket__token-balance" data-size="m">
-      <span className="qt-pocket__token-figure">
+      <span
+        className="qt-pocket__token-figure"
+        style={figureWidthStyle(tokenWidth(source.format.token(tokenFigure)))}
+      >
         {source.format.token(tokenFigure)}
       </span>
-      <span className="qt-money__label">
-        {closing ? CLOSING_LABEL : 'Ready to tip'}
-      </span>
+      <span className="qt-money__label">{figureLabel}</span>
     </span>
   ) : (
-    <MoneyFigure
+    <LargeMoney
       value={available}
       status={status}
       size={compact ? 'm' : 'xl'}
-      label={closing ? CLOSING_LABEL : 'Ready to tip'}
+      label={figureLabel}
       unavailableText={
         noPrice ? 'Dollar value not known' : 'Not available right now'
       }
     />
   )
   return (
-    <section
-      className="qt-pocket__spend"
-      aria-label={closing ? CLOSING_LABEL : 'Ready to tip'}
-    >
+    <section className="qt-pocket__spend" aria-label={figureLabel}>
       {exactBehind ? (
         // A converted figure, or a passkey account's figure with no price,
         // is a button: it opens the exact token amount with an explanation.
@@ -214,6 +241,7 @@ export function SpendableSection({
       {status === 'ready' && balance.pricePausedUntil && !noPrice ? (
         <p className="qt-pocket__fine">{PRICE_PAUSE_BALANCE_WORDS}</p>
       ) : null}
+      {addedLine}
       {outgoing ? (
         <p className="qt-pocket__line">
           <Icon icon={PendingIcon} size={16} />
@@ -234,7 +262,16 @@ export function SpendableSection({
             <Button
               variant="primary"
               {...warmSheet(BALANCE_WITHDRAW_SHEET)}
-              onClick={() => sheetStack.open(BALANCE_WITHDRAW_SHEET)}
+              onClick={() =>
+                sheetStack.open(
+                  BALANCE_WITHDRAW_SHEET,
+                  practiceIn
+                    ? ({
+                        practice: practiceIn.display,
+                      } satisfies BalanceWithdrawProps)
+                    : undefined
+                )
+              }
             >
               {left === 'own'
                 ? BALANCE_WITHDRAW_LABEL
@@ -254,26 +291,39 @@ export function SpendableSection({
               It can only be tipped.
             </p>
           ) : null}
-          {/* Practice money again, where this phone can ask for it; else
-              the line for a grant on its way, as before. */}
+          {/* Practice money again, where the server offers it on this
+              phone; else the account's lines, as they always were. */}
           <PracticeRefill
             balance={balance}
             passkey={passkey}
             otherwise={
-              balance.practice?.grantWaiting &&
-              !(available && available.cents > 0) ? (
-                <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
-              ) : null
+              <>
+                {balance.practice?.grantWaiting &&
+                !(available && available.cents > 0) ? (
+                  <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
+                ) : null}
+                {/* The figure's own group says testnet: "practice money"
+                    alone does not. */}
+                <p className="qt-pocket__fine">
+                  {ADD_MONEY_LATER} {TESTNET_NOTE_SHORT}
+                </p>
+              </>
             }
           />
-          <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
         </div>
       ) : addMoney && way === 'add' ? (
         <Button
           variant={compact ? 'secondary' : 'primary'}
           icon={AddIcon}
           {...warmSheet(ADD_MONEY_SHEET)}
-          onClick={() => sheetStack.open(ADD_MONEY_SHEET)}
+          onClick={() =>
+            sheetStack.open(
+              ADD_MONEY_SHEET,
+              practiceIn
+                ? ({ practice: practiceIn.display } satisfies AddMoneyProps)
+                : undefined
+            )
+          }
         >
           Add money
         </Button>
@@ -286,14 +336,39 @@ export function SpendableSection({
           <p className="qt-pocket__fine">
             Money comes from a Stellar testnet wallet.
           </p>
-          <AddMoneyLink>Add testnet money</AddMoneyLink>
+          <AddMoneyLink practice={practiceIn?.display}>
+            Add testnet money
+          </AddMoneyLink>
         </div>
       ) : status === 'ready' && way === 'later' && !closing ? (
         // A passkey account: no wallet line and no way to its page. Not
-        // while closing: the closing words say what it can do then.
-        <p className="qt-pocket__fine">{ADD_MONEY_LATER}</p>
+        // while closing: the closing words say what it can do then. The
+        // wallet's line above names testnet; this one does too.
+        <p className="qt-pocket__fine">
+          {ADD_MONEY_LATER} {TESTNET_NOTE_SHORT}
+        </p>
       ) : null}
-      {canStart ? (
+      {canStart && startSent ? (
+        // A start this tab sent, not in the balance read yet: no second
+        // start is offered. The control opens the same sheet, which follows
+        // the request already sent and never asks the wallet again.
+        <div className="qt-pocket__add">
+          <p className="qt-pocket__fine" role="status">
+            {startSent === 'started' ? START_CONFIRMED_NOTE : START_SENT_NOTE}
+          </p>
+          <Button
+            variant="quiet"
+            {...warmSheet(BALANCE_WITHDRAW_SHEET)}
+            onClick={() =>
+              sheetStack.open(BALANCE_WITHDRAW_SHEET, {
+                start: true,
+              } satisfies BalanceWithdrawProps)
+            }
+          >
+            {START_SENT_LABEL}
+          </Button>
+        </div>
+      ) : canStart ? (
         <Button
           variant="quiet"
           {...warmSheet(BALANCE_WITHDRAW_SHEET)}
@@ -316,3 +391,9 @@ export function SpendableSection({
 
 /** A source that does not say: a wallet account. */
 const walletAccount = () => false
+
+/** A source that does not say: no start was sent from here. */
+const noStartSent = () => null
+
+/** A source that does not say: no deposit was confirmed from here. */
+const noDepositAdded = () => null

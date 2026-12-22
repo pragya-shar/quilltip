@@ -119,6 +119,117 @@ test.describe('with script', () => {
     test.skip(noScript(info.project.name), 'Runs with JavaScript on')
   })
 
+  test('volunteer signup requires separate consent, handles failure and keeps email private', async ({
+    page,
+  }) => {
+    const exposed: string[] = []
+    const email = 'pilot@example.test'
+    page.on('console', (m) => {
+      if (m.text().includes(email)) exposed.push('console')
+    })
+    page.on('request', (r) => {
+      if (
+        /pilot(@|%40)example/i.test(r.url()) ||
+        /posthog|_vercel\/insights|api\/analytics/i.test(r.url())
+      )
+        exposed.push('request')
+    })
+    await page.goto('/support')
+    await page.getByRole('link', { name: 'Volunteer to read or write' }).click()
+    await expect(page).toHaveURL(/\/contact#volunteer$/)
+    const form = page.getByRole('form', { name: 'Volunteer signup' })
+    await form.getByLabel('Read', { exact: true }).check()
+    await form.getByLabel('iPhone with Safari').check()
+    await form.getByLabel('Email address').fill('other@example.test')
+    const consent = form.getByRole('checkbox')
+    const submit = form.getByRole('button', { name: 'Volunteer' })
+    await expect(consent).not.toBeChecked()
+    await submit.click()
+    await expect(consent).toBeFocused()
+    await consent.check()
+    await submit.click()
+    await expect(form.getByRole('alert')).toContainText('try again')
+    await expect(form.getByRole('alert')).toBeFocused()
+    await expect(consent).toBeChecked()
+    await submit.press('Enter')
+    await expect(form.getByRole('alert')).toBeFocused()
+    await form.getByLabel('Email address').fill(email)
+    await submit.click()
+    await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
+    await expect(form).toHaveCount(0)
+    expect(exposed).toEqual([])
+  })
+
+  test('a delayed signup offers email and still confirms a late success', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto('/contact#volunteer')
+    const form = page.getByRole('form', { name: 'Volunteer signup' })
+    await form.getByLabel('Read', { exact: true }).check()
+    await form.getByLabel('iPhone with Safari').check()
+    await form.getByLabel('Email address').fill('slow@example.test')
+    await form.getByRole('checkbox').check()
+    const submit = form.getByRole('button', { name: 'Volunteer' })
+    await submit.press('Enter')
+    await expect(form.getByRole('status')).toHaveText('Saving your interest…')
+    await page.clock.fastForward(16_000)
+    await expect(form.getByRole('status')).toContainText(
+      'email support@quilltip.me'
+    )
+    await expect(form.getByRole('status')).toBeFocused()
+    await expect(submit).toBeDisabled()
+    await page.clock.fastForward(5_000)
+    await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
+    await expect(form).toHaveCount(0)
+  })
+
+  test('Contact stays usable if the script never loads', async ({ page }) => {
+    await page.route('**/*.js', (route) => route.abort())
+    await page.goto('/contact#volunteer')
+    await expect(page.getByText(/To volunteer by email/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Volunteer' })).toBeDisabled()
+    await expect(page.locator('#volunteer a')).toHaveAttribute(
+      'href',
+      'mailto:support@quilltip.me'
+    )
+  })
+
+  test('writer can sign up with large text and keyboard controls', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.name))
+    await page.goto('/contact#volunteer')
+    await page.addStyleTag({ content: 'html { font-size: 200% !important }' })
+    const form = page.getByRole('form', { name: 'Volunteer signup' })
+    const writer = form.getByLabel('Write', { exact: true })
+    await expect(writer).toBeEnabled()
+    await writer.focus()
+    await page.keyboard.press('Space')
+    await expect(writer).toBeChecked()
+    const phone = form.getByLabel('Android with Chrome')
+    await phone.focus()
+    await page.keyboard.press('Space')
+    await expect(phone).toBeChecked()
+    await form.getByLabel('Email address').fill('writer@example.test')
+    const consent = form.getByRole('checkbox')
+    await consent.focus()
+    await page.keyboard.press('Space')
+    await expect(consent).toBeChecked()
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+    for (const label of await form.locator('label:has(input)').all()) {
+      expect((await label.boundingBox())!.height).toBeGreaterThanOrEqual(HIT_PX)
+    }
+    await form.getByRole('button', { name: 'Volunteer' }).press('Enter')
+    await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
+    expect(errors).toEqual([])
+  })
+
   test('landmarks: one main, no banner, the Main navigation', async ({
     page,
   }) => {
@@ -150,6 +261,28 @@ test.describe('with script', () => {
 test.describe('with no script', () => {
   test.beforeEach(({}, info) => {
     test.skip(!noScript(info.project.name), 'Runs with JavaScript off')
+  })
+
+  test('contact provides an email alternative without JavaScript', async ({
+    page,
+  }) => {
+    await page.goto('/contact#volunteer')
+    await expect(page.getByText(/To volunteer by email/)).toBeVisible()
+    await expect(page.locator('#volunteer a')).toHaveAttribute(
+      'href',
+      'mailto:support@quilltip.me'
+    )
+  })
+
+  test('privacy explains the study purpose, deletion and retention', async ({
+    page,
+  }) => {
+    await page.goto('/privacy')
+    await expect(
+      page.getByText(
+        /Study volunteers:.*up to 90 days.*only to arrange that study.*support@quilltip.me/
+      )
+    ).toBeVisible()
   })
 
   test('the policies read in full with no script', async ({ page }) => {

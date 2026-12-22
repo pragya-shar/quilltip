@@ -100,6 +100,7 @@ export type GiftRefusal =
   | 'refused'
   | 'run-out'
   | 'had-today'
+  | 'connection-limit'
   | 'phones-today'
   | 'network'
   | 'paused'
@@ -125,7 +126,7 @@ export type GiftResult =
   /** Sent and not yet confirmed: keep waiting, and ask again.
    * `account`: the server last said the account is not open yet. */
   | { ok: 'pending'; account?: 'not-open' }
-  | { ok: false; reason: GiftRefusal }
+  | { ok: false; reason: GiftRefusal; resetAt?: number }
 
 /** The gift's key for this browser: 'none' when the account has no
  * unspent practice money, so no key was registered. */
@@ -262,9 +263,8 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** Asks for the challenge of a sign-in bound to this passkey, so its
    * later tap opens the prompt at once. No prompt. */
   readySignIn?(credentialId: string): void
-  /** After the account's deploy failed with no retry left: asks the
-   * server to deploy it once more (no prompt). */
-  retryAccount?(): Promise<void>
+  /** True only if the server scheduled another attempt to open the account. */
+  retryAccount?(): Promise<boolean>
   /** The prepared challenge is no longer needed (the sheet closed). */
   dispose?(prepared: Prepared['create']): void
   /** This browser's key, from the store the money layer signs with: the

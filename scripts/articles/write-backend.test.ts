@@ -12,6 +12,7 @@ import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { DESK_DEFAULT_LIMIT, DESK_MAX_LIMIT } from '../../convex/write'
 import { publishContentAnchor } from '../../convex/articles'
+import { publishDraft } from './publishDraft'
 import {
   MAX_ARRAY_ITEMS,
   MAX_CONTENT_VALUE_DEPTH,
@@ -1014,49 +1015,26 @@ describe('what a publish stores', () => {
     )
   })
 
-  test('the earlier publish paths refuse a loss too, and store the reading form', async () => {
+  test('a draft made by articles.createArticle: a publish that would lose content is refused, one that only normalises is stored in its reading form', async () => {
     const w = await setup()
-    // articles.publishArticle
-    const lossy = await w.writer.mutation(api.write.saveDraft, {
-      title: 'The Ferry Timetable',
-      content: crafted,
-    })
-    await w.t.run((ctx) =>
-      ctx.db.patch(lossy.id, { excerpt: 'A morning crossing.' })
-    )
-    await expect(
-      w.writer.mutation(api.articles.publishArticle, { id: lossy.id })
-    ).rejects.toThrow(/readers would not see/)
-    expect((await row(w, lossy.id))!.published).toBe(false)
     const reading = sanitizeReadingDoc(normalised as never, {
       storageOrigin: null,
     })
-    const legacy = await w.writer.mutation(api.write.saveDraft, {
-      title: 'The Ferry Again',
-      content: normalised,
+    const lossy = await w.writer.mutation(api.articles.createArticle, {
+      title: 'The Ferry Once More',
+      content: crafted,
+      excerpt: 'A morning crossing.',
     })
-    await w.t.run((ctx) =>
-      ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
+    expect(await errorCode(publishDraft(w.writer, lossy))).toBe(
+      'document-not-readable'
     )
-    await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
-    const viaPublish = (await row(w, legacy.id))!
-    expect(viaPublish.published).toBe(true)
-    expect(viaPublish.content).toEqual(reading)
-    // articles.createArticle, published
-    await expect(
-      w.writer.mutation(api.articles.createArticle, {
-        title: 'The Ferry Once More',
-        content: crafted,
-        excerpt: 'A morning crossing.',
-        published: true,
-      })
-    ).rejects.toThrow(/readers would not see/)
+    expect((await row(w, lossy))!.published).toBe(false)
     const created = await w.writer.mutation(api.articles.createArticle, {
       title: 'The Ferry Once More',
       content: normalised,
       excerpt: 'A morning crossing.',
-      published: true,
     })
+    await publishDraft(w.writer, created)
     expect((await row(w, created))!.content).toEqual(reading)
   })
 
@@ -1254,26 +1232,13 @@ describe('what a publish stores', () => {
       })
       expect(pictures((await row(w, d.id))!.content)).toBe(1)
       expect(JSON.stringify((await row(w, d.id))!.content)).toContain(source)
-      // articles.publishArticle
-      const legacy = await w.writer.mutation(api.write.saveDraft, {
-        title: 'The Ferry Again',
-        content,
-      })
-      await w.t.run((ctx) =>
-        ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
-      )
-      await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
-      expect(pictures((await row(w, legacy.id))!.content)).toBe(1)
-      expect(JSON.stringify((await row(w, legacy.id))!.content)).toContain(
-        source
-      )
-      // articles.createArticle, published
+      // A draft made by articles.createArticle, then published
       const created = await w.writer.mutation(api.articles.createArticle, {
         title: 'The Ferry Once More',
         content,
         excerpt: 'A morning crossing.',
-        published: true,
       })
+      await publishDraft(w.writer, created)
       expect(pictures((await row(w, created))!.content)).toBe(1)
       expect(JSON.stringify((await row(w, created))!.content)).toContain(source)
     })
@@ -1413,22 +1378,18 @@ describe('what a publish stores', () => {
         )
       ).toBe('image-host')
       expect((await row(w, d.id))!.published).toBe(false)
-      await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
-      await expect(
-        w.writer.mutation(api.articles.publishArticle, { id: d.id })
-      ).rejects.toThrow(
-        /An image from another-deployment\.convex\.cloud cannot be used/
-      )
-      await expect(
-        w.writer.mutation(api.articles.createArticle, {
-          title: 'Another Ferry',
-          content,
-          excerpt: 'A crossing.',
-          published: true,
-        })
-      ).rejects.toThrow(
-        /An image from another-deployment\.convex\.cloud cannot be used/
-      )
+      const created = await w.writer.mutation(api.articles.createArticle, {
+        title: 'Another Ferry',
+        content,
+        excerpt: 'A crossing.',
+      })
+      expect(await refusalOf(publishDraft(w.writer, created))).toMatchObject({
+        code: 'image-host',
+        message: expect.stringMatching(
+          /An image from another-deployment\.convex\.cloud cannot be used/
+        ),
+      })
+      expect((await row(w, created))!.published).toBe(false)
     })
   })
 
@@ -2097,12 +2058,14 @@ describe('a publish loses nothing a reader would see', () => {
       code: 'document-not-readable',
       part: 'a part readers cannot show',
     })
-    await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
-    await expect(
-      w.writer.mutation(api.articles.publishArticle, { id: d.id })
-    ).rejects.toThrow(
-      'Cannot publish: readers would not see a part readers cannot show. Remove it, then publish. Nothing was published.'
-    )
+    const created = await w.writer.mutation(api.articles.createArticle, {
+      title: 'Morning crossing',
+      content: withNode({ type: 'constructor' }),
+    })
+    expect(await refusalOf(publishDraft(w.writer, created))).toMatchObject({
+      code: 'document-not-readable',
+      part: 'a part readers cannot show',
+    })
   })
 
   test('a numbered list from 0 (the earlier editor made one) publishes, and reads from 1 as the editor shows it', async () => {
@@ -2136,7 +2099,7 @@ describe('a publish loses nothing a reader would see', () => {
     expect(list.attrs).toBeUndefined()
   })
 
-  test('what the reader would change refuses with its own sentence, also through publishArticle; a refused picture keeps its own refusal', async () => {
+  test('what the reader would change refuses with its own sentence, also for a draft made by createArticle; a refused picture keeps its own refusal', async () => {
     vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
     const w = await setup()
     const caption = withNode({
@@ -2160,12 +2123,15 @@ describe('a publish loses nothing a reader would see', () => {
       problem:
         'A caption is longer than 500 characters. Shorten it, then publish.',
     })
-    await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
-    await expect(
-      w.writer.mutation(api.articles.publishArticle, { id: d.id })
-    ).rejects.toThrow(
-      'Cannot publish: A caption is longer than 500 characters. Shorten it, then publish. Nothing was published.'
-    )
+    const created = await w.writer.mutation(api.articles.createArticle, {
+      title: 'Morning crossing',
+      content: caption,
+    })
+    expect(await refusalOf(publishDraft(w.writer, created))).toMatchObject({
+      code: 'document-not-readable',
+      problem:
+        'A caption is longer than 500 characters. Shorten it, then publish.',
+    })
     // A picture from another site with a long caption: its own refusal.
     expect(
       publishedDocument(
@@ -2263,14 +2229,14 @@ describe('a publish loses nothing a reader would see', () => {
       code: 'document-not-readable',
       part: 'a table',
     })
-    await w.t.run((ctx) =>
-      ctx.db.patch(d.id, { excerpt: 'A morning crossing.' })
-    )
-    await expect(
-      w.writer.mutation(api.articles.publishArticle, { id: d.id })
-    ).rejects.toThrow(
-      'Cannot publish: readers would not see a table. Remove it, then publish. Nothing was published.'
-    )
+    const created = await w.writer.mutation(api.articles.createArticle, {
+      title: 'Morning crossing',
+      content: lossy,
+    })
+    expect(await refusalOf(publishDraft(w.writer, created))).toMatchObject({
+      code: 'document-not-readable',
+      part: 'a table',
+    })
     expect((await row(w, d.id))!.published).toBe(false)
     // The writer removes the table (Keep editing saves what the editor
     // shows), and the draft publishes.

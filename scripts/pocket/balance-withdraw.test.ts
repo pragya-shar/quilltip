@@ -243,7 +243,7 @@ describe('refusals and failures in the reader’s words', () => {
       action: 'try-again',
     })
     expect(withdrawFailureView({ kind: 'expired' })?.body).toMatch(
-      /^This timed out\. .*check before you try again\.$/
+      /^This timed out\. .*can take a while\. Check before you try again\.$/
     )
   })
 
@@ -271,7 +271,7 @@ describe('refusals and failures in the reader’s words', () => {
     expect(
       withdrawFailureView({ kind: 'refused', message: NOT_UNLOCKED })
     ).toEqual({
-      body: `${NOT_UNLOCKED} Nothing was sent.`,
+      body: `${NOT_UNLOCKED} No money was sent.`,
       action: 'try-again',
     })
     expect(
@@ -561,6 +561,23 @@ describe('the reading', () => {
     const older = readingFromSession(session({ status: 'closing' }), input, NOW)
     expect(older.withdrawUnlockLedger).toBeNull()
     expect(balanceWithdrawState(older, NOW).kind).toBe('locked')
+    // An older answer without the gift: not known, never taken as none. The
+    // withdrawal is offered all the same.
+    const silent = readingFromSession(
+      session({
+        status: 'closing',
+        withdrawUnlockLedger: UNLOCK,
+        tokens: [{ confirmed: String(20 * XLM), available: String(20 * XLM) }],
+      }),
+      input,
+      NOW
+    )
+    expect('gift' in silent).toBe(false)
+    expect(balanceWithdrawState(silent, NOW)).toEqual({
+      kind: 'ready',
+      amount: String(20 * XLM),
+      stays: '0',
+    })
   })
 
   it('carries the practice money of an open balance, and no unlock', () => {

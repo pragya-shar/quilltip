@@ -283,7 +283,10 @@ describe('the balance keeps its own order', () => {
   })
 
   it('while the balance is being withdrawn', async () => {
-    const el = await balanceOf(noBalance({ status: 'closing' }), earned())
+    const el = await balanceOf(
+      noBalance({ status: 'closing', holds: 'own' }),
+      earned()
+    )
     // Named for what it is while closing: what comes back, not what tips.
     const closing = el.querySelector('section[aria-label="Comes back to you"]')!
     expect(follows(closing, earningsOf(el))).toBe(true)

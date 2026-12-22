@@ -27,7 +27,6 @@ import type {
   BalanceView,
   EarningsView,
   Money,
-  OwnTipsView,
   PaymentsRuntime,
   TipController,
   TipMeta,
@@ -103,12 +102,6 @@ const EARNINGS: Record<Blank, EarningsView> = {
   loading: LOADING_EARNINGS,
   'signed-out': { ...LOADING_EARNINGS, status: 'signed-out' },
   unavailable: { ...LOADING_EARNINGS, status: 'unavailable' },
-}
-
-const OWN_TIPS: Record<Blank, OwnTipsView> = {
-  loading: { status: 'loading', tips: [], complete: true },
-  'signed-out': { status: 'signed-out', tips: [], complete: true },
-  unavailable: { status: 'unavailable', tips: [], complete: true },
 }
 
 /**
@@ -232,11 +225,6 @@ export const shellRuntime: PaymentsRuntime = {
     useEffect(() => paymentsStore.watch('earnings'), [])
     return useStore((s) => viewsOf(s).earnings)
   },
-  // The engine reads it for each article with a tip control on the page.
-  useOwnTips: (articleId) =>
-    useStore(
-      (s) => (figuresShown(s) && s.ownTips[articleId]) || OWN_TIPS[blankOf(s)]
-    ),
 }
 
 export const PaymentsRuntimeContext =

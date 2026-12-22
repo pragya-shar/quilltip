@@ -1,10 +1,10 @@
 /**
  * Records and limits for testnet practice money (`convex/practice.ts`).
- * Internal, except `renewalChallenge` (signed in).
+ * Internal, except `renewalChallenge` (signed in) and the gate health check.
  *
  * Limits, all checked before the treasury signs anything and before any
  * network read:
- * - one grant of money per account per UTC day, and at most `KEYS_PER_DAY`
+ * - a reader's daily and lifetime amount caps, and at most `KEYS_PER_DAY`
  *   new keys for an existing gift (`key`) on new phones; a renewal does not
  *   count: a granted key of this account that ends within a day, or ended at
  *   most `PRACTICE_KEY_DAYS` ago, renewed once, proven by that key's
@@ -12,7 +12,8 @@
  *   (`lib/balance/renewal.ts`), while a passkey that controls the account
  *   was used at most `RENEWAL_PASSKEY_DAYS` ago;
  * - a daily treasury budget: practice money committed today (pending and
- *   sent grants) plus this grant may not pass `dailyBudgetStroops`;
+ *   sent grants) plus this grant may not pass `dailyBudgetStroops`.
+ *   Later gifts together may use at most one quarter of it.
  * - per user, `PER_USER_PER_HOUR` and `PER_USER_PER_DAY` calls that pass
  *   the rules and so reach the network.
  * Rules of order, not limits: the first grant (`session`) comes once per
@@ -36,18 +37,27 @@ import {
   internalMutation,
   internalQuery,
   mutation,
+  query,
   type MutationCtx,
   type QueryCtx,
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { readChainEnv } from './lib/chain/env'
+import { openGate } from './lib/passkey/callerGate'
+import {
+  firstConnection,
+  firstGate,
+  reserveConnection,
+  resolveConnection,
+} from './lib/practiceConnection'
 import { tokensFor } from './lib/practiceTokens'
 import { cachedXlmPrice } from './xlmPrice'
 import {
   GRANT_FEE_COMMIT,
   feeBudgetAllows,
   keyDaysInForce,
+  practiceConfig,
 } from './lib/practiceConfig'
 import { MAX_KEY_DAYS, RENEWAL_PASSKEY_DAYS } from './lib/practiceKeyDays'
 import {
@@ -63,10 +73,11 @@ import {
   dayFees,
   blocksFirstGrant,
   countsAsGiven,
+  currentTotal,
   dayRow,
   openedPractice,
+  refillBudgetAllows,
   unprovenClosedFirst,
-  ensureTotal,
 } from './lib/practiceTotals'
 import {
   DAY_LEDGERS,
@@ -81,7 +92,7 @@ import { tipFieldsValidator } from './lib/chain/tipArgs'
 import { failHoldsOfGift, signedHoldOfGift } from './lib/chain/firstTipHold'
 import { noteStage } from './lib/firstTipStages'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import { passkeyAccountOf } from './lib/passkey/accountOf'
+import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
 
 /**
  * A grant is reserved before the deploy only for an account written this
@@ -99,81 +110,7 @@ export const UNDEPLOYED_ACCOUNT_MS = 10 * 60_000
  */
 export const UNDEPLOYED_RESERVATIONS = 3
 const ACCOUNT_WAIT = 'Your account is still being set up.'
-import { SIGN_IN_AGAIN } from './lib/signInAgain'
-import { PASSKEY_PROVIDER } from './passkeys'
-
-/** How old the caller's session may be for a new device key: ten minutes. */
-export const KEY_SESSION_MS = 10 * 60_000
-/**
- * How long after a passkey's use (registration or sign-in) the session it
- * made may start. Convex Auth makes the session right after the passkey
- * step, in the same sign-in call.
- */
-export const PASSKEY_SESSION_LINK_MS = 2 * 60_000
-
-/**
- * The credential id of the passkey that controls `reader`, when the
- * caller's session is one that passkey made within
- * `KEY_SESSION_MS` of `now`: the session started at, or up to
- * `PASSKEY_SESSION_LINK_MS` after, the passkey's last use (`lastUsedAt`,
- * set at registration and at each sign-in with it). Anything else is
- * `SIGN_IN_AGAIN`. A reader no passkey controls, or an account with any
- * other way to sign in (a password, another provider), is
- * `PRACTICE_NOT_PASSKEY`: the first-tip sheet makes passkey-only accounts.
- *
- * A new device key spends the gift without the reader's own signature, so
- * the server takes it only from the browser that has just used the
- * passkey: not from an older session, a password session, or one made
- * before another use of the passkey.
- */
-async function passkeySessionCredential(
-  ctx: QueryCtx,
-  o: {
-    userId: Id<'users'>
-    reader: string
-    passphrase: string
-    sessionId: Id<'authSessions'> | undefined
-    now: number
-  }
-): Promise<string> {
-  const credential = (
-    await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', o.userId))
-      .collect()
-  ).find(
-    (c) =>
-      c.account?.contractId === o.reader && c.account.network === o.passphrase
-  )
-  // The account signs in with its passkey only: a session in the window
-  // cannot be told apart by how it was made, so no other way in may exist.
-  const logins = await ctx.db
-    .query('authAccounts')
-    .withIndex('userIdAndProvider', (q) => q.eq('userId', o.userId))
-    .collect()
-  if (
-    !credential ||
-    logins.length === 0 ||
-    logins.some((a) => a.provider !== PASSKEY_PROVIDER)
-  ) {
-    practiceError(
-      'PRACTICE_NOT_PASSKEY',
-      'Practice money goes to a passkey account.'
-    )
-  }
-  const session = o.sessionId ? await ctx.db.get(o.sessionId) : null
-  const made = session?._creationTime ?? NaN
-  if (
-    !session ||
-    session.userId !== o.userId ||
-    !(made >= credential.lastUsedAt) ||
-    made - credential.lastUsedAt > PASSKEY_SESSION_LINK_MS ||
-    o.now - made > KEY_SESSION_MS
-  ) {
-    practiceError(SIGN_IN_AGAIN, 'Sign in again with your passkey.')
-  }
-  return credential.credentialId
-}
+import { passkeySessionCredential } from './lib/passkey/sessionCredential'
 
 /**
  * Whether a passkey that controls the reader's account was last used at most
@@ -296,34 +233,405 @@ const DAY_MS = 24 * HOUR_MS
  * `RAISE_MARGIN_LEDGERS` left, or the indexer's clock is unknown.
  */
 async function liveGrantedKey(
-  ctx: MutationCtx,
-  of: { readerAddress: string; tabContractId: string; chainEpoch: string },
+  ctx: QueryCtx,
+  account: Doc<'tabAccounts'>,
   now: number
-): Promise<{ keyId: number } | null> {
-  const account = await tabAccountForReader(ctx, of)
-  if (!account) return null
+): Promise<Doc<'tabSessionKeys'> | null> {
   let ledger: number
   try {
     // Practice money is testnet only (`practiceConfig`).
     ledger = await currentLedgerEstimate(
       ctx,
-      { network: 'TESTNET', chainEpoch: of.chainEpoch },
+      { network: 'TESTNET', chainEpoch: account.chainEpoch },
       now
     )
   } catch {
     return null
   }
-  let best: Doc<'tabSessionKeys'> | null = null
   const keys = ctx.db
     .query('tabSessionKeys')
     .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
+    .order('desc')
   for await (const key of keys) {
     if (!key.granted || key.revoked) continue
     if (key.validUntilLedger <= ledger + RAISE_MARGIN_LEDGERS) continue
-    if (!best || key.keyId > best.keyId) best = key
+    return key
   }
-  return best ? { keyId: best.keyId } : null
+  return null
 }
+
+/** One reading of the reader's grants for both the balance and reserve.
+ * The by_user index is ordered by the action's clock. A delayed action
+ * can insert behind an earlier one, so use database creation order here. */
+export async function practiceHistory(
+  grants:
+    | AsyncIterable<Doc<'practiceGrants'>>
+    | Iterable<Doc<'practiceGrants'>>,
+  day: string
+) {
+  let latest: Doc<'practiceGrants'> | undefined
+  let started = false
+  let keyCapped = false
+  let grantWaiting = false
+  let keyWaiting = false
+  for await (const g of grants) {
+    if (!latest || g._creationTime > latest._creationTime) latest = g
+    if (openedPractice(g)) started = true
+    if (
+      g.kind === 'gift' &&
+      g.day === day &&
+      g.status === 'failed' &&
+      g.error === 'PRACTICE_KEY_CAP'
+    )
+      keyCapped = true
+    // A ledger event can precede finish. Until the cents are credited
+    // even an indexed grant (or one sending no tokens) is still pending.
+    if (waitsForIndex(g) || (g.kind !== 'key' && g.status === 'pending'))
+      grantWaiting = true
+    if (g.kind === 'key' && notSeenYet(g)) keyWaiting = true
+  }
+  return {
+    started,
+    keyCapped,
+    grantWaiting,
+    keyWaiting,
+    latestId: latest?._id,
+  }
+}
+
+/** A press is for one account, gift size and eligible key, after one
+ * particular reservation. Spending again cannot restore an old offer.
+ * None while a new key is on its way: the Tab caps that key at the gift it
+ * finds, so a raise of the older key landing after it would leave money
+ * the newer key cannot spend. */
+async function refillTarget(
+  ctx: QueryCtx,
+  account: Doc<'tabAccounts'>,
+  history: Awaited<ReturnType<typeof practiceHistory>>,
+  cents: number,
+  now: number
+) {
+  if (
+    account.status !== 'OPEN' ||
+    !history.started ||
+    !history.latestId ||
+    history.grantWaiting ||
+    history.keyWaiting ||
+    history.keyCapped
+  )
+    return null
+  const key = await liveGrantedKey(ctx, account, now)
+  if (!key) return null
+  return {
+    key,
+    refillFor: [account._id, history.latestId, key.keyId, cents].join('.'),
+  }
+}
+
+type Refusal = { code: string; message: string }
+
+/** The amounts the settings allow (`practiceConfig`), in base units. */
+type GrantBudgets = Pick<
+  ReturnType<typeof practiceConfig>,
+  | 'dailyBudgetStroops'
+  | 'totalBudgetStroops'
+  | 'readerDailyStroops'
+  | 'readerTotalStroops'
+>
+
+const sumOf = (rows: Iterable<{ amount: string }>) =>
+  [...rows].reduce((n, g) => n + BigInt(g.amount), BigInt(0))
+
+/**
+ * One reader's grants that their caps count: every grant of this user and
+ * every grant to this reader's address that did not fail.
+ */
+async function countedGrants(
+  ctx: QueryCtx,
+  a: { kind: 'session' | 'gift'; reader: string; mine: Doc<'practiceGrants'>[] }
+): Promise<Doc<'practiceGrants'>[]> {
+  const toReader = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_reader', (q) => q.eq('reader', a.reader))
+    .collect()
+  // The retry of a first grant: an unproven closed first grant of this
+  // reader stays out of their caps (by user and by address), or a cap of
+  // one gift would lock them out. The day's budget and the totals still
+  // count it, and the Tab refuses a second first grant on an account
+  // that already has a key.
+  const counted = new Map(
+    [...a.mine, ...toReader]
+      .filter(countsAsGiven)
+      .filter((g) => a.kind !== 'session' || !unprovenClosedFirst(g))
+      .map((g) => [String(g._id), g])
+  )
+  return [...counted.values()]
+}
+
+/** Why the budgets or this reader's caps refuse a money grant, or null. */
+async function amountRefusal(
+  ctx: QueryCtx,
+  a: {
+    kind: 'session' | 'gift'
+    counted: Doc<'practiceGrants'>[]
+    amount: bigint
+    day: string
+    budgets: GrantBudgets
+  }
+): Promise<Refusal | null> {
+  const { amount, day, budgets } = a
+  const given = await dayRow(ctx, day)
+  if (
+    BigInt(given?.givenStroops ?? '0') + amount > budgets.dailyBudgetStroops ||
+    (a.kind === 'gift' &&
+      !(await refillBudgetAllows(ctx, day, amount, budgets.dailyBudgetStroops)))
+  )
+    return {
+      code: 'PRACTICE_BUSY',
+      message: "Today's practice money is given out. Come back tomorrow.",
+    }
+  if ((await currentTotal(ctx)) + amount > budgets.totalBudgetStroops)
+    return {
+      code: 'PRACTICE_BUSY',
+      message: 'Practice money is given out for now.',
+    }
+  const aboveDaily =
+    sumOf(a.counted.filter((g) => g.day === day)) + amount >
+    budgets.readerDailyStroops
+  if (
+    sumOf(a.counted) + amount > budgets.readerTotalStroops ||
+    (a.kind === 'session' && aboveDaily)
+  )
+    return {
+      code: 'PRACTICE_CAP_REACHED',
+      message: 'You have had all the practice money there is for now.',
+    }
+  if (aboveDaily)
+    return {
+      code: 'PRACTICE_TODAY_USED',
+      message: "You have had today's practice money. Come back tomorrow.",
+    }
+  return null
+}
+
+/** Why the day's fee budget or this reader's share of it refuses, or null. */
+async function feeRefusal(
+  ctx: QueryCtx,
+  a: {
+    first: boolean
+    mine: Doc<'practiceGrants'>[]
+    fee: bigint
+    day: string
+    budget: bigint
+  }
+): Promise<Refusal | null> {
+  if (a.fee <= BigInt(0)) return null
+  // One reader's later grants that still commit a fee today: at most
+  // `LATER_FEES_PER_DAY`, so one account cannot take the later half alone.
+  // A grant closed before it was signed gave its fee back and does not count.
+  if (
+    !a.first &&
+    a.mine.filter(
+      (g) =>
+        g.kind !== 'session' &&
+        g.day === a.day &&
+        g.feeStroops !== undefined &&
+        (g.status !== 'failed' || g.txHash !== undefined)
+    ).length >= LATER_FEES_PER_DAY
+  )
+    return {
+      code: 'PRACTICE_TODAY_USED',
+      message: "You have had today's practice money. Come back tomorrow.",
+    }
+  if (
+    !feeBudgetAllows({
+      first: a.first,
+      ...(await dayFees(ctx, a.day)),
+      fee: a.fee,
+      budget: a.budget,
+    })
+  )
+    return {
+      code: 'PRACTICE_BUSY',
+      message: "Today's practice money is given out. Come back tomorrow.",
+    }
+  return null
+}
+
+/**
+ * The practice treasury's last check: whether it still stands, and the Tab's
+ * own limits as it read them (null when it could not).
+ */
+async function lastCheck(ctx: QueryCtx) {
+  const row = await ctx.db
+    .query('signerReadiness')
+    .withIndex('by_service', (q) => q.eq('service', 'practice'))
+    .unique()
+  const l = row?.grantLimits
+  return {
+    ready: row?.ready === true,
+    limits: l
+      ? {
+          dailyCap: BigInt(l.dailyCap),
+          readerCap: BigInt(l.readerCap),
+          keyCap: BigInt(l.keyCap),
+        }
+      : null,
+  }
+}
+
+/**
+ * Why the Tab itself would refuse this raise, by the limits its admin set on
+ * chain, or null. The reader's own limits come first, so a reader who can
+ * have no more never reads the day's rows.
+ */
+async function tabRefusal(
+  ctx: QueryCtx,
+  a: {
+    key: Doc<'tabSessionKeys'>
+    counted: Doc<'practiceGrants'>[]
+    amount: bigint
+    day: string
+  }
+): Promise<Refusal | null> {
+  // Nothing to send: the Tab is not asked.
+  if (a.amount === BigInt(0)) return null
+  const { limits } = await lastCheck(ctx)
+  if (!limits)
+    return {
+      code: 'PRACTICE_NOT_READY',
+      message: 'The practice treasury is not ready.',
+    }
+  if (sumOf(a.counted) + a.amount > limits.readerCap)
+    return {
+      code: 'PRACTICE_CAP_REACHED',
+      message: 'You have had all the practice money there is for now.',
+    }
+  if (BigInt(a.key.spendLimit) + a.amount > limits.keyCap)
+    return {
+      code: 'PRACTICE_KEY_NEEDED',
+      message: 'Practice money needs a new device key on this phone.',
+    }
+  const given = await dayRow(ctx, a.day)
+  if (BigInt(given?.givenStroops ?? '0') + a.amount > limits.dailyCap)
+    return {
+      code: 'PRACTICE_BUSY',
+      message: "Today's practice money is given out. Come back tomorrow.",
+    }
+  return null
+}
+
+/**
+ * Practice money again, as the balance offers it: only when `reserve` would
+ * give it now, by the same rules, the Tab's own limits included. A setting
+ * or a limit too small for one more gift means no offer, never a press that
+ * can only be refused. Not covered, since they change with the press: this
+ * reader's request windows.
+ */
+export async function refillOffer(
+  ctx: QueryCtx,
+  a: {
+    account: Doc<'tabAccounts'>
+    /** Every grant of this reader. */
+    grants: Doc<'practiceGrants'>[]
+    history: Awaited<ReturnType<typeof practiceHistory>>
+    /** Practice money left, in cents. */
+    left: number
+    cfg: ReturnType<typeof practiceConfig>
+    now: number
+  }
+): Promise<{ refillKeyId: number; refillFor: string } | null> {
+  const { account, cfg, now } = a
+  if (a.left >= cfg.giftCents) return null
+  const target = await refillTarget(ctx, account, a.history, cfg.giftCents, now)
+  if (!target) return null
+  if (!(await lastCheck(ctx)).ready) return null
+  const price = await cachedXlmPrice(ctx)
+  if (!price) return null
+  const day = utcDay(now)
+  const amount = await grantTokens(ctx, {
+    kind: 'gift',
+    left: a.left,
+    account,
+    cents: cfg.giftCents,
+    priceUsd: price.priceUsd,
+    marginPct: cfg.marginPct,
+    minGrant: cfg.minGrantStroops,
+    grants: a.grants,
+  })
+  const counted = await countedGrants(ctx, {
+    kind: 'gift',
+    reader: account.readerAddress,
+    mine: a.grants,
+  })
+  const refusal =
+    (await tabRefusal(ctx, { key: target.key, counted, amount, day })) ??
+    (await amountRefusal(ctx, {
+      kind: 'gift',
+      counted,
+      amount,
+      day,
+      budgets: cfg,
+    })) ??
+    (await feeRefusal(ctx, {
+      first: false,
+      mine: a.grants,
+      fee: amount > BigInt(0) ? GRANT_FEE_COMMIT : BigInt(0),
+      day,
+      budget: cfg.dailyFeeBudgetStroops,
+    }))
+  if (refusal) return null
+  const alerts = await openAlerts(ctx, now)
+  if (alerts.unexplained.length > 0 || alerts.unindexed.length > 0) return null
+  return { refillKeyId: target.key.keyId, refillFor: target.refillFor }
+}
+
+/**
+ * Whether the settings and the Tab's limits leave room for practice money
+ * again, for an operator (`npx convex run practiceStore:refillRoom`). Yes or
+ * no only: no setting, amount or price. Each answer is for one gift at the
+ * current price; null while practice money is off, its settings do not hold
+ * or there is no current price.
+ * - `ready`: the last readiness check passed and read the Tab's limits;
+ * - `dayShare`: a quarter of the day's budget holds one refill;
+ * - `readerDay`, `readerTotal`: one reader's amounts hold the first gift and
+ *   one refill, on the same day and in all;
+ * - `tabKey`, `tabReader`: the Tab's limits hold the same two for one key and
+ *   one reader, as last read (false when they were not read).
+ */
+export const refillRoom = internalQuery({
+  args: {},
+  handler: async (
+    ctx
+  ): Promise<{
+    ready: boolean
+    dayShare: boolean
+    readerDay: boolean
+    readerTotal: boolean
+    tabKey: boolean
+    tabReader: boolean
+  } | null> => {
+    let cfg: ReturnType<typeof practiceConfig>
+    try {
+      cfg = practiceConfig()
+    } catch {
+      return null
+    }
+    const price = await cachedXlmPrice(ctx)
+    if (!price) return null
+    const gift = tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
+    const two = gift * BigInt(2)
+    const { ready, limits } = await lastCheck(ctx)
+    return {
+      ready: ready && limits !== null,
+      dayShare: gift <= cfg.dailyBudgetStroops / BigInt(4),
+      readerDay: two <= cfg.readerDailyStroops,
+      readerTotal: two <= cfg.readerTotalStroops,
+      tabKey: limits !== null && two <= limits.keyCap,
+      tabReader: limits !== null && two <= limits.readerCap,
+    }
+  },
+})
 
 /**
  * Whether `keyId` is a granted key of `account` that ends within a day, or
@@ -382,36 +690,47 @@ async function renewable(
  * plus the margin at the price used.
  */
 async function grantTokens(
-  ctx: MutationCtx,
+  ctx: QueryCtx,
   a: {
     kind: 'session' | 'gift'
-    userId: Id<'users'>
-    reader: string
-    tabContractId: string
-    chainEpoch: string
+    left: number
+    account: Doc<'tabAccounts'> | null
     cents: number
     priceUsd: number
     marginPct: number
     minGrant: bigint
-    /**
-     * Tokens sent to the reader that the mirror does not show: money
-     * grants never indexed whose alert an operator acknowledged.
-     */
-    unseen: bigint
+    /** Every grant of this reader, for the tokens the mirror never shows. */
+    grants: Doc<'practiceGrants'>[]
   }
 ): Promise<bigint> {
   if (a.kind === 'session') return tokensFor(a.cents, a.priceUsd, a.marginPct)
-  const left = (await practiceCentsLeft(ctx, a.userId)) ?? 0
-  const target = tokensFor(left + a.cents, a.priceUsd, a.marginPct)
-  const account = await tabAccountForReader(ctx, {
-    readerAddress: a.reader,
-    tabContractId: a.tabContractId,
-    chainEpoch: a.chainEpoch,
-  })
-  const mirrored = account ? (await potsOf(ctx, account)).gift : BigInt(0)
-  const pot = (mirrored > BigInt(0) ? mirrored : BigInt(0)) + a.unseen
+  const target = tokensFor(a.left + a.cents, a.priceUsd, a.marginPct)
+  const mirrored = a.account ? (await potsOf(ctx, a.account)).gift : BigInt(0)
+  // Counted as landed (the safe side for the treasury), since the mirror
+  // never shows their tokens: a sent grant never indexed whose alert was
+  // acknowledged, and a stuck grant an operator closed (`closeStuckGrant`).
+  const unseen = sumOf(
+    a.grants.filter(
+      (g) =>
+        g.kind !== 'key' &&
+        g.indexedAt === undefined &&
+        ((g.status === 'sent' && g.alertAcknowledgedAt !== undefined) ||
+          (g.status === 'failed' && g.closedUnknownAt !== undefined))
+    )
+  )
+  const pot = (mirrored > BigInt(0) ? mirrored : BigInt(0)) + unseen
   const need = target - pot
   return need < a.minGrant ? BigInt(0) : need
+}
+
+/** Pending, or sent and not indexed, and no operator accounted for it. */
+function notSeenYet(g: Doc<'practiceGrants'>): boolean {
+  return (
+    g.status !== 'failed' &&
+    g.indexedAt === undefined &&
+    // An operator closed its never-indexed alert: counted as landed.
+    g.alertAcknowledgedAt === undefined
+  )
 }
 
 /**
@@ -422,14 +741,7 @@ async function grantTokens(
  * `practice.grantWaiting` reads the same rule.
  */
 export function waitsForIndex(g: Doc<'practiceGrants'>): boolean {
-  return (
-    g.status !== 'failed' &&
-    g.kind !== 'key' &&
-    BigInt(g.amount) > BigInt(0) &&
-    g.indexedAt === undefined &&
-    // An operator closed its never-indexed alert: counted as landed.
-    g.alertAcknowledgedAt === undefined
-  )
+  return g.kind !== 'key' && BigInt(g.amount) > BigInt(0) && notSeenYet(g)
 }
 
 /** A renewal challenge lives this long. */
@@ -512,8 +824,20 @@ export const renewalChallenge = mutation({
   },
 })
 
+/** Public read, with no account, local bypass, challenge or counter. */
+export const firstGateAgrees = query({
+  args: { gate: firstGate },
+  returns: v.boolean(),
+  handler: async (_ctx, { gate }) =>
+    (await openGate(process.env, gate, false, Date.now(), 'practice-check')).ok,
+})
+
 export const reserve = internalMutation({
   args: {
+    gate: firstGate,
+    refillFor: v.optional(v.string()),
+    retryHoldId: v.optional(v.id('firstTipHolds')),
+    requestId: v.optional(v.string()),
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** Practice money this grant gives, in US cents (0 for `key`). */
@@ -571,6 +895,8 @@ export const reserve = internalMutation({
     | { refused: 'PRACTICE_RENEWAL_INVALID' | 'PRACTICE_NOT_RENEWABLE' }
     /** The same browser asked again: its grant, and nothing reserved. */
     | { replay: DeviceReplay }
+    /** The balance already has a whole gift. No new reservation. */
+    | { alreadyFull: true }
   > => {
     const user = await ctx.db.get(args.userId)
     // The same browser asking again gets that grant, or "still pending",
@@ -657,7 +983,6 @@ export const reserve = internalMutation({
     if (alerts.unexplained.length > 0 || alerts.unindexed.length > 0) {
       practiceError('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
-    const day = utcDay(args.now)
     const allMine = await ctx.db
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
@@ -684,6 +1009,27 @@ export const reserve = internalMutation({
             now: args.now,
           })
         : null
+    const today = utcDay(args.now)
+    const connection =
+      args.kind === 'session'
+        ? await firstConnection(ctx, {
+            gate: args.gate,
+            requestId: args.requestId,
+            retryHoldId: args.retryHoldId,
+            // The index orders this reader's grants by creation. Never fall
+            // back to an earlier refusal on another device or connection.
+            previous: allMine.filter((g) => g.kind === 'session').pop(),
+            reader,
+            sessionId: args.sessionId,
+            devicePublicKey: args.devicePublicKey,
+            chainEpoch: args.chainEpoch,
+            tabContractId: args.tabContractId,
+            day: today,
+          })
+        : null
+    const day = connection?.day ?? today
+    const history =
+      args.kind === 'gift' ? await practiceHistory(allMine, day) : null
     if (args.kind !== 'session' && !mine.some(openedPractice)) {
       practiceError(
         'PRACTICE_NOT_STARTED',
@@ -711,6 +1057,15 @@ export const reserve = internalMutation({
         tabContractId: args.tabContractId,
         chainEpoch: args.chainEpoch,
       })
+      // The Tab caps this key at the gift it finds. A later gift still on its
+      // way raises another key, so this one waits until the index sees it
+      // (`refillTarget` holds the other order).
+      if (mine.some((g) => g.kind === 'gift' && waitsForIndex(g))) {
+        practiceError(
+          'PRACTICE_INDEX_WAITING',
+          'Waiting for Stellar testnet to confirm your last practice money.'
+        )
+      }
       if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
         practiceError('PRACTICE_NO_GIFT', 'Your practice money is spent.')
       }
@@ -771,10 +1126,13 @@ export const reserve = internalMutation({
         )
       }
     } else {
-      if (mine.some((g) => g.kind !== 'key' && g.day === day)) {
+      // Older callers cannot distinguish another press from a retry.
+      // They retain the original one-grant limit.
+      const refill = args.kind === 'gift' && args.refillFor !== undefined
+      if (!refill && mine.some((g) => g.kind !== 'key' && g.day === day)) {
         practiceError(
           'PRACTICE_TODAY_USED',
-          'Practice money comes once a day. Come back tomorrow.'
+          'You already received practice money today.'
         )
       }
       // A money grant of this reader not indexed yet (pending, or sent and
@@ -782,115 +1140,90 @@ export const reserve = internalMutation({
       // would send them again. Nothing is held; ask again once it is seen
       // (`PRACTICE_INDEX_WAITING`, never `PRACTICE_PENDING`, which means a
       // reservation the server sends).
-      if (mine.some(waitsForIndex)) {
+      if (refill ? history?.grantWaiting : mine.some(waitsForIndex)) {
         practiceError(
           'PRACTICE_INDEX_WAITING',
           'Waiting for Stellar testnet to confirm your last practice money.'
         )
       }
+      const left =
+        args.kind === 'gift' ? await practiceCentsLeft(ctx, args.userId) : null
+      if (refill && left !== null && left >= args.cents)
+        return { alreadyFull: true }
+      const account = history
+        ? await tabAccountForReader(ctx, {
+            readerAddress: reader,
+            tabContractId: args.tabContractId,
+            chainEpoch: args.chainEpoch,
+          })
+        : null
+      let refillKey: Doc<'tabSessionKeys'> | null = null
+      if (history) {
+        if (refill) {
+          const target =
+            account && account.userId === args.userId && left !== null
+              ? await refillTarget(ctx, account, history, args.cents, args.now)
+              : null
+          if (
+            !target ||
+            target.refillFor !== args.refillFor ||
+            args.devicePublicKey !== undefined
+          )
+            practiceError(
+              'PRACTICE_REFILL_CHANGED',
+              'Your practice money or device changed. Check your balance again.'
+            )
+          refillKey = target.key
+          raiseKeyId = refillKey.keyId
+        } else {
+          // The original device setup flow may register a new key when
+          // there is none to raise or the Tab refused a raise today.
+          const live =
+            account && !history.keyCapped
+              ? await liveGrantedKey(ctx, account, args.now)
+              : null
+          if (live) raiseKeyId = live.keyId
+          else if (args.devicePublicKey) newKey = true
+          else
+            practiceError(
+              'PRACTICE_KEY_NEEDED',
+              'Practice money needs a new device key on this phone.'
+            )
+        }
+      }
       amount = await grantTokens(ctx, {
         kind: args.kind,
-        userId: args.userId,
-        reader,
-        tabContractId: args.tabContractId,
-        chainEpoch: args.chainEpoch,
+        left: left ?? 0,
+        account,
         cents: args.cents,
         priceUsd,
         marginPct: args.marginPct,
         minGrant: BigInt(args.minGrantStroops),
-        // Counted as landed (the safe side for the treasury), since the
-        // mirror never shows their tokens: a sent grant never indexed whose
-        // alert was acknowledged, and a stuck grant an operator closed
-        // (`closeStuckGrant`).
-        unseen: allMine
-          .filter(
-            (g) =>
-              g.kind !== 'key' &&
-              g.indexedAt === undefined &&
-              ((g.status === 'sent' && g.alertAcknowledgedAt !== undefined) ||
-                (g.status === 'failed' && g.closedUnknownAt !== undefined))
-          )
-          .reduce((n, g) => n + BigInt(g.amount), BigInt(0)),
+        grants: allMine,
       })
-      const given = await dayRow(ctx, day)
-      if (
-        (given ? BigInt(given.givenStroops) : BigInt(0)) + amount >
-        BigInt(args.dailyBudgetStroops)
-      ) {
-        practiceError(
-          'PRACTICE_BUSY',
-          "Today's practice money is given out. Come back tomorrow."
-        )
-      }
-      if ((await ensureTotal(ctx)) + amount > BigInt(args.totalBudgetStroops)) {
-        practiceError('PRACTICE_BUSY', 'Practice money is given out for now.')
-      }
-      // One reader's practice money, per day and in all: every grant of
-      // this user and every grant to this reader's address that did not fail.
-      const toReader = (
-        await ctx.db
-          .query('practiceGrants')
-          .withIndex('by_reader', (q) => q.eq('reader', reader))
-          .collect()
-      ).filter(countsAsGiven)
-      // The retry of a first grant: an unproven closed first grant of this
-      // reader stays out of their caps (by user and by address), or a cap of
-      // one gift would lock them out. The day's budget and the totals still
-      // count it, and the Tab refuses a second first grant on an account
-      // that already has a key.
-      const counted = new Map(
-        [...mine, ...toReader]
-          .filter((g) => args.kind !== 'session' || !unprovenClosedFirst(g))
-          .map((g) => [String(g._id), g])
-      )
-      const sum = (rows: Iterable<{ amount: string }>) =>
-        [...rows].reduce((n, g) => n + BigInt(g.amount), BigInt(0))
-      const readerToday = sum(
-        [...counted.values()].filter((g) => g.day === day)
-      )
-      if (
-        readerToday + amount > BigInt(args.readerDailyStroops) ||
-        sum(counted.values()) + amount > BigInt(args.readerTotalStroops)
-      ) {
-        practiceError(
-          'PRACTICE_CAP_REACHED',
-          'You have had all the practice money there is for now.'
-        )
-      }
-      // A gift raises the newest live granted key, so the reader keeps
-      // tipping with no new key; with none, it comes with a new key.
-      if (args.kind === 'gift') {
-        // A raise the Tab refused today at its key cap (`PRACTICE_KEY_CAP`)
-        // comes with a new key instead.
-        const keyCapped = allMine.some(
-          (g) =>
-            g.kind === 'gift' &&
-            g.day === day &&
-            g.status === 'failed' &&
-            g.error === 'PRACTICE_KEY_CAP'
-        )
-        const live = keyCapped
-          ? null
-          : await liveGrantedKey(
-              ctx,
-              {
-                readerAddress: reader,
-                tabContractId: args.tabContractId,
-                chainEpoch: args.chainEpoch,
-              },
-              args.now
-            )
-        if (live) {
-          raiseKeyId = live.keyId
-        } else if (args.devicePublicKey) {
-          newKey = true
-        } else {
-          practiceError(
-            'PRACTICE_KEY_NEEDED',
-            'Practice money needs a new device key on this phone.'
-          )
-        }
-      }
+      const counted = await countedGrants(ctx, {
+        kind: args.kind,
+        reader,
+        mine,
+      })
+      // `refillOffer` makes the same checks, so a press it offered is
+      // refused here only when something changed since.
+      const refusal =
+        (refillKey &&
+          (await tabRefusal(ctx, { key: refillKey, counted, amount, day }))) ??
+        (await amountRefusal(ctx, {
+          kind: args.kind,
+          counted,
+          amount,
+          day,
+          budgets: {
+            dailyBudgetStroops: BigInt(args.dailyBudgetStroops),
+            totalBudgetStroops: BigInt(args.totalBudgetStroops),
+            readerDailyStroops: BigInt(args.readerDailyStroops),
+            readerTotalStroops: BigInt(args.readerTotalStroops),
+          },
+        }))
+      if (refusal) practiceError(refusal.code, refusal.message)
     }
     // A gift with a new key, or a new key that is not a proven renewal,
     // registers a key as the first grant does: the same consent.
@@ -916,39 +1249,14 @@ export const reserve = internalMutation({
       raiseKeyId !== null
     )
     const fee = sends ? GRANT_FEE_COMMIT : BigInt(0)
-    // One reader's later grants that still commit a fee today: at most
-    // `LATER_FEES_PER_DAY`, so one account cannot take the later half alone.
-    // A grant closed before it was signed gave its fee back and does not count.
-    if (
-      fee > BigInt(0) &&
-      args.kind !== 'session' &&
-      allMine.filter(
-        (g) =>
-          g.kind !== 'session' &&
-          g.day === day &&
-          g.feeStroops !== undefined &&
-          (g.status !== 'failed' || g.txHash !== undefined)
-      ).length >= LATER_FEES_PER_DAY
-    ) {
-      practiceError(
-        'PRACTICE_TODAY_USED',
-        "You have had today's practice money. Come back tomorrow."
-      )
-    }
-    if (
-      fee > BigInt(0) &&
-      !feeBudgetAllows({
-        first: args.kind === 'session',
-        ...(await dayFees(ctx, day)),
-        fee,
-        budget: BigInt(args.dailyFeeBudgetStroops),
-      })
-    ) {
-      practiceError(
-        'PRACTICE_BUSY',
-        "Today's practice money is given out. Come back tomorrow."
-      )
-    }
+    const feeRefused = await feeRefusal(ctx, {
+      first: args.kind === 'session',
+      mine: allMine,
+      fee,
+      day,
+      budget: BigInt(args.dailyFeeBudgetStroops),
+    })
+    if (feeRefused) practiceError(feeRefused.code, feeRefused.message)
     // Only calls that passed every rule above reach the network.
     for (const [key, limit, windowMs] of [
       [`practice:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
@@ -990,10 +1298,24 @@ export const reserve = internalMutation({
       ...(keyCredentialId !== null ? { credentialId: keyCredentialId } : {}),
       expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
-      status: 'pending',
+      // With no transaction there is no later event to recover from.
+      // Commit the cents and the final row together, even if the action dies.
+      status: sends ? 'pending' : 'sent',
+      ...(!sends ? { indexedAt: args.now } : {}),
       createdAt: args.now,
       updatedAt: args.now,
     })
+    if (!sends) await addGrantedCents(ctx, args.userId, args.cents, args.now)
+    // Existing requests returned before any budget check. A refusal
+    // rolls back this entire reservation, including its fees and windows.
+    if (connection) {
+      await reserveConnection(ctx, {
+        ...connection,
+        amount,
+        budget: BigInt(args.dailyBudgetStroops),
+        grantId,
+      })
+    }
     // A hold signed before its gift is reserved is ready now (a hold signed
     // after it says so at its signature, `firstTips.sign`).
     if (
@@ -1161,8 +1483,10 @@ export const finish = internalMutation({
     /** The transaction that landed; absent with `noSend`. */
     txHash: v.optional(v.string()),
     /**
-     * A daily grant whose tokens were already there: nothing was sent, so
-     * there is no event to index and no transaction to look up.
+     * A later gift whose tokens were already there: nothing was sent, so
+     * there is no event to index and no transaction to look up. `reserve`
+     * closes such a gift itself. This serves an action of the build before
+     * that is still running at a deploy.
      */
     noSend: v.optional(v.boolean()),
     keyId: v.optional(v.number()),
@@ -1195,6 +1519,7 @@ export const finish = internalMutation({
       ...(args.ledger !== undefined ? { ledger: args.ledger } : {}),
       updatedAt: args.now,
     })
+    await resolveConnection(ctx, row, 'keep')
     // The cents count once, when the grant is confirmed.
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
@@ -1282,6 +1607,7 @@ async function failGrant(
       })
     )
     await ctx.db.patch(row._id, { status: 'sent', updatedAt: args.now })
+    await resolveConnection(ctx, row, 'keep')
     // It landed: its cents count, as `finish` would have counted them.
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
     return
@@ -1292,6 +1618,11 @@ async function failGrant(
   // charged, so the commitment goes back. Any other signed grant closed by
   // force keeps it (a failed transaction pays).
   const feeBack = !row.txHash || args.noFee === true
+  await resolveConnection(
+    ctx,
+    row,
+    args.noFee ? 'not-queued' : feeBack ? 'unsent' : 'keep'
+  )
   if (feeBack && row.feeStroops) {
     await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind)
   }
@@ -1527,20 +1858,20 @@ export const firstGrantDeployRow = internalQuery({
     if (verified && StrKey.isValidContract(verified)) return null
     const passkey = await firstAskAccount(ctx, args)
     if (!passkey || passkey.stage !== 'pending') return null
-    const rows = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', args.userId))
-      .take(10)
-    const row = rows.find(
-      (r) =>
-        r.account?.contractId === passkey.contractId &&
-        r.account.network === args.passphrase &&
-        r.account.stage === 'pending' &&
-        r.account.attempts === 0 &&
-        // Given back once: the scheduled run and its retries own it.
-        !r.account.givenBack
+    const row = await originalCredential(ctx, args.userId)
+    const account = row?.account
+    if (
+      !row ||
+      !account ||
+      account.contractId !== passkey.contractId ||
+      account.network !== args.passphrase ||
+      account.stage !== 'pending' ||
+      account.attempts !== 0 ||
+      // Given back once: the scheduled run and its retries own it.
+      account.givenBack
     )
-    return row?._id ?? null
+      return null
+    return row._id
   },
 })
 
@@ -1734,6 +2065,7 @@ export const closeStuckGrant = internalMutation({
       )
     }
     const now = Date.now()
+    await resolveConnection(ctx, row, 'keep')
     // No amount goes back: it counts as landed (`countsAsGiven`).
     await ctx.db.patch(row._id, {
       status: 'failed',

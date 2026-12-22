@@ -81,6 +81,7 @@ function useLiveWalletAccess(): WalletAccess {
     })
     return {
       gate,
+      userId: user?._id ?? null,
       address: verified,
       // The panel can open over any page, Write's editor included: a
       // rename there waits while these load (shell/address.ts).
@@ -112,7 +113,9 @@ export function useLiveTabServices(): TabServices {
   const prepareRevokeKey = useMutation(api.tabs.prepareRevokeKey)
   const prepareWithdrawStart = useMutation(api.tabs.prepareWithdrawStart)
   const prepareWithdraw = useMutation(api.tabs.prepareWithdraw)
+  const checkTipRequests = useMutation(api.tabs.checkTipRequests)
   const prepareTip = useMutation(api.tabs.prepareTip)
+  const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
 
   return useMemo<TabServices>(
@@ -151,10 +154,35 @@ export function useLiveTabServices(): TabServices {
       prepareTip: async (args) => {
         const prepared = await prepareTip({
           ...args,
+          expectedReader: {
+            ...args.expectedReader,
+            userId: args.expectedReader.userId as Id<'users'>,
+          },
           articleId: args.articleId as Id<'articles'>,
         })
         return { ...prepared, prepareId: prepared.prepareId as string }
       },
+      checkEarlierTip: async (requestId) => {
+        const [answer] = await checkTipRequests({ requestIds: [requestId] })
+        if (
+          !answer ||
+          answer.requestId !== requestId ||
+          answer.state === 'none'
+        )
+          return 'unknown'
+        if (
+          answer.state === 'closed' &&
+          answer.replacedByRequestId !== undefined
+        )
+          return { replacedByRequestId: answer.replacedByRequestId }
+        if (answer.state === 'closed' && answer.mayRefresh) return 'open'
+        return answer.state
+      },
+      releasePrepare: (args) =>
+        releasePrepare({
+          ...args,
+          prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
+        }),
       submitTip: async (args) => {
         const accepted = await submitTip({
           ...args,
@@ -215,6 +243,8 @@ export function useLiveTabServices(): TabServices {
       prepareWithdrawStart,
       prepareWithdraw,
       prepareTip,
+      checkTipRequests,
+      releasePrepare,
       submitTip,
     ]
   )

@@ -62,7 +62,7 @@ export type TabCall =
       amount: string
       key: Omit<KeyParams, 'extractable'>
     }
-  | { method: 'deposit'; amount: string }
+  | { method: 'deposit'; amount: string; cancelUnlockLedger?: number | null }
   | { method: 'register_key'; key: Omit<KeyParams, 'extractable'> }
   | { method: 'revoke_key'; keyId: number }
   | { method: 'withdraw_start' }
@@ -95,6 +95,7 @@ export type TabLimits = { minDeposit: string; maxBalance: string }
 /** The wallet and account standing between the user and a signed call. */
 export type WalletAccess = {
   gate: WalletGateState
+  userId: string | null
   /** The verified linked address, when there is one. */
   address: string | null
   /** The wallet prompt for the current action is open. */
@@ -128,13 +129,29 @@ export type TabServices = {
   prepareOpen(args: KeyParams & { amount: string }): Promise<OperationContext>
   prepareDeposit(args: { amount: string }): Promise<OperationContext>
   prepareRegisterKey(args: KeyParams): Promise<OperationContext>
-  prepareRevokeKey(args: { keyId: number }): Promise<OperationContext>
+  prepareRevokeKey(args: {
+    keyId: number
+    /** The wallet the key's balance belongs to. */
+    readerAddress: string
+  }): Promise<OperationContext>
   prepareWithdrawStart(): Promise<OperationContext>
   prepareWithdraw(): Promise<
     OperationContext & { withdrawUnlockLedger: number | null }
   >
-  prepareTip(args: {
+  /** The named request or its verified pre-sign replacement, never another press. */
+  checkEarlierTip(
     requestId: string
+  ): Promise<
+    'accepted' | 'closed' | 'open' | 'unknown' | { replacedByRequestId: string }
+  >
+  releasePrepare?(args: {
+    requestId: string
+    prepareId: string
+  }): Promise<boolean>
+  prepareTip(args: {
+    expectedReader: { userId: string; readerAddress: string }
+    requestId: string
+    replacesRequestId?: string
     articleId: string
     amountCents: number
     keyId: number

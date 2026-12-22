@@ -8,13 +8,16 @@
  * which reads `tabSettlement.selectCandidates`.
  */
 import { recordShareSource } from './lib/counts/shareSource'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { ConvexError, v } from 'convex/values'
+import { paginationOptsValidator, type PaginationOptions } from 'convex/server'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
+  internalQuery,
   mutation,
   query,
   type MutationCtx,
@@ -37,6 +40,8 @@ import {
   listedPairs,
   pairOutstanding,
   prepareTabTip,
+  releaseTabPrepare,
+  tipRowByRequest,
   requireFreshPrice,
   requireTabChain,
   reservedOf,
@@ -47,11 +52,18 @@ import {
   tabError,
   tabKey,
   tabTipLimitsView,
+  resolveUnpaidPairs,
+  updateKeySettleBy,
+  unblockAccountPairs,
   voidEpochPairs,
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
 import { highlightValidator } from './lib/chain/tipArgs'
-import { tipRequestStates } from './lib/chain/tipRequestState'
+import {
+  hasUncertainChoice,
+  recentOutcomes,
+  tipRequestStates,
+} from './lib/chain/tipRequestState'
 import { namedExtraContract } from './lib/chain/tokens'
 import { sweepEndedPairs } from './lib/chain/settlementStore'
 import { verifiedStellarAddress } from './lib/walletVerification'
@@ -89,15 +101,58 @@ async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
  */
 export const prepareTip = mutation({
   args: {
+    // The balance at the press. Optional for pages opened before this check.
+    expectedReader: v.optional(
+      v.object({ userId: v.id('users'), readerAddress: v.string() })
+    ),
+    replacesRequestId: v.optional(v.string()),
     requestId: v.string(),
     articleId: v.id('articles'),
     amountCents: v.number(),
     keyId: v.number(),
     highlight: v.optional(v.union(highlightValidator, v.null())),
   },
+  handler: async (ctx, { expectedReader, ...args }) => {
+    const userId = await requireUserId(ctx)
+    // Key numbers repeat across balances. A delayed prepare would otherwise
+    // block the new reader's identical choice even if nothing gets signed.
+    if (
+      expectedReader &&
+      (expectedReader.userId !== userId ||
+        expectedReader.readerAddress !==
+          (await verifiedAddressOf(ctx, userId))?.address)
+    )
+      tabError('TAB_READER_CHANGED', 'The reader or linked wallet changed.')
+    if (await hasUncertainChoice(ctx, userId, args))
+      tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+    const prepared = await prepareTabTip(ctx, {
+      ...args,
+      userId,
+      now: Date.now(),
+    })
+    // Replaying an old request id can return a prepare from before a relink.
+    if (
+      expectedReader &&
+      prepared.readerAddress !== expectedReader.readerAddress
+    )
+      tabError('TAB_READER_CHANGED', 'The tip belongs to another wallet.')
+    return prepared
+  },
+})
+
+// The device stopped before sending. A lost response or an accepted submit
+// cannot be turned into permission to start a second tip.
+export const releasePrepare = mutation({
+  args: {
+    requestId: v.string(),
+    prepareId: v.union(v.id('tips'), v.id('highlightTips')),
+  },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx)
-    return prepareTabTip(ctx, { ...args, userId, now: Date.now() })
+    const row = await tipRowByRequest(ctx, args.requestId)
+    if (!row || row._id !== args.prepareId || row.tipperId !== userId)
+      return false
+    return releaseTabPrepare(ctx, row)
   },
 })
 
@@ -142,6 +197,56 @@ export const submitTip = mutation({
 // Tab operations (5.5, 5.9). The reader's wallet signs these; the indexer
 // applies their events. Prepare checks the inputs and returns what the
 // client needs to build the call.
+
+/**
+ * Best effort after the wallet's transaction succeeds. A call proves nothing
+ * about a payment. Only the regular indexer can apply an event. All callers
+ * get the same answer, including when another reader just requested a poll.
+ */
+export const refreshAfterWalletConfirmation = mutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx): Promise<null> => {
+    const now = Date.now()
+    const userId = await getAuthUserId(ctx)
+    const raw = await getAuthSessionId(ctx)
+    if (!userId || !raw) return null
+    const sessionId = ctx.db.normalizeId('authSessions', raw)
+    const session = sessionId && (await ctx.db.get(sessionId))
+    if (!session || session.userId !== userId || session.expirationTime <= now)
+      return null
+
+    const chain = readChainEnv()
+    if (!chain.tabContractId || !chain.coreContractId) return null
+    const readerAddress = verifiedStellarAddress(
+      await ctx.db.get(userId),
+      chain.passphrase
+    )
+    if (!readerAddress) return null
+    const account = await tabAccountForReader(ctx, {
+      readerAddress,
+      tabContractId: chain.tabContractId,
+      chainEpoch: chain.chainEpoch,
+    })
+    if (account?.userId !== userId || account.network !== chain.network)
+      return null
+
+    // Both limits and the job commit together. The minute cron remains the
+    // fallback if a call is lost, coalesced, or the indexer is already busy.
+    const reader = await consumeFixedWindow(
+      ctx,
+      'tab-poll:reader:' + userId,
+      1,
+      30_000,
+      now
+    )
+    if (!reader.ok) return null
+    const all = await consumeFixedWindow(ctx, 'tab-poll:all', 1, 10_000, now)
+    if (all.ok)
+      await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
+    return null
+  },
+})
 
 type ReaderContext = {
   chain: ReturnType<typeof requireTabChain>
@@ -226,9 +331,9 @@ function checkKeyParams(
  * The flag is a client declaration. Earlier keys remain usable through
  * their existing lifecycle, and already registered keys cannot be reused.
  */
-async function declareKey(
+export async function declareKey(
   ctx: MutationCtx,
-  c: ReaderContext,
+  c: Omit<ReaderContext, 'ledger'>,
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {
@@ -350,11 +455,26 @@ export const prepareRegisterKey = mutation({
  * 3.5, item 5); the `KeyRevoked` event later lowers its expiry.
  */
 export const prepareRevokeKey = mutation({
-  args: { keyId: v.number() },
+  args: {
+    keyId: v.number(),
+    /** The linked wallet whose balance the key belongs to, as the page read
+     * it. Key ids start again for each balance, so the id alone names no
+     * key once the account or its wallet has changed. Optional only for
+     * pages loaded before it was added. */
+    readerAddress: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const now = Date.now()
     // Stopping a key needs no ledger: it works while the indexer is behind.
     const c = await readerContext(ctx, now, { ledger: false })
+    if (
+      args.readerAddress !== undefined &&
+      args.readerAddress !== c.readerAddress
+    )
+      tabError(
+        'TAB_READER_CHANGED',
+        'This key belongs to the balance of another wallet.'
+      )
     const key = c.account ? await tabKey(ctx, c.account._id, args.keyId) : null
     if (!key) tabError('TAB_KEY_UNKNOWN', 'This session key is not registered.')
     await ctx.db.patch(key._id, {
@@ -372,6 +492,10 @@ export const prepareWithdrawStart = mutation({
   handler: async (ctx) => {
     const c = await readerContext(ctx, Date.now())
     if (!c.account) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    if (c.account.status === 'CLOSING')
+      tabError('TAB_CLOSING', 'A withdrawal is already pending.')
+    if (c.account.status !== 'OPEN')
+      tabError('TAB_CLOSED', 'This tab is closed.')
     return operationResult(c)
   },
 })
@@ -395,29 +519,175 @@ export const prepareWithdraw = mutation({
 // Reads
 
 async function verifiedAddressOf(
-  ctx: QueryCtx
-): Promise<{ address: string; chain: ReturnType<typeof readChainEnv> } | null> {
-  const userId = await getAuthUserId(ctx)
+  ctx: QueryCtx,
+  owner?: Id<'users'>
+): Promise<{
+  userId: Id<'users'>
+  address: string
+  chain: ReturnType<typeof readChainEnv>
+} | null> {
+  const userId = owner ?? (await getAuthUserId(ctx))
   if (!userId) return null
   const chain = readChainEnv()
   const user = await ctx.db.get(userId)
   const address = verifiedStellarAddress(user, chain.passphrase)
-  return address ? { address, chain } : null
+  return address ? { address, chain, userId } : null
 }
+
+export const recentTipOutcomes = query({
+  args: { articleId: v.optional(v.id('articles')) },
+  handler: async (ctx, { articleId }) => {
+    const userId = await getAuthUserId(ctx)
+    return userId ? recentOutcomes(ctx, userId, articleId) : null
+  },
+})
+
+function boundedPage(opts: PaginationOptions) {
+  return {
+    ...opts,
+    numItems: Math.min(100, Math.max(1, Math.trunc(opts.numItems))),
+    maximumRowsRead: 100,
+  }
+}
+
+async function writerPairs(ctx: QueryCtx, owner?: Id<'users'>) {
+  const me = await verifiedAddressOf(ctx, owner)
+  const tabContractId = me?.chain.tabContractId
+  if (!me || !tabContractId) return null
+  const rows = ctx.db
+    .query('tabVouchers')
+    .withIndex('by_writer_chain', (q) =>
+      q
+        .eq('writerAddress', me.address)
+        .eq('chainEpoch', me.chain.chainEpoch)
+        .eq('tabContractId', tabContractId)
+        .eq('authorId', me.userId)
+    )
+    .filter((q) => q.eq(q.field('network'), me.chain.network))
+  return { me, rows }
+}
+
+/** The verified writer can export outstanding vouchers in bounded pages.
+ * The reader address is required to settle each signed voucher independently. */
+export const writerVoucherPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const owned = await writerPairs(ctx)
+    if (!owned)
+      tabError('TAB_WRITER_REQUIRED', 'Verify your earnings address first.')
+    const { chainEpoch, network, passphrase } = owned.me.chain
+    const batch = await owned.rows.paginate(boundedPage(paginationOpts))
+    const page = []
+    for (const row of batch.page) {
+      if (
+        row.network !== network ||
+        row.state !== 'ACTIVE' ||
+        pairOutstanding(row) <= BigInt(0)
+      )
+        continue
+      const key = await tabKey(ctx, row.tabAccountId, row.keyId)
+      if (
+        !key?.publicKey ||
+        !row.tokenContractId ||
+        key.network !== network ||
+        key.chainEpoch !== chainEpoch
+      )
+        tabError(
+          'TAB_VOUCHER_INCOMPLETE',
+          'A voucher is missing its key or asset.'
+        )
+      page.push({
+        version: 1 as const,
+        networkPassphrase: passphrase,
+        network,
+        chainEpoch,
+        tokenContractId: row.tokenContractId,
+        ...settlementVoucher(row, key.publicKey),
+      })
+    }
+    return { ...batch, page }
+  },
+})
+
+async function myTabAccount(ctx: QueryCtx) {
+  const me = await verifiedAddressOf(ctx)
+  if (!me?.chain.tabContractId) return null
+  const account = await tabAccountForReader(ctx, {
+    readerAddress: me.address,
+    tabContractId: me.chain.tabContractId,
+    chainEpoch: me.chain.chainEpoch,
+  })
+  if (
+    !account ||
+    account.userId !== me.userId ||
+    account.network !== me.chain.network
+  )
+    return null
+  return { me, account }
+}
+
+function keyView(k: Doc<'tabSessionKeys'>) {
+  return {
+    keyId: k.keyId,
+    publicKey: k.publicKey ?? null,
+    validUntilLedger: k.validUntilLedger,
+    spendLimit: k.spendLimit,
+    spentOnChain: k.spentOnChain,
+    acceptedTotal: k.acceptedTotal,
+    revoked: k.revoked,
+    extractable: k.extractable,
+  }
+}
+function pairView(p: Doc<'tabVouchers'>) {
+  return {
+    keyId: p.keyId,
+    writer: p.writerAddress,
+    seq: p.seq,
+    cumulative: p.cumulative,
+    paidOnChain: p.paidOnChain,
+    leafHashes: p.leafHashes,
+    state: p.state,
+  }
+}
+
+/** Full history is paged separately from the live tab snapshot. */
+export const readerKeyPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const owned = await myTabAccount(ctx)
+    if (!owned) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    const batch = await ctx.db
+      .query('tabSessionKeys')
+      .withIndex('by_account_key', (q) =>
+        q.eq('tabAccountId', owned.account._id)
+      )
+      .order('desc')
+      .paginate(boundedPage(paginationOpts))
+    return { ...batch, page: batch.page.map(keyView) }
+  },
+})
+
+export const readerPairPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const owned = await myTabAccount(ctx)
+    if (!owned) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    const batch = await ctx.db
+      .query('tabVouchers')
+      .withIndex('by_pair', (q) => q.eq('tabAccountId', owned.account._id))
+      .order('desc')
+      .paginate(boundedPage(paginationOpts))
+    return { ...batch, page: batch.page.map(pairView) }
+  },
+})
 
 /** The reader's tab, keys and pairs, or null. */
 export const getMyTab = query({
   args: {},
   handler: async (ctx) => {
-    const me = await verifiedAddressOf(ctx)
-    if (!me || !me.chain.tabContractId) return null
-    const userId = await getAuthUserId(ctx)
-    const account = await tabAccountForReader(ctx, {
-      readerAddress: me.address,
-      tabContractId: me.chain.tabContractId,
-      chainEpoch: me.chain.chainEpoch,
-    })
-    if (!account || account.userId !== userId) return null
+    const owned = await myTabAccount(ctx)
+    if (!owned) return null
+    const { me, account } = owned
     const ledger = await indexedLedger(ctx, me.chain)
     const keys = await listedKeys(ctx, account._id, ledger)
     const pairs = await listedPairs(ctx, account._id, keys, ledger)
@@ -426,6 +696,9 @@ export const getMyTab = query({
       readerAddress: account.readerAddress,
       status: account.status,
       confirmedBalance: account.confirmedBalance,
+      // Unspent practice money in `confirmedBalance`, which a withdrawal
+      // leaves there; "0" when none. The value `balance.session` sends.
+      gift: account.gift ?? '0',
       // Accepted and unsettled, plus settled amounts whose debit is not
       // indexed yet: `confirmedBalance − outstanding` is always `available`.
       outstanding: reservedOf(account).toString(),
@@ -445,41 +718,56 @@ export const getMyTab = query({
         chainEpoch: me.chain.chainEpoch,
         account,
       }),
-      keys: keys.map((k) => ({
-        keyId: k.keyId,
-        publicKey: k.publicKey ?? null,
-        validUntilLedger: k.validUntilLedger,
-        spendLimit: k.spendLimit,
-        spentOnChain: k.spentOnChain,
-        acceptedTotal: k.acceptedTotal,
-        revoked: k.revoked,
-        extractable: k.extractable,
-      })),
-      pairs: pairs.map((p) => ({
-        keyId: p.keyId,
-        writer: p.writerAddress,
-        seq: p.seq,
-        cumulative: p.cumulative,
-        paidOnChain: p.paidOnChain,
-        leafHashes: p.leafHashes,
-        state: p.state,
-      })),
+      keys: keys.map(keyView),
+      pairs: pairs.map(pairView),
     }
   },
 })
 
-/** The writer's tab earnings: pending and earned net, per pair and summed. */
+function writerPairView(row: Doc<'tabVouchers'>) {
+  return {
+    keyId: row.keyId,
+    cumulative: row.cumulative,
+    paidOnChain: row.paidOnChain,
+    tokenContractId: row.tokenContractId,
+    earnedNet: row.earnedNet,
+    pendingNet: row.pendingNet,
+    state: row.state,
+    lastSkipReason: row.lastSkipReason ?? null,
+  }
+}
+
+// Pair history groups tips by reader even without an address. Only
+// internal reconciliation may walk these rows.
+export const writerPairPage = internalQuery({
+  args: { authorId: v.id('users'), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { authorId, paginationOpts }) => {
+    const owned = await writerPairs(ctx, authorId)
+    if (!owned)
+      tabError('TAB_WRITER_REQUIRED', 'Verify your earnings address first.')
+    const batch = await owned.rows.paginate(boundedPage(paginationOpts))
+    return { ...batch, page: batch.page.map(writerPairView) }
+  },
+})
+
+// Single-response clients must never receive a partial sum or voucher file.
+// A full row can hold 256 leaf hashes. Keep well below the query byte limit.
+async function singleWriterSnapshot(ctx: QueryCtx) {
+  const owned = await writerPairs(ctx)
+  if (!owned) return null
+  const vouchers = await owned.rows.take(501)
+  if (vouchers.length > 500)
+    tabError('TAB_PAGE_REQUIRED', 'Read the complete history in pages.')
+  return { me: owned.me, vouchers }
+}
+
+/** The writer's net totals by asset. Individual pairs group tips by reader. */
 export const getWriterPending = query({
   args: {},
   handler: async (ctx) => {
-    const me = await verifiedAddressOf(ctx)
-    if (!me) return null
-    const vouchers = (
-      await ctx.db
-        .query('tabVouchers')
-        .withIndex('by_writer', (q) => q.eq('writerAddress', me.address))
-        .take(1000)
-    ).filter((row) => row.chainEpoch === me.chain.chainEpoch)
+    const snapshot = await singleWriterSnapshot(ctx)
+    if (!snapshot) return null
+    const { me, vouchers } = snapshot
     const totals: Record<string, { earned: string; pending: string }> = {}
     for (const row of vouchers) {
       const t = totals[row.tokenContractId] ?? { earned: '0', pending: '0' }
@@ -488,51 +776,28 @@ export const getWriterPending = query({
         pending: (BigInt(t.pending) + BigInt(row.pendingNet)).toString(),
       }
     }
-    return {
-      writerAddress: me.address,
-      totals,
-      pairs: vouchers.map((row) => ({
-        reader: row.readerAddress,
-        keyId: row.keyId,
-        cumulative: row.cumulative,
-        paidOnChain: row.paidOnChain,
-        earnedNet: row.earnedNet,
-        pendingNet: row.pendingNet,
-        state: row.state,
-        lastSkipReason: row.lastSkipReason ?? null,
-      })),
-    }
+    return { writerAddress: me.address, totals }
   },
 })
 
 /**
  * The latest countersigned voucher of every pair that still owes the writer,
- * for the dashboard's download and `settle_own` (section 3.7).
+ * for the dashboard's download and `settle_own` (section 3.7). The reader
+ * address is required by the contract for this authenticated export.
  */
 export const getLatestVouchersForWriter = query({
   args: {},
   handler: async (ctx) => {
-    const me = await verifiedAddressOf(ctx)
-    if (!me) return null
-    const rows = (
-      await ctx.db
-        .query('tabVouchers')
-        .withIndex('by_writer', (q) => q.eq('writerAddress', me.address))
-        .take(1000)
-    ).filter(
-      (row) =>
-        row.chainEpoch === me.chain.chainEpoch &&
-        row.state === 'ACTIVE' &&
-        pairOutstanding(row) > BigInt(0)
+    const snapshot = await singleWriterSnapshot(ctx)
+    if (!snapshot) return null
+    const { me } = snapshot
+    const rows = snapshot.vouchers.filter(
+      (row) => row.state === 'ACTIVE' && pairOutstanding(row) > BigInt(0)
     )
     const vouchers = []
     for (const row of rows) {
       const key = await tabKey(ctx, row.tabAccountId, row.keyId)
-      vouchers.push({
-        ...settlementVoucher(row, key?.publicKey),
-        paidOnChain: row.paidOnChain,
-        seq: row.seq,
-      })
+      vouchers.push(settlementVoucher(row, key?.publicKey))
     }
     return { networkPassphrase: me.chain.passphrase, vouchers }
   },
@@ -540,6 +805,54 @@ export const getLatestVouchersForWriter = query({
 
 // ---------------------------------------------------------------------------
 // Settler and operator functions
+
+export const continueUnpaidPairs = internalMutation({
+  args: {
+    accountId: v.id('tabAccounts'),
+    ledger: v.number(),
+    after: v.object({ keyId: v.number(), writerAddress: v.string() }),
+  },
+  handler: async (ctx, { accountId, ledger, after }): Promise<void> => {
+    await resolveUnpaidPairs(ctx, accountId, ledger, Date.now(), after)
+  },
+})
+
+export const continueKeyDeadline = internalMutation({
+  args: {
+    accountId: v.id('tabAccounts'),
+    keyId: v.number(),
+    validUntilLedger: v.number(),
+    afterWriter: v.string(),
+  },
+  handler: async (
+    ctx,
+    { accountId, keyId, validUntilLedger, afterWriter }
+  ): Promise<void> => {
+    await updateKeySettleBy(
+      ctx,
+      accountId,
+      keyId,
+      validUntilLedger,
+      Date.now(),
+      afterWriter
+    )
+  },
+})
+
+export const continueShortfalls = internalMutation({
+  args: {
+    accountId: v.id('tabAccounts'),
+    now: v.number(),
+    depositId: v.string(),
+    cursor: v.union(v.string(), v.null()),
+  },
+  handler: async (
+    ctx,
+    { accountId, now, depositId, cursor }
+  ): Promise<void> => {
+    await unblockAccountPairs(ctx, accountId, now, depositId, cursor)
+  },
+})
 
 /**
  * Marks receipts `UNPAID` for pairs whose key settle window

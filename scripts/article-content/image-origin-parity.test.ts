@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { assertPublishableImages } from '../../convex/lib/articleImages'
+import { refusedImageSource } from '../../convex/lib/articleImages'
 import { buildContentSecurityPolicy } from '../../lib/security/contentSecurityPolicy'
 import { isArticleImageShown } from '../../lib/tiptap/articleImage'
 
@@ -39,15 +39,12 @@ function rendererAdmits(convexUrl: string, address: string) {
 
 function publishAdmits(convexCloudUrl: string, address: string) {
   vi.stubEnv('CONVEX_CLOUD_URL', convexCloudUrl)
-  try {
-    assertPublishableImages({
+  return (
+    refusedImageSource({
       content: { type: 'doc', content: [] },
       coverImage: address,
-    })
-    return true
-  } catch {
-    return false
-  }
+    }) === null
+  )
 }
 
 afterEach(() => vi.unstubAllEnvs())

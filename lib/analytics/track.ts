@@ -1,5 +1,10 @@
-import { ANALYTICS_ENABLED, type AnalyticsEvent } from './config'
+import {
+  ANALYTICS_ENABLED,
+  cleanEventProperties,
+  type AnalyticsEvent,
+} from './config'
 import { analyticsId } from './consent'
+import { resolveAnalyticsEventPath } from './paths'
 
 // Set by the consent prompt, which renders only when the deployment has both
 // the public flag and the server key. Until then nothing is sent.
@@ -9,30 +14,62 @@ export function activateAnalytics() {
 }
 
 /**
+ * Request options used for same-origin analytics POSTs. Explicit `mode: 'cors'`
+ * keeps `Origin` set to the page's real origin under `referrerPolicy: 'no-referrer'`
+ * per the Fetch standard; `credentials: 'omit'` keeps account cookies off the
+ * request; `keepalive: true` preserves best-effort delivery on navigation.
+ */
+export const ANALYTICS_FETCH_INIT: Readonly<RequestInit> = {
+  method: 'POST',
+  mode: 'cors',
+  keepalive: true,
+  credentials: 'omit',
+  referrerPolicy: 'no-referrer',
+  headers: { 'content-type': 'application/json' },
+}
+
+/**
  * Records one product event when analytics is enabled and the visitor has
- * allowed it. Sends only the event name, the page path without its query
- * string, and the given properties. Never throws.
+ * allowed it. Sends only the event name, the kind of public page (never a
+ * private route, article link, writer handle, query string, or fragment), and
+ * allowlisted properties, using `fetch` with `mode: 'cors'`,
+ * `credentials: 'omit'`, and `referrerPolicy: 'no-referrer'` so no account
+ * cookies or `Referer` header leave the browser. Skips analytics when `fetch`
+ * is unavailable. Never throws.
  */
 export function track(
   event: AnalyticsEvent,
   properties: Record<string, string | number | boolean> = {}
 ) {
-  if (!ANALYTICS_ENABLED || !active || typeof window === 'undefined') return
+  if (
+    !ANALYTICS_ENABLED ||
+    !active ||
+    typeof window === 'undefined' ||
+    typeof fetch !== 'function'
+  ) {
+    return
+  }
   const distinctId = analyticsId()
   if (!distinctId) return
-  const body = JSON.stringify({
+  const resolved = resolveAnalyticsEventPath(event, window.location.pathname)
+  if (!resolved.ok) return
+  const cleanProperties = cleanEventProperties(event, properties)
+  const payload: {
+    event: AnalyticsEvent
+    distinctId: string
+    path?: string
+    properties: Record<string, string>
+  } = {
     event,
     distinctId,
-    path: window.location.pathname,
-    properties,
-  })
+    properties: cleanProperties,
+  }
+  if (resolved.path !== null) payload.path = resolved.path
+  const body = JSON.stringify(payload)
   try {
-    if (navigator.sendBeacon?.('/api/analytics', body)) return
     void fetch('/api/analytics', {
-      method: 'POST',
+      ...ANALYTICS_FETCH_INIT,
       body,
-      keepalive: true,
-      headers: { 'content-type': 'application/json' },
     }).catch(() => undefined)
   } catch {
     // Analytics must never break the page.
