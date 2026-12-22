@@ -288,9 +288,10 @@ export function TurnOffFlow({
         }
         setStep({ at: 'unconfirmed', prepared, note: null, stopped })
       })
-      .catch(() =>
+      .catch(() => {
+        if (left.current) return
         setStep({ at: 'unconfirmed', prepared, note: null, stopped })
-      )
+      })
   }
 
   const network = networkName()

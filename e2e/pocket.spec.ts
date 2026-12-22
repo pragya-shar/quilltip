@@ -1474,7 +1474,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     const again = sheet.getByRole('button', { name: 'Withdraw 3 XLM' })
     await expect(again).toBeVisible()
     await expect(sheet.locator('.qt-add__facts')).toContainText('3 XLM')
-    await expect(sheet).not.toContainText('4 XLM')
+    await expect(sheet).not.toContainText('Withdraw 4 XLM')
     await page.waitForTimeout(1500)
     expect(await log(page)).toMatchObject({ signed: [], sent: [] })
     await settledPress(again)

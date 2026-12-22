@@ -1692,7 +1692,9 @@ test.describe('two readers in one browser', () => {
       await toConfirm(page)
       await answer(page, 'slow')
       await press(button(page))
-      await expect(sheet(page)).toContainText('your wallet')
+      // The wallet is asked. A turn off tells Quilltip first, which takes a
+      // moment, and its review names the wallet too.
+      await expect(sheet(page)).toContainText('Open your wallet.')
       await another(page)
       if (ends) await expect(page.getByRole('dialog')).toHaveCount(0)
       await page.waitForTimeout(3500)
