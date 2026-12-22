@@ -231,10 +231,21 @@ export function fitToViewport(
   const acted = () => {
     readerActed = true
   }
+  // Focus that moves brings its target into view.
   const place = () => {
     if (readerActed || !placeOwnFocus(dialog)) revealFocused(dialog)
   }
-  const fit = () => {
+  // A later change of the view (a pan of the pinch-zoomed page, a resize,
+  // the keyboard) does not, so a message or a button stays where the
+  // reader scrolled it. Two things are placed again: a control that takes
+  // text, which the keyboard covers, and the sheet's own focus while it
+  // opens (placeOwnFocus).
+  const placeAgain = () => {
+    if (!readerActed && placeOwnFocus(dialog)) return
+    const field = focusedIn(dialog)
+    if (field && takesText(field)) revealFocused(dialog)
+  }
+  const fit = (opening: boolean) => {
     if (!viewport) return
     // The page is locked while a modal is open, yet iOS scrolls it to
     // reveal a field that takes focus with the keyboard already up. The
@@ -259,8 +270,10 @@ export function fitToViewport(
       dialog.removeAttribute('data-keyboard')
     }
     fitWhole(dialog, below > 0)
-    place()
+    if (opening) place()
+    else placeAgain()
   }
+  const onViewChange = () => fit(false)
   const onFocusIn = (event: FocusEvent) => {
     // The title takes focus from placeOwnFocus; that is not the reader.
     if (!(event.target as Element).matches('[data-modal-title]'))
@@ -269,16 +282,16 @@ export function fitToViewport(
     place()
   }
   const onClose = () => exiting.delete(dialog)
-  fit()
-  viewport?.addEventListener('resize', fit)
-  viewport?.addEventListener('scroll', fit)
+  fit(true)
+  viewport?.addEventListener('resize', onViewChange)
+  viewport?.addEventListener('scroll', onViewChange)
   dialog.addEventListener('focusin', onFocusIn)
   // In the capture phase, so a Tab counts before the modal moves focus.
   dialog.addEventListener('keydown', acted, true)
   dialog.addEventListener('pointerdown', acted, true)
   return () => {
-    viewport?.removeEventListener('resize', fit)
-    viewport?.removeEventListener('scroll', fit)
+    viewport?.removeEventListener('resize', onViewChange)
+    viewport?.removeEventListener('scroll', onViewChange)
     dialog.removeEventListener('focusin', onFocusIn)
     dialog.removeEventListener('keydown', acted, true)
     dialog.removeEventListener('pointerdown', acted, true)

@@ -1500,6 +1500,79 @@ for (const view of [
     )
   })
 
+// The reader scrolls a sheet just opened; a later change of the view (a
+// pan of the pinch-zoomed page, a resize) leaves that scroll.
+for (const view of [
+  { width: 320, height: 568, text: 200 },
+  { width: 188, height: 277, text: 100 },
+])
+  test(`at ${view.width} by ${view.height} with ${view.text}% text, a change of the view keeps where the reader scrolled Withdraw your balance`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.setViewportSize(view)
+    await page.goto('/pocket?start&role=reader&balance=20&connected')
+    await page.evaluate((text) => {
+      document.documentElement.style.fontSize = `${text}%`
+    }, view.text)
+    await press(
+      page
+        .locator('.qt-pocket:visible')
+        .getByRole('button', { name: 'Start a withdrawal' })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Withdraw your balance' })
+    await expect(
+      sheet.getByRole('button', { name: 'Start the withdrawal' })
+    ).toBeVisible()
+    await settled(page)
+    await page.waitForTimeout(300)
+    // The part of the sheet that scrolls: its body, or its panel when the
+    // sheet scrolls as one.
+    const scroller = () =>
+      page.evaluate(() =>
+        [
+          ...document.querySelectorAll<HTMLElement>(
+            'dialog[open] .qt-modal__body, dialog[open] .qt-modal__panel'
+          ),
+        ].findIndex(
+          (el) =>
+            el.scrollHeight > el.clientHeight + 1 &&
+            /auto|scroll/.test(getComputedStyle(el).overflowY)
+        )
+      )
+    const at = (index: number) =>
+      page.evaluate(
+        (i) =>
+          document.querySelectorAll<HTMLElement>(
+            'dialog[open] .qt-modal__body, dialog[open] .qt-modal__panel'
+          )[i]!.scrollTop,
+        index
+      )
+    const index = await scroller()
+    expect(index, 'a part of the sheet scrolls').toBeGreaterThanOrEqual(0)
+    await page.evaluate((i) => {
+      document.querySelectorAll<HTMLElement>(
+        'dialog[open] .qt-modal__body, dialog[open] .qt-modal__panel'
+      )[i]!.scrollTop = 1e5
+    }, index)
+    const reader = await at(index)
+    expect(reader).toBeGreaterThan(0)
+    for (const event of ['scroll', 'resize']) {
+      await page.evaluate(
+        (name) => window.visualViewport!.dispatchEvent(new Event(name)),
+        event
+      )
+      await page.waitForTimeout(100)
+      expect(await at(index), `after a ${event} of the view`).toBe(reader)
+    }
+    await expect(
+      sheet.getByRole('button', { name: 'Start the withdrawal' })
+    ).toBeVisible()
+  })
+
 // A screen reader moves focus with no key and no press in the page. A plain
 // focus() scrolls the button into view by itself in Chromium; one that
 // does not scroll leaves that to the sheet in both engines.
