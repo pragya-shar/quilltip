@@ -3,6 +3,7 @@ import { EmptyState } from '@/system/components/EmptyState'
 import { Heading } from '@/system/components/Heading'
 import { ReadingUnavailable } from '@/system/components/ReadingUnavailable'
 import { TestnetNote } from '@/system/components/TestnetNote'
+import { TextLink } from '@/system/components/TextLink'
 import { IconButton } from '@/system/components/IconButton'
 import { SearchIcon, TodayIcon, YouIcon } from '@/system/icons'
 import { MoreToday } from './MoreToday'
@@ -103,9 +104,20 @@ export function TodayView({
           come here, after passage identity and counts exist. Until then
           nothing here leads anywhere. The page stays finite: it ends. */}
         {result?.opening ? (
-          <p className="qt-today__end">
-            You are up to date. New writing arrives through the day.
-          </p>
+          <div className="qt-today__end">
+            <p>You are up to date. New writing arrives through the day.</p>
+            {/* The way to the volunteer form, for a reader who has come to
+                the end: never between articles, and not on a page with
+                nothing to read. It is not prefetched, so Today loads
+                nothing for it. */}
+            <TextLink
+              href="/contact#volunteer"
+              variant="standalone"
+              prefetch={false}
+            >
+              Volunteer for a reading or writing study
+            </TextLink>
+          </div>
         ) : null}
         {/* Every state of Today names tipping (the line under the wordmark),
           so every state says once that tips have no cash value. */}
