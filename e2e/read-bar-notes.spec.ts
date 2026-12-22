@@ -845,6 +845,34 @@ test('an earlier tip’s end: a press on the button that read “Checking this t
   await expect.poll(() => asked(page)).toBe(1)
 })
 
+test('an earlier tip’s end that leaves less to spend: the amount falls, and the button takes no press for a moment', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await onA(page, { width: 390, height: 664, text: 100 })
+  await open(page, '&recent=pending')
+  const checking = inBar(page, /^Checking this tip/)
+  const { x, y, width, height } = await stillBox(page, checking)
+  await standStill(page)
+  await page.evaluate(() =>
+    (
+      window as unknown as { __leavesToSpend: (cents: number) => void }
+    ).__leavesToSpend(50)
+  )
+  await expect(checking).toHaveCount(0)
+  await expect(tipButton(page)).toHaveAccessibleName(/\$0\.10$/)
+  await page.touchscreen.tap(x + width / 2, y + height / 2)
+  await tipButton(page).focus()
+  await page.keyboard.press('Enter')
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS - 300)
+  await page.keyboard.press('Enter')
+  expect(await asked(page)).toBe(0)
+  await page.clock.resume()
+  await page.waitForTimeout(400)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => asked(page)).toBe(1)
+})
+
 test('an earlier tip being checked: another amount can be tipped at once', async ({
   page,
 }) => {

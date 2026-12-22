@@ -33,6 +33,7 @@ import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { paymentsStore } from '@/lib/payments/store'
 import { formatMoney } from '@/lib/payments/money'
+import { effectiveChoice, tipChoices } from '@/lib/payments/views'
 import { refusalWords } from '@/components/read/refusalWords'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { useDayLimit } from '@/components/read/dayLimit'
@@ -923,6 +924,56 @@ describe('an earlier tip for the same choice ends', () => {
     expect(barSaid()).toBe('Your earlier tip did not complete.')
     expect(host.textContent).not.toContain('charged')
     pressWhenHeld(idle)
+  })
+
+  describe('and leaves less to spend, so the amount on the button falls by itself', () => {
+    /** As the layer offers amounts for what is left. */
+    const left = (cents: number) => {
+      const { amounts } = tipChoices({
+        minCents: 10,
+        perTipCents: 500,
+        dailyLeftCents: 10_000,
+        spendableCents: cents,
+      })
+      return controller({
+        target: lineTarget(LINE),
+        amounts: amounts.map(money),
+        amount: money(effectiveChoice(null, amounts)!),
+      })
+    }
+    const accepted = { recent: [earlier({ state: 'accepted' })] }
+    const start = () => {
+      facts = { recent: [earlier()], session: 'u1|s', own: [] }
+      show({}, { live: live(left(150)), passage: LINE })
+      expect(button().textContent).toBe('Checking this tip $1')
+    }
+
+    it('the balance is known first: a press within the hold sends nothing, one press after it sends one tip', () => {
+      start()
+      const less = left(50)
+      show({}, { live: live(less) })
+      expect(button().textContent).toBe('Tip this line $0.10')
+      pressWhenHeld(less)
+    })
+
+    it('both are known at once: the same', () => {
+      start()
+      const less = left(50)
+      show(accepted, { live: live(less) })
+      expect(button().textContent).toBe('Tip this line $0.10')
+      pressWhenHeld(less)
+    })
+
+    it('the end is known first: the same, from when Sent goes', () => {
+      start()
+      show(accepted)
+      expect(button().textContent).toBe('Sent $1')
+      act(() => vi.advanceTimersByTime(500))
+      const less = left(50)
+      show({}, { live: live(less) })
+      expect(button().textContent).toBe('Tip this line $0.10')
+      pressWhenHeld(less)
+    })
   })
 
   it('the sentence goes when the reader chooses another amount, and does not come back', () => {

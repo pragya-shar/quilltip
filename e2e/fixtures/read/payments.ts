@@ -15,6 +15,7 @@ import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
 import { paymentsStore } from '../../../lib/payments/store'
 import { targetKey } from '../../../lib/payments/target'
+import { effectiveChoice, tipChoices } from '../../../lib/payments/views'
 import type {
   BalanceView,
   Money,
@@ -97,6 +98,8 @@ let state = {
   /** `failed-final`: the target whose controller holds the refusal; the
    * engine keeps one controller per target, so every other is idle. */
   finalFor: null as string | null,
+  /** The amounts for what is left to spend; null: every amount. */
+  left: null as Money[] | null,
 }
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((listener) => listener())
@@ -119,6 +122,23 @@ export function signInHere(cents: number) {
 /** The money a reader was short of arrived: `window.__moneyArrives()`. */
 ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives = () =>
   signInHere(1840)
+/** An earlier tip took its money: `window.__leavesToSpend(cents)`. The
+ * amounts, and the one on the button, are the layer's own for that. */
+;(
+  window as unknown as { __leavesToSpend: (cents: number) => void }
+).__leavesToSpend = (spendableCents) => {
+  const { amounts } = tipChoices({
+    minCents: 10,
+    perTipCents: 500,
+    dailyLeftCents: 10_000,
+    spendableCents,
+  })
+  set({
+    available: spendableCents,
+    left: amounts.map(money),
+    cents: effectiveChoice(null, amounts)!,
+  })
+}
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -348,7 +368,7 @@ function controller(target: TipTarget): TipController {
         : state.phase,
     amount: noAmount() ? null : money(state.cents),
     blocked: blocked(),
-    amounts: noAmount() ? [] : AMOUNTS,
+    amounts: noAmount() ? [] : (state.left ?? AMOUNTS),
     setAmount: (cents) => set({ cents }),
     tip: () => tip(target),
     reset: () => {
@@ -505,7 +525,7 @@ function balanceView(s: typeof state): BalanceView {
           ? 'balance'
           : null,
     limits: LIMITS,
-    amounts: noAmount() ? [] : AMOUNTS,
+    amounts: noAmount() ? [] : (state.left ?? AMOUNTS),
     online: s.online,
   }
 }

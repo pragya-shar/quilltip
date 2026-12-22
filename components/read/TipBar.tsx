@@ -1201,6 +1201,9 @@ export function TipBar({
       Tipping is not available now.
     </p>
   )
+  /** The line the button read as an earlier tip for; null once the reader
+   * chose an amount since, which is ready at once. */
+  const readFor = useRef<string | null>(null)
   let held: React.ReactNode
   /** The tip button itself stands in the slot, and tipping is on. */
   let tipDrawn = false
@@ -1304,7 +1307,10 @@ export function TipBar({
         amounts={cold === 'on' ? [] : amounts}
         // Before the layer has loaded they show, and take no press.
         choosing={live !== null}
-        onAmountChange={tip.setAmount}
+        onAmountChange={(cents) => {
+          readFor.current = null
+          tip.setAmount(cents)
+        }}
         onTip={press}
         // Until the bar is mounted, a press before the page scripts is held
         // by the shell for the amount the first paint states.
@@ -1332,16 +1338,15 @@ export function TipBar({
   // So does each tip button, the wallet's too, when a price pause ends by
   // itself: its sentence goes, and the buttons move to where it was.
   // And so does the tip button that read as an earlier tip ("Checking this
-  // tip", "Sent"), when that ends by itself: for the same amount and line.
-  // Another amount or line is the reader's own choice, and its tip is ready
-  // at once. (A new line and what is known of it can come in two commits:
-  // `aligned`.)
+  // tip", "Sent"), when that ends by itself, also where the amount falls with
+  // it (that tip left less to spend). An amount the reader picks, or another
+  // line, is their own choice, and its tip is ready at once. (A new line and
+  // what is known of it can come in two commits: `aligned`.)
   const pausing = paused || pauseMet
-  const reads = checking || !!live?.heldChoice
-  const choice = `${tip.amount?.cents} ${passage?.startOffset} ${passage?.endOffset}`
+  const reads = checking || state.phase === 'checking' || !!live?.heldChoice
+  const line = `${passage?.startOffset} ${passage?.endOffset}`
   const tipStood = useRef(tipDrawn)
   const pauseStood = useRef(pausing)
-  const readFor = useRef<string | null>(null)
   const tipFrom = useRef(0)
   const walletFrom = useRef(0)
   useLayoutEffect(() => {
@@ -1351,13 +1356,13 @@ export function TipBar({
     if (
       over ||
       (tipDrawn && !tipStood.current) ||
-      (!reads && readFor.current === choice)
+      (!reads && readFor.current === line)
     )
       tipFrom.current = from
     tipStood.current = tipDrawn
     pauseStood.current = pausing
-    if (aligned) readFor.current = reads ? choice : null
-  }, [tipDrawn, pausing, reads, choice, aligned])
+    if (aligned) readFor.current = reads ? line : null
+  }, [tipDrawn, pausing, reads, line, tip.amount?.cents, aligned])
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
   const slotPresses = (from: { current: number }) => {

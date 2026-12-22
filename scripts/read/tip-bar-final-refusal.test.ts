@@ -453,8 +453,46 @@ describe('a tip button that turns on', () => {
     expect(back.tip).toHaveBeenCalledTimes(1)
   })
 
+  // The engine's own phase, after a press here got no answer in time.
+  for (const [end, state] of [
+    ['it was refused', ORDINARY],
+    [
+      'it was found',
+      {
+        phase: 'found',
+        receipt: { amount: money(100), writerName: 'Tomás', targetLabel: null },
+      },
+    ],
+  ] as const)
+    it(`by itself, after its own tip had no answer in time and ${end}: a press within the hold sends nothing, one press after it sends one tip`, () => {
+      const late = { phase: 'checking', requestId: 'own', amount: money(100) }
+      render({
+        live: live(controller({ target, state: late as never })),
+      })
+      expect(tipButton().textContent).toContain('Checking this tip')
+      act(() => vi.advanceTimersByTime(2000))
+      const back = controller({ target, state: state as never })
+      render({ live: live(back) })
+      expect(tipButton().getAttribute('aria-disabled')).toBeNull()
+      act(() => tipButton().click())
+      act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+      act(() => tipButton().click())
+      expect(back.tip).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(1))
+      act(() => tipButton().click())
+      expect(back.tip).toHaveBeenCalledTimes(1)
+    })
+
   it('by the reader’s own choice of another amount: the first press sends a tip', () => {
-    render({ live: held(controller({ target }), 'checking') })
+    const before = controller({ target })
+    render({ live: held(before, 'checking') })
+    const two = [
+      ...host.querySelectorAll<HTMLInputElement>(
+        '[data-when="held"] input[type="radio"]'
+      ),
+    ].find((radio) => radio.closest('label')?.textContent?.includes('$2'))!
+    act(() => two.click())
+    expect(before.setAmount).toHaveBeenCalledExactlyOnceWith(200)
     const other = controller({ target, amount: money(200) })
     render({ live: live(other) })
     act(() => tipButton().click())
