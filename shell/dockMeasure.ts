@@ -67,6 +67,15 @@ const ENDED =
  * and a bar with it would never be checked as drawn. */
 const STANDS =
   '.qt-tip:not(.qt-read__wallet-tip):not([data-phase="idle"]):not([data-phase="unavailable"]), .qt-read__wallet-tip[data-phase], .qt-read__wallet-tip .qt-tip__note, .qt-read__dock-retry, [data-wraps]'
+/** The receipt, risen over the whole bar from the bar it was sent with
+ * (DockReceipt). */
+const RECEIPT = ':scope > .qt-receipt'
+/** What keeps the bar where it is while it stands: an end (a money error,
+ * a line that wraps) or the receipt. Only the reader moves it on: closes
+ * it, or reads on. Neither the bar's own changes nor its new kind (a
+ * session found, `data-rests` gone) move the bar meanwhile; a new view
+ * still does. */
+const HOLDS = `${ENDED}, ${RECEIPT}`
 /** A field that brings a keyboard up: not a checkbox, a radio, a slider
  * or a button input, nor an element made not editable. */
 const FIELDS =
@@ -123,9 +132,11 @@ const SAYS = `${IN_FLIGHT}, ${ENDED}, [data-said], .qt-read__off, .qt-tip__note,
  * the content shrinks the small viewport too). And the dock holds still
  * from a tap to its result: while a press is in flight, or a first tip,
  * nothing is decided; the decision held is made when that ends. An end
- * that stands (a line that wraps, add money, offline) holds only the
- * dock's own changes in this view: a new width or small viewport decides
- * through it.
+ * that stands (a line that wraps, add money, offline) or the receipt holds
+ * the dock's own changes and its new kind (a session found) in this view,
+ * until the reader closes it or reads on: a new width or small viewport
+ * decides through it, and a bar the receipt stands over capped is capped
+ * for the new view.
  */
 export function measureDock(
   node: HTMLElement,
@@ -154,6 +165,16 @@ export function measureDock(
   let owed = false
   let decided = false
   let newView = false
+  // The receipt stands over a bar that was capped when it came, or since:
+  // in a new view the bar is capped as it was, whatever kind it has become.
+  // Its first rows are under the receipt, so the receipt's heading is what
+  // must fit under the cap (`receiptHead`).
+  let overCap = false
+  const receiptOverCap = () => {
+    if (!node.querySelector(RECEIPT)) overCap = false
+    else if (node.hasAttribute('data-capped')) overCap = true
+    return overCap
+  }
   // What the last decision was made from, and the inputs whose cap the bar
   // as drawn did not hold (`keepDrawn`).
   let inputs = ''
@@ -182,7 +203,7 @@ export function measureDock(
     if (
       !small ||
       stillHeld() ||
-      (decided && !newView && node.querySelector(ENDED))
+      (decided && !newView && node.querySelector(HOLDS))
     ) {
       owed = true
       return
@@ -190,7 +211,9 @@ export function measureDock(
     owed = false
     decided = true
     newView = false
-    const { open, head, rests } = pinnedHeight()
+    const over = receiptOverCap()
+    const { open, head, rests: measuredRests } = pinnedHeight()
+    const rests = measuredRests || over
     const share = open / small
     const rem = rootFontSize()
     const tooTall = rests
@@ -201,7 +224,9 @@ export function measureDock(
     // unless the bar as drawn did not hold that cap for these same inputs.
     inputs = [wide, small, rem, open, head].join(' ')
     const cap = rests && tooTall ? restingCap(small, rem) : 0
-    const fits = cap > 0 && head <= cap && refused !== inputs
+    const fits =
+      cap > 0 &&
+      (over ? receiptHead() <= cap : head <= cap && refused !== inputs)
     capped(fits ? cap : 0)
     inFlow(tooTall && !fits)
   }
@@ -234,6 +259,11 @@ export function measureDock(
     if (scrolled) node.scrollTop = scrolled
     return { open, head, rests }
   }
+  // The receipt's height down to the end of its heading.
+  const receiptHead = () => {
+    const heading = node.querySelector<HTMLElement>(`${RECEIPT} h2`)
+    return heading ? heading.offsetTop + heading.offsetHeight : 0
+  }
   // The height down to the end of the first rows, in the layout as it is
   // now, or none where there are no such rows in view or they sit side by
   // side.
@@ -256,10 +286,11 @@ export function measureDock(
   // stands in it (it is read there, the bar as it is). A bar the reader saw
   // capped (`seen`) stays in view with what it just said: the page moves
   // under it to its place in the flow, its top where it was, or higher so
-  // that its first rows end in the view.
+  // that its first rows end in the view. Never while the receipt stands:
+  // the first rows are under it.
   const keepDrawn = (seen: boolean) => {
     const cap = Number(node.getAttribute('data-capped'))
-    if (!cap || stillHeld()) return
+    if (!cap || stillHeld() || node.querySelector(RECEIPT)) return
     if (decided && !newView && node.querySelector(STANDS)) return
     if ((firstRows() ?? 0) <= cap) return
     refused = inputs
@@ -396,16 +427,16 @@ export function measureDock(
   // So does what stands over the bar (the receipt): toasts sit above it, at
   // the height it has once it has risen.
   const marks = new MutationObserver((records) => {
+    receiptOverCap()
     // The dock became another kind (a bar that rests, or no longer: a
-    // session found). Its share changed, so it is a new view, which an end
-    // standing does not hold.
+    // session found). Its share changed: placed again now, or once what
+    // stands in it (`HOLDS`) has gone.
     if (
       records.some(
         (record) =>
           record.target === node && record.attributeName === 'data-rests'
       )
     ) {
-      newView = true
       resized()
       return
     }

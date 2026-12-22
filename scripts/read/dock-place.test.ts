@@ -492,19 +492,34 @@ describe('the decision is made from the two boxes only', () => {
     expect(inFlow()).toBe(false)
   })
 
-  it('a bar that stops being one that rests (a session found) is placed again at the half, through an end that stands', async () => {
+  it('a bar that stops being one that rests (a session found) is placed again at the half, at once', async () => {
     plain(400)
     dock().setAttribute('data-rests', '')
     start(240)
     // 60%: pinned for a bar that rests.
+    expect(inFlow()).toBe(false)
+    // The reader's own bar: the half, decided at once.
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a session found while an end stands moves nothing until the end has gone; then the half', async () => {
+    plain(400)
+    dock().setAttribute('data-rests', '')
+    start(240)
     expect(inFlow()).toBe(false)
     // An end stands in the bar: the dock's own changes are held.
     dock().querySelector('.qt-tip')!.setAttribute('data-phase', 'needs-funds')
     await settle()
     grow(280)
     expect(inFlow()).toBe(false)
-    // The reader's own bar: the half, decided at once.
+    // Its new kind is held too, while the end stands.
     dock().removeAttribute('data-rests')
+    await settle()
+    expect(inFlow()).toBe(false)
+    // The reader moves on: the end goes, and the bar is placed at the half.
+    dock().querySelector('.qt-tip')!.setAttribute('data-phase', 'idle')
     await settle()
     expect(inFlow()).toBe(true)
   })
@@ -1101,6 +1116,105 @@ describe('a bar that rests, too tall open: pinned with its height capped while i
     await settle()
     expect(placed()).toBe('capped 178, 178px')
     tip.setAttribute('data-phase', 'idle')
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+})
+
+describe('while the receipt or an end stands over a capped bar, only a new view moves it', () => {
+  /** A newcomer's capped bar, 279 px open with its first rows ending at
+   * `head()`, in 201 by 357; the reader's own bar (no `data-rests`) is
+   * as tall as the open one. */
+  const cappedNewcomer = (head = () => 110) => {
+    plain(357, 201)
+    dock().setAttribute('data-rests', '')
+    buttonRow(110, head)
+    Object.defineProperty(dock(), 'offsetHeight', {
+      configurable: true,
+      get: () =>
+        dock().hasAttribute('data-measure') ||
+        !dock().hasAttribute('data-rests')
+          ? 279
+          : 56,
+    })
+    stop = measureDock(dock(), () =>
+      document.querySelector<HTMLElement>('.qt-dock__origin')
+    )
+    frames()
+    expect(placed()).toBe('capped 178, 178px')
+  }
+  /** The receipt, its heading ending 56 px under its top. */
+  const receipt = () => {
+    const part = document.createElement('section')
+    part.className = 'qt-receipt'
+    const heading = document.createElement('h2')
+    Object.defineProperties(heading, {
+      offsetTop: { configurable: true, get: () => 8 },
+      offsetHeight: { configurable: true, get: () => 48 },
+    })
+    part.append(heading)
+    dock().append(part)
+    return part
+  }
+  /** The reader reads on: the receipt folds to its row over the bar. */
+  const fold = (part: Element) => {
+    const row = document.createElement('div')
+    row.className = 'qt-tipped'
+    part.replaceWith(row)
+  }
+
+  it('the receipt keeps the bar capped and pinned when the session is found under it, and through its own changes', async () => {
+    cappedNewcomer()
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    grow(300)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    // Put away: the reader's own bar, at the half, as for any reader.
+    fold(part)
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('a new view under the receipt gets its own cap, whatever the first rows under it, while its heading fits', async () => {
+    let head = 110
+    cappedNewcomer(() => head)
+    receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    // The rows under the receipt would not fit a cap of 188.
+    head = 200
+    plain(377, 201)
+    expect(placed()).toBe('capped 188, 188px')
+    plain(300, 320)
+    expect(placed()).toBe('capped 150, 150px')
+    // On its side at 200% (406 by 146): a cap of 18 px, under the heading.
+    plain(146, 406)
+    expect(placed()).toBe('flow')
+    plain(357, 201)
+    expect(placed()).toBe('capped 178, 178px')
+  })
+
+  it('a money error (not sent) keeps the bar capped when the session is found; placed once it goes', async () => {
+    cappedNewcomer()
+    const tip = dock().querySelector('.qt-tip')!
+    tip.setAttribute('data-phase', 'failed')
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    tip.setAttribute('data-phase', 'idle')
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('with nothing standing, the session found places the bar at once', async () => {
+    cappedNewcomer()
+    dock().removeAttribute('data-rests')
     await settle()
     expect(placed()).toBe('flow')
   })

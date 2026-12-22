@@ -1814,6 +1814,141 @@ test('a phone at 200% page zoom, 320 by 256: after a first tip, Tab and Shift+Ta
   )
 })
 
+// A newcomer's first tip, from the capped bar: its receipt rises over the bar,
+// and the reader's session is found under it (the bar no longer rests).
+const firstTipReceipt = async (page: Page, run: string) => {
+  await cold(page, run)
+  await heldStill(page)
+  await expect(bar(page)).toHaveAttribute('data-capped')
+  await expect(bar(page)).not.toHaveAttribute('data-in-flow')
+  await expect.poll(() => wholeInView(tip(page))).toBe(true)
+  // A tap where the button is drawn: a tap on the locator could scroll the
+  // bar to it first.
+  const button = (await tip(page).boundingBox())!
+  await page.touchscreen.tap(
+    button.x + button.width / 2,
+    button.y + button.height / 2
+  )
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  const heading = receipt(page).getByRole('heading')
+  await expect(heading).toHaveText('Sent $1 to Tomás Reyes', {
+    timeout: 15_000,
+  })
+  // Once the receipt has risen.
+  await receipt(page).evaluate((el) =>
+    Promise.all(
+      el
+        .getAnimations({ subtree: true })
+        .filter(
+          (run) => run.effect?.getComputedTiming().iterations !== Infinity
+        )
+        .map((run) => run.finished.catch(() => undefined))
+    )
+  )
+  await heldStill(page)
+  await expect(bar(page)).not.toHaveAttribute('data-rests')
+  return heading
+}
+
+/** Where the bar is, and the receipt's heading, as the page shows them. */
+const barPlace = (page: Page) =>
+  bar(page).evaluate((el) => ({
+    capped: el.getAttribute('data-capped'),
+    inFlow: el.hasAttribute('data-in-flow'),
+    top: Math.round(el.getBoundingClientRect().top),
+    height: Math.round(el.getBoundingClientRect().height),
+    page: Math.round(scrollY),
+    view: `${innerWidth} by ${innerHeight}`,
+  }))
+
+// The session found under the receipt is no new view: the bar stays pinned and
+// capped, and nothing in it moves, until the reader puts the receipt away.
+// Then it is placed as for any signed-in reader: the page holds still, and
+// focus, put on the receipt's row, is in view.
+for (const [width, height] of [
+  [201, 357],
+  [320, 256],
+] as const)
+  test(`a phone at 200% page zoom, ${width} by ${height}: the session found under the first receipt leaves the capped bar pinned, and once Escape puts the receipt away the page holds still with focus in view`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    const heading = await firstTipReceipt(page, info.testId)
+    const standing = await barPlace(page)
+    info.annotations.push({
+      type: 'receipt stands',
+      description: JSON.stringify(standing),
+    })
+    expect({
+      capped: standing.capped !== null,
+      inFlow: standing.inFlow,
+      heading: await wholeInView(heading),
+    }).toEqual({ capped: true, inFlow: false, heading: true })
+    const before = await page.evaluate(() => ({
+      focused: document.activeElement?.closest('.qt-receipt') !== null,
+      page: Math.round(scrollY),
+    }))
+    await page.keyboard.press('Escape')
+    await expect(bar(page).locator('.qt-tipped')).toBeAttached()
+    await heldStill(page)
+    const after = await page.evaluate(() => {
+      const focused = document.activeElement as HTMLElement
+      const box = focused.getBoundingClientRect()
+      return {
+        focus: `${focused.tagName.toLowerCase()}${focused.closest('.qt-tipped') ? ' in the receipt row' : ''}`,
+        top: Math.round(box.top),
+        bottom: Math.round(box.bottom),
+        inView: box.height > 0 && box.top >= 0 && box.bottom <= innerHeight,
+        page: Math.round(scrollY),
+      }
+    })
+    const left = await barPlace(page)
+    info.annotations.push({
+      type: 'receipt leaves',
+      description: JSON.stringify({ before, after, bar: left }),
+    })
+    expect({ page: after.page, focus: after.inView }).toEqual({
+      page: before.page,
+      focus: true,
+    })
+  })
+
+// A rotation is a new view: under the receipt the bar gets the cap of that
+// view, and the receipt's heading is whole in it.
+test("a phone at 200% page zoom, 201 by 357, turned on its side and back with the first receipt over the capped bar: each view caps the bar, and the receipt's heading is whole in it", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 201, height: 357 })
+  const heading = await firstTipReceipt(page, info.testId)
+  const places = []
+  for (const [width, height] of [
+    [357, 201],
+    [201, 357],
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await heldStill(page)
+    places.push({
+      ...(await barPlace(page)),
+      heading: await wholeInView(heading),
+    })
+  }
+  info.annotations.push({
+    type: 'receipt turned',
+    description: JSON.stringify(places),
+  })
+  expect(
+    places.map((place) => ({
+      capped: place.capped !== null,
+      inFlow: place.inFlow,
+      heading: place.heading,
+    }))
+  ).toEqual([
+    { capped: true, inFlow: false, heading: true },
+    { capped: true, inFlow: false, heading: true },
+  ])
+})
+
 // Focus that comes into a capped bar scrolls the bar and leaves the page where
 // it is (read.css): the chosen line, brought above a capped bar at once, stays
 // there, and a scroll of the page already under way goes on to its end.
