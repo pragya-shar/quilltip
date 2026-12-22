@@ -59,8 +59,9 @@ import {
  * the reader's own money, one line says how much of the figure it is.
  * Where the server offers a passkey account more of it, one press asks from
  * here (`PracticeRefill`); "Adding your own money comes later." stays beside
- * it, since practice money is never the reader's own. Quick tips on the
- * reader's other devices can be turned off from here (`OtherDevices`).
+ * it, since practice money is never the reader's own. While some of it is
+ * left, quick tips on the reader's other devices can be turned off from
+ * here (`OtherDevices`).
  *
  * A balance being withdrawn is what comes back to the reader, not what can
  * be tipped: two lines say when it unlocks (a day, "soon", or unlocked,
@@ -165,6 +166,7 @@ export function SpendableSection({
   // being withdrawn the closing words alone say what it can do.
   const practiceOnly =
     status === 'ready' && balance.holds === 'practice' && !closing
+  const practiceToTip = practiceOnly && !!available && available.cents > 0
   // Starting a withdrawal: an open balance, a wallet account, and money of
   // the reader's own (`unlockedLeft` reads what is the reader's own).
   const canStart =
@@ -283,7 +285,7 @@ export function SpendableSection({
       ) : null}
       {practiceOnly ? (
         <div className="qt-pocket__practice">
-          {available && available.cents > 0 ? (
+          {practiceToTip ? (
             <p className="qt-pocket__fine">
               <strong>Practice money from Quilltip.</strong>{' '}
               {balance.practice?.keyHere
@@ -383,11 +385,10 @@ export function SpendableSection({
         </Button>
       ) : null}
       {/* Quick tips are off while a balance is being withdrawn. */}
-      {practiceOnly ? (
-        <OtherDevices balance={balance} />
-      ) : status === 'ready' && !closing ? (
+      {status === 'ready' && !practiceOnly && !closing ? (
         <QuickTipsSection />
       ) : null}
+      {practiceToTip ? <OtherDevices balance={balance} /> : null}
     </section>
   )
 }

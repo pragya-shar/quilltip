@@ -188,9 +188,8 @@ export function scenario(
     case 'practice':
     case 'practice-spent':
     case 'practice-and-own': {
-      // A reader's own tips and nothing earned: a newcomer. `?role=writer`:
-      // somebody who writes too, with earnings.
-      const v = fromFake('ready', now, role === 'writer' ? role : 'reader')
+      // A reader's own tips and nothing earned: a newcomer.
+      const v = fromFake('ready', now, 'reader')
       const s =
         name === 'practice'
           ? practiceSession(now)

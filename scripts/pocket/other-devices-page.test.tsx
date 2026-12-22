@@ -134,17 +134,17 @@ describe('where it is', () => {
     }
   })
 
-  it('for practice money, left or spent, also under a writer’s earnings', async () => {
+  it('while practice money is left: spent, there is nothing to tip there', async () => {
     const { stop } = account()
-    for (const [balance, quiet] of [
-      [some, false],
-      [spent, false],
-      [spent, true],
-    ] as const) {
-      await show(withOthers(others(3), balance), stop, quiet)
-      expect(text()).toContain(LINE)
-      expect(button()?.textContent).toBe('Turn off quick tips there')
-      expect(text()).not.toContain('The list of devices')
+    await show(withOthers(others(3)), stop)
+    expect(text()).toContain(LINE)
+    expect(button()?.textContent).toBe('Turn off quick tips there')
+    expect(text()).not.toContain('The list of devices')
+    // Also below a writer's earnings, where the empty balance is one line.
+    for (const quiet of [false, true]) {
+      await show(withOthers(others(3), spent), stop, quiet)
+      expect(text()).not.toContain(LINE)
+      expect(button()).toBeNull()
     }
   })
 

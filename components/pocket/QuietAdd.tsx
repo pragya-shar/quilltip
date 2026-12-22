@@ -2,7 +2,6 @@
 
 import type { ReactNode } from 'react'
 import { AddMoneyLink } from './money/AddMoneyLink'
-import { OtherDevices } from './OtherDevices'
 import { PracticeRefill } from './PracticeRefill'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import type { BalanceView } from '@/lib/pocket/types'
@@ -18,8 +17,7 @@ import {
  * cannot be funded from a wallet), and no line until that is known. Where
  * the server offers a passkey account practice money again, that press
  * stands above the line (`PracticeRefill`). Quick tips stay here, so a
- * device's quick tips can still be turned off; for practice money, those
- * of the reader's other devices (`OtherDevices`).
+ * device's quick tips can still be turned off.
  * `lead`: a line said above it (a deposit the balance does not show yet).
  */
 export function QuietAdd({
@@ -56,7 +54,7 @@ export function QuietAdd({
           {line}
         </section>
       ) : null}
-      {practice ? <OtherDevices balance={balance} /> : <QuickTipsSection />}
+      {practice ? null : <QuickTipsSection />}
     </>
   )
 }

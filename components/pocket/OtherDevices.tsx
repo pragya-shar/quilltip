@@ -9,7 +9,7 @@ const noStop = () => null
 
 /**
  * Quick tips off on the reader's other devices (`lib/pocket/stopOthers.ts`),
- * for a balance of practice money, where the list of devices is not shown:
+ * while practice money is left, where the list of devices is not shown:
  * the reader who loses a phone turns its quick tips off from here. One line
  * and one quiet press, only once another device was seen to be able to tip;
  * free, with nothing to approve.
