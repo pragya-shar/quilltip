@@ -27,31 +27,58 @@ const sheet: Sheet = {
 
 oneReaderCases(sheet)
 
-it('a wallet confirmation answered after another reader signed in: their own confirmation goes on', async () => {
+const LINKED = 'GABC' + 'X'.repeat(48) + 'WXYZ'
+
+/** The wallet's confirmation, for a reader with no linked wallet yet; every
+ * answer waits in `waiting`. */
+async function toConfirmation() {
   const waiting: ((address: string) => void)[] = []
+  const stops: (AbortSignal | undefined)[] = []
   const wallet = /Albedo/
   await open(
     { ...sheet, search: 'linked=no', first: undefined, confirm: wallet },
     () => ({
-      link: () =>
+      link: (stop) =>
         new Promise((answer) => {
+          stops.push(stop)
           waiting.push(answer)
         }),
     })
   )
   const confirm = async () => {
+    // Past the time in which a second press counts as the first one.
+    await run(1_000)
     await press(wallet)
     await press('Confirm wallet')
   }
   await confirm()
   await until(() => expect(waiting).toHaveLength(1))
+  return { waiting, stops, confirm }
+}
+
+it('a wallet confirmation answered after another reader signed in: their own confirmation goes on', async () => {
+  const { waiting, stops, confirm } = await toConfirmation()
   await read({ userId: 'another', address: null })
-  // Past the time in which a second press counts as the first one.
-  await run(1_000)
   await confirm()
   await until(() => expect(waiting).toHaveLength(2))
   const before = document.body.innerHTML
-  waiting[0]!('GABC')
+  waiting[0]!(LINKED)
   await run(50)
   expect(document.body.innerHTML).toBe(before)
+  expect(stops.map((stop) => stop?.aborted)).toEqual([true, false])
+})
+
+it('a wallet confirmation answered after the same reader went back and confirms again: linked, and it says so', async () => {
+  const { waiting, confirm } = await toConfirmation()
+  await press('Cancel')
+  await confirm()
+  await until(() => expect(waiting).toHaveLength(2))
+  // As the backend's client: the account reads the wallet, then the answer.
+  await read({ address: LINKED })
+  waiting[0]!(LINKED)
+  await until(() =>
+    expect(document.body.textContent).toContain(
+      'Its confirmation reached Quilltip before you pressed Cancel.'
+    )
+  )
 })
