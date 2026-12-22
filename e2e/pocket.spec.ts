@@ -1778,9 +1778,10 @@ const shownWords = (page: Page, mark: boolean) =>
 // line: text that showed still shows, also where the pinch is deep enough
 // that the sheet scrolls as one (5 at 402 by 680, 3 at 201 by 357).
 // Zoomed out again, the reader is where they were. Chromium only:
-// Playwright drives no pinch of the page in WebKit. The zoom out sets the
-// page's scale, as a synthesized pinch out does not come back to 1 in
-// Chromium.
+// Playwright drives no pinch of the page in WebKit. Chromium on Linux does
+// not zoom the page on a synthesized pinch: there the page's scale is set.
+// The zoom out sets it everywhere, as a synthesized pinch out does not come
+// back to 1.
 for (const { width, height, scale, where, deep } of [
   { width: 402, height: 680, scale: 1.4, where: 'end', deep: false },
   { width: 402, height: 680, scale: 5, where: 'end', deep: true },
@@ -1823,6 +1824,10 @@ for (const { width, height, scale, where, deep } of [
       gestureSourceType: 'touch',
     })
     await page.waitForTimeout(400)
+    if ((await page.evaluate(() => window.visualViewport!.scale)) < 1.01) {
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: scale })
+      await page.waitForTimeout(400)
+    }
     // Just above the foot of the visible area and of the layout, the sheet
     // shows: the panel, or with the sheet whole the dialog's own fill (a
     // hit there is the dialog, as on the dimmed page, so its fill is
