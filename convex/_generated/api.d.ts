@@ -180,6 +180,7 @@ import type * as passkeys from "../passkeys.js";
 import type * as passwordReset from "../passwordReset.js";
 import type * as permanentStorage from "../permanentStorage.js";
 import type * as photoCopies from "../photoCopies.js";
+import type * as photoFiles from "../photoFiles.js";
 import type * as practice from "../practice.js";
 import type * as practiceOffer from "../practiceOffer.js";
 import type * as practiceStore from "../practiceStore.js";
@@ -412,6 +413,7 @@ declare const fullApi: ApiFromModules<{
   passwordReset: typeof passwordReset;
   permanentStorage: typeof permanentStorage;
   photoCopies: typeof photoCopies;
+  photoFiles: typeof photoFiles;
   practice: typeof practice;
   practiceOffer: typeof practiceOffer;
   practiceStore: typeof practiceStore;

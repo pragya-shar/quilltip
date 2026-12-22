@@ -12,6 +12,7 @@ import type { Id } from './_generated/dataModel'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from './lib/imageUpload'
 import { dropPhotoCopy } from './lib/photoCopy'
 import {
+  deleteOldPhoto,
   syncArticleUploadReferences,
   syncAvatarUploadReference,
 } from './lib/uploadReferences'
@@ -236,6 +237,7 @@ export const updateUserAvatar = mutation({
       avatar: avatarUrl || undefined,
       updatedAt: now,
     })
+    await deleteOldPhoto(ctx, userId, user.avatar)
 
     return {
       avatarUrl,

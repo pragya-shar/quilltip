@@ -194,6 +194,15 @@ describe('the script', () => {
     expect(words).toContain('Skipped: 1 changed while the copy was made.')
   })
 
+  it('does not count a copy that another run made meanwhile', async () => {
+    const { cli } = deployment(5, (id) =>
+      id === 'user-0' ? 'present' : 'saved'
+    )
+    const { words } = await run(['--apply'], cli)
+    expect(words).toContain('Copies made: 2 ')
+    expect(words).toContain('Skipped: 1 that got their copy from another run.')
+  })
+
   it('stops at a failed step and does not repeat what the CLI said', async () => {
     const { cli } = deployment(5, () => 'broken')
     const { code, words } = await run(['--apply'], cli)

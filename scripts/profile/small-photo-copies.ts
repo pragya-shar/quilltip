@@ -26,6 +26,7 @@ import {
   NetworkGuardError,
   assertScriptTestnetOnly,
 } from '../lib/network-guard'
+import { convexCaller } from './convexCaller'
 
 type EnvLike = Record<string, string | undefined>
 type FetchPhoto = (address: string) => Promise<Buffer>
@@ -39,6 +40,7 @@ export const SKIPS = {
   notSmaller: 'whose copy would save less than half',
   unreadable: 'that could not be read',
   changed: 'changed while the copy was made',
+  present: 'that got their copy from another run',
 } as const
 type Skip = keyof typeof SKIPS
 
@@ -95,24 +97,7 @@ export async function main(
   }
   // The guard runs before anything else.
   const guard = assertScriptTestnetOnly(OPERATION, env)
-  const target = convexRunEnv(env)
-
-  /** The CLI's own words can hold the arguments, so they are not printed. */
-  const run = <Result>(name: string, args: object): Result => {
-    const answer = convex(
-      ['run', `photoCopies:${name}`, JSON.stringify(args)],
-      target
-    )
-    if (answer.status !== 0)
-      throw new Error(
-        `photoCopies:${name} failed (exit ${answer.status}). Nothing after it ran; the script can run again.`
-      )
-    try {
-      return JSON.parse(answer.stdout) as Result
-    } catch {
-      throw new Error(`photoCopies:${name} gave no readable answer.`)
-    }
-  }
+  const run = convexCaller('photoCopies', convex, convexRunEnv(env))
   const readAll = () => {
     const all = { photos: 0, copied: 0, elsewhere: 0, todo: [] as Page['todo'] }
     let cursor: string | null = null
@@ -148,13 +133,13 @@ export async function main(
       continue
     }
     if (apply) {
-      const result = run<string>('store', {
+      const result = run<'saved' | 'changed' | 'present'>('store', {
         userId,
         photo,
         jpeg: copy.toString('base64'),
       })
-      if (result === 'changed') {
-        skip('changed')
+      if (result !== 'saved') {
+        skip(result)
         continue
       }
     }
