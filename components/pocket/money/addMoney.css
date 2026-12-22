@@ -319,8 +319,11 @@
     list-style: none;
     border-block-start: 1px solid var(--qt-line);
   }
+  /* In large text the button goes under the words: beside it they would
+   * stand in a column one letter wide. */
   .qt-quick__device {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--qt-space-3);
@@ -328,6 +331,7 @@
     border-block-end: 1px solid var(--qt-line);
   }
   .qt-quick__device-text {
+    flex: 1 1 8rem;
     display: flex;
     flex-direction: column;
     min-width: 0;

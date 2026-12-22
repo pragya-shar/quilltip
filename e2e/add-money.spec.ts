@@ -2336,6 +2336,43 @@ test('the smallest amount is a whole dollar a quarter above the contract floor',
   await expect(s).toContainText('The smallest you can add is $2.')
 })
 
+for (const [font, wideFont] of FONTS)
+  for (const text of [100, 200])
+    test(`the device list at 320 px and ${text}% text in ${font} breaks no word, beside a button that is whole`, async ({
+      page,
+    }) => {
+      test.skip(!/-390$/.test(test.info().project.name), 'width set here')
+      await page.addInitScript((text) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${text}%`
+        })
+      }, text)
+      await page.setViewportSize({ width: 320, height: 640 })
+      await open(page, 'device=ready&other-key&connected', '/balance')
+      if (wideFont) await setInAWideFont(page)
+      const rows = page.locator('.qt-quick__device')
+      await expect(rows).toHaveCount(2)
+      const whole = async (row: Locator) => {
+        expect(await unreadableWords(row)).toEqual([])
+        const label = row.locator('.qt-button__label')
+        expect(
+          await label.evaluate((el) => el.scrollWidth - el.clientWidth)
+        ).toBeLessThanOrEqual(0)
+      }
+      await whole(rows.first())
+      await whole(rows.last())
+      // Off in Quilltip only: more words, and a longer button.
+      await press(rows.last().getByRole('button', { name: 'Turn off' }))
+      await answer(page, 'decline')
+      await press(
+        sheet(page).getByRole('button', { name: 'Turn off quick tips' })
+      )
+      await press(sheet(page).getByRole('button', { name: 'Done' }))
+      await expect(rows.last()).toContainText('Your wallet has not confirmed')
+      await whole(rows.last())
+      expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+    })
+
 test('Balance lists five devices, this one first, then Show all', async ({
   page,
 }) => {
