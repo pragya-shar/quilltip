@@ -3693,61 +3693,63 @@ test('a second press while practice money is asked for sends nothing', async ({
   expect(await refillAsks(page)).toEqual(['offer-1'])
 })
 
-test('each answer that is not the money is one line in the slot, whole at 320 px', async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 320, height: 640 })
-  for (const [answer, words] of [
-    ['PRACTICE_TODAY_USED', 'You have had today’s practice money.'],
-    [
-      'PRACTICE_CAP_REACHED',
-      'You have had all the practice money for this account.',
-    ],
-    ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
-    [
-      'PRACTICE_BUSY',
-      'There isn’t enough in the shared practice budget for this refill.',
-    ],
-    [
-      'PRACTICE_REFILL_CHANGED',
-      'Something changed first, so this press added nothing.',
-    ],
-    [
-      'PRACTICE_INDEX_WAITING',
-      'Waiting for Stellar testnet to confirm your last practice money.',
-    ],
-    [
-      'PRACTICE_RATE_LIMITED',
-      'Too many requests for practice money right now.',
-    ],
-    ['PRACTICE_PAUSED', 'Practice money is not available right now.'],
-    [
-      'PRACTICE_PRICE_UNAVAILABLE',
-      'No dollar price right now, so practice money is paused.',
-    ],
-    ['SIGN_IN_AGAIN', 'Sign in again to get practice money.'],
-    ['none', 'No answer came. Check your connection and try again.'],
-    ['late', 'Your practice money is on its way.'],
-  ] as const) {
-    await open(page, `${SPENT_PASSKEY}&refill=${answer}`)
-    await refillButton(page).focus()
-    await page.keyboard.press('Enter')
-    const line = refillLine(page)
-    await expect(line, answer).toHaveText(words)
-    // Focus that was on the button is on the line now, never on the page.
-    await expect(line, answer).toBeFocused()
-    await expect(refillButton(page)).toHaveCount(0)
-    // The two-line box holds the whole sentence. Every sentence is
-    // measured, so one run names each that does not fit.
-    expect
-      .soft(
-        await line.evaluate((el) => el.scrollHeight - el.clientHeight),
-        `${answer}: "${words}" is cut at 320 px`
-      )
-      .toBeLessThanOrEqual(1)
-    expect(await refillAsks(page)).toEqual(['offer-1'])
-  }
-})
+for (const [font, wideFont] of FONTS)
+  test(`each answer that is not the money is one line in the slot, whole at 320 px in ${font}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    for (const [answer, words] of [
+      ['PRACTICE_TODAY_USED', 'You have had today’s practice money.'],
+      [
+        'PRACTICE_CAP_REACHED',
+        'You have had all the practice money for this account.',
+      ],
+      ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
+      [
+        'PRACTICE_BUSY',
+        'There isn’t enough in the shared practice budget for this refill.',
+      ],
+      [
+        'PRACTICE_REFILL_CHANGED',
+        'Something changed first, so this press added nothing.',
+      ],
+      [
+        'PRACTICE_INDEX_WAITING',
+        'Waiting for Stellar testnet to confirm your last practice money.',
+      ],
+      [
+        'PRACTICE_RATE_LIMITED',
+        'Too many requests for practice money right now.',
+      ],
+      ['PRACTICE_PAUSED', 'Practice money is not available right now.'],
+      [
+        'PRACTICE_PRICE_UNAVAILABLE',
+        'No dollar price right now, so practice money is paused.',
+      ],
+      ['SIGN_IN_AGAIN', 'Sign in again to get practice money.'],
+      ['none', 'No answer came. Check your connection and try again.'],
+      ['late', 'Your practice money is on its way.'],
+    ] as const) {
+      await open(page, `${SPENT_PASSKEY}&refill=${answer}`)
+      if (wideFont) await setInAWideFont(page)
+      await refillButton(page).focus()
+      await page.keyboard.press('Enter')
+      const line = refillLine(page)
+      await expect(line, answer).toHaveText(words)
+      // Focus that was on the button is on the line now, never on the page.
+      await expect(line, answer).toBeFocused()
+      await expect(refillButton(page)).toHaveCount(0)
+      // The two-line box holds the whole sentence. Every sentence is
+      // measured, so one run names each that does not fit.
+      expect
+        .soft(
+          await line.evaluate((el) => el.scrollHeight - el.clientHeight),
+          `${answer}: "${words}" is cut at 320 px in ${font}`
+        )
+        .toBeLessThanOrEqual(1)
+      expect(await refillAsks(page)).toEqual(['offer-1'])
+    }
+  })
 
 test('a refusal that can pass gives the press back; one that cannot stays a line', async ({
   page,
@@ -4090,23 +4092,50 @@ for (const [width, height] of [
     ).toBeInViewport({ ratio: 1 })
   })
 
-  test(`at 200% page zoom, ${width} by ${height}: focus stays in the bar and on the screen from the practice money press to its answer and on`, async ({
+  for (const by of ['a key', 'a tap'] as const)
+    test(`at 200% page zoom, ${width} by ${height}: practice money asked for by ${by} lands with the tip button on the screen`, async ({
+      page,
+    }) => {
+      test.skip(!touch(page), 'Phone sizes on the touch projects')
+      await page.setViewportSize({ width, height })
+      await pageZoom(page, 2)
+      await open(page, `${SPENT_PASSKEY}&refill=slow`)
+      const dock = page.locator('.qt-read__dock')
+      const tall = () =>
+        dock.evaluate((node) => (node as HTMLElement).offsetHeight)
+      // Its height with the press, once the balance is known.
+      await expect(refillButton(page)).toBeVisible()
+      const before = await tall()
+      if (by === 'a key') {
+        await refillButton(page).focus()
+        await page.keyboard.press('Enter')
+      } else await press(page, refillButton(page))
+      await expect(refillButton(page)).toHaveAttribute('aria-busy', 'true')
+      await expect(refillButton(page)).toBeInViewport({ ratio: 1 })
+      await page.evaluate(() =>
+        (window as unknown as { answerRefill: () => void }).answerRefill()
+      )
+      await expect(tipButton(page)).toBeVisible()
+      if (by === 'a key') await expect(tipButton(page)).toBeFocused()
+      // The amounts come back with the money, so the bar is taller. It
+      // decides where it sits in the frame that draws it so.
+      await expect.poll(tall).toBeGreaterThan(before)
+      await page.evaluate(
+        () =>
+          new Promise((drawn) =>
+            requestAnimationFrame(() => requestAnimationFrame(drawn))
+          )
+      )
+      await expect(dock).not.toHaveAttribute('data-in-flow')
+      await expect(tipButton(page)).toBeInViewport({ ratio: 1 })
+    })
+
+  test(`at 200% page zoom, ${width} by ${height}: focus goes from the practice money press to its answer, and to the account’s line when the offer ends, on the screen`, async ({
     page,
   }) => {
     test.skip(!touch(page), 'Phone sizes on the touch projects')
     await page.setViewportSize({ width, height })
     await pageZoom(page, 2)
-    // The money comes: the tip button.
-    await open(page, `${SPENT_PASSKEY}&refill=slow`)
-    await refillButton(page).focus()
-    await page.keyboard.press('Enter')
-    await expect(refillButton(page)).toBeInViewport({ ratio: 1 })
-    await page.evaluate(() =>
-      (window as unknown as { answerRefill: () => void }).answerRefill()
-    )
-    await expect(tipButton(page)).toBeFocused()
-    await expect(tipButton(page)).toBeInViewport({ ratio: 1 })
-    // An answer, and the offer that goes under it.
     await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_TODAY_USED`)
     await refillButton(page).focus()
     await page.keyboard.press('Enter')
