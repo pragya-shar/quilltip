@@ -1054,6 +1054,37 @@ on. To settle at once rather than wait for the cron, run the settler once
 bunx convex run tabSettler:settleDue '{}'
 ```
 
+## A settlement costs too much
+
+The network's price for new entries rises steeply once its stored data is over
+the target size. The settler pays at most 0.7 XLM for each pair in a batch
+(`SETTLE_FEE_PER_PAIR`). `TAB_SETTLER_FEE_CEILING` names the pairs over that:
+`count`, `voucherIds`, the `lowestFee` one of them needs and the `limit`, both
+in stroops. Nothing is lost and nothing needs doing: the tips stay accepted,
+every run asks the price again, and `TAB_SETTLER_LAG` comes with it once they
+have waited 5 minutes. Mostly these are first tips to a writer. A second tip
+costs much less.
+
+`TAB_SETTLER_TIP_AT_RISK` needs action at once. Its pairs cannot wait: their
+balance is closing or their key is within 2 days of the end of its window.
+They may cost up to 100 XLM each (`SETTLE_FEE_LAST`), and they are over that.
+`amount` is what the writers would lose, and `deadlineLedger` is the first
+ledger at which it can be lost.
+
+1. If `limit` is under `1000000000`, the settler's balance sets it: the run
+   never takes the account under 50 XLM. Fund the account. The next run, within
+   a minute, settles the pairs that fit.
+2. Otherwise the network's price is over the last limit. The run asks again
+   every minute until the deadline, and settles as soon as the price allows.
+3. If the price does not fall in time, only a release with a higher
+   `SETTLE_FEE_LAST` settles them. No setting changes it.
+4. Until the deadline the writer can also submit the voucher with `settle_own`
+   from their own wallet, and then pays the fee. No page of the app offers
+   this. `tabs:getLatestVouchersForWriter` gives the voucher to the signed-in
+   writer.
+
+What is still unsettled after the deadline ends `UNPAID`.
+
 ## A second balance contract
 
 `BALANCE_CONTRACTS` can list a balance contract beside `TAB_CONTRACT_ID`. List
