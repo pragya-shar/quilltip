@@ -8,6 +8,7 @@ import {
   type DeviceKeyView,
   type KeyProtection,
 } from '@/lib/tab-ui/key-plan'
+import { keyDevice } from '@/lib/tab-ui/keyDevice'
 import type { LedgerClock, MyTab } from '@/lib/tab-ui/types'
 
 type TabDeviceKeysProps = {
@@ -34,7 +35,9 @@ type TabDeviceKeysProps = {
   /** An operation is running: actions wait. */
   busy: boolean
   onNewKey: () => void
-  onRevoke: (keyId: number) => void
+  /** `device`: `this` only when this browser's keys are read and hold the
+   * key; otherwise `that`, the device whose row was pressed. */
+  onRevoke: (keyId: number, device: 'this' | 'that') => void
 }
 
 function dayOf(ledger: number, clock: LedgerClock | null): string | undefined {
@@ -254,7 +257,12 @@ export function TabDeviceKeys({
                   expired={expired}
                   used={key.acceptedTotal}
                   limit={key.spendLimit}
-                  onRevoke={busy ? undefined : () => onRevoke(key.keyId)}
+                  onRevoke={
+                    busy
+                      ? undefined
+                      : () =>
+                          onRevoke(key.keyId, keyDevice(localKeyIds, key.keyId))
+                  }
                   onRenew={onThisDevice && canAddKey ? onNewKey : undefined}
                 />
                 {inPageLine ? (

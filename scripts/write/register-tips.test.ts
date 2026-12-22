@@ -221,6 +221,28 @@ describe('turning tips on', () => {
     await settle()
     expect(wallet.getConnection()).toBeNull()
   })
+  it('a fee past the ceiling stops before the step asks for the wallet’s approval', async () => {
+    const { convex, calls } = account()
+    setCookie('qt_fee', '334912245')
+    const phases: string[] = []
+    const signed = vi.spyOn(wallet, 'signTransaction')
+    const step = registerTips({
+      articleId: ARTICLE,
+      convex,
+      onPhase: (phase) => phases.push(phase),
+    })
+    await choose()
+    await expect(step).resolves.toMatchObject({
+      status: 'failed',
+      code: 'FEE_ABOVE_CEILING',
+    })
+    expect(phases).not.toContain('signing')
+    expect(signed).not.toHaveBeenCalled()
+    expect(calls.at(-1)).toMatchObject({
+      name: 'failed',
+      args: { reason: 'simulation_failed', detail: 'fee_above_ceiling' },
+    })
+  })
 })
 
 describe('leaving, and what the wallet hands back', () => {

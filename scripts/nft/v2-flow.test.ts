@@ -663,6 +663,32 @@ describe('nftFlowReducer', () => {
     })
   })
 
+  it('says a fee far above normal stopped it, for the collect and a transfer', () => {
+    const fee = {
+      type: 'result',
+      result: { status: 'fee_too_high', feeStroops: '75200000' },
+    } as const
+    expect(nftFlowReducer(running, fee)).toMatchObject({
+      kind: 'tracking',
+      failure: {
+        title: 'The network fee is far above normal',
+        detail:
+          'The Stellar testnet fee for this request is 7.52 XLM right now. Nothing was sent. Try again later.',
+      },
+    })
+    const collecting = run([
+      { type: 'start', action: 'mint' },
+      { type: 'prepared', prepared: preparedMint },
+    ])
+    expect(nftFlowReducer(collecting, fee)).toMatchObject({
+      kind: 'tracking',
+      failure: {
+        detail:
+          'The Stellar testnet fee for collecting this article is 7.52 XLM right now. Nothing was sent. Try again later.',
+      },
+    })
+  })
+
   it('shows the paused notice for a paused contract', () => {
     expect(
       nftFlowReducer(running, {

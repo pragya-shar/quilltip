@@ -252,6 +252,10 @@ const articleCall =
         submitted = true
         return { status: 'submitted' }
       }
+      // Stopped before the wallet was asked (`sendContractCall`), or here in
+      // `sign`: the same refusal.
+      if (result.status === 'failed' && result.feeStroops)
+        return feeRefusal(result.feeStroops)
       if (feeTooHigh) return feeRefusal(feeTooHigh)
       if (envelopeChanged)
         return {

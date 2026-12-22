@@ -18,6 +18,7 @@ import {
 } from '@/lib/copy/payment-states'
 import type { TipsUnavailableReason, WalletGateState } from './ui-state'
 import { shortAddress } from './format'
+import { HIGH_FEE_TITLE, highFeeDetail } from './highFee'
 
 export type PaymentFailure = { title: string; detail: string }
 
@@ -171,6 +172,7 @@ export function failureFromContract(
 /** `TxOutcome` from lib/stellar/v2/tx.ts, structurally. */
 export type TxOutcomeLike =
   | { status: 'simulation_failed'; error: ContractFailureLike; detail: string }
+  | { status: 'fee_too_high'; feeStroops: string }
   | { status: 'wallet_failed'; error: WalletFailureLike }
   | { status: 'send_error'; error: ContractFailureLike; detail: string }
   | { status: 'sent'; hash: string }
@@ -206,14 +208,19 @@ export type TxOutcomeView = {
   record: { reason: RecordFailureReason; detail?: string } | null
 }
 
+/** What a fee far above normal was for: the record's short detail. */
+export const FEE_ABOVE_CEILING = 'fee_above_ceiling'
+
 /**
  * One mapping for every `sendContractCall` outcome, so the three flows show
  * and record the same thing. Retry stays the record's decision: it is
- * offered after the record reaches `FAILED` or `EXPIRED`.
+ * offered after the record reaches `FAILED` or `EXPIRED`. `what` names the
+ * request in the words for a fee far above normal ("this request"); a tip
+ * is "this tip", a basket "these tips".
  */
 export function viewFromTxOutcome(
   outcome: TxOutcomeLike,
-  options: { batch?: boolean } = {}
+  options: { batch?: boolean; what?: string } = {}
 ): TxOutcomeView {
   switch (outcome.status) {
     case 'sent':
@@ -251,6 +258,21 @@ export function viewFromTxOutcome(
         show: { kind: 'failed', failure: FAILURE_COPY.notSentBusy },
         record: { reason: 'send_error', detail: 'TRY_AGAIN_LATER' },
       }
+    // Stopped before the wallet: the record closes, so a later try is
+    // allowed.
+    case 'fee_too_high': {
+      const what = options.what ?? (options.batch ? 'these tips' : 'this tip')
+      return {
+        show: {
+          kind: 'failed',
+          failure: {
+            title: HIGH_FEE_TITLE,
+            detail: highFeeDetail(what, outcome.feeStroops),
+          },
+        },
+        record: { reason: 'simulation_failed', detail: FEE_ABOVE_CEILING },
+      }
+    }
   }
 }
 

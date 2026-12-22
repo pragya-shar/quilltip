@@ -344,7 +344,9 @@ export function TabHome() {
           quickTipsOff={quickTipsOff}
           busy={busy || blocking}
           onNewKey={() => start({ flow: 'tab-new-key' })}
-          onRevoke={(keyId) => start({ flow: 'tab-revoke-key', keyId })}
+          onRevoke={(keyId, device) =>
+            start({ flow: 'tab-revoke-key', keyId, device })
+          }
         />
       ) : null}
       {status.kind === 'closing' ? closeSection : null}
