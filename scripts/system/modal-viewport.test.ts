@@ -147,9 +147,17 @@ describe('a focused place taller than the room (a step message)', () => {
 
 describe('a sheet that focuses a control by itself', () => {
   let stop = () => {}
+  // The layout's width: it changes when the phone turns, not in a pinch,
+  // a pan or with the keyboard.
+  let layoutWidth = 300
+  Object.defineProperty(document.documentElement, 'clientWidth', {
+    configurable: true,
+    get: () => layoutWidth,
+  })
   afterEach(() => {
     stop()
     Reflect.deleteProperty(window, 'visualViewport')
+    layoutWidth = 300
   })
 
   /** The visible area: the whole window, no keyboard. Its resize runs the
@@ -195,6 +203,9 @@ describe('a sheet that focuses a control by itself', () => {
       viewport,
       title: dialog.querySelector<HTMLElement>('[data-modal-title]')!,
       scrolled: () => scrolled,
+      setScrolled: (value: number) => {
+        scrolled = value
+      },
     }
   }
 
@@ -246,6 +257,66 @@ describe('a sheet that focuses a control by itself', () => {
   it('keeps that focus, in view, when the view changes after it', () => {
     const { own, viewport, scrolled } = sheet(250)
     own.focus()
+    viewport.dispatchEvent(new Event('resize'))
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(106)
+  })
+
+  it("keeps the reader's scroll when the view changes after focus moved", () => {
+    const { own, viewport, scrolled, setScrolled } = sheet(
+      250,
+      '<div tabindex="-1">Starting the withdrawal.</div>'
+    )
+    own.focus()
+    expect(scrolled()).toBe(106)
+    // The reader scrolls back up, then pans the pinch-zoomed page.
+    setScrolled(30)
+    viewport.dispatchEvent(new Event('scroll'))
+    viewport.dispatchEvent(new Event('resize'))
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(30)
+  })
+
+  it('brings a focused button back into view when the phone turns', () => {
+    const { own, viewport, scrolled, setScrolled } = sheet(250)
+    own.focus()
+    setScrolled(30)
+    layoutWidth = 568
+    viewport.dispatchEvent(new Event('resize'))
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(106)
+  })
+
+  it("keeps the reader's scroll on a focused button in a pinch or a pan", () => {
+    const { own, viewport, scrolled, setScrolled } = sheet(250)
+    own.focus()
+    setScrolled(30)
+    viewport.dispatchEvent(new Event('scroll'))
+    viewport.dispatchEvent(new Event('resize'))
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(30)
+  })
+
+  it("keeps the reader's scroll on a focused message when the phone turns", () => {
+    const { own, viewport, scrolled, setScrolled } = sheet(
+      250,
+      '<div tabindex="-1">Starting the withdrawal.</div>'
+    )
+    own.focus()
+    setScrolled(30)
+    layoutWidth = 568
+    viewport.dispatchEvent(new Event('resize'))
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(30)
+  })
+
+  it('still brings a field that takes text back into view when the view changes', () => {
+    const { own, viewport, scrolled, setScrolled } = sheet(
+      250,
+      '<input aria-label="Amount">'
+    )
+    setScrolled(0)
+    // The keyboard comes up: the visible area changes.
     viewport.dispatchEvent(new Event('resize'))
     expect(document.activeElement).toBe(own)
     expect(scrolled()).toBe(106)
