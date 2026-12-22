@@ -189,6 +189,7 @@ test('after "Allow", pageview and web_vital carry only safe public paths and fix
   expect(
     sentRequests.every(
       (req) =>
+        req.init.mode === 'cors' &&
         req.init.referrerPolicy === 'no-referrer' &&
         req.init.credentials === 'omit'
     )
@@ -285,6 +286,7 @@ test('sent payloads carry page kind only: no article link, writer handle, title,
     expect(sentRequests.length).toBeGreaterThanOrEqual(4)
     for (const req of sentRequests) {
       expect(req.url).toBe('/api/analytics')
+      expect(req.init.mode).toBe('cors')
       expect(req.init.credentials).toBe('omit')
       expect(req.init.referrerPolicy).toBe('no-referrer')
       expect(req.init.keepalive).toBe(true)

@@ -276,6 +276,7 @@ test('Allow creates random ID, focuses confirmation line, and sends page-kind-on
   expect(sentRequests.length).toBeGreaterThanOrEqual(2)
   for (const req of sentRequests) {
     expect(req.url).toBe('/api/analytics')
+    expect(req.init.mode).toBe('cors')
     expect(req.init.credentials).toBe('omit')
     expect(req.init.referrerPolicy).toBe('no-referrer')
     expect(req.init.keepalive).toBe(true)
@@ -420,17 +421,14 @@ test('AppShell adds zero nodes when afterMain is omitted and places afterMain la
 
   await act(async () =>
     root!.render(
-      createElement(
-        AppShell,
-        {
-          afterMain: createElement(
-            'section',
-            { 'aria-label': 'Analytics preference' },
-            'Prompt'
-          ),
-        },
-        createElement('article', null, 'Article body')
-      )
+      createElement(AppShell, {
+        children: createElement('article', null, 'Article body'),
+        afterMain: createElement(
+          'section',
+          { 'aria-label': 'Analytics preference' },
+          'Prompt'
+        ),
+      })
     )
   )
   const mainOn = container.querySelector('main#content')!
@@ -448,7 +446,7 @@ test('YouView hides the Product analytics row when off and renders it above Send
   root = createRoot(container)
 
   // Off (default): row does not exist.
-  await act(async () => root!.render(createElement(YouView)))
+  await act(async () => root!.render(createElement(YouView, {})))
   expect(container.textContent).not.toContain('Product analytics')
   expect(container.textContent).toContain('Send feedback')
 

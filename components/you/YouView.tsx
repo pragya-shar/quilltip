@@ -70,7 +70,7 @@ export function YouView({
   analyticsEnabled = false,
 }: {
   analyticsEnabled?: boolean
-} = {}) {
+}) {
   const view = useProfile()
   const reading = useBalanceReading()
   // The amount the passkey sentence names: above zero only (`onlyPasskey`),
