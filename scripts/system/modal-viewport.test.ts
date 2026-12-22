@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   crowded,
   fieldOf,
+  fitToViewport,
   keepInViewDelta,
   needsWholeArea,
 } from '@/system/components/modalViewport'
@@ -113,5 +114,129 @@ describe('when a sheet cannot hold its parts', () => {
     expect(
       crowded({ content: 300.6, room: 300 }, { content: 64, room: 63.2 })
     ).toBe(false)
+  })
+})
+
+describe('a sheet that focuses a control by itself', () => {
+  let stop = () => {}
+  afterEach(() => {
+    stop()
+    Reflect.deleteProperty(window, 'visualViewport')
+  })
+
+  /** The visible area: the whole window, no keyboard. Its resize runs the
+   * fit again, as a turn of the phone does. */
+  const view = () => {
+    const viewport = Object.assign(new EventTarget(), {
+      offsetTop: 0,
+      get height() {
+        return document.documentElement.clientHeight
+      },
+    })
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: viewport,
+    })
+    return viewport
+  }
+
+  /** A sheet whose body shows 100..200 px: the amount at its top, then
+   * `control` at `at` px (as laid out with the body at its top). As in
+   * useModal, the sheet has focused `control` before the fit starts. */
+  const sheet = (at: number, control = '<button>Withdraw</button>') => {
+    const viewport = view()
+    document.body.innerHTML = `<dialog class="qt-modal" open><div class="qt-modal__panel"><div class="qt-modal__head"><h2 class="qt-modal__title" data-modal-title tabindex="-1">Withdraw</h2></div><div class="qt-modal__body"><p>$0.6825</p>${control}</div></div></dialog>`
+    const dialog = document.querySelector('dialog')!
+    const body = dialog.querySelector<HTMLElement>('.qt-modal__body')!
+    const own = body.lastElementChild as HTMLElement
+    let scrolled = 0
+    Object.defineProperty(body, 'scrollTop', {
+      configurable: true,
+      get: () => scrolled,
+      set: (value: number) => {
+        scrolled = value
+      },
+    })
+    body.getBoundingClientRect = () => new DOMRect(0, 100, 300, 100)
+    own.getBoundingClientRect = () => new DOMRect(0, at - scrolled, 300, 40)
+    own.focus()
+    stop = fitToViewport(dialog)
+    return {
+      dialog,
+      own,
+      viewport,
+      title: dialog.querySelector<HTMLElement>('[data-modal-title]')!,
+      scrolled: () => scrolled,
+    }
+  }
+
+  it('opens at its top, with focus on the title, when the control is below the view', () => {
+    const { title, scrolled } = sheet(250)
+    expect(scrolled()).toBe(0)
+    expect(document.activeElement).toBe(title)
+  })
+
+  it('keeps focus on a control that is whole in view, at its top', () => {
+    const { own, scrolled } = sheet(140)
+    expect(scrolled()).toBe(0)
+    expect(document.activeElement).toBe(own)
+  })
+
+  it('keeps it so when the view changes before the reader acts', () => {
+    const { viewport, title, scrolled } = sheet(250)
+    viewport.dispatchEvent(new Event('resize'))
+    expect(scrolled()).toBe(0)
+    expect(document.activeElement).toBe(title)
+  })
+
+  it('brings the control into view as before once the reader uses a key', () => {
+    const { own, title, scrolled } = sheet(250)
+    title.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })
+    )
+    own.focus()
+    expect(document.activeElement).toBe(own)
+    // 16 px under the control: 250 + 40 + 16 - 200.
+    expect(scrolled()).toBe(106)
+  })
+
+  it('brings the control into view as before once the reader presses', () => {
+    const { own, dialog, scrolled } = sheet(250)
+    dialog.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    own.focus()
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(106)
+  })
+
+  it('leaves focus where the reader moves it with no key and no press (a screen reader)', () => {
+    const { own, scrolled } = sheet(250)
+    own.focus()
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(106)
+  })
+
+  it('keeps that focus, in view, when the view changes after it', () => {
+    const { own, viewport, scrolled } = sheet(250)
+    own.focus()
+    viewport.dispatchEvent(new Event('resize'))
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(106)
+  })
+
+  it('goes on as before when opened again during its exit', () => {
+    const { dialog, own, scrolled } = sheet(250)
+    // Closed by its own control: the exit is drawn, the dialog still open.
+    stop()
+    // Opened again: useModal focuses the control again, then the fit.
+    own.focus()
+    stop = fitToViewport(dialog)
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(106)
+  })
+
+  it('brings a field that takes text into view as before', () => {
+    const { own, scrolled } = sheet(250, '<input aria-label="Amount">')
+    expect(document.activeElement).toBe(own)
+    expect(scrolled()).toBe(106)
   })
 })
