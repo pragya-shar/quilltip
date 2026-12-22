@@ -1,5 +1,6 @@
 import { Button } from '@/system/components/Button'
 import { TextField } from '@/system/components/TextField'
+import { ResourceAnchor } from './ResourceAnchor'
 import { VolunteerForm } from './VolunteerForm'
 import './volunteer.css'
 
@@ -81,7 +82,12 @@ export function VolunteerSignup() {
       </p>
       <p className="qt-resource__action">
         Contact us at{' '}
-        <a href="mailto:support@quilltip.me">support@quilltip.me</a>
+        <ResourceAnchor
+          link={{
+            label: 'support@quilltip.me',
+            href: 'mailto:support@quilltip.me',
+          }}
+        />
       </p>
     </section>
   )
