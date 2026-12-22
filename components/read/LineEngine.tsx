@@ -304,6 +304,20 @@ function adoptSharedLine(root: HTMLElement) {
 
 /** Set once a returning line was placed: no landing moves it after. */
 let placedOnReturn = false
+
+const CHOSEN_MARK = 'mark.qt-mark[data-state="chosen"]'
+/** Scrolls the page so that `mark` sits at `top` on the screen. */
+function bringTo(mark: Element, top: number) {
+  window.scrollBy({
+    top: mark.getBoundingClientRect().top - top,
+    behavior: 'instant',
+  })
+}
+/** The height of the article's text above `mark`. */
+function textAbove(root: HTMLElement, mark: Element): number {
+  return mark.getBoundingClientRect().top - root.getBoundingClientRect().top
+}
+
 /** The block at the reading line, for the place tick. */
 function blockAtReadingLine(root: HTMLElement): HTMLElement | null {
   const line = window.innerHeight * READING_LINE
@@ -556,13 +570,22 @@ export function LineEngine({
     if (!native && saved && saved.passage === passage) {
       // The engine's own mark is drawn: the server's goes, unseen.
       adoptSharedLine(root)
-      const mark = root.querySelector('mark.qt-mark[data-state="chosen"]')
+      const mark = root.querySelector(CHOSEN_MARK)
       if (mark && !readerMoved(root)) {
-        if (saved.top !== null) {
+        const { top } = saved
+        if (top !== null) {
           placedOnReturn = true
-          window.scrollBy({
-            top: mark.getBoundingClientRect().top - saved.top,
-            behavior: 'instant',
+          bringTo(mark, top)
+          // The reading font can arrive just after this, and the text above
+          // then breaks into other lines: the line comes back once more,
+          // unless the reader has moved by then.
+          const above = textAbove(root, mark)
+          void document.fonts?.ready.then(() => {
+            if (!root.isConnected || readerMoved(root)) return
+            const line = root.querySelector(CHOSEN_MARK)
+            if (!line || Math.abs(textAbove(root, line) - above) < 1) return
+            bringTo(line, top)
+            keepInViewSoon(passage)
           })
         }
         keepInViewSoon(passage)
