@@ -358,7 +358,7 @@ describe('a delayed or checking state promises no outcome', () => {
     for (const text of [
       'Tips you sent are recorded.',
       'If one cannot complete, what was not paid stays in your balance.',
-      'Quilltip is still trying to pay them out.',
+      'Some tips sent to you are recorded, but not paid out yet.',
       'If the payment went through, it shows here, and it cannot be charged twice.',
     ]) {
       expect(PROMISE.test(text), text).toBe(false)
@@ -375,7 +375,7 @@ describe('a delayed or checking state promises no outcome', () => {
     )
     // No page saves or offers a writer's voucher: nothing here says so.
     expect(writer.detail).toBe(
-      'Tips sent to you are recorded, and Quilltip is still trying to pay them out. You do not need to do anything.'
+      'Some tips sent to you are recorded, but not paid out yet. You do not need to do anything.'
     )
     expect(
       promises({
