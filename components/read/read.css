@@ -91,6 +91,9 @@
   .qt-read__cover {
     margin: 0 calc(-1 * var(--qt-gutter-read)) var(--qt-space-8);
   }
+  .qt-read__cover picture {
+    display: block;
+  }
   .qt-read__cover img {
     display: block;
     width: 100%;

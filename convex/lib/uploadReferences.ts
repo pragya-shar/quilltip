@@ -1,5 +1,6 @@
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
+import { dropCoverCopy } from './coverCopy'
 
 type ArticleImages = { content: unknown; coverImage?: string }
 type ReferenceTarget = { articleId: Id<'articles'> } | { userId: Id<'users'> }
@@ -83,12 +84,19 @@ async function syncReferences(
   }
 }
 
+/**
+ * Every write of an article's pictures calls this (`write.publish`, which may
+ * only take the cover off, removes the copy itself). The cover's smaller copy
+ * goes in the same step as the cover it was made from.
+ */
 export async function syncArticleUploadReferences(
   ctx: MutationCtx,
   articleId: Id<'articles'>,
   before: ArticleImages | null,
   after: ArticleImages | null
 ) {
+  if (!after || (before?.coverImage ?? null) !== (after.coverImage ?? null))
+    await dropCoverCopy(ctx, articleId)
   await syncReferences(ctx, { articleId }, imageUrls(before), imageUrls(after))
 }
 

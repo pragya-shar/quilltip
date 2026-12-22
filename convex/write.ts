@@ -50,6 +50,7 @@ import { scheduleShareReconcile } from './shares'
 import { nextUpdatedAt } from './lib/write/clock'
 import { syncDeskRow } from './lib/write/deskRow'
 import { tiptapJsonHasNonEmptyText } from './lib/tiptapContent'
+import { dropCoverCopy } from './lib/coverCopy'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import {
   TITLE_MAX_LENGTH,
@@ -492,6 +493,8 @@ export const publish = mutation({
       await replaceTagLinksForArticle(ctx, published)
       await syncReadingRoomArticle(ctx, published._id, published)
     }
+    // The article was published before with another cover.
+    if (article.coverImage !== cover) await dropCoverCopy(ctx, article._id)
     await syncDeskRow(ctx, article._id)
     // Shares made while the article was published before are checked against
     // the text now published (none exist for a first publish).
