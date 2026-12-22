@@ -60,7 +60,12 @@ export { SIGN_OUT_SERVER_LIMIT_MS, eraseStoredSession } from './thisDevice'
 // The account check of every page's Convex client loads with this module,
 // which every page already loads on its own when needed, so the check adds
 // no loader of its own to a page (components/providers/AuthSessionProvider.tsx).
-export { checked, enter, signedOut } from '@/lib/auth/accountMove'
+export {
+  checked,
+  enter,
+  reloadFreshSignIn,
+  signedOut,
+} from '@/lib/auth/accountMove'
 
 /**
  * How a sign-out ended: 'confirmed' when Convex Auth's `signOut` resolved

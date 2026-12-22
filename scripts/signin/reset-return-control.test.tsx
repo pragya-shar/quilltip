@@ -289,3 +289,34 @@ it.each(['confirmed', 'lost', 'dismissed'] as const)(
     }
   }
 )
+
+it('reloads /signin once without drawing the form when mounted on a retired client with empty storage', async () => {
+  window.history.replaceState(null, '', '/signin?returnTo=%2Fpocket')
+  localStorage.clear()
+  const reload = vi
+    .spyOn(window.location, 'reload')
+    .mockImplementation(() => {})
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  h.gate.retired = true
+  try {
+    await act(async () => {
+      root.render(
+        createElement(SignInPage, {
+          initialMode: 'sign-in',
+          returnTo: '/pocket',
+          plan: { kind: 'in-app', target: '/pocket' },
+          passkeyRegistration: false,
+          children: null,
+        })
+      )
+      await vi.dynamicImportSettled()
+    })
+    expect(host.querySelector('form')).toBeNull()
+    expect(reload).toHaveBeenCalledTimes(1)
+  } finally {
+    h.gate.retired = false
+    act(() => root.unmount())
+    reload.mockRestore()
+  }
+})

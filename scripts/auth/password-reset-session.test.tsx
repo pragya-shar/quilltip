@@ -38,6 +38,9 @@ vi.mock('@/shell/signOut/session', async () => {
       if (h.moved) throw new move.AccountMoved()
       return result
     },
+    signedOut: () => {
+      h.steps.push('signedOut')
+    },
   }
 })
 
@@ -192,15 +195,23 @@ describe('a password reset', () => {
     expect(h.steps).toEqual(['signIn reset'])
   })
 
-  it('a valid code: signed in by the reset, then signed out again', async () => {
+  it('a valid code: signed in by the reset, then signed out and retired', async () => {
     expect(await reset.setNewPassword(details)).toBe('done')
-    expect(h.steps).toEqual(['signIn reset-verification', 'signOut'])
+    expect(h.steps).toEqual([
+      'signIn reset-verification',
+      'signOut',
+      'signedOut',
+    ])
   })
 
   it('a valid code on a page that held another account: retired, and signed out all the same', async () => {
     h.moved = true
     expect(await reset.setNewPassword(details)).toBe('done')
-    expect(h.steps).toEqual(['signIn reset-verification', 'signOut'])
+    expect(h.steps).toEqual([
+      'signIn reset-verification',
+      'signOut',
+      'signedOut',
+    ])
   })
 
   it('a sign-out the server does not answer: done after the sign-out limit', async () => {

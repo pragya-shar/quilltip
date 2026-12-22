@@ -35,7 +35,15 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
  * land on their field; a message about the whole step takes focus. It ends
  * with signing in with the new password.
  */
-export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
+export function ResetPassword({
+  returnTo = '/',
+  onFinished,
+}: {
+  returnTo?: string
+  /** Told once the reset verification finishes (succeeded or uncertain), so
+   * the page header switches its Back control to a full load of /signin. */
+  onFinished?: () => void
+}) {
   const [step, setStep] = useState<Step>('request')
   const [errors, setErrors] = useState<Errors>({})
   const [formError, setFormError] = useState<string | null>(null)
@@ -135,10 +143,14 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     if (Object.keys(found).length > 0) return focusFirst(found)
     const result = await setNewPassword(values)
     if (result === null) return
-    if (result === 'done') return setStep('done')
+    if (result === 'done') {
+      onFinished?.()
+      return setStep('done')
+    }
     if (result.uncertain) {
       if (password.current) password.current.value = ''
       if (code.current) code.current.value = ''
+      onFinished?.()
       setUncertain(true)
     }
     if (result.field) {

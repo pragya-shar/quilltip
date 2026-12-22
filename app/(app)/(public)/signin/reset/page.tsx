@@ -3,9 +3,8 @@ import { headers } from 'next/headers'
 import { EarlySubmitScript } from '@/components/auth/EarlySubmitScript'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import { Heading } from '@/system/components/Heading'
-import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
-import { ResetPassword } from '@/components/signin/ResetPassword'
+import { ResetScreen } from '@/components/signin/ResetScreen'
 import { returnPathFrom } from '@/lib/auth/returnPath'
 // Not '@/shell/signIn': that module brings the sheet registry, and with it
 // the sign-in sheet, into this page's first load.
@@ -43,11 +42,10 @@ export default async function ResetRoute({
   })
   return (
     <PushedScreen>
-      <PushedHeader
-        fallbackHref={signInHref(returnTo === '/' ? undefined : returnTo)}
-        backLabel="Back to sign in"
-      />
-      <div className="qt-page qt-signin-page">
+      <ResetScreen
+        returnTo={returnTo}
+        backHref={signInHref(returnTo === '/' ? undefined : returnTo)}
+      >
         {/* Holds a press made before the page script runs. */}
         <EarlySubmitScript nonce={nonce} />
         <Heading level={1} variant="title">
@@ -62,10 +60,7 @@ export default async function ResetRoute({
             </p>
           </div>
         </noscript>
-        <div className="qt-signin-page__live">
-          <ResetPassword returnTo={returnTo} />
-        </div>
-      </div>
+      </ResetScreen>
     </PushedScreen>
   )
 }

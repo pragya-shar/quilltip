@@ -529,13 +529,13 @@ describe('the sign-in entry', () => {
     expect(reloads).toHaveBeenCalledTimes(2)
   })
 
-  it('a retired sign-in page: a full load of its target (this site only), no sign-in', async () => {
+  it('a retired sign-in page with another account stored: a full load of its target (this site only), no sign-in', async () => {
     window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
     const { gate, swaps } = await client()
     await signedIn(gate, 'x|s1')
-    storedElsewhere(null)
+    storedElsewhere(token('y|s9'))
     expect(reloads).not.toHaveBeenCalled()
-    const signIn = signingInAs('y|s9')
+    const signIn = signingInAs('z|s5')
     await expect(enter(swaps[0]!, signIn)).rejects.toThrow('moved')
     expect(signIn).not.toHaveBeenCalled()
     expect(String(assigns.mock.calls[0]?.[0])).toBe(
@@ -548,6 +548,29 @@ describe('the sign-in entry', () => {
     )
     await expect(enter(swaps[0]!, signIn)).rejects.toThrow('moved')
     expect(assigns.mock.calls[1]?.[0]).toBe('/')
+  })
+
+  it('a retired sign-in page whose session ended (empty storage): reloads /signin itself, and a password submit throws FreshSignInRequired instead of bouncing signed-out to returnTo', async () => {
+    const { FreshSignInRequired } = await import('@/lib/auth/moved')
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    storedElsewhere(null)
+    expect(reloads).toHaveBeenCalledTimes(1)
+    expect(assigns).not.toHaveBeenCalled()
+    const signIn = signingInAs('y|s9')
+    await expect(enter(swaps[0]!, signIn)).rejects.toBeInstanceOf(
+      FreshSignInRequired
+    )
+    expect(signIn).not.toHaveBeenCalled()
+    expect(assigns).not.toHaveBeenCalled()
+    // A passkey press in that state reloads /signin, never assigns returnTo.
+    await expect(
+      move.enter(swaps[0]!, signIn, 'passkey', { flow: 'signIn' })
+    ).rejects.toThrow('moved')
+    expect(signIn).not.toHaveBeenCalled()
+    expect(reloads).toHaveBeenCalledTimes(2)
+    expect(assigns).not.toHaveBeenCalled()
   })
 
   it('a sign-in that answers as Y on a page that took X meanwhile, with no storage event: nothing leaves X after the answer, and nothing goes on', async () => {
