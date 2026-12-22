@@ -6,6 +6,7 @@ import { ToastRegion } from '../../../system/components/ToastRegion'
 import { AppShell } from '../../../shell/AppShell'
 import { sheetStack } from '../../../shell/sheetStack'
 import { SheetHost } from '../../../shell/SheetHost'
+import { declaredSheet } from '../../../shell/sheets'
 import {
   BalanceSourceContext,
   type BalanceReading,
@@ -98,6 +99,8 @@ import { holdReceipts } from './convex-react'
 //   ?tips       Today's row for the tips a writer has not seen, at /
 //   ?open=      a declared sheet to open on load (withdraw, add-money), as a
 //               later caller might, whatever the balance offers
+//   ?late-sheet=  a declared sheet whose code has no answer until
+//               `answerSheet()`, as on a slow connection
 //   ?closing    with a closing scenario: the balance follows the emulated
 //               chain (../add-money/emulated, which starts closing too), so
 //               a withdrawal or a deposit that ends it shows without a
@@ -133,6 +136,14 @@ const session = auth === 'signed-in' ? 'person1|session1' : null
 paymentsStore.readSession = () => paymentsStore.setSession(session)
 paymentsStore.set({ auth, session })
 const actKind = params.get('act')
+const lateSheet = declaredSheet(params.get('late-sheet') ?? '')
+if (lateSheet) {
+  const { load } = lateSheet
+  const answered = new Promise<void>((resolve) => {
+    Object.assign(window, { answerSheet: resolve })
+  })
+  lateSheet.load = () => answered.then(load)
+}
 
 const SERVER_KEY = 'pocket-fixture:server'
 const readServer = (): string => localStorage.getItem(SERVER_KEY) ?? '[]'
