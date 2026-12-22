@@ -9,6 +9,7 @@ import { formatTokenAmount } from '@/lib/payments/money'
 import { shortAddress } from '@/lib/payments/format'
 import type { EarningsView } from '@/lib/pocket/types'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
+import { ReaderChanged } from '@/lib/addMoney/requestReader'
 import type { FailureView } from '@/lib/addMoney/failures'
 import {
   StepError,
@@ -291,7 +292,13 @@ export function ClaimFlow({
       // Cancelled while the wallet was open, or Quilltip's own withdrawal
       // came on meanwhile: dropped, never sent (lib/pocket/claim.ts).
       approveWhileOff({
-        approve: () => services.approve(ready.prepared, address),
+        approve: () =>
+          services.approve(
+            ready.prepared,
+            address,
+            undefined,
+            () => linked() === address
+          ),
         drop: (signed) => services.drop(signed),
         allowed,
         current: () => isCurrent(n),
@@ -321,7 +328,12 @@ export function ClaimFlow({
             address,
             preparedHash,
             maxTime: ready.prepared.maxTime,
-            submit: () => services.submit(signed, ready.prepared),
+            submit: () =>
+              services.submit(
+                signed,
+                ready.prepared,
+                () => linked() === address
+              ),
           })
           if (before !== null && hash !== preparedHash)
             rememberCollected(hash, before)
@@ -330,6 +342,10 @@ export function ClaimFlow({
         })
         .catch((error) => {
           if (!isCurrent(n)) return
+          if (error instanceof ReaderChanged) {
+            if (stillLinked()) setStep({ at: 'checking' })
+            return
+          }
           const failure = asFailure(error, {
             kind: 'wallet-failed',
             message: 'Your wallet reported a problem.',
@@ -339,7 +355,7 @@ export function ClaimFlow({
           else fail(failure)
         })
     },
-    [address, services, allowed, stillLinked, fail, follow]
+    [address, services, allowed, linked, stillLinked, fail, follow]
   )
 
   // Withdrawn: this claim confirmed by the network, and the server's paid

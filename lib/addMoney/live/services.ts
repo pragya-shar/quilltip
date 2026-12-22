@@ -1088,7 +1088,7 @@ export function createLiveServices(
         import('@/lib/stellar/v2/wallet-signature'),
       ]).catch(() => {})
     },
-    async approve(prepared, address, consent) {
+    async approve(prepared, address, consent, still = () => true) {
       const c = deps.config()
       if (prepared.payload.kind !== 'tx')
         throw new StepError({ kind: 'not-ours' })
@@ -1161,6 +1161,12 @@ export function createLiveServices(
           setup.leave()
           throw refusal('sent-elsewhere', 'no-lock', joined)
         }
+      }
+      // The key store and the setup's lock can have kept this waiting: the
+      // wallet is asked only for the reader the request was prepared for.
+      if (!still()) {
+        setup?.leave()
+        throw new ReaderChanged()
       }
       // The same read again at the press, started before the wallet opens
       // and never awaited before it: a wallet's window must open inside
@@ -1238,7 +1244,7 @@ export function createLiveServices(
       if (setup) setups.set(signed, setup)
       return signed
     },
-    async submit(signedCall, prepared) {
+    async submit(signedCall, prepared, still = () => true) {
       const c = deps.config()
       if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
       const { hash, source } = deps.parse(signedCall.signedXdr, c)
@@ -1269,6 +1275,13 @@ export function createLiveServices(
         setup.notSent(key.publicKey)
         setup.end()
         setups.delete(signedCall)
+      }
+      // The setup's lock can have kept this waiting: nothing is sent unless
+      // the reader is still the one the request was prepared for. Once it
+      // is on its way, it is tried again and followed whoever is signed in.
+      if (!still()) {
+        refused()
+        throw new ReaderChanged()
       }
       for (let attempt = 0; attempt < 6; attempt++) {
         let result: { status: string; hash?: string }

@@ -1167,6 +1167,69 @@ describe('whose request it is, asked at the press', () => {
   })
 })
 
+describe('whose request it is, asked again after every wait', () => {
+  /** This page's locks: the reader changes as the setup waits for one. */
+  const changing = () => {
+    const own = browser().open().locks
+    const page = { same: true, changes: false }
+    const locks = {
+      request: (...args: Parameters<typeof own.request>) => {
+        if (page.changes) page.same = false
+        return own.request(...args)
+      },
+    } as LockManagerLike
+    return { page, locks, still: () => page.same }
+  }
+
+  it('asks no wallet when the reader changes while the key’s setup opens', async () => {
+    const { page, locks, still } = changing()
+    const h = harness({ locks })
+    const prepared = await h.services.prepare(addWithKey, READER)
+    page.changes = true
+    await expect(
+      h.services.approve(prepared, READER, undefined, still)
+    ).rejects.toBeInstanceOf(ReaderChanged)
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    // The setup is free again: the reader who comes back is not held up.
+    Object.assign(page, { same: true, changes: false })
+    await h.services.approve(prepared, READER, undefined, still)
+    expect(h.deps.wallet.signTransaction).toHaveBeenCalledOnce()
+  })
+
+  it('sends nothing when the reader changes before the send, and the key stays unsent', async () => {
+    const h = harness()
+    const prepared = await h.services.prepare(addWithKey, READER)
+    const signed = await h.services.approve(prepared, READER)
+    await expect(
+      h.services.submit(signed, prepared, () => false)
+    ).rejects.toBeInstanceOf(ReaderChanged)
+    expect(h.sent).toEqual([])
+    const again = await h.services.prepare(addWithKey, READER)
+    expect(again.key!.publicKey).toBe(prepared.key!.publicKey)
+  })
+
+  it('goes on with a request that is on its way, whoever is signed in', async () => {
+    let same = true
+    const h = harness({
+      context: { currentLedger: 2_000, withdrawUnlockLedger: 2_000 },
+    })
+    const prepared = await h.services.prepare({ kind: 'withdraw' }, READER)
+    const signed = await h.services.approve(prepared, READER)
+    const tries = vi
+      .fn<LiveDeps['send']>()
+      .mockResolvedValueOnce({ status: 'TRY_AGAIN_LATER' })
+      .mockResolvedValue({ status: 'PENDING', hash: 'aa'.repeat(32) })
+    h.deps.send = tries
+    h.deps.wait = async () => {
+      same = false
+    }
+    expect(await h.services.submit(signed, prepared, () => same)).toBe(
+      'aa'.repeat(32)
+    )
+    expect(tries).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('the live services stop and retire keys', () => {
   it('stops a key in Quilltip first, then deletes this browser’s copy', async () => {
     const h = harness()

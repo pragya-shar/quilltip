@@ -52,8 +52,9 @@ export async function approveFor(
   prepared: ReaderRequest,
   consent?: { cancelsWithdrawal: boolean }
 ): Promise<SignedBalanceCall> {
-  if (!isForReaderNow(services, prepared)) throw new ReaderChanged()
-  return services.approve(prepared, prepared.reader.address, consent)
+  const still = () => isForReaderNow(services, prepared)
+  if (!still()) throw new ReaderChanged()
+  return services.approve(prepared, prepared.reader.address, consent, still)
 }
 
 /** Sends what the wallet approved, only for that same reader. Otherwise it
@@ -63,9 +64,10 @@ export async function submitFor(
   signed: SignedBalanceCall,
   prepared: ReaderRequest
 ): Promise<string> {
-  if (!isForReaderNow(services, prepared)) {
+  const still = () => isForReaderNow(services, prepared)
+  if (!still()) {
     services.drop(signed)
     throw new ReaderChanged()
   }
-  return services.submit(signed, prepared)
+  return services.submit(signed, prepared, still)
 }
