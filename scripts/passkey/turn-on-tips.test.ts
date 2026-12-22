@@ -149,7 +149,7 @@ async function authenticator() {
   const publicKey = Buffer.from(
     await crypto.subtle.exportKey('raw', keys.publicKey)
   ).toString('hex')
-  let answer: 'sign' | 'cancel' = 'sign'
+  let answer: 'sign' | 'cancel' | 'wrong-id' = 'sign'
   const get = vi.fn(async (options: CredentialRequestOptions) => {
     if (answer === 'cancel') {
       throw Object.assign(new Error('cancelled'), { name: 'NotAllowedError' })
@@ -182,6 +182,9 @@ async function authenticator() {
     const ab = (b: Uint8Array) =>
       b.buffer.slice(b.byteOffset, b.byteOffset + b.length)
     return {
+      type: 'public-key',
+      id: CRED.toString('base64url'),
+      rawId: ab(answer === 'wrong-id' ? Buffer.alloc(CRED.length, 6) : CRED),
       response: {
         authenticatorData: ab(authData),
         clientDataJSON: ab(clientData),
@@ -194,6 +197,9 @@ async function authenticator() {
     get,
     cancelNext: () => {
       answer = 'cancel'
+    },
+    wrongId: () => {
+      answer = 'wrong-id'
     },
     signNext: () => {
       answer = 'sign'
@@ -612,6 +618,22 @@ describe('turning tips on with a passkey', () => {
     w.setReading({ sequence: SEQ, readAt: w.now() })
     await reach(w, 'ready')
     expect(w.prepare).toHaveBeenCalledTimes(2)
+  })
+
+  it('submits nothing for a wrong raw ID and accepts an explicit retry', async () => {
+    const w = await world()
+    w.a.wrongId()
+    start(w)
+    await reach(w, 'ready')
+    w.tips.run()
+    await reach(w, 'refused')
+    expect(w.submit).not.toHaveBeenCalled()
+    w.a.signNext()
+    w.tips.retry()
+    await reach(w, 'ready')
+    w.tips.run()
+    await vi.waitFor(() => expect(w.submit).toHaveBeenCalledTimes(1))
+    expect(w.a.get).toHaveBeenCalledTimes(2)
   })
 
   it('a prompt opened by the writer’s own press and closed: held again, and one press opens it, with no new request', async () => {
