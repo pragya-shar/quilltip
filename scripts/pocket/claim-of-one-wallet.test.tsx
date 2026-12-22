@@ -11,6 +11,7 @@ import { act, createElement, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import Withdraw from '@/components/pocket/sheets/Withdraw'
+import { StepError } from '@/lib/addMoney/services'
 import { fakePayments } from '@/lib/payments/fake'
 import type { ClaimServices } from '@/lib/pocket/claim'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
@@ -97,7 +98,7 @@ const toReview = () => until(() => expect(withdraw()).toBeDefined())
 
 /** Opens the sheet up to its review, with the first writer's wallet
  * connected. */
-async function open() {
+async function open(over: Partial<ClaimServices> = {}) {
   history.replaceState(null, '', '/?claim-connected')
   vi.resetModules()
   const { claimFixture } = await import('../../e2e/fixtures/pocket/claim')
@@ -124,6 +125,7 @@ async function open() {
     drop() {
       log.dropped++
     },
+    ...over,
   }
   const root = createRoot(host)
   leave = () => act(() => root.unmount())
@@ -227,6 +229,45 @@ it('nobody signed in: the press closes the sheet, and no wallet is asked', async
   expect(log.asked).toEqual([])
   expect(log.closed).toBe(1)
 })
+
+// The first wallet's window is still open when another wallet is linked, and
+// closes unanswered after that.
+for (const listed of [false, true])
+  it(`a wallet that refuses to connect after a change${listed ? ', with the wallets listed again' : ''}: the sheet stays where it is`, async () => {
+    const waiting: ((why: unknown) => void)[] = []
+    await open({
+      connection: () => null,
+      connect: () =>
+        new Promise((_, refuse) => {
+          waiting.push(refuse)
+        }),
+    })
+    const row = () =>
+      [...host.querySelectorAll('button')].find((b) =>
+        /Albedo/.test(b.textContent ?? '')
+      )
+    const choose = async () => {
+      await press()
+      await until(() => expect(row()).toBeDefined())
+      await act(async () => row()!.click())
+    }
+    await choose()
+    expect(waiting).toHaveLength(1)
+    await link(OTHER)
+    await toReview()
+    if (listed) {
+      // Past the time in which a second press counts as the first one.
+      await run(1_000)
+      await choose()
+      expect(waiting).toHaveLength(2)
+    }
+    const before = host.innerHTML
+    await act(async () => waiting[0]!(new StepError({ kind: 'cancelled' })))
+    await run(50)
+    expect(host.innerHTML).toBe(before)
+    expect(row() !== undefined).toBe(listed)
+    expect(host.textContent).not.toContain('GABC')
+  })
 
 it('the same wallet read again changes nothing', async () => {
   await open()
