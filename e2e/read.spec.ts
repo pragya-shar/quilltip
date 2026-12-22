@@ -43,6 +43,13 @@ const isWebKit = (page: Page) =>
 /** Tab, with WebKit's option that includes buttons (as Safari's setting). */
 const tabKey = (page: Page) => (isWebKit(page) ? 'Alt+Tab' : 'Tab')
 
+/** A tip button that has just taken another control's place takes no press
+ * for a second. Past that second, it does. */
+async function tipTakesAPress(page: Page) {
+  await expect(tipButton(page)).toBeVisible()
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+}
+
 /** The embedded player's host: never reached from the suite. */
 const VIDEO_HOST = /^https:\/\/www\.youtube-nocookie\.com\//
 
@@ -3669,7 +3676,7 @@ test('a passkey account gets practice money again in the bar and tips the same l
   expect(page.url()).toContain(ARTICLE_PATH)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   // And the tip goes through from it, once the button takes a press.
-  await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+  await tipTakesAPress(page)
   await page.keyboard.press('Enter')
   await expect(receiptIn(page).getByRole('heading')).toBeVisible()
   expect((await server(page)).accepted).toHaveLength(1)
@@ -4136,6 +4143,7 @@ test('a tip this phone’s practice key cannot send after a refill is refused in
   await refillButton(page).click()
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   await expect(caption).toContainText('$5.40')
+  await tipTakesAPress(page)
   await press(page, tipButton(page))
   const note = page.locator('.qt-tip__note').filter({
     hasText: 'This tip can’t be sent with practice money right now.',
@@ -4209,6 +4217,7 @@ for (const [font, wideFont] of FONTS)
     await open(page, REFILLED_CANNOT_SEND)
     if (wideFont) await setInAWideFont(page)
     await refillButton(page).click()
+    await tipTakesAPress(page)
     await press(page, tipButton(page))
     const note = page.locator('.qt-tip__note', { hasText: CANNOT_SEND })
     await expect(note).toBeVisible()
@@ -4235,7 +4244,7 @@ for (const [width, height] of [
     await pageZoom(page, 2)
     await open(page, REFILLED_CANNOT_SEND)
     await press(page, refillButton(page))
-    await expect(tipButton(page)).toBeVisible()
+    await tipTakesAPress(page)
     await press(page, tipButton(page))
     const note = page.locator('.qt-tip__note', { hasText: CANNOT_SEND })
     await expect(note).toBeVisible()
@@ -5584,6 +5593,7 @@ test('set-up in place: the quick-tips sheet over the same line, then the tip is 
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   expect((await server(page)).requests).toBe(0)
   // The next press tips.
+  await tipTakesAPress(page)
   await press(page, tipButton(page))
   await expect(receiptIn(page)).toBeVisible()
   expect((await server(page)).accepted).toHaveLength(1)
