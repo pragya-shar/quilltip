@@ -3,7 +3,8 @@
  * The writer's own wallet withdrawal belongs to one linked wallet, and so to
  * one writer. When another wallet is linked, or nobody is signed in, before
  * it is sent, no wallet is asked and nothing is sent: the Withdraw sheet
- * reads and reviews again for the wallet linked now, or it closes. On the
+ * reads and reviews again for the wallet linked now, or says that the writer
+ * is signed out. With no writer known it shows no amount and no wallet. On the
  * emulated wallet and Stellar testnet of the browser fixture: no network, no
  * keys.
  */
@@ -14,6 +15,7 @@ import Withdraw from '@/components/pocket/sheets/Withdraw'
 import { StepError } from '@/lib/addMoney/services'
 import { fakePayments } from '@/lib/payments/fake'
 import type { ClaimServices } from '@/lib/pocket/claim'
+import { BalanceSourceContext, type BalanceReading } from '@/shell/balance'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import type { WithdrawalStatus } from '@/lib/pocket/withdrawal'
 ;(
@@ -37,12 +39,20 @@ const off: WithdrawalStatus = {
 
 /** The linked wallet the page reads; null with nobody signed in. */
 let linked: string | null = FIRST
+/** The page's own sign-in, with no wallet read. */
+let auth: BalanceReading['auth'] = 'signed-out'
+/** What Quilltip's own withdrawal says; off: the writer's wallet withdraws. */
+let quilltips: WithdrawalStatus = off
 /** The client's own latest answer, when no render has shown it yet. */
 let unseen: string | null | undefined
 const listeners = new Set<() => void>()
-const link = (address: string | null) =>
+const link = (
+  address: string | null,
+  signIn: BalanceReading['auth'] = 'signed-out'
+) =>
   act(async () => {
     linked = address
+    auth = address === null ? signIn : 'signed-in'
     listeners.forEach((changed) => changed())
   })
 
@@ -58,6 +68,8 @@ let leave = () => {}
 
 beforeEach(() => {
   linked = FIRST
+  auth = 'signed-in'
+  quilltips = off
   unseen = undefined
   Object.assign(log, {
     prepared: [],
@@ -96,9 +108,19 @@ const withdraw = () =>
 const press = () => act(async () => withdraw()!.click())
 const toReview = () => until(() => expect(withdraw()).toBeDefined())
 
+/** The network took the claim: nothing of it is written after the test. */
+const taken = () =>
+  until(() => expect(host.textContent).toMatch(/Withdrawn|confirmed it/))
+
 /** Opens the sheet up to its review, with the first writer's wallet
  * connected. */
 async function open(over: Partial<ClaimServices> = {}) {
+  await show(over)
+  await toReview()
+  expect(log.prepared).toEqual([FIRST])
+}
+
+async function show(over: Partial<ClaimServices> = {}) {
   history.replaceState(null, '', '/?claim-connected')
   vi.resetModules()
   const { claimFixture } = await import('../../e2e/fixtures/pocket/claim')
@@ -150,9 +172,9 @@ async function open(over: Partial<ClaimServices> = {}) {
               return walletAddress === null
                 ? null
                 : {
-                    status: off,
-                    entry: off,
-                    latest: off,
+                    status: quilltips,
+                    entry: quilltips,
+                    latest: quilltips,
                     walletAddress,
                     walletNow: () => (unseen === undefined ? linked : unseen),
                     updating: false,
@@ -163,18 +185,32 @@ async function open(over: Partial<ClaimServices> = {}) {
             },
           },
         },
-        createElement(Withdraw, {
-          props: {},
-          close: () => {
-            log.closed++
-          },
-        })
+        createElement(
+          BalanceSourceContext.Provider,
+          { value: useSignIn },
+          createElement(Withdraw, {
+            props: {},
+            close: () => {
+              log.closed++
+            },
+          })
+        )
       )
     )
   )
-  await toReview()
-  expect(log.prepared).toEqual([FIRST])
 }
+
+const useSignIn = (): BalanceReading => ({
+  auth: useSyncExternalStore(
+    (changed) => {
+      listeners.add(changed)
+      return () => listeners.delete(changed)
+    },
+    () => auth
+  ),
+  available: null,
+  status: 'unavailable',
+})
 
 it('another linked wallet before the press: the old review is gone at once', async () => {
   await open()
@@ -221,14 +257,136 @@ it('a change no render has shown, as the wallet answers: nothing is sent', async
   expect(log.sent).toEqual([])
 })
 
-it('nobody signed in: the press closes the sheet, and no wallet is asked', async () => {
+const CHECKING = 'Checking your sign-in.'
+const NOTHING_SENT =
+  'You are signed out, so nothing was sent. Sign in, then start again.'
+const SENT = 'Sign in to see where this withdrawal stands.'
+const signIn = () =>
+  [...host.querySelectorAll('a')].find((a) => a.textContent === 'Sign in')
+/** No amount and no wallet of the writer who was here. */
+const namesNothing = () =>
+  expect(host.textContent).not.toMatch(/XLM|\$|GABC|WXYZ/)
+
+it('signed out at the review: it says so, with no amount and no wallet, and reviews again after a sign-in', async () => {
   await open()
+  expect(host.textContent).toMatch(/XLM.*GABC/)
   await link(null)
-  if (withdraw()) await press()
-  await run(50)
+  namesNothing()
+  expect(host.textContent).toContain(NOTHING_SENT)
+  expect(signIn()).toBeDefined()
+  expect(withdraw()).toBeUndefined()
+  expect(log.closed).toBe(0)
+  await link(FIRST)
+  expect(withdraw()).toBeUndefined()
+  await toReview()
+  expect(log.prepared).toEqual([FIRST, FIRST])
   expect(log.asked).toEqual([])
-  expect(log.closed).toBe(1)
 })
+
+for (const known of ['loading', 'signed-in'] as const)
+  it(`a sign-in that is being checked (${known}): no amount, no wallet and no word of a sign-out, then the same review`, async () => {
+    await open()
+    await link(null, known)
+    namesNothing()
+    expect(host.textContent).toContain(CHECKING)
+    expect(host.textContent).not.toContain('signed out')
+    expect(signIn()).toBeUndefined()
+    await link(FIRST)
+    expect(withdraw()).toBeDefined()
+    expect(log.prepared).toEqual([FIRST])
+  })
+
+for (const known of ['signed-out', 'loading'] as const)
+  it(`the wallet approves while nobody is known to be here (${known}): it is dropped unsent`, async () => {
+    await open()
+    await press()
+    expect(log.asked).toEqual(['claim-1'])
+    await link(null, known)
+    namesNothing()
+    await until(() => expect(log.dropped).toBe(1))
+    expect(log.sent).toEqual([])
+    namesNothing()
+    expect(host.textContent).toContain(
+      known === 'loading' ? CHECKING : NOTHING_SENT
+    )
+    await link(FIRST)
+    await toReview()
+    expect(log.prepared).toEqual([FIRST, FIRST])
+    expect(log.sent).toEqual([])
+  })
+
+it('a sign-in checked for a moment with the wallet open: what it approves is sent', async () => {
+  await open()
+  await press()
+  await link(null, 'loading')
+  await link(FIRST)
+  await until(() => expect(log.sent).toEqual(['claim-1']))
+  await taken()
+  expect(log.prepared).toEqual([FIRST])
+})
+
+it('signed out after it was sent: it is followed, and nothing of it is said until the writer is back', async () => {
+  let confirm = (_: 'SUCCESS') => {}
+  const followed: string[] = []
+  await open({
+    poll(hash) {
+      followed.push(hash)
+      return new Promise((answer) => {
+        confirm = answer
+      })
+    },
+    paid: async () => '162000000',
+  })
+  await press()
+  await until(() => expect(followed).toHaveLength(1))
+  await link(null, 'loading')
+  namesNothing()
+  expect(host.textContent).toContain(CHECKING)
+  await link(null)
+  namesNothing()
+  expect(host.textContent).toContain(SENT)
+  expect(host.textContent).not.toContain('nothing was sent')
+  expect(signIn()).toBeDefined()
+  await act(async () => confirm('SUCCESS'))
+  await run(50)
+  namesNothing()
+  expect(host.textContent).toContain(SENT)
+  await link(FIRST)
+  expect(host.textContent).toContain('Stellar testnet confirmed it.')
+  expect(followed).toHaveLength(1)
+  expect(log.sent).toEqual(['claim-1'])
+  expect(log.prepared).toEqual([FIRST])
+})
+
+// Quilltip's own withdrawal: it signs and pays, no wallet is asked.
+const ofQuilltip = (
+  state: 'ready' | 'checking' | 'received'
+): WithdrawalStatus => ({
+  state,
+  address: FIRST,
+  amountBaseUnits: '162000000',
+  jobId: state === 'ready' ? null : ('job' as never),
+  reason: null,
+  canRequest: state === 'ready',
+})
+for (const state of ['ready', 'checking', 'received'] as const)
+  it(`Quilltip's own withdrawal, ${state}: no amount and no wallet while the writer is not known to be here`, async () => {
+    quilltips = ofQuilltip(state)
+    await show()
+    const before = host.textContent
+    if (state === 'ready') expect(before).toContain('GABC')
+    await link(null, 'loading')
+    namesNothing()
+    expect(host.textContent).toContain(CHECKING)
+    expect(host.textContent).not.toContain('signed out')
+    await link(null)
+    namesNothing()
+    expect(host.textContent).toContain(state === 'ready' ? NOTHING_SENT : SENT)
+    expect(signIn()).toBeDefined()
+    await link(FIRST)
+    expect(host.textContent).toBe(before)
+    expect(log.closed).toBe(0)
+  })
 
 // The first wallet's window is still open when another wallet is linked, and
 // closes unanswered after that.
@@ -275,8 +433,8 @@ it('the same wallet read again changes nothing', async () => {
   await press()
   await link(FIRST)
   await until(() => expect(log.sent).toEqual(['claim-1']))
+  await taken()
   expect(log.prepared).toEqual([FIRST])
   expect(log.dropped).toBe(0)
   expect(log.closed).toBe(0)
-  await run(100)
 })

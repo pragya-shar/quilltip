@@ -14,7 +14,6 @@ import {
   walletCollect,
   withdrawalMoney,
   withdrawalView,
-  type WithdrawalStatus,
 } from '@/lib/pocket/withdrawal'
 import { EARNINGS_PAID_IN_XLM } from '../copy'
 import { MoneyActPanel } from '../MoneyActPanel'
@@ -26,14 +25,14 @@ import { ClaimSheet } from '../money/ClaimSheet'
 const walletAccount = () => false
 
 /** Quilltip took the request: what became of it is for its writer only. */
-const SENT: ReadonlySet<WithdrawalStatus['state']> = new Set([
+const SENT: ReadonlySet<string> = new Set([
   'sending',
   'checking',
   'still_checking',
   'received',
   'unconfirmed',
   'claimed_elsewhere',
-] as const)
+])
 
 export default function WithdrawBody({
   close,
@@ -103,8 +102,10 @@ export default function WithdrawBody({
     else if (withdrawal?.latest && withdrawal.latest.state !== 'off')
       chosen.current = { way: 'server' }
   }
+  // As last read: with nobody known to be here, the request ends because it
+  // is not theirs (`linked`), not because Quilltip's withdrawal came on.
   const latestState = useRef(withdrawal?.latest?.state)
-  latestState.current = withdrawal?.latest?.state
+  if (withdrawal) latestState.current = withdrawal.latest?.state
   if (chosen.current?.way === 'wallet')
     return (
       <ClaimSheet
