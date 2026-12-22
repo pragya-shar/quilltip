@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { words as newcomerWords } from '../components/newcomer/words'
 import { highFeeWords } from '../lib/payments/highFee'
 import {
   PRICE_PAUSE_AT_PRESS,
@@ -324,6 +325,287 @@ for (const [font, wide] of FONTS)
           }
           expect(await place(page)).toEqual(before)
         })
+    })
+
+// What stands in the tip button's place while no tip can go, or one is on its
+// way: a line, or a button that says a sentence. Every word of it is drawn.
+
+/** What a part hides of its own words: a line over or under its box, and a
+ * text that ends in an ellipsis (WebKit gives such a text the box it is drawn
+ * in, so `unreadableWords` does not see it there). */
+const hiddenWords = (part: Locator) =>
+  part.evaluate((el) => {
+    const { top, bottom } = el.getBoundingClientRect()
+    const hidden: string[] = []
+    for (const box of [el, ...el.querySelectorAll<HTMLElement>('*')])
+      if (
+        box.checkVisibility() &&
+        getComputedStyle(box).overflowX !== 'visible' &&
+        box.textContent!.trim() &&
+        box.scrollWidth > box.clientWidth + 1
+      )
+        hidden.push(`${box.textContent!.trim()} (cut)`)
+    const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    while (texts.nextNode())
+      for (const word of texts.currentNode.textContent!.matchAll(/\S+/g)) {
+        const range = document.createRange()
+        range.setStart(texts.currentNode, word.index)
+        range.setEnd(texts.currentNode, word.index + word[0].length)
+        const line = range.getBoundingClientRect()
+        const middle = line.top + line.height / 2
+        if (middle < top || middle > bottom) hidden.push(word[0])
+      }
+    return hidden
+  })
+/** The control's own place in the bar, as a reader sees it. */
+const inPlace = (page: Page) =>
+  dock(page)
+    .locator('.qt-read__control')
+    .locator('.qt-read__dock-line, .qt-button, .qt-tip__button')
+    .filter({ visible: true })
+/** How far the control runs past the bar's own side, in pixels. */
+const pastTheSide = (page: Page) =>
+  dock(page).evaluate((el) => {
+    const side =
+      el.getBoundingClientRect().right -
+      parseFloat(getComputedStyle(el).paddingRight)
+    const control = el.querySelector('.qt-read__control')!
+    return control.getBoundingClientRect().right - side
+  })
+const SPENT = '&pay=no-balance&holds=practice&acct=passkey'
+const refill = async (page: Page) => {
+  await tap(page, inBar(page, /^Get practice money$/))
+}
+
+type Said = {
+  when: string
+  query: string
+  reach?: (page: Page) => Promise<void>
+  says: string
+  /** It answers a press: the bar over the article keeps its place. */
+  keeps?: true
+  /** On its side a phone's bar draws "Tip $1": the rest is only spoken. */
+  upright?: true
+}
+const SAID: Said[] = [
+  {
+    when: 'a line is chosen',
+    query: '',
+    reach: (page) => tapLine(page, LINES.pesos),
+    says: 'Tip this line $1',
+    upright: true,
+  },
+  {
+    when: 'practice money is spent',
+    query: SPENT,
+    says: 'Your practice money is spent. Adding your own money comes later.',
+  },
+  {
+    when: 'practice money is on its way',
+    query: `${SPENT}&refill=late`,
+    reach: refill,
+    says: 'Your practice money is on its way.',
+    keeps: true,
+  },
+  {
+    when: 'the shared practice budget is used up',
+    query: `${SPENT}&refill=PRACTICE_BUSY`,
+    reach: refill,
+    says: 'There isn’t enough in the shared practice budget for this refill.',
+    keeps: true,
+  },
+  {
+    when: 'no dollar price is known',
+    query: '&pay=no-price',
+    says: 'Dollar amounts are not available right now, so tipping is paused.',
+  },
+  {
+    when: 'tipping is paused',
+    query: '&pay=paused',
+    says: 'Tipping is paused',
+  },
+  {
+    when: 'tipping is not available',
+    query: '&pay=unavailable',
+    says: 'Tipping is not available now',
+  },
+  {
+    when: 'a tip is checked',
+    query: '&pay=failed-unknown',
+    reach: press,
+    says: 'Checking this tip $1',
+  },
+  {
+    when: 'an earlier tip is checked',
+    query: '&recent=pending',
+    says: 'Checking this tip $1',
+  },
+  {
+    when: 'a tip would be refused again',
+    query: '&pay=failed-final',
+    reach: press,
+    says: 'Keep reading',
+  },
+]
+for (const [font, wide] of FONTS)
+  for (const { when, query, reach, says, keeps, upright } of SAID)
+    test(`${when}, in ${font}: every word in the tip button's place is drawn at large text`, async ({
+      page,
+    }) => {
+      if (wide) await wideFromTheStart(page)
+      for (const screen of [
+        ...SCREENS,
+        // A phone 390 px wide, at 200% page zoom.
+        { width: 195, height: 422, text: 100 },
+      ].filter(({ width, height }) => !upright || width < height))
+        await test.step(`${screen.width} by ${screen.height}, ${screen.text}%`, async () => {
+          await onA(page, screen)
+          await open(page, `&wallet=connected${query}`)
+          if (wide) await setInAWideFont(page)
+          // At page zoom the bar stands in the page, after the article.
+          await dock(page).scrollIntoViewIfNeeded()
+          const { height } = await stillBox(page, dock(page))
+          await reach?.(page)
+          await expect
+            .poll(async () =>
+              (await inPlace(page).innerText()).replace(/\s+/g, ' ').trim()
+            )
+            .toBe(says)
+          const box = await stillBox(page, dock(page))
+          expect(await hiddenWords(inPlace(page))).toEqual([])
+          expect(await unreadableWords(inPlace(page))).toEqual([])
+          expect(await unreadableWords(fromWallet(page))).toEqual([])
+          expect(await pastTheSide(page)).toBeLessThan(1)
+          const { pinned, overHalf } = await bar(page)
+          expect(pinned ? overHalf : 0).toBe(0)
+          if (keeps && pinned)
+            expect(Math.abs(box.height - height)).toBeLessThan(2)
+        })
+    })
+
+// Also between the usual size and twice it, where the amounts take a row of
+// their own and a sentence a third line.
+for (const [font, wide] of FONTS)
+  for (const { when, query, reach, says } of SAID.filter(({ says }) =>
+    /^(There isn’t enough|Checking this tip)/.test(says)
+  ).slice(0, 2))
+    test(`${when}, in ${font}, at every text size: the bar keeps its place`, async ({
+      page,
+    }) => {
+      if (wide) await wideFromTheStart(page)
+      for (const screen of [
+        { width: 320, height: 568, text: 130 },
+        { width: 320, height: 568, text: 160 },
+        { width: 320, height: 568, text: 200 },
+        { width: 390, height: 664, text: 150 },
+        { width: 390, height: 664, text: 175 },
+        { width: 1280, height: 800, text: 200 },
+      ])
+        await test.step(`${screen.width} by ${screen.height}, ${screen.text}%`, async () => {
+          await onA(page, screen)
+          await open(page, query)
+          if (wide) await setInAWideFont(page)
+          // A bar over half of the screen stands in the page.
+          await dock(page).scrollIntoViewIfNeeded()
+          const before = await stillBox(page, dock(page))
+          await reach!(page)
+          await expect
+            .poll(async () =>
+              (await inPlace(page).innerText()).replace(/\s+/g, ' ').trim()
+            )
+            .toBe(says)
+          const after = await stillBox(page, dock(page))
+          expect(await hiddenWords(inPlace(page))).toEqual([])
+          expect(Math.abs(after.height - before.height)).toBeLessThan(2)
+        })
+    })
+
+for (const [font, wide] of FONTS)
+  test(`a line chosen beside a large balance, in ${font}: the figure stands clear of Keep, and the bar in its own width, at large text`, async ({
+    page,
+  }) => {
+    if (wide) await wideFromTheStart(page)
+    for (const screen of [
+      { width: 320, height: 568, text: 200 },
+      { width: 390, height: 664, text: 200 },
+      { width: 195, height: 422, text: 100 },
+    ])
+      await test.step(`${screen.width} by ${screen.height}, ${screen.text}%`, async () => {
+        await onA(page, screen)
+        await open(page, '&wallet=connected')
+        await page.evaluate(() =>
+          (
+            window as unknown as { __leavesToSpend: (cents: number) => void }
+          ).__leavesToSpend(123456)
+        )
+        if (wide) await setInAWideFont(page)
+        await tapLine(page, LINES.pesos)
+        const top = dock(page).locator('.qt-read__top')
+        const figure = top.locator('.qt-money__figure')
+        await expect(figure).toContainText('1,234.56')
+        const keep = top.locator('.qt-read__acts svg').first()
+        await expect(keep).toBeVisible()
+        await stillBox(page, dock(page))
+        const [a, b] = [(await figure.boundingBox())!, await keep.boundingBox()]
+        // Beside it, or on the row above.
+        expect(a.x + a.width <= b!.x || a.y + a.height <= b!.y).toBe(true)
+        expect(await pastTheSide(page)).toBeLessThan(1)
+      })
+  })
+
+// One screen a test: the tab keeps the first tip it began.
+for (const [font, wide] of FONTS)
+  for (const screen of SCREENS)
+    test(`a first tip on its way, at ${screen.width} by ${screen.height} and 200% text in ${font}: each thing its button says is whole, and the bar keeps its place`, async ({
+      page,
+    }) => {
+      if (wide) await wideFromTheStart(page)
+      await page.addInitScript(passkeysOffered)
+      await page.addInitScript(() => {
+        // In place of the browser's own (WebKit keeps its method read-only).
+        const create = async () => ({ id: 'fixture-credential' })
+        Object.defineProperty(navigator, 'credentials', {
+          configurable: true,
+          value: { create, get: create },
+        })
+      })
+      await onA(page, screen)
+      await open(page, '&pay=signed-out&offer=high&firstTip=fixture')
+      if (wide) await setInAWideFont(page)
+      // A newcomer's bar rests as one row, unless it stands in the page.
+      if ((await dock(page).getAttribute('data-in-flow')) === null) {
+        const rest = page.locator('.qt-read__rest')
+        await tap(page, rest.getByRole('link', { name: 'Tip the article' }))
+        await expect(dock(page)).toHaveAttribute('data-open', '')
+      }
+      await dock(page).scrollIntoViewIfNeeded()
+      await tap(
+        page,
+        dock(page).locator('.qt-read__signin').filter({ visible: true })
+      )
+      const second = tipButton(page).locator('.qt-tip__detail')
+      await expect(second).toHaveText(newcomerWords.opening)
+      const heights = new Set<number>()
+      // The account stays opening here: the later words are drawn in its
+      // place.
+      for (const words of [
+        newcomerWords.opening,
+        newcomerWords.openingSlow,
+        newcomerWords.money,
+        newcomerWords.moneySlow,
+        newcomerWords.moneyReady,
+      ]) {
+        await second.evaluate((el, words) => {
+          el.textContent = words
+        }, words)
+        const { height } = await stillBox(page, dock(page))
+        heights.add(Math.round(height))
+        expect(await hiddenWords(tipButton(page)), words).toEqual([])
+        expect(await unreadableWords(tipButton(page)), words).toEqual([])
+        const { pinned, overHalf } = await bar(page)
+        expect(pinned ? overHalf : 0, words).toBe(0)
+      }
+      expect([...heights]).toHaveLength(1)
     })
 
 test('a line chosen, at 200% text: a pause said at the press leaves the line in view, with Keep, Share and Tip from wallet', async ({

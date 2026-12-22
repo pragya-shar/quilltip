@@ -355,6 +355,9 @@
     --qt-hit: min(2.75rem, 48px);
     --qt-control-h: min(3rem, 52px);
     --qt-control-h-l: min(3.25rem, 56px);
+    /* The bar's words stop growing on a phone, upright or on its side; on a
+     * screen both wide and tall (no limit, as a size) they never do. */
+    --qt-bar-free: min((100vw - 700px) * 9999, (100svh - 500px) * 9999);
     margin-inline: calc(-1 * var(--qt-gutter-read));
     padding: var(--qt-dock-gap) var(--qt-dock-side)
       calc(min(var(--qt-space-3), 14px) + var(--qt-safe-bottom));
@@ -371,6 +374,7 @@
   .qt-read__top {
     display: flex;
     align-items: center;
+    min-width: 0;
     min-height: var(--qt-hit);
     margin-inline-end: calc(-1 * min(var(--qt-space-2), 8px));
     font-family: var(--qt-font-ui);
@@ -423,6 +427,18 @@
   }
   .qt-read__acts[data-away] {
     visibility: hidden;
+  }
+  /* Beside them the balance is no larger than "Tip this line $1" is. */
+  .qt-read__top:has(> .qt-read__acts) .qt-read__note .qt-money__figure {
+    font-size: min(var(--qt-money-s), max(26px, var(--qt-bar-free)));
+  }
+  /* A bar in the page may be too narrow for the note beside them (a phone at
+   * 200% page zoom): they take the next row. */
+  .qt-read__dock[data-in-flow] > .qt-read__top {
+    flex-wrap: wrap;
+  }
+  .qt-read__dock[data-in-flow] .qt-read__note {
+    min-width: min-content;
   }
   /* The first tip's unsent note (FirstTipView). */
   .qt-read__peek {
@@ -547,6 +563,25 @@
     font-family: var(--qt-font-ui);
     font-size: var(--qt-text-ui);
   }
+  /* The most a sentence in a control's place is set in: at large text on a
+   * phone, a reason's size (`data-tight`, below), and the wallet button's
+   * own. A few words ("Choose an amount", "Keep reading") are larger, on one
+   * line. */
+  .qt-read__control {
+    --qt-bar-words: max(22px, var(--qt-bar-free));
+  }
+  .qt-read__control
+    .qt-tip:is(
+      [data-phase='idle'],
+      [data-phase='failed'],
+      [data-phase='unconfirmed']
+    )
+    button:not([aria-busy]) {
+    --qt-bar-words: max(22px, min(26px, 10vw - 9px), var(--qt-bar-free));
+  }
+  .qt-read__wallet {
+    --qt-bar-words: min(var(--qt-text-ui), max(20px, var(--qt-bar-free)));
+  }
   /* One box for every state of the bar, before and after the money layer
    * loads: the tip control's height, whatever is in it. */
   .qt-read__control {
@@ -560,6 +595,74 @@
   .qt-read__control .qt-tip {
     flex: 1;
     min-width: 0;
+  }
+  /* A button of the bar that says a sentence ("Tipping is paused", "Checking
+   * this tip $1", "Tip $1 from wallet") says all of it, over two lines where
+   * one is too short. "Tip Tomás $1" shortens the name instead. */
+  .qt-read__dock
+    button.qt-tip__button:has(.qt-tip__rest):is(
+      [aria-busy][aria-disabled]:not(:has(.qt-tip__detail)),
+      :not(:has(.qt-tip__amount))
+    ) {
+    font-size: min(var(--qt-text-ui-l), var(--qt-bar-words));
+    line-height: 1.2;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .qt-read__dock
+    button.qt-tip__button:has(.qt-tip__rest):is(
+      [aria-busy][aria-disabled]:not(:has(.qt-tip__detail)),
+      :not(:has(.qt-tip__amount))
+    )
+    :is(.qt-tip__label, .qt-tip__label span) {
+    display: inline;
+    max-width: none;
+    overflow: visible;
+    white-space: inherit;
+  }
+  .qt-read__control
+    button.qt-tip__button:has(.qt-tip__rest):not(:has(.qt-tip__amount)) {
+    padding-block: 4px;
+  }
+  /* A first tip's wait has a second line under its words ("Still opening. You
+   * can keep reading."): whole too, and the button keeps one height for each
+   * of them. */
+  .qt-read__control .qt-tip__button:has(.qt-tip__detail) {
+    min-height: max(var(--qt-control-h-l), 2.55rem);
+    padding-inline: min(var(--qt-space-3), 14px);
+    font-size: min(var(--qt-text-ui-l), var(--qt-bar-words));
+    line-height: 1.2;
+  }
+  .qt-read__control .qt-tip__detail {
+    overflow: visible;
+    font-size: min(var(--qt-text-ui-xs), max(20px, var(--qt-bar-free)));
+    line-height: 1.2;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  /* "Tip this line $1" on one line of a small phone, at 200% page zoom too. */
+  .qt-read__control .qt-tip[data-target='passage'] .qt-tip__button {
+    font-size: min(
+      var(--qt-text-ui-l),
+      max(min(26px, 10vw - 5px), var(--qt-bar-free))
+    );
+  }
+  /* The amounts leave while a tip of this bar is checked. Where they had a
+   * row of their own (money.css: under 17rem of screen) its room and the
+   * button's stay, so the bar and the button keep their place. */
+  .qt-read__control:has(button.qt-tip__button[data-status]):not(
+      :has(.qt-tip__picks, .qt-tip__detail)
+    ) {
+    --qt-bar-line: calc(var(--qt-text-ui-l) * var(--qt-lh-ui));
+    align-items: flex-end;
+    min-height: max(
+      var(--qt-control-h-l),
+      min(
+        max(var(--qt-control-h-l), var(--qt-bar-line)) + var(--qt-dock-gap) +
+          max(var(--qt-control-h-l), var(--qt-bar-line) + 2px),
+        (17rem - 100vw) * 9999
+      )
+    );
   }
   /* Before the session is known: the link or the control, by the shell's
    * pre-paint marker (shell.css); they take the control's place. */
@@ -585,19 +688,23 @@
     box-shadow: inset 0 0 0 2px var(--qt-marker);
     cursor: progress;
   }
-  /* Inside the control's box a line takes no padding of its own, so it is
-   * never taller than the control it stands in for. */
+  /* Inside the control's box a line takes no padding of its own, and its
+   * words are never cut. */
   .qt-read__control .qt-read__dock-line {
     padding-block: 0;
+    font-size: min(var(--qt-text-ui), var(--qt-bar-words));
+    line-height: 1.25;
   }
-  /* At most two lines in the control's box, whatever the text size; the
-   * whole sentence stays in the page for assistive technology. */
-  .qt-read__control .qt-read__dock-line:not(.qt-read__dock-retry) {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
+  /* Practice money's offer has the room of any answer to it (two lines, or
+   * three where large text leaves a short line), so an answer never moves
+   * the bar. */
+  .qt-read__control:has(.qt-read__refill, [data-refill]) {
+    --qt-bar-answer: min(var(--qt-text-ui), var(--qt-bar-words));
+    min-height: max(
+      var(--qt-control-h-l),
+      2.5 * var(--qt-bar-answer),
+      min(3.75 * var(--qt-bar-answer), (18rem - 100vw) * 9999)
+    );
   }
   .qt-read__dock-retry {
     display: flex;
