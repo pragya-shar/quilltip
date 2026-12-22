@@ -26,6 +26,7 @@ import { isSender, readerChanged, type Sender } from '@/lib/addMoney/devices'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest, recentUntil } from '@/lib/addMoney/freshness'
 import { withdrawalReady } from '@/lib/addMoney/withdrawalReady'
+import { atTime } from '@/lib/scheduling/atTime'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { noteAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
@@ -301,12 +302,11 @@ export function AddMoneyFlow({
   const canWithdraw = ready !== null
   useEffect(() => {
     if (!canWithdraw || step.at !== 'review') return
-    const old = recentUntil(step.prepared, step.preparedAt) + 1
-    const timer = setTimeout(
-      () => drawAgain((n) => n + 1),
-      Math.max(0, old - services.now())
+    return atTime(
+      recentUntil(step.prepared, step.preparedAt) + 1,
+      () => services.now(),
+      () => drawAgain((n) => n + 1)
     )
-    return () => clearTimeout(timer)
   }, [canWithdraw, step, services])
 
   /** The reader's withdrawal instead: this request ends, unsigned, and the

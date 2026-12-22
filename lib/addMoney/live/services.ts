@@ -32,6 +32,7 @@ import {
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
+import { atTime } from '@/lib/scheduling/atTime'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Config, type V2ClientConfig } from '@/lib/stellar/v2/config'
 import { buildCall, pollTransaction } from '@/lib/stellar/v2/tx'
@@ -531,16 +532,24 @@ function useDevice(
   return state
 }
 
-/** The time, again when `at` passes, so a figure past its age goes. */
-function useNowAfter(at: number | null): number {
+/**
+ * The time, read again at the next of `times`, so a figure past its age
+ * goes. `times` are the moments a figure changes; the next one counts from
+ * the last time read, so one that passes before the timer is set, or while
+ * something else draws the page, is still read.
+ */
+function useNowAfter(times: (now: number) => number[]): number {
   const [now, setNow] = useState(() => Date.now())
+  const ahead = times(now).filter((at) => Number.isFinite(at) && at > now)
+  const next = ahead.length > 0 ? Math.min(...ahead) : null
   useEffect(() => {
-    if (at === null) return
-    const wait = at - Date.now()
-    if (wait <= 0) return
-    const timer = setTimeout(() => setNow(Date.now()), wait + 1)
-    return () => clearTimeout(timer)
-  }, [at])
+    if (next === null) return
+    return atTime(
+      next,
+      () => Date.now(),
+      () => setNow(Date.now())
+    )
+  }, [next])
   return now
 }
 
@@ -564,12 +573,12 @@ function useLiveReading(
   const quote = session?.prices.find((p) => p.token === 'xlm') ?? null
   // The price converts nothing past the age a tip's price may have, and no
   // top-up is accepted once the Tab state is too old (`tabTipsStopAt`):
-  // wake at the next of the two still ahead.
-  const wakes = [
-    quote && session ? quote.at + session.priceMaxAgeMs : Infinity,
-    session ? tabTipsStopAt(session.settlement, Date.now()) : Infinity,
-  ].filter((at) => at > Date.now())
-  const now = useNowAfter(wakes.length > 0 ? Math.min(...wakes) : null)
+  // wake at the next of the two still ahead. A price still counts at its
+  // full age, so it goes 1 ms later.
+  const now = useNowAfter((from) => [
+    quote && session ? quote.at + session.priceMaxAgeMs + 1 : Infinity,
+    session ? tabTipsStopAt(session.settlement, from) : Infinity,
+  ])
   return useMemo(() => {
     if (session === undefined || tab === undefined) return undefined
     if (session === null)

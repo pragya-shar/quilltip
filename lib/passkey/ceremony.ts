@@ -39,6 +39,7 @@ import type {
   PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser'
 import { isMoved } from '@/lib/auth/moved'
+import { atTime } from '@/lib/scheduling/atTime'
 import { passkeysSupported } from './support'
 import { PAGE_RETIRED } from './pageRetired'
 import { ALREADY_SIGNED_IN } from './alreadySignedIn'
@@ -331,7 +332,8 @@ export function createCeremony(
   const now = deps.now ?? Date.now
   let held: Prepared | null = null
   let fetching: Promise<Prepared> | null = null
-  let timer: ReturnType<typeof setTimeout> | null = null
+  /** Ends the wait for the next renewal; null with none set. */
+  let endWait: (() => void) | null = null
   let running = false
   /** Creating: this ceremony's answer made the account. */
   let made = false
@@ -396,16 +398,18 @@ export function createCeremony(
   function schedule(p: Prepared) {
     // After a lost answer no challenge is ever used again: no renewals.
     if (disposed || lost) return
-    if (timer) clearTimeout(timer)
-    const wait = Math.max(1_000, p.expiresAt - now() - RENEW_BEFORE_MS)
+    endWait?.()
+    const due = Math.max(now() + 1_000, p.expiresAt - RENEW_BEFORE_MS)
     // The old challenge stays held, and usable, until the new one arrives.
     // A hidden page renews nothing: it asks again when it is shown
     // (`startPasskeyLoader`), so screens left open in the background do not
     // use up their network's challenges.
-    timer = setTimeout(() => {
+    // Before `due` the held challenge still counts as fresh and nothing would
+    // be fetched, so a timer that fires early waits again (`atTime`).
+    endWait = atTime(due, now, () => {
       if (pageHidden()) return
       fetchAhead()
-    }, wait)
+    })
   }
 
   /** Fetches a challenge ahead of the tap. Safe to call again. */
@@ -657,8 +661,8 @@ export function createCeremony(
 
   function dispose() {
     disposed = true
-    if (timer) clearTimeout(timer)
-    timer = null
+    endWait?.()
+    endWait = null
   }
 
   return {
