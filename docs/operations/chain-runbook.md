@@ -289,6 +289,42 @@ directly, not with `bun run`. Node 20 or later and git must be in `/usr/bin`,
 There is no read-only function for the settler's last run yet. Check it in the
 dashboard's cron jobs list (`settle due tab vouchers`).
 
+## Installed code against a build
+
+A release of the site and the backend does not install a contract, and the code
+on testnet can be older than the source on `main`. CI compares the committed
+clients in `lib/stellar/v2/bindings` with a build of the same commit. The daily
+production check reads how long the installed code lives. Neither compares the
+installed code with the build. Do it before you turn on a feature that calls a
+new contract function, and after every contract installation or upgrade:
+
+```bash
+scripts/contracts/build-reproducible.sh --commit <reviewed commit> --out <dir>
+bun run contracts:installed-code --contract tab --wasm-dir <dir>
+```
+
+Run it from a checkout of the reviewed commit. It takes `core`, `tab` or `nft`
+and reads the contract ID from the
+[deployment record](../contracts/v3-testnet-deployment.md). Use
+`--contract-id C…` for a contract that is not in the record. It reads public
+ledger entries on testnet only, needs no key and sends no transaction.
+
+| Exit | Last line      | Meaning                                                                                                   |
+| ---: | -------------- | --------------------------------------------------------------------------------------------------------- |
+|    0 | `IDENTICAL`    | The installed bytes are those of the build.                                                               |
+|    1 | `OTHER BUILD`  | The code is the same, but the build metadata, such as the commit, is not.                                 |
+|    1 | `DIFFERENT`    | The code differs. The lines above it name each function, type, event or error group that differs, if any. |
+|    2 | `NOT COMPARED` | The build does not match the committed clients, or the network gave no usable answer. No conclusion.      |
+
+Turn on a feature that needs new contract code only after exit 0. `DIFFERENT`
+with the line `interface: the same …` is normal while `main` is ahead of
+testnet: a dependency update alone changes the bytes. A function that is
+`only in the build` fails when the client calls it on testnet.
+
+The comparison covers the code only. It says nothing about roles, the token,
+limits, balances, stored history or whether the indexer reads the events of the
+new code. Check those separately.
+
 ## One write on the live deployment
 
 A correction in this runbook or in [practice money](practice-money.md)
