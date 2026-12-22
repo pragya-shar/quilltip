@@ -135,6 +135,25 @@ test('operator summary reports overflow without returning contact details', asyn
   })
 })
 
+test('a withdrawal finds and removes one request by its address without contact details', async () => {
+  const t = setup()
+  const find = (email: string) =>
+    t.query(internal.waitlist.volunteerRequest, { email })
+  await t.mutation(api.waitlist.volunteer, input)
+  await t.mutation(api.waitlist.volunteer, {
+    ...input,
+    email: 'other@example.test',
+  })
+  const [first, other] = await rows(t)
+  const found = await find(' READER@example.test ')
+  expect(found).toEqual({ id: first!._id, consentAt: first!.consentAt })
+  expect(await find('nobody@example.test')).toBeNull()
+  expect(await find('')).toBeNull()
+  await t.mutation(internal.waitlist.expireVolunteer, { id: found!.id })
+  expect(await find(input.email)).toBeNull()
+  expect(await rows(t)).toEqual([other])
+})
+
 test('at capacity an existing and a new address get the same email alternative until a slot opens', async () => {
   const t = setup()
   await t.run(async (ctx) => {

@@ -4,9 +4,9 @@
  * auth session), and shown only while this deployment's session token names
  * the same pair. First with the real `PaymentsShell` and `PaymentsEngine`
  * over a stand-in Convex client and signer; then each reader of the store
- * (the shell's balance item, the tip hook, the own-tips hook) on its own,
- * against a store that holds one pair's figures while the token names
- * another, as an engine without its own check would leave it.
+ * (the shell's balance item, the tip hook) on its own, against a store that
+ * holds one pair's figures while the token names another, as an engine
+ * without its own check would leave it.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -27,7 +27,6 @@ import {
 import { figuresShown, paymentsStore } from '../../lib/payments/store'
 import type {
   BalanceView,
-  OwnTipsView,
   TipController,
   TipTarget,
 } from '../../lib/payments/types'
@@ -169,7 +168,7 @@ afterEach(async () => {
   window.localStorage.clear()
   paymentsStore.setAuth('loading')
   paymentsStore.setSession(null)
-  paymentsStore.set({ engine: 'idle', balance: null, ownTips: {}, tips: {} })
+  paymentsStore.set({ engine: 'idle', balance: null, tips: {} })
   fake.pair = A
   fake.sends.length = 0
   fake.gate = null
@@ -634,7 +633,6 @@ describe('each reader of the store checks the binding itself', () => {
     online: true,
     network: 'testnet',
   }
-  const OWN: OwnTipsView = { status: 'ready', tips: [], complete: true }
 
   /** A's figures in the store while the token names B: what an engine with
    * no check of its own would leave. */
@@ -679,13 +677,5 @@ describe('each reader of the store checks the binding itself', () => {
     await act(async () => paymentsStore.set({ tips: { [id]: forA } }))
     expect(read()).not.toBe(forA)
     expect(read().warming).toBe(true)
-  })
-
-  it('the own-tips hook shows none of A’s tips', async () => {
-    heldForAUnderB()
-    const read = await render(() => shellRuntime.useOwnTips(ARTICLE))
-    await act(async () => paymentsStore.set({ ownTips: { [ARTICLE]: OWN } }))
-    expect(read()).not.toBe(OWN)
-    expect(read().status).toBe('loading')
   })
 })
