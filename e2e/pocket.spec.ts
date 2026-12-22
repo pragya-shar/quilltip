@@ -1466,6 +1466,23 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     expect(await log(page)).toMatchObject({ signed: [], sent: [] })
   })
 
+  test('a balance not yet unlocked with only practice money names no money of the reader’s own', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=closing&closing&unlock=later&balance=3&gift=3&open=balance-withdraw'
+    )
+    const sheet = sheetOf(page)
+    await expect(sheet).toContainText(/Unlocks around \w+/)
+    await expect(sheet.locator('.qt-add__body')).toHaveText(
+      'Nothing of your own is left to withdraw, only practice money.'
+    )
+    await expect(sheet.getByRole('button', { name: /^Withdraw/ })).toHaveCount(
+      0
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  })
+
   test('another account in the wallet is refused before anything is signed', async ({
     page,
   }) => {
@@ -2510,6 +2527,21 @@ test.describe('starting the withdrawal of an open balance', () => {
     )
     await expect(root(page).getByText('Comes back to you')).toBeVisible()
     await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+  })
+
+  test('started from another device, with only practice money left: the sheet names no money of the reader’s own', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&balance=23&gift=3&connected')
+    await page.evaluate(() => {
+      window.__chain.startedElsewhere()
+      window.__chain.move(-200_000_000)
+    })
+    await expect(status(sheet)).toHaveText(
+      'A withdrawal of your balance has already started. Nothing of your own is left to withdraw, only practice money.'
+    )
+    await expect(startButton(sheet)).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
   })
 
   test('Started waits for the balance read back after the network confirms', async ({

@@ -38,6 +38,7 @@ import {
   withdrawFailureView,
   within,
 } from '@/lib/pocket/balanceWithdraw'
+import { nothingOwnWords } from '@/lib/pocket/withdrawAmount'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { BALANCE_END_WITHDRAWAL_LABEL, closingWords } from '../copy'
@@ -75,6 +76,8 @@ type Step =
   | { at: 'elsewhere' }
   | {
       at: 'sending'
+      /** The wallet it goes to: only that reader's own balance ends it. */
+      address: string
       /** Stroops it pays, as reviewed; null when followed after a reload. */
       amount: string | null
       /** It only ends the withdrawal: nothing goes to the wallet. */
@@ -251,9 +254,10 @@ export function BalanceWithdrawFlow({
   useEffect(() => {
     if (step.at !== 'checking') return
     const earlier = sentWithdrawal(address, services.now())
-    if (earlier) {
+    if (earlier && address) {
       setStep({
         at: 'sending',
+        address,
         amount: null,
         nothingSent: earlier.nothingSent,
         hash: earlier.hash,
@@ -280,6 +284,7 @@ export function BalanceWithdrawFlow({
           if (!isCurrent(n)) return services.drop(signed)
           setStep({
             at: 'sending',
+            address,
             amount,
             nothingSent,
             hash: null,
@@ -319,10 +324,11 @@ export function BalanceWithdrawFlow({
   )
 
   // Withdrawn: this request confirmed by the network, and the balance read
-  // back no longer closing. The poll alone is not enough.
+  // back no longer closing. The poll alone is not enough, and neither is an
+  // answer that is not about this balance: with no session it reads as none.
   useEffect(() => {
     if (step.at !== 'sending' || step.polled !== 'SUCCESS' || !reading) return
-    if (reading.status === 'closing') return
+    if (reading.address !== step.address || reading.status === 'closing') return
     if (step.hash) clearSentWithdrawal(step.hash)
     setStep({
       at: 'done',
@@ -518,6 +524,7 @@ export function BalanceWithdrawFlow({
       </>
     )
   } else if (blocked && gate.kind === 'locked') {
+    const nothingOwn = reading ? nothingOwnWords(reading) : null
     const words = closingWords({
       ready: false,
       overdue: gate.unlock.overdue,
@@ -528,8 +535,9 @@ export function BalanceWithdrawFlow({
       <>
         <p className="qt-add__lead">{words.title}</p>
         <p className="qt-add__body">
-          The money you added can be withdrawn here once it unlocks. Until then
-          it stays safe in your balance, and nothing is sent.
+          {nothingOwn === null
+            ? 'The money you added can be withdrawn here once it unlocks. Until then it stays safe in your balance, and nothing is sent.'
+            : nothingOwn}
         </p>
         {closeButton()}
       </>
