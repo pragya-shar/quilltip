@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
-import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
@@ -71,6 +70,7 @@ import {
 import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { BALANCE_WITHDRAW_SHEET, type BalanceWithdrawProps } from '../sheetIds'
+import { LargeMoney } from '../LargeMoney'
 import { AmountStep } from './AmountStep'
 import { ReviewStep, type ReviewPress } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
@@ -1147,7 +1147,7 @@ export function AddMoneyFlow({
         {/* The figure once the balance read back shows this deposit. */}
         {availableMoney && reading?.available !== step.before ? (
           <div className="qt-add__figure">
-            <MoneyFigure value={availableMoney} size="m" />
+            <LargeMoney value={availableMoney} size="m" />
             <span className="qt-add__fine">ready to tip</span>
           </div>
         ) : (

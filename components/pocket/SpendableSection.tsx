@@ -17,6 +17,8 @@ import { usePocketSource } from '@/lib/pocket/source'
 import { addedDepositWords } from '@/lib/pocket/addedDeposit'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import type { AddMoneyProps } from './sheets/AddMoney'
+import { figureWidthStyle, tokenWidth } from './figureWidth'
+import { LargeMoney } from './LargeMoney'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import {
@@ -174,13 +176,16 @@ export function SpendableSection({
   const figureLabel = closing ? closingLabel(balance) : 'Ready to tip'
   const figure = tokenFigure ? (
     <span className="qt-money qt-pocket__token-balance" data-size="m">
-      <span className="qt-pocket__token-figure">
+      <span
+        className="qt-pocket__token-figure"
+        style={figureWidthStyle(tokenWidth(source.format.token(tokenFigure)))}
+      >
         {source.format.token(tokenFigure)}
       </span>
       <span className="qt-money__label">{figureLabel}</span>
     </span>
   ) : (
-    <MoneyFigure
+    <LargeMoney
       value={available}
       status={status}
       size={compact ? 'm' : 'xl'}

@@ -5,6 +5,7 @@ import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
+import { figureWidthStyle, tokenWidth } from '../figureWidth'
 
 /**
  * The exact amount behind Ready to tip: the token amount the
@@ -31,7 +32,12 @@ export default function ExactAmountBody(_: SheetBodyProps<unknown>) {
     )
   return (
     <div className="qt-pocket__sheet">
-      <p className="qt-pocket__token-figure">
+      <p
+        className="qt-pocket__token-figure"
+        style={figureWidthStyle(
+          tokenWidth(source.format.token(exact.available))
+        )}
+      >
         {source.format.token(exact.available)}
       </p>
       <p className="qt-pocket__plain">

@@ -3,7 +3,6 @@
 import { useMemo, useState } from 'react'
 import '../pocket.css'
 import { Button } from '@/system/components/Button'
-import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { labelAmount } from '@/system/money/tip'
@@ -18,6 +17,7 @@ import {
   SHORT_WHEN_PAID,
   whenLong,
 } from '../copy'
+import { LargeMoney } from '../LargeMoney'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount, shareReadsZero } from '../rowAmount'
 import { paymentsStore } from '@/lib/payments/store'
@@ -97,7 +97,7 @@ export default function ReceiptBody({
             {`A tip from a reader, for ${item.passage ? 'this line' : 'your article'}`}
           </p>
         ) : (
-          <MoneyFigure
+          <LargeMoney
             value={rowAmount(item)}
             size="l"
             tone={words.status === 'failed' ? 'muted' : 'default'}
