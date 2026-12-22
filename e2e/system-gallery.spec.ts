@@ -705,6 +705,66 @@ for (const kind of [
   })
 }
 
+// The browser shows a control that takes focus where it is drawn. A sheet
+// takes focus as it opens, while it is still drawn below the screen: nothing
+// may scroll to it, neither the modal (the sheet would come in too high, or
+// jump) nor the page behind. Slowed down, so every step falls in the slide.
+for (const name of ['Open the sheet', 'Open the choices'])
+  test(`${name}: it slides to its place, and neither it nor the page scrolls to what takes focus on the way`, async ({
+    page,
+  }) => {
+    await open(page)
+    await page.addStyleTag({ content: ':root { --qt-dur-sheet: 1500ms }' })
+    const opener = page.getByRole('button', { name })
+    await opener.scrollIntoViewIfNeeded()
+    const seen = page.evaluate(
+      () =>
+        new Promise<{ off: number; page: number; frames: number }>((done) => {
+          const at = window.scrollY
+          const places: number[] = []
+          let moved = 0
+          const look = () => {
+            const modal = document.querySelector<HTMLElement>('dialog[open]')
+            const panel = modal?.querySelector<HTMLElement>('.qt-modal__panel')
+            const slides = panel?.getAnimations().length
+            if (modal && panel) {
+              // Its place in the layout, which the slide is no part of.
+              const { top } = modal.getBoundingClientRect()
+              places.push(top + panel.offsetTop - modal.scrollTop)
+              moved = Math.max(moved, Math.abs(window.scrollY - at))
+            }
+            if (panel && !slides) {
+              const rest = places.at(-1)!
+              const off = places.map((place) => Math.abs(place - rest))
+              done({
+                off: Math.round(Math.max(...off)),
+                page: Math.round(moved),
+                frames: places.length,
+              })
+            } else requestAnimationFrame(look)
+          }
+          look()
+        })
+    )
+    await press(page, opener)
+    const sheet = page.locator('dialog[open]')
+    await expect(sheet.locator('[data-modal-title]')).toBeFocused()
+    await page.keyboard.press(tabKey(page))
+    await expect(sheet.getByRole('button').first()).toBeFocused()
+    expect(
+      await sheet
+        .locator('.qt-modal__panel')
+        .evaluate((panel) => panel.getAnimations().length),
+      'still sliding'
+    ).toBeGreaterThan(0)
+    const { frames, ...far } = await seen
+    expect(frames).toBeGreaterThan(5)
+    expect(far, 'px from its place, and px the page moved').toEqual({
+      off: 0,
+      page: 0,
+    })
+  })
+
 test('a sheet drags down to dismiss with a finger', async ({ page }, info) => {
   test.skip(
     info.project.name !== 'chromium-390',

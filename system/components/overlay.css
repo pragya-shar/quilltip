@@ -27,8 +27,10 @@
     border: 0;
     background: transparent;
     color: var(--qt-ink);
-    overflow: hidden;
-    overscroll-behavior: contain;
+    /* Not hidden: a hidden overflow still scrolls to what takes focus, and
+     * the title takes it while the sheet is drawn below the screen, so the
+     * sheet would come in too high and drop back. */
+    overflow: clip;
   }
   .qt-modal:not([open]) {
     display: none;
