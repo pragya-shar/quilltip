@@ -1713,19 +1713,20 @@ export function TipBar({
             priceRefused
           )
         : null}
-      {offSaid || endSaid ? (
-        // Why tipping is off here for now (a stop, or the price pause): its
-        // own row above the first row, with a line chosen or not, so the
-        // dock changes height only when tipping goes off or comes back. An
-        // earlier tip's end stands in it too.
-        <p
-          id={offId}
-          className="qt-read__off"
-          data-row={offSaid ? 'stopped' : 'earlier-end'}
-        >
-          {offSaid || endSaid}
-        </p>
-      ) : null}
+      {/* Why tipping is off here for now (a stop, or the price pause): its
+          own row above the first row, with a line chosen or not, so the
+          dock changes height only when tipping goes off or comes back. An
+          earlier tip's end stands in it too. */}
+      {offSaid || endSaid
+        ? ways?.offRow({
+            id: offId,
+            off: offSaid,
+            end: endSaid,
+            figure: pauseWords?.figure,
+            onRead: () => setSaid(''),
+            onEndRead: live?.onHeldEndRead,
+          })
+        : null}
       {receipt ? (
         <Receipt.Part
           receipt={receipt}

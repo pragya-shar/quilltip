@@ -4,8 +4,9 @@ import './firstTipNote.css'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { TipControl } from '@/system/components/TipControl'
 import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
-import { firstTipNotSentElsewhere } from '@/shell/firstTipWords'
+import { firstTipNotSentElsewhere, firstTipTitle } from '@/shell/firstTipWords'
 import { firstTip } from '@/shell/firstTip'
+import { KeepReading } from './KeepReading'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -111,14 +112,29 @@ export default function FirstTipView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [part, endId, phase, lineAt, current])
 
-  if (part === 'note')
-    return current && !current.over ? (
-      <div className="qt-read__peek">
-        <span className="qt-read__peek-words" data-wraps="">
-          {words}
-        </span>
-      </div>
-    ) : null
+  if (part === 'note') {
+    if (!current || current.over) return null
+    // The other article's title, where the sentence has it: left out whole
+    // in a bar with no room for it (firstTipNote.css).
+    const title = !here && firstTipTitle(ended?.about?.title ?? null)
+    const named = title ? ` for “${title}”` : ''
+    const [before, after] = named ? words.split(named) : [words]
+    return (
+      <>
+        {/* Read by focus, it is not said by the status too. */}
+        <div className="qt-read__peek" onFocus={() => onSaid('')}>
+          <span className="qt-read__peek-words" data-wraps="">
+            {before}
+            {named ? (
+              <span className="qt-read__peek-title">{named}</span>
+            ) : null}
+            {after}
+          </span>
+        </div>
+        <KeepReading onPress={() => setSeen({ ...current, over: true })} />
+      </>
+    )
+  }
 
   if (newcomer.phase !== 'opening' && newcomer.phase !== 'ready') return null
   return (

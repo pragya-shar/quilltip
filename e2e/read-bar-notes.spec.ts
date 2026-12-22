@@ -1,0 +1,489 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { highFeeWords } from '../lib/payments/highFee'
+import {
+  PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_WORDS,
+} from '../lib/payments/pricePause'
+import { PROFILE_NAME_MAX_LENGTH } from '../lib/profile/profileRules'
+import {
+  NOT_COMPLETED,
+  TIP_FINAL_REFUSAL_SHORT,
+  TIP_FINAL_REFUSAL_WORDS,
+  TIP_UNCONFIRMED_WORDS,
+} from '../system/money/tip'
+import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'
+import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
+
+// Every sentence the tip bar can say, at large text on a phone, in both
+// fonts: the pinned bar takes at most half of the screen, the sentence is
+// whole, its way on is in view, and the article does not move. A sentence
+// that would need more has the bar to itself (`data-tight`,
+// shell/dockMeasure.ts), with its way on. The article is built with Tip from
+// wallet and the first-tip path on (wallet-tip.config.ts), its wallet and
+// server emulated. The cases set their own screen, so they run in one
+// project of each engine.
+
+/** The article's video player: never reached from the suite. */
+const VIDEO_HOST = /^https:\/\/www\.youtube-nocookie\.com\//
+
+let run = 0
+async function open(page: Page, query = '') {
+  await page.route(VIDEO_HOST, (route) => route.abort())
+  const { project, testId } = test.info()
+  await page.goto(
+    `${ARTICLE_PATH}?run=${project.name}-${testId}-${Date.now()}-${run++}${query}`
+  )
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  // Placed and measured (shell/dockMeasure.ts).
+  await expect(page.locator('html[data-docked]')).toBeAttached()
+  await stillBox(page, dock(page))
+}
+
+type Screen = { width: number; height: number; text: number }
+/** The browser's text size before the bar is placed, as a reader sets it. */
+async function onA(page: Page, { width, height, text }: Screen, wide = false) {
+  await page.setViewportSize({ width, height })
+  await page.addInitScript((text) => {
+    addEventListener('DOMContentLoaded', () => {
+      document.documentElement.style.fontSize = `${text}%`
+    })
+  }, text)
+  if (wide) await wideFromTheStart(page)
+}
+
+const dock = (page: Page) => page.locator('.qt-read__dock')
+const inBar = (page: Page, name: RegExp) =>
+  dock(page).getByRole('button', { name })
+const tipButton = (page: Page) =>
+  dock(page)
+    .locator('.qt-read__control .qt-tip__button')
+    .filter({ visible: true })
+const fromWallet = (page: Page) =>
+  page.locator('[data-wallet-tip-action]').filter({ visible: true }).first()
+const status = (page: Page) => dock(page).locator('.qt-read__said')
+const note = (page: Page) =>
+  dock(page)
+    .locator('.qt-read__peek, .qt-read__off > p, .qt-tip__note')
+    .filter({ visible: true })
+
+/** The sentences a reader sees on the bar now, each on one line. */
+const sentences = async (page: Page) =>
+  (await note(page).allInnerTexts()).map((text) =>
+    text.replace(/\s+/g, ' ').trim()
+  )
+/** The words of a sentence that are cut or broken. A name may end a line
+ * after its hyphen. */
+const notWholeHere = async (sentence: Locator) =>
+  (await unreadableWords(sentence)).filter(
+    (word) => !/^\p{L}+-\p{L}+ \(broken\)$/u.test(word)
+  )
+
+/** What the fixture page offers a case (e2e/fixtures/read/page.tsx). */
+type FixturePage = {
+  recent: { end(state: 'accepted' | 'failed'): void }
+  endFirstTip(where: 'here' | 'elsewhere', writer?: string): void
+  __walletTip: { next: string; approvals: number; connects: number }
+}
+const earlierTipEnds = (page: Page, how: 'accepted' | 'failed') =>
+  page.evaluate(
+    (how) => (window as unknown as FixturePage).recent.end(how),
+    how
+  )
+const walletNext = (page: Page, next: 'decline' | 'fee') =>
+  page.evaluate((next) => {
+    ;(window as unknown as FixturePage).__walletTip = {
+      next,
+      approvals: 0,
+      connects: 0,
+    }
+  }, next)
+
+/** As long as a name may be (PROFILE_NAME_MAX_LENGTH), with parts no line
+ * of a small phone at 200% text holds. */
+const LONGEST_NAME = 'Aleksandra Wiśniewska-Kowalczyk Montgomery-Fitzger'
+const HIGH_FEE = highFeeWords('this tip', '334912345')
+const KEEP_READING = /^Keep reading$/
+const BALANCE = /Open balance$/
+const WALLET = /from wallet$/
+
+type Note = {
+  /** When the bar says it. */
+  when: string
+  query: string
+  reach?: (page: Page) => Promise<void>
+  says: string | RegExp
+  /** What the reader can do next. An end over the usual bar has that bar's
+   * own controls; with the bar to itself it has Keep reading. */
+  ways: RegExp[] | 'an end'
+}
+const press = (page: Page) => tap(page, tipButton(page))
+const pressWallet = (page: Page) => tap(page, fromWallet(page))
+const NOTES: Note[] = [
+  {
+    when: 'a first tip for another article was not sent, with the longest name',
+    query: `&firstTipEnd=elsewhere&endWriter=${encodeURIComponent(LONGEST_NAME)}`,
+    // The title is left out whole in a bar with no room for it.
+    says: new RegExp(
+      `^Your account is ready\\. Your first tip of \\$10\\.25 to ${LONGEST_NAME}( for “Notes from the Northwind harbour”)? was not sent\\.$`
+    ),
+    ways: 'an end',
+  },
+  {
+    when: 'a first tip here was not sent',
+    query: '&firstTipEnd=here',
+    says: 'Your account is ready. The tip was not sent.',
+    ways: 'an end',
+  },
+  {
+    when: 'an earlier tip did not complete',
+    query: '&recent=pending',
+    reach: (page) => earlierTipEnds(page, 'failed'),
+    says: NOT_COMPLETED.earlier,
+    ways: 'an end',
+  },
+  {
+    when: 'an earlier tip was sent',
+    query: '&recent=pending',
+    reach: (page) => earlierTipEnds(page, 'accepted'),
+    says: 'Your earlier tip was sent.',
+    ways: 'an end',
+  },
+  {
+    when: 'the price pause, found on load',
+    query: '&pay=price-paused',
+    says: new RegExp(`^${PRICE_PAUSE_WORDS}`),
+    ways: [BALANCE, WALLET],
+  },
+  {
+    when: 'the price pause, at a press',
+    query: '&pay=price-at-press',
+    reach: press,
+    says: PRICE_PAUSE_AT_PRESS,
+    ways: [BALANCE, WALLET],
+  },
+  {
+    when: 'tips are not working here, at a press',
+    query: '&pay=failed-final',
+    reach: press,
+    says: TIP_FINAL_REFUSAL_WORDS,
+    ways: [KEEP_READING, WALLET],
+  },
+  {
+    when: 'tips are not working here, after Keep reading',
+    query: '&pay=failed-final',
+    reach: async (page) => {
+      await press(page)
+      // A button that now means another action holds presses for 500 ms.
+      await expect(inBar(page, KEEP_READING)).toBeVisible()
+      await page.waitForTimeout(600)
+      await tap(page, inBar(page, KEEP_READING))
+    },
+    says: TIP_FINAL_REFUSAL_SHORT,
+    ways: [BALANCE, WALLET],
+  },
+  {
+    when: 'a tip was refused',
+    query: '&pay=failed',
+    reach: press,
+    says: /You were not charged\.$/,
+    ways: [WALLET],
+  },
+  {
+    when: 'a tip was not confirmed',
+    query: '&pay=unconfirmed',
+    reach: press,
+    says: TIP_UNCONFIRMED_WORDS,
+    ways: [],
+  },
+  {
+    when: 'a wallet tip was declined',
+    query: '',
+    reach: async (page) => {
+      await walletNext(page, 'decline')
+      await pressWallet(page)
+    },
+    says: 'You cancelled in your wallet. Nothing was sent.',
+    ways: [/^Try again$/],
+  },
+  {
+    when: 'the network fee is far above normal',
+    query: '',
+    reach: async (page) => {
+      await walletNext(page, 'fee')
+      await pressWallet(page)
+    },
+    says: HIGH_FEE,
+    ways: [KEEP_READING],
+  },
+  {
+    when: 'the network fee is far above normal, in the price pause',
+    query: '&pay=price-paused',
+    reach: async (page) => {
+      await walletNext(page, 'fee')
+      await pressWallet(page)
+    },
+    says: HIGH_FEE,
+    ways: [KEEP_READING],
+  },
+]
+
+/** The pinned bar over the article: its height, and what it hides. */
+const bar = (page: Page) =>
+  dock(page).evaluate((el: HTMLElement) => ({
+    pinned: !el.hasAttribute('data-in-flow'),
+    overHalf: Math.max(0, el.offsetHeight - innerHeight / 2),
+    under: el.scrollHeight - el.clientHeight,
+    wider: el.scrollWidth - el.clientWidth,
+    pageWider: document.documentElement.scrollWidth - innerWidth,
+  }))
+const HOLDS = { pinned: true, overHalf: 0, under: 0, wider: 0, pageWider: 0 }
+
+/** Where the reader is: the page's scroll, and a line of the article. */
+const place = (page: Page) =>
+  page.evaluate((needle) => {
+    const line = [...document.querySelectorAll('#read-body p')].find((p) =>
+      p.textContent?.includes(needle)
+    )!
+    return { scrolled: scrollY, line: line.getBoundingClientRect().top }
+  }, LINES.pesos)
+
+/** `part` is whole in the bar, and a tap anywhere on it is its own. */
+const inView = (part: Locator) =>
+  part.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const bar = el.closest('.qt-read__dock')!.getBoundingClientRect()
+    const own = [0.1, 0.3, 0.5, 0.7, 0.9].every((across) =>
+      [3, box.height / 2, box.height - 3].every((down) => {
+        const x = box.left + box.width * across
+        const at = document.elementFromPoint(x, box.top + down)
+        return !!at && (el.contains(at) || at.contains(el))
+      })
+    )
+    return {
+      own,
+      whole:
+        box.top >= bar.top - 0.5 &&
+        box.bottom <= Math.min(bar.bottom, innerHeight) + 0.5 &&
+        box.left >= -0.5 &&
+        box.right <= innerWidth + 0.5,
+    }
+  })
+const IN_VIEW = { own: true, whole: true }
+
+const SCREENS: Screen[] = [
+  { width: 320, height: 568, text: 200 },
+  { width: 390, height: 664, text: 200 },
+  // On its side.
+  { width: 844, height: 390, text: 200 },
+]
+
+test('the longest name of the cases is as long as a name may be', () => {
+  expect(LONGEST_NAME).toHaveLength(PROFILE_NAME_MAX_LENGTH)
+})
+
+for (const [font, wide] of FONTS)
+  for (const { when, query, reach, says, ways } of NOTES)
+    test(`${when}, in ${font}: the bar takes at most half of the screen, and the sentence and its way on are whole`, async ({
+      page,
+    }) => {
+      if (wide) await wideFromTheStart(page)
+      for (const screen of SCREENS)
+        await test.step(`${screen.width} by ${screen.height}, ${screen.text}%`, async () => {
+          await onA(page, screen)
+          await open(page, `&wallet=connected${query}`)
+          await expect(page.locator('html')).toHaveCSS('font-size', '32px')
+          if (wide) await setInAWideFont(page)
+          await expect.poll(() => bar(page)).toEqual(HOLDS)
+          const before = await place(page)
+          await reach?.(page)
+          await expect
+            .poll(() => sentences(page))
+            .toContainEqual(
+              typeof says === 'string' ? says : expect.stringMatching(says)
+            )
+          await stillBox(page, dock(page))
+          await expect.poll(() => bar(page)).toEqual(HOLDS)
+          for (const sentence of await note(page).all()) {
+            expect(await notWholeHere(sentence)).toEqual([])
+            expect((await inView(sentence)).whole).toBe(true)
+          }
+          const alone = await dock(page).getAttribute('data-tight')
+          for (const way of ways !== 'an end'
+            ? ways
+            : alone === null
+              ? [BALANCE, WALLET]
+              : [KEEP_READING]) {
+            await expect(inBar(page, way)).toBeVisible()
+            expect(await inView(inBar(page, way)), String(way)).toEqual(IN_VIEW)
+          }
+          expect(await place(page)).toEqual(before)
+        })
+    })
+
+test('a line chosen, at 200% text: a pause said at the press leaves the line in view, with Keep, Share and Tip from wallet', async ({
+  page,
+}) => {
+  await onA(page, SCREENS[0]!, true)
+  await open(page, '&wallet=connected&pay=price-at-press')
+  await setInAWideFont(page)
+  await tapLine(page, LINES.pesos)
+  const before = await place(page)
+  await press(page)
+  await expect(note(page)).toHaveText(PRICE_PAUSE_AT_PRESS)
+  await stillBox(page, dock(page))
+  await expect.poll(() => bar(page)).toEqual(HOLDS)
+  for (const way of [BALANCE, /^Keep/, /^Share/, WALLET])
+    expect(await inView(inBar(page, way)), String(way)).toEqual(IN_VIEW)
+  expect(await place(page)).toEqual(before)
+  const line = (await page
+    .locator('mark.qt-mark[data-state="chosen"]')
+    .first()
+    .boundingBox())!
+  expect(line.y + line.height).toBeLessThanOrEqual(
+    (await dock(page).boundingBox())!.y
+  )
+})
+
+// The keyboard and a screen reader: a small phone at 200% text, where the
+// sentence has the bar to itself.
+
+/** Tab, with WebKit's option that includes buttons (as Safari's setting). */
+const nextStop = (page: Page) =>
+  page.keyboard.press(
+    page.context().browser()?.browserType().name() === 'webkit'
+      ? 'Alt+Tab'
+      : 'Tab'
+  )
+/** Every text the bar's status is given from here on. */
+const listen = (page: Page) =>
+  status(page).evaluate((el) => {
+    const said: string[] = []
+    Object.assign(window, { barSaid: said })
+    new MutationObserver(() => {
+      if (el.textContent) said.push(el.textContent)
+    }).observe(el, { childList: true, characterData: true, subtree: true })
+  })
+const said = (page: Page) =>
+  page.evaluate(() => (window as unknown as { barSaid: string[] }).barSaid)
+
+test('a pause said at a press by keyboard: focus is on the sentence, and the way to the balance and Tip from wallet are the next stops', async ({
+  page,
+}) => {
+  await onA(page, SCREENS[0]!)
+  await open(page, '&wallet=connected&pay=price-at-press')
+  await tipButton(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(note(page)).toHaveText(PRICE_PAUSE_AT_PRESS)
+  await expect(note(page)).toBeFocused()
+  // Focus reads it: the status says it no more.
+  await expect(status(page)).toBeEmpty()
+  await nextStop(page)
+  await expect(inBar(page, BALANCE)).toBeFocused()
+  await nextStop(page)
+  await expect(inBar(page, WALLET)).toBeFocused()
+  expect(await page.evaluate(() => scrollY)).toBe(0)
+  // The balance the bar no longer draws is one press away, and focus comes
+  // back to where it was opened.
+  await inBar(page, BALANCE).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(inBar(page, BALANCE)).toBeFocused()
+})
+
+test('a sentence that comes while the reader reads takes no focus and moves no line; Keep reading brings the usual bar back with no request and says nothing more', async ({
+  page,
+}) => {
+  await onA(page, SCREENS[0]!)
+  await open(page, '&wallet=connected&recent=pending')
+  await expect(inBar(page, /^Checking this tip/)).toBeVisible()
+  await page
+    .locator('#read-body p')
+    .filter({ hasText: LINES.pesos })
+    .evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  const before = await place(page)
+  await listen(page)
+  await earlierTipEnds(page, 'failed')
+  await expect(note(page)).toHaveText(NOT_COMPLETED.earlier)
+  await stillBox(page, dock(page))
+  expect(await place(page)).toEqual(before)
+  await expect(page.locator('body')).toBeFocused()
+  expect(await said(page)).toEqual([NOT_COMPLETED.earlier])
+
+  const requests: string[] = []
+  page.on('request', (request) => requests.push(request.url()))
+  await tap(page, inBar(page, KEEP_READING))
+  await expect(note(page)).toHaveCount(0)
+  await expect(tipButton(page)).toBeFocused()
+  await expect(inBar(page, BALANCE)).toBeVisible()
+  await stillBox(page, dock(page))
+  expect(await place(page)).toEqual(before)
+  expect(await said(page)).toEqual([NOT_COMPLETED.earlier])
+  expect(requests).toEqual([])
+})
+
+test('a first tip’s end: Keep reading brings the usual bar back, with focus on its button', async ({
+  page,
+}) => {
+  await onA(page, SCREENS[0]!)
+  await open(page, '&wallet=connected&firstTipEnd=here')
+  await listen(page)
+  const requests: string[] = []
+  page.on('request', (request) => requests.push(request.url()))
+  await inBar(page, KEEP_READING).focus()
+  await page.keyboard.press('Enter')
+  await expect(note(page)).toHaveCount(0)
+  await expect(tipButton(page)).toBeFocused()
+  await expect(inBar(page, BALANCE)).toBeVisible()
+  expect(await said(page)).toEqual([])
+  expect(requests).toEqual([])
+})
+
+test('the text size back at 100%: the sentence stands over the usual bar, with no Keep reading', async ({
+  page,
+}) => {
+  await onA(page, SCREENS[0]!)
+  await open(page, '&wallet=connected&firstTipEnd=here')
+  await expect(inBar(page, KEEP_READING)).toBeVisible()
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '100%'
+  })
+  await expect(tipButton(page)).toBeVisible()
+  await expect(inBar(page, KEEP_READING)).toBeHidden()
+  await expect(note(page)).toHaveText(
+    'Your account is ready. The tip was not sent.'
+  )
+  await expect.poll(() => bar(page)).toEqual(HOLDS)
+})
+
+test('a sentence too long for half of a very low screen: the bar stops at half, the arrow keys scroll it, and its way on is the next stop', async ({
+  page,
+}) => {
+  await onA(page, { width: 699, height: 234, text: 100 }, true)
+  await open(page, '&wallet=connected')
+  await setInAWideFont(page)
+  await walletNext(page, 'fee')
+  await fromWallet(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(note(page)).toHaveText(HIGH_FEE)
+  await expect(note(page)).toBeFocused()
+  await stillBox(page, dock(page))
+  const { overHalf, under, pinned } = await bar(page)
+  expect({ overHalf, pinned }).toEqual({ overHalf: 0, pinned: true })
+  // The case is a real one only while the sentence does not fit.
+  expect(under).toBeGreaterThan(0)
+  const scrolled = () => dock(page).evaluate((el) => el.scrollTop)
+  const from = await scrolled()
+  await page.keyboard.press(from > 0 ? 'ArrowUp' : 'ArrowDown')
+  await expect.poll(scrolled).not.toBe(from)
+  expect(await page.evaluate(() => scrollY)).toBe(0)
+  await nextStop(page)
+  await expect(inBar(page, KEEP_READING)).toBeFocused()
+  await expect.poll(() => inView(inBar(page, KEEP_READING))).toEqual(IN_VIEW)
+  expect(await page.evaluate(() => scrollY)).toBe(0)
+})

@@ -141,6 +141,8 @@ export type LiveTipValue = {
    * not ended here, or its end is not known.
    */
   heldEnd?: string | null
+  /** The reader moved on from it. */
+  onHeldEndRead?: () => void
   /**
    * The lines this reader has paid for on this article (accepted or
    * settled tips), for the marks of a later visit. Undefined until the
@@ -263,15 +265,17 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     line: target.kind === 'passage' ? target.passage : null,
     amountCents: tip.amount?.cents ?? null,
   }
+  const holdTrack = useHeldChoice({
+    recent,
+    choice,
+    idle: tip.state.phase === 'idle',
+    session,
+    own: usedByThisPage,
+    shown: sentByThisPage,
+  })
+  const onHeldEndRead = holdTrack.endRead
   const held = heldShown(
-    useHeldChoice({
-      recent,
-      choice,
-      idle: tip.state.phase === 'idle',
-      session,
-      own: usedByThisPage,
-      shown: sentByThisPage,
-    }),
+    holdTrack,
     tip.amount ? sentWords(short(tip.amount), article.writer.firstName) : null
   )
   const { face: heldFace, said: heldSaid, end: heldEnd } = held
@@ -387,6 +391,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       earlier: earlierWords,
       heldChoice,
       heldEnd,
+      onHeldEndRead,
       tippedLines,
       sent: (amount, writer) => sentWords(short(amount), writer),
       ways: heldWays,
@@ -408,6 +413,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     article.writer.firstName,
     heldChoice,
     heldEnd,
+    onHeldEndRead,
     refusedForOwn,
     tippedLines,
   ])

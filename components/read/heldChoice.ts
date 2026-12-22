@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   PAID,
   pendingForChoice,
@@ -190,9 +190,12 @@ export function followHold(track: HoldTrack, input: HoldInput): HoldTrack {
 /**
  * The hold of the present choice and how it ended, followed in the render
  * itself: a change in the answer changes the button in the same render,
- * with no wait on a clock. Only Sent's face ends by time.
+ * with no wait on a clock. Only Sent's face ends by time. `endRead`: the
+ * reader moved on from the end (Keep reading), which then says no more.
  */
-export function useHeldChoice(input: HoldInput): HoldTrack {
+export function useHeldChoice(
+  input: HoldInput
+): HoldTrack & { endRead: () => void } {
   const [track, setTrack] = useState(NO_HOLD)
   const next = followHold(track, input)
   if (next !== track) setTrack(next)
@@ -208,7 +211,11 @@ export function useHeldChoice(input: HoldInput): HoldTrack {
     )
     return () => clearTimeout(over)
   }, [end])
-  return next
+  const endRead = useCallback(
+    () => setTrack((now) => (now.end ? { ...now, end: null } : now)),
+    []
+  )
+  return { ...next, endRead }
 }
 
 /**

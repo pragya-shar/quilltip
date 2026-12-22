@@ -9,6 +9,7 @@ import type { DockAddMoney } from '@/lib/pocket/addMoneyWay'
 import { REFILL_LABEL } from '@/lib/pocket/practiceRefill'
 import type { BalanceView, Money } from '@/hooks/read/payments'
 import { amountWithin } from './amountWithin'
+import { KeepReading } from './KeepReading'
 import type { ChosenLine } from './LineEngine'
 import type { LiveTipValue } from './LiveTip'
 import type { IslandArticle } from './readModel'
@@ -62,6 +63,54 @@ function offSaid(
   if (stopped) return TIP_FINAL_REFUSAL_SHORT
   const said = pauseMet ? words?.atPress : paused ? words?.before : null
   return said && figure ? `${said} ${words!.figure}` : (said ?? null)
+}
+
+/**
+ * The row over the bar's first row: why tipping is off here (`offSaid`), or
+ * how an earlier tip for this choice ended. With the bar to itself
+ * (read.css) an end has its own way on, and the balance figure leaves with
+ * the words about it: the way to the balance is then at the sentence's end.
+ * Read by focus (`onRead`), the sentence is not said by the status too.
+ */
+function offRow({
+  id,
+  off,
+  end,
+  figure,
+  onRead,
+  onEndRead,
+}: {
+  id: string
+  off: string | null
+  end: string | null
+  figure: string | undefined
+  onRead: () => void
+  onEndRead: (() => void) | undefined
+}) {
+  const cut = off && figure && off.endsWith(figure) ? off.length : null
+  return (
+    <>
+      <div className="qt-read__off">
+        <p id={id} data-row={off ? 'stopped' : 'earlier-end'} onFocus={onRead}>
+          {cut ? off!.slice(0, cut - figure!.length) : off || end}
+          {cut ? <span className="qt-read__off-figure">{figure}</span> : null}
+        </p>
+        {off ? (
+          <span className="qt-read__off-way">
+            {' '}
+            <button
+              type="button"
+              className="qt-read__note-act"
+              onClick={() => sheetStack.open('pocket')}
+            >
+              Open balance
+            </button>
+          </span>
+        ) : null}
+      </div>
+      {!off && onEndRead ? <KeepReading onPress={onEndRead} /> : null}
+    </>
+  )
 }
 
 /** The choices for a browser that cannot hold a protected key. */
@@ -241,6 +290,7 @@ function funds({
 export const heldWays = {
   amountWithin,
   offSaid,
+  offRow,
   openAddMoney,
   openQuickTips,
   openNoKeyChoices,

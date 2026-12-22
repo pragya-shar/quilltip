@@ -36,7 +36,8 @@ export const suites: readonly FixtureSuite[] = [
     // it, then Sent; a declined approval that sends nothing; the tip kept
     // across a reload; the phone's wallets and help, with and without
     // WalletConnect. An emulated wallet and server, at 390 and 320 with
-    // touch. It runs in the surfaces shard.
+    // touch. With it, every sentence the bar can say, at large text
+    // (e2e/read-bar-notes.spec.ts). It runs in the surfaces shard.
     name: 'read-wallet-tip',
     server: 'e2e/fixtures/read/server.mjs',
     port: 4223,

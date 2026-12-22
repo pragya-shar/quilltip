@@ -1,3 +1,4 @@
+import { canTakeFocus } from '@/system/focusRescue'
 import { inputModality } from '@/system/inputModality'
 import { firstTipUnderWay, firstTipState } from './firstTipState'
 
@@ -102,6 +103,11 @@ const HEAD_END = ':scope > .qt-read__dock-row'
  * a wallet tip under way or its choices after it ended. In a capped dock a
  * new one is scrolled into the dock's view, never the page's. */
 const SAYS = `${IN_FLIGHT}, ${ENDED}, [data-said], .qt-read__off, .qt-tip__note, [data-wallet-tip-action]:not([data-wallet-tip-action="idle"], [data-quiet])`
+
+/** A note in the bar that can ask for more room than the bar may take: a
+ * first tip's end (FirstTipView), why tipping is off or how an earlier tip
+ * ended (heldWays), a reason over the button (TipControl). */
+const NOTES = ':scope > .qt-read__peek, :scope > .qt-read__off, .qt-tip__note'
 
 /**
  * The dock's lift (shell/Dock.tsx): how far the docked bar's top edge is
@@ -230,6 +236,44 @@ export function measureDock(
     !!document.activeElement?.matches(FIELDS) ||
     firstTipUnderWay() ||
     !!node.querySelector(IN_FLIGHT)
+  // A note never takes the pinned bar over half of the small viewport: past
+  // that it has the bar to itself, with its way on (`data-tight`, read.css).
+  // Measured in the usual form each time, so the form never feeds back into
+  // its own decision. A bar in the page's flow keeps its usual form there.
+  // Should a note be taller than that by itself, the bar is capped and
+  // scrolls inside: it stays where the reader is with it.
+  let noteCap = false
+  const fit = () => {
+    if (!sticky || !small) return
+    const note = [...node.querySelectorAll<HTMLElement>(NOTES)].find(
+      (part) => part.getClientRects().length > 0
+    )
+    // The bar holds still from a tap to its result.
+    if (note && node.querySelector(IN_FLIGHT)) return
+    const cap = node.getAttribute('data-capped')
+    const active = document.activeElement
+    node.removeAttribute('data-tight')
+    if (cap !== null) node.removeAttribute('data-capped')
+    const half = small * IN_FLOW_ABOVE
+    const usual = note ? node.offsetHeight : 0
+    // Is the bar pinned without the note?
+    const pinned =
+      decided && !newView
+        ? !node.hasAttribute('data-in-flow')
+        : !!note && usual - note.offsetHeight <= half
+    const tight = usual > half && pinned
+    node.toggleAttribute('data-tight', tight)
+    const over = tight && node.offsetHeight > half
+    if (cap !== null) node.setAttribute('data-capped', cap)
+    if (over || noteCap) capped(over ? Math.floor(half) : 0)
+    noteCap = over
+    // Focus that was on a row the note took goes to the note, to be read;
+    // its way on is the next stop. Focus anywhere else stays.
+    if (!tight || !node.contains(active) || canTakeFocus(active)) return
+    const sentence = note!.querySelector('p') ?? note!
+    sentence.tabIndex = -1
+    sentence.focus({ preventScroll: true })
+  }
   const place = () => {
     if (!sticky) return
     if (!small || stillHeld() || (decided && !newView && holds())) {
@@ -241,6 +285,7 @@ export function measureDock(
     kindOwed = false
     decided = true
     newView = false
+    if (node.hasAttribute('data-tight')) return inFlow(false)
     const over = receiptOverCap()
     const { open, head, rests: measuredRests } = pinnedHeight()
     const rests = measuredRests || over
@@ -396,6 +441,7 @@ export function measureDock(
   }
   // A hold that ends: the decision it held.
   const holdEnded = () => {
+    fit()
     if (owed) resized()
     else keepDrawn(true)
   }
@@ -412,6 +458,7 @@ export function measureDock(
   }
   const resized = () => {
     const seen = node.hasAttribute('data-capped')
+    fit()
     place()
     keepDrawn(seen)
     report()
@@ -525,6 +572,7 @@ export function measureDock(
     clearTimeout(left)
     clearTimeout(quiet)
     if (sticky) inFlow(false)
+    node.removeAttribute('data-tight')
     capped(0)
     root.removeAttribute('data-docked')
     root.style.removeProperty('--qt-dock-h')
