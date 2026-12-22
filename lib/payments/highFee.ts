@@ -47,6 +47,19 @@ export function highFeeDetail(
 }
 
 /**
+ * Taking money out goes on at any fee, so the review says it and the reader
+ * decides. `what`: "for this withdrawal", "to start this withdrawal" and so
+ * on. `wait`: what stays as it is if the reader waits.
+ */
+export function highFeeChoice(
+  what: string,
+  stroops: string,
+  wait: string
+): string {
+  return `The ${NETWORK} fee ${what} is ${feeAmount(stroops)} right now, far above normal. ${wait}`
+}
+
+/**
  * Turning off quick tips for a device when the network fee is far above
  * normal: Quilltip has already turned the key off, the network has not.
  * `this`: only where the page knows that this browser holds the key.

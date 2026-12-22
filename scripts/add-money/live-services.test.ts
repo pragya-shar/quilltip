@@ -124,6 +124,10 @@ function harness(
     hash?: string
     /** The simulation refuses the call, with this error text. */
     simulation?: string
+    /** The network has no account for the reader's address. */
+    noAccount?: boolean
+    /** What the wallet can spend, in stroops; null when it is not read. */
+    spendable?: string | null
     /** What the network shows of a withdrawal as the request is built. */
     wait?: Awaited<ReturnType<LiveDeps['withdrawalWait']>>
     /** What the check at the press answers; a function decides per call. */
@@ -185,6 +189,7 @@ function harness(
     }),
     assemble: async () => {
       if (o.simulation !== undefined) throw new SimulationRefused(o.simulation)
+      if (o.noAccount) throw new Error(`Account not found: ${READER}`)
       if (o.silent === 'node') throw new TypeError('Failed to fetch')
       return {
         xdr: 'UNSIGNED',
@@ -213,6 +218,7 @@ function harness(
       return o.returned ?? null
     },
     facts: async () => ({ spendable: null, limits: null }),
+    spendable: vi.fn(async () => o.spendable ?? null),
     wallet: {
       getConnection: () =>
         o.connected === null
@@ -248,6 +254,11 @@ function harness(
     scope,
   }
 }
+
+/** One stroop above what adding money may cost. */
+const HIGH = (FEE_CEILING_STROOPS + BigInt(1)).toString()
+/** A started withdrawal that has unlocked. */
+const UNLOCKED = { currentLedger: 2_000, withdrawUnlockLedger: 2_000 }
 
 const addWithKey = {
   kind: 'add' as const,
@@ -286,6 +297,36 @@ describe('the live services build only what the review shows', () => {
     )
     const ok = harness({ fee: FEE_CEILING_STROOPS.toString() })
     expect(await code(ok.services.prepare(addWithKey, READER))).toBe('no error')
+  })
+
+  it('stops above the ceiling for every request that adds money or changes a key', async () => {
+    const h = harness({ fee: HIGH })
+    for (const op of [
+      addWithKey,
+      { ...addWithKey, withQuickTips: false },
+      { kind: 'quick-tips' as const, balance: String(80 * XLM), priceUsd: 0.1 },
+      { kind: 'turn-off' as const, keyId: 4 },
+    ])
+      expect(await code(h.services.prepare(op, READER)), op.kind).toBe(
+        'fee-too-high'
+      )
+    // The wallet's own money is read for a withdrawal's fee only.
+    expect(h.deps.spendable).not.toHaveBeenCalled()
+  })
+
+  it('stops on a fee that cannot be read, whatever the request', async () => {
+    for (const fee of ['', ' ', '1.5', '-1', '0x10', 'NaN', '1e7'])
+      for (const op of [
+        addWithKey,
+        { kind: 'withdraw' as const },
+        { kind: 'withdraw-start' as const },
+      ]) {
+        const h = harness({ fee, context: UNLOCKED })
+        expect(
+          await code(h.services.prepare(op, READER)),
+          `${op.kind} at "${fee}"`
+        ).toBe('fee-unread')
+      }
   })
 
   it('registers a key held here, and never a key a request was sent for', async () => {
@@ -530,6 +571,43 @@ describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
     })
   })
 
+  it('goes on at any fee, and hands the review the whole fee', async () => {
+    for (const fee of [HIGH, '75162114', '1000000000']) {
+      const h = harness({ context: unlocked, fee })
+      const prepared = await h.services.prepare(withdraw, READER)
+      expect(prepared.fee).toEqual({ stroops: fee, paidBy: 'wallet' })
+      expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+      await h.services.submit(
+        await h.services.approve(prepared, READER),
+        prepared
+      )
+      expect(h.sent).toEqual(['SIGNED'])
+    }
+  })
+
+  it('stops before the wallet when it cannot pay the fee, and only then', async () => {
+    const fee = '75162114'
+    const short = harness({ context: unlocked, fee, spendable: '75162113' })
+    const error = await short.services.prepare(withdraw, READER).catch((e) => e)
+    expect((error as StepError).failure).toEqual({
+      kind: 'fee-short',
+      feeStroops: fee,
+      spendable: '75162113',
+    })
+    expect(short.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    // The whole fee is there, or what is there could not be read.
+    for (const spendable of [fee, null]) {
+      const h = harness({ context: unlocked, fee, spendable })
+      expect((await h.services.prepare(withdraw, READER)).fee.stroops).toBe(fee)
+    }
+  })
+
+  it('says a wallet the network does not have cannot pay the fee, never that the network was not reached', async () => {
+    const h = harness({ context: unlocked, noAccount: true })
+    const error = await h.services.prepare(withdraw, READER).catch((e) => e)
+    expect((error as StepError).failure).toEqual({ kind: 'no-account' })
+  })
+
   it('refuses another account before the wallet signs', async () => {
     const h = harness({ context: unlocked, connected: STRANGER })
     const prepared = await h.services.prepare(withdraw, READER)
@@ -564,6 +642,31 @@ describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
 
 describe('the start of the reader’s balance withdrawal (Tab.withdraw_start)', () => {
   const start = { kind: 'withdraw-start' as const }
+
+  it('goes on at any fee, and hands the review the whole fee', async () => {
+    for (const fee of [HIGH, '75162114', '1000000000']) {
+      const h = harness({ fee })
+      const prepared = await h.services.prepare(start, READER)
+      expect(prepared.fee).toEqual({ stroops: fee, paidBy: 'wallet' })
+      expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+      await h.services.submit(
+        await h.services.approve(prepared, READER),
+        prepared
+      )
+      expect(h.sent).toEqual(['SIGNED'])
+    }
+  })
+
+  it('stops before the wallet when it cannot pay the fee', async () => {
+    const h = harness({ fee: '953987', spendable: '953986' })
+    const error = await h.services.prepare(start, READER).catch((e) => e)
+    expect((error as StepError).failure).toEqual({
+      kind: 'fee-short',
+      feeStroops: '953987',
+      spendable: '953986',
+    })
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+  })
 
   it('reads the server’s balance again, then builds Tab.withdraw_start with no key and nothing deposited', async () => {
     // No key is made, so a browser with no locks or storage starts one too.

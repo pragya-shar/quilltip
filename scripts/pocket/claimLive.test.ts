@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 // The wallet kit reaches the browser's wallets; the tests stand in for it.
 vi.mock('@/lib/stellar/v2/wallet-kit', () => ({ wallet: {} }))
 
-import type { LiveDeps } from '@/lib/addMoney/live/services'
+import { FUNDS_READ_MS, type LiveDeps } from '@/lib/addMoney/live/services'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import { StepError } from '@/lib/addMoney/services'
 import {
@@ -26,6 +26,11 @@ function harness(
   o: {
     claimable?: string
     fee?: string
+    /** What the wallet can spend, in stroops; null when it is not read;
+     * `silent` when the read never answers. */
+    spendable?: string | null | 'silent'
+    /** The network has no account for the writer's address. */
+    noAccount?: boolean
     config?: 'missing'
     returnValue?: unknown
     returnThrows?: boolean
@@ -44,8 +49,13 @@ function harness(
     clock: async () => ({ sequence: 1_000, closedAt: NOW - 2_000 }),
     assemble: vi.fn(async (call: Built) => {
       built.push(call)
+      if (o.noAccount) throw new Error(`Account not found: ${WRITER}`)
       return { xdr: 'UNSIGNED', hash: 'aa'.repeat(32), fee: o.fee ?? '105354' }
     }),
+    spendable: async () =>
+      o.spendable === 'silent'
+        ? new Promise<null>(() => {})
+        : (o.spendable ?? null),
     now: () => NOW,
   } as unknown as LiveDeps
   const chain: ClaimChain = {
@@ -107,11 +117,56 @@ describe('preparing a wallet withdrawal', () => {
     expect(prepared!.ledgerOffset).toBe(-2_000)
   })
 
-  it('refuses a fee above the ceiling before the wallet opens', async () => {
-    const h = harness({ fee: (FEE_CEILING_STROOPS + BigInt(1)).toString() })
-    expect(await failure(h.services.prepareClaim(WRITER))).toMatchObject({
-      kind: 'fee-too-high',
-    })
+  it('goes on at any fee, and hands the review the whole fee', async () => {
+    for (const fee of [
+      (FEE_CEILING_STROOPS + BigInt(1)).toString(),
+      '75162114',
+      '1000000000',
+    ]) {
+      const h = harness({ fee })
+      const { prepared } = await h.services.prepareClaim(WRITER)
+      expect(prepared!.fee).toEqual({ stroops: fee, paidBy: 'wallet' })
+    }
+  })
+
+  it('stops on a fee that cannot be read', async () => {
+    for (const fee of ['', ' ', '1.5', '-1', '0x10', 'NaN', '1e7'])
+      expect(
+        await failure(harness({ fee }).services.prepareClaim(WRITER)),
+        `"${fee}"`
+      ).toEqual({ kind: 'fee-unread' })
+  })
+
+  it('stops when the wallet cannot pay the fee, and only then', async () => {
+    const fee = '105354'
+    expect(
+      await failure(
+        harness({ fee, spendable: '105353' }).services.prepareClaim(WRITER)
+      )
+    ).toEqual({ kind: 'fee-short', feeStroops: fee, spendable: '105353' })
+    for (const spendable of [fee, null]) {
+      const h = harness({ fee, spendable })
+      const { prepared } = await h.services.prepareClaim(WRITER)
+      expect(prepared!.fee.stroops).toBe(fee)
+    }
+  })
+
+  it('goes on when what the wallet can spend is not read in time', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = harness({ spendable: 'silent' })
+      const asked = h.services.prepareClaim(WRITER)
+      await vi.advanceTimersByTimeAsync(FUNDS_READ_MS)
+      expect((await asked).prepared!.fee.stroops).toBe('105354')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says a wallet the network does not have cannot pay the fee, never that the network was not reached', async () => {
+    expect(
+      await failure(harness({ noAccount: true }).services.prepareClaim(WRITER))
+    ).toEqual({ kind: 'no-account' })
   })
 
   it('says plainly when the site has no Tab contract', async () => {

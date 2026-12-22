@@ -44,11 +44,11 @@ export const passkeyWithdrawalLater =
 /** Quilltip's withdrawal is off, and the writer's wallet can withdraw what
  * has arrived (`walletCollect` is `collect`). */
 export const walletCollectLine =
-  'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.'
+  'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.'
 /** As above, beside an earlier-wallet line that says what Withdraw takes
  * (`earlierWallet(..., true)`, `shared` or `unchecked`). */
 export const walletCollectFee =
-  'Your wallet pays a small Stellar testnet network fee to withdraw.'
+  'Your wallet pays a Stellar testnet network fee to withdraw.'
 /** As above, with nothing arrived yet (`nothing`). */
 export const walletCollectLater =
   'Once tips arrive, you can withdraw them with your own wallet.'

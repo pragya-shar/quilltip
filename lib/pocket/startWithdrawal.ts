@@ -21,6 +21,7 @@ import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
 import { withdrawRefusalWords } from './balanceWithdraw'
 import { nothingOwnWords } from './withdrawAmount'
+import { feeShortWords } from './withdrawalFee'
 
 /** Days the contract waits between the start and the unlock: its
  * WITHDRAW_DELAY (contracts/tab/src/storage.rs), 3 * DAY. A unit test reads it. */
@@ -153,6 +154,8 @@ export function startFailureView(
   now?: number
 ): FailureView | null {
   switch (failure.kind) {
+    case 'fee-short':
+      return { body: feeShortWords('start', failure), action: 'try-again' }
     case 'failed':
       return {
         body: 'This did not go through. Stellar testnet did not confirm it, so no withdrawal started and your balance can still be tipped.',

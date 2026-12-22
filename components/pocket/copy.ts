@@ -326,7 +326,7 @@ export type ClosingReader = {
 }
 
 const ENDS_FOR_A_FEE =
-  'Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee.'
+  'Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee.'
 
 /**
  * A closing balance (#671): when it unlocks and what the reader can do.

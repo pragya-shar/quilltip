@@ -13,18 +13,19 @@
  * earnings page (`lib/tab-ui/tab-calls.ts`), the call is encoded with the
  * Tab bindings and the amount is read with the `claimable` view; as in Add
  * money, it is built and simulated with the writer's address as the source
- * before the wallet is asked, its fee is shown first and refused above the
- * same ceiling, and the wallet's signed envelope must have the same hash.
+ * before the wallet is asked, its fee is shown first, and the wallet's
+ * signed envelope must have the same hash. It takes the writer's own money
+ * out, so it goes on at any fee the wallet can pay.
  */
 import type { ConvexReactClient } from 'convex/react'
 import { rpc, scValToNative } from '@stellar/stellar-sdk'
 import {
   asStep,
+  assembleWithFee,
   createLiveServices,
   liveDeps,
   type LiveDeps,
 } from '@/lib/addMoney/live/services'
-import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import { StepError } from '@/lib/addMoney/services'
 import { OPERATION_TTL_SECONDS } from '@/lib/tab-ui/operation-flow'
 import { readClaimable, tabContractCall } from '@/lib/tab-ui/tab-calls'
@@ -116,7 +117,8 @@ export function createLiveClaimServices(
         const ledgerOffset = clock.closedAt - deps.now()
         const maxTime =
           Math.floor((deps.now() + ledgerOffset) / 1000) + OPERATION_TTL_SECONDS
-        const built = await deps.assemble(
+        const built = await assembleWithFee(
+          deps,
           tabContractCall({
             call: { method: 'claim' },
             source: address,
@@ -124,14 +126,9 @@ export function createLiveClaimServices(
             networkPassphrase: c.passphrase,
             maxTime,
           }),
-          c
+          c,
+          'any'
         )
-        if (BigInt(built.fee) > FEE_CEILING_STROOPS)
-          throw new StepError({
-            kind: 'fee-too-high',
-            feeStroops: built.fee,
-            ceilingStroops: FEE_CEILING_STROOPS.toString(),
-          })
         return {
           amount,
           prepared: {

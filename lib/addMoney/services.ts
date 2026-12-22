@@ -162,6 +162,13 @@ export type StepFailure =
   | { kind: 'unsupported'; wallet: string }
   | { kind: 'wrong-account'; expected: string; actual: string | null }
   | { kind: 'fee-too-high'; feeStroops: string; ceilingStroops: string }
+  /** A withdrawal's network fee is more than the wallet can spend after
+   * its reserve: stopped before the wallet is asked. */
+  | { kind: 'fee-short'; feeStroops: string; spendable: string }
+  /** The network has no account for the wallet's address, so it can pay no
+   * fee; and the fee the network answered is not a number. */
+  | { kind: 'no-account' }
+  | { kind: 'fee-unread' }
   /** The prepared call is not one this browser can approve. */
   | { kind: 'not-ours' }
   | { kind: 'envelope-changed' }

@@ -35,7 +35,7 @@ import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { atTime } from '@/lib/scheduling/atTime'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Config, type V2ClientConfig } from '@/lib/stellar/v2/config'
-import { buildCall, pollTransaction } from '@/lib/stellar/v2/tx'
+import { buildCall, pollTransaction, readFee } from '@/lib/stellar/v2/tx'
 import { wallet as walletKit } from '@/lib/stellar/v2/wallet-kit'
 import { isWalletError, WalletError } from '@/lib/stellar/v2/wallet-errors'
 import {
@@ -97,6 +97,7 @@ import {
   NOT_UNLOCKED,
   withdrawRefusalWords,
 } from '@/lib/pocket/balanceWithdraw'
+import { within } from '@/lib/pocket/claim'
 import {
   ALREADY_STARTED,
   startRefusal,
@@ -209,6 +210,11 @@ export type LiveDeps = {
    * null when it has none or is not confirmed. */
   returned(hash: string, c: SiteConfig): Promise<unknown>
   facts(address: string, c: SiteConfig): Promise<ChainFacts>
+  /**
+   * What `address` can spend after its reserve, in stroops: what a network
+   * fee is paid from. Null when it could not be read; it never rejects.
+   */
+  spendable(address: string, c: SiteConfig): Promise<string | null>
   wallet: typeof walletKit
   keys(): SessionKeyStore
   /** Where the per-reader notes are kept (sent requests, retired keys). */
@@ -324,6 +330,12 @@ export function liveDeps(): LiveDeps {
         limits,
       }
     },
+    async spendable(address, c) {
+      const funds = await readWalletFunds(rpcServer(c), address).catch(
+        () => null
+      )
+      return funds?.spendable ?? null
+    },
     wallet: walletKit,
     keys: deviceKeyStore,
     storage: safeLocalStorage,
@@ -382,6 +394,68 @@ export function asStep(
     message: 'Quilltip could not reach Stellar testnet.',
     unreached: true,
   })
+}
+
+/** What each request may cost: see `assembleWithFee`. */
+const FEE_LIMIT: Record<Operation['kind'], FeeLimit> = {
+  add: 'ceiling',
+  'quick-tips': 'ceiling',
+  'turn-off': 'ceiling',
+  withdraw: 'any',
+  'withdraw-start': 'any',
+}
+
+export type FeeLimit = 'ceiling' | 'any'
+
+/** How long the read of what the wallet can spend may take: past it, a
+ * withdrawal goes on without it. */
+export const FUNDS_READ_MS = 5_000
+
+/** The SDK's words for a source account the network does not have. */
+const noAccount = (error: unknown) =>
+  error instanceof Error && error.message.startsWith('Account not found')
+
+/**
+ * Builds the envelope and checks its fee, before any review. A fee that is
+ * not a whole number of stroops always stops: it is never read as a small
+ * one. `ceiling` stops above `FEE_CEILING_STROOPS`. `any` is for a request
+ * that takes the reader's own money out: it goes on at any fee, because the
+ * review says the fee and the reader decides; only a fee the wallet cannot
+ * pay stops it, here and not after the reader approved it.
+ */
+export async function assembleWithFee(
+  deps: Pick<LiveDeps, 'assemble' | 'spendable'>,
+  call: Parameters<LiveDeps['assemble']>[0],
+  c: SiteConfig,
+  limit: FeeLimit
+): ReturnType<LiveDeps['assemble']> {
+  const [built, spendable] = await Promise.all([
+    deps.assemble(call, c).catch((error: unknown) => {
+      if (limit === 'any' && noAccount(error))
+        throw new StepError({ kind: 'no-account' })
+      throw error
+    }),
+    limit === 'any'
+      ? within(deps.spendable(call.source, c), FUNDS_READ_MS, null)
+      : null,
+  ])
+  const fee = readFee(built.fee)
+  if (fee === null) throw new StepError({ kind: 'fee-unread' })
+  if (limit === 'ceiling' && fee > FEE_CEILING_STROOPS)
+    throw new StepError({
+      kind: 'fee-too-high',
+      feeStroops: built.fee,
+      ceilingStroops: FEE_CEILING_STROOPS.toString(),
+    })
+  // The network takes the whole fee from what the account can spend. When
+  // that was not read in time, the request goes on and the wallet decides.
+  if (spendable !== null && BigInt(spendable) < fee)
+    throw new StepError({
+      kind: 'fee-short',
+      feeStroops: built.fee,
+      spendable,
+    })
+  return built
 }
 
 type ServerKey = {
@@ -1011,7 +1085,8 @@ export function createLiveServices(
         const ledgerOffset = server.clock.closedAt - deps.now()
         const maxTime =
           Math.floor((deps.now() + ledgerOffset) / 1000) + OPERATION_TTL_SECONDS
-        const built = await deps.assemble(
+        const built = await assembleWithFee(
+          deps,
           tabContractCall({
             call: server.call,
             source: address,
@@ -1019,14 +1094,9 @@ export function createLiveServices(
             networkPassphrase: c.passphrase,
             maxTime,
           }),
-          c
+          c,
+          FEE_LIMIT[op.kind]
         )
-        if (BigInt(built.fee) > FEE_CEILING_STROOPS)
-          throw new StepError({
-            kind: 'fee-too-high',
-            feeStroops: built.fee,
-            ceilingStroops: FEE_CEILING_STROOPS.toString(),
-          })
         const prepared: PreparedRequest = {
           requestId: crypto.randomUUID(),
           call: server.call.method as PreparedRequest['call'],
