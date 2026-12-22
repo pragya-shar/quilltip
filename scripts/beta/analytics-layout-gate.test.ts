@@ -71,6 +71,34 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+test('next.config.ts defines NEXT_PUBLIC_ANALYTICS_ENABLED as a build constant even when unset', async () => {
+  const prevFlag = process.env.NEXT_PUBLIC_ANALYTICS_ENABLED
+  const prevFirstTip = process.env.NEXT_PUBLIC_FIRST_TIP
+  delete process.env.NEXT_PUBLIC_FIRST_TIP
+  try {
+    // Unset -> '' so Next.js/Turbopack folds the off branch away at build time.
+    delete process.env.NEXT_PUBLIC_ANALYTICS_ENABLED
+    vi.resetModules()
+    const unsetConfig = (await import('../../next.config')).default
+    expect(unsetConfig.env?.NEXT_PUBLIC_ANALYTICS_ENABLED).toBe('')
+
+    process.env.NEXT_PUBLIC_ANALYTICS_ENABLED = 'false'
+    vi.resetModules()
+    const falseConfig = (await import('../../next.config')).default
+    expect(falseConfig.env?.NEXT_PUBLIC_ANALYTICS_ENABLED).toBe('false')
+
+    process.env.NEXT_PUBLIC_ANALYTICS_ENABLED = 'true'
+    vi.resetModules()
+    const trueConfig = (await import('../../next.config')).default
+    expect(trueConfig.env?.NEXT_PUBLIC_ANALYTICS_ENABLED).toBe('true')
+  } finally {
+    if (prevFlag === undefined) delete process.env.NEXT_PUBLIC_ANALYTICS_ENABLED
+    else process.env.NEXT_PUBLIC_ANALYTICS_ENABLED = prevFlag
+    if (prevFirstTip === undefined) delete process.env.NEXT_PUBLIC_FIRST_TIP
+    else process.env.NEXT_PUBLIC_FIRST_TIP = prevFirstTip
+  }
+})
+
 test('layout keeps the literal build-time flag gate before analyticsServerKey', () => {
   const source = readFileSync(
     path.resolve(__dirname, '../../app/(app)/layout.tsx'),

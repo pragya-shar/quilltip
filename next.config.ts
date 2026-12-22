@@ -89,6 +89,10 @@ const nextConfig: NextConfig = {
     // Always a build constant, '' when unset: a build with the first tip off
     // folds its branches away instead of reading the value at run time.
     NEXT_PUBLIC_FIRST_TIP: process.env.NEXT_PUBLIC_FIRST_TIP ?? '',
+    // Always a build constant, '' when unset: a build with analytics off folds
+    // the shell loader branch away instead of reading the value at run time.
+    NEXT_PUBLIC_ANALYTICS_ENABLED:
+      process.env.NEXT_PUBLIC_ANALYTICS_ENABLED ?? '',
     NEXT_PUBLIC_LEGACY_ROUTES: JSON.stringify(legacyRouteTree()),
     NEXT_PUBLIC_SIGN_IN_PATH: signInPathFromRoutes(),
     QUILLTIP_LEGACY_WRITER_PAGE: legacyWriterPageServes() ? '1' : '0',
