@@ -186,7 +186,7 @@ function kitDigest(entry: xdr.SorobanAuthorizationEntry, v1 = false): Buffer {
   return Buffer.from(hash(Buffer.from(map.toXDR())))
 }
 
-async function authenticator() {
+async function authenticator(returnedId = CRED) {
   const keys = (await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' },
     true,
@@ -222,6 +222,9 @@ async function authenticator() {
       )
     )
     return {
+      id: returnedId.toString('base64url'),
+      rawId: Uint8Array.from(returnedId).buffer,
+      type: 'public-key',
       response: {
         authenticatorData: authData.buffer.slice(
           authData.byteOffset,
@@ -286,6 +289,21 @@ describe('the passkey BalanceSigner', () => {
       Buffer.from(options.allowCredentials![0]!.id as Uint8Array).equals(CRED)
     ).toBe(true)
     await pending
+  })
+
+  it('refuses a different credential returned by the sheet', async () => {
+    const a = await authenticator(Buffer.alloc(CRED.length, 6))
+    const outcome = await signer(a)
+      .approve(request([{ b64: preparedEntry().toXDR('base64') }]))
+      .then(
+        () => 'approved',
+        (error: unknown) =>
+          error instanceof PasskeyApprovalRefused
+            ? error.code
+            : 'unexpected error'
+      )
+    expect(a.get).toHaveBeenCalledTimes(1)
+    expect(outcome).toBe('PASSKEY_FAILED')
   })
 
   it('ignores a digest the server sends beside the entry', async () => {
