@@ -5,8 +5,8 @@
  * listener that hands Back, Forward and the back-forward cache to the
  * steps once their code is here. useModal imports the steps, so they are
  * here whenever a modal opens. With no modal open, they are needed only on
- * a modal's entry: the page loads them then, and gives them what they
- * missed, in order.
+ * a modal's entry: the page loads them then, and they start from the
+ * entry the browser is on when they arrive.
  */
 
 export const MODAL_DEPTH = 'qtModal'
@@ -47,49 +47,61 @@ export const MODAL_ENTRY_EVENT = 'qt:modal-entry'
 /** What the steps do at a change of entry (system/modalHistorySteps.ts). */
 export type ModalHistorySteps = {
   settle: () => void
-  popped: (state: unknown, href?: string) => void
+  popped: (state: unknown) => void
   restored: () => void
   renamed: (from: string, to: string) => void
 }
-type Step = (steps: ModalHistorySteps) => void
 
 let steps: ModalHistorySteps | null = null
-// What the steps missed while their code is on its way; null when it is not.
-let missed: Step[] | null = null
-
-/** A change of entry for the steps: now if they are here; after their
- * code, in order, if it is on its way or `needed`; else nothing, which is
- * what the steps would do with no modal ever opened. */
-function hand(step: Step, needed: boolean) {
-  if (steps) return step(steps)
-  if (missed) return void missed.push(step)
-  if (!needed) return
-  missed = [step]
-  import('./modalHistorySteps').then(
-    (module) => module.modalHistory(),
-    // Not loaded (offline): Back stays the browser's own; the next modal
-    // entry asks again.
-    () => {
-      missed = null
-    }
-  )
-}
+// Their code is on its way.
+let waiting = false
+// A Back or Forward happened since it was asked for.
+let landed = false
 
 /** An entry only the steps know what to do with: a modal's. */
 const modalEntry = (state: unknown) =>
   modalDepth(state) > 0 || modalClosed(state)
+
+/** Asks for the steps' code. When it is here, the steps settle the entry
+ * the browser is on now (attachModalHistory), and step from it once if a
+ * Back or Forward landed while it was on its way: never from an entry the
+ * browser has left since. A modal that brought them first takes the entry
+ * over itself. */
+function load() {
+  waiting = true
+  import('./modalHistorySteps').then(
+    (module) => {
+      const before = steps
+      const here = module.modalHistory()
+      if (!before && here && landed) here.popped(window.history.state)
+      landed = false
+    },
+    // Not loaded (offline): Back stays the browser's own; the next modal
+    // entry asks again.
+    () => {
+      waiting = false
+      landed = false
+    }
+  )
+}
 
 let listening = false
 function listen() {
   if (listening) return
   listening = true
   window.addEventListener('popstate', (event) => {
-    const { state } = event
-    const href = window.location.href
-    hand((steps) => steps.popped(state, href), modalEntry(state))
+    if (steps) return steps.popped(event.state)
+    if (waiting) {
+      landed = true
+      return
+    }
+    if (!modalEntry(event.state)) return
+    landed = true
+    load()
   })
   window.addEventListener('pageshow', (event) => {
-    if (event.persisted) hand((steps) => steps.restored(), false)
+    // No modal is open before the steps are here: nothing to close.
+    if (event.persisted) steps?.restored()
   })
 }
 
@@ -98,7 +110,8 @@ function listen() {
  * step on to the page before, as there was with the steps in the first load. */
 export function watchModalHistory() {
   listen()
-  hand((steps) => steps.settle(), modalEntry(window.history.state))
+  if (steps) steps.settle()
+  else if (!waiting && modalEntry(window.history.state)) load()
 }
 
 /** The steps, once their code is here; null before. */
@@ -106,12 +119,13 @@ export function loadedModalHistory(): ModalHistorySteps | null {
   return steps
 }
 
-/** For the steps, once: their code is here. They hear what they missed,
- * then every change of entry. */
+/** For the steps, once: their code is here. If the page asked for it, they
+ * settle the entry the browser is on now; then they hear every change of
+ * entry. */
 export function attachModalHistory(here: ModalHistorySteps) {
   listen()
   steps = here
-  const before = missed ?? []
-  missed = null
-  for (const step of before) step(here)
+  if (!waiting) return
+  waiting = false
+  here.settle()
 }

@@ -2,9 +2,10 @@
 /**
  * The modal history's steps are out of the first load
  * (system/modalHistorySteps.ts); the shell's listener (system/modalHistory.ts)
- * loads them when the page is on a modal's entry with no modal open, and
- * gives them what they missed, once each and in order. useModal imports
- * them, so a modal opening has them in the same task.
+ * loads them when the page is on a modal's entry with no modal open. When
+ * they arrive they start from the entry the browser is on then, never from
+ * one it has left. useModal imports them, so a modal opening has them in
+ * the same task.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -137,7 +138,7 @@ describe('with no modal open', () => {
     }).toEqual({ asked: 1, waiting: 0, backs: 1 })
   })
 
-  it('two Backs while the steps load: each is given once, in order, at the address it landed on', async () => {
+  it('two Backs while the steps load, the last onto a closed entry: one step, from that entry', async () => {
     // A page loaded on a closed sheet's entry.
     window.history.replaceState(
       { qtModal: 1, qtModalClosed: true },
@@ -148,8 +149,7 @@ describe('with no modal open', () => {
     const { watchModalHistory } = await light()
     watchModalHistory()
     // A page pushed over it, then two Backs: onto that page's entry, then
-    // onto the closed sheet's. Read at the address it is on when they are
-    // here, the first would step too, and the steps' own Back after it.
+    // onto the closed sheet's, where the browser is when they arrive.
     land(null, '/sheets/next')
     land({ qtModal: 1, qtModalClosed: true }, '/sheets')
     code.arrive()
@@ -164,6 +164,51 @@ describe('with no modal open', () => {
       entry: here(),
       steps: modalHistory() !== null,
     }).toEqual({ backs: 1, entry: null, steps: true })
+  })
+
+  it('Back onto a closed entry, then Back onto the page under it, while the steps load: no step when they arrive', async () => {
+    const code = stepsCode()
+    const { watchModalHistory } = await light()
+    watchModalHistory()
+    land({ qtModal: 1, qtModalClosed: true })
+    land(null)
+    code.arrive()
+    await flush()
+    expect({ asked: code.asked, backs: back.mock.calls.length }).toEqual({
+      asked: 1,
+      backs: 0,
+    })
+  })
+
+  it('a page loaded on a second open entry, then Back twice to the page while the steps load: no step', async () => {
+    window.history.replaceState({ qtModal: 2 }, '')
+    const code = stepsCode()
+    const { watchModalHistory } = await light()
+    watchModalHistory()
+    land({ qtModal: 1 })
+    land(null)
+    code.arrive()
+    await flush()
+    expect({
+      asked: code.asked,
+      backs: back.mock.calls.length,
+      entry: here(),
+    }).toEqual({ asked: 1, backs: 0, entry: null })
+  })
+
+  it('Back onto a closed entry, then a link to another page, while the steps load: no step off that page', async () => {
+    const code = stepsCode()
+    const { watchModalHistory } = await light()
+    watchModalHistory()
+    land({ qtModal: 1, qtModalClosed: true })
+    // A link: a new entry, and no popstate.
+    window.history.pushState(null, '', '/shelf')
+    code.arrive()
+    await flush()
+    expect({
+      backs: back.mock.calls.length,
+      path: window.location.pathname,
+    }).toEqual({ backs: 0, path: '/shelf' })
   })
 
   it('a refused load: Back stays the browser’s own, nothing is unhandled, and the next modal entry asks again', async () => {
@@ -195,7 +240,7 @@ describe('with no modal open', () => {
 })
 
 describe('a modal that opens', () => {
-  it('has the steps in the same task, after what they missed, and Back goes to them once', async () => {
+  it('has the steps in the same task, settled on the entry the page loaded on, and Back goes to them once', async () => {
     window.history.replaceState({ qtModal: 1 }, '')
     stepsCode()
     const { watchModalHistory, loadedModalHistory } = await light()
@@ -206,8 +251,8 @@ describe('a modal that opens', () => {
     const { modalHistory } =
       (await import('@/system/modalHistorySteps')) as Steps
     const steps = modalHistory()!
-    // The load the page started at the reload was given first: the entry
-    // is closed, and the sheet takes it over.
+    // The steps settled the entry the page loaded on first: it is closed,
+    // and the sheet takes it over.
     const settled = { ...here() }
     const closes: string[] = []
     steps.opened({}, () => closes.push('sheet'))
@@ -224,6 +269,69 @@ describe('a modal that opens', () => {
       loaded: true,
       settled: { qtModal: 1, qtModalClosed: true },
       opened: { qtModal: 1, qtModalClosed: false },
+      closes: ['sheet'],
+      backs: 0,
+    })
+  })
+})
+
+describe('a modal that opens while the steps load, after Backs', () => {
+  it('Back onto a closed entry, then onto the page under it, then a sheet: it stays open, and no step', async () => {
+    const code = stepsCode()
+    const { watchModalHistory, loadedModalHistory } = await light()
+    watchModalHistory()
+    land({ qtModal: 1, qtModalClosed: true })
+    land(null)
+    // useModal's static import: the steps' code, before the load answers.
+    vi.doUnmock('@/system/modalHistorySteps')
+    const { modalHistory } =
+      (await import('@/system/modalHistorySteps')) as Steps
+    const steps = modalHistory()!
+    const closes: string[] = []
+    steps.opened({}, () => closes.push('sheet'))
+    const opened = { ...here() }
+    code.arrive()
+    await flush()
+    expect({
+      loaded: loadedModalHistory() === steps,
+      opened,
+      closes,
+      backs: back.mock.calls.length,
+    }).toEqual({
+      loaded: true,
+      opened: { qtModal: 1 },
+      closes: [],
+      backs: 0,
+    })
+  })
+
+  it('Back onto a closed entry, then a sheet: it takes the entry over, no step, and one Back closes it', async () => {
+    const code = stepsCode()
+    const { watchModalHistory, loadedModalHistory } = await light()
+    watchModalHistory()
+    land({ qtModal: 1, qtModalClosed: true })
+    vi.doUnmock('@/system/modalHistorySteps')
+    const { modalHistory } =
+      (await import('@/system/modalHistorySteps')) as Steps
+    const steps = modalHistory()!
+    const closes: string[] = []
+    steps.opened({}, () => closes.push('sheet'))
+    const opened = { ...here() }
+    code.arrive()
+    await flush()
+    const backsOpen = back.mock.calls.length
+    land(null)
+    await flush()
+    expect({
+      loaded: loadedModalHistory() === steps,
+      opened,
+      backsOpen,
+      closes,
+      backs: back.mock.calls.length,
+    }).toEqual({
+      loaded: true,
+      opened: { qtModal: 1, qtModalClosed: false },
+      backsOpen: 0,
       closes: ['sheet'],
       backs: 0,
     })

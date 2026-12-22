@@ -230,3 +230,198 @@ test('on the write desk, a 404 for Publish says the draft is saved, and it is th
     'Typed just before Publish.'
   )
 })
+
+// The modal history's steps are out of the first load
+// (system/modalHistory.ts): a page that loads on an entry above a closed
+// sheet's asks for them only when Back lands on a modal's entry. Holding
+// their file shows what the reader's next Backs and links do meanwhile.
+
+/** The steps' file: the only one that defines these three methods
+ * (system/modalHistorySteps.ts). */
+const isSteps = (code: string) =>
+  code.includes('settle(){') &&
+  code.includes('restored(){') &&
+  /popped\([\w$]+\)\{/.test(code)
+
+/** Holds the steps' file until release; every other file goes through.
+ * Returns the held addresses and the release. */
+async function holdSteps(page: Page) {
+  const held: string[] = []
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(CODE, async (route) => {
+    const response = await route.fetch()
+    const body = await response.text()
+    if (isSteps(body)) {
+      held.push(route.request().url())
+      await gate
+    }
+    await route.fulfill({ response, body })
+  })
+  return { held, release }
+}
+
+type Watched = {
+  __pops: number
+  __ran: string[]
+  __pageBacks: number
+  __testBack: boolean
+}
+
+/** Counts, in each document: Back and Forward, the scripts that ran, and
+ * the page's own calls of history.back() (not this test's). */
+async function watchDocument(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as Watched
+    w.__pops = 0
+    w.__ran = []
+    w.__pageBacks = 0
+    w.__testBack = false
+    const browserBack = window.history.back.bind(window.history)
+    window.history.back = () => {
+      if (!w.__testBack) w.__pageBacks += 1
+      browserBack()
+    }
+    window.addEventListener('popstate', () => {
+      w.__pops += 1
+    })
+    document.addEventListener(
+      'load',
+      (event) => {
+        if (event.target instanceof HTMLScriptElement)
+          w.__ran.push(event.target.src)
+      },
+      true
+    )
+  })
+}
+const pops = (page: Page) =>
+  page.evaluate(() => (window as unknown as Watched).__pops)
+const pageBacks = (page: Page) =>
+  page.evaluate(() => (window as unknown as Watched).__pageBacks)
+const where = (page: Page) =>
+  page.evaluate(() => ({
+    address: window.location.href,
+    state: JSON.stringify(window.history.state),
+  }))
+
+/** Back by script, once, and waits for its popstate in this document. */
+async function back(page: Page) {
+  const before = await pops(page)
+  await page.evaluate(() => {
+    const w = window as unknown as Watched
+    w.__testBack = true
+    window.history.back()
+    w.__testBack = false
+  })
+  await expect.poll(() => pops(page)).toBe(before + 1)
+}
+
+/** A link in the main navigation, by the keyboard: a sheet's close holds
+ * pointer presses for a moment (system/pressGuard.ts). */
+async function follow(page: Page, name: string) {
+  const link = page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('link', { name, exact: true })
+  await link.focus()
+  await page.keyboard.press('Enter')
+}
+
+/** Lets the held file through and waits until it has run, and a task after
+ * it: by then the steps have done what they do when they arrive. */
+async function letThrough(
+  page: Page,
+  hold: { held: string[]; release: () => void }
+) {
+  hold.release()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (held) =>
+          held.every((url) =>
+            (window as unknown as Watched).__ran.includes(url)
+          ),
+        hold.held
+      )
+    )
+    .toBe(true)
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)))
+}
+
+/** Today, then the Sign in sheet opened and closed by its own control (a
+ * closed entry), then Write by a link; the page loads again there, so the
+ * steps are not here. Returns Write's first address. */
+async function closedSheetUnderReload(page: Page) {
+  await page.goto('/write')
+  await page.waitForLoadState('networkidle')
+  const first = page.url()
+  await follow(page, 'Today')
+  await expect(page).toHaveURL(/\/$/)
+  await page.waitForLoadState('networkidle')
+  await page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('link', { name: 'Sign in' })
+    .click()
+  const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+  await expect(sheet).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window.history.state as { qtModalClosed?: boolean } | null)
+            ?.qtModalClosed
+      )
+    )
+    .toBe(true)
+  await follow(page, 'Write')
+  await expect(page).toHaveURL(/\/write$/)
+  await watchDocument(page)
+  const hold = await holdSteps(page)
+  await page.reload()
+  await page.waitForLoadState('networkidle')
+  expect(hold.held).toEqual([])
+  return { first, hold }
+}
+
+test('two Backs while the history steps load, past a closed sheet: the reader stays on the page reached, and the next Back moves one page', async ({
+  page,
+}) => {
+  const { first, hold } = await closedSheetUnderReload(page)
+  // Onto the closed sheet's entry: the steps are asked for, and held.
+  await back(page)
+  await expect.poll(() => hold.held.length).toBeGreaterThan(0)
+  // Onto the page under it.
+  await back(page)
+  const reached = await where(page)
+  await letThrough(page, hold)
+  expect(await pageBacks(page)).toBe(0)
+  expect(await where(page)).toEqual(reached)
+  expect(await pops(page)).toBe(2)
+  // The next Back moves one page, as usual (in either document).
+  await page.evaluate(() => {
+    const w = window as unknown as Watched
+    w.__testBack = true
+    window.history.back()
+    w.__testBack = false
+  })
+  await expect(page).toHaveURL(first)
+})
+
+test('Back onto a closed sheet, then a link, while the history steps load: the reader stays on the link’s page', async ({
+  page,
+}) => {
+  const { hold } = await closedSheetUnderReload(page)
+  await back(page)
+  await expect.poll(() => hold.held.length).toBeGreaterThan(0)
+  await follow(page, 'Write')
+  await expect(page).toHaveURL(/\/write$/)
+  const reached = await where(page)
+  await letThrough(page, hold)
+  expect(await pageBacks(page)).toBe(0)
+  expect(await where(page)).toEqual(reached)
+  expect(await pops(page)).toBe(1)
+})

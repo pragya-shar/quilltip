@@ -94,10 +94,11 @@ export function createModalHistory(port: HistoryPort) {
       mark({ [MODAL_CLOSED]: true })
       onClosed = port.href()
     },
-    /** Back or Forward landed on `state`, at `href`. */
-    popped(state: unknown, href = port.href()) {
+    /** Back or Forward landed on `state`. */
+    popped(state: unknown) {
       const mine = own > 0
       if (mine) own -= 1
+      const href = port.href()
       const fromClosed = !mine && sameView(onClosed, href)
       onClosed = modalClosed(state) ? href : null
       const depth = modalDepth(state)
@@ -168,8 +169,7 @@ export function modalHistory() {
         return activation ? activation.hasBeenActive : true
       },
     })
-    // Back, Forward and the back-forward cache reach it from here on,
-    // after what it missed while its code was on its way.
+    // Back, Forward and the back-forward cache reach it from here on.
     attachModalHistory(shared)
   }
   return shared
