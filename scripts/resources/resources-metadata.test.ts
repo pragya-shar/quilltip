@@ -15,6 +15,7 @@ import { metadata as practice } from '../../app/(legacy)/wallet/practice/page'
 // The pages' style sheets need the app's PostCSS set-up, which unit runs do
 // not load; the metadata does not depend on them.
 vi.mock('@/components/resources/resources.css', () => ({}))
+vi.mock('@/components/resources/volunteer.css', () => ({}))
 vi.mock('@/components/wallet-practice/wallet.css', () => ({}))
 
 describe('resource page metadata', () => {

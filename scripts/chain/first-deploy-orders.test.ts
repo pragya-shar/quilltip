@@ -6,6 +6,7 @@
  * per source account, a ledger every 5 s, a fee charged per transaction that
  * lands. Stellar testnet settings throughout.
  */
+import { bindFixtureSession } from './fixtures/passkeySession'
 import { setTimeout as realSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -564,6 +565,7 @@ async function world(saltByte = 9) {
       provider: 'passkey',
       providerAccountId: CRED,
     })
+    await bindFixtureSession(ctx, sessionId)
     return { userId, sessionId, rowId }
   })
   // Both readiness rows fresh, as the crons keep them.
@@ -1196,10 +1198,12 @@ describe(
       // ask came from is past its key window by now.
       const sessionId = await w.t.run(async (ctx) => {
         await ctx.db.patch(w.rowId, { lastUsedAt: Date.now() })
-        return ctx.db.insert('authSessions', {
+        const id = await ctx.db.insert('authSessions', {
           userId: w.userId,
           expirationTime: Date.now() + 864e5,
         })
+        await bindFixtureSession(ctx, id)
+        return id
       })
       let answer = ''
       void w.t

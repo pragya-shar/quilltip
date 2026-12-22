@@ -28,6 +28,7 @@ import {
 import { isStellarAddressVerified } from './lib/walletVerification'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
+import { originalCredential } from './lib/passkey/accountOf'
 import { LAND_MARGIN_MS, NOT_LANDED } from './lib/passkey/deploy'
 
 /** Most automatic attempts before the account waits for a manual retry. */
@@ -682,10 +683,7 @@ export const retryMyAccount = mutation({
         message: 'Sign in first.',
       })
     }
-    const row = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', userId))
-      .first()
+    const row = await originalCredential(ctx, userId)
     if (!row?.account || row.account.stage !== 'failed') return false
     const limit = await consumeFixedWindow(
       ctx,

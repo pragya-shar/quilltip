@@ -6,6 +6,7 @@ import {
   horizontalOverflow,
 } from './helpers/systemAudit'
 import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
+import { PRESS_HOLD_MS } from '../system/pressGuard'
 import {
   EARNINGS_PAID_IN_XLM,
   EARNINGS_WITHDRAW_LABEL,
@@ -3242,12 +3243,15 @@ test.describe('receipts and money sheets', () => {
     page,
   }) => {
     await page.goto('/pocket?scenario=ready&role=reader&no-record')
-    const row = page.getByRole('button', {
+    const open = page.getByRole('button', {
       name: 'Wen Hsu, minus 50 cents, open receipt',
       exact: true,
     })
-    await expect(row).toContainText('$0.50')
-    await press(row)
+    // The button holds the name alone; the amount stands beside it in the row.
+    await expect(page.locator('.qt-activity', { has: open })).toContainText(
+      '$0.50'
+    )
+    await press(open)
     const receipt = page.getByRole('dialog', { name: 'Receipt' })
     await expect(receipt.locator('.qt-money__digits').first()).toHaveText(
       '$0.50'
@@ -3278,6 +3282,8 @@ test.describe('receipts and money sheets', () => {
   }) => {
     await page.goto('/pocket?scenario=empty&role=reader&live-tip')
     const rows = page.getByRole('button', { name: /^Wen Hsu, / })
+    // The status stands beside the button, which holds the name alone.
+    const drawn = page.locator('.qt-activity', { has: rows })
     const receipt = page.getByRole('dialog', { name: 'Receipt' })
     const move = (status: 'sent' | 'on-chain') =>
       page.evaluate(
@@ -3315,6 +3321,9 @@ test.describe('receipts and money sheets', () => {
       )
       await page.keyboard.press('Escape')
       await expect(receipt).toBeHidden()
+      // A pointer press right after a sheet closes does nothing
+      // (system/pressGuard.ts): the reader's next press comes later.
+      await page.waitForTimeout(PRESS_HOLD_MS + 100)
     }
     await expect(rows).toHaveAccessibleName(
       'Wen Hsu, minus 10 cents, open receipt'
@@ -3322,13 +3331,13 @@ test.describe('receipts and money sheets', () => {
     await check(true)
     await move('sent')
     // The row's status and its name both say the change.
-    await expect(rows).toContainText('On its way')
+    await expect(drawn).toContainText('On its way')
     await expect(rows).toHaveAccessibleName(
       'Wen Hsu, On its way, minus 10 cents, open receipt'
     )
     await check(false)
     await move('on-chain')
-    await expect(rows).not.toContainText('On its way')
+    await expect(drawn).not.toContainText('On its way')
     await expect(rows).toHaveAccessibleName(
       'Wen Hsu, minus 10 cents, open receipt'
     )

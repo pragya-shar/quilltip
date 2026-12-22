@@ -180,12 +180,19 @@ key only from a session the reader's passkey has just made:
   account signs in with that passkey only: no password or other sign-in
   method (otherwise `PRACTICE_NOT_PASSKEY`). The first-tip sheet makes only
   passkey-only accounts;
-- the caller's session started at, or up to 2 minutes after, the passkey's
-  last use: its registration, or a sign-in with it;
+- registration or sign-in bound this exact session to the account's
+  current signer and generation. The session still exists, has the same
+  expiry and has not expired. The binding records the passkey's latest use.
+  A nearby timestamp alone never establishes consent;
+- session creation and verification are at most two minutes apart in
+  either clock order;
 - the session is at most 10 minutes old.
 
 Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
-passkey sign-in makes a new session that passes. Two consequences:
+passkey sign-in makes a new session that passes. Sessions from before
+the change stay signed in. They have no binding and need confirmation for
+a new key or first-tip hold. A refused first ask does not use up the first
+ask. Existing reservations and holds can finish. Two consequences:
 
 - The rule is checked when the grant is reserved, which can be before the
   account's deploy (above). A request answered `PRACTICE_ACCOUNT_WAITING`,
