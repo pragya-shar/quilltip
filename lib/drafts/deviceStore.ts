@@ -27,6 +27,7 @@ import {
   type DraftRecord,
 } from './record'
 import { documentSignature } from './documentText'
+import { markDraftsHere } from './draftsHere'
 
 export type WriteResult =
   | { ok: true; record: DraftRecord }
@@ -260,11 +261,14 @@ function damagedKey(localId: string) {
   return `${localId}#damaged-${Date.now()}`
 }
 
-function indexedDbStore(db: IDBDatabase): DeviceStore {
+function indexedDbStore(db: IDBDatabase, storage: Storage | null): DeviceStore {
   const tx = (mode: IDBTransactionMode) => {
     const t = db.transaction(DRAFTS_STORE, mode)
     return { t, store: t.objectStore(DRAFTS_STORE) }
   }
+  // Said before the emergency copy of the same draft may go, so one of the
+  // two always tells the desk's first paint that a draft is here.
+  const draftKept = () => markDraftsHere(storage, true)
   const all = async (): Promise<DraftRecord[]> => {
     const { store } = tx('readonly')
     const values = await request(store.getAll())
@@ -308,6 +312,7 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
           result = { ok: true, record: decision.put }
         }
         await finished
+        if (result.ok) draftKept()
         return result
       } catch (error) {
         return { ok: false, reason: 'failed', error }
@@ -345,6 +350,7 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
         }
         for (const record of put) store.put(record)
         await finished
+        if (put.length) draftKept()
         return true
       } catch {
         return false
@@ -403,6 +409,7 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
           store.put(kept)
         }
         await finished
+        draftKept()
         return kept
       } catch {
         return null
@@ -620,10 +627,10 @@ export async function openDeviceStoreFirst(
   } catch {
     return { store: emergencyStore(storage), recovered: none }
   }
-  const store = indexedDbStore(db)
+  const store = indexedDbStore(db, storage)
   return {
     store,
-    recovered: settleStored(db)
+    recovered: settleStored(db, storage)
       .catch(() => {})
       .then(() => recoverEmergency(store, storage)),
   }
@@ -651,14 +658,19 @@ function settleSlot(storage: Storage | null): void {
   }
 }
 
-async function settleStored(db: IDBDatabase): Promise<void> {
+async function settleStored(
+  db: IDBDatabase,
+  storage: Storage | null
+): Promise<void> {
   const t = db.transaction(DRAFTS_STORE, 'readwrite')
   const store = t.objectStore(DRAFTS_STORE)
   const finished = done(t)
+  let movedHere = false
   for (const record of (await request(store.getAll())).map(parseRecord)) {
     if (!record || !unownedAccountCopy(record)) continue
     store.delete(record.localId)
     if (!hasWords(record)) continue
+    movedHere = true
     const moved = asDeviceDraft(record)
     // Moved already by another page: its words are there, maybe changed
     // since.
@@ -666,6 +678,7 @@ async function settleStored(db: IDBDatabase): Promise<void> {
       store.put(moved)
   }
   await finished
+  if (movedHere) markDraftsHere(storage, true)
 }
 
 /**

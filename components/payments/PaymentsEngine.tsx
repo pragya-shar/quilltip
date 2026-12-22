@@ -115,6 +115,7 @@ import {
   type ActivityEntry,
   type DeviceState,
 } from '@/lib/payments/views'
+import { keySupport } from '@/components/newcomer/keySupport'
 import { EarningsWatch } from './EarningsWatch'
 import { useAsOf } from './useAsOf'
 import { TipContextWatch } from './TipContextWatch'
@@ -965,6 +966,30 @@ export function PaymentsEngine() {
   const practiceKeyHere =
     practiceDeadline !== null && Date.now() < practiceDeadline
   const practiceKeyId = practiceKeyHere ? reading?.practiceKeyId : undefined
+  // Said only of the keys the server lists now, with a ledger to judge them
+  // by. Where this browser keeps no key, nothing was read (undefined).
+  const noPracticeKey =
+    readingState?.devicesKey === devicesKey &&
+    !!ledger &&
+    reading?.practiceKeyHere !== undefined &&
+    !practiceKeyHere
+  // Practice money for such a phone comes with a new key, after the reader's
+  // passkey. So where the server offers it, the browser is first asked
+  // whether it can make that key (the first tip's own check): no prompt for
+  // money that this phone could not take.
+  const newKeyOffered = noPracticeKey && !!session?.practice?.refillNew
+  const [makesKeys, setMakesKeys] = useState(false)
+  useEffect(() => {
+    if (!newKeyOffered || makesKeys) return
+    let alive = true
+    void keySupport().then((answer) => {
+      if (alive && answer === 'yes') setMakesKeys(true)
+    })
+    return () => {
+      alive = false
+    }
+  }, [newKeyOffered, makesKeys])
+  const practiceKeyMissing = noPracticeKey && makesKeys
   // The other devices' live keys, only from a reading of the keys the server
   // lists now: beside an older one, a key this browser has just made would
   // look like another device's.
@@ -999,6 +1024,7 @@ export function PaymentsEngine() {
         pricePausedUntil: pausedUntil,
         practiceKeyHere,
         practiceKeyId,
+        practiceKeyMissing,
         otherKeys,
       }),
     [
@@ -1010,6 +1036,7 @@ export function PaymentsEngine() {
       reading,
       practiceKeyHere,
       practiceKeyId,
+      practiceKeyMissing,
       otherKeys,
       online,
       now,

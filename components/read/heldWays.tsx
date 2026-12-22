@@ -5,7 +5,7 @@ import { sheetFor } from '@/shell/sheetRegistry'
 import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
-import type { DockAddMoney } from '@/lib/pocket/addMoneyWay'
+import type { DockAddMoney, DockRefill } from '@/lib/pocket/addMoneyWay'
 import { REFILL_LABEL } from '@/lib/pocket/practiceRefill'
 import type { BalanceView, Money } from '@/hooks/read/payments'
 import { amountWithin } from './amountWithin'
@@ -92,11 +92,52 @@ function openNoKeyChoices(
   sheetStack.open(NO_KEY_TIP_SHEET, props)
 }
 
+const offersRefill = (way: DockAddMoney | undefined): way is DockRefill =>
+  !!way && typeof way == 'object' && 'refill' in way
+
+/**
+ * Practice money again (`DockRefill`). One button for the offer and the ask:
+ * busy while it asks, still in the tab order, and a second press sends
+ * nothing. Any answer that is not the money itself is one line in the
+ * button's place; the line can take focus, so focus that was on the button
+ * goes to it (`watchFocusSlot`), and from it to the button that comes next:
+ * this one again where a press may ask again, or the tip button once the
+ * balance covers the tip.
+ */
+function refillSlot({ state, line, onPress }: DockRefill['refill']) {
+  if (state === 'offer' || state === 'asking')
+    return (
+      <Button
+        className="qt-read__refill"
+        variant="primary"
+        block
+        loading={state === 'asking'}
+        onClick={onPress}
+      >
+        {REFILL_LABEL}
+      </Button>
+    )
+  return (
+    <p
+      className="qt-read__dock-line"
+      role="status"
+      tabIndex={-1}
+      data-focus-main=""
+      data-refill={state}
+    >
+      {line}
+    </p>
+  )
+}
+
 /**
  * A balance, and this device is not set up to tip from it: one press, never
  * a control that cannot be pressed. A passkey account's practice money that
  * covers it sends it, under the usual words, through this phone's key step;
- * else that account sees its line here (`way`), never the wallet's set-up.
+ * else that account sees its line here (`way`), never the wallet's set-up,
+ * or, where the server offers it, gets practice money again in that place
+ * (`addMoney`): the press brings this phone its key too, so a browser that
+ * cannot hold one is not offered it.
  * Else it leads to the set-up, or, on a browser that cannot hold a protected
  * key (`cannot`), to the choices (the line's address, Keep reading): a
  * set-up cannot finish there. Neither sends. A press while the check runs
@@ -107,6 +148,7 @@ function device({
   label,
   amount,
   way,
+  addMoney,
   cannot,
   waiting,
   setUp,
@@ -116,6 +158,7 @@ function device({
   /** As the button states it. */
   amount: string | undefined
   way: true | string | null | undefined | false
+  addMoney: DockAddMoney | undefined
   cannot: boolean
   waiting: boolean
   setUp: string | undefined
@@ -125,8 +168,15 @@ function device({
   // add-money line does: no set-up that a passkey account may not have, and
   // the control's box keeps its height.
   if (typeof way == 'string')
-    return (
-      <p className="qt-read__dock-line" aria-busy={!way}>
+    return way && !cannot && offersRefill(addMoney) ? (
+      refillSlot(addMoney.refill)
+    ) : (
+      // It can take focus from a press that went by itself, as in `funds`.
+      <p
+        className="qt-read__dock-line"
+        aria-busy={!way}
+        {...(way ? { tabIndex: -1, 'data-focus-main': '' } : null)}
+      >
         {way}
       </p>
     )
@@ -137,6 +187,9 @@ function device({
       icon={TipIcon}
       block
       loading={waiting}
+      // Its press sends the tip: it takes none where another control stood a
+      // moment ago (TipBar's `waits`).
+      data-tips={way === true ? '' : undefined}
       {...warmSheet(QUICK_TIPS_SHEET)}
       onClick={(event) => onPress(event.currentTarget)}
     >
@@ -192,39 +245,7 @@ function funds({
         {amount ? `Add money to tip ${amount}` : 'Add money'}
       </Button>
     )
-  if (addMoney && 'refill' in addMoney) {
-    // Practice money again (`DockRefill`). One button for the offer and
-    // the ask: busy while it asks, still in the tab order, and a second
-    // press sends nothing. Any answer that is not the money itself is one
-    // line in the button's place; the line can take focus, so focus that
-    // was on the button goes to it (`watchFocusSlot`), and from it to the
-    // button that comes next: this one again where a press may ask again,
-    // or the tip button once the balance covers the tip.
-    const { state, line, onPress } = addMoney.refill
-    if (state === 'offer' || state === 'asking')
-      return (
-        <Button
-          className="qt-read__refill"
-          variant="primary"
-          block
-          loading={state === 'asking'}
-          onClick={onPress}
-        >
-          {REFILL_LABEL}
-        </Button>
-      )
-    return (
-      <p
-        className="qt-read__dock-line"
-        role="status"
-        tabIndex={-1}
-        data-focus-main=""
-        data-refill={state}
-      >
-        {line}
-      </p>
-    )
-  }
+  if (offersRefill(addMoney)) return refillSlot(addMoney.refill)
   // An account that cannot add money: no way to add money that would lead
   // nowhere, one line that is true for it. While the account kind is not
   // known, an empty line: nothing that may turn into another control, and

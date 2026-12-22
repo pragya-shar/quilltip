@@ -16,4 +16,17 @@ export const checks: readonly AppCheck[] = [
       'e2e/fixtures/write/production.config.ts',
     ],
   },
+  {
+    // The desk's first paint, signed out: the invitation before any of the
+    // page's code in a browser that keeps nothing, and never an empty desk
+    // before a draft in one that keeps one. Chromium and WebKit.
+    name: 'the write desk’s first paint',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/write/first-paint.config.ts',
+    ],
+  },
 ]

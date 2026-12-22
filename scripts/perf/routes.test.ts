@@ -316,47 +316,37 @@ describe('every public route of the shell', () => {
   it('keeps the server-HTML rule for the largest paint on public routes', () => {
     // Only a page drawn from what the browser holds may report it instead
     // of gating it: a signed-in first-load route of the same package (its
-    // session), or a route that says its content is this device's
-    // (`deviceHeld`).
+    // session).
     for (const [name, pkg] of Object.entries(PERF_ROUTE_PACKAGES)) {
       const access = new Map(
         (pkg.firstLoad ?? []).map((entry) => [entry.route, entry.access])
       )
       for (const entry of pkg.pageLoad ?? [])
-        if (entry.budget.lcpInServerHtml === false && !entry.budget.deviceHeld)
+        if (entry.budget.lcpInServerHtml === false)
           expect(access.get(entry.path), `${name} ${entry.path}`).toBe(
             'signed-in'
           )
     }
     // Every page under the check, the legacy ones included.
     for (const entry of PAGE_LOAD_ROUTES)
-      if (entry.budget.lcpInServerHtml === false && !entry.budget.deviceHeld)
+      if (entry.budget.lcpInServerHtml === false)
         expect(
           SURFACE_FIRST_LOAD.some(
             (load) => load.route === entry.path && load.access === 'signed-in'
           ),
           entry.path
         ).toBe(true)
-    // The device's own content is said only by the Write desk.
-    expect(
-      PAGE_LOAD_ROUTES.filter((entry) => entry.budget.deviceHeld).map(
-        (entry) => entry.path
-      )
-    ).toEqual(['/write'])
   })
 
   it('gates the phone largest paint on every public page-load route', () => {
-    // Public routes gate at 2000 ms; a route whose largest paint is drawn
-    // from this device's own content (the Write desk) gates at 2500, as
-    // routes drawn from the browser's session do.
+    // At 2000 ms; routes drawn from the browser's session gate at 2500.
     const gated = SURFACE_PAGE_LOAD.filter((entry) =>
       publicRoutes.includes(entry.path)
     )
     expect(gated.map((entry) => entry.path)).toContain('/write')
     for (const entry of gated) {
-      const limit = entry.budget.deviceHeld ? 2500 : 2000
       expect(entry.budget.lcpMobileMs, entry.path).toBeDefined()
-      expect(entry.budget.lcpMobileMs!, entry.path).toBeLessThanOrEqual(limit)
+      expect(entry.budget.lcpMobileMs!, entry.path).toBeLessThanOrEqual(2000)
     }
   })
 

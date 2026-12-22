@@ -17,6 +17,7 @@
  *
  * Runs in the sign-in suite on a local backend (bun run test:e2e:auth).
  */
+import { spawnSync } from 'child_process'
 import { randomBytes } from 'crypto'
 import {
   expect,
@@ -156,6 +157,9 @@ type Wire = {
   offline: (off: boolean) => Promise<void>
   /** What the server sent the page, each with the length of `log` then. */
   received: { at: number; message: string }[]
+  /** Delivers an expired-token AuthError on the current socket, triggering
+   * Convex's real refresh path (`forceRefreshToken: true`). */
+  expireAuth: () => void
   write: (
     udfPath: string,
     args: Record<string, unknown>
@@ -167,8 +171,10 @@ async function watchWire(page: Page): Promise<Wire> {
   const received: { at: number; message: string }[] = []
   let newest: {
     server: WebSocketRoute
+    client: WebSocketRoute
     account?: string | null
     subject?: string | null
+    authBaseVersion?: number
   } | null = null
   const answers = new Map<number, (answer: { success: boolean }) => void>()
   let requestId = 1_000_000
@@ -186,9 +192,11 @@ async function watchWire(page: Page): Promise<Wire> {
     const server = ws.connectToServer()
     const socket: {
       server: WebSocketRoute
+      client: WebSocketRoute
       account?: string | null
       subject?: string | null
-    } = { server }
+      authBaseVersion?: number
+    } = { server, client: ws }
     newest = socket
     log.push('socket')
     ws.onMessage((message) => {
@@ -197,6 +205,7 @@ async function watchWire(page: Page): Promise<Wire> {
           type: string
           tokenType?: string
           value?: string
+          baseVersion?: number
           udfPath?: string
         }
         if (sent.type === 'Authenticate') {
@@ -204,6 +213,8 @@ async function watchWire(page: Page): Promise<Wire> {
             sent.tokenType === 'User' ? accountOf(sent.value) : null
           socket.subject =
             sent.tokenType === 'User' ? subjectOf(sent.value) : null
+          if (typeof sent.baseVersion === 'number')
+            socket.authBaseVersion = sent.baseVersion
           log.push(`authenticate ${socket.account ?? 'none'}`)
         } else if (sent.type === 'Action' || sent.type === 'Mutation') {
           log.push(`${sent.type.toLowerCase()} ${sent.udfPath}`)
@@ -247,6 +258,17 @@ async function watchWire(page: Page): Promise<Wire> {
     },
     account: () => newest?.account,
     subject: () => newest?.subject,
+    expireAuth: () => {
+      if (!newest) throw new Error('no active socket')
+      newest.client.send(
+        JSON.stringify({
+          type: 'AuthError',
+          error: 'Could not verify OIDC token claim',
+          baseVersion: newest.authBaseVersion ?? 0,
+          authUpdateAttempted: false,
+        })
+      )
+    },
     write: (udfPath, args) =>
       new Promise((resolve) => {
         const id = requestId++
@@ -1217,4 +1239,502 @@ test('a sign-out that ends on this device only, its load refused: the page reads
     timeout: 15_000,
   })
   expect(await storedAccount(page)).toBeNull()
+})
+
+/** Publishes one real article on the local backend and returns its path. */
+async function publishArticle(account: {
+  email: string
+  password: string
+}): Promise<string> {
+  const tokens = await sessionOf(account)
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  client.setAuth(tokens.token)
+  const user = (await client.query(api.users.getCurrentUser, {})) as {
+    username: string
+  }
+  const saved = (await client.mutation(api.write.saveDraft, {
+    title: 'A quiet chapter',
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'First sentence of the chapter.' }],
+        },
+      ],
+    },
+  })) as { id: string; updatedAt: number }
+  const published = (await client.mutation(api.write.publish, {
+    id: saved.id as never,
+    baseUpdatedAt: saved.updatedAt,
+    shown: { cover: null, tags: [] },
+  })) as { slug: string }
+  return `/${user.username}/${published.slug}`
+}
+
+/** Ends the session currently held by `page` on the server (deleting both
+ * the session and its refresh tokens without touching `page`'s storage),
+ * then delivers an expired-token AuthError so Convex Auth runs its real
+ * refresh and erases storage locally with no storage event. */
+async function endSessionOnServer(page: Page, wire: Wire) {
+  const jwt = await page.evaluate(
+    (key) => localStorage.getItem(key),
+    tokenKey()
+  )
+  expect(jwt, 'page holds a session token before ending').toBeTruthy()
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  client.setAuth(jwt!)
+  await client.action(api.auth.signOut, {})
+  wire.expireAuth()
+  await expect.poll(() => storedAccount(page), { timeout: 15_000 }).toBeNull()
+}
+
+/** Issues a real hashed reset code on the local anonymous backend for
+ * `email` without requiring external mail delivery. */
+function issueLocalResetCode(email: string, code: string) {
+  const plan = spawnSync(
+    'bunx',
+    [
+      'convex',
+      'run',
+      '--no-push',
+      'auth:planEmailKeys',
+      JSON.stringify({ paginationOpts: { numItems: 200, cursor: null } }),
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        CONVEX_AGENT_MODE: 'anonymous',
+        CONVEX_DEPLOYMENT: 'anonymous:anonymous-agent',
+      },
+    }
+  )
+  if (plan.status !== 0)
+    throw new Error(`planEmailKeys failed: ${plan.stderr || plan.stdout}`)
+  const rows = (
+    JSON.parse(plan.stdout) as {
+      rows: { accountId: string; storedId: string }[]
+    }
+  ).rows
+  const row = rows.find((r) => r.storedId === email)
+  if (!row) throw new Error(`no password account row for ${email}`)
+  const created = spawnSync(
+    'bunx',
+    [
+      'convex',
+      'run',
+      '--no-push',
+      'auth:store',
+      JSON.stringify({
+        args: {
+          type: 'createVerificationCode',
+          provider: 'resend-password-reset',
+          accountId: row.accountId,
+          email,
+          code,
+          expirationTime: Date.now() + 15 * 60_000,
+          allowExtraProviders: true,
+        },
+      }),
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        CONVEX_AGENT_MODE: 'anonymous',
+        CONVEX_DEPLOYMENT: 'anonymous:anonymous-agent',
+      },
+    }
+  )
+  if (created.status !== 0)
+    throw new Error(
+      `createVerificationCode failed: ${created.stderr || created.stdout}`
+    )
+}
+
+test.describe('session ends by itself and password reset return', () => {
+  test('(a) session ends by itself on an article: signing in from the sheet succeeds on the first press', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const author = await newAccount()
+    const reader = await newAccount()
+    const articlePath = await publishArticle(author)
+    const wire = await watchWire(page)
+
+    await page.goto(`/signin?returnTo=${encodeURIComponent(articlePath)}`)
+    await signInWithForm(page, reader)
+    await page.waitForURL((url) => url.pathname === articlePath, {
+      timeout: 20_000,
+    })
+    const r = named(await storedAccount(page), 'R')
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(r))
+    const articleText = page
+      .getByRole('region', { name: 'Article text' })
+      .getByText('First sentence of the chapter.')
+    await expect(articleText).toBeVisible({ timeout: 15_000 })
+
+    // Session ends on the server; real refresh answers null, clears storage,
+    // and the article reloads itself once.
+    await markPage(page)
+    await endSessionOnServer(page, wire)
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+    await expect(articleText).toBeVisible({ timeout: 15_000 })
+
+    // Tap the sentence, open the sign-in sheet via Keep, and sign in once.
+    await articleText.click()
+    await page
+      .getByRole('button', { name: 'Keep this line', exact: true })
+      .click()
+    const sheet = page.getByRole('dialog', {
+      name: 'Keep this line',
+      exact: true,
+    })
+    await expect(sheet).toBeVisible({ timeout: 15_000 })
+    const haveAccount = sheet.getByRole('button', {
+      name: 'I have an account',
+      exact: true,
+    })
+    if (await haveAccount.isVisible().catch(() => false)) {
+      await haveAccount.click()
+    }
+    const from = wire.log.length
+    await sheet.getByLabel('Email', { exact: true }).fill(reader.email)
+    await sheet.getByLabel('Password', { exact: true }).fill(reader.password)
+    await sheet.getByRole('button', { name: 'Sign in', exact: true }).click()
+
+    await expect(sheet).toBeHidden({ timeout: 20_000 })
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(r))
+    expect(new URL(page.url()).pathname).toBe(articlePath)
+    expect(wire.log.slice(from)).toContain('action auth:signIn')
+  })
+
+  test('(b) session ends by itself on an article, then client-side to /signin: signs in on the first press', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const author = await newAccount()
+    const articlePath = await publishArticle(author)
+    const wire = await watchWire(page)
+
+    // Sign in from /signin?returnTo=%2Fwrite (in-app push keeps /signin in
+    // the same SPA history), then open the published article client-side.
+    await page.goto('/signin?returnTo=%2Fwrite')
+    await signInWithForm(page, author)
+    await page.waitForURL((url) => url.pathname === '/write', {
+      timeout: 20_000,
+    })
+    const a = named(await storedAccount(page), 'A')
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(a))
+    const openArticle = page.locator(`a[href="${articlePath}"]`).first()
+    await expect(openArticle).toBeVisible({ timeout: 15_000 })
+    await openArticle.click()
+    await page.waitForURL((url) => url.pathname === articlePath, {
+      timeout: 20_000,
+    })
+
+    await markPage(page)
+    await endSessionOnServer(page, wire)
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+
+    // Return from the article -> /write -> /signin and sign in once.
+    await page.goBack()
+    await page.waitForURL((url) => url.pathname === '/write', {
+      timeout: 15_000,
+    })
+    await page.goBack()
+    await page.waitForURL((url) => url.pathname === '/signin', {
+      timeout: 15_000,
+    })
+    await expect(page.getByLabel('Email', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+
+    const from = wire.log.length
+    await signInWithForm(page, author)
+    await page.waitForURL((url) => url.pathname === '/write', {
+      timeout: 20_000,
+    })
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(a))
+    expect(wire.log.slice(from)).toContain('action auth:signIn')
+  })
+
+  test('(b2) session ends by itself on /pocket, then clicking Sign in to /signin: signs in on the first press', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const reader = await newAccount()
+    const wire = await watchWire(page)
+
+    await page.goto('/signin?returnTo=%2Fpocket')
+    await signInWithForm(page, reader)
+    await page.waitForURL((url) => url.pathname === '/pocket', {
+      timeout: 20_000,
+    })
+    const r = named(await storedAccount(page), 'R')
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(r))
+
+    await markPage(page)
+    await endSessionOnServer(page, wire)
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+
+    await page.getByRole('link', { name: 'Sign in', exact: true }).click()
+    await page.waitForURL((url) => url.pathname === '/signin', {
+      timeout: 15_000,
+    })
+    await expect(page.getByLabel('Email', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+
+    const from = wire.log.length
+    await signInWithForm(page, reader)
+    await page.waitForURL((url) => url.pathname === '/pocket', {
+      timeout: 20_000,
+    })
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(r))
+    expect(wire.log.slice(from)).toContain('action auth:signIn')
+  })
+
+  for (const way of ['back-link', 'browser-back'] as const) {
+    test(`(c) reset finished, then ${way}, then sign in: signs in on the first press and keeps reset rules`, async ({
+      page,
+    }) => {
+      test.setTimeout(90_000)
+      const reader = await newAccount()
+      const earlierSession = await sessionOf(reader)
+      const newPassword = `NewPass1${randomBytes(6).toString('hex')}`
+      const code = String(
+        10_000_000 + (randomBytes(4).readUInt32BE(0) % 90_000_000)
+      )
+      const wire = await watchWire(page)
+
+      await page.goto('/signin?returnTo=%2Fyou')
+      await page.getByRole('link', { name: 'Forgot your password?' }).click()
+      await page.waitForURL((url) => url.pathname === '/signin/reset', {
+        timeout: 15_000,
+      })
+      issueLocalResetCode(reader.email, code)
+
+      await page.getByRole('button', { name: 'Enter it' }).click()
+      await page.getByLabel('Email', { exact: true }).fill(reader.email)
+      await page.getByLabel('Code from the email').fill(code)
+      await page.getByLabel('New password').fill(newPassword)
+      await page.getByRole('button', { name: 'Change password' }).click()
+      await expect(
+        page.getByText('Your password is changed. Sign in with it.')
+      ).toBeVisible({ timeout: 20_000 })
+
+      // Return to /signin through the back link or the browser's Back button.
+      if (way === 'back-link') {
+        await page.getByRole('link', { name: 'Back to sign in' }).click()
+      } else {
+        await page.goBack()
+      }
+      await page.waitForURL((url) => url.pathname === '/signin', {
+        timeout: 15_000,
+      })
+
+      // Wait for Email field on the clean /signin page, then sign in once.
+      await expect(page.getByLabel('Email', { exact: true })).toBeVisible({
+        timeout: 15_000,
+      })
+      await signInWithForm(page, { email: reader.email, password: newPassword })
+      await page.waitForURL((url) => url.pathname === '/you', {
+        timeout: 20_000,
+      })
+      const r = named(await storedAccount(page), 'R')
+      expect(r).toBeTruthy()
+      await expect
+        .poll(() => as(wire.account()), { timeout: 15_000 })
+        .toBe(as(r))
+      await expect(
+        page.getByRole('button', { name: 'Sign out', exact: true })
+      ).toBeVisible({ timeout: 15_000 })
+
+      // Reset rules still hold: old password refused, used code refused,
+      // and earlier session's refresh token is invalidated.
+      const http = new ConvexHttpClient(CONVEX_URL!)
+      await expect(
+        http.action(api.auth.signIn, {
+          provider: 'password',
+          params: {
+            email: reader.email,
+            password: reader.password,
+            flow: 'signIn',
+          },
+        })
+      ).rejects.toThrow()
+      await expect(
+        http.action(api.auth.signIn, {
+          provider: 'password',
+          params: {
+            email: reader.email,
+            code,
+            newPassword: `Third1${randomBytes(6).toString('hex')}`,
+            flow: 'reset-verification',
+          },
+        })
+      ).rejects.toThrow()
+      const refreshed = (await http.action(api.auth.signIn, {
+        refreshToken: earlierSession.refreshToken,
+      })) as { tokens?: unknown }
+      expect(refreshed.tokens).toBeNull()
+    })
+  }
+
+  test('(d) unsaved draft, session ends, Stay, then client-side to /signin: draft words stay while staying, /signin is not blank, and signs in on the first press', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const author = await newAccount()
+    const wire = await watchWire(page)
+
+    await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+    await signInWithForm(page, author)
+    await page.waitForURL(
+      (url) =>
+        /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new'),
+      { timeout: 20_000 }
+    )
+    const draftUrl = new URL(page.url()).pathname
+    const stamp = randomBytes(4).toString('hex')
+    const draftTitle = `Stay draft ${stamp}`
+    const savedWords = 'Words kept in this draft.'
+    const unsavedWords = ' Added right before session end.'
+
+    await page.getByLabel('Title').fill(draftTitle)
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type(savedWords)
+    await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+      timeout: 15_000,
+    })
+
+    const a = named(await storedAccount(page), 'A')
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(a))
+
+    // Guard the draft with beforeunload (as while latest words are unsent)
+    // and press Stay when the session-end reload asks to leave.
+    await page.evaluate(() => {
+      const guard = (event: BeforeUnloadEvent) => {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+      ;(window as unknown as { __dropStayGuard?: () => void }).__dropStayGuard =
+        () => window.removeEventListener('beforeunload', guard)
+      window.addEventListener('beforeunload', guard)
+    })
+    let asked = 0
+    page.on('dialog', (dialog) => {
+      if (dialog.type() !== 'beforeunload') return void dialog.dismiss()
+      asked += 1
+      void dialog.dismiss()
+    })
+
+    // Type additional words right before the session ends.
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type(unsavedWords)
+    await markPage(page)
+
+    // End the session on the server; checked() reconciles and asks to reload,
+    // which the writer refuses by pressing Stay.
+    await endSessionOnServer(page, wire)
+    await expect.poll(() => asked, { timeout: 15_000 }).toBe(1)
+    expect(await sameLoad(page)).toBe(true)
+    await expect(
+      page.getByRole('main').getByText('You are signed out')
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(
+      page.getByRole('main').getByText('Your words are kept.')
+    ).toBeVisible()
+
+    // While the writer stays, no second reload fires and the draft's words
+    // stay preserved on this device.
+    await page.waitForTimeout(1_500)
+    expect(asked).toBe(1)
+    expect(await sameLoad(page)).toBe(true)
+    const deviceDraftText = await page.evaluate(async () => {
+      const dbs = await indexedDB.databases()
+      const found = dbs.find((d) => d.name && /draft/i.test(d.name))
+      if (!found?.name) return ''
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open(found.name!)
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+      })
+      const names = Array.from(db.objectStoreNames)
+      const chunks: string[] = []
+      for (const storeName of names) {
+        const rows = await new Promise<unknown[]>((resolve, reject) => {
+          const tx = db.transaction(storeName, 'readonly')
+          const req = tx.objectStore(storeName).getAll()
+          req.onsuccess = () => resolve(req.result as unknown[])
+          req.onerror = () => reject(req.error)
+        })
+        chunks.push(JSON.stringify(rows))
+      }
+      db.close()
+      return chunks.join('\n')
+    })
+    expect(deviceDraftText).toContain(draftTitle)
+    expect(deviceDraftText).toContain(savedWords)
+    expect(deviceDraftText).toContain(unsavedWords.trim())
+
+    // Leave the editor client-side (the editor unmounts its own beforeunload
+    // listener on leave), then go client-side to /signin?returnTo=<draft>.
+    await page.evaluate(() =>
+      (
+        window as unknown as { __dropStayGuard?: () => void }
+      ).__dropStayGuard?.()
+    )
+    await page.getByRole('link', { name: 'Close the editor' }).click()
+    await page.waitForURL((url) => url.pathname === '/write', {
+      timeout: 15_000,
+    })
+    expect(await sameLoad(page)).toBe(true)
+
+    await page.evaluate(
+      (to) => {
+        ;(
+          window as unknown as { next: { router: { push(to: string): void } } }
+        ).next.router.push(to)
+      },
+      `/signin?returnTo=${encodeURIComponent(draftUrl)}`
+    )
+    await page.waitForURL((url) => url.pathname === '/signin', {
+      timeout: 15_000,
+    })
+
+    // /signin must reload cleanly instead of getting stuck blank with the
+    // form hidden, and must sign in on the first press.
+    await expect(page.getByLabel('Email', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+    expect(asked).toBe(1)
+
+    const from = wire.log.length
+    await signInWithForm(page, author)
+    await page.waitForURL((url) => url.pathname === draftUrl, {
+      timeout: 20_000,
+    })
+    await expect.poll(() => as(wire.account()), { timeout: 15_000 }).toBe(as(a))
+    expect(wire.log.slice(from)).toContain('action auth:signIn')
+
+    // Back on the draft after sign-in, every word is still there.
+    await expect(page.getByLabel('Title')).toHaveValue(draftTitle, {
+      timeout: 15_000,
+    })
+    await expect(page.getByRole('textbox', { name: 'Article' })).toContainText(
+      savedWords
+    )
+    await expect(page.getByRole('textbox', { name: 'Article' })).toContainText(
+      unsavedWords.trim()
+    )
+  })
 })

@@ -164,8 +164,17 @@ const LIVE_ARTICLE =
         ? { ...ARTICLE, updatedAt: ARTICLE.updatedAt + 1 }
         : ARTICLE
 // `acct=passkey`: a passkey account, which no wallet can fund; else a
-// wallet account. `acct=slow`: the profile has not answered yet.
+// wallet account. `acct=slow`: the profile has not answered yet;
+// `kind=late`: not until `answerKind()`.
 const acct = params.get('acct')
+const kindLate = params.get('kind') === 'late'
+let kindAnswered = !kindLate
+Object.assign(window, {
+  answerKind: () => {
+    kindAnswered = true
+    answerRecent()
+  },
+})
 const ME = {
   _id: acct === 'writer' ? ARTICLE.author.id : 'u1',
   username: acct === 'writer' ? ARTICLE.author.username : 'reader',
@@ -378,7 +387,7 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   const answered = useAnswered(getFunctionName(ref))
   // A change of the reader's recent tips draws the reads again.
   useSyncExternalStore(
-    recent ? subscribeRecent : never,
+    recent || kindLate ? subscribeRecent : never,
     () => recentAnswers,
     () => 0
   )
@@ -399,7 +408,7 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
           }
         : null
     case 'users:getCurrentUser':
-      return acct === 'slow' ? undefined : meNow
+      return acct === 'slow' || !kindAnswered ? undefined : meNow
     // The writer page's own-page read (`route=unguarded`, page.tsx): no
     // boundary of its own, so a pause reaches the app's error screen.
     case 'writerPage:isOwn':
@@ -510,7 +519,10 @@ let AUTH = { isLoading: false, isAuthenticated: signedIn }
 let session: string | null = signedIn
   ? `${follow === 'own' ? ARTICLE.author.id : ME._id}|fixture-session`
   : null
-paymentsStore.readSession = () => paymentsStore.setSession(session)
+// With `new-key` the reader's sessions are ../newKey's.
+const ownSession = !params.has('new-key')
+if (ownSession)
+  paymentsStore.readSession = () => paymentsStore.setSession(session)
 const settleStore = () =>
   paymentsStore.set({ auth: session ? 'signed-in' : 'signed-out', session })
 const LOADING = { isLoading: true, isAuthenticated: false }
@@ -518,7 +530,7 @@ const authDelay = Number(
   /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
 )
 let authAnswered = authDelay === 0
-if (authAnswered) settleStore()
+if (authAnswered && ownSession) settleStore()
 const authListeners = new Set<() => void>()
 if (!authAnswered)
   setTimeout(() => {

@@ -4112,8 +4112,9 @@ test('practice money again is offered only where a press can get it', async ({
   page,
 }) => {
   const dock = page.locator('.qt-read__dock')
-  // No live practice key on this phone: the line, as before.
-  await open(page, `${SPENT_PASSKEY}&practiceKey=none&refill=ok`)
+  // This browser's keys are not read, so a key it may hold is not replaced:
+  // the line, as before.
+  await open(page, `${SPENT_PASSKEY}&practiceKey=unread&refill=ok`)
   await expect(refillLine(page)).toHaveText(
     'Your practice money is spent. Adding your own money comes later.'
   )

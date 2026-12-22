@@ -32,6 +32,10 @@ type PushedHeaderProps = {
   title?: string
   /** Drawn along the header's bottom edge (the article's reading progress). */
   progress?: ReactNode
+  /** A full browser load to `fallbackHref` instead of client-side history
+   * navigation (used after a finished password reset so the sign-in page
+   * starts with a clean client). */
+  fullLoad?: boolean
 }
 
 /**
@@ -62,6 +66,7 @@ export function PushedHeader({
   actions,
   title,
   progress,
+  fullLoad = false,
 }: PushedHeaderProps) {
   const router = useRouter()
   const leaving = useRef(false)
@@ -95,43 +100,59 @@ export function PushedHeader({
       className="qt-pushed__header"
       data-hidden={shown ? undefined : ''}
     >
-      <Link
-        href={fallbackHref}
-        className="qt-icon-button"
-        data-variant="plain"
-        aria-label={backLabel}
-        onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-            return
-          if (!onBack) {
-            // Through history only when the entry behind is ours.
-            if (appHistory.canGoBack()) {
-              event.preventDefault()
-              noteLeaving()
-              router.back()
+      {fullLoad ? (
+        <a
+          href={fallbackHref}
+          className="qt-icon-button"
+          data-variant="plain"
+          aria-label={backLabel}
+        >
+          <Icon icon={variant === 'close' ? CloseIcon : BackIcon} size={24} />
+        </a>
+      ) : (
+        <Link
+          href={fallbackHref}
+          className="qt-icon-button"
+          data-variant="plain"
+          aria-label={backLabel}
+          onClick={(event) => {
+            if (
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return
+            if (!onBack) {
+              // Through history only when the entry behind is ours.
+              if (appHistory.canGoBack()) {
+                event.preventDefault()
+                noteLeaving()
+                router.back()
+              }
+              return
             }
-            return
-          }
-          event.preventDefault()
-          if (leaving.current) return
-          leaving.current = true
-          let timer: ReturnType<typeof setTimeout> | undefined
-          void Promise.race([
-            Promise.resolve()
-              .then(onBack)
-              .catch(() => {}),
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, ON_BACK_LIMIT_MS)
-            }),
-          ]).then(() => {
-            clearTimeout(timer)
-            leaving.current = false
-            leave()
-          })
-        }}
-      >
-        <Icon icon={variant === 'close' ? CloseIcon : BackIcon} size={24} />
-      </Link>
+            event.preventDefault()
+            if (leaving.current) return
+            leaving.current = true
+            let timer: ReturnType<typeof setTimeout> | undefined
+            void Promise.race([
+              Promise.resolve()
+                .then(onBack)
+                .catch(() => {}),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, ON_BACK_LIMIT_MS)
+              }),
+            ]).then(() => {
+              clearTimeout(timer)
+              leaving.current = false
+              leave()
+            })
+          }}
+        >
+          <Icon icon={variant === 'close' ? CloseIcon : BackIcon} size={24} />
+        </Link>
+      )}
       {title ? (
         <p className="qt-pushed__title" data-shown={titled ? '' : undefined}>
           {title}

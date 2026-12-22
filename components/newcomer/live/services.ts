@@ -5,7 +5,11 @@ import type { PasskeyResult } from '@/lib/passkey/ceremony'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { PAGE_RETIRED, clientRetired } from '@/lib/passkey/pageRetired'
 import { ALREADY_SIGNED_IN } from '@/lib/passkey/alreadySignedIn'
-import { deviceKeyFor, deviceKeyStore } from '@/lib/addMoney/deviceKey'
+import {
+  NoCrossTabLocksError,
+  deviceKeyFor,
+  deviceKeyStore,
+} from '@/lib/addMoney/deviceKey'
 import {
   browserReservationDeps,
   keysNotToReuse,
@@ -15,6 +19,7 @@ import {
 import { clearSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { renewalMessage } from '@/lib/balance/renewal'
 import { paymentsStore } from '@/lib/payments/store'
+import type { RefillAnswer } from '@/lib/pocket/practiceRefill'
 import { sessionToken } from './storedToken'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
@@ -280,6 +285,13 @@ export function liveServices(): NewcomerServices {
     bound = { id: credentialId, flow }
     return flow
   }
+
+  /** The key the last offer of practice money again was asked with. */
+  let lastAgain: {
+    reader: string
+    refillFor: string
+    key: { publicKey: string; extractable: boolean }
+  } | null = null
 
   /** A sign-in with no passkey named, kept prepared while the account is
    * known to be elsewhere. */
@@ -825,7 +837,17 @@ export function liveServices(): NewcomerServices {
     },
 
     readySignIn(credentialId) {
-      boundFlow(credentialId)
+      const flow = boundFlow(credentialId)
+      return flow.prepare().then(
+        () => (flow.hasFresh() ? 'here' : 'refused'),
+        (error) => (codeOf(error) ? 'refused' : 'no-answer')
+      )
+    },
+
+    restSignIn(credentialId) {
+      if (bound?.id !== credentialId || bound.flow.atDevice()) return
+      bound.flow.dispose()
+      bound = null
     },
 
     signInAnyPasskey(): Promise<OpenedAccount> {
@@ -1394,6 +1416,98 @@ export function liveServices(): NewcomerServices {
         // Any other answer is the server's: definite, never asked again.
         return { ok: false, reason: REFUSED[code] ?? 'refused' }
       }
+    },
+
+    async giftAgain({ refillFor, reader }): Promise<RefillAnswer> {
+      const mine = callGuard(undefined, reader)
+      const notAsked = { ok: false, asked: false } as const
+      const { convex, token } = await deps()
+      // As the grant: only over HTTP, with the reader's own token read once
+      // now. Right after the passkey's sign-in it is the new session's,
+      // before the page's client has it.
+      const read = readerTokenNow(token)
+      const bearer = read && tokenUser(read) === reader ? read : null
+      if (!bearer || !mine()) return notAsked
+      const [scope, session] = await Promise.all([
+        scopeOf(reader, bearer),
+        readerQuery(api.balance.session, reader, bearer) as Promise<{
+          devices?: { publicKey: string | null }[]
+        } | null>,
+      ])
+      noteAddress(mine, scope)
+      // Never a key the server lists for the account, nor one another
+      // request sent.
+      const avoid = keysNotToReuse(
+        browserReservationDeps(),
+        scope.tabContractId,
+        scope.readerAddress
+      )
+      for (const d of session?.devices ?? [])
+        if (d.publicKey) avoid.add(d.publicKey.toLowerCase())
+      // After a lost answer the same offer goes with the same key, also once
+      // the server lists it: it then gives its first answer again.
+      const last =
+        lastAgain?.reader === reader && lastAgain.refillFor === refillFor
+          ? lastAgain.key
+          : null
+      let before: typeof last = null
+      if (last)
+        try {
+          // Unless a sign-out in another tab took it from this browser: the
+          // money would then be on a key that no one holds. A new one is
+          // safe: had the first ask landed, its offer is given and over.
+          const held = await deviceKeyStore().getByPublicKey(
+            scope,
+            last.publicKey
+          )
+          if (held) before = last
+          else avoid.add(last.publicKey.toLowerCase())
+        } catch {
+          return { ok: false, code: 'NO_KEY_NOW' }
+        }
+      const ask = async (
+        kept: typeof before,
+        again = false
+      ): Promise<RefillAnswer> => {
+        if (!mine()) return notAsked
+        const key =
+          kept ??
+          (await deviceKeyFor(scope, deviceKeyStore(), avoid).catch((error) =>
+            error instanceof NoCrossTabLocksError ? 'never' : 'not'
+          ))
+        // This browser can keep no key that signs here, or not now.
+        if (key === 'never') return { ok: false, code: 'TAB_KEY_UNPROTECTED' }
+        if (typeof key === 'string') return { ok: false, code: 'NO_KEY_NOW' }
+        if (!mine()) return notAsked
+        lastAgain = { reader, refillFor, key }
+        try {
+          const granted = (await convexHttp(
+            convex.url,
+            'action',
+            api.practice.grantDaily,
+            {
+              refillFor,
+              devicePublicKey: key.publicKey,
+              extractable: key.extractable,
+            },
+            bearer,
+            fetch,
+            { timeoutMs: KEY_REQUEST_LIMIT_MS }
+          )) as { ready?: unknown }
+          return { ok: true, ready: granted.ready === true }
+        } catch (error) {
+          if (tokenRefused(error)) return { ok: false, code: 'NOT_SIGNED_IN' }
+          const code = codeOf(error)
+          // This key has practice money from an earlier offer. The server
+          // gives an offer once, so the same one can go with a new key.
+          if (code === 'PRACTICE_KEY_USED' && !again) {
+            avoid.add(key.publicKey.toLowerCase())
+            return ask(null, true)
+          }
+          return { ok: false, code }
+        }
+      }
+      return ask(before)
     },
 
     giftKey: heldGiftKey,

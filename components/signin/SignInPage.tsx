@@ -2,6 +2,9 @@
 
 import './signin.css'
 import { useEffect, useState, type ReactNode } from 'react'
+import { useConvex } from 'convex/react'
+import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
+import { hasAuthToken } from '@/shell/prePaint'
 import { Heading } from '@/system/components/Heading'
 import { Notice } from '@/system/components/Notice'
 import {
@@ -26,6 +29,15 @@ const HEADINGS: Record<AuthMode, string> = {
   create: 'Create your account',
 }
 
+/** True when this browser's storage is readable and holds no session token. */
+function storageEmpty(): boolean {
+  try {
+    return !hasAuthToken(window.localStorage)
+  } catch {
+    return false
+  }
+}
+
 /**
  * The /signin page's working part: the heading and the same form as the
  * sheet. After a sign-in it goes back to the page the person came from (a
@@ -48,10 +60,33 @@ export function SignInPage({
   passkeyRegistration?: boolean
   children?: ReactNode
 }) {
+  const convex = useConvex() as GatedConvexClient
   const phase = useAuthPhase()
   const destination = sameSitePath(returnTo)
   const goBack = useGoBack(plan)
   const [mode, setMode] = useState<AuthMode>(initialMode)
+  // A client-side return to /signin (for example Back after a password reset
+  // or after an earlier session ended) can arrive with a retired or earlier-
+  // bound client while storage is already empty. Reload /signin once so the
+  // reader signs in on the first press with a clean client, and hide the form
+  // only once that reload has actually started.
+  const needsReload =
+    typeof window !== 'undefined' &&
+    Boolean(convex.retired || convex.bound) &&
+    storageEmpty()
+  const [reloadingSignIn, setReloadingSignIn] = useState(false)
+  useEffect(() => {
+    if (!needsReload) return
+    let active = true
+    void import('@/shell/signOut/session')
+      .then((m) => {
+        if (active && m.reloadFreshSignIn()) setReloadingSignIn(true)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [needsReload])
   // Whether the person was already signed in when the page opened; a
   // sign-in made here hands over to the form's own return.
   const [arrivedSignedIn, setArrivedSignedIn] = useState<boolean | null>(null)
@@ -78,7 +113,8 @@ export function SignInPage({
   useEffect(() => setSignedOutHere(takeSignedOutThisDevice()), [])
   // While a held token is being checked the form is hidden (CSS reads the
   // shell's session marker), so a signed-in arrival sees no flash of it.
-  const state = arrivedSignedIn
+  const leaving = arrivedSignedIn || reloadingSignIn
+  const state = leaving
     ? 'leaving'
     : phase === 'loading' && !waitedLong
       ? 'loading'
@@ -99,7 +135,7 @@ export function SignInPage({
         data-state={state}
         aria-busy={state !== 'ready' || undefined}
       >
-        {arrivedSignedIn ? null : (
+        {leaving ? null : (
           <>
             <SignInForm
               initialMode={initialMode}

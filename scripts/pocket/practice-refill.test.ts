@@ -57,7 +57,7 @@ const EVERY: readonly RefillWhy[] = [...FINAL, ...PASSES]
 
 describe('refillOffer: the server alone says whether there is one', () => {
   it('a passkey account with an offer: that offer', () => {
-    expect(refillOffer(practice(NOW), true)).toBe(NOW)
+    expect(refillOffer(practice(NOW), true)).toEqual({ refillFor: NOW })
   })
 
   it('no offer from the server: none, whatever else the balance says', () => {

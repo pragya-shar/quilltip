@@ -2,14 +2,11 @@
 
 import { useSyncExternalStore } from 'react'
 import { useConvexAuth } from 'convex/react'
-import { figuresShown, paymentsStore } from '@/lib/payments/store'
+import { figuresOf, paymentsStore } from '@/lib/payments/store'
 import type { BalanceReading } from './balance'
 
 /** The balance, only while it is held for the user in this session. */
-const balanceOf = () => {
-  const s = paymentsStore.get()
-  return figuresShown(s) ? s.balance : null
-}
+const balanceOf = () => figuresOf(paymentsStore.get()).balance
 
 /**
  * The live balance source. Auth comes from Convex; the amount is the money

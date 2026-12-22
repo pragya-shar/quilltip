@@ -129,6 +129,9 @@ export function usePasswordReset() {
           }),
         ])
         clearTimeout(timer)
+        // Retire the page's client alongside signOut so no client-side return
+        // to /signin reuses a bound client (lib/auth/accountMove.ts).
+        await import('@/shell/signOut/session').then((m) => m.signedOut())
         forgetResetEmail()
         return 'done'
       }),

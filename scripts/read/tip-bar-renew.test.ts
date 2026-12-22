@@ -66,6 +66,7 @@ import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { RENEW_EVERY_MS, renewPracticeKeyQuietly } from '@/shell/firstTipBar'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from '@/shell/sheetStack'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import { dismissToast, toastStore } from '@/system/toast'
 import { EARLY_PRESS_LIMIT_MS } from '@/hooks/read/useEarlyPress'
 import { heldWays } from '@/components/read/heldWays'
@@ -765,6 +766,66 @@ describe('a press that waited sends only what its button stated', () => {
       tips: 0,
       said: 'Nothing was sent. Tap to tip again.',
     })
+  })
+})
+
+describe('the way to more practice money, on a phone that is not set up', () => {
+  const SPENT = { ...RENEWING, practiceCents: 0 }
+  const GET = /^Get practice money/
+  const ask = vi.fn()
+  /** The live layer with the server's offer of more. */
+  const offered = (
+    tip: TipController,
+    keyHold: LiveTipValue['keyHold'] = 'yes'
+  ): LiveTipValue => ({
+    ...live(tip, SPENT, keyHold),
+    addMoney: {
+      refill: { state: 'offer', fine: ADD_MONEY_LATER, onPress: ask },
+    },
+  })
+
+  it.each([
+    ['at once', []],
+    ['after the key is read again', [{ unavailable: 'device-checking' }]],
+    ['after a moment with no price', [{ unavailable: null, blocked: 'price' }]],
+  ] as [string, Partial<TipController>[]][])(
+    'money that lands %s: a tap meant for what stood there asks for no key and sends nothing; after that moment one does',
+    async (_, between) => {
+      ask.mockClear()
+      const tip = controller()
+      render({ live: offered(tip) })
+      await flush()
+      expect(button(GET)).toBeDefined()
+      for (const over of between) {
+        render({ live: live({ ...tip, ...over }) })
+        await flush()
+      }
+      render({ live: live(tip) })
+      await flush()
+      await press(/^Tip this line/)
+      const early = { asks: keys.asks, sheet: quickTipsOpened() }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SELF_CLOSE_HOLD_MS)
+      })
+      await press(/^Tip this line/)
+      expect({
+        early,
+        late: keys.asks,
+        refills: ask.mock.calls.length,
+      }).toEqual({ early: { asks: 0, sheet: false }, late: 1, refills: 0 })
+    }
+  )
+
+  it('a browser that cannot keep a key is not offered it: the line alone', async () => {
+    render({ live: offered(controller(), 'no') })
+    await flush()
+    expect({ get: button(GET), held: heldText() }).toEqual({
+      get: undefined,
+      held: `Your practice money is spent. ${ADD_MONEY_LATER}`,
+    })
+    render({ live: offered(controller(), 'yes') })
+    await flush()
+    expect(button(GET)).toBeDefined()
   })
 })
 

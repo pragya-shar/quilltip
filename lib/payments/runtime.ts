@@ -21,7 +21,13 @@ import {
 } from 'react'
 import { tipAmount } from './money'
 import { targetKey } from './target'
-import { figuresShown, paymentsStore, type PaymentsState } from './store'
+import {
+  figuresOf,
+  figuresShown,
+  paymentsStore,
+  readerIn,
+  type PaymentsState,
+} from './store'
 import { paymentsActions } from './storeActions'
 import type {
   ActivityView,
@@ -31,6 +37,7 @@ import type {
   PaymentsRuntime,
   TipController,
   TipMeta,
+  TipPhase,
   TipTarget,
 } from './types'
 
@@ -108,16 +115,36 @@ const EARNINGS: Record<Blank, EarningsView> = {
 /**
  * The views the hooks read: the engine's, else the blank one (stable). The
  * engine's views show only while they are held for the user in this
- * session (`figuresShown`).
+ * session, or through a new session of the same user (`figuresOf`).
  */
 export const viewsOf = (s: PaymentsState) => {
-  const shown = figuresShown(s)
+  const shown = figuresOf(s)
   return {
-    balance: (shown && s.balance) || BALANCE[blankOf(s)],
-    readerActivity: (shown && s.readerActivity) || ACTIVITY[blankOf(s)],
-    writerActivity: (shown && s.writerActivity) || ACTIVITY[blankOf(s)],
-    earnings: (shown && s.earnings) || EARNINGS[blankOf(s)],
+    balance: shown.balance ?? BALANCE[blankOf(s)],
+    readerActivity: shown.readerActivity ?? ACTIVITY[blankOf(s)],
+    writerActivity: shown.writerActivity ?? ACTIVITY[blankOf(s)],
+    earnings: shown.earnings ?? EARNINGS[blankOf(s)],
   }
+}
+
+/**
+ * A press the engine sends once, when it is ready: for what was pressed (the
+ * control's target now, and `cents`), under this request id, and only in the
+ * session the token names now. No session, and it is refused.
+ */
+function pressEarly(id: string, cents: number) {
+  const reg = paymentsStore.get().registrations[id]
+  if (!reg) return
+  paymentsStore.readSession()
+  const pair = paymentsStore.get().session
+  if (pair === null) return
+  paymentsActions.queueTap(id, {
+    ...reg,
+    cents,
+    requestId: crypto.randomUUID(),
+    at: Date.now(),
+    pair,
+  })
 }
 
 /**
@@ -141,21 +168,7 @@ export function shellController(id: string): TipController {
     // Nothing to tip again before the engine runs.
     tipAgain: async () => {},
     tip: async () => {
-      const reg = paymentsStore.get().registrations[id]
-      if (absent || signedOut || failed || !reg) return
-      // Made in the session the token names now; none, and it is refused.
-      paymentsStore.readSession()
-      const pair = paymentsStore.get().session
-      if (pair === null) return
-      // The engine sends it once, when ready, for what was pressed: this
-      // target and amount, under this request id, and only for this pair.
-      paymentsActions.queueTap(id, {
-        ...reg,
-        cents: ONE.cents,
-        requestId: crypto.randomUUID(),
-        at: Date.now(),
-        pair,
-      })
+      if (!absent && !signedOut && !failed) pressEarly(id, ONE.cents)
     },
     reset: () => {},
     ready: absent || signedOut || failed,
@@ -173,6 +186,46 @@ export function shellController(id: string): TipController {
   }
 }
 
+const IDLE: TipPhase = { phase: 'idle' }
+/** The phases in which a press sends nothing (`onTap`, tip-machine.ts). */
+const TAKES_NO_PRESS: ReadonlySet<TipPhase['phase']> = new Set([
+  'sending',
+  'sent',
+  'checking',
+  'unconfirmed',
+] as const)
+
+/**
+ * A control held through a new session of its reader (`figuresOf`). It looks
+ * as it did, `seen`, but the session it sends in is over. So a press waits
+ * for the new session's engine, with the amount on the button, as any press
+ * made before the engine is ready does: it is sent once, or the control says
+ * that nothing was sent. Only that reader's press: when the token names
+ * another one by now, as after a sign-in in another tab that this page has
+ * not heard of yet, the button was never theirs and takes nothing.
+ */
+function heldController(id: string, seen: TipController): TipController {
+  const state = paymentsStore.get()
+  const reader = readerIn(state)
+  const queued = id in state.queuedTaps
+  const missed = id in state.missedTaps
+  const { ready, unavailable, amount } = seen
+  const takes =
+    ready && !unavailable && !TAKES_NO_PRESS.has(seen.state.phase) && amount
+  return {
+    ...seen,
+    // What this press came to is said, not how the one before it ended.
+    state: queued || missed ? IDLE : seen.state,
+    tip: async () => {
+      paymentsStore.readSession()
+      if (takes && readerIn(paymentsStore.get()) === reader)
+        pressEarly(id, takes.cents)
+    },
+    queued,
+    missed,
+  }
+}
+
 function useStore<T>(select: (s: PaymentsState) => T): T {
   return useSyncExternalStore(
     paymentsStore.subscribe,
@@ -181,10 +234,11 @@ function useStore<T>(select: (s: PaymentsState) => T): T {
   )
 }
 
-/** Controllers made before the engine: one per id, stable between reads. */
+/** Controllers made here, not by the engine: one per id, stable between
+ * reads. `seen`: the held one it was made from. */
 const shellControllers = new Map<
   string,
-  { key: string; value: TipController }
+  { key: string; seen: TipController | undefined; value: TipController }
 >()
 
 function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
@@ -198,14 +252,16 @@ function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
   // updates the registration and keeps a press queued under this id.
   useEffect(() => () => paymentsActions.unregister(id), [id])
   return useStore((s) => {
-    const computed = figuresShown(s) ? s.tips[id] : undefined
-    if (computed) return computed
+    const seen = figuresOf(s).tips[id]
+    // The engine's own, for this session.
+    if (seen && figuresShown(s) && s.tips[id] === seen) return seen
     const reg = s.registrations[id]
     const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${id in s.missedTaps}:${reg ? targetKey(reg.target) : ''}`
     const cached = shellControllers.get(id)
-    if (cached && cached.key === key) return cached.value
-    const value = shellController(id)
-    shellControllers.set(id, { key, value })
+    if (cached && cached.key === key && cached.seen === seen)
+      return cached.value
+    const value = seen ? heldController(id, seen) : shellController(id)
+    shellControllers.set(id, { key, seen, value })
     return value
   })
 }
