@@ -111,7 +111,9 @@ export default function WithdrawBody({
       <ClaimSheet
         key={chosen.current.address}
         address={chosen.current.address}
-        who={who}
+        // A withdrawal is read as soon as someone is signed in, before the
+        // account's wallet is: until then this is not known to be its writer.
+        who={who === 'here' && wallet === undefined ? 'checking' : who}
         linked={() => linkedNow.current()}
         earnings={earnings}
         allowed={() => latestState.current === 'off'}

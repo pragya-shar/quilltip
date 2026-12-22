@@ -4396,6 +4396,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       serverOn: () => void
       linkOther: () => void
       signIn: (auth: 'signed-in' | 'loading' | 'signed-out') => void
+      walletUnread: (yes: boolean) => void
     }
   }
 
@@ -4734,6 +4735,44 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     ).toBeVisible()
     expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
     expect(await note(page)).toBeNull()
+  })
+
+  test('signed in again before the linked wallet is read: still checking and no Withdraw, then the same review', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    const button = sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    const unread = (yes: boolean) =>
+      page.evaluate(
+        (yes) => (window as unknown as ClaimWindow).__claim.walletUnread(yes),
+        yes
+      )
+    await signIn(page, 'loading')
+    await unread(true)
+    await signIn(page, 'signed-in')
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await namesNothing(page)
+    await expect(button).toHaveCount(0)
+    await unread(false)
+    await expect(button).toBeVisible()
+    await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
+    expect(await log(page)).toMatchObject({ signed: 0, sent: 0, prepared: 1 })
+  })
+
+  test('confirmed with nothing paid, then signed out: it does not say that nothing was sent', async ({
+    page,
+  }) => {
+    await review(page, '&claim-connected&claim=paid-zero')
+    await withdraw(page)
+    await expect(flowOf(page)).toContainText(
+      'These earnings were already collected to your wallet.'
+    )
+    expect(await note(page)).toBeNull()
+    await signIn(page, 'signed-out')
+    await expect(said(page)).toHaveText(
+      'Sign in to see where this withdrawal stands.'
+    )
+    await namesNothing(page)
   })
 
   test('signed out after the send: nothing of it is said, and the writer who comes back finds it withdrawn', async ({
