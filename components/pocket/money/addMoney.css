@@ -279,9 +279,14 @@
     color: var(--qt-marker-ink);
   }
   .qt-add__figure {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: var(--qt-space-1);
+  }
+  /* On one line in any font, as in the balance (pocket.css). */
+  .qt-add__figure .qt-money__figure {
+    font-size: min(var(--qt-money-m), 100cqi / var(--qt-figure-em, 1));
   }
 
   /* Quick tips in Balance. */

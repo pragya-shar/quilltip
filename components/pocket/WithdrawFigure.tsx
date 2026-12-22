@@ -1,5 +1,6 @@
-import { MoneyFigure } from '@/system/components/MoneyFigure'
 import type { Money } from '@/lib/pocket/types'
+import { figureWidthStyle, tokenWidth } from './figureWidth'
+import { LargeMoney } from './LargeMoney'
 
 /** Use the balance's dollars when they match, and the exact tokens otherwise. */
 export function WithdrawFigure({
@@ -15,7 +16,7 @@ export function WithdrawFigure({
 }) {
   if (money || !token)
     return (
-      <MoneyFigure
+      <LargeMoney
         className="qt-pocket__withdraw-figure"
         value={money}
         size={size}
@@ -25,7 +26,12 @@ export function WithdrawFigure({
     )
   return (
     <div className="qt-pocket__withdraw-figure">
-      <p className="qt-pocket__token-figure">{token}</p>
+      <p
+        className="qt-pocket__token-figure"
+        style={figureWidthStyle(tokenWidth(token))}
+      >
+        {token}
+      </p>
       {label ? <span className="qt-money__label">{label}</span> : null}
     </div>
   )

@@ -24,6 +24,8 @@ import {
   withdrawalView,
 } from '@/lib/pocket/withdrawal'
 import { EarningsWallet } from './EarningsWallet'
+import { figureWidthStyle, tokenWidth } from './figureWidth'
+import { LargeMoney } from './LargeMoney'
 import { WithdrawFigure } from './WithdrawFigure'
 import { EARNINGS_WITHDRAW_LABEL, tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
@@ -204,7 +206,7 @@ export function EarningsSection({
           label="Ready to withdraw"
         />
       ) : (
-        <MoneyFigure
+        <LargeMoney
           value={available}
           status={status}
           size="xl"
@@ -215,7 +217,7 @@ export function EarningsSection({
         />
       )}
       <div className="qt-pocket__pair">
-        <MoneyFigure
+        <LargeMoney
           value={ready ? earnings.pending : null}
           status={status}
           size="pending"
@@ -230,7 +232,7 @@ export function EarningsSection({
           unavailableText="Not available"
         />
         {positive(earnings.collected) ? (
-          <MoneyFigure
+          <LargeMoney
             value={ready ? earnings.collected : null}
             status={status}
             size="pending"
@@ -272,7 +274,16 @@ export function EarningsSection({
             sheetStack.open(WITHDRAW_SHEET)
           }}
         >
-          {canWithdraw ? `Withdraw ${withdrawAmount}` : 'View withdrawal'}
+          {canWithdraw ? (
+            <span
+              className="qt-pocket__withdraw-words"
+              style={figureWidthStyle(tokenWidth(withdrawAmount))}
+            >
+              {`Withdraw ${withdrawAmount}`}
+            </span>
+          ) : (
+            'View withdrawal'
+          )}
         </Button>
       ) : null}
       {[available, earnings.pending, earnings.collected].some(

@@ -515,7 +515,11 @@ export function useTabOperation(ctx: TabOperationContext) {
         case 'tab-revoke-key':
           note.keyId = request.keyId
           call = { method: 'revoke_key', keyId: request.keyId }
-          prepare = () => services.prepareRevokeKey({ keyId: request.keyId })
+          prepare = () =>
+            services.prepareRevokeKey({
+              keyId: request.keyId,
+              readerAddress: address,
+            })
           break
         case 'tab-close':
           call = { method: 'withdraw_start' }

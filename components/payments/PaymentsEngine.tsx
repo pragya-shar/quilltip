@@ -465,7 +465,8 @@ export function PaymentsEngine() {
         .filter((d) => !d.revoked)
         .map((d) => d.keyId),
       heldKeyIds: () => signer.heldKeyIds(),
-      stop: (keyId) => stopKey({ keyId }),
+      stop: (keyId) =>
+        stopKey({ keyId, readerAddress: signer.scope.readerAddress }),
     })
   }, [signer, bindingKey, devicesKey, stopKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -496,7 +497,9 @@ export function PaymentsEngine() {
         } else readWait.current = READ_AGAIN_MS
         // A new approval this browser sent is bound now: its older keys
         // go, even when the sheet that sent it was closed meanwhile.
-        return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))
+        return signer.retireAfterBind?.((keyId) =>
+          stopKey({ keyId, readerAddress: signer.scope.readerAddress })
+        )
       })
       .catch(() => {})
     return () => {

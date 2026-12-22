@@ -12,6 +12,8 @@ const REFUSAL_WORDS: Record<string, string> = {
     'Quilltip is catching up with Stellar testnet. Try again in a minute.',
   TAB_ACCOUNT_OTHER_USER:
     'This wallet’s balance belongs to another Quilltip account.',
+  TAB_READER_CHANGED:
+    'Your account or its linked wallet has changed. Open your balance again.',
   TAB_READER_UNVERIFIED: 'Link your wallet to your Quilltip account first.',
   TAB_KEY_UNKNOWN:
     'Quilltip does not list this approval yet. Try again in a minute.',

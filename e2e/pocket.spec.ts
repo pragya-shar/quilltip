@@ -7,9 +7,9 @@ import {
 } from './helpers/systemAudit'
 import {
   FONTS,
+  FONTS_WITH_AMOUNTS,
   notWhole,
   setInAWideFont,
-  setReadingFace,
   unreadableWords,
 } from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
@@ -1088,7 +1088,7 @@ test.describe('a balance being withdrawn', () => {
   })
 
   for (const scale of [100, 200])
-    for (const [font, wideFont] of FONTS)
+    for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       test(`at ${scale}% text in ${font} every closing form stays whole at 320, 375 and 1440`, async ({
         page,
       }) => {
@@ -1117,7 +1117,7 @@ test.describe('a balance being withdrawn', () => {
             const at = `${scenario} at ${width}`
             await page.setViewportSize({ width, height: 844 })
             await page.goto(`/pocket?scenario=${scenario}`)
-            if (wideFont) await setInAWideFont(page)
+            await setFonts(page)
             const root = page.locator('.qt-pocket:visible')
             await expect(notice(root), at).toBeVisible()
             await settled(page)
@@ -1187,7 +1187,42 @@ const brokenOrWide = (root: Locator) =>
     return bad
   })
 
-for (const [font, wideFont] of FONTS)
+/** The large amounts that run past their own section of the balance. The page
+ * has a margin beside it, so its edge does not tell. */
+const pastTheirSection = (root: Locator) =>
+  root.evaluate((el) =>
+    [
+      ...el.querySelectorAll(
+        '.qt-money__digits, .qt-pocket__token-figure, .qt-pocket__withdraw-words'
+      ),
+    ].flatMap((amount) => {
+      const section = amount.closest('.qt-pocket__spend, .qt-pocket__earn')
+      return section &&
+        amount.checkVisibility() &&
+        amount.getBoundingClientRect().right >
+          section.getBoundingClientRect().right + 0.5
+        ? [amount.textContent]
+        : []
+    })
+  )
+
+/** What is on its way, drawn larger than what can be withdrawn now. */
+const largerThanReady = (root: Locator) =>
+  root.evaluate((el) => {
+    const size = (selector: string) => {
+      const amount = el.querySelector(`.qt-pocket__earn ${selector}`)
+      return amount ? parseFloat(getComputedStyle(amount).fontSize) : null
+    }
+    const pending = size('.qt-money[data-size="pending"] .qt-money__digits')
+    const ready =
+      size('.qt-pocket__token-figure') ??
+      size('.qt-money:not([data-size="pending"]) .qt-money__digits')
+    return pending !== null && ready !== null && pending > ready
+      ? `${pending} px over ${ready} px`
+      : null
+  })
+
+for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} every word and amount of the balance page stays whole at 320 and 375`, async ({
     page,
   }) => {
@@ -1215,23 +1250,32 @@ for (const [font, wideFont] of FONTS)
       'closing-ready',
       'closing-ready-practice',
       'closing-ready-empty',
+      // An amount in XLM: what is ready to tip, and what is ready to withdraw.
+      'no-price',
+      'ready&role=writer&withdraw=long&ready=1199484795',
+      // Earnings with five places after the point, here and on their way.
+      'ready&role=writer&cents=25&on-its-way=24.375',
+      // Before the money layer is connected.
+      'ready&unwired',
+      'no-price&unwired',
     ]) {
       await page.setViewportSize({ width: 320, height: 844 })
       await page.goto(`/pocket?scenario=${scenario}`)
-      if (wideFont) await setInAWideFont(page)
+      await setFonts(page)
       const root = page.locator('.qt-pocket:visible')
       await expect(root.locator('.qt-pocket__spend')).toBeVisible()
       for (const width of [320, 375]) {
         await page.setViewportSize({ width, height: 844 })
         await settled(page)
-        expect
-          .soft(await unreadableWords(root), `${scenario} at ${width}`)
-          .toEqual([])
+        const at = `${scenario} at ${width}`
+        expect.soft(await unreadableWords(root), at).toEqual([])
+        expect.soft(await pastTheirSection(root), at).toEqual([])
+        expect.soft(await largerThanReady(root), at).toBeNull()
       }
     }
   })
 
-for (const [font, wideFont] of FONTS)
+for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} a receipt and the earnings Withdraw sheet keep every amount whole at 320, 375 and 390`, async ({
     page,
   }) => {
@@ -1248,8 +1292,7 @@ for (const [font, wideFont] of FONTS)
      * around it. */
     const whole = async (part: Locator, amount: Locator, what: string) => {
       await expect(amount, what).toBeVisible()
-      if (wideFont) await setInAWideFont(page)
-      await setReadingFace(page)
+      await setFonts(page)
       for (const width of [320, 375, 390]) {
         await page.setViewportSize({ width, height: 844 })
         await settled(page)
@@ -1308,6 +1351,15 @@ for (const [font, wideFont] of FONTS)
       sheet,
       sheet.locator('.qt-pocket__token-figure'),
       'the Withdraw sheet for 119.9484795 XLM'
+    )
+    // The exact amount behind a converted balance of over a thousand dollars.
+    await page.goto('/pocket?scenario=awkward&role=reader')
+    await press(root.locator('.qt-pocket__figure-button'))
+    const exact = page.locator('.qt-pocket__sheet')
+    await whole(
+      exact,
+      exact.locator('.qt-pocket__token-figure'),
+      'the exact amount of a large balance'
     )
   })
 
@@ -1378,6 +1430,62 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
   }
   const withdrawButton = (sheet: Locator) =>
     sheet.getByRole('button', { name: 'Withdraw 20 XLM' })
+
+  for (const open of [false, true])
+    test(`another reader ${open ? 'while the wallet is open' : 'before the press'}: a new review, and nothing of the first is sent`, async ({
+      page,
+    }) => {
+      const sheet = await openSheet(page, '&connected')
+      if (open) {
+        await answer(page, 'slow')
+        await settledPress(withdrawButton(sheet))
+      }
+      // Another account, with its own wallet and 5 XLM less.
+      await page.evaluate(() => window.__chain.move(-50_000_000, 'other'))
+      await expect(
+        sheet.getByRole('button', { name: 'Withdraw 15 XLM' })
+      ).toBeVisible()
+      await expect(sheet).not.toContainText('20 XLM')
+      await expect(sheet.locator('.qt-add__facts')).toContainText('15 XLM')
+      await expect(sheet.locator('.qt-add__facts')).toContainText('GDEF')
+      if (open) await page.waitForTimeout(3500)
+      // What the first reader’s wallet approved is dropped, never sent.
+      expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
+      expect((await log(page)).sent).toEqual([])
+      // The wallet connected here is not this reader’s: it is not asked.
+      await settledPress(sheet.getByRole('button', { name: 'Withdraw 15 XLM' }))
+      await expect(sheet.getByRole('button', { name: /Albedo/ })).toBeVisible()
+      expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
+    })
+
+  test('a tip that settles while the wallets are listed: the smaller amount is reviewed again before an installed wallet is asked', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=closing-ready&closing&balance=4&installed'
+    )
+    await press(root(page).getByRole('button', { name: LABEL }))
+    const sheet = sheetOf(page)
+    await settledPress(sheet.getByRole('button', { name: 'Withdraw 4 XLM' }))
+    const installed = sheet.getByRole('button', { name: /Freighter/ })
+    await expect(installed).toBeVisible()
+    await page.evaluate(() => window.__chain.move(-10_000_000, 'same'))
+    await settledPress(installed)
+    const again = sheet.getByRole('button', { name: 'Withdraw 3 XLM' })
+    await expect(again).toBeVisible()
+    await expect(sheet.locator('.qt-add__facts')).toContainText('3 XLM')
+    await expect(sheet).not.toContainText('Withdraw 4 XLM')
+    await page.waitForTimeout(1500)
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    await settledPress(again)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Withdrawn. The money is in your wallet.')
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw'],
+      sent: ['withdraw'],
+    })
+  })
 
   test('the reader’s wallet signs, Withdrawn follows the balance read back, and the balance updates without a reload', async ({
     page,
@@ -2219,6 +2327,31 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(startButton(sheet)).toBeVisible()
     return sheet
   }
+
+  for (const open of [false, true])
+    test(`another reader ${open ? 'while the wallet is open' : 'before the press'}: a new review, and nothing of the first is sent`, async ({
+      page,
+    }) => {
+      const sheet = await openSheet(page, '&connected')
+      if (open) {
+        await answer(page, 'slow')
+        await settledPress(startButton(sheet))
+      }
+      // Another account, with its own wallet and 5 XLM less.
+      await page.evaluate(() => window.__chain.move(-50_000_000, 'other'))
+      await expect(startButton(sheet)).toBeVisible()
+      await expect(sheet).not.toContainText('20 XLM')
+      await expect(sheet.locator('.qt-add__facts')).toContainText('15 XLM')
+      await expect(sheet.locator('.qt-add__facts')).toContainText('GDEF')
+      if (open) await page.waitForTimeout(3500)
+      // What the first reader’s wallet approved is dropped, never sent.
+      expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
+      expect((await log(page)).sent).toEqual([])
+      // The wallet connected here is not this reader’s: it is not asked.
+      await settledPress(startButton(sheet))
+      await expect(sheet.getByRole('button', { name: /Albedo/ })).toBeVisible()
+      expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
+    })
 
   test('the review says what starting does, the reader’s wallet signs it, and the closing state shows with its day', async ({
     page,
@@ -3352,7 +3485,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       })
 
   for (const scale of [100, 200])
-    for (const [font, wideFont] of FONTS)
+    for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       test(`at ${scale}% text in ${font} the words for a balance that is behind stay whole at 320 and 375`, async ({
         page,
       }) => {
@@ -3377,7 +3510,7 @@ test.describe('starting the withdrawal of an open balance', () => {
           // A start with no answer and a balance that does not show it yet:
           // the time-out, then the note outside.
           const sheet = await openSheet(page, '&connected')
-          if (wideFont) await setInAWideFont(page)
+          await setFonts(page)
           await page.evaluate(() => {
             window.__chain.pollUnanswered = true
             window.__chain.withhold = true
@@ -3393,7 +3526,7 @@ test.describe('starting the withdrawal of an open balance', () => {
           // A deposit that Stellar testnet confirmed.
           await page.evaluate(() => sessionStorage.clear())
           await seedAdded(page)
-          if (wideFont) await setInAWideFont(page)
+          await setFonts(page)
           await expect(addedLine(page)).toBeVisible()
           await whole(spend(page), `added at ${width}`)
         }
@@ -4261,6 +4394,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       log: { signed: number; sent: number; prepared: number }
       release: () => void
       serverOn: () => void
+      linkOther: () => void
     }
   }
 
@@ -4507,6 +4641,35 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       earningsOf(page).getByRole('button', { name: 'Withdraw $0.6825' })
     ).toBeVisible()
   })
+
+  for (const open of [false, true])
+    test(`another writer’s wallet linked ${open ? 'while the wallet is open' : 'before the press'}: the first review is gone, and nothing is sent`, async ({
+      page,
+    }) => {
+      const sheet = await review(page, '&claim-connected')
+      if (open) {
+        await next(page, 'slow')
+        await withdraw(page)
+      }
+      await page.evaluate(() =>
+        (window as unknown as ClaimWindow).__claim.linkOther()
+      )
+      // Read again, for the wallet linked now: it holds nothing.
+      await expect(sheet).toContainText(
+        'Nothing is ready to withdraw to this wallet'
+      )
+      await expect(sheet).not.toContainText(AMOUNT)
+      await expect(sheet).not.toContainText('GABC')
+      await expect(
+        sheet.getByRole('button', { name: 'Withdraw', exact: true })
+      ).toHaveCount(0)
+      if (open) await page.waitForTimeout(3500)
+      expect(await log(page)).toMatchObject({ signed: open ? 1 : 0, sent: 0 })
+      expect(await note(page)).toBeNull()
+      await expect(sheet).toContainText(
+        'Nothing is ready to withdraw to this wallet'
+      )
+    })
 
   test('Quilltip’s own withdrawal coming on while the wallet is open drops the signed claim', async ({
     page,
@@ -5388,7 +5551,7 @@ test.describe('thanks that come late', () => {
           document.documentElement.style.fontSize = `${scale}%`
         })
       }, scale)
-      await page.goto('/pocket?scenario=ready&role=writer&thanks=fail')
+      await page.goto('/pocket?scenario=ready&role=writer&thanks=slow-fail')
       await press(received(page).getByRole('button', { name: /^A reader/ }))
       const receipt = page.getByRole('dialog', { name: 'Receipt' })
       await settled(page)
@@ -5402,6 +5565,8 @@ test.describe('thanks that come late', () => {
           el.scrollHeight - el.clientHeight,
         ])
       ).toEqual([0, 0])
+      // It fails only now, so that a slow machine still sees "Thanked".
+      await server(page, 'answerThanks')
       const toast = receipt.locator('.qt-toast')
       await expect(toast).toBeVisible()
       await settled(page)

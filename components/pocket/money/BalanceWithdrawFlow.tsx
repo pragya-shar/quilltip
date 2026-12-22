@@ -15,9 +15,15 @@ import { shortAddress } from '@/lib/payments/format'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import type { FailureView } from '@/lib/addMoney/failures'
 import {
+  ReaderChanged,
+  approveFor,
+  prepareFor,
+  submitFor,
+  type ReaderRequest,
+} from '@/lib/addMoney/requestReader'
+import {
   StepError,
   type AddMoneyServices,
-  type PreparedRequest,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -39,6 +45,7 @@ import {
   within,
 } from '@/lib/pocket/balanceWithdraw'
 import { nothingOwnWords } from '@/lib/pocket/withdrawAmount'
+import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { BALANCE_END_WITHDRAWAL_LABEL, closingWords } from '../copy'
@@ -51,24 +58,26 @@ const SLOW_MS = 20_000
 /** Said when the reader declines in the wallet: their choice, no error. */
 const NOTHING_WITHDRAWN = 'Nothing was withdrawn, and nothing was sent.'
 
+const CONFIRMED = 'Stellar testnet confirmed it.'
+
 type Step =
   | { at: 'checking' }
   | { at: 'preparing' }
   | {
       at: 'review'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       preparedAt: number
       note: string | null
     }
   | {
       at: 'wallets'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       preparedAt: number
       pendingId: string | null
     }
   | {
       at: 'signing'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       preparedAt: number
       nothingSent: boolean
     }
@@ -96,7 +105,7 @@ type Step =
    * change it. When that cannot be read, a request reviewed as sending
    * nothing sent nothing (the balance only falls while closing), and one
    * reviewed with money says only that the wallet shows what came. */
-  | { at: 'done'; sent: 'money' | 'nothing' | 'unknown' }
+  | { at: 'done'; address: string; sent: 'money' | 'nothing' | 'unknown' }
   | { at: 'problem'; view: FailureView }
 
 /** Steps that wait on the reader, where the balance read decides first. */
@@ -108,6 +117,8 @@ const BEFORE_SEND = new Set<Step['at']>([
   'elsewhere',
   'problem',
 ])
+/** Steps whose request ends with a change of reader: nothing is sent yet. */
+const UNSENT = new Set<Step['at']>([...BEFORE_SEND, 'signing'])
 
 /**
  * A reader withdraws their closing balance to their own wallet once it
@@ -153,7 +164,27 @@ export function BalanceWithdrawFlow({
     inPlace ? SELF_CLOSE_HOLD_MS : undefined
   )
   const gate = balanceWithdrawState(reading, services.now())
+  const gateNow = useRef(gate)
+  gateNow.current = gate
   const address = reading?.address ?? null
+  const userId = reading?.userId ?? null
+  // The review to return to: connecting another wallet keeps it.
+  const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
+  if (step.at === 'review') lastReview.current = step
+  // The amount the review showed when Withdraw was pressed on it.
+  const agreed = useRef<string | null>(null)
+  // Another account, or another wallet: the request was not theirs. It ends
+  // as after a Cancel, also with the wallet open, and the sheet checks and
+  // reviews again for whoever is signed in now.
+  const [practiceNow, setPracticeNow] = useState(practice)
+  const restart = useCallback(() => {
+    attempt.current++
+    setPracticeNow(null)
+    lastReview.current = null
+    agreed.current = null
+    setStep({ at: 'checking' })
+  }, [])
+  useReaderChange(reading, UNSENT.has(step.at), restart)
   // A withdrawal this tab sent and has not seen end (session storage),
   // read only: an expired note is forgotten by the checking step.
   const pending = peekSentWithdrawal(address, services.now())
@@ -189,8 +220,7 @@ export function BalanceWithdrawFlow({
     if (!address) return
     const n = ++attempt.current
     setStep({ at: 'preparing' })
-    services
-      .prepare({ kind: 'withdraw' }, address)
+    prepareFor(services, { kind: 'withdraw' }, { userId, address })
       .then((prepared) => {
         if (!isCurrent(n)) return
         setStep({
@@ -210,7 +240,7 @@ export function BalanceWithdrawFlow({
             })
           )
       )
-  }, [address, services, fail])
+  }, [address, userId, services, fail])
 
   /** Follows a sent request to its answer: the network's, then the
    * balance read back (the effect below). */
@@ -272,13 +302,12 @@ export function BalanceWithdrawFlow({
   }, [step.at, gate.kind, address, services, prepare, follow])
 
   const sign = useCallback(
-    (prepared: PreparedRequest, preparedAt: number, amount: string) => {
-      if (!address) return
+    (prepared: ReaderRequest, preparedAt: number, amount: string) => {
+      const { address } = prepared.reader
       const n = ++attempt.current
       const nothingSent = amount === '0'
       setStep({ at: 'signing', prepared, preparedAt, nothingSent })
-      services
-        .approve(prepared, address)
+      approveFor(services, prepared)
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent.
           if (!isCurrent(n)) return services.drop(signed)
@@ -299,13 +328,14 @@ export function BalanceWithdrawFlow({
               prepared.payload.kind === 'tx' ? prepared.payload.hash : null,
             maxTime: prepared.maxTime,
             nothingSent,
-            submit: () => services.submit(signed, prepared),
+            submit: () => submitFor(services, signed, prepared),
           })
           setStep((s) => (s.at === 'sending' ? { ...s, hash } : s))
           follow(hash, prepared.maxTime)
         })
         .catch((error) => {
           if (!isCurrent(n)) return
+          if (error instanceof ReaderChanged) return restart()
           const failure = asFailure(error, {
             kind: 'wallet-failed',
             message: 'Your wallet reported a problem.',
@@ -320,7 +350,7 @@ export function BalanceWithdrawFlow({
           else fail(failure)
         })
     },
-    [address, services, fail, follow]
+    [services, fail, follow, restart]
   )
 
   // Withdrawn: this request confirmed by the network, and the balance read
@@ -332,6 +362,7 @@ export function BalanceWithdrawFlow({
     if (step.hash) clearSentWithdrawal(step.hash)
     setStep({
       at: 'done',
+      address: step.address,
       sent:
         step.paid !== null
           ? BigInt(step.paid) > BigInt(0)
@@ -361,13 +392,14 @@ export function BalanceWithdrawFlow({
     const now = services.now()
     if (now - press.current < 1_000) return
     press.current = now
+    agreed.current = gate.amount
     // Old, or near its time bound: built again and shown again first.
     if (needsNewRequest(step.prepared, step.preparedAt, now)) {
       prepare()
       return
     }
     const current = services.connection()
-    if (!current || current.address !== address) {
+    if (!current || current.address !== step.prepared.reader.address) {
       setStep({
         at: 'wallets',
         prepared: step.prepared,
@@ -377,7 +409,7 @@ export function BalanceWithdrawFlow({
       return
     }
     sign(step.prepared, step.preparedAt, gate.amount)
-  }, [step, gate, services, address, prepare, sign])
+  }, [step, gate, services, prepare, sign])
 
   const choose = useCallback(
     (row: WalletRow) => {
@@ -393,19 +425,23 @@ export function BalanceWithdrawFlow({
           setConnection(c)
           // Another account than the one linked: refused before the
           // wallet is asked to sign anything.
-          if (address && c.address !== address) {
+          if (c.address !== prepared.reader.address) {
             fail({
               kind: 'wrong-account',
-              expected: address,
+              expected: prepared.reader.address,
               actual: c.address,
             })
             return
           }
           // An extension answers in this page: this press asks it to sign.
-          // A web wallet opens a window, which needs a fresh press.
+          // A web wallet opens a window, which needs a fresh press, and so
+          // does an amount that is not the one the review showed: a tip can
+          // settle while the wallets are listed.
+          const gate = gateNow.current
           if (
             row.access === 'installed' &&
             gate.kind === 'ready' &&
+            gate.amount === agreed.current &&
             !needsNewRequest(prepared, preparedAt, services.now())
           )
             sign(prepared, preparedAt, gate.amount)
@@ -422,18 +458,16 @@ export function BalanceWithdrawFlow({
             })
         })
         .catch((error) => {
+          // The request it was for ended meanwhile: its end says nothing.
+          if (!isCurrent(n)) return
           const failure = asFailure(error, { kind: 'cancelled' })
           if (failure.kind === 'cancelled')
             setStep({ at: 'wallets', prepared, preparedAt, pendingId: null })
           else fail(failure)
         })
     },
-    [step, services, address, gate, fail, sign]
+    [step, services, fail, sign]
   )
-
-  // The review to return to: connecting another wallet keeps it.
-  const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
-  if (step.at === 'review') lastReview.current = step
 
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
@@ -458,6 +492,11 @@ export function BalanceWithdrawFlow({
   }, [step, services])
 
   // ---------------------------------------------------------------------
+  // Whether the balance read is still the one the sent request is about.
+  // Once another reader, or nobody, is signed in here, the sheet says only
+  // what the network did: the amount, the wallet and the balance are not
+  // theirs.
+  const own = 'address' in step && reading?.address === step.address
   const network = networkName()
   const price = reading?.priceUsd ?? null
   const tokens = (stroops: string) => formatTokenAmount(stroops)
@@ -673,8 +712,8 @@ export function BalanceWithdrawFlow({
         ) : null}
         {BigInt(gate.stays) > BigInt(0) ? (
           <p className="qt-add__fine">
-            {practice
-              ? `${practice} of practice money (${tokens(gate.stays)})`
+            {practiceNow
+              ? `${practiceNow} of practice money (${tokens(gate.stays)})`
               : `${tokens(gate.stays)} of practice money`}{' '}
             stays in your balance. It can only be tipped.
           </p>
@@ -735,7 +774,7 @@ export function BalanceWithdrawFlow({
           ) : (
             <>
               Approve the withdrawal in your wallet. The money you added goes to{' '}
-              {address ? whole(address) : 'your wallet'} on {network}.
+              {whole(step.prepared.reader.address)} on {network}.
             </>
           )}
         </p>
@@ -763,11 +802,15 @@ export function BalanceWithdrawFlow({
       <>
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
-          {step.polled === 'SUCCESS'
-            ? ` Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.`
-            : step.slow
-              ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
-              : ` ${step.nothingSent ? 'Ending the withdrawal' : `Withdrawing ${step.amount ? tokens(step.amount) : 'the money you added'}`}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+          {!own
+            ? step.polled === 'SUCCESS'
+              ? ` ${CONFIRMED}`
+              : ' Waiting for Stellar testnet to confirm.'
+            : step.polled === 'SUCCESS'
+              ? ` ${CONFIRMED} Your balance shows it as soon as Quilltip reads it back.`
+              : step.slow
+                ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
+                : ` ${step.nothingSent ? 'Ending the withdrawal' : `Withdrawing ${step.amount ? tokens(step.amount) : 'the money you added'}`}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close
@@ -779,23 +822,27 @@ export function BalanceWithdrawFlow({
       <div className="qt-add__step">
         <p className="qt-add__done" role="status">
           <Icon icon={DoneIcon} size={20} />{' '}
-          {step.sent === 'money'
-            ? 'Withdrawn. The money is in your wallet.'
-            : step.sent === 'nothing'
-              ? 'The withdrawal has ended. Nothing was sent to your wallet.'
-              : 'The withdrawal has ended. Your wallet shows what was sent to it.'}
+          {!own
+            ? CONFIRMED
+            : step.sent === 'money'
+              ? 'Withdrawn. The money is in your wallet.'
+              : step.sent === 'nothing'
+                ? 'The withdrawal has ended. Nothing was sent to your wallet.'
+                : 'The withdrawal has ended. Your wallet shows what was sent to it.'}
         </p>
-        {address && step.sent !== 'nothing' ? (
+        {own && step.sent !== 'nothing' ? (
           <p className="qt-add__fine">
             {step.sent === 'money' ? 'It went' : 'Anything sent went'} to your
-            wallet {whole(address)} on {network}.
+            wallet {whole(step.address)} on {network}.
           </p>
         ) : null}
-        <p className="qt-add__fine">
-          {BigInt(reading?.confirmed ?? '0') > BigInt(0)
-            ? 'The practice money left in your balance stays there and can still be tipped.'
-            : 'Your Quilltip balance is empty now.'}
-        </p>
+        {own ? (
+          <p className="qt-add__fine">
+            {BigInt(reading.confirmed) > BigInt(0)
+              ? 'The practice money left in your balance stays there and can still be tipped.'
+              : 'Your Quilltip balance is empty now.'}
+          </p>
+        ) : null}
         {closeButton('Done')}
       </div>
     )

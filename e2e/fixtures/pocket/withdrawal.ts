@@ -223,6 +223,10 @@ export function withdrawalFixture(
       latest = ready
       notify()
     },
+    linkOther() {
+      walletAddress = 'GDEF' + 'X'.repeat(48) + 'QRST'
+      notify()
+    },
   })
 
   return {
@@ -239,6 +243,7 @@ export function withdrawalFixture(
         readStatus,
         request,
         walletAddress: wallet,
+        walletNow: snapshot,
         earnings,
         formatToken,
       })

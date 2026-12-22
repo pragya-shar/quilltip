@@ -188,6 +188,61 @@ describe('a session that ends while a withdrawal is followed', () => {
   })
 })
 
+describe('what the sheet says once another reader, or nobody, is signed in', () => {
+  const until = (test: () => void) =>
+    vi.waitFor(
+      async () => {
+        await act(async () => {
+          await new Promise((done) => setTimeout(done, 20))
+        })
+        test()
+      },
+      { timeout: 4_000, interval: 5 }
+    )
+
+  it('names no wallet and no amount while the withdrawal is sent', async () => {
+    await open(undefined, 40_000)
+    window.__chain.holdPoll = true
+    await tap(40_000 + SETTLE_MS)
+    expect(host.textContent).toContain('goes to GABC…WXYZ on')
+    await until(() => expect(host.textContent).toContain('Withdrawing 4 XLM.'))
+    for (const reads of ['none', 'other'] as const) {
+      await act(async () => session.set(reads))
+      expect(step(), reads).toBe('sending')
+      expect(host.textContent, reads).toContain(
+        'Waiting for Stellar testnet to confirm.'
+      )
+      expect(host.textContent, reads).not.toMatch(
+        /4 XLM|Withdrawing|you added|your (wallet|balance)/i
+      )
+    }
+    await act(async () => session.set('own'))
+    expect(host.textContent).toContain('Withdrawing 4 XLM.')
+    await act(async () => window.__chain.release())
+    await until(() => expect(host.textContent).toContain('Withdrawn.'))
+  })
+
+  it('once withdrawn, says only that Stellar testnet confirmed it', async () => {
+    await open(undefined, 50_000)
+    await tap(50_000 + SETTLE_MS)
+    const own = () => {
+      expect(host.textContent).toContain('It went to your wallet')
+      expect(host.textContent).toContain('Your Quilltip balance is empty now.')
+    }
+    await until(own)
+    for (const reads of ['none', 'other'] as const) {
+      await act(async () => session.set(reads))
+      expect(step(), reads).toBe('done')
+      expect(host.textContent, reads).toContain('Stellar testnet confirmed it.')
+      expect(host.textContent, reads).not.toMatch(
+        /Withdrawn|your (wallet|Quilltip balance)|practice money/i
+      )
+    }
+    await act(async () => session.set('own'))
+    own()
+  })
+})
+
 describe('the practice money the balance page states', () => {
   it('goes from the Add money sheet to the withdraw sheet, which names it beside the lumens', async () => {
     vi.resetModules()
