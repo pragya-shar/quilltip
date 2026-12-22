@@ -78,6 +78,7 @@ const LEGACY_LINKS: Record<string, string> = {
 /** Modules whose path strings are not links. */
 const NOT_LINKS = new Set([
   'lib/analytics/paths.ts',
+  'lib/analytics/webVitals.ts',
   'lib/routing/publicContentPath.ts',
   'lib/security/imageSources.ts',
   'lib/tiptap/sanitizeReadingDoc.ts',

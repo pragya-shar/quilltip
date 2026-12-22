@@ -55,6 +55,8 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
   pattern: RegExp
   /** Routes that may load these modules (their own page). */
   allowedOn?: readonly string[]
+  /** When set, the rule applies only while this returns true. */
+  when?: () => boolean
 }[] = [
   { label: 'Stellar SDK (@stellar/*)', pattern: pkg('@stellar/[^/]+') },
   {
@@ -131,6 +133,30 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     allowedOn: FIRST_LOAD_ROUTES.filter(
       (route) => route !== '/[username]/[slug]' && route !== '/[username]'
     ),
+  },
+  {
+    // With analytics off (default and CI), the build-time gate in
+    // app/(app)/layout.tsx must eliminate the loader boundary completely so it
+    // adds zero first-load bytes on every new-app route.
+    label:
+      'analytics shell loader while analytics is off (shell/DeferredAnalyticsShell)',
+    pattern: /\[project\]\/shell\/DeferredAnalyticsShell\.tsx\b/,
+    allowedOn: LEGACY_ROUTES,
+    when: () => process.env.NEXT_PUBLIC_ANALYTICS_ENABLED !== 'true',
+  },
+  {
+    // Analytics consent UI and page-speed reporting load after hydration only
+    // when configured; never in a new-app route's first load.
+    label: 'analytics UI (components/analytics)',
+    pattern: /\[project\]\/components\/analytics\//,
+    allowedOn: LEGACY_ROUTES,
+  },
+  {
+    // Analytics helpers load only after hydration, except on /privacy where
+    // AnalyticsChoice renders the browser's choice.
+    label: 'analytics helpers (lib/analytics)',
+    pattern: /\[project\]\/lib\/analytics\//,
+    allowedOn: ['/privacy', ...LEGACY_ROUTES],
   },
   {
     // The pages take their function references from lib/convex/api:
@@ -260,7 +286,13 @@ export function forbiddenModules(
 ): string[] {
   const found: string[] = []
   for (const modulePath of modules) {
-    for (const { label, pattern, allowedOn } of FORBIDDEN_FIRST_LOAD_MODULES) {
+    for (const {
+      label,
+      pattern,
+      allowedOn,
+      when,
+    } of FORBIDDEN_FIRST_LOAD_MODULES) {
+      if (when && !when()) continue
       if (route !== undefined && allowedOn?.includes(route)) continue
       if (pattern.test(modulePath)) found.push(`${label}: ${modulePath}`)
     }

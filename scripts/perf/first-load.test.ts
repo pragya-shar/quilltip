@@ -167,6 +167,42 @@ describe('forbiddenModules', () => {
       ])
     ).toEqual([])
   })
+
+  it('forbids analytics UI and helpers on reading routes while allowing helpers on /privacy', () => {
+    const ui =
+      '[project]/components/analytics/ShellAnalyticsConsent.tsx [app-client] (ecmascript)'
+    const helper =
+      '[project]/lib/analytics/consent.ts [app-client] (ecmascript)'
+    const loader =
+      '[project]/shell/DeferredAnalyticsShell.tsx [app-client] (ecmascript)'
+    expect(forbiddenModules([ui, helper], '/[username]/[slug]')).toHaveLength(2)
+    expect(forbiddenModules([ui, helper], '/[username]')).toHaveLength(2)
+    expect(forbiddenModules([ui, helper], '/')).toHaveLength(2)
+    expect(forbiddenModules([ui], '/privacy')).toHaveLength(1)
+    expect(forbiddenModules([helper], '/privacy')).toEqual([])
+
+    // Loader boundary is forbidden on all new-app routes while analytics is off,
+    // and allowed when NEXT_PUBLIC_ANALYTICS_ENABLED is explicitly 'true'.
+    const previous = process.env.NEXT_PUBLIC_ANALYTICS_ENABLED
+    try {
+      delete process.env.NEXT_PUBLIC_ANALYTICS_ENABLED
+      expect(forbiddenModules([loader], '/[username]/[slug]')).toHaveLength(1)
+      expect(forbiddenModules([loader], '/[username]')).toHaveLength(1)
+      expect(forbiddenModules([loader], '/')).toHaveLength(1)
+      expect(forbiddenModules([loader], '/privacy')).toHaveLength(1)
+
+      process.env.NEXT_PUBLIC_ANALYTICS_ENABLED = 'false'
+      expect(forbiddenModules([loader], '/[username]/[slug]')).toHaveLength(1)
+
+      process.env.NEXT_PUBLIC_ANALYTICS_ENABLED = 'true'
+      expect(forbiddenModules([loader], '/[username]/[slug]')).toEqual([])
+      expect(forbiddenModules([loader], '/[username]')).toEqual([])
+    } finally {
+      if (previous === undefined)
+        delete process.env.NEXT_PUBLIC_ANALYTICS_ENABLED
+      else process.env.NEXT_PUBLIC_ANALYTICS_ENABLED = previous
+    }
+  })
 })
 
 describe('forbiddenText', () => {

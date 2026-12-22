@@ -49,6 +49,7 @@ const sent: {
   path?: string
   properties: Record<string, unknown>
 }[] = []
+const sentRequests: { url: string; init: RequestInit; rawBody: string }[] = []
 let root: Root
 let container: HTMLElement
 
@@ -94,11 +95,18 @@ function stubBrowserSignals(
     globalPrivacyControl?: boolean
   } = {}
 ) {
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    const rawBody = String(init.body ?? '')
+    sentRequests.push({ url, init, rawBody })
+    sent.push(JSON.parse(rawBody))
+    return new Response(null, { status: 204 })
+  })
   vi.stubGlobal('navigator', {
     ...navigator,
     doNotTrack: overrides.doNotTrack ?? null,
     globalPrivacyControl: overrides.globalPrivacyControl ?? false,
-    sendBeacon: (_url: string, body: string) => {
+    sendBeacon: (url: string, body: string) => {
+      sentRequests.push({ url, init: { method: 'POST', body }, rawBody: body })
       sent.push(JSON.parse(body))
       return true
     },
@@ -108,6 +116,7 @@ function stubBrowserSignals(
 beforeEach(() => {
   currentPathname = '/articles'
   sent.length = 0
+  sentRequests.length = 0
   reporterLoads.length = 0
   reporterMounts.mockClear()
   window.localStorage.clear()
@@ -175,10 +184,137 @@ test('after "Allow", pageview and web_vital carry only safe public paths and fix
       rating: 'good',
       band: '1500-1999',
       route: 'articles',
-      device: window.innerWidth < 768 ? 'mobile' : 'desktop',
     },
   })
+  expect(
+    sentRequests.every(
+      (req) =>
+        req.init.mode === 'cors' &&
+        req.init.referrerPolicy === 'no-referrer' &&
+        req.init.credentials === 'omit'
+    )
+  ).toBe(true)
   expect(JSON.stringify(sent)).not.toContain('someone@example.com')
+  expect(JSON.stringify(sent)).not.toContain('device')
+})
+
+test('sent payloads carry page kind only: no article link, writer handle, title, referrer, or error leaves the browser', async () => {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    document.title = 'Notes on the Analytical Engine · ada_lovelace · Quilltip'
+    Object.defineProperty(document, 'referrer', {
+      configurable: true,
+      value: 'https://quilltip.test/charles_babbage/difference-engine',
+    })
+
+    // Writer page -> '/[writer]'.
+    currentPathname = '/ada_lovelace'
+    window.history.replaceState(null, '', '/ada_lovelace?from=secret_ref#bio')
+    await renderConsent()
+    await act(async () => button('Allow').click())
+    await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+      timeout: 5000,
+    })
+    await settle()
+
+    expect(sent.find((e) => e.event === '$pageview')?.path).toBe('/[writer]')
+    expect(sent.find((e) => e.event === 'web_vital')).toMatchObject({
+      path: '/[writer]',
+      properties: {
+        metric: 'LCP',
+        rating: 'good',
+        band: '1500-1999',
+        route: 'other',
+      },
+    })
+
+    // Navigate to an article page -> '/[writer]/[article]', even when fetch fails.
+    const countBeforeArticle = sent.length
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      const rawBody = String(init.body ?? '')
+      sentRequests.push({ url, init, rawBody })
+      sent.push(JSON.parse(rawBody))
+      throw new Error('network down')
+    })
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.pushState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine?token=secret_tok#s-1'
+    )
+    await act(async () => {
+      const { AnalyticsConsent } =
+        await import('../../components/analytics/AnalyticsConsent')
+      root.render(createElement(AnalyticsConsent))
+    })
+    await settle()
+
+    const articleEvents = sent.slice(countBeforeArticle)
+    expect(articleEvents.find((e) => e.event === '$pageview')?.path).toBe(
+      '/[writer]/[article]'
+    )
+
+    // Navigate to a second article -> counts a second '/[writer]/[article]' visit.
+    const countBeforeSecond = sent.length
+    currentPathname = '/grace_hopper/compiler-notes'
+    window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+    await act(async () => {
+      const { AnalyticsConsent } =
+        await import('../../components/analytics/AnalyticsConsent')
+      root.render(createElement(AnalyticsConsent))
+    })
+    await settle()
+    const secondArticlePageviews = sent
+      .slice(countBeforeSecond)
+      .filter((e) => e.event === '$pageview')
+    expect(secondArticlePageviews).toHaveLength(1)
+    expect(secondArticlePageviews[0]?.path).toBe('/[writer]/[article]')
+
+    // Home -> '/'.
+    currentPathname = '/'
+    window.history.pushState(null, '', '/')
+    await act(async () => {
+      const { AnalyticsConsent } =
+        await import('../../components/analytics/AnalyticsConsent')
+      root.render(createElement(AnalyticsConsent))
+    })
+    await settle()
+    expect(sent.at(-1)?.path).toBe('/')
+
+    // Inspect EVERY outbound request (URL, options, headers, raw JSON body) and console output.
+    expect(sentRequests.length).toBeGreaterThanOrEqual(4)
+    for (const req of sentRequests) {
+      expect(req.url).toBe('/api/analytics')
+      expect(req.init.mode).toBe('cors')
+      expect(req.init.credentials).toBe('omit')
+      expect(req.init.referrerPolicy).toBe('no-referrer')
+      expect(req.init.keepalive).toBe(true)
+    }
+    const wire = JSON.stringify({
+      sentRequests,
+      errors: errorSpy.mock.calls,
+      warns: warnSpy.mock.calls,
+    })
+    for (const forbidden of [
+      'ada_lovelace',
+      'notes-on-the-analytical-engine',
+      'Notes on the Analytical Engine',
+      'charles_babbage',
+      'difference-engine',
+      'grace_hopper',
+      'compiler-notes',
+      'secret_ref',
+      'secret_tok',
+      'network down',
+      'device',
+    ]) {
+      expect(wire, forbidden).not.toContain(forbidden)
+    }
+  } finally {
+    errorSpy.mockRestore()
+    warnSpy.mockRestore()
+  }
 })
 
 test('withdrawing consent clears the stored identifier and stops sending at once', async () => {
@@ -246,6 +382,11 @@ test('private routes, free text, identities, wallets, and secrets never leave th
     '/pocket',
     '/you',
     '/shelf',
+    '/signin',
+    '/signin/',
+    '/Signin',
+    '/SIGNIN',
+    '/%73ignin',
     '/signin/reset#code=12345678',
     '/p/secret-share-code',
     '/dashboard/wallet',
@@ -253,6 +394,7 @@ test('private routes, free text, identities, wallets, and secrets never leave th
     '/ops/chain',
     '/wallet/practice',
     '/contact',
+    '/contact#volunteer',
     '/system',
   ]
 
@@ -268,7 +410,6 @@ test('private routes, free text, identities, wallets, and secrets never leave th
       rating: 'good',
       band: '1500-1999',
       route: 'other',
-      device: 'mobile',
     })
   }
   expect(sent).toEqual([])
@@ -304,14 +445,20 @@ test('AnalyticsConsent does not render prompt or measure vitals on a private rou
   expect(sent).toEqual([])
 })
 
-test('first load on /contact and /contact#volunteer shows no prompt and sends nothing, enabled or disabled', async () => {
+test('first load on /contact, /contact#volunteer, and /signin shows no prompt and sends nothing, enabled or disabled', async () => {
   for (const enabled of ['true', 'false'] as const) {
-    for (const url of ['/contact', '/contact#volunteer'] as const) {
+    for (const [pathname, url] of [
+      ['/contact', '/contact'],
+      ['/contact', '/contact#volunteer'],
+      ['/signin', '/signin'],
+      ['/signin/', '/signin/'],
+    ] as const) {
       sent.length = 0
+      sentRequests.length = 0
       reporterLoads.length = 0
       reporterMounts.mockClear()
       window.localStorage.clear()
-      currentPathname = '/contact'
+      currentPathname = pathname
       window.history.replaceState(null, '', url)
       vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', enabled)
       vi.resetModules()
@@ -327,13 +474,14 @@ test('first load on /contact and /contact#volunteer shows no prompt and sends no
       expect(reporterMounts).not.toHaveBeenCalled()
       track('$pageview')
       expect(sent).toEqual([])
+      expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
       await act(async () => localRoot.unmount())
       el.remove()
     }
   }
 })
 
-test('SPA navigation to /contact hides the prompt, unmounts vitals, and sends nothing', async () => {
+test('SPA navigation to /contact and /signin hides the prompt, unmounts vitals, and sends nothing', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.resetModules()
   const { AnalyticsConsent } =
@@ -351,13 +499,18 @@ test('SPA navigation to /contact hides the prompt, unmounts vitals, and sends no
   await settle()
   expect(container.textContent).toContain('Allow')
 
-  // SPA-navigate to /contact#volunteer before consent: prompt disappears, 0 events.
-  currentPathname = '/contact'
-  window.history.pushState(null, '', '/contact#volunteer')
-  await act(async () => root.render(createElement(AnalyticsConsent)))
-  await settle()
-  expect(container.textContent).toBe('')
-  expect(sent).toEqual([])
+  // SPA-navigate to /contact#volunteer and /signin before consent: prompt disappears, 0 events.
+  for (const [nextPath, nextUrl] of [
+    ['/contact', '/contact#volunteer'],
+    ['/signin', '/signin'],
+  ] as const) {
+    currentPathname = nextPath
+    window.history.pushState(null, '', nextUrl)
+    await act(async () => root.render(createElement(AnalyticsConsent)))
+    await settle()
+    expect(container.textContent, nextUrl).toBe('')
+    expect(sent).toEqual([])
+  }
 
   // SPA-navigate back to /articles and opt in: sends pageview + web_vital.
   currentPathname = '/articles'
@@ -372,21 +525,26 @@ test('SPA navigation to /contact hides the prompt, unmounts vitals, and sends no
   const countAfterArticles = sent.length
   expect(countAfterArticles).toBeGreaterThanOrEqual(2)
 
-  // SPA-navigate to /contact#volunteer after opt-in: 0 new events, even if track() is called.
-  currentPathname = '/contact'
-  window.history.pushState(null, '', '/contact#volunteer')
-  await act(async () => root.render(createElement(AnalyticsConsent)))
-  await settle()
-  track('$pageview')
-  track('web_vital', {
-    metric: 'LCP',
-    rating: 'good',
-    band: '1500-1999',
-    route: 'other',
-    device: 'mobile',
-  })
-  expect(sent).toHaveLength(countAfterArticles)
+  // SPA-navigate to /contact#volunteer and /signin after opt-in: 0 new events, even if track() is called.
+  for (const [nextPath, nextUrl] of [
+    ['/contact', '/contact#volunteer'],
+    ['/signin', '/signin'],
+  ] as const) {
+    currentPathname = nextPath
+    window.history.pushState(null, '', nextUrl)
+    await act(async () => root.render(createElement(AnalyticsConsent)))
+    await settle()
+    track('$pageview')
+    track('web_vital', {
+      metric: 'LCP',
+      rating: 'good',
+      band: '1500-1999',
+      route: 'other',
+    })
+    expect(sent, nextUrl).toHaveLength(countAfterArticles)
+  }
   expect(JSON.stringify(sent)).not.toContain('/contact')
+  expect(JSON.stringify(sent)).not.toContain('/signin')
 
   // SPA-navigate back to /articles: resumes recording public pageview.
   currentPathname = '/articles'
@@ -420,4 +578,26 @@ test('track sends nothing when disabled or without consent, even when called', a
   writeConsent('granted')
   track('web_vital', { metric: 'LCP' })
   expect(sent).toHaveLength(1)
+})
+
+test('track skips analytics without fetch and never falls back to sendBeacon', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.resetModules()
+  const { activateAnalytics, track } = await import('../../lib/analytics/track')
+  const { writeConsent } = await import('../../lib/analytics/consent')
+  activateAnalytics()
+  writeConsent('granted')
+
+  const beaconSpy = vi.fn(() => true)
+  vi.stubGlobal('fetch', undefined)
+  vi.stubGlobal('navigator', {
+    ...navigator,
+    doNotTrack: null,
+    globalPrivacyControl: false,
+    sendBeacon: beaconSpy,
+  })
+
+  expect(() => track('$pageview')).not.toThrow()
+  expect(beaconSpy).not.toHaveBeenCalled()
+  expect(sent).toEqual([])
 })

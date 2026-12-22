@@ -12,9 +12,11 @@ import { NavRail } from './NavRail'
  */
 export function AppShell({
   children,
+  afterMain,
   beside,
 }: {
   children: ReactNode
+  afterMain?: ReactNode
   beside?: ReactNode
 }) {
   return (
@@ -25,6 +27,7 @@ export function AppShell({
       <NavRail />
       <main id="content" className="qt-shell__main" tabIndex={-1}>
         {children}
+        {afterMain}
       </main>
       <NavBar />
       {beside}

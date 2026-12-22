@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 
 export default function AppNotFound() {
   return (
-    <div className="qt-page">
+    <div className="qt-page" data-not-found="">
       <EmptyState
         title="This page is not here"
         headingLevel={1}

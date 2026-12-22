@@ -62,11 +62,12 @@ test('relay is off without the public flag or the server key', async () => {
   expect(upstream).not.toHaveBeenCalled()
 })
 
-test('relay forwards only known events, allowed properties, and safe public paths', async () => {
+test('relay forwards only known events, allowed properties, and page-kind paths (never writer handles or article slugs)', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
   const { POST } = await loadRoute()
 
+  // Even if a raw public article path arrives, the relay reduces it to '/[writer]/[article]'.
   const pageview = await POST(
     post({
       event: '$pageview',
@@ -88,12 +89,63 @@ test('relay forwards only known events, allowed properties, and safe public path
       event: '$pageview',
       distinct_id: ID,
       properties: {
-        $current_url: '/writer_one/my-article',
-        $pathname: '/writer_one/my-article',
+        $current_url: '/[writer]/[article]',
+        $pathname: '/[writer]/[article]',
         $process_person_profile: false,
         $ip: null,
       },
     },
+  })
+  expect(JSON.stringify(sentBody())).not.toContain('writer_one')
+  expect(JSON.stringify(sentBody())).not.toContain('my-article')
+
+  // Raw writer path reduces to '/[writer]', and page-kind tokens pass through directly.
+  upstream.mockClear()
+  expect(
+    (
+      await POST(
+        post({ event: '$pageview', distinctId: ID, path: '/writer_one' })
+      )
+    ).status
+  ).toBe(204)
+  expect(sentBody().body.properties).toMatchObject({
+    $current_url: '/[writer]',
+    $pathname: '/[writer]',
+  })
+  expect(JSON.stringify(sentBody())).not.toContain('writer_one')
+
+  upstream.mockClear()
+  expect(
+    (
+      await POST(
+        post({
+          event: '$pageview',
+          distinctId: ID,
+          path: '/[writer]/[article]',
+        })
+      )
+    ).status
+  ).toBe(204)
+  expect(sentBody().body.properties).toMatchObject({
+    $current_url: '/[writer]/[article]',
+    $pathname: '/[writer]/[article]',
+  })
+
+  upstream.mockClear()
+  expect(
+    (
+      await POST(
+        post({
+          event: '$pageview',
+          distinctId: ID,
+          path: '/[writer]',
+        })
+      )
+    ).status
+  ).toBe(204)
+  expect(sentBody().body.properties).toMatchObject({
+    $current_url: '/[writer]',
+    $pathname: '/[writer]',
   })
 
   // feedback_sent never includes any page path (it originates from private /you).
@@ -304,6 +356,11 @@ test('relay refuses private routes, share codes, wallet keys, secrets, and malfo
     '/pocket',
     '/you',
     '/shelf',
+    '/signin',
+    '/signin/',
+    '/Signin',
+    '/SIGNIN',
+    '/%73ignin',
     '/signin/reset',
     '/p/sharecode123',
     '/dashboard/wallet',
@@ -420,8 +477,16 @@ test('region table keeps privacy copy and relay host aligned on EU only', async 
     regionLabel: label,
   })
   expect(offCopy).toContain('currently turned off on Quilltip')
+  expect(offCopy).toContain('page-speed ratings and ranges')
+  expect(offCopy).toContain('when you send feedback (and which kind you chose)')
+  expect(offCopy).toContain('without individual article links, writer handles')
+  expect(offCopy).toContain('sign-in, and contact routes')
   expect(offCopy).toContain('hosted in the EU')
   expect(onCopy).toContain('turned on for this site')
+  expect(onCopy).toContain('page-speed ratings and ranges')
+  expect(onCopy).toContain('when you send feedback (and which kind you chose)')
+  expect(onCopy).toContain('without individual article links, writer handles')
+  expect(onCopy).toContain('sign-in, and contact routes')
   expect(onCopy).toContain('hosted in the EU')
 
   // The privacy page renders through the shared region and dynamic copy helpers,
@@ -560,7 +625,18 @@ test('relay returns 502 and logs status only when upstream rejects or fails', as
 
     upstream.mockRejectedValueOnce(new Error('connect ECONNREFUSED'))
     const failed = await POST(
-      post({ event: '$pageview', distinctId: ID, path: '/' })
+      post(
+        {
+          event: '$pageview',
+          distinctId: ID,
+          path: '/ada_lovelace/notes-on-the-analytical-engine',
+        },
+        {
+          ...SAME_ORIGIN_HEADERS,
+          referer:
+            'https://quilltip.test/ada_lovelace/notes-on-the-analytical-engine',
+        }
+      )
     )
     expect(failed.status).toBe(502)
 
@@ -571,6 +647,8 @@ test('relay returns 502 and logs status only when upstream rejects or fails', as
     expect(logged).not.toContain('phc_secret_key')
     expect(logged).not.toContain(ID)
     expect(logged).not.toContain('invalid api key')
+    expect(logged).not.toContain('ada_lovelace')
+    expect(logged).not.toContain('notes-on-the-analytical-engine')
   } finally {
     warn.mockRestore()
   }

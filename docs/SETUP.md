@@ -257,9 +257,13 @@ the article will be stored permanently.
   property allowlists, UUID-only `distinct_id`, and path allowlist limit what
   such a request can carry, though they do not stop it from being counted. Only
   `$pageview`, `waitlist_joined`, `feedback_sent`, and `web_vital` are
-  accepted, with fixed allowlisted properties and safe public paths only (private account, writing, wallet, dashboard, operator, reset,
-  contact, and share-code routes are excluded; `feedback_sent` carries no page
-  path). Upstream rejections return `502` and log status and region only.
+  accepted, with fixed allowlisted properties and public page-kind paths only
+  (`/[writer]`, `/[writer]/[article]`, and fixed public static pages, never
+  individual article links or writer handles; private account, writing, wallet,
+  dashboard, operator, sign-in, reset, contact, and share-code routes are
+  excluded; `feedback_sent` carries only `category` and no page path;
+  `web_vital` carries `metric`, `rating`, `band`, and `route`, with no device
+  class). Upstream rejections return `502` and log status and region only.
   - **Before enabling collection on a live deployment:** confirm the PostHog
     EU project settings (event retention period matching the privacy page,
     "Discard client IP data" on, GeoIP enrichment off, session recording off,
