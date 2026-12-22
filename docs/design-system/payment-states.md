@@ -301,6 +301,7 @@ when the tab functions throw a code this table does not list.
 | `TAB_DUPLICATE_REFERENCE`                                                                                                                          | Refused: already sent                |
 | `TAB_NO_WITHDRAWAL`                                                                                                                                | Refused: no withdrawal waiting       |
 | `TAB_ACCOUNT_OTHER_USER`                                                                                                                           | Refused: tab of another account      |
+| `TAB_READER_CHANGED`                                                                                                                               | Refused: account or wallet changed   |
 | `TAB_INVALID_SIGNATURE`, `TAB_RECEIPT_MISMATCH`                                                                                                    | Refused: voucher not accepted        |
 | `TAB_ACCEPTOR_UNAVAILABLE`, `TAB_CHAIN_STATE_UNKNOWN`, `TAB_ACCEPTOR_MISMATCH`, `TAB_CONTRACT_MISMATCH`, `TAB_EPOCH_CURRENT`, `TAB_CONFIG_INVALID` | Refused: quick tips unavailable      |
 
