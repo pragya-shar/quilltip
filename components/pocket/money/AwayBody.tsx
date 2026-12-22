@@ -1,6 +1,7 @@
 import { Button } from '@/system/components/Button'
 import { Spinner } from '@/system/components/Spinner'
-import { SignInBackButton } from '../SignInBackButton'
+import { SIGNED_OUT_UNSENT, SIGN_IN_FOR_WITHDRAWAL } from '../copy'
+import { SignInBody } from './SignInBody'
 
 /** Whether the writer the sheet belongs to is here: `checking` while the
  * page does not know (a sign-in being renewed, or no connection). */
@@ -33,18 +34,8 @@ export function AwayBody({
       </>
     )
   return (
-    <>
-      <p className="qt-add__body" role="status">
-        {sent
-          ? 'Sign in to see where this withdrawal stands.'
-          : 'You are signed out, so nothing was sent. Sign in, then start again.'}
-      </p>
-      <div className="qt-add__actions">
-        <SignInBackButton block />
-        <Button variant="quiet" block onClick={close}>
-          Close
-        </Button>
-      </div>
-    </>
+    <SignInBody close={close}>
+      {sent ? SIGN_IN_FOR_WITHDRAWAL : SIGNED_OUT_UNSENT}
+    </SignInBody>
   )
 }

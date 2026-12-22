@@ -23,6 +23,7 @@ import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
   approveFor,
+  nobodyHere,
   prepareFor,
   submitFor,
   type ReaderRequest,
@@ -51,9 +52,11 @@ import {
   whyLine,
 } from '@/lib/addMoney/words'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
+import { useSentBefore } from '@/hooks/addMoney/useSentBefore'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
+import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
 
@@ -127,14 +130,14 @@ export function QuickTipsFlow({
   // Another account, or another wallet, before anything is sent: the
   // request was not theirs. It ends as after a Cancel, also with the wallet
   // open, and this device is checked again for whoever is signed in now.
-  // With nobody signed in, or no wallet linked, the sheet ends, as it does
-  // once the request is sent.
+  // With no wallet linked the sheet ends, as it does for another reader once
+  // the request is sent. With nobody signed in it says so.
   const [limit, setLimit] = useState(limitReached)
   const restart = useCallback(
     (now: Pick<Reading, 'userId' | 'address'> | null) => {
       attempt.current++
       lastReview.current = null
-      if (now && (!now.userId || !now.address)) {
+      if (now?.userId && !now.address) {
         left.current = true
         close()
         return
@@ -148,7 +151,15 @@ export function QuickTipsFlow({
   useReaderChange(reading, step.at !== 'setting-up', restart)
 
   // Focus follows a change of state; on opening it stays on the title.
-  useStepFocus(step.at, message)
+  const nobody = nobodyHere(reading)
+  const sent = useSentBefore(
+    step.at === 'setting-up'
+      ? step.polled === 'SUCCESS'
+        ? 'confirmed'
+        : 'waiting'
+      : 'other'
+  )
+  useStepFocus(nobody ? `signed-out-${sent}` : step.at, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -299,10 +310,11 @@ export function QuickTipsFlow({
     )
     return () => clearTimeout(timer)
   }, [waiting])
-  // Another reader, or nobody, signed in while quick tips are set up: the
-  // set-up was not theirs, so the sheet ends with nothing said.
+  // Another reader signed in while quick tips are set up: the set-up was not
+  // theirs, so the sheet ends with nothing said. With nobody signed in it is
+  // followed.
   useEffect(() => {
-    if (step.at !== 'setting-up' || !reading || left.current) return
+    if (step.at !== 'setting-up' || !reading?.userId || left.current) return
     if (!readerChanged(reading, step.sender)) return
     left.current = true
     close()
@@ -413,7 +425,8 @@ export function QuickTipsFlow({
   }
 
   let body: ReactNode = null
-  if (step.at === 'checking') {
+  if (nobody) body = <SignedOutBody sent={sent} close={close} />
+  else if (step.at === 'checking') {
     body = (
       <p className="qt-add__body qt-add__status" role="status">
         <Spinner /> Checking this device.

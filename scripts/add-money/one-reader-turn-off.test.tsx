@@ -17,6 +17,7 @@ const sheet: Sheet = {
   search: 'connected&device=ready',
   confirm: 'Turn off quick tips',
   ends: true,
+  confirmed: 'Quick tips are off for this device.',
   async element(services, close) {
     const { createElement } = await import('react')
     const { TurnOffFlow } =

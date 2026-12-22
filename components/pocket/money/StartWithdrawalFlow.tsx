@@ -16,6 +16,7 @@ import type { FailureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
   approveFor,
+  nobodyHere,
   prepareFor,
   submitFor,
   type ReaderRequest,
@@ -49,10 +50,17 @@ import {
   startWithdrawalState,
 } from '@/lib/pocket/startWithdrawal'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
+import { useSentBefore } from '@/hooks/addMoney/useSentBefore'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
-import { START_WITHDRAWAL_CONFIRM, closingWords } from '../copy'
+import {
+  SIGN_IN_FOR_WITHDRAWAL,
+  START_WITHDRAWAL_CONFIRM,
+  closingWords,
+} from '../copy'
 import { Rows } from './Rows'
+import { SignInBody } from './SignInBody'
+import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 
 /** After this long, the waiting line says the network is slow. */
@@ -173,7 +181,24 @@ export function StartWithdrawalFlow({
   const blocked = BEFORE_SEND.has(step.at) && gate.kind !== 'ready' && !pending
   const shown = blocked ? `gate-${gate.kind}` : step.at
 
-  useStepFocus(shown, message)
+  // For when its reader signs out: whether one was here, and what is known
+  // of the last request.
+  const wasHere = useRef(false)
+  if (userId) wasHere.current = true
+  const sent = useSentBefore(
+    step.at === 'sending'
+      ? step.polled === 'SUCCESS'
+        ? 'confirmed'
+        : 'waiting'
+      : step.at === 'done'
+        ? 'confirmed'
+        : 'other'
+  )
+
+  // Followed by its hash, with nobody signed in.
+  const followed =
+    nobodyHere(reading) && (step.at === 'sending' || step.at === 'done')
+  useStepFocus(followed ? `signed-out-${sent}` : shown, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -492,14 +517,15 @@ export function StartWithdrawalFlow({
       </p>
     )
   } else if (blocked && gate.kind === 'signed-out') {
-    body = (
-      <>
-        <p className="qt-add__body">
-          Sign in to withdraw your balance. It is safe.
-        </p>
-        {closeButton()}
-      </>
+    body = wasHere.current ? (
+      <SignedOutBody sent={sent} ended={SIGN_IN_FOR_WITHDRAWAL} close={close} />
+    ) : (
+      <SignInBody close={close}>
+        Sign in to withdraw your balance. It is safe.
+      </SignInBody>
     )
+  } else if (followed) {
+    body = <SignedOutBody sent={sent} close={close} />
   } else if (blocked && gate.kind === 'no-wallet') {
     body = (
       <>

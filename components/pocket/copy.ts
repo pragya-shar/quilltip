@@ -15,6 +15,13 @@ import { NOTHING_LEFT, ONLY_PRACTICE_LEFT } from '@/lib/pocket/withdrawAmount'
  * writer and no line. */
 export const KEPT_TITLE = 'A tip from before you signed out'
 
+/** A money sheet whose reader signed out: said only while nothing was sent. */
+export const SIGNED_OUT_UNSENT =
+  'You are signed out, so nothing was sent. Sign in, then start again.'
+export const SIGN_IN_FOR_WITHDRAWAL =
+  'Sign in to see where this withdrawal stands.'
+export const SIGN_IN_FOR_BALANCE = 'Sign in to see your balance.'
+
 /** The earnings' button for the writer's own wallet withdrawal: it names
  * the money, apart from the balance's "Withdraw to your wallet". It opens
  * the Withdraw sheet, which reads the contract before any wallet step. */

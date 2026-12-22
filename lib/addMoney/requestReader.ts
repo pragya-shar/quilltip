@@ -3,6 +3,7 @@ import type {
   AddMoneyServices,
   Operation,
   PreparedRequest,
+  Reading,
   SignedBalanceCall,
 } from './services'
 
@@ -22,6 +23,11 @@ export class ReaderChanged extends Error {
     this.name = 'ReaderChanged'
   }
 }
+
+/** Nobody is signed in here, and the page knows it: a read with no answer
+ * yet is not that. */
+export const nobodyHere = (reading: Reading | undefined): boolean =>
+  reading !== undefined && reading.userId === null
 
 export async function prepareFor(
   services: AddMoneyServices,

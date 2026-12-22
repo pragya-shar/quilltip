@@ -11,6 +11,7 @@ import {
   ReaderChanged,
   approveFor,
   isForReaderNow,
+  nobodyHere,
   prepareFor,
   submitFor,
   type ReaderRequest,
@@ -37,6 +38,7 @@ import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
+import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 
 type Step =
@@ -86,6 +88,7 @@ export function TurnOffFlow({
     services.connection()
   )
   const left = useRef(false)
+  const told = useRef(false)
   const made = useRef(false)
   // When each request was prepared: an old one is never signed.
   const preparedAt = useRef(new Map<string, number>())
@@ -103,10 +106,28 @@ export function TurnOffFlow({
     left.current = true
     close()
   }
-  useReaderChange(reading, step.at !== 'confirming' && step.at !== 'done', end)
+  // Nobody: nothing more is asked or sent either, and the sheet says so. It
+  // closes once someone signs in, as its key may not be theirs.
+  const [ended, setEnded] = useState<'no' | 'ended' | null>(null)
+  useReaderChange(
+    reading,
+    step.at !== 'confirming' && step.at !== 'done',
+    (now) => {
+      if (now.userId) return end()
+      left.current = true
+      // Quilltip was told on the press, before the wallet was asked.
+      setEnded(told.current ? 'ended' : 'no')
+    }
+  )
+  useEffect(() => {
+    if (ended && userId) close()
+  }, [ended, userId, close])
+  // Opened signed out: checked once someone is here.
+  const signedOut =
+    ended ?? (nobodyHere(reading) && step.at === 'checking' ? 'no' : null)
 
   // Focus follows a change of state; on opening it stays on the title.
-  useStepFocus(step.at, message)
+  useStepFocus(signedOut ? 'signed-out' : step.at, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -227,6 +248,7 @@ export function TurnOffFlow({
     if (!isForReaderNow(services, prepared)) return end()
     const { address } = prepared.reader
     setStep({ ...step, busy: true })
+    told.current = true
     // Turning this device off stops every live approval this browser
     // holds; another device's row stops that one only.
     const here = reading.keys.find((k) => k.keyId === keyId)?.here ?? false
@@ -324,7 +346,8 @@ export function TurnOffFlow({
   ]
 
   let body: ReactNode = null
-  if (
+  if (signedOut) body = <SignedOutBody sent={signedOut} close={close} />
+  else if (
     step.at === 'checking' ||
     step.at === 'refreshing' ||
     step.at === 'confirming'

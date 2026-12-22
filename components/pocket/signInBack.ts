@@ -14,6 +14,6 @@ export const SIGN_IN_BACK = `${POCKET.signIn}?returnTo=${encodeURIComponent(POCK
  * link to `/pocket#pocket-activity-writer` signs in and opens there again.
  * A fragment `withFragment` does not keep leaves `SIGN_IN_BACK` as it is.
  */
-export function signInBackTo(hash: string): string {
-  return `${POCKET.signIn}?returnTo=${encodeURIComponent(withFragment(POCKET.href, hash))}`
+export function signInBackTo(hash: string, path: string = POCKET.href): string {
+  return `${POCKET.signIn}?returnTo=${encodeURIComponent(withFragment(path, hash))}`
 }

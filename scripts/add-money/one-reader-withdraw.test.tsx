@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
+import { SIGN_IN_FOR_WITHDRAWAL } from '@/components/pocket/copy'
 import {
   button,
   click,
@@ -19,6 +20,8 @@ const sheet: Sheet = {
   name: 'withdraw',
   search: 'connected&closing',
   confirm: 'Withdraw 4 XLM',
+  signedOut: 'Sign in to withdraw your balance. It is safe.',
+  unknown: SIGN_IN_FOR_WITHDRAWAL,
   async element(services, close) {
     const { createElement } = await import('react')
     const { BalanceWithdrawFlow } =

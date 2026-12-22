@@ -32,7 +32,7 @@ describe('signed-out landings', () => {
     expect(SIGN_IN_BACK).toBe('/login?returnTo=%2Fpocket')
   })
 
-  it('with a fragment, the link comes back to it, and only to /pocket', () => {
+  it('with a fragment, the link comes back to it, and only to /pocket or the page it is given', () => {
     expect(signInBackTo('#pocket-activity-writer')).toBe(
       signInHref('/pocket#pocket-activity-writer')
     )
@@ -41,6 +41,9 @@ describe('signed-out landings', () => {
     )
     for (const hash of ['', '#', '#a\\b', '#a\u0000b', '#x '])
       expect(signInBackTo(hash), hash).toBe(SIGN_IN_BACK)
+    expect(signInBackTo('#tips', '/a/an-article')).toBe(
+      signInHref('/a/an-article#tips')
+    )
     const returnTo = new URL(
       signInBackTo('#//evil.example'),
       'https://q.test'
