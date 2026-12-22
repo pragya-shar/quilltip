@@ -267,6 +267,7 @@ export function openTab(
     readerAddress: FIXTURE_READER,
     status: 'OPEN',
     confirmedBalance: balance.toString(),
+    gift: '0',
     outstanding: '0',
     available: balance.toString(),
     acceptedToday: '0',
@@ -582,8 +583,10 @@ export function applyOperation(
       break
     case 'withdraw':
       if (!state.tab) return
-      state.tab.status = 'CLOSED'
-      state.tab.confirmedBalance = '0'
+      // The contract pays the balance less the practice money, which stays;
+      // with any left, the indexer reads the account as open again.
+      state.tab.status = BigInt(state.tab.gift) > ZERO ? 'OPEN' : 'CLOSED'
+      state.tab.confirmedBalance = state.tab.gift
       state.tab.withdrawUnlockLedger = null
       break
     case 'claim':

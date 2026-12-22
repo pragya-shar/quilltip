@@ -16,7 +16,12 @@ import {
 } from '@/lib/copy/tab'
 import type { LocalSessionKeyInfo } from '@/lib/stellar/v2/tab'
 import { localKeyIds } from '@/lib/tab-ui/key-plan'
-import { tabBalances, tabIsShort, tabShortBy } from '@/lib/tab-ui/tab-status'
+import {
+  tabBalances,
+  tabIsShort,
+  tabShortBy,
+  tabWithdrawal,
+} from '@/lib/tab-ui/tab-status'
 import { TabBalance } from './TabBalance'
 import { TabCloseSection } from './TabCloseSection'
 import { TabDeviceKeys } from './TabDeviceKeys'
@@ -240,6 +245,7 @@ export function TabHome() {
   }
 
   const balances = tabBalances(tab)
+  const withdrawal = tabWithdrawal(tab)
   const busy = op.active
   // A closing tab's next step is the withdrawal: its timeline and action
   // come before the tip history (#671). An open tab keeps "Close tab" last.
@@ -247,7 +253,7 @@ export function TabHome() {
     status.kind === 'open' || status.kind === 'closing' ? (
       <TabCloseSection
         status={status}
-        balance={tab.confirmedBalance}
+        withdrawal={withdrawal}
         clock={clock}
         busy={busy || blocking}
         onClose={() => start({ flow: 'tab-close' })}
@@ -266,6 +272,8 @@ export function TabHome() {
                   unlocksAround: status.unlocksAround,
                   ready: status.ready,
                   overdue: status.overdue,
+                  practiceStays: withdrawal?.stays !== '0',
+                  own: withdrawal !== null && withdrawal.amount !== '0',
                 }
               : null
           }

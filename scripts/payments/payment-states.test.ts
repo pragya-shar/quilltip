@@ -362,6 +362,31 @@ describe('tab operations confirm from indexed tab state', () => {
     ).toBe('confirmed')
   })
 
+  test('a withdrawal that leaves money in the tab confirms with its own success only', () => {
+    const open = tab
+    const closing = { ...tab, status: 'CLOSING' }
+    const phase = (
+      succeeded: boolean | undefined,
+      read: TabSnapshot,
+      poll: 'SUCCESS' | 'FAILED' | 'TIMEOUT' | null = null
+    ) =>
+      phaseFromTabOperation({ flow: 'tab-withdraw', succeeded }, read, {
+        sent: true,
+        poll,
+      })
+    expect(phase(true, open, 'SUCCESS')).toBe('confirmed')
+    // The read is behind, or there is none: not yet.
+    expect(phase(true, closing, 'SUCCESS')).toBe('checking')
+    expect(phase(true, null, 'SUCCESS')).toBe('checking')
+    // Open for another reason: a deposit cancelled the withdrawal.
+    expect(phase(false, open)).toBe('checking')
+    expect(phase(undefined, open)).toBe('checking')
+    expect(phase(false, open, 'FAILED')).toBe('failed')
+    expect(phase(false, open, 'TIMEOUT')).toBe('expired')
+    // Closed needs no more than the read, as before.
+    expect(phase(undefined, { ...tab, status: 'CLOSED' })).toBe('confirmed')
+  })
+
   test('RPC failure and a timeout allow retry; indexed state still wins', () => {
     const op = { flow: 'tab-top-up', before: '200' } as const
     expect(

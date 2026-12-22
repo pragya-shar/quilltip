@@ -462,7 +462,9 @@ describe('the words of a stopped claim', () => {
     const failed = claimFailureView({ kind: 'failed' })!
     const expired = claimFailureView({ kind: 'expired' })!
     expect(failed.body).toContain('nothing was withdrawn')
-    expect(expired.body).toContain('check before you try again')
+    expect(expired.body).toContain(
+      'can take a while. Check before you try again.'
+    )
     for (const view of [failed, expired]) {
       expect(view.body).toContain('Stellar testnet')
       expect(view.body).not.toMatch(/^Withdrawn|is in your wallet/)

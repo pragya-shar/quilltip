@@ -154,8 +154,8 @@ type Step =
       amount: string
       /** Still confirming after a while (from a tip, the receipt waits). */
       slow: boolean
-      /** This device has not read the new key after a while: "on" is no
-       * longer said to be a moment away. */
+      /** This device has not read the new key after a while: it is no
+       * longer said to be turning on. */
       keyLate: boolean
       sender: Sender
     }
@@ -1151,7 +1151,9 @@ export function AddMoneyFlow({
             <span className="qt-add__fine">ready to tip</span>
           </div>
         ) : (
-          <p className="qt-add__fine">Your balance shows it in a moment.</p>
+          <p className="qt-add__fine">
+            Stellar testnet confirmed it. Your balance is updating.
+          </p>
         )}
         {quickTipsText !== null ? (
           <>

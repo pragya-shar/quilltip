@@ -365,7 +365,7 @@ export function claimFailureView(
       }
     case 'expired':
       return {
-        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your earnings show it in a few minutes; check before you try again.',
+        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your earnings will show it, but that can take a while. Check before you try again.',
         action: 'try-again',
       }
     default:

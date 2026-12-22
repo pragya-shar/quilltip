@@ -26,6 +26,7 @@ const tab: MyTab = {
   readerAddress: READER,
   status: 'OPEN',
   confirmedBalance: '200000000',
+  gift: '0',
   outstanding: '0',
   available: '200000000',
   acceptedToday: '0',

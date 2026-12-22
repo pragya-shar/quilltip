@@ -21,6 +21,32 @@ export const setInAWideFont = async (page: Page) => {
   ).toBeGreaterThan(1.15)
 }
 
+/**
+ * Literata, the face the product sets money amounts in (system/fonts.ts). A
+ * fixture page has no next/font, so without this it draws an amount in
+ * whatever serif the system has: Charter on a Mac, and in WebKit on Linux one
+ * about as wide as Verdana. The page's server must serve /fonts/
+ * (system/fonts).
+ */
+export const setReadingFace = async (page: Page) => {
+  const family = 'Literata For A Test'
+  await page.addStyleTag({
+    content: `
+      @font-face {
+        font-family: '${family}';
+        src: url('/fonts/literata-latin-normal.woff2') format('woff2');
+        font-weight: 400 700;
+      }
+      :root { --qt-face-read: '${family}' !important; }`,
+  })
+  const loaded = await page.evaluate(
+    async (font) =>
+      (await document.fonts.load(font, '$0.24375')).map((f) => f.status),
+    `600 44px '${family}'`
+  )
+  expect(loaded, 'Literata did not load').toEqual(['loaded'])
+}
+
 /** Both fonts a layout must hold in, with whether it is the wide one. */
 export const FONTS = [
   ['its usual font', false],
@@ -50,3 +76,90 @@ export const notWhole = (root: Locator) =>
       }
     return bad
   })
+
+/** Words no person sees: they are for a screen reader, in a box one pixel
+ * wide, so they always count as cut. */
+const SCREEN_READER_ONLY = '.qt-visually-hidden'
+
+/** The name and the article's title in a row of activity are one line each
+ * and end in an ellipsis by design. The row opens the whole of both. Their
+ * boxes still have to stay on the page. */
+const CUT_BY_DESIGN = '.qt-activity__link, .qt-activity__about'
+
+/** A line of the article itself: a word there has any length, and a long one
+ * may take two lines. It still may not be cut. */
+const QUOTED = '.qt-pocket__quote'
+
+/** An amount in dollars. It is drawn in parts, so a line can end between two
+ * of them and leave each part whole. */
+const AMOUNT = '.qt-money__digits'
+
+/** What a person presses or types in. */
+const CONTROLS = 'button, a, input, select, textarea, [role="switch"]'
+
+/**
+ * The words in a part of the page that a person cannot read whole: past the
+ * edge of the page, outside their own button, cut by a box that hides what
+ * does not fit, or broken inside. Then the amounts on more than one line, and
+ * the controls that run past the edge of the page. The page hides what is past
+ * its edge, so the page's own width never tells.
+ *
+ * Name the product's part to look in (`.qt-pocket`, `.qt-add`). The buttons a
+ * test page adds for itself are outside those parts, and stay out of the count.
+ */
+export const unreadableWords = (part: Locator) =>
+  part.evaluate(
+    (root, [screenReaderOnly, cutByDesign, quoted, amount, controls]) => {
+      const page = document.documentElement.clientWidth
+      const seen = (el: Element) =>
+        el.checkVisibility() && !el.closest(screenReaderOnly)
+      const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      const bad: string[] = []
+      while (texts.nextNode()) {
+        const text = texts.currentNode
+        const parent = text.parentElement!
+        if (!seen(parent) || parent.closest(cutByDesign)) continue
+        // The boxes the words must stay in, with the page's own edges.
+        const edges = [{ left: 0, right: page }]
+        for (let el: Element | null = parent; el; el = el.parentElement) {
+          if (
+            el.matches('button, a') ||
+            getComputedStyle(el).overflowX !== 'visible'
+          )
+            edges.push(el.getBoundingClientRect())
+          if (el === root) break
+        }
+        // A line may end after the "…" of a shortened address.
+        for (const word of text.textContent!.matchAll(/[^\s…]+…?|…/g)) {
+          const range = document.createRange()
+          range.setStart(text, word.index)
+          range.setEnd(text, word.index + word[0].length)
+          const lines = [...range.getClientRects()]
+          const cut = lines.some(({ left, right }) =>
+            edges.some((e) => left < e.left - 0.5 || right > e.right + 0.5)
+          )
+          if (cut) bad.push(`${word[0]} (cut)`)
+          else if (lines.length !== 1 && !parent.closest(quoted))
+            bad.push(`${word[0]} (broken)`)
+        }
+      }
+      for (const el of root.querySelectorAll(amount))
+        // Its parts follow each other to the right, but for a second line.
+        if (
+          seen(el) &&
+          [...el.getClientRects()].some(
+            ({ left }, i, all) => i > 0 && left < all[i - 1]!.right - 1
+          )
+        )
+          bad.push(`${el.textContent} (broken)`)
+      for (const el of root.querySelectorAll(`${controls}, ${cutByDesign}`)) {
+        const { left, right } = el.getBoundingClientRect()
+        if (seen(el) && (left < -0.5 || right > page + 0.5))
+          bad.push(
+            `${el.textContent!.trim() || el.getAttribute('aria-label') || el.tagName} (past the page)`
+          )
+      }
+      return bad
+    },
+    [SCREEN_READER_ONLY, CUT_BY_DESIGN, QUOTED, AMOUNT, CONTROLS] as const
+  )

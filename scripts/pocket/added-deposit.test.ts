@@ -154,9 +154,9 @@ describe('the note of a deposit Stellar testnet confirmed', () => {
     expect(addedDepositLanded(deposit, { ...receipt, amount: '1' })).toBe(false)
   })
 
-  it('says the amount, the network and that the figure follows', () => {
+  it('says the amount, the network and that the balance is updating', () => {
     expect(addedDepositWords('$10.00')).toBe(
-      '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.'
+      '$10.00 added on Stellar testnet. Your balance is updating.'
     )
   })
 })

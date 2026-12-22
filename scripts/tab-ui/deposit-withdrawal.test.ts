@@ -114,8 +114,11 @@ describe('withdrawal consent before the wallet signs a deposit', () => {
       ok: true,
       unlockLedger: wait,
     })
-    expect(await depositWithdrawalRefusal(server, input)).toMatchObject({
+    // The withdrawal can have started, moved or ended: the words name all.
+    expect(await depositWithdrawalRefusal(server, input)).toEqual({
       reason: 'changed',
+      message:
+        'A withdrawal of your balance just started, changed or ended. Check your balance before you try again.',
     })
     expect(
       await depositWithdrawalRefusal(server, { ...input, simulationLedger: 61 })

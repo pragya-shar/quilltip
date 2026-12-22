@@ -106,7 +106,7 @@ describe('the earnings wallet words', () => {
 
   it('while the balance is being withdrawn, the change waits', () => {
     expect(WALLET_WORDS.closing(G)).toBe(
-      'Your balance is being withdrawn to GAAA…WXYZ. You can change your wallet once that withdrawal is done.'
+      'A withdrawal of your balance to GAAA…WXYZ is under way. You can change your wallet once it ends.'
     )
   })
 

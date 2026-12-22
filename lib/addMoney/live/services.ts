@@ -627,7 +627,7 @@ const IN_PROGRESS =
 const BUSY = 'Another Quilltip tab is busy with quick tips.'
 /** A request of this reader's may still register its key. */
 const CONFIRMING =
-  'An earlier request for quick tips on this device is still being confirmed. That usually takes a few minutes.'
+  'An earlier request for quick tips on this device is still being confirmed.'
 /** Another request of this page is setting up quick tips. */
 const THIS_PAGE =
   'Quick tips are already being set up on this page. Finish that first.'

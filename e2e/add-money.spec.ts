@@ -1,6 +1,11 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
-import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
+import {
+  FONTS,
+  notWhole,
+  setInAWideFont,
+  unreadableWords,
+} from './helpers/wideFont'
 
 // Add money, quick tips and turn off, on an emulated wallet and network
 // (e2e/fixtures/add-money): the five cases and their defaults, cancelling
@@ -598,7 +603,7 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     await expect(page.getByRole('dialog')).toHaveCount(1)
     // The deposit is in: the sheet says what it waits for, not the network.
     await expect(sheet(page)).toContainText(
-      'The new approval turns on for this device in a moment.'
+      'The new approval is turning on for this device.'
     )
     await expect(sheet(page)).not.toContainText('Waiting for Stellar testnet')
     // A second at a time, so the toast is read as the sheet closes.
@@ -752,7 +757,7 @@ test.describe('from the balance, once added', () => {
     await addWithQuickTips(page)
     await expect(sheet(page)).toContainText('Added $10.00.')
     await expect(sheet(page)).toContainText(
-      'Quick tips turn on for this device in a moment.'
+      'Quick tips are turning on for this device.'
     )
     await page.waitForTimeout(1000)
     await expect(sheet(page)).not.toContainText('Quick tips are on')
@@ -762,7 +767,7 @@ test.describe('from the balance, once added', () => {
     )
   })
 
-  test('a new key that is not listed, with no working key here: "in a moment" ends with true words, said once', async ({
+  test('a new key that is not listed, with no working key here: "turning on" ends with true words, said once', async ({
     page,
   }) => {
     await page.clock.install()
@@ -770,7 +775,7 @@ test.describe('from the balance, once added', () => {
     await steer(page, 'keyLate')
     await addWithQuickTips(page)
     await expect(sheet(page)).toContainText(
-      'Quick tips turn on for this device in a moment.'
+      'Quick tips are turning on for this device.'
     )
     // The first sentence is read with the step, not by the live region.
     await expect(
@@ -780,7 +785,7 @@ test.describe('from the balance, once added', () => {
     ).toHaveCount(0)
     await page.clock.fastForward(21_000)
     await expect(sheet(page)).toContainText(UNKNOWN)
-    await expect(sheet(page)).not.toContainText('in a moment')
+    await expect(sheet(page)).not.toContainText('turning on')
     await expect(sheet(page)).not.toContainText('not on for this device')
     // Its change is announced.
     await expect(
@@ -808,7 +813,7 @@ test.describe('from the balance, once added', () => {
       await expect(sheet(page)).toContainText(
         /Quick tips are on for this device until/
       )
-      await expect(sheet(page)).not.toContainText('in a moment')
+      await expect(sheet(page)).not.toContainText('turning on')
       expect(await said.textContent()).toBe(before)
     }
   })
@@ -871,9 +876,9 @@ test.describe('from the balance, once added', () => {
     )
     // Quick tips are already on here with the earlier approval.
     await expect(sheet(page)).toContainText(
-      'The new approval turns on for this device in a moment.'
+      'The new approval is turning on for this device.'
     )
-    await expect(sheet(page)).not.toContainText('Quick tips turn on')
+    await expect(sheet(page)).not.toContainText('Quick tips are turning on')
     await page.clock.fastForward(21_000)
     await expect(
       sheet(page)
@@ -897,7 +902,7 @@ test.describe('from the balance, once added', () => {
     await expect(sheet(page)).toContainText(UNKNOWN)
     await expect(sheet(page)).not.toContainText('not on for this device')
     await expect(sheet(page)).not.toContainText('Quick tips are on')
-    await expect(sheet(page)).not.toContainText('in a moment')
+    await expect(sheet(page)).not.toContainText('turning on')
     // The read completes: it speaks.
     await page.evaluate(() => window.__chain.release())
     await expect(sheet(page)).toContainText(
@@ -917,13 +922,13 @@ test.describe('from the balance, once added', () => {
       sheet(page).getByRole('button', { name: 'Add $10 and renew quick tips' })
     )
     await expect(sheet(page)).toContainText(
-      'The new approval turns on for this device in a moment.'
+      'The new approval is turning on for this device.'
     )
     await page.clock.fastForward(21_000)
     await expect(sheet(page)).toContainText(
       'Balance shows when the new approval is on.'
     )
-    await expect(sheet(page)).not.toContainText('in a moment')
+    await expect(sheet(page)).not.toContainText('turning on')
   })
 
   test('another reader signing in after Added: the sheet ends, nothing of theirs shown', async ({
@@ -1658,7 +1663,8 @@ test('a withdrawal that can be made now: the review offers it first, and its she
   expect(await log(page)).toMatchObject({ signed: [], sent: [] })
 })
 
-for (const { state, quickTips, names } of [
+/** Every long button the review shows, by the balance it is opened from. */
+const LONG_BUTTONS = [
   {
     state: 'connected&closing',
     quickTips: false,
@@ -1674,19 +1680,25 @@ for (const { state, quickTips, names } of [
     quickTips: true,
     names: ['Add $10 and set up quick tips'],
   },
-])
+]
+async function reviewOf(page: Page, quickTips: boolean) {
+  await press(page.getByRole('button', { name: 'Add money' }))
+  const s = sheet(page)
+  await press(s.getByRole('button', { name: 'Review $10' }))
+  if (quickTips)
+    await press(
+      s.getByRole('switch', { name: 'Also set up quick tips on this device' })
+    )
+  return s
+}
+
+for (const { state, quickTips, names } of LONG_BUTTONS)
   test(`the review at 320 px never cuts a button's words: ${names.join(', ')}`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 320, height: 640 })
     await open(page, state, '/balance')
-    await press(page.getByRole('button', { name: 'Add money' }))
-    const s = sheet(page)
-    await press(s.getByRole('button', { name: 'Review $10' }))
-    if (quickTips)
-      await press(
-        s.getByRole('switch', { name: 'Also set up quick tips on this device' })
-      )
+    const s = await reviewOf(page, quickTips)
     for (const name of names) {
       const label = s
         .getByRole('button', { name, exact: true })
@@ -1697,6 +1709,27 @@ for (const { state, quickTips, names } of [
       ).toBeLessThanOrEqual(0)
     }
     expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+  })
+
+for (const [font, wideFont] of FONTS)
+  test(`the review at 320 px and 200% text in ${font} cuts and breaks no word`, async ({
+    page,
+  }) => {
+    test.skip(!/-390$/.test(test.info().project.name), 'width set here')
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    await page.setViewportSize({ width: 320, height: 640 })
+    for (const { state, quickTips, names } of LONG_BUTTONS) {
+      await open(page, state, '/balance')
+      if (wideFont) await setInAWideFont(page)
+      const s = await reviewOf(page, quickTips)
+      for (const name of names)
+        await expect(s.getByRole('button', { name, exact: true })).toBeVisible()
+      expect(await unreadableWords(s.locator('.qt-add')), state).toEqual([])
+    }
   })
 
 test('a withdrawal that can be made now, with practice money in the balance: only the money the reader added is said to be withdrawn', async ({

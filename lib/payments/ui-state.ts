@@ -257,7 +257,8 @@ export type TabOperation =
   | { flow: 'tab-new-key'; keyId: string }
   | { flow: 'tab-revoke-key'; keyId: string }
   | { flow: 'tab-close' }
-  | { flow: 'tab-withdraw' }
+  /** `succeeded`: the network said that this sent request succeeded. */
+  | { flow: 'tab-withdraw'; succeeded?: boolean }
 
 /** The fields of `tabs.getMyTab` that confirm a tab operation. */
 export type TabSnapshot = {
@@ -291,7 +292,13 @@ export function tabOperationApplied(
     case 'tab-close':
       return tab.status === 'CLOSING'
     case 'tab-withdraw':
-      return tab.status === 'CLOSED'
+      // Practice money stays in the tab, which then reads as open again. A
+      // deposit that cancels the withdrawal opens it too, so an open tab
+      // counts only with this request's own success.
+      return (
+        tab.status === 'CLOSED' ||
+        (operation.succeeded === true && tab.status === 'OPEN')
+      )
   }
 }
 

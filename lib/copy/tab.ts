@@ -20,16 +20,30 @@ export const TAB_BALANCE = {
   freeNote: 'What quick tips can use now.',
   /** The same figure while the tab is closing: quick tips are off (#547). */
   closingFree: 'Comes back to you',
+  /** The same figure when practice money is in it, or may be: that stays. */
+  closingFreePractice: 'In your balance',
   /**
    * Under the closing figure: when it unlocks and what the reader does then
-   * (#671). The date is an estimate from ledger times.
+   * (#671). The date is an estimate from ledger times. It names Withdraw only
+   * when money of the reader's own is known to be in the tab.
    */
-  closingFreeNote: (date: string | null, ready: boolean, overdue = false) =>
-    ready
-      ? 'Unlocked. Choose Withdraw to move it to your wallet.'
-      : overdue
-        ? `${TAB_CLOSE.unlocksSoon}. Check back and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.`
-        : `${TAB_CLOSE.unlocks(date)}. Come back then and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.`,
+  closingFreeNote: (
+    date: string | null,
+    ready: boolean,
+    overdue = false,
+    own = true
+  ) => {
+    if (ready)
+      return own
+        ? `${TAB_CLOSE.unlocked}. Choose Withdraw to get back the money you added.`
+        : `${TAB_CLOSE.unlocked}.`
+    const when = overdue ? TAB_CLOSE.unlocksSoon : TAB_CLOSE.unlocks(date)
+    const next = overdue ? 'Check back' : 'Come back then'
+    const off = 'Quick tips are off while your tab closes.'
+    return own
+      ? `${when}. ${next} and choose Withdraw to get back the money you added. ${off}`
+      : `${when}. ${off}`
+  },
   settling: 'Settling',
   settlingNote: 'Tips sent, not settled on chain yet.',
   confirmed: 'Tab balance',
@@ -45,8 +59,9 @@ export const TAB_EMPTY = {
   openingDetail:
     'Stellar testnet is confirming your deposit and this device’s key. This page updates by itself when it is done. There is nothing else to do.',
   closedTitle: 'Your tab is closed',
-  closedDetail:
-    'Your balance went back to your wallet. Open a tab again to tip without a wallet prompt.',
+  // Closed proves that no money is left, not that any was sent: the last
+  // tips can use it all while the tab closes.
+  closedDetail: 'Open a tab again to tip without a wallet prompt.',
 } as const
 
 export const TAB_ACTIONS = {
@@ -85,7 +100,7 @@ export const TAB_FUND_FORM = {
   submitTopUp: (amount: string) => `Add ${amount}`,
   cancelChoice: 'Cancel my withdrawal and reopen my tab when I add money.',
   waitUnknown:
-    'Your withdrawal is still updating. Check your balance again in a moment.',
+    'Your withdrawal is still updating. Check your balance again later.',
   errors: {
     empty: 'Enter an amount.',
     invalid: 'Enter an amount in XLM, with up to 7 decimals.',
@@ -185,7 +200,12 @@ export const TAB_CLOSE = {
   /** The estimated day has passed, the unlock ledger has not (#671). */
   unlocksSoon: 'Unlocks soon',
   ready: 'Ready to withdraw',
+  /** Unlocked, with nothing of the reader's own to withdraw. */
+  unlocked: 'Unlocked',
   nothingLeft: 'Nothing is left to withdraw.',
+  /** Then a link to Pocket, and a full stop. */
+  practiceOnly:
+    'Nothing of your own is left to withdraw, only practice money. You can end the withdrawal in',
 } as const
 
 export const TAB_SETTLEMENT = {

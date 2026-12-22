@@ -243,7 +243,7 @@ describe('refusals and failures in the reader’s words', () => {
       action: 'try-again',
     })
     expect(withdrawFailureView({ kind: 'expired' })?.body).toMatch(
-      /^This timed out\. .*check before you try again\.$/
+      /^This timed out\. .*can take a while\. Check before you try again\.$/
     )
   })
 
