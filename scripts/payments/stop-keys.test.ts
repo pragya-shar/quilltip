@@ -4,6 +4,8 @@
  * call for each key, always with the reader the keys were read for, and an
  * answer that never says more than the server did.
  */
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
@@ -34,6 +36,7 @@ function Probe() {
 }
 
 const KEYS = { readerAddress: 'CREADER', keyIds: [3, 5] }
+const PAGE_CODE = ['app', 'components', 'hooks', 'lib', 'shell', 'system']
 const refused = () =>
   Promise.reject(new ConvexError({ code: 'TAB_KEY_UNKNOWN', message: '' }))
 const offline = () => Promise.reject(new Error('offline'))
@@ -59,12 +62,12 @@ afterEach(async () => {
 })
 
 describe('the stop', () => {
-  it('asks once for each key, with the reader they were read for', async () => {
+  it('asks once for each key, with the reader they were read for, and says it is another device', async () => {
     expect(await stop!(KEYS)).toEqual({ stopped: [3, 5], why: null })
     expect(calls).toEqual(
       [3, 5].map((keyId) => ({
         name: 'tabs:prepareRevokeKey',
-        args: { keyId, readerAddress: 'CREADER' },
+        args: { keyId, readerAddress: 'CREADER', otherDevice: true },
       }))
     )
   })
@@ -94,6 +97,24 @@ describe('the stop', () => {
     replies = { 3: refused }
     await stop!(KEYS)
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('the stops the page sends by itself', () => {
+  it('never say it is another device, so they end no passkey sign-in', () => {
+    // Its own keys, at a sign-out, after a renewal or after a failed read:
+    // each can be sent right after the reader signed in with the passkey.
+    const callers = execFileSync(
+      'git',
+      ['grep', '-l', '-F', 'prepareRevokeKey', '--', ...PAGE_CODE],
+      { encoding: 'utf8' }
+    )
+      .trim()
+      .split('\n')
+    expect(callers.length).toBeGreaterThan(2)
+    expect(
+      callers.filter((file) => /otherDevice/.test(readFileSync(file, 'utf8')))
+    ).toEqual(['hooks/payments/useStopKeys.ts'])
   })
 })
 

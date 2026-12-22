@@ -3,6 +3,7 @@ import type { Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
 import { bindingIsCurrent, sessionBinding } from '../liveSession'
 import { originalCredential } from './accountOf'
+import { passkeyUseEnded } from './stopOthers'
 import { SIGN_IN_AGAIN } from '../signInAgain'
 import { PASSKEY_PROVIDER } from '../../passkeys'
 
@@ -27,7 +28,8 @@ type Asked = {
  * The passkey this session consents with to a new device key, and until
  * when (ms). Else why it does not: `PRACTICE_NOT_PASSKEY` for an account
  * that a passkey alone does not hold, `SIGN_IN_AGAIN` for a session that is
- * too old or not the passkey's latest.
+ * too old or not the passkey's latest, or that the reader ended by turning
+ * quick tips off from another device since.
  */
 export async function passkeyConsent(
   ctx: QueryCtx,
@@ -59,6 +61,7 @@ export async function passkeyConsent(
     !binding ||
     binding.parentId !== credential._id ||
     binding.verifiedAt !== credential.lastUsedAt ||
+    passkeyUseEnded(credential, binding) ||
     !(await bindingIsCurrent(ctx, binding, o.now)) ||
     // The binding identifies the ceremony. Database creation time can
     // precede the mutation clock. Preserve the link and age limits.

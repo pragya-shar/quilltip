@@ -145,6 +145,12 @@ export const passkeyTables = {
     ),
     createdAt: v.number(),
     lastUsedAt: v.number(),
+    /**
+     * Set when the reader turns quick tips off on other devices: a passkey
+     * use before this time gives no right to a new device key
+     * (`lib/passkey/stopOthers`). Absent: no such stop, every use counts.
+     */
+    keyUsesFrom: v.optional(v.number()),
   })
     .index('by_credential', ['credentialId'])
     .index('by_user', ['userId'])
