@@ -1,6 +1,7 @@
 'use client'
 
 import { useReportWebVitals } from 'next/web-vitals'
+import { readConsent } from '@/lib/analytics/consent'
 import {
   initialDocumentPathname,
   isNotFoundDocument,
@@ -12,22 +13,32 @@ import {
   type ReportedMetric,
 } from '@/lib/analytics/webVitals'
 
+type ReportedMetricWithId = ReportedMetric & { id?: string }
+
+const seenMetricIds = new Set<string>()
+
 // Module-scope callback so Next.js's `useReportWebVitals` effect receives a
-// stable function identity across parent re-renders and never re-registers or
-// re-emits buffered values on in-app page changes.
-function reportWebVital(metric: ReportedMetric) {
+// stable function identity across parent re-renders and never re-registers
+// observers on in-app page changes.
+function reportWebVital(metric: ReportedMetricWithId) {
+  if (readConsent() !== 'granted') return
   if (isNotFoundDocument()) return
   const safePath = safeAnalyticsPath(window.location.pathname)
   if (!safePath) return
   const initialPath = initialDocumentPathname()
   if (initialPath !== null) {
     const safeInitial = safeAnalyticsPath(initialPath)
-    // Intentionally drop metrics when the initial document load was an
-    // excluded route OR a different page kind than the current route:
-    // `web-vitals` reports initial-load metrics only and does not reset on
-    // client-side navigation, so cross-kind values cannot be reliably
-    // attributed (privacy and attribution accuracy take priority over count).
+    // Next.js 16.4.6 registers CLS/LCP/INP/FCP with `reportSoftNavs: true`, so
+    // browsers with soft-navigation support can report in-app page changes too.
+    // Because a metric does not carry which route produced it, we still drop
+    // values when the initial document load was excluded or a different page
+    // kind than the current route; this can also drop valid cross-kind values,
+    // prioritizing exclusion and attribution accuracy over volume.
     if (!safeInitial || safeInitial !== safePath) return
+  }
+  if (typeof metric.id === 'string' && metric.id) {
+    if (seenMetricIds.has(metric.id)) return
+    seenMetricIds.add(metric.id)
   }
   const properties = webVitalProperties(metric, safePath)
   if (properties) track('web_vital', properties)
@@ -35,8 +46,9 @@ function reportWebVital(metric: ReportedMetric) {
 
 /**
  * Sends page-speed measurements (LCP, CLS, INP, FCP, TTFB) from this visit as
- * `web_vital` events. Rendered only after the visitor has allowed analytics,
- * and loaded on demand, so it is not part of any page's first load.
+ * `web_vital` events. Mounted at most once per page load after the visitor has
+ * allowed analytics on a public page, and loaded on demand so it is never part
+ * of any page's first load.
  */
 export function WebVitalsReporter() {
   useReportWebVitals(reportWebVital)

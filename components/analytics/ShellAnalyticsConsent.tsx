@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
 import { Button } from '@/system/components/Button'
@@ -38,6 +38,11 @@ export function ShellAnalyticsConsent() {
   // reader is not asked again on every subsequent page change.
   const [storageBlockedForVisit, setStorageBlockedForVisit] = useState(false)
   const [notFound, setNotFound] = useState(false)
+  // Mount WebVitalsReporter at most once per page load (only after consent is
+  // granted on a public page) so detours to excluded routes or consent toggles
+  // never unmount and remount it, which would re-register Next.js's web-vitals
+  // observers and double-count later metrics.
+  const [vitalsMounted, setVitalsMounted] = useState(false)
   const lastTrackedPathname = useRef<string | null>(null)
   const statusRef = useRef<HTMLParagraphElement | null>(null)
 
@@ -69,6 +74,12 @@ export function ShellAnalyticsConsent() {
   const canPromptHere = isPublicPath && safeRoutePath !== '/privacy'
 
   useEffect(() => {
+    if (consent === 'granted' && isPublicPath && !isNotFoundDocument()) {
+      setVitalsMounted(true)
+    }
+  }, [consent, isPublicPath])
+
+  useEffect(() => {
     if (!isPublicPath) {
       lastTrackedPathname.current = null
       return
@@ -96,68 +107,73 @@ export function ShellAnalyticsConsent() {
     setJustChose(readConsent() ?? choice)
   }
 
-  const vitals =
-    consent === 'granted' && isPublicPath ? <WebVitalsReporter /> : null
+  const vitals = vitalsMounted ? <WebVitalsReporter /> : null
 
+  let ui: ReactNode = null
   if (justChose !== null && canPromptHere) {
-    return (
-      <>
-        {vitals}
-        <section
-          className="qt-analytics-consent"
-          aria-label="Analytics preference"
+    ui = (
+      <section
+        className="qt-analytics-consent"
+        aria-label="Analytics preference"
+      >
+        <p
+          ref={statusRef}
+          tabIndex={-1}
+          role="status"
+          className="qt-analytics-consent__status"
         >
-          <p
-            ref={statusRef}
-            tabIndex={-1}
-            role="status"
-            className="qt-analytics-consent__status"
-          >
-            {justChose === 'blocked' ? (
-              'Your browser blocked saving this choice, so analytics stays off.'
-            ) : (
-              <>
-                {justChose === 'granted'
-                  ? 'Analytics is on for this browser. Change this anytime in '
-                  : 'Analytics stays off for this browser. Change this anytime in '}
-                <TextLink href="/privacy#analytics">Privacy</TextLink>.
-              </>
-            )}
-          </p>
-        </section>
-      </>
+          {justChose === 'blocked' ? (
+            'Your browser blocked saving this choice, so analytics stays off.'
+          ) : (
+            <>
+              {justChose === 'granted'
+                ? 'Analytics is on for this browser. Change this anytime in '
+                : 'Analytics stays off for this browser. Change this anytime in '}
+              <TextLink href="/privacy#analytics">Privacy</TextLink>.
+            </>
+          )}
+        </p>
+      </section>
+    )
+  } else if (consent === null && !storageBlockedForVisit && canPromptHere) {
+    ui = (
+      <section
+        className="qt-analytics-consent"
+        aria-label="Analytics preference"
+      >
+        <Heading
+          level={2}
+          variant="section"
+          className="qt-analytics-consent__title"
+        >
+          Allow analytics?
+        </Heading>
+        <p className="qt-analytics-consent__body">
+          With your permission, Quilltip counts visits by kind of public page
+          (such as an article page, a writer page, or Today), records page-speed
+          ratings and ranges for those pages, and counts when you send feedback
+          (and which kind you chose) or join the waitlist. No article link or
+          writer handle is sent. A random ID in this browser links visits; it is
+          not your account.{' '}
+          <TextLink href="/privacy#analytics">What we count</TextLink>
+        </p>
+        <div className="qt-analytics-consent__actions">
+          <Button variant="secondary" onClick={() => choose('granted')}>
+            Allow
+          </Button>
+          <Button variant="secondary" onClick={() => choose('denied')}>
+            No thanks
+          </Button>
+        </div>
+      </section>
     )
   }
 
-  if (consent === 'granted') return vitals
-  if (consent !== null || storageBlockedForVisit || !canPromptHere) return null
-
+  if (!vitals && !ui) return null
   return (
-    <section className="qt-analytics-consent" aria-label="Analytics preference">
-      <Heading
-        level={2}
-        variant="section"
-        className="qt-analytics-consent__title"
-      >
-        Allow analytics?
-      </Heading>
-      <p className="qt-analytics-consent__body">
-        With your permission, Quilltip counts visits by kind of public page
-        (such as an article page, a writer page, or Today), records page-speed
-        ratings and ranges for those pages, and counts when you send feedback
-        (and which kind you chose) or join the waitlist. No article link or
-        writer handle is sent. A random ID in this browser links visits; it is
-        not your account.{' '}
-        <TextLink href="/privacy#analytics">What we count</TextLink>
-      </p>
-      <div className="qt-analytics-consent__actions">
-        <Button variant="secondary" onClick={() => choose('granted')}>
-          Allow
-        </Button>
-        <Button variant="secondary" onClick={() => choose('denied')}>
-          No thanks
-        </Button>
-      </div>
-    </section>
+    <>
+      {vitals}
+      {ui}
+    </>
   )
 }

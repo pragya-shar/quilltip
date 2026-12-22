@@ -16,6 +16,7 @@ let currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
 const reporterMounts = vi.fn()
 const reporterLoads: Promise<unknown>[] = []
 const receivedVitalsCallbacks: ((metric: {
+  id?: string
   name: string
   value: number
   rating: string
@@ -37,12 +38,22 @@ vi.mock('next/dynamic', () => ({
 }))
 vi.mock('next/web-vitals', () => ({
   useReportWebVitals: (
-    report: (metric: { name: string; value: number; rating: string }) => void
+    report: (metric: {
+      id?: string
+      name: string
+      value: number
+      rating: string
+    }) => void
   ) => {
     receivedVitalsCallbacks.push(report)
     useEffect(() => {
       reporterMounts()
-      report({ name: 'LCP', value: 1873.4, rating: 'good' })
+      report({
+        id: 'v4-lcp-initial',
+        name: 'LCP',
+        value: 1873.4,
+        rating: 'good',
+      })
     }, [report])
   },
 }))
@@ -488,7 +499,7 @@ test('storage blocked shows the blocked notice on Allow and No thanks, sends not
   }
 })
 
-test('WebVitalsReporter passes a stable callback across page changes and does not resend buffered vitals', async () => {
+test('WebVitalsReporter registers once per page load across page changes, excluded detours, and consent toggles', async () => {
   const ShellAnalyticsConsent = await renderShellConsent()
   await act(async () => button('Allow').click())
   await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
@@ -501,8 +512,8 @@ test('WebVitalsReporter passes a stable callback across page changes and does no
   expect(receivedVitalsCallbacks).toHaveLength(1)
 
   // Move to a second article (same page kind): ShellAnalyticsConsent re-renders,
-  // but useReportWebVitals receives the exact same function reference so it does
-  // not re-run its effect or duplicate web_vital.
+  // but useReportWebVitals receives the exact same function reference and stays
+  // mounted so it does not re-run its effect or duplicate web_vital.
   currentPathname = '/grace_hopper/compiler-notes'
   window.history.pushState(null, '', '/grace_hopper/compiler-notes')
   await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
@@ -517,6 +528,71 @@ test('WebVitalsReporter passes a stable callback across page changes and does no
     vitalsBeforeNav
   )
   expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(2)
+
+  // Detour to an excluded page (/contact#volunteer) and return to an article:
+  // the reporter stays mounted (no double registration on return), and any
+  // vital firing on the excluded page is dropped.
+  currentPathname = '/contact'
+  window.history.pushState(null, '', '/contact#volunteer')
+  await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+  await settle()
+
+  receivedVitalsCallbacks[0]!({
+    id: 'v4-cls-contact',
+    name: 'CLS',
+    value: 0.02,
+    rating: 'good',
+  })
+  expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
+    vitalsBeforeNav
+  )
+
+  currentPathname = '/ada_lovelace/second-essay'
+  window.history.pushState(null, '', '/ada_lovelace/second-essay')
+  await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+  await settle()
+  expect(reporterMounts).toHaveBeenCalledTimes(1)
+
+  // Revoke consent and re-grant: the reporter still does not register a second
+  // time, vitals while revoked are dropped, a fresh metric after re-grant is
+  // sent once, and a repeated metric id is deduplicated.
+  const { writeConsent } = await import('../../lib/analytics/consent')
+  await act(async () => {
+    writeConsent('denied')
+  })
+  await settle()
+
+  receivedVitalsCallbacks[0]!({
+    id: 'v4-inp-revoked',
+    name: 'INP',
+    value: 120,
+    rating: 'good',
+  })
+  expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
+    vitalsBeforeNav
+  )
+
+  await act(async () => {
+    writeConsent('granted')
+  })
+  await settle()
+  expect(reporterMounts).toHaveBeenCalledTimes(1)
+
+  receivedVitalsCallbacks[0]!({
+    id: 'v4-inp-fresh',
+    name: 'INP',
+    value: 120,
+    rating: 'good',
+  })
+  receivedVitalsCallbacks[0]!({
+    id: 'v4-inp-fresh',
+    name: 'INP',
+    value: 120,
+    rating: 'good',
+  })
+  expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
+    vitalsBeforeNav + 1
+  )
 })
 
 test('buffered web_vital is dropped after an excluded first load OR a cross-kind public navigation, and kept on same-kind loads', async () => {
@@ -576,7 +652,7 @@ test('buffered web_vital is dropped after an excluded first load OR a cross-kind
   }
 })
 
-test('not-found pages are never counted via data-not-found marker, late vitals, same-path consent grant, or title fallback', async () => {
+test('not-found pages are never counted via data-not-found marker, late vitals, or same-path consent grant, and returning to Today with a stale title restores counting', async () => {
   // Case 1: synchronous data-not-found marker rendered by app/(app)/not-found.tsx.
   const marker = document.createElement('div')
   marker.setAttribute('data-not-found', '')
@@ -592,10 +668,7 @@ test('not-found pages are never counted via data-not-found marker, late vitals, 
     expect(sent).toEqual([])
   } finally {
     marker.remove()
-    await act(async () => root?.unmount())
-    root = null
-    container?.remove()
-    container = null
+    await unmountMounted()
   }
 
   // Case 2 (late web_vital callback guard): if a late metric fires after
@@ -624,7 +697,12 @@ test('not-found pages are never counted via data-not-found marker, late vitals, 
     lateMarker.setAttribute('data-not-found', '')
     document.body.append(lateMarker)
     try {
-      receivedVitalsCallbacks[0]!({ name: 'CLS', value: 0.01, rating: 'good' })
+      receivedVitalsCallbacks[0]!({
+        id: 'v4-cls-not-found',
+        name: 'CLS',
+        value: 0.01,
+        rating: 'good',
+      })
       expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
         vitalsBefore
       )
@@ -661,24 +739,72 @@ test('not-found pages are never counted via data-not-found marker, late vitals, 
     }
   }
 
-  // Case 4: site not-found page titles fallback (both site 404 and writer 404).
-  for (const [title, missingPath] of [
-    ['Page not found · Quilltip', '/nosuchwriter/nosucharticle'],
-    ['Writer not found · Quilltip', '/nosuchwriter'],
+  // Case 4 (return from not-found to Today with a stale title): when the
+  // data-not-found marker leaves the DOM on navigation back to Today (`/`),
+  // a stale not-found document.title must not suppress the prompt or view.
+  for (const staleTitle of [
+    'Page not found · Quilltip',
+    'Writer not found · Quilltip',
   ] as const) {
     sent.length = 0
     reporterLoads.length = 0
     reporterMounts.mockClear()
     window.localStorage.clear()
-    document.title = title
-    currentPathname = missingPath
-    window.history.replaceState(null, '', missingPath)
-    await renderShellConsent()
-    await settle()
-    expect(container!.textContent, title).toBe('')
-    expect(reporterMounts, title).not.toHaveBeenCalled()
-    expect(sent, title).toEqual([])
-    await unmountMounted()
+
+    const returningMarker = document.createElement('div')
+    returningMarker.setAttribute('data-not-found', '')
+    document.body.append(returningMarker)
+    document.title = staleTitle
+    currentPathname = '/nosuchwriter'
+    window.history.replaceState(null, '', '/nosuchwriter')
+
+    try {
+      const ShellAnalyticsConsent = await renderShellConsent()
+      await settle()
+      expect(container!.textContent, staleTitle).toBe('')
+
+      // Navigate back to Today: marker leaves the DOM while stale title lingers.
+      returningMarker.remove()
+      currentPathname = '/'
+      window.history.pushState(null, '', '/')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      expect(container!.textContent, staleTitle).toContain('Allow analytics?')
+      await act(async () => button('Allow').click())
+      await settle()
+
+      const views = sent.filter((e) => e.event === '$pageview')
+      expect(views, staleTitle).toHaveLength(1)
+      expect(views[0]?.path, staleTitle).toBe('/')
+    } finally {
+      returningMarker.remove()
+      await unmountMounted()
+    }
+  }
+})
+
+test('shell and writer not-found pages render the data-not-found marker', async () => {
+  vi.resetModules()
+  const [{ default: AppNotFound }, { default: WriterNotFound }] =
+    await Promise.all([
+      import('../../app/(app)/not-found'),
+      import('../../app/(app)/(public)/[username]/(writer)/not-found'),
+    ])
+
+  for (const [label, Component] of [
+    ['app/(app)/not-found.tsx', AppNotFound],
+    ['app/(app)/(public)/[username]/(writer)/not-found.tsx', WriterNotFound],
+  ] as const) {
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    try {
+      await act(async () => root!.render(createElement(Component)))
+      expect(container.querySelector('[data-not-found]'), label).not.toBeNull()
+    } finally {
+      await unmountMounted()
+    }
   }
 })
 

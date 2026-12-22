@@ -1,24 +1,13 @@
-import {
-  PAGE_NOT_FOUND_TITLE,
-  WRITER_NOT_FOUND_TITLE,
-} from '@/lib/seo/notFoundTitles'
-
 /**
- * True when the current document is a not-found page. Checks the synchronous
- * `data-not-found` attribute rendered by `app/(app)/not-found.tsx` (used by
- * both site and writer 404 pages in production and development) first, then
- * falls back to the site's two fixed not-found titles without reading or
- * sending any page title text.
+ * True when the current document is a shell not-found page, using the
+ * synchronous `data-not-found` attribute rendered by `app/(app)/not-found.tsx`
+ * (shared by site and writer not-found pages). Does not inspect `document.title`,
+ * so a stale not-found title during an in-app return to Today cannot hide the
+ * next page's consent block or page view.
  */
 export function isNotFoundDocument(): boolean {
   if (typeof document === 'undefined') return false
-  if (document.querySelector('[data-not-found]')) {
-    return true
-  }
-  return (
-    document.title === PAGE_NOT_FOUND_TITLE ||
-    document.title === WRITER_NOT_FOUND_TITLE
-  )
+  return Boolean(document.querySelector('[data-not-found]'))
 }
 
 /**
