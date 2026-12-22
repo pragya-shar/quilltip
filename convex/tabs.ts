@@ -331,9 +331,9 @@ function checkKeyParams(
  * The flag is a client declaration. Earlier keys remain usable through
  * their existing lifecycle, and already registered keys cannot be reused.
  */
-async function declareKey(
+export async function declareKey(
   ctx: MutationCtx,
-  c: ReaderContext,
+  c: Omit<ReaderContext, 'ledger'>,
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {

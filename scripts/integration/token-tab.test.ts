@@ -35,7 +35,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import schema from '../../convex/schema'
 import { internal } from '../../convex/_generated/api'
-import type { Doc } from '../../convex/_generated/dataModel'
+import type { Doc, Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx, MutationCtx } from '../../convex/_generated/server'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import { decodeRpcEvent } from '../../convex/lib/chain/events'
@@ -276,13 +276,20 @@ async function ingest(w: World, contractIds = [w.tabId]) {
   })
 }
 
-async function accountRow(w: World, reader: string) {
-  return run(w.t, async (ctx) =>
-    ctx.db
-      .query('tabAccounts')
-      .withIndex('by_reader', (q) => q.eq('readerAddress', reader))
-      .first()
-  )
+function findAccount(ctx: MutationCtx, reader: string, tabId: string) {
+  return ctx.db
+    .query('tabAccounts')
+    .withIndex('by_reader_contract', (q) =>
+      q
+        .eq('readerAddress', reader)
+        .eq('tabContractId', tabId)
+        .eq('chainEpoch', EPOCH)
+    )
+    .unique()
+}
+
+function accountRow(w: World, reader: string, tabId = w.tabId) {
+  return run(w.t, (ctx) => findAccount(ctx, reader, tabId))
 }
 
 /**
@@ -321,10 +328,7 @@ async function accept(
   const leafHashes = pair.receipts.map(receiptLeafHex)
   const root = receiptsRootHex(leafHashes)
   await run(w.t, async (ctx) => {
-    const account = (await ctx.db
-      .query('tabAccounts')
-      .withIndex('by_reader', (q) => q.eq('readerAddress', readerAddress))
-      .first())!
+    const account = (await findAccount(ctx, readerAddress, w.tabId))!
     const key = (await ctx.db
       .query('tabSessionKeys')
       .withIndex('by_account_key', (q) =>
@@ -667,7 +671,11 @@ const FIRST = BigInt(1_234_587)
 const SECOND = BigInt(1_000_027)
 let xlmTabBalanceBefore: bigint
 let r1XlmRowBefore: Doc<'tabAccounts'>
-let foreignCandidate: SettleCandidate
+let foreignPair: {
+  candidate: SettleCandidate
+  account: Doc<'tabAccounts'>
+  voucher: Doc<'tabVouchers'>
+}
 
 /** One voucher, then eight in one batch: the same shape on either contract. */
 async function settleOneThenEight(
@@ -881,8 +889,23 @@ describe('a balance contract that holds an issued asset', () => {
       { ledger: await h.latestLedger(), now: Date.now() }
     )
     expect(pending.candidates).toHaveLength(1)
-    foreignCandidate = pending.candidates[0]!
-    expect(foreignCandidate.voucher.tabContractId).toBe(usdcTab)
+    // Keep the pair before the later USDC run pays the last 100,000.
+    const candidate = pending.candidates[0]!
+    foreignPair = await run(usdc.t, async ({ db }) => {
+      const voucher = (await db.get(candidate.voucherId as Id<'tabVouchers'>))!
+      const account = (await db.get(voucher.tabAccountId))!
+      return { candidate, account, voucher }
+    })
+    expect(candidate.voucher.tabContractId).toBe(usdcTab)
+    expect(candidate.unsettledAmount).toBe('100000')
+    expect(foreignPair.account).toMatchObject({
+      tabContractId: usdcTab,
+      readerAddress: r1.publicKey(),
+      outstanding: '100000',
+    })
+    expect(foreignPair.voucher.paidOnChain).toBe(
+      uPaid.get(more[0]!.publicKey())!.toString()
+    )
   })
 
   it('USDC: a claim to a G writer without a trustline fails and the credit stays; after a trustline it pays exactly; a C writer needs none', async () => {
@@ -1158,37 +1181,25 @@ describe('a balance contract that holds an issued asset', () => {
       await accept(xlm, xR1, gWriter.publicKey(), [BigInt(1_000_039)])
     )
 
-    // The selection of this contract never offers the other contract's
-    // voucher; a run is offered it here directly, under a row of this world.
+    // Put both balances in the same database. Each voucher belongs to its
+    // own account. Only the offer to the XLM settler below is artificial.
     const account = (await accountRow(xlm, r1.publicKey()))!
-    const foreignId = await run(xlm.t, async (ctx) => {
-      const v = foreignCandidate.voucher
-      return ctx.db.insert('tabVouchers', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        tabAccountId: account._id,
-        tabContractId: v.tabContractId,
-        tokenContractId: usdc.token,
-        readerAddress: v.reader,
-        keyId: v.keyId,
-        writerAddress: v.writer,
-        authorId: xlm.userIds.get(v.writer) as never,
-        cumulative: v.cumulative,
-        receiptsRoot: v.receiptsRoot,
-        leafHashes: [],
-        signature: v.signature,
-        acceptance: { acceptor: v.acceptor, signature: v.acceptanceSignature },
-        seq: 1,
-        paidOnChain: '0',
-        unsettled: true,
-        oldestUnsettledAt: Date.now() - 7 * 3600 * 1000,
-        settleBy: foreignCandidate.settleBy,
-        settleQueue: 'ready',
-        state: 'ACTIVE',
-        earnedNet: '0',
-        pendingNet: '0',
-        acceptedAt: Date.now(),
-        updatedAt: Date.now(),
+    expect(account.outstanding).toBe('1000039')
+    const foreignId = await run(xlm.t, async ({ db }) => {
+      const { _id, _creationTime, ...balance } = foreignPair.account
+      const tabAccountId = await db.insert('tabAccounts', {
+        ...balance,
+        userId: account.userId,
+      })
+      const {
+        _id: id,
+        _creationTime: created,
+        ...voucher
+      } = foreignPair.voucher
+      return db.insert('tabVouchers', {
+        ...voucher,
+        tabAccountId,
+        authorId: xlm.userIds.get(voucher.writerAddress) as Id<'users'>,
       })
     })
     enterWorld(xlm)
@@ -1208,19 +1219,38 @@ describe('a balance contract that holds an issued asset', () => {
           ...s,
           candidates: [
             ...s.candidates,
-            { ...foreignCandidate, voucherId: foreignId },
+            { ...foreignPair.candidate, voucherId: foreignId },
           ],
         }
       },
+      reject: async (items) => {
+        await real.reject(items)
+        expect((await accountRow(xlm, r1.publicKey()))!.outstanding).toBe(
+          '1000039'
+        )
+        expect(
+          (await accountRow(xlm, r1.publicKey(), usdcTab))!.outstanding
+        ).toBe('0')
+      },
     }
-    const cycle = await settleCycle(xlm, offered)
-    expect(cycle.result).toMatchObject({
-      status: 'confirmed',
-      submitted: 1,
-      rejected: 1,
-    })
+    const errors = vi.spyOn(console, 'error')
+    try {
+      const cycle = await settleCycle(xlm, offered)
+      expect(cycle.result).toMatchObject({
+        status: 'confirmed',
+        submitted: 1,
+        rejected: 1,
+      })
+      expect((await accountRow(xlm, r1.publicKey()))!.outstanding).toBe('0')
+      expect(errors.mock.calls.flat().join('\n')).not.toContain(
+        'CHAIN_TAB_LEDGER_NEGATIVE'
+      )
+    } finally {
+      errors.mockRestore()
+    }
     const foreign = await run(xlm.t, async (ctx) => ctx.db.get(foreignId))
     expect(foreign).toMatchObject({
+      paidOnChain: foreignPair.candidate.paidOnChain,
       state: 'REJECTED',
       rejectedReason: 'precheck:tab_contract',
     })

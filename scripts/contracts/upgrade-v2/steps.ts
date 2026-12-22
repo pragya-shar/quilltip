@@ -474,7 +474,7 @@ function invokePlan(c: StepContext, fn: string, ...given: string[]): Planned {
 const upgradePlan = (c: StepContext, wasmHash: string) =>
   invokePlan(c, 'upgrade', wasmHash, c.expect.upgrader)
 /** The inputs of an exported function as `name: type`. */
-function inputsOf(spec: sdkContract.Spec, fn: string): string {
+export function inputsOf(spec: sdkContract.Spec, fn: string): string {
   try {
     return spec
       .getFunc(fn)

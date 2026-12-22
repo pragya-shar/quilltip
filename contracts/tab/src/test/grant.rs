@@ -33,7 +33,7 @@ use soroban_sdk::Error;
 pub(super) const GIFT: i128 = 5 * XLM;
 const TIP: i128 = XLM;
 
-fn grantor(f: &Fixture) -> Address {
+pub(super) fn grantor(f: &Fixture) -> Address {
     let funder = Address::generate(&f.e);
     f.mint(&funder, MAX_BALANCE * 4);
     f.auth(
