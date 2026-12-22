@@ -237,11 +237,12 @@ test('on the write desk, a 404 for Publish says the draft is saved, and it is th
 // their file shows what the reader's next Backs and links do meanwhile.
 
 /** The steps' file: the only one that defines these three methods
- * (system/modalHistorySteps.ts). */
+ * (system/modalHistorySteps.ts). `popped` may take more than one
+ * argument, so its list is read up to the body. */
 const isSteps = (code: string) =>
   code.includes('settle(){') &&
   code.includes('restored(){') &&
-  /popped\([\w$]+\)\{/.test(code)
+  /popped\([^{]*\)\{/.test(code)
 
 /** Holds the steps' file until release; every other file goes through.
  * Returns the held addresses and the release. */
