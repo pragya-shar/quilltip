@@ -60,7 +60,7 @@ import {
  * Where the server offers a passkey account more of it, one press asks from
  * here (`PracticeRefill`); "Adding your own money comes later." stays beside
  * it, since practice money is never the reader's own. While some of it is
- * left, quick tips on the reader's other devices can be turned off from
+ * left, a passkey account can turn quick tips off on its other devices from
  * here (`OtherDevices`).
  *
  * A balance being withdrawn is what comes back to the reader, not what can
@@ -388,7 +388,7 @@ export function SpendableSection({
       {status === 'ready' && !practiceOnly && !closing ? (
         <QuickTipsSection />
       ) : null}
-      {practiceToTip ? <OtherDevices balance={balance} /> : null}
+      {practiceToTip && passkey ? <OtherDevices balance={balance} /> : null}
     </section>
   )
 }

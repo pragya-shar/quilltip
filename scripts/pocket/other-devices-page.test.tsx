@@ -88,14 +88,15 @@ afterEach(async () => {
 async function show(
   balance: BalanceView,
   stop: StopKeys | null,
-  quiet = false
+  quiet = false,
+  passkey: boolean | null = true
 ) {
   const source: PocketSource = {
     ...unwiredSource,
     useWired: () => true,
     format: { money: formatMoney, token: formatTokenAmount },
     useBalance: () => balance,
-    usePasskeyAccount: () => true,
+    usePasskeyAccount: () => passkey,
     useStopKeys: () => stop,
   }
   await act(async () =>
@@ -143,6 +144,15 @@ describe('where it is', () => {
     // Also below a writer's earnings, where the empty balance is one line.
     for (const quiet of [false, true]) {
       await show(withOthers(others(3), spent), stop, quiet)
+      expect(text()).not.toContain(LINE)
+      expect(button()).toBeNull()
+    }
+  })
+
+  it('for a passkey account, once it is known to be one', async () => {
+    const { stop } = account()
+    for (const passkey of [null, false]) {
+      await show(withOthers(others(3)), stop, false, passkey)
       expect(text()).not.toContain(LINE)
       expect(button()).toBeNull()
     }
