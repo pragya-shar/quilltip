@@ -124,8 +124,9 @@ function harness(
     hash?: string
     /** The simulation refuses the call, with this error text. */
     simulation?: string
-    /** The network has no account for the reader's address. */
-    noAccount?: boolean
+    /** The network has no account for the reader's address; or its answer
+     * did not come. The SDK gives the same error for both. */
+    account?: 'missing' | 'unread'
     /** What the wallet can spend, in stroops; null when it is not read. */
     spendable?: string | null
     /** What the network shows of a withdrawal as the request is built. */
@@ -189,7 +190,7 @@ function harness(
     }),
     assemble: async () => {
       if (o.simulation !== undefined) throw new SimulationRefused(o.simulation)
-      if (o.noAccount) throw new Error(`Account not found: ${READER}`)
+      if (o.account) throw new Error(`Account not found: ${READER}`)
       if (o.silent === 'node') throw new TypeError('Failed to fetch')
       return {
         xdr: 'UNSIGNED',
@@ -218,7 +219,13 @@ function harness(
       return o.returned ?? null
     },
     facts: async () => ({ spendable: null, limits: null }),
-    spendable: vi.fn(async () => o.spendable ?? null),
+    walletFunds: vi.fn(async () =>
+      o.account === 'missing'
+        ? 'no-account'
+        : o.spendable
+          ? { spendable: o.spendable }
+          : null
+    ),
     wallet: {
       getConnection: () =>
         o.connected === null
@@ -311,7 +318,7 @@ describe('the live services build only what the review shows', () => {
         'fee-too-high'
       )
     // The wallet's own money is read for a withdrawal's fee only.
-    expect(h.deps.spendable).not.toHaveBeenCalled()
+    expect(h.deps.walletFunds).not.toHaveBeenCalled()
   })
 
   it('stops on a fee that cannot be read, whatever the request', async () => {
@@ -603,9 +610,23 @@ describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
   })
 
   it('says a wallet the network does not have cannot pay the fee, never that the network was not reached', async () => {
-    const h = harness({ context: unlocked, noAccount: true })
+    const h = harness({ context: unlocked, account: 'missing' })
     const error = await h.services.prepare(withdraw, READER).catch((e) => e)
     expect((error as StepError).failure).toEqual({ kind: 'no-account' })
+  })
+
+  it('never says a wallet has no account when its read failed', async () => {
+    for (const op of [withdraw, { kind: 'withdraw-start' as const }]) {
+      const h = harness({
+        ...(op === withdraw ? { context: unlocked } : {}),
+        account: 'unread',
+      })
+      const error = await h.services.prepare(op, READER).catch((e) => e)
+      expect((error as StepError).failure).toMatchObject({
+        kind: 'refused',
+        unreached: true,
+      })
+    }
   })
 
   it('refuses another account before the wallet signs', async () => {

@@ -29,8 +29,9 @@ function harness(
     /** What the wallet can spend, in stroops; null when it is not read;
      * `silent` when the read never answers. */
     spendable?: string | null | 'silent'
-    /** The network has no account for the writer's address. */
-    noAccount?: boolean
+    /** The network has no account for the writer's address; or its answer
+     * did not come. The SDK gives the same error for both. */
+    account?: 'missing' | 'unread'
     config?: 'missing'
     returnValue?: unknown
     returnThrows?: boolean
@@ -49,13 +50,17 @@ function harness(
     clock: async () => ({ sequence: 1_000, closedAt: NOW - 2_000 }),
     assemble: vi.fn(async (call: Built) => {
       built.push(call)
-      if (o.noAccount) throw new Error(`Account not found: ${WRITER}`)
+      if (o.account) throw new Error(`Account not found: ${WRITER}`)
       return { xdr: 'UNSIGNED', hash: 'aa'.repeat(32), fee: o.fee ?? '105354' }
     }),
-    spendable: async () =>
+    walletFunds: async () =>
       o.spendable === 'silent'
         ? new Promise<null>(() => {})
-        : (o.spendable ?? null),
+        : o.account === 'missing'
+          ? 'no-account'
+          : o.spendable
+            ? { spendable: o.spendable }
+            : null,
     now: () => NOW,
   } as unknown as LiveDeps
   const chain: ClaimChain = {
@@ -165,8 +170,18 @@ describe('preparing a wallet withdrawal', () => {
 
   it('says a wallet the network does not have cannot pay the fee, never that the network was not reached', async () => {
     expect(
-      await failure(harness({ noAccount: true }).services.prepareClaim(WRITER))
+      await failure(
+        harness({ account: 'missing' }).services.prepareClaim(WRITER)
+      )
     ).toEqual({ kind: 'no-account' })
+  })
+
+  it('never says a wallet has no account when its read failed', async () => {
+    expect(
+      await failure(
+        harness({ account: 'unread' }).services.prepareClaim(WRITER)
+      )
+    ).toMatchObject({ kind: 'refused', unreached: true })
   })
 
   it('says plainly when the site has no Tab contract', async () => {

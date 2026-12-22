@@ -6,9 +6,11 @@
 import {
   Account,
   Contract,
+  Keypair,
   TransactionBuilder,
   rpc,
   scValToNative,
+  xdr,
 } from '@stellar/stellar-sdk'
 import { Client as TabClient } from '@/lib/stellar/v2/bindings/tab'
 import type { ContractCall } from '@/lib/stellar/v2/tx'
@@ -158,23 +160,31 @@ export async function readTabLimits(
   }
 }
 
-type AccountServer = Pick<rpc.Server, 'getAccountEntry' | 'getLatestLedger'>
+type AccountServer = Pick<rpc.Server, 'getLedgerEntries' | 'getLatestLedger'>
 
 /**
  * What the wallet can spend now: its native balance minus the minimum
  * balance (from the latest ledger header's base reserve) and selling
- * liabilities. Null when the account does not exist yet.
+ * liabilities. Null when the network answers that it has no such account.
+ * A read that failed throws: `getAccountEntry` of the SDK would call that
+ * "Account not found" too, so this asks for the ledger entry itself.
  */
 export async function readWalletFunds(
   server: AccountServer,
   address: string
 ): Promise<WalletFunds | null> {
-  let entry: Awaited<ReturnType<AccountServer['getAccountEntry']>>
-  try {
-    entry = await server.getAccountEntry(address)
-  } catch {
-    return null
-  }
+  const { entries } = await server.getLedgerEntries(
+    xdr.LedgerKey.account(
+      new xdr.LedgerKeyAccount({
+        accountId: Keypair.fromPublicKey(address).xdrAccountId(),
+      })
+    )
+  )
+  const found = entries[0]?.val
+  if (!found) return null
+  if (found.type !== 'account')
+    throw new Error(`Expected an account entry, not ${found.type}.`)
+  const entry = found.value
   const ledger = await server.getLatestLedger()
   let sellingLiabilities = '0'
   let numSponsoring = 0
