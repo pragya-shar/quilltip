@@ -4,6 +4,7 @@ import { Heading } from '@/system/components/Heading'
 import { TextLink } from '@/system/components/TextLink'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
+import { analyticsServerKey } from '@/lib/analytics/config'
 import { YouView } from '@/components/you/YouView'
 
 /** With no script nothing here can load: hide the waiting profile. */
@@ -20,6 +21,7 @@ export const metadata: Metadata = {
  * the page says so.
  */
 export default function YouRoute() {
+  const analyticsEnabled = analyticsServerKey() !== null
   return (
     <PushedScreen>
       <PushedHeader fallbackHref="/" backLabel="Back to Today" />
@@ -34,7 +36,7 @@ export default function YouRoute() {
             <TextLink href="/">Go to Today</TextLink>
           </p>
         </noscript>
-        <YouView />
+        <YouView analyticsEnabled={analyticsEnabled} />
       </div>
     </PushedScreen>
   )

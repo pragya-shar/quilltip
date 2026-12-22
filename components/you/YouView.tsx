@@ -66,7 +66,11 @@ export const onlyPasskey = (balance: MoneyValue | null) =>
  * person chooses, the page says "Your account" and asks them to choose,
  * instead of showing the made-up handle as their name.
  */
-export function YouView() {
+export function YouView({
+  analyticsEnabled = false,
+}: {
+  analyticsEnabled?: boolean
+}) {
   const view = useProfile()
   const reading = useBalanceReading()
   // The amount the passkey sentence names: above zero only (`onlyPasskey`),
@@ -214,6 +218,10 @@ export function YouView() {
           />
         </div>
       </section>
+
+      {analyticsEnabled ? (
+        <ListRow title="Product analytics" href="/privacy#analytics" />
+      ) : null}
 
       {/* No subtitle: the sheet it opens asks the question, and a hint
           here was cut at 375 px. */}

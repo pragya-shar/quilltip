@@ -1,8 +1,9 @@
 // Page-speed measurements from real visits, sent as the `web_vital` analytics
 // event only after a visitor allows analytics (components/analytics). Each
-// event carries fixed values: which measure, its rating, a value band, the
-// kind of page and the device class. The measured number itself, the page's
-// query string and anything a visitor wrote are never sent.
+// event carries fixed values: which measure, its rating, a value band, and the
+// kind of page. The measured number itself, device class, individual article
+// links or writer handles, query strings, and anything a visitor wrote are
+// never sent.
 
 import { APP_ROUTE_SEGMENTS } from '../routing/publicContentPath'
 export const WEB_VITAL_METRICS = ['LCP', 'CLS', 'INP', 'FCP', 'TTFB'] as const
@@ -10,7 +11,7 @@ export type WebVitalMetric = (typeof WEB_VITAL_METRICS)[number]
 
 export const WEB_VITAL_RATINGS = ['good', 'needs-improvement', 'poor'] as const
 
-/** Kinds of page; the page path itself is already part of every event. */
+/** Kinds of page; the page-kind token itself is already part of every event. */
 export const WEB_VITAL_ROUTES = [
   'landing',
   'login',
@@ -18,8 +19,6 @@ export const WEB_VITAL_ROUTES = [
   'article',
   'other',
 ] as const
-
-export const WEB_VITAL_DEVICES = ['mobile', 'desktop'] as const
 
 // Millisecond bands for the timing measures, unitless bands for CLS. The 2 s
 // edge matches the page-load target (docs/performance/page-load.md).
@@ -61,6 +60,7 @@ export function webVitalRoute(
   if (pathname === '/') return 'landing'
   if (pathname === '/login') return 'login'
   if (pathname === '/articles') return 'articles'
+  if (pathname === '/[writer]/[article]') return 'article'
   // Public article pages are /<writer>/<slug> with no fixed first segment.
   const parts = pathname.split('/').filter(Boolean)
   if (parts.length === 2 && !RESERVED_FIRST_SEGMENTS.has(parts[0]!))
@@ -87,8 +87,7 @@ export type ReportedMetric = {
  */
 export function webVitalProperties(
   metric: ReportedMetric,
-  pathname: string,
-  viewportWidth: number
+  pathname: string
 ): Record<string, string> | null {
   if (!(WEB_VITAL_METRICS as readonly string[]).includes(metric.name))
     return null
@@ -106,6 +105,5 @@ export function webVitalProperties(
     rating: metric.rating,
     band: band(metric.value, bands),
     route: webVitalRoute(pathname),
-    device: viewportWidth < 768 ? 'mobile' : 'desktop',
   }
 }
