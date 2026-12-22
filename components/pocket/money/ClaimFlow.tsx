@@ -112,6 +112,7 @@ type Step =
 export function ClaimFlow({
   services,
   address,
+  linked,
   earnings,
   allowed,
   close,
@@ -120,6 +121,8 @@ export function ClaimFlow({
   services: ClaimServices
   /** The writer's verified wallet: it signs, and it receives. */
   address: string
+  /** The wallet linked now: asked before the wallet, and before the send. */
+  linked: () => string | null | undefined
   /** The earnings, live: the read back of a confirmed claim. */
   earnings: EarningsView
   /** Quilltip's own withdrawal is still off: asked before the wallet. */
@@ -260,8 +263,24 @@ export function ClaimFlow({
       )
   }, [step.at, address, services, follow, fail])
 
+  // The request is this wallet's only: with another one linked, the wallet
+  // is not asked and nothing is sent; the sheet reads and reviews again.
+  // With none, or nobody signed in, it ends.
+  const stillLinked = useCallback(() => {
+    const now = linked()
+    if (now === address) return true
+    attempt.current++
+    if (now) setStep({ at: 'checking' })
+    else {
+      left.current = true
+      close()
+    }
+    return false
+  }, [linked, address, close])
+
   const sign = useCallback(
     (ready: Ready) => {
+      if (!stillLinked()) return
       // Quilltip's own withdrawal came on: the wallet is not asked.
       if (!allowed()) {
         fail({ kind: 'refused', message: SERVER_WITHDRAWAL_ON, retry: false })
@@ -279,6 +298,7 @@ export function ClaimFlow({
       })
         .then(async (signed) => {
           if (!signed) return
+          if (!stillLinked()) return services.drop(signed)
           const before = collected.current
           const preparedHash =
             ready.prepared.payload.kind === 'tx'
@@ -319,7 +339,7 @@ export function ClaimFlow({
           else fail(failure)
         })
     },
-    [address, services, allowed, fail, follow]
+    [address, services, allowed, stillLinked, fail, follow]
   )
 
   // Withdrawn: this claim confirmed by the network, and the server's paid
@@ -360,6 +380,7 @@ export function ClaimFlow({
     if (step.at !== 'review') return
     if (pressed.current === step) return
     pressed.current = step
+    if (!stillLinked()) return
     const now = services.now()
     const ready: Ready = {
       prepared: step.prepared,
@@ -381,7 +402,7 @@ export function ClaimFlow({
       return
     }
     sign(ready)
-  }, [step, services, address, allowed, fail, sign])
+  }, [step, services, address, allowed, stillLinked, fail, sign])
 
   const choose = useCallback(
     (row: WalletRow) => {

@@ -140,6 +140,7 @@ for (const again of [false, true])
 
     // Once started, the other wallet's unlock is not this one's.
     await read(other)
-    expect(host.textContent).toContain(STARTED)
+    expect(host.textContent).toContain(CONFIRMED)
+    expect(host.textContent).not.toContain(STARTED)
     expect(host.textContent).not.toMatch(/Unlock(s|ed)/)
   })

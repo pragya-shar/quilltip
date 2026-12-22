@@ -88,6 +88,7 @@ import {
   type ScopeRefusal,
   type SendAnswer,
 } from '../keyReservation'
+import { ReaderChanged } from '../requestReader'
 import { retireAfterBind } from '../retire'
 import type { LockManagerLike } from '@/lib/browser/crossTabLock'
 import { refusalWords } from '../refusals'
@@ -502,7 +503,11 @@ function useDevice(
     }
     readDevice(
       deps,
-      (keyId) => convex.mutation(api.tabs.prepareRevokeKey, { keyId }),
+      (keyId) =>
+        convex.mutation(api.tabs.prepareRevokeKey, {
+          keyId,
+          readerAddress: address,
+        }),
       { address, serverKeys, ledger }
     )
       .then((device) => alive && setState({ key: signature, ...device }))
@@ -829,8 +834,10 @@ export function createLiveServices(
   deps: LiveDeps = liveDeps()
 ): AddMoneyServices {
   const { wallet } = deps
-  const stopOnServer = (keyId: number) =>
-    convex.mutation(api.tabs.prepareRevokeKey, { keyId })
+  /** Names the balance with the key: ids start again for each one, and the
+   * server refuses another wallet's. */
+  const stopOnServer = (keyId: number, readerAddress: string) =>
+    convex.mutation(api.tabs.prepareRevokeKey, { keyId, readerAddress })
   /** Each approval's place in the reader's key setup, kept with the
    * signed call it returns (one scope per reader: `keyReservation.ts`). */
   const setups = new WeakMap<object, KeySetup>()
@@ -879,6 +886,21 @@ export function createLiveServices(
   return {
     signer: 'wallet',
     useReading: () => useLiveReading(deps, convex),
+    reader() {
+      // The client's own answer, which a change reaches before any render. A
+      // page that lost its account keeps no answer (lib/auth/accountMove.ts).
+      if ((convex as { retired?: boolean }).retired) return null
+      try {
+        const session = convex
+          .watchQuery(api.balance.session, {})
+          .localQueryResult()
+        return session?.wallet
+          ? { userId: session.userId, address: session.wallet.address }
+          : null
+      } catch {
+        return null
+      }
+    },
     // Not yet (null) until the index applies the deposit: once every ask
     // has failed, the sheet says so rather than "still checking" for ever.
     useDepositReceipt: (txHash) =>
@@ -1271,8 +1293,10 @@ export function createLiveServices(
     },
     async stopKey(keyId, address) {
       try {
-        await stopOnServer(keyId)
+        await stopOnServer(keyId, address)
       } catch (error) {
+        if (convexErrorCode(error)?.code === 'TAB_READER_CHANGED')
+          throw new ReaderChanged()
         throw asStep(error)
       }
       // This browser's copy goes at once: a key with no key material
@@ -1313,7 +1337,7 @@ export function createLiveServices(
             readerAddress: address,
           },
           store: deps.keys(),
-          stop: stopOnServer,
+          stop: (keyId) => stopOnServer(keyId, address),
           now: deps.now(),
           storage: deps.storage(),
         })

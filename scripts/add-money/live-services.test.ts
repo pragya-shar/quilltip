@@ -21,6 +21,7 @@ import {
 import { TabError } from '@/lib/stellar/v2/bindings/tab'
 import { WALLETCONNECT_METHODS } from '@/lib/stellar/v2/walletconnect-module'
 import { WalletError } from '@/lib/stellar/v2/wallet-errors'
+import { ReaderChanged } from '@/lib/addMoney/requestReader'
 import { StepError, type PreparedRequest } from '@/lib/addMoney/services'
 import { failureView } from '@/lib/addMoney/failures'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
@@ -1133,6 +1134,39 @@ describe('asking Quilltip to read the network soon', () => {
   })
 })
 
+describe('whose request it is, asked at the press', () => {
+  const asked = (session: unknown, page: { retired?: boolean } = {}) => {
+    const watchQuery = vi.fn((fn: unknown) => ({
+      localQueryResult() {
+        expect(getFunctionName(fn as never)).toBe('balance:session')
+        if (session instanceof Error) throw session
+        return session
+      },
+    }))
+    const { deps } = harness()
+    return createLiveServices(
+      { ...page, watchQuery } as unknown as ConvexReactClient,
+      deps
+    ).reader()
+  }
+  const wallet = { address: READER }
+
+  it('is the client’s latest answer: the account and its linked wallet', () => {
+    expect(asked({ userId: 'reader', wallet })).toEqual({
+      userId: 'reader',
+      address: READER,
+    })
+  })
+
+  it('is nobody signed out, unlinked, not read, refused or on a page that lost its account', () => {
+    expect(asked(null)).toBeNull()
+    expect(asked({ userId: 'reader', wallet: null })).toBeNull()
+    expect(asked(undefined)).toBeNull()
+    expect(asked(new Error('the session ended'))).toBeNull()
+    expect(asked({ userId: 'reader', wallet }, { retired: true })).toBeNull()
+  })
+})
+
 describe('the live services stop and retire keys', () => {
   it('stops a key in Quilltip first, then deletes this browser’s copy', async () => {
     const h = harness()
@@ -1142,7 +1176,10 @@ describe('the live services stop and retire keys', () => {
     ])
     await h.services.stopKey(4, READER)
     expect(h.calls).toEqual([
-      { name: 'tabs:prepareRevokeKey', args: { keyId: 4 } },
+      {
+        name: 'tabs:prepareRevokeKey',
+        args: { keyId: 4, readerAddress: READER },
+      },
     ])
     expect(await h.store.get(h.scope, 4)).toBeNull()
   })
@@ -1168,6 +1205,22 @@ describe('the live services stop and retire keys', () => {
     expect(await h.store.get(h.scope, 4)).not.toBeNull()
   })
 
+  it('keeps the key, and says the reader changed, when the server has another wallet', async () => {
+    const h = harness({
+      refuse: {
+        'tabs:prepareRevokeKey': { code: 'TAB_READER_CHANGED', message: '' },
+      },
+    })
+    const key = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 4, publicKey: key.info.publicKey },
+    ])
+    await expect(h.services.stopKey(4, READER)).rejects.toBeInstanceOf(
+      ReaderChanged
+    )
+    expect(await h.store.get(h.scope, 4)).not.toBeNull()
+  })
+
   it('retires every older key but the new one', async () => {
     const h = harness()
     const old = await h.store.generate(h.scope)
@@ -1188,7 +1241,10 @@ describe('the live services stop and retire keys', () => {
     )
     await h.services.retireAfterBind(READER)
     expect(h.calls).toEqual([
-      { name: 'tabs:prepareRevokeKey', args: { keyId: 1 } },
+      {
+        name: 'tabs:prepareRevokeKey',
+        args: { keyId: 1, readerAddress: READER },
+      },
     ])
     expect(await h.store.get(h.scope, 1)).toBeNull()
     expect(await h.store.get(h.scope, 2)).not.toBeNull()

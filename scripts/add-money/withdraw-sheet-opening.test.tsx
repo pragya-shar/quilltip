@@ -200,24 +200,21 @@ describe('what the sheet says once another reader, or nobody, is signed in', () 
       { timeout: 4_000, interval: 5 }
     )
 
-  it('names no wallet and no amount while the withdrawal is approved and sent', async () => {
+  it('names no wallet and no amount while the withdrawal is sent', async () => {
     await open(undefined, 40_000)
     window.__chain.holdPoll = true
     await tap(40_000 + SETTLE_MS)
     expect(host.textContent).toContain('goes to GABC…WXYZ on')
-    for (const reads of ['none', 'other', 'own'] as const) {
-      await act(async () => session.set(reads))
-      expect(step(), reads).toBe('signing')
-      expect(host.textContent, reads).toContain(
-        reads === 'own' ? 'goes to GABC…WXYZ on' : 'goes to your wallet on'
-      )
-    }
     await until(() => expect(host.textContent).toContain('Withdrawing 4 XLM.'))
     for (const reads of ['none', 'other'] as const) {
       await act(async () => session.set(reads))
       expect(step(), reads).toBe('sending')
-      expect(host.textContent, reads).toContain('Withdrawing the money you')
-      expect(host.textContent, reads).not.toContain('4 XLM')
+      expect(host.textContent, reads).toContain(
+        'Waiting for Stellar testnet to confirm.'
+      )
+      expect(host.textContent, reads).not.toMatch(
+        /4 XLM|Withdrawing|you added|your (wallet|balance)/i
+      )
     }
     await act(async () => session.set('own'))
     expect(host.textContent).toContain('Withdrawing 4 XLM.')
@@ -225,7 +222,7 @@ describe('what the sheet says once another reader, or nobody, is signed in', () 
     await until(() => expect(host.textContent).toContain('Withdrawn.'))
   })
 
-  it('once withdrawn, names no wallet and states no balance', async () => {
+  it('once withdrawn, says only that Stellar testnet confirmed it', async () => {
     await open(undefined, 50_000)
     await tap(50_000 + SETTLE_MS)
     const own = () => {
@@ -236,10 +233,10 @@ describe('what the sheet says once another reader, or nobody, is signed in', () 
     for (const reads of ['none', 'other'] as const) {
       await act(async () => session.set(reads))
       expect(step(), reads).toBe('done')
-      expect(host.textContent, reads).toContain('Withdrawn.')
-      expect(host.textContent, reads).not.toContain('went to your wallet')
-      expect(host.textContent, reads).not.toContain('Your Quilltip balance')
-      expect(host.textContent, reads).not.toContain('practice money')
+      expect(host.textContent, reads).toContain('Stellar testnet confirmed it.')
+      expect(host.textContent, reads).not.toMatch(
+        /Withdrawn|your (wallet|Quilltip balance)|practice money/i
+      )
     }
     await act(async () => session.set('own'))
     own()

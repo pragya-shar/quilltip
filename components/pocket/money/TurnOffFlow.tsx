@@ -8,9 +8,16 @@ import { DoneIcon } from '@/system/icons'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import {
+  ReaderChanged,
+  approveFor,
+  isForReaderNow,
+  prepareFor,
+  submitFor,
+  type ReaderRequest,
+} from '@/lib/addMoney/requestReader'
+import {
   StepError,
   type AddMoneyServices,
-  type PreparedRequest,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -26,6 +33,7 @@ import {
   networkName,
   turnOffSigningLine,
 } from '@/lib/addMoney/words'
+import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
@@ -33,14 +41,14 @@ import { WalletChoice } from './WalletChoice'
 
 type Step =
   | { at: 'checking' }
-  | { at: 'review'; prepared: PreparedRequest; busy: boolean }
+  | { at: 'review'; prepared: ReaderRequest; busy: boolean }
   /**
    * The wallet has not confirmed it yet. `stopped`: off in Quilltip; false
    * when Quilltip could not be told, so only the wallet can turn it off.
    */
   | {
       at: 'unconfirmed'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       note: string | null
       stopped: boolean
     }
@@ -48,12 +56,12 @@ type Step =
   | { at: 'refreshing'; stopped: boolean }
   | {
       at: 'wallets'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       pendingId: string | null
       stopped: boolean
     }
-  | { at: 'signing'; prepared: PreparedRequest }
-  | { at: 'confirming'; prepared: PreparedRequest }
+  | { at: 'signing'; prepared: ReaderRequest }
+  | { at: 'confirming'; prepared: ReaderRequest }
   | { at: 'done' }
   | { at: 'problem'; view: FailureView }
 
@@ -87,6 +95,15 @@ export function TurnOffFlow({
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
   const address = reading?.address ?? null
+  const userId = reading?.userId ?? null
+  // Another account, nobody, or another wallet, before the wallet's answer
+  // is sent: the key this sheet names is not theirs, and one of theirs can
+  // have the same number. So the sheet ends, and nothing is sent.
+  const end = () => {
+    left.current = true
+    close()
+  }
+  useReaderChange(reading, step.at !== 'confirming' && step.at !== 'done', end)
 
   // Focus follows a change of state; on opening it stays on the title.
   useStepFocus(step.at, message)
@@ -111,8 +128,7 @@ export function TurnOffFlow({
   useEffect(() => {
     if (step.at !== 'checking' || !address) return
     let alive = true
-    services
-      .prepare({ kind: 'turn-off', keyId }, address)
+    prepareFor(services, { kind: 'turn-off', keyId }, { userId, address })
       .then((prepared) => {
         if (!alive) return
         preparedAt.current.set(prepared.requestId, services.now())
@@ -129,14 +145,13 @@ export function TurnOffFlow({
     return () => {
       alive = false
     }
-  }, [step.at, address, keyId, services])
+  }, [step.at, address, userId, keyId, services])
 
   /** Prepared again, then shown again: the next press asks the wallet. */
   const refresh = (stopped: boolean) => {
     if (!address) return
     setStep({ at: 'refreshing', stopped })
-    services
-      .prepare({ kind: 'turn-off', keyId }, address)
+    prepareFor(services, { kind: 'turn-off', keyId }, { userId, address })
       .then((fresh) => {
         if (left.current) return
         preparedAt.current.set(fresh.requestId, services.now())
@@ -152,8 +167,8 @@ export function TurnOffFlow({
       })
   }
 
-  const confirm = (prepared: PreparedRequest, stopped: boolean) => {
-    if (!address) return
+  const confirm = (prepared: ReaderRequest, stopped: boolean) => {
+    const { address } = prepared.reader
     if (
       needsNewRequest(
         prepared,
@@ -168,12 +183,11 @@ export function TurnOffFlow({
       return
     }
     setStep({ at: 'signing', prepared })
-    services
-      .approve(prepared, address)
+    approveFor(services, prepared)
       .then(async (signed) => {
         if (left.current) return
         setStep({ at: 'confirming', prepared })
-        const hash = await services.submit(signed, prepared)
+        const hash = await submitFor(services, signed, prepared)
         const result = await services.poll(
           hash,
           prepared.maxTime,
@@ -191,6 +205,7 @@ export function TurnOffFlow({
       })
       .catch((error) => {
         if (left.current) return
+        if (error instanceof ReaderChanged) return end()
         const failure = asFailure(error)
         const view =
           failure.kind === 'cancelled'
@@ -205,9 +220,12 @@ export function TurnOffFlow({
       })
   }
 
-  const turnOff = (prepared: PreparedRequest) => {
+  const turnOff = (prepared: ReaderRequest) => {
     if (step.at !== 'review' || step.busy) return
-    if (!address || !reading) return
+    if (!reading) return
+    // Quilltip stops the key at once, for whoever is signed in.
+    if (!isForReaderNow(services, prepared)) return end()
+    const { address } = prepared.reader
     setStep({ ...step, busy: true })
     // Turning this device off stops every live approval this browser
     // holds; another device's row stops that one only.
@@ -226,6 +244,12 @@ export function TurnOffFlow({
       ids.map((id) => services.stopKey(id, address))
     ).then((results) => {
       if (left.current) return
+      if (
+        results.some(
+          (r) => r.status === 'rejected' && r.reason instanceof ReaderChanged
+        )
+      )
+        return end()
       othersOn.current = results.filter(
         (r, i) => r.status === 'rejected' && ids[i] !== keyId
       ).length
@@ -238,7 +262,7 @@ export function TurnOffFlow({
 
   const choose = (
     row: WalletRow,
-    prepared: PreparedRequest,
+    prepared: ReaderRequest,
     stopped: boolean
   ) => {
     setStep({ at: 'wallets', prepared, pendingId: row.id, stopped })
@@ -248,9 +272,10 @@ export function TurnOffFlow({
         if (left.current) return
         made.current = true
         setConnection(c)
-        if (address && c.address !== address) {
+        const expected = prepared.reader.address
+        if (c.address !== expected) {
           const view = failureView(
-            { kind: 'wrong-account', expected: address, actual: c.address },
+            { kind: 'wrong-account', expected, actual: c.address },
             { balance: null, verb: 'approve' }
           )
           setStep({
@@ -270,9 +295,9 @@ export function TurnOffFlow({
 
   const network = networkName()
   const price = reading?.priceUsd ?? null
-  const feeCentsOf = (prepared: PreparedRequest) =>
+  const feeCentsOf = (prepared: ReaderRequest) =>
     price ? (Number(prepared.fee.stroops) / 1e7) * price * 100 : null
-  const walletRow = (prepared: PreparedRequest) => [
+  const walletRow = (prepared: ReaderRequest) => [
     {
       label: 'Wallet',
       value: fromRow(

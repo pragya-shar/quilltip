@@ -128,7 +128,11 @@ export type TabServices = {
   prepareOpen(args: KeyParams & { amount: string }): Promise<OperationContext>
   prepareDeposit(args: { amount: string }): Promise<OperationContext>
   prepareRegisterKey(args: KeyParams): Promise<OperationContext>
-  prepareRevokeKey(args: { keyId: number }): Promise<OperationContext>
+  prepareRevokeKey(args: {
+    keyId: number
+    /** The wallet the key's balance belongs to. */
+    readerAddress: string
+  }): Promise<OperationContext>
   prepareWithdrawStart(): Promise<OperationContext>
   prepareWithdraw(): Promise<
     OperationContext & { withdrawUnlockLedger: number | null }
