@@ -4,6 +4,7 @@ import { query, mutation } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { syncReadingRoomWriter } from './lib/readingRoomIndex'
 import { isArticleListingReady } from './lib/articleListingReady'
+import { dropPhotoCopy } from './lib/photoCopy'
 import { syncAvatarUploadReference } from './lib/uploadReferences'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { hasPasskeyAccount } from './lib/passkey/accountOf'
@@ -157,6 +158,7 @@ export const clearAvatar = mutation({
     if (!user) throw new Error('User not found')
 
     await syncAvatarUploadReference(ctx, userId, user.avatar, undefined)
+    await dropPhotoCopy(ctx, userId)
     await ctx.db.patch(userId, { avatar: undefined })
     const updated = await ctx.db.get(userId)
     if (!updated) return null

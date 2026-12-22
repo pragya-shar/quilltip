@@ -430,6 +430,7 @@ function writerPageFixture(args: QueryArgs) {
       name: sample ?? FIXTURE_AUTHOR.name,
       bio: 'Writes short stories about streets and the people on them.',
       avatar: null,
+      avatarSmall: null,
       // As its user read: no verified address.
       payTo: null,
     },

@@ -3,6 +3,7 @@ import { getAuthUserId } from '@convex-dev/auth/server'
 import { query } from './_generated/server'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
+import { smallPhoto } from './lib/photoCopy'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { fallbackOpeningOf, firstSentence, openingOf } from './lib/todayOpening'
 
@@ -44,6 +45,8 @@ export const page = query({
         name: v.string(),
         bio: v.union(v.string(), v.null()),
         avatar: v.union(v.string(), v.null()),
+        /** The small copy of the photo, where there is one. */
+        avatarSmall: v.union(v.string(), v.null()),
         payTo: v.union(v.string(), v.null()),
       }),
       articles: v.array(rowValidator),
@@ -105,6 +108,7 @@ export const page = query({
         name: user.name?.trim() || username,
         bio: user.bio?.trim() || null,
         avatar: user.avatar ?? null,
+        avatarSmall: await smallPhoto(ctx, user),
         payTo: verifiedStellarAddress(user),
       },
       articles: rows.slice(0, limit),

@@ -31,7 +31,10 @@ export type WriterPage = {
   /** The first word of the name: "Tip Noor $1". */
   firstName: string
   bio: string | null
+  /** The photo as stored: the page's preview on other sites. */
   avatar: string | null
+  /** What the page draws: the photo's small copy, else the photo. */
+  avatarShown: string | null
   /** `/{username}`: the canonical page. */
   href: string
   /** The verified payout address the dock's tip is signed to; null when
@@ -61,6 +64,8 @@ export type PageRead = {
     name: string
     bio: string | null
     avatar: string | null
+    /** The small copy of the photo, where there is one. */
+    avatarSmall?: string | null
     payTo: string | null
   }
   articles: {
@@ -94,6 +99,9 @@ export function toWriterPage(
     firstName: firstName(name) || name,
     bio: plainText(read.bio, MAX_BIO) || null,
     avatar: safeImageSrc(read.avatar, sources),
+    avatarShown:
+      safeImageSrc(read.avatarSmall, sources) ??
+      safeImageSrc(read.avatar, sources),
     href: `/${encodeURIComponent(read.username)}`,
     payTo: read.payTo,
   }

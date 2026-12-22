@@ -347,7 +347,7 @@ export type ConvexCli = (
   env: EnvLike
 ) => { status: number | null; stdout: string; stderr: string }
 
-const runConvex: ConvexCli = (args, env) => {
+export const runConvex: ConvexCli = (args, env) => {
   const result = spawnSync('bunx', ['convex', ...args], {
     env: env as unknown as NodeJS.ProcessEnv,
     encoding: 'utf8',

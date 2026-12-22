@@ -41,6 +41,7 @@ import {
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import { storedArticleContent } from './lib/articleContent'
 import { withShownCover } from './lib/articleImages'
+import { smallPhoto } from './lib/photoCopy'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { storageForViewer } from './permanentStorage'
 import {
@@ -81,13 +82,21 @@ export const CREATE_PUBLISHED_REFUSAL =
  * An article row without its private fields: the writer's notes, and the
  * stored tip total in USD. Readers see that an article was tipped, never how
  * much; no client reads the total, so the writer's own reads drop it too.
+ * The row's copy of the writer's photo address stays behind as well: it is
+ * the address at the last save, so it would name a photo the writer has
+ * removed since. The `author` of an answer has the present one.
  */
 function withoutPrivateFields<
-  T extends { writerNotes?: string; totalTipsUsd?: number },
->(article: T): Omit<T, 'writerNotes' | 'totalTipsUsd'> {
+  T extends {
+    writerNotes?: string
+    totalTipsUsd?: number
+    authorAvatar?: string
+  },
+>(article: T): Omit<T, 'writerNotes' | 'totalTipsUsd' | 'authorAvatar'> {
   const {
     writerNotes: _writerNotes,
     totalTipsUsd: _totalTipsUsd,
+    authorAvatar: _authorAvatar,
     ...rest
   } = article
   return rest
@@ -472,20 +481,22 @@ export const scanReadingRoomSearch = query({
 export const loadReadingRoomSearchPage = query({
   args: { ids: v.array(v.id('articles')) },
   returns: v.array(
-    schema.tables.articles.validator.omit('writerNotes').extend({
-      _id: v.id('articles'),
-      _creationTime: v.number(),
-      readTime: v.number(),
-      author: v.union(
-        v.object({
-          id: v.id('users'),
-          username: v.string(),
-          name: v.optional(v.string()),
-          avatar: v.optional(v.string()),
-        }),
-        v.null()
-      ),
-    })
+    schema.tables.articles.validator
+      .omit('writerNotes', 'authorAvatar')
+      .extend({
+        _id: v.id('articles'),
+        _creationTime: v.number(),
+        readTime: v.number(),
+        author: v.union(
+          v.object({
+            id: v.id('users'),
+            username: v.string(),
+            name: v.optional(v.string()),
+            avatar: v.optional(v.string()),
+          }),
+          v.null()
+        ),
+      })
   ),
   handler: async (ctx, { ids }) => {
     if (ids.length > READING_ROOM_HYDRATION_SIZE)
@@ -745,6 +756,8 @@ export const getArticleBySlug = query({
         name: author.name,
         username: author.username,
         avatar: author.avatar,
+        // The small copy of the photo, where there is one.
+        avatarSmall: await smallPhoto(ctx, author),
         // Tips go only to a verified address.
         stellarAddress: verifiedStellarAddress(author),
       },
