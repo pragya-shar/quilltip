@@ -153,6 +153,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     useWalletAccess: () =>
       useWorld(() => ({
         gate: { kind: 'ready' as const },
+        userId: 'reader-1',
         address: world.address === undefined ? READER : world.address,
       })),
     prepareOpen: async (args) => (
@@ -1544,11 +1545,12 @@ describe('useTabTip', () => {
     )
     const services = makeServices(world, store)
 
-    services.prepareTip = async () => {
+    const prepare = vi.fn<TabServices['prepareTip']>(async () => {
       throw Object.assign(new Error(), {
         data: { code: 'TAB_TIP_PENDING', earlierRequestId: 'original' },
       })
-    }
+    })
+    services.prepareTip = prepare
     const submit = vi.fn(services.submitTip)
     services.submitTip = submit
     type Answer = Awaited<ReturnType<TabServices['checkEarlierTip']>>
@@ -1571,6 +1573,10 @@ describe('useTabTip', () => {
         await out.tip!.send(25)
       })
       expect(out.tip!.earlier).toBe('checking')
+      expect(prepare.mock.calls[0]?.[0].expectedReader).toEqual({
+        userId: 'reader-1',
+        readerAddress: READER,
+      })
       expect(check).toHaveBeenCalledWith('original')
       if (end === 'account change') {
         world.address = READER_B

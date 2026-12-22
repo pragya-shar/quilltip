@@ -590,6 +590,10 @@ export function PaymentsEngine() {
           return kept.live
             .mutations!.prepareTip({
               ...args,
+              expectedReader: {
+                userId: binding.userId as Id<'users'>,
+                readerAddress: binding.readerAddress,
+              },
               articleId: args.articleId as Id<'articles'>,
             })
             .then((p) => ({ ...p, prepareId: p.prepareId as string }))

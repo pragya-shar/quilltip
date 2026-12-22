@@ -101,6 +101,10 @@ async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
  */
 export const prepareTip = mutation({
   args: {
+    // The balance at the press. Optional for pages opened before this check.
+    expectedReader: v.optional(
+      v.object({ userId: v.id('users'), readerAddress: v.string() })
+    ),
     replacesRequestId: v.optional(v.string()),
     requestId: v.string(),
     articleId: v.id('articles'),
@@ -108,11 +112,31 @@ export const prepareTip = mutation({
     keyId: v.number(),
     highlight: v.optional(v.union(highlightValidator, v.null())),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { expectedReader, ...args }) => {
     const userId = await requireUserId(ctx)
+    // Key numbers repeat across balances. A delayed prepare would otherwise
+    // block the new reader's identical choice even if nothing gets signed.
+    if (
+      expectedReader &&
+      (expectedReader.userId !== userId ||
+        expectedReader.readerAddress !==
+          (await verifiedAddressOf(ctx, userId))?.address)
+    )
+      tabError('TAB_READER_CHANGED', 'The reader or linked wallet changed.')
     if (await hasUncertainChoice(ctx, userId, args))
       tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
-    return prepareTabTip(ctx, { ...args, userId, now: Date.now() })
+    const prepared = await prepareTabTip(ctx, {
+      ...args,
+      userId,
+      now: Date.now(),
+    })
+    // Replaying an old request id can return a prepare from before a relink.
+    if (
+      expectedReader &&
+      prepared.readerAddress !== expectedReader.readerAddress
+    )
+      tabError('TAB_READER_CHANGED', 'The tip belongs to another wallet.')
+    return prepared
   },
 })
 

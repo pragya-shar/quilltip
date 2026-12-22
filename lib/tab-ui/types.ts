@@ -95,6 +95,7 @@ export type TabLimits = { minDeposit: string; maxBalance: string }
 /** The wallet and account standing between the user and a signed call. */
 export type WalletAccess = {
   gate: WalletGateState
+  userId: string | null
   /** The verified linked address, when there is one. */
   address: string | null
   /** The wallet prompt for the current action is open. */
@@ -148,6 +149,7 @@ export type TabServices = {
     prepareId: string
   }): Promise<boolean>
   prepareTip(args: {
+    expectedReader: { userId: string; readerAddress: string }
     requestId: string
     replacesRequestId?: string
     articleId: string
