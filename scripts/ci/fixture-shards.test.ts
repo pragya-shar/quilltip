@@ -6,6 +6,7 @@ import { FIXTURES, SURFACES_GROUP, selectFixtures } from '../fixture-suites'
 import { SURFACE_SUITES } from '../../e2e/suites'
 import { shardSuiteNames } from './plan'
 import { SHARDS, shardProblems } from './shards'
+import { POCKET_PROJECTS } from '../../e2e/fixtures/pocket/projects'
 import { WRITE_PROJECTS } from '../../e2e/fixtures/write/projects'
 
 const workflow = readFileSync(
@@ -201,6 +202,8 @@ describe('suites from e2e/suites/', () => {
     expect(own.map((s) => [s.name, s.shard])).toEqual([
       ['newcomer', 'newcomer'],
       ['newcomer-article', 'newcomer'],
+      ['pocket-chromium', 'pocket-chromium'],
+      ['pocket-webkit', 'pocket-webkit'],
       ['add-money', 'add-money'],
       ['read', 'read'],
       ['signin', 'account'],
@@ -342,6 +345,45 @@ describe('the Write spec in three shards', () => {
     for (const suite of writeSuites) {
       expect(suite.env.WRITE_FIXTURE_PORT).toBe(String(suite.port))
       expect(suite.serverEnv?.WRITE_FIXTURE_PORT).toBe(String(suite.port))
+    }
+  })
+})
+
+describe('the Pocket suite in two shards', () => {
+  const pocketSuites = SURFACE_SUITES.filter(
+    (suite) => suite.config === 'e2e/fixtures/pocket/playwright.config.ts'
+  )
+  const projectsOf = (suite: (typeof pocketSuites)[number]) =>
+    (suite.env.POCKET_PROJECTS ?? '').split(',').filter(Boolean)
+
+  it('names every project of the config exactly once', () => {
+    expect(pocketSuites.map((suite) => suite.name)).toEqual([
+      'pocket-chromium',
+      'pocket-webkit',
+    ])
+    const named = pocketSuites.flatMap(projectsOf).sort()
+    expect(named).toEqual(POCKET_PROJECTS.map((p) => p.name).sort())
+  })
+
+  it('runs each project in a shard that installs its engine', () => {
+    for (const suite of pocketSuites) {
+      const shard = SHARDS.find((s) => s.shard === suite.shard)!
+      expect(shard.suites.split(','), suite.name).toContain(suite.name)
+      const engines = shard.browsers.split(' ')
+      for (const name of projectsOf(suite)) {
+        const project = POCKET_PROJECTS.find((p) => p.name === name)
+        expect(project, name).toBeDefined()
+        expect(engines, `${suite.name} ${name}`).toContain(project!.engine)
+      }
+    }
+  })
+
+  it('gives each suite its own port, the server the same as the specs', () => {
+    const ports = pocketSuites.map((suite) => suite.port)
+    expect(new Set(ports).size).toBe(ports.length)
+    for (const suite of pocketSuites) {
+      expect(suite.env.POCKET_FIXTURE_PORT).toBe(String(suite.port))
+      expect(suite.serverEnv?.POCKET_FIXTURE_PORT).toBe(String(suite.port))
     }
   })
 })
