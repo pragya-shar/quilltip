@@ -5,13 +5,14 @@ import { firstTipUnderWay, firstTipState } from './firstTipState'
  * small viewport sits in the page's flow instead (`data-in-flow`, and
  * `position: static` set here, so the page's first load carries no rule
  * for it). One line, no band. A fresh load, a rotation and a zoom step
- * place the same page in the same view the same way. Three paths differ
+ * place the same page in the same view the same way. Four paths differ
  * from a fresh load, by design: an end that stands keeps pinned a dock
  * that grew past half (to 0.65, say), where a fresh load puts it in the
- * flow; a smaller small viewport at the same width (a Safari banner)
- * counts after `SETTLED_AFTER_MS`; and a rotation with a keyboard up that
- * resizes the content (Android) puts the dock in the flow at the blur,
- * until the keyboard is down. */
+ * flow; so does a press in the dock, until the reader reads on
+ * (`IN_FLOW_ABOVE_ASKED`); a smaller small viewport at the same width (a
+ * Safari banner) counts after `SETTLED_AFTER_MS`; and a rotation with a
+ * keyboard up that resizes the content (Android) puts the dock in the flow
+ * at the blur, until the keyboard is down. */
 export const IN_FLOW_ABOVE = 0.5
 /** The share for a dock that rests as one row until the reader reaches
  * for it (`data-rests`, shell/Dock.tsx; the tip bar for a newcomer): at
@@ -20,9 +21,13 @@ export const IN_FLOW_ABOVE = 0.5
  * line. Every such dock gets this share, however it came to be open (a
  * chosen line, its own button, a page that opened on a line). Past it the
  * bar is capped (`CAPPED_ROOM_SHARE`) or sits open in the page's flow, as
- * any dock does past `IN_FLOW_ABOVE`. */
+ * any dock does past `IN_FLOW_ABOVE`.
+ * Any other dock gets this share too once the reader pressed something in
+ * it while it was pinned: they reached for it, so what the press brings
+ * (money that arrives, and the amounts' row with it) does not take it from
+ * under them. Until they read on by a screen, or a new view. */
 export const IN_FLOW_ABOVE_ASKED = 2 / 3
-/** Between the two shares a dock that rests stays pinned only while this
+/** Between the two shares such a dock stays pinned only while this
  * much of the small viewport is left above it when open, in rem (the
  * text's rows grow with it): the header's room and two rows of the
  * article. A shorter view puts it in the flow, as at `IN_FLOW_ABOVE`. */
@@ -139,8 +144,8 @@ const SAYS = `${IN_FLIGHT}, ${ENDED}, [data-said], .qt-read__off, .qt-tip__note,
  * the dock's own changes and its new kind (a session found) in this view,
  * until the reader closes it or reads on: a new width or small viewport
  * decides through it, and a bar the receipt stands over capped is capped
- * for the new view. The new kind also waits while a keyboard reader's
- * focus is in the bar, until it leaves.
+ * for the new view. The dock's own changes and its new kind also wait while
+ * a keyboard reader's focus is in the bar, until it leaves.
  */
 export function measureDock(
   node: HTMLElement,
@@ -169,18 +174,29 @@ export function measureDock(
   let owed = false
   let decided = false
   let newView = false
-  // A decision owed because the dock became another kind. It also waits
-  // while a keyboard reader's focus is in the bar (`keyHeld`): the bar
-  // never leaves from under it. It is made when focus leaves the bar, or
-  // in a new view; a touch or mouse reader gets the article's room back
-  // at once.
+  // A decision owed because the dock became another kind: a touch or mouse
+  // reader gets the article's room back at once.
   let kindOwed = false
+  // Every decision but a new view's waits while a keyboard reader's focus
+  // is in the bar: the bar never leaves from under it. It is made when
+  // focus leaves the bar.
   const keyHeld = () =>
     inputModality() === 'keyboard' && node.contains(document.activeElement)
   const holds = () =>
-    kindOwed
-      ? !!node.querySelector(KIND_HOLDS) || keyHeld()
-      : !!node.querySelector(HOLDS)
+    !!node.querySelector(kindOwed ? KIND_HOLDS : HOLDS) || keyHeld()
+  // The reader pressed something in the pinned dock: where the page was
+  // then (`IN_FLOW_ABOVE_ASKED`). None before a press, in a new view, for a
+  // new kind, once the dock is in the flow, and once they have read on.
+  let asked: number | null = null
+  const pressed = () => {
+    if (!node.hasAttribute('data-in-flow')) asked = window.scrollY
+  }
+  const readOn = () => {
+    if (asked !== null && Math.abs(window.scrollY - asked) > small) {
+      asked = null
+      resized()
+    } else report()
+  }
   // The receipt stands over a bar that was capped when it came, or since:
   // in a new view the bar is capped as it was, whatever kind it has become.
   // Its first rows are under the receipt, so the receipt's heading is what
@@ -220,6 +236,7 @@ export function measureDock(
       owed = true
       return
     }
+    if (newView || kindOwed) asked = null
     owed = false
     kindOwed = false
     decided = true
@@ -229,10 +246,11 @@ export function measureDock(
     const rests = measuredRests || over
     const share = open / small
     const rem = rootFontSize()
-    const tooTall = rests
-      ? share > IN_FLOW_ABOVE_ASKED ||
-        (share > IN_FLOW_ABOVE && small - open < ROOM_ABOVE_ASKED_REM * rem)
-      : share > IN_FLOW_ABOVE
+    const tooTall =
+      rests || asked !== null
+        ? share > IN_FLOW_ABOVE_ASKED ||
+          (share > IN_FLOW_ABOVE && small - open < ROOM_ABOVE_ASKED_REM * rem)
+        : share > IN_FLOW_ABOVE
     // Too tall open, but its first rows fit under the cap: pinned, capped,
     // unless the bar as drawn did not hold that cap for these same inputs.
     inputs = [wide, small, rem, open, head].join(' ')
@@ -242,6 +260,7 @@ export function measureDock(
       (over ? receiptHead() <= cap : head <= cap && refused !== inputs)
     capped(fits ? cap : 0)
     inFlow(tooTall && !fits)
+    if (tooTall && !fits) asked = null
   }
   const rootFontSize = () => parseFloat(getComputedStyle(root).fontSize) || 16
   // The dock's height as pinned. A sticky box is the size of a static one,
@@ -468,6 +487,7 @@ export function measureDock(
     report()
   })
   node.addEventListener('animationend', report)
+  node.addEventListener('click', pressed, true)
   marks.observe(node, {
     subtree: true,
     childList: true,
@@ -482,15 +502,16 @@ export function measureDock(
   })
   const unsubscribe = firstTipState.subscribe(holdEnded)
   document.addEventListener('focusout', focusLeft)
-  // The visible area moves the lift only, never the placement.
+  // The visible area moves the lift only, never the placement; a scroll
+  // only ends what a press asked for.
   const visible = window.visualViewport
-  window.addEventListener('scroll', report, { passive: true })
+  window.addEventListener('scroll', readOn, { passive: true })
   window.addEventListener('resize', report)
   visible?.addEventListener('resize', report)
   visible?.addEventListener('scroll', report)
   return () => {
     cancelAnimationFrame(frame)
-    window.removeEventListener('scroll', report)
+    window.removeEventListener('scroll', readOn)
     window.removeEventListener('resize', report)
     visible?.removeEventListener('resize', report)
     visible?.removeEventListener('scroll', report)
@@ -498,6 +519,7 @@ export function measureDock(
     ruler.remove()
     marks.disconnect()
     node.removeEventListener('animationend', report)
+    node.removeEventListener('click', pressed, true)
     unsubscribe()
     document.removeEventListener('focusout', focusLeft)
     clearTimeout(left)

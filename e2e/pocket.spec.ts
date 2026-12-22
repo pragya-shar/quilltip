@@ -713,6 +713,290 @@ test.describe('every money scenario', () => {
     }
   })
 
+  // Practice money again for a passkey account (`PracticeRefill`), where
+  // the server offers it: one press, no approval, and one true sentence for
+  // each answer.
+  const REFILL = '/pocket?scenario=practice-spent&role=reader&passkey'
+  const refillButton = (root: Locator) =>
+    root.getByRole('button', { name: 'Get practice money' })
+  /** The press's answer: the status line beside it, not the Activity
+   * list's own. */
+  const refillSaid = (root: Locator) =>
+    root.getByRole('region', { name: 'Ready to tip' }).getByRole('status')
+  /** The offer each ask was for. */
+  const refillAsks = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { refillAsks: string[] }).refillAsks
+    )
+  /** The server's next offer; null: it offers none. */
+  const setOffer = (page: Page, next: string | null) =>
+    page.evaluate(
+      (next) =>
+        (window as unknown as { setOffer(next: string | null): void }).setOffer(
+          next
+        ),
+      next
+    )
+
+  test('a passkey reader out of practice money gets it again with one press, and tips on', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=ok`)
+    const root = page.locator('.qt-pocket:visible')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await expect(refillButton(root)).toBeVisible()
+    // What the money is, and that it is not the reader's own.
+    await expect(root).toContainText(
+      'Testnet practice money from Quilltip. It has no cash value.'
+    )
+    await expect(root).toContainText('Adding your own money comes later.')
+    await expect(root).not.toContainText(/wallet|tomorrow|once a day/i)
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    // A whole gift, added to nothing left: no more is offered, and no sheet
+    // opened.
+    await expect(refillButton(root)).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: /practice/i })).toHaveCount(0)
+    await expect(root).toContainText('It can only be tipped.')
+    await expect(root).toContainText('Adding your own money comes later.')
+    expect(await refillAsks(page)).toEqual(['offer-1'])
+  })
+
+  test('a second press while the first has no answer asks nothing more', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=slow`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    const busy = root.getByRole('button', { name: 'Getting practice money' })
+    await expect(busy).toHaveAttribute('aria-busy', 'true')
+    await busy.dispatchEvent('click')
+    await busy.dispatchEvent('click')
+    expect(await refillAsks(page)).toHaveLength(1)
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await page.evaluate(() =>
+      (window as unknown as { answerRefill(): void }).answerRefill()
+    )
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await refillAsks(page)).toHaveLength(1)
+  })
+
+  test('each refusal of practice money says its own true sentence, and stays once none is offered', async ({
+    page,
+  }) => {
+    for (const [code, said] of [
+      ['PRACTICE_TODAY_USED', 'You have had today’s practice money.'],
+      [
+        'PRACTICE_CAP_REACHED',
+        'You have had all the practice money for this account.',
+      ],
+      ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
+      [
+        'PRACTICE_BUSY',
+        'There isn’t enough in the shared practice budget for this refill.',
+      ],
+    ] as const) {
+      await page.goto(`${REFILL}&refill=${code}`)
+      const root = page.locator('.qt-pocket:visible')
+      await press(refillButton(root))
+      await expect(refillSaid(root), code).toHaveText(said)
+      await setOffer(page, null)
+      await expect(refillSaid(root), code).toHaveText(said)
+      await expect(refillButton(root), code).toHaveCount(0)
+      await expect(digits(root, 'Ready to tip'), code).toHaveText('$0.00')
+      await expect(root, code).toContainText(
+        'Adding your own money comes later.'
+      )
+      await expect(root, code).not.toContainText(/tomorrow|come back/i)
+      expect(await refillAsks(page), code).toHaveLength(1)
+    }
+  })
+
+  test('an answer that could pass asks for nothing more once none is offered', async ({
+    page,
+  }) => {
+    for (const [code, said, gone] of [
+      [
+        'PRACTICE_RATE_LIMITED',
+        'Too many requests for practice money right now.',
+        'No practice money was added.',
+      ],
+      [
+        'PRACTICE_PRICE_UNAVAILABLE',
+        'No dollar price right now, so practice money is paused.',
+        'No practice money was added.',
+      ],
+      [
+        'PRACTICE_PAUSED',
+        'Practice money is not available right now.',
+        'No practice money was added.',
+      ],
+      [
+        'none',
+        'No answer came. Check your connection and try again.',
+        'No answer came.',
+      ],
+    ] as const) {
+      await page.goto(`${REFILL}&refill=${code}`)
+      const root = page.locator('.qt-pocket:visible')
+      await press(refillButton(root))
+      await expect(refillSaid(root), code).toHaveText(said)
+      await expect(refillButton(root), code).toBeVisible()
+      await setOffer(page, null)
+      await expect(refillSaid(root), code).toHaveText(gone)
+      await expect(refillButton(root), code).toHaveCount(0)
+    }
+  })
+
+  test('a press for an offer that changed waits for the new one', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=PRACTICE_REFILL_CHANGED`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    // The balance still shows the old offer: no press for it.
+    await expect(refillSaid(root)).toHaveText(
+      'Something changed first, so this press added nothing.'
+    )
+    await expect(refillButton(root)).toHaveCount(0)
+    await setOffer(page, 'offer-2')
+    await press(refillButton(root))
+    await expect.poll(() => refillAsks(page)).toEqual(['offer-1', 'offer-2'])
+  })
+
+  test('practice money that waits for Stellar testnet is a state, with no press, until it shows', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=PRACTICE_INDEX_WAITING`)
+    let root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(refillSaid(root)).toHaveText(
+      'Waiting for Stellar testnet to confirm your last practice money.'
+    )
+    await expect(refillButton(root)).toHaveCount(0)
+
+    // Granted, not yet indexed: on its way, then in the balance.
+    await page.goto(`${REFILL}&refill=late`)
+    root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(refillSaid(root)).toHaveText(
+      'Your practice money is on its way.'
+    )
+    await expect(refillButton(root)).toHaveCount(0)
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await page.evaluate(() =>
+      (window as unknown as { landRefill(): void }).landRefill()
+    )
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await refillAsks(page)).toHaveLength(1)
+  })
+
+  test('no answer about practice money is said plainly, and a press asks again', async ({
+    page,
+  }) => {
+    await page.goto(`${REFILL}&refill=none`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(refillSaid(root)).toHaveText(
+      'No answer came. Check your connection and try again.'
+    )
+    await press(refillButton(root))
+    await expect.poll(() => refillAsks(page)).toHaveLength(2)
+  })
+
+  test('with practice money left, a whole gift is added to it', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=practice&role=reader&passkey&refill=ok')
+    const root = page.locator('.qt-pocket:visible')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$4.00')
+    await expect(root).toContainText('It can only be tipped.')
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$9.00')
+    await expect(refillButton(root)).toHaveCount(0)
+  })
+
+  test('where the server offers no more practice money, nothing on the page names it', async ({
+    page,
+  }) => {
+    // The widths are set here: one phone project of each browser.
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    const LINE =
+      'Adding your own money comes later. Stellar testnet. No cash value.'
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const url of [
+        // A passkey account, with practice money left and with none.
+        REFILL,
+        '/pocket?scenario=practice&role=reader&passkey',
+        // An account with a wallet, whatever the server answers.
+        '/pocket?scenario=practice-spent&role=reader&refill=ok',
+      ]) {
+        const at = `${url} at ${width}`
+        await page.goto(url)
+        const root = page.locator('.qt-pocket:visible')
+        const section = root.getByRole('region', { name: 'Ready to tip' })
+        await expect(section.getByText(LINE), at).toBeVisible()
+        await expect(section.getByRole('button'), at).toHaveCount(0)
+        await expect(section.getByRole('status'), at).toHaveCount(0)
+        await expect(section, at).not.toContainText(
+          /get practice|refill|today|tomorrow|again|more practice/i
+        )
+        expect(await refillAsks(page), at).toEqual([])
+      }
+      // An offer that ends while the reader is on its button: the button
+      // goes, nothing takes its place, and focus stays in the section.
+      await page.goto(`${REFILL}&refill=ok`)
+      const root = page.locator('.qt-pocket:visible')
+      const section = root.getByRole('region', { name: 'Ready to tip' })
+      await refillButton(root).focus()
+      await expect(refillButton(root)).toBeFocused()
+      await setOffer(page, null)
+      await expect(refillButton(root)).toHaveCount(0)
+      await expect(section.getByText(LINE)).toBeVisible()
+      await expect(section).toBeFocused()
+      await expect(section).not.toContainText(/get practice|refill/i)
+    }
+  })
+
+  test('the answer takes the focus its button had, and every line is whole at 320 and 390', async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const code of [
+        'PRACTICE_TODAY_USED',
+        'PRACTICE_CAP_REACHED',
+        'PRACTICE_KEY_NEEDED',
+        'PRACTICE_BUSY',
+        'PRACTICE_REFILL_CHANGED',
+        'PRACTICE_INDEX_WAITING',
+      ]) {
+        const at = `${code} at ${width}`
+        await page.goto(`${REFILL}&refill=${code}`)
+        const root = page.locator('.qt-pocket:visible')
+        await refillButton(root).focus()
+        await page.keyboard.press('Enter')
+        await expect(refillSaid(root), at).not.toHaveText('')
+        await expect(refillButton(root), at).toHaveCount(0)
+        await expect(refillSaid(root), at).toBeFocused()
+        expect(await brokenOrWide(refillSaid(root)), at).toEqual([])
+        const overflow = await horizontalOverflow(page)
+        expect(
+          overflow.scrollWidth,
+          `${at}: ${overflow.offenders}`
+        ).toBeLessThanOrEqual(overflow.width)
+      }
+    }
+  })
+
   for (const scale of [100, 200])
     for (const [font, wideFont] of FONTS)
       test(`at ${scale}% text in ${font} the line under a passkey reader’s money stays whole at 320 and 375`, async ({

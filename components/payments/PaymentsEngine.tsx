@@ -953,6 +953,7 @@ export function PaymentsEngine() {
   }, [practiceDeadline])
   const practiceKeyHere =
     practiceDeadline !== null && Date.now() < practiceDeadline
+  const practiceKeyId = practiceKeyHere ? reading?.practiceKeyId : undefined
   const balance = useMemo(
     () =>
       balanceViewOf({
@@ -969,6 +970,7 @@ export function PaymentsEngine() {
         pausedPriceUsd: pausedPrice,
         pricePausedUntil: pausedUntil,
         practiceKeyHere,
+        practiceKeyId,
       }),
     [
       isLoading,
@@ -978,6 +980,7 @@ export function PaymentsEngine() {
       device,
       reading,
       practiceKeyHere,
+      practiceKeyId,
       online,
       now,
       asOf,

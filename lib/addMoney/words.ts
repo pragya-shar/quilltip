@@ -269,9 +269,13 @@ export function priceWords(priceUsd: number): string {
   return formatMoney(Math.floor(priceUsd * 10_000 + 1e-6) / 100)
 }
 
-/** "≈ $0.01": a fee in dollars, to the cent. */
+/** "≈ $0.01": a fee in dollars, to the cent; a fee is never "$0.00". The
+ * sign and its amount stay on one line. */
 export function feeDollars(feeCents: number): string {
-  return formatMoney(Math.round(feeCents), { converted: true })
+  const cents = Math.round(feeCents)
+  return cents > 0
+    ? formatMoney(cents, { converted: true }).replace(' ', '\u00a0')
+    : 'less than $0.01'
 }
 
 /** Who pays the network fee, in the reader's words. */
@@ -301,10 +305,11 @@ export function feeSpoken(
   feeCents: number | null = null
 ): string {
   const lumens = formatTokenAmount(feeStroops).replace('XLM', 'lumens')
+  const cents = feeCents === null ? null : Math.round(feeCents)
   const dollars =
-    feeCents === null
+    cents === null
       ? ''
-      : `, ${spokenMoney(Math.round(feeCents), { converted: true })}`
+      : `, ${cents > 0 ? spokenMoney(cents, { converted: true }) : 'less than 1 cent'}`
   return `${lumens}${dollars}, ${paidByWords(paidBy)}`
 }
 

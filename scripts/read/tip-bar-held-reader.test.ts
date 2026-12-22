@@ -527,6 +527,61 @@ describe('words that guard a rule', () => {
         expect(heldButtons()).toEqual(['Add money to tip $1'])
       }
     })
+
+    describe('practice money again, for a passkey account', () => {
+      const presses: number[] = []
+      const refill = (
+        state: 'offer' | 'asking' | 'on-its-way' | 'said',
+        line?: string
+      ): LiveTipValue => ({
+        ...noBalance(SPENT),
+        addMoney: {
+          refill: {
+            state,
+            line,
+            fine: 'Adding your own money comes later.',
+            onPress: () => presses.push(1),
+          },
+        },
+      })
+      const slot = () => host.querySelector('[data-when="held"]') as HTMLElement
+      beforeEach(() => void (presses.length = 0))
+
+      it('one button in the slot, never Add money, with a line chosen too', () => {
+        for (const passage of [null, L1]) {
+          render({ passage, live: refill('offer') })
+          expect(heldButtons()).toEqual(['Get practice money'])
+          expect(slot().querySelector('.qt-read__dock-line')).toBeNull()
+        }
+        act(() => slot().querySelector('button')!.click())
+        expect(presses).toEqual([1])
+      })
+
+      it('while it asks: the same button, busy, still in the tab order', () => {
+        render({ passage: null, live: refill('offer') })
+        const button = slot().querySelector('button')!
+        render({ live: refill('asking') })
+        expect(slot().querySelector('button')).toBe(button)
+        expect(button.textContent).toBe('Get practice money')
+        expect(button.getAttribute('aria-busy')).toBe('true')
+        expect(button.disabled).toBe(false)
+      })
+
+      it('an answer that is not the money: one line that can take focus, no button', () => {
+        for (const [state, line] of [
+          ['on-its-way', 'Your practice money is on its way.'],
+          ['said', "You have had today's practice money."],
+        ] as const) {
+          render({ passage: null, live: refill(state, line) })
+          expect(heldButtons()).toEqual([])
+          const said = slot().querySelector('.qt-read__dock-line')!
+          expect(said.textContent).toBe(line)
+          expect(said.getAttribute('role')).toBe('status')
+          expect(said.getAttribute('tabindex')).toBe('-1')
+          expect(said.hasAttribute('data-focus-main')).toBe(true)
+        }
+      })
+    })
   })
 
   it('away from the article with no note given, the note is the testnet line', async () => {

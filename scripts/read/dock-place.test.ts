@@ -282,6 +282,22 @@ function scrollCycles(): boolean[] {
   return seen
 }
 
+/** The last input: a key, or a pointer (touch, mouse, pen). */
+const lastInput = (input: 'keyboard' | 'pointer') => {
+  watchInputModality()
+  document.dispatchEvent(
+    input === 'keyboard'
+      ? new KeyboardEvent('keydown', { key: 'Escape' })
+      : new Event('pointerdown')
+  )
+}
+/** Focus goes to a control in the article, out of the bar. */
+const focusOut = () => {
+  const link = document.createElement('button')
+  document.body.prepend(link)
+  link.focus()
+}
+
 describe('iOS Safari Page Zoom, device-measured', () => {
   for (const r of DEVICE_MEASURED)
     for (const first of ['shown', 'hidden'] as const)
@@ -747,6 +763,159 @@ describe('the dock holds still from a press to its result', () => {
   })
 })
 
+describe('a press in a pinned bar asks for it: its own changes may take two thirds until the reader reads on', () => {
+  /** The page is scrolled to `y`. */
+  const scrollTo = (y: number) => {
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: y })
+    window.dispatchEvent(new Event('scroll'))
+    frames()
+  }
+  const press = () => dock().querySelector<HTMLElement>('.qt-tip button')!
+  beforeEach(() => scrollTo(1000))
+  afterEach(() => {
+    lastInput('pointer')
+    scrollTo(0)
+  })
+
+  /** A reader's own bar with one button, 133 px, on a phone upright at 200%
+   * page zoom; with the amounts' row it is 193 px. */
+  const oneButton = (small = 357) => {
+    plain(small, 201)
+    start(133)
+    expect(inFlow()).toBe(false)
+  }
+
+  it('the amounts come after the press (money arrived): the bar stays where it is; with no press it is placed at the half', () => {
+    for (const small of [357, 377])
+      for (const pressed of [true, false]) {
+        oneButton(small)
+        if (pressed) press().click()
+        grow(193)
+        expect([small, pressed, inFlow()]).toEqual([small, pressed, !pressed])
+        stop?.()
+        observers.clear()
+      }
+  })
+
+  it('no further than two thirds, with 8rem of the view above it; past that it goes in the flow, and the press is over', () => {
+    oneButton()
+    press().click()
+    grow(229)
+    expect(inFlow()).toBe(false)
+    grow(230)
+    expect(inFlow()).toBe(true)
+    grow(193)
+    expect(inFlow()).toBe(true)
+    // A tall view: two thirds.
+    plain(600, 390, 133)
+    expect(inFlow()).toBe(false)
+    press().click()
+    grow(400)
+    expect(inFlow()).toBe(false)
+    grow(401)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('until the reader reads on by more than a screen, up or down', () => {
+    for (const away of [1, -1]) {
+      scrollTo(1000)
+      oneButton()
+      press().click()
+      grow(193)
+      scrollTo(1000 + away * 357)
+      expect(inFlow()).toBe(false)
+      scrollTo(1000 + away * 358)
+      expect(inFlow()).toBe(true)
+      stop?.()
+      observers.clear()
+    }
+  })
+
+  it('a later press counts from where the page is then', () => {
+    oneButton()
+    press().click()
+    grow(193)
+    scrollTo(1300)
+    press().click()
+    scrollTo(1600)
+    expect(inFlow()).toBe(false)
+    scrollTo(1658)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a new view is placed as a fresh load is', () => {
+    oneButton()
+    press().click()
+    grow(193)
+    expect(inFlow()).toBe(false)
+    plain(377, 201)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a press in a bar that sits in the flow does not pin it', () => {
+    plain(357, 201)
+    start(193)
+    expect(inFlow()).toBe(true)
+    press().click()
+    grow(200)
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a new kind (a session found) after the press is placed at the half, at once', async () => {
+    plain(400)
+    dock().setAttribute('data-rests', '')
+    start(240)
+    press().click()
+    expect(inFlow()).toBe(false)
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
+  it('read on while a press is under way: placed when it ends', async () => {
+    oneButton()
+    press().click()
+    const tip = dock().querySelector('.qt-tip')!
+    tip.setAttribute('data-phase', 'sending')
+    await settle()
+    grow(193)
+    scrollTo(1400)
+    expect(inFlow()).toBe(false)
+    tip.setAttribute('data-phase', 'idle')
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a keyboard reader’s focus in the bar holds it, however tall it grows, until focus leaves', async () => {
+    oneButton()
+    lastInput('keyboard')
+    press().focus()
+    grow(300)
+    expect(inFlow()).toBe(false)
+    // Focus moves inside the bar, and the page scrolls: still held.
+    dock().querySelector<HTMLElement>('input')!.focus()
+    press().focus()
+    scrollTo(2000)
+    await settle()
+    await settle()
+    expect(inFlow()).toBe(false)
+    focusOut()
+    await settle()
+    await settle()
+    expect(inFlow()).toBe(true)
+  })
+
+  it('a new view decides through the keyboard hold too', () => {
+    oneButton()
+    lastInput('keyboard')
+    press().focus()
+    grow(193)
+    expect(inFlow()).toBe(false)
+    plain(377, 201)
+    expect(inFlow()).toBe(true)
+  })
+})
+
 describe('a field with the keyboard up holds the decision until the blur', () => {
   it('a dock that grows while a field has focus moves only at the blur, once, from the sizes then', async () => {
     vi.useFakeTimers()
@@ -1173,21 +1342,6 @@ describe('while the receipt or an end stands over a capped bar, only a new view 
     const control = document.createElement('div')
     control.className = 'qt-tip qt-read__wallet-tip'
     dock().append(control)
-  }
-  /** The last input: a key, or a pointer (touch, mouse, pen). */
-  const lastInput = (input: 'keyboard' | 'pointer') => {
-    watchInputModality()
-    document.dispatchEvent(
-      input === 'keyboard'
-        ? new KeyboardEvent('keydown', { key: 'Escape' })
-        : new Event('pointerdown')
-    )
-  }
-  /** Focus goes to a control in the article, out of the bar. */
-  const focusOut = () => {
-    const link = document.createElement('button')
-    document.body.prepend(link)
-    link.focus()
   }
   // The last input is kept by the page, not the test: a pointer again.
   afterEach(() => lastInput('pointer'))

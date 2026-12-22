@@ -7,6 +7,7 @@
 // (./emulated.ts). No backend, no network, no secrets.
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
 
 const PORT = Number(process.env.ADD_MONEY_FIXTURE_PORT ?? 4212)
 const here = import.meta.dirname
@@ -42,6 +43,7 @@ const outputs = new Map(
 )
 const jsName = [...outputs.keys()].find((n) => n.endsWith('.js'))
 const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
+const sprite = buildIconSprite()
 
 const html = (title, body = '<div id="root"></div>', script = true) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title><link rel="stylesheet" href="/${cssName}"></head><body>${body}${script ? `<script type="module" src="/${jsName}"></script>` : ''}</body></html>`
@@ -52,6 +54,11 @@ Bun.serve({
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    // The icon sprite, as the app serves it (app/icons.svg/route.ts).
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+      })
     if (url.pathname.startsWith('/fonts/'))
       return new Response(
         await readFile(
