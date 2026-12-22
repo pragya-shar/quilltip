@@ -620,7 +620,16 @@
     height: min(1.125rem, 20px);
   }
   /* "Get practice money" has no icon: its mark stands beside the words and
-   * takes no room from them. 7.5rem is half of its words and a gap. */
+   * takes no room from them. 7.5rem is half of its words and a gap. A
+   * button too narrow for both keeps the mark's room at its start, with
+   * and without the mark, so no font puts the words under it. */
+  .qt-read__when > .qt-read__refill[data-block] {
+    font-size: min(var(--qt-text-ui-l), max(1rem, (100vw - 19rem) * 9999));
+    padding-inline-start: max(
+      min(var(--qt-space-3), 14px),
+      min(22px, (15.5rem - 100%) * 9999)
+    );
+  }
   .qt-read__when > .qt-read__refill[data-block] > .qt-spinner {
     position: absolute;
     inset-block: 0;

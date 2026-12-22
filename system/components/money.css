@@ -392,11 +392,12 @@
     align-items: center;
     gap: clamp(0px, (100vw - 17rem) * 9999, var(--qt-space-2));
     min-height: var(--qt-hit);
-    /* At twice the text size on a small phone, a little less: its way on is
-     * in view with it, in half of the screen. */
+    /* At twice the text size on a small phone, a little less: the longest
+     * reason keeps its way on in view, in half of the screen, and the
+     * chosen line whole above it, in a wide font too. */
     font-size: min(
       var(--qt-text-ui),
-      max(26px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
+      max(22px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
     );
     font-weight: var(--qt-weight-ui-strong);
     line-height: 1.25;
