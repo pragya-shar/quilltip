@@ -144,7 +144,7 @@ type Step =
       prepared: ReaderRequest
       hash: string | null
       /** This request's own confirmation; Added waits for it. */
-      polled: 'SUCCESS' | null
+      polled?: 'SUCCESS' | null
       before: string
       slow: boolean
       /** Who sent it, from which wallet: the return to the tip is theirs. */
@@ -484,7 +484,6 @@ export function AddMoneyFlow({
             request,
             prepared,
             hash: null,
-            polled: null,
             before: reading.available,
             slow: false,
             sender,
@@ -492,7 +491,7 @@ export function AddMoneyFlow({
           const hash = await submitFor(services, signed, prepared)
           // The poll starts even when the sheet closed during the send: a
           // failure it finds ends the confirming state at once.
-          setStep((s) => (s.at === 'adding' ? { ...s, hash } : s))
+          setStep((s) => (s.at === 'adding' ? { ...s, hash, polled: null } : s))
           const result = await services.poll(
             hash,
             prepared.maxTime,
@@ -1165,7 +1164,7 @@ export function AddMoneyFlow({
             ? ` ${outcome.line}`
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
-              : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+              : ` Adding ${formatMoney(step.request.cents)}.${followed ? ' Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.' : ''}`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close

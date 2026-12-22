@@ -72,7 +72,7 @@ type Step =
       prepared: ReaderRequest
       slow: boolean
       /** This request's own confirmation; Done waits for it. */
-      polled: 'SUCCESS' | null
+      polled?: 'SUCCESS' | null
       /** The reader and wallet it was sent for. */
       sender: { userId: string | null; address: string }
       /** The wait for this device after the confirmation is over. */
@@ -338,11 +338,11 @@ export function QuickTipsFlow({
             at: 'setting-up',
             prepared,
             slow: false,
-            polled: null,
             sender: prepared.reader,
             late: false,
           })
           const hash = await submitFor(services, signed, prepared)
+          setStep((s) => (s.at === 'setting-up' ? { ...s, polled: null } : s))
           const result = await services.poll(
             hash,
             prepared.maxTime,
@@ -539,7 +539,7 @@ export function QuickTipsFlow({
             ? ` ${outcome.line}`
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You can close this; tipping turns on by itself when it is confirmed.'
-              : ' Setting up. Waiting for Stellar testnet to confirm.'}
+              : ` Setting up.${followed ? ' Waiting for Stellar testnet to confirm.' : ''}`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close

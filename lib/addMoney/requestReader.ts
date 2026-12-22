@@ -30,7 +30,8 @@ export const nobodyHere = (reading: Reading | undefined): boolean =>
   reading !== undefined && reading.userId === null
 
 /** A request the open sheet sent, as that sheet follows it; null when it
- * follows none. Only a step after the send has a `polled`. */
+ * follows none. A step has a `polled` once it follows a request by its hash:
+ * until then the request may be held back, or refused, unsent. */
 export type Followed = 'waiting' | 'confirmed' | null
 export const followedAt = (step: {
   at: string

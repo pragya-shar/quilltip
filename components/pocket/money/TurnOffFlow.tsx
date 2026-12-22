@@ -10,6 +10,7 @@ import { needsNewRequest } from '@/lib/addMoney/freshness'
 import {
   ReaderChanged,
   approveFor,
+  followedAt,
   isForReaderNow,
   nobodyHere,
   prepareFor,
@@ -63,7 +64,7 @@ type Step =
       stopped: boolean
     }
   | { at: 'signing'; prepared: ReaderRequest }
-  | { at: 'confirming'; prepared: ReaderRequest }
+  | { at: 'confirming'; prepared: ReaderRequest; polled?: null }
   | { at: 'done' }
   | { at: 'problem'; view: FailureView }
 
@@ -120,8 +121,10 @@ export function TurnOffFlow({
   useEffect(() => {
     if (ended && userId) close()
   }, [ended, userId, close])
-  // Opened signed out: checked once someone is here.
-  const signedOut = ended || (nobodyHere(reading) && step.at === 'checking')
+  // Opened signed out: checked once someone is here. A request that is sent
+  // is followed.
+  const followed = followedAt(step)
+  const signedOut = ended || (nobodyHere(reading) && !followed)
 
   // Focus follows a change of state; on opening it stays on the title.
   useStepFocus(signedOut ? 'signed-out' : step.at, message)
@@ -206,6 +209,7 @@ export function TurnOffFlow({
         if (left.current) return
         setStep({ at: 'confirming', prepared })
         const hash = await submitFor(services, signed, prepared)
+        if (!left.current) setStep({ at: 'confirming', prepared, polled: null })
         const result = await services.poll(
           hash,
           prepared.maxTime,
@@ -351,9 +355,11 @@ export function TurnOffFlow({
     body = (
       <p className="qt-add__body qt-add__status" role="status">
         <Spinner />{' '}
-        {step.at === 'confirming'
+        {followed
           ? `Waiting for ${network} to confirm.`
-          : 'Checking.'}
+          : step.at === 'confirming'
+            ? 'Turning off.'
+            : 'Checking.'}
       </p>
     )
   } else if (step.at === 'review') {

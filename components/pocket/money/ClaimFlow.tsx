@@ -91,7 +91,7 @@ type Step =
        * stroops; null when not known (followed after a reload). */
       before: string | null
       /** The network's own answer; done also waits for the read back. */
-      polled: 'SUCCESS' | null
+      polled?: 'SUCCESS' | null
       /** Stroops the contract paid, from the confirmed transaction's own
        * return value; null until read, or when it cannot be read. */
       paid: string | null
@@ -344,7 +344,6 @@ export function ClaimFlow({
             amount: ready.amount,
             hash: null,
             before,
-            polled: null,
             paid: null,
             slow: false,
             late: false,
@@ -358,7 +357,9 @@ export function ClaimFlow({
           })
           if (before !== null && hash !== preparedHash)
             rememberCollected(hash, before)
-          setStep((s) => (s.at === 'sending' ? { ...s, hash } : s))
+          setStep((s) =>
+            s.at === 'sending' ? { ...s, hash, polled: null } : s
+          )
           follow(hash, ready.prepared.maxTime, before)
         })
         .catch((error) => {
@@ -388,7 +389,7 @@ export function ClaimFlow({
   }, [step, earnings])
 
   const sendingSlow = step.at === 'sending' && step.slow
-  const confirmedAt = step.at === 'sending' ? step.polled : null
+  const confirmedAt = step.at === 'sending' ? (step.polled ?? null) : null
   useEffect(() => {
     if (step.at !== 'sending' || confirmedAt || sendingSlow) return
     const timer = setTimeout(
@@ -490,10 +491,6 @@ export function ClaimFlow({
     [step, services, address, fail, sign]
   )
 
-  // The review to return to: connecting another wallet keeps it.
-  const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
-  if (step.at === 'review') lastReview.current = step
-
   // The dollars "Your earnings" states for the amount under review
   // ("Arrived"), while the contract's amount is the one the earnings read
   // (`withdrawalMoney`, as Quilltip's own withdrawal shows it). Kept from
@@ -506,25 +503,17 @@ export function ClaimFlow({
       : null
   }
 
+  // Every way on from a problem reads and reviews again: a claim pays what
+  // the contract holds then, which can be another amount than the one the
+  // writer pressed Withdraw on, or nothing.
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
-    const review = lastReview.current
     if (
       step.view.action === 'connect-again' ||
       step.view.action === 'choose-another'
     ) {
       void services.disconnect()
       setConnection(null)
-      if (review) {
-        setStep({
-          at: 'wallets',
-          prepared: review.prepared,
-          preparedAt: review.preparedAt,
-          amount: review.amount,
-          pendingId: null,
-        })
-        return
-      }
     }
     setStep({ at: 'checking' })
   }, [step, services])
@@ -682,7 +671,7 @@ export function ClaimFlow({
               : ' Stellar testnet confirmed it. Your earnings show it as soon as Quilltip reads it back.'
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your earnings show it, and if it did not, this says so and you can try again.'
-              : ` Withdrawing ${step.amount ? paidOut(step.amount) : 'your earnings'}. Waiting for Stellar testnet to confirm. You can close this; your earnings update by themselves.`}
+              : ` Withdrawing ${step.amount ? paidOut(step.amount) : 'your earnings'}.${step.polled === null ? ' Waiting for Stellar testnet to confirm. You can close this; your earnings update by themselves.' : ''}`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close

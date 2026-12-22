@@ -341,6 +341,22 @@ export function oneReaderCases(sheet: Sheet) {
       await startsAgain(sheet, address)
     })
 
+    it('the wrong account in the wallet, then signed out: no wallet is asked again before a new review and a new press', async () => {
+      await open(sheet)
+      const { address } = await reader()
+      window.__wallet.next = 'wrong-account'
+      await press(sheet.confirm)
+      await until(() =>
+        expect(host.textContent).toContain('Switch your wallet to')
+      )
+      await signOut()
+      await read(null)
+      await startsAgain(sheet, address)
+      await run(600)
+      expect(log.asked).toEqual(['request 1'])
+      expect(log.sent).toEqual([])
+    })
+
     it('signed out once it is sent: followed until Stellar testnet confirms it', async () => {
       await open(sheet)
       window.__chain.holdPoll = true
@@ -359,6 +375,34 @@ export function oneReaderCases(sheet: Sheet) {
       expect(log.closed).toBe(0)
       expect(log.prepared).toHaveLength(1)
     })
+
+    // Another tab can hold the send back, or the network's answer to it take
+    // long. Turning off is held back by no other tab.
+    for (const refused of sheet.ends ? [false] : [false, true])
+      it(`signed out before its send has an answer${refused ? ', then refused unsent' : ''}: it waits for Stellar testnet only once it follows the request`, async () => {
+        const held: (() => void)[] = []
+        await open(sheet, (emulated) => ({
+          async submit(signed, prepared) {
+            await new Promise<void>((go) => held.push(go))
+            if (!refused) return emulated.submit(signed, prepared)
+            const { ReaderChanged } =
+              await import('@/lib/addMoney/requestReader')
+            throw new ReaderChanged()
+          },
+        }))
+        window.__chain.holdPoll = true
+        await press(sheet.confirm)
+        await until(() => expect(held).toHaveLength(1))
+        expect(status()).toMatch(/ing\b[^.]*(\.\d\d)?\.$/)
+        expect(host.textContent).not.toContain(WAITING)
+        await signOut()
+        await act(async () => held[0]!())
+        await run(600)
+        if (refused) return saysSignedOut()
+        expect(status()).toBe(WAITING)
+        await act(async () => window.__chain.answerPoll())
+        await run(100)
+      })
 
     it('signed out once it is sent, then refused: no word of what was sent', async () => {
       await open(sheet)

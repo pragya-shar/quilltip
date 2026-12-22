@@ -97,7 +97,7 @@ type Step =
       hash: string | null
       /** The network's own answer for this request; Withdrawn also waits
        * for the balance read back to show it. */
-      polled: 'SUCCESS' | null
+      polled?: 'SUCCESS' | null
       /** Stroops the contract paid, from the confirmed transaction's own
        * return value; null until read, or when it cannot be read. */
       paid: string | null
@@ -322,7 +322,6 @@ export function BalanceWithdrawFlow({
             amount,
             nothingSent,
             hash: null,
-            polled: null,
             paid: null,
             slow: false,
           })
@@ -335,7 +334,9 @@ export function BalanceWithdrawFlow({
             nothingSent,
             submit: () => submitFor(services, signed, prepared),
           })
-          setStep((s) => (s.at === 'sending' ? { ...s, hash } : s))
+          setStep((s) =>
+            s.at === 'sending' ? { ...s, hash, polled: null } : s
+          )
           follow(hash, prepared.maxTime)
         })
         .catch((error) => {
@@ -803,12 +804,14 @@ export function BalanceWithdrawFlow({
           {!own
             ? step.polled === 'SUCCESS'
               ? ` ${CONFIRMED}`
-              : ' Waiting for Stellar testnet to confirm.'
+              : followed
+                ? ' Waiting for Stellar testnet to confirm.'
+                : ' Withdrawing.'
             : step.polled === 'SUCCESS'
               ? ` ${CONFIRMED} Your balance shows it as soon as Quilltip reads it back.`
               : step.slow
                 ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
-                : ` ${step.nothingSent ? 'Ending the withdrawal' : `Withdrawing ${step.amount ? tokens(step.amount) : 'the money you added'}`}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+                : ` ${step.nothingSent ? 'Ending the withdrawal' : `Withdrawing ${step.amount ? tokens(step.amount) : 'the money you added'}`}.${followed ? ' Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.' : ''}`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close

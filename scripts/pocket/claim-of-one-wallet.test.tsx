@@ -49,6 +49,11 @@ let auth: BalanceReading['auth'] = 'signed-out'
 let quilltips: WithdrawalStatus | undefined = off
 /** The client's own latest answer, when no render has shown it yet. */
 let unseen: string | null | undefined
+/** Until when the send has no answer; null: it is sent at once. */
+let held: Promise<void> | null = null
+/** What the contract holds for the writer now, in stroops; null: as at
+ * first. */
+let holds: string | null = null
 const listeners = new Set<() => void>()
 const link = (
   address: string | null | undefined,
@@ -82,6 +87,8 @@ beforeEach(() => {
   auth = 'signed-in'
   quilltips = off
   unseen = undefined
+  held = null
+  holds = null
   Object.assign(log, {
     prepared: [],
     asked: [],
@@ -145,13 +152,16 @@ async function show(over: Partial<ClaimServices> = {}) {
     ...emulated,
     async prepareClaim(address) {
       log.prepared.push(address)
-      return emulated.prepareClaim(FIRST)
+      if (holds === '0') return { amount: '0', prepared: null }
+      const ready = await emulated.prepareClaim(FIRST)
+      return ready.prepared && holds ? { ...ready, amount: holds } : ready
     },
     approve(prepared, address) {
       log.asked.push(prepared.requestId)
       return emulated.approve(prepared, address)
     },
-    submit(signed, prepared) {
+    async submit(signed, prepared) {
+      if (held) await held
       log.sent.push(prepared.requestId)
       return emulated.submit(signed, prepared)
     },
@@ -581,6 +591,136 @@ it('refused before it is sent, then signed out: no word of what was sent, and th
   await act(async () => problem()!.click())
   await toReview()
   expect(log.prepared).toEqual([FIRST, FIRST])
+})
+
+const button = (name: RegExp) =>
+  [...host.querySelectorAll('button')].find((b) =>
+    name.test(b.textContent ?? '')
+  )
+const choose = async (name: RegExp) => {
+  await until(() => expect(button(name), host.textContent!).toBeDefined())
+  await act(async () => button(name)!.click())
+}
+/** Withdraw pressed, and the wallet chosen for it is on another account. */
+async function wrongAccount() {
+  await open({ connection: () => null })
+  await press()
+  window.__claim.next = 'wrong-account'
+  await choose(/Freighter/)
+  await until(() => expect(button(/Connect again/)).toBeDefined())
+}
+/** Withdraw pressed, and the wallet chosen for it cannot sign this. */
+async function unsupported() {
+  await open({
+    connection: () => null,
+    async connect() {
+      throw new StepError({ kind: 'unsupported', wallet: 'Freighter' })
+    },
+  })
+  await press()
+  await choose(/Freighter/)
+  await until(() => expect(button(/Choose another wallet/)).toBeDefined())
+}
+
+for (const [back, address, wallet] of [
+  ['the same writer', FIRST, 'Freighter'],
+  ['the same writer, with a web wallet', FIRST, 'Albedo'],
+  ['another writer', OTHER, null],
+] as const)
+  it(`the wrong account in the wallet, then signed out, then ${back}: a new review, and no wallet is asked before a new press`, async () => {
+    await wrongAccount()
+    await link(null)
+    namesNothing()
+    await link(address)
+    if (wallet) await choose(/Connect again/)
+    await toReview()
+    expect(log.prepared).toEqual([FIRST, address])
+    if (!wallet) expect(host.textContent).not.toContain('GABC')
+    await run(600)
+    expect(log.asked).toEqual([])
+    if (!wallet) return
+    await press()
+    await choose(RegExp(wallet))
+    if (wallet === 'Freighter') {
+      await until(() => expect(log.asked).toEqual(['claim-2']))
+      return taken()
+    }
+    // A web wallet opens its window on a press of its own.
+    await toReview()
+    expect(host.textContent).toContain('Albedo is connected.')
+    expect(log.asked).toEqual([])
+  })
+
+it('the wrong account in the wallet, then Connect again: a new review and a new press, then the wallets', async () => {
+  await wrongAccount()
+  await choose(/Connect again/)
+  await toReview()
+  expect(log.prepared).toEqual([FIRST, FIRST])
+  await press()
+  expect(log.asked).toEqual([])
+  await choose(/Freighter/)
+  await until(() => expect(log.asked).toEqual(['claim-2']))
+  await taken()
+  expect(log.sent).toEqual(['claim-2'])
+})
+
+// A claim pays what the contract holds as it lands, so a refusal is followed
+// by a new review: of the amount held now, or of nothing left to withdraw.
+for (const [way, refuse] of [
+  [/Connect again/, wrongAccount],
+  [/Choose another wallet/, unsupported],
+] as const)
+  for (const away of [false, true]) {
+    const when = `after a refusal${away ? ' and a sign-out' : ''}, then ${way.source}`
+    it(`earnings that changed ${when}: a new review with the new amount, and no wallet is asked`, async () => {
+      await refuse()
+      if (away) await link(null)
+      holds = '197000000'
+      if (away) await link(FIRST)
+      await choose(way)
+      await toReview()
+      expect(host.textContent).toContain('19.7 XLM')
+      expect(host.textContent).not.toContain('16.2 XLM')
+      expect(log.prepared).toEqual([FIRST, FIRST])
+      await run(600)
+      expect(log.asked).toEqual([])
+    })
+
+    it(`earnings withdrawn elsewhere ${when}: nothing to withdraw, and no wallet is asked`, async () => {
+      await refuse()
+      if (away) await link(null)
+      holds = '0'
+      if (away) await link(FIRST)
+      await choose(way)
+      await until(() =>
+        expect(host.textContent).toContain('Nothing is ready to withdraw')
+      )
+      expect(withdraw()).toBeUndefined()
+      expect(button(/Freighter|Albedo/)).toBeUndefined()
+      await run(600)
+      expect(log.asked).toEqual([])
+    })
+  }
+
+it('its send has no answer yet: the sheet does not say that it waits for Stellar testnet', async () => {
+  let send = () => {}
+  held = new Promise((go) => {
+    send = go
+  })
+  await open()
+  await press()
+  await until(() =>
+    expect(host.textContent).toMatch(/Withdrawing [^:]*\.Close/)
+  )
+  expect(host.textContent).not.toContain('Waiting for Stellar testnet')
+  await act(async () => send())
+  await until(() =>
+    expect(host.textContent).toContain(
+      'Waiting for Stellar testnet to confirm. You can close this;'
+    )
+  )
+  await taken()
+  expect(log.sent).toEqual(['claim-1'])
 })
 
 it('signed out at a review after a claim that failed: no word of what was sent, and reviews again', async () => {

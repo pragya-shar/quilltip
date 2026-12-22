@@ -4664,9 +4664,17 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       'Switch your wallet to GABC…WXYZ.'
     )
     await expect(alertOf(page)).toContainText('Nothing was signed.')
+    // The way on is a new review and a new press, then the wallets.
+    await press(sheet.getByRole('button', { name: 'Connect again' }))
     await expect(
-      sheet.getByRole('button', { name: 'Connect again' })
+      sheet.getByRole('button', { name: 'Withdraw', exact: true })
     ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: /Freighter|Albedo/ })
+    ).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ prepared: 2, signed: 0, sent: 0 })
+    await withdraw(page)
+    await expect(sheet.getByRole('button', { name: /Freighter/ })).toBeVisible()
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
   })
 
@@ -5036,11 +5044,10 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     const sheet = await review(page, '&claim=index-late&claim-connected')
     await next(page, 'hold')
     await withdraw(page)
+    // The send has no answer yet: the sheet does not say that it waits for
+    // the network to confirm it.
     await expect(
-      sheet.getByText(
-        `Withdrawing ${PAID}. Waiting for Stellar testnet to confirm.`,
-        { exact: false }
-      )
+      sheet.getByText(`Withdrawing ${PAID}.`, { exact: true })
     ).toBeVisible()
     const noted = JSON.parse((await note(page))!)
     expect(Object.keys(noted).sort()).toEqual([
@@ -5070,7 +5077,9 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     const sheet = await review(page, '&claim-connected')
     await next(page, 'hold')
     await withdraw(page)
-    await expect(sheet.getByText(/Waiting for Stellar testnet/)).toBeVisible()
+    await expect(
+      sheet.getByText(`Withdrawing ${PAID}.`, { exact: true })
+    ).toBeVisible()
     await press(flowOf(page).getByRole('button', { name: 'Close' }))
     await expect(sheet).toBeHidden()
     await press(
