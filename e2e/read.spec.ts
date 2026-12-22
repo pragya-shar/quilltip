@@ -23,6 +23,7 @@ import {
   UNAVAILABLE_DETAIL,
   unavailableHeading,
 } from '../lib/outage/unavailableCopy'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 
 // The article view on the application shell, on a fake payments runtime
 // (e2e/fixtures/read). Real input only: touch taps on touch contexts, keys
@@ -41,6 +42,13 @@ const isWebKit = (page: Page) =>
   page.context().browser()?.browserType().name() === 'webkit'
 /** Tab, with WebKit's option that includes buttons (as Safari's setting). */
 const tabKey = (page: Page) => (isWebKit(page) ? 'Alt+Tab' : 'Tab')
+
+/** A tip button that has just taken another control's place takes no press
+ * for a second. Past that second, it does. */
+async function tipTakesAPress(page: Page) {
+  await expect(tipButton(page)).toBeVisible()
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+}
 
 /** The embedded player's host: never reached from the suite. */
 const VIDEO_HOST = /^https:\/\/www\.youtube-nocookie\.com\//
@@ -3666,7 +3674,8 @@ test('a passkey account gets practice money again in the bar and tips the same l
   expect(await refillAsks(page)).toEqual(['offer-1'])
   expect(page.url()).toContain(ARTICLE_PATH)
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  // And the tip goes through from it.
+  // And the tip goes through from it, once the button takes a press.
+  await tipTakesAPress(page)
   await page.keyboard.press('Enter')
   await expect(receiptIn(page).getByRole('heading')).toBeVisible()
   expect((await server(page)).accepted).toHaveLength(1)
@@ -3807,6 +3816,162 @@ test('practice money on its way turns into the tip button when it lands', async 
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   await expect(tipButton(page)).toBeFocused()
   expect(await refillAsks(page)).toEqual(['offer-1'])
+})
+
+// The tip button takes the place of another control by itself, at a moment
+// the reader did not choose. A press meant for that control sends no tip,
+// at once or late in the hold; after it, one press sends one.
+const SWAPS: readonly {
+  what: string
+  query: string
+  /** Up to the control that stands before the tip button. */
+  before: (page: Page) => Promise<Locator>
+  /** What brings the tip button, with no press on the page. */
+  land: string
+}[] = [
+  {
+    what: 'practice money that lands while it is asked for',
+    query: `${SPENT_PASSKEY}&refill=slow`,
+    before: async (page) => {
+      await refillButton(page).focus()
+      await page.keyboard.press('Enter')
+      await expect(refillButton(page)).toHaveAttribute('aria-busy', 'true')
+      return refillButton(page)
+    },
+    land: 'answerRefill',
+  },
+  {
+    what: 'practice money on its way that lands',
+    query: `${SPENT_PASSKEY}&refill=late`,
+    before: async (page) => {
+      await refillButton(page).focus()
+      await page.keyboard.press('Enter')
+      await expect(refillLine(page)).toBeFocused()
+      return refillLine(page)
+    },
+    land: 'landRefill',
+  },
+  {
+    what: 'money that arrives with the add-money sheet closed',
+    query: '&pay=no-balance',
+    before: async (page) => {
+      const add = page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Add money to tip $1' })
+      await add.focus()
+      return add
+    },
+    land: '__moneyArrives',
+  },
+  {
+    what: 'a set-up finished in another tab',
+    query: '&pay=device',
+    before: async (page) => {
+      const setUp = page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Set up to tip $1' })
+      await setUp.focus()
+      return setUp
+    },
+    land: '__setUpElsewhere',
+  },
+]
+for (const { what, query, before, land } of SWAPS)
+  for (const by of ['a tap', 'a key'] as const)
+    test(`${what}: ${by} meant for the control before the tip button sends no tip`, async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await open(page, query)
+      const old = await before(page)
+      await expect(old).toBeFocused()
+      await settled(page)
+      const box = (await old.boundingBox())!
+      const again = async () => {
+        if (by === 'a key') {
+          await expect(tipButton(page)).toBeFocused()
+          await page.keyboard.press('Enter')
+          await page.keyboard.press('Space')
+          return
+        }
+        const x = box.x + box.width / 2
+        const y = box.y + box.height / 2
+        if (touch(page)) await page.touchscreen.tap(x, y)
+        else await page.mouse.click(x, y)
+      }
+      // The page's clock stands, so each press is at its own time in the
+      // hold on any machine.
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+      await page.evaluate(
+        (land) => (window as unknown as Record<string, () => void>)[land]!(),
+        land
+      )
+      await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+      const now = (await tipButton(page).boundingBox())!
+      // The old control's middle is on the tip button now.
+      expect(now.x).toBeLessThan(box.x + box.width / 2)
+      expect(now.x + now.width).toBeGreaterThan(box.x + box.width / 2)
+      expect(now.y).toBeLessThan(box.y + box.height / 2)
+      expect(now.y + now.height).toBeGreaterThan(box.y + box.height / 2)
+      await again()
+      await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
+      await again()
+      await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
+      await page.clock.runFor(100)
+      expect((await server(page)).requests).toBe(0)
+      // The hold is over: one press, one tip.
+      await page.clock.resume()
+      if (by === 'a key') await page.keyboard.press('Enter')
+      else await press(page, tipButton(page))
+      await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+      expect((await server(page)).accepted).toHaveLength(1)
+    })
+
+test('while the tip button that came by itself takes no press, the line and the amounts do', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await open(page, '&pay=no-balance')
+  await expect(
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Add money to tip $1' })
+  ).toBeVisible()
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+  await moneyArrives(page)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await tapLine(page, 'person next to')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await press(
+    page,
+    page.locator('.qt-read__dock').getByText('$2', { exact: true })
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+  // A press that sends nothing draws no ink over the line.
+  const ink = page.locator('#read-body .qt-line-motion')
+  await press(page, tipButton(page))
+  await page.waitForTimeout(400)
+  await expect(ink).toHaveCount(0)
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS)
+  expect((await server(page)).requests).toBe(0)
+  // One that sends draws it.
+  await page.request.post(`/api/hold?run=${run}`)
+  await page.clock.resume()
+  await press(page, tipButton(page))
+  await expect(ink).toHaveCount(1)
+})
+
+test('the tip button a page opens with takes a press at once', async ({
+  page,
+}) => {
+  // The page's own clock stands from its start: a hold would not end.
+  await page.addInitScript(() => {
+    performance.now = () => 1
+  })
+  await open(page)
+  await press(page, tipButton(page))
+  await expect(receiptIn(page)).toBeVisible()
+  expect((await server(page)).accepted).toHaveLength(1)
 })
 
 test('focus the reader moved away is not taken back when practice money lands', async ({
@@ -3977,6 +4142,7 @@ test('a tip this phone’s practice key cannot send after a refill is refused in
   await refillButton(page).click()
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   await expect(caption).toContainText('$5.40')
+  await tipTakesAPress(page)
   await press(page, tipButton(page))
   const note = page.locator('.qt-tip__note').filter({
     hasText: 'This tip can’t be sent with practice money right now.',
@@ -4050,6 +4216,7 @@ for (const [font, wideFont] of FONTS)
     await open(page, REFILLED_CANNOT_SEND)
     if (wideFont) await setInAWideFont(page)
     await refillButton(page).click()
+    await tipTakesAPress(page)
     await press(page, tipButton(page))
     const note = page.locator('.qt-tip__note', { hasText: CANNOT_SEND })
     await expect(note).toBeVisible()
@@ -4076,7 +4243,7 @@ for (const [width, height] of [
     await pageZoom(page, 2)
     await open(page, REFILLED_CANNOT_SEND)
     await press(page, refillButton(page))
-    await expect(tipButton(page)).toBeVisible()
+    await tipTakesAPress(page)
     await press(page, tipButton(page))
     const note = page.locator('.qt-tip__note', { hasText: CANNOT_SEND })
     await expect(note).toBeVisible()
@@ -5479,6 +5646,7 @@ test('set-up in place: the quick-tips sheet over the same line, then the tip is 
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   expect((await server(page)).requests).toBe(0)
   // The next press tips.
+  await tipTakesAPress(page)
   await press(page, tipButton(page))
   await expect(receiptIn(page)).toBeVisible()
   expect((await server(page)).accepted).toHaveLength(1)

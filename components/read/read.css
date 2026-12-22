@@ -452,6 +452,15 @@
     font-size: var(--qt-text-ui);
     line-height: 1.25;
   }
+  .qt-read__off > p {
+    margin: 0;
+  }
+  /* The way on from a note with the bar to itself (KeepReading), and the way
+   * to the balance (heldWays): shown only there. */
+  .qt-read__keep-on,
+  .qt-read__off-way {
+    display: none;
+  }
   .qt-read__chip {
     display: inline-flex;
     align-items: center;
@@ -1126,6 +1135,108 @@
     }
     .qt-read__dock .qt-tip__picks + .qt-tip__button .qt-tip__rest {
       max-width: 0;
+    }
+  }
+
+  /* A note that would take the bar over half of the screen (large text) has
+   * the bar to itself, with its way on (`data-tight`, shell/dockMeasure.ts).
+   * An end (a first tip not sent, an earlier tip's) has Keep reading, which
+   * brings the usual bar back; over the usual bar it needs none. Where
+   * tipping is off, what cannot help leaves: the button that takes no press,
+   * the balance figure and the words about it (Open balance ends the
+   * sentence). The testnet line, a chosen line's Keep and Share, and Tip
+   * from wallet stay; a wallet tip under way or not sent says its own words
+   * there. */
+  .qt-read__dock[data-tight] {
+    --qt-hit: 44px;
+    --qt-control-h: 44px;
+    --qt-control-h-l: 44px;
+    --qt-dock-gap: 4px;
+    padding-block-end: calc(6px + var(--qt-safe-bottom));
+  }
+  .qt-read__dock[data-tight]:has(> :is(.qt-read__peek, .qt-read__off)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .qt-read__dock[data-tight]:has(> :is(.qt-read__peek, .qt-read__off))
+    > :not(.qt-receipt) {
+    grid-area: auto / 1;
+  }
+  .qt-read__dock[data-tight] > .qt-read__top:not(:has(.qt-read__acts)) {
+    min-height: 0;
+  }
+  .qt-read__dock[data-tight] :is(.qt-read__peek, .qt-read__off, .qt-tip__note) {
+    font-size: min(var(--qt-text-ui), 22px);
+    line-height: 1.25;
+  }
+  .qt-read__dock[data-tight] > .qt-read__keep-on {
+    display: flex;
+    padding-inline: var(--qt-space-2);
+    font-size: min(var(--qt-text-ui-l), 30px);
+  }
+  .qt-read__dock[data-tight]:has(> .qt-read__keep-on)
+    > :not(
+      .qt-read__peek,
+      .qt-read__off,
+      .qt-read__keep-on,
+      .qt-read__said,
+      .qt-receipt
+    ),
+  .qt-read__dock[data-tight]:is(
+      :has(> .qt-read__peek),
+      :has([data-wallet-tip-action]:not([data-wallet-tip-action='idle']))
+    )
+    > .qt-read__off,
+  .qt-read__dock[data-tight]:has(> .qt-read__off)
+    :is(.qt-read__dock-row, .qt-read__note-line, .qt-read__off-figure) {
+    display: none;
+  }
+  .qt-read__dock[data-tight] .qt-read__off > :is(p, .qt-read__off-way) {
+    display: inline;
+  }
+  /* A finger's height over the words above it, never over the button under
+   * it. */
+  .qt-read__off-way > .qt-read__note-act::before {
+    inset-block: -13px -4px;
+  }
+  /* On a phone on its side: the sentence, and beside it its way on. */
+  @media (orientation: landscape) and (max-height: 32rem) and (min-width: 40rem) {
+    .qt-read__dock[data-tight]:has(> :is(.qt-read__peek, .qt-read__off)) {
+      grid-template-columns: var(--qt-read-sides);
+    }
+    .qt-read__dock[data-tight]:has(> :is(.qt-read__peek, .qt-read__off))
+      > :is(.qt-read__top, .qt-read__wallet, .qt-read__keep-on) {
+      grid-column: 2;
+    }
+    .qt-read__dock[data-tight]
+      > :is(.qt-read__peek, .qt-read__off):is(.qt-read__peek, .qt-read__off) {
+      grid-area: 1 / 1 / span 2;
+    }
+    .qt-read__dock[data-tight] {
+      padding-block-start: 4px;
+    }
+    /* A reason over its own button: beside it, across the bar. Every other
+     * way to tip keeps a row under it. */
+    .qt-read__dock[data-tight]
+      > :is(.qt-read__dock-row, .qt-read__wallet):is(
+        .qt-read__dock-row,
+        .qt-read__wallet
+      ):has(.qt-tip__note) {
+      grid-area: 1 / 1 / auto / -1;
+    }
+    .qt-read__dock[data-tight] .qt-tip:has(> .qt-tip__note) {
+      grid-template-columns: minmax(0, 1fr) minmax(0, min(15rem, 40%));
+      align-items: center;
+      column-gap: var(--qt-space-4);
+    }
+    .qt-read__dock[data-tight]:has(> .qt-read__dock-row .qt-tip__note)
+      > .qt-read__wallet {
+      grid-area: 2 / 1 / auto / -1;
+      justify-self: end;
+      inline-size: min(15rem, 40%);
+    }
+    .qt-read__dock[data-tight]:has(> .qt-read__wallet .qt-tip__note)
+      > .qt-read__dock-row {
+      grid-area: 2 / 1 / auto / -1;
     }
   }
 

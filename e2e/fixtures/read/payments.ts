@@ -106,6 +106,9 @@ const set = (next: Partial<typeof state>) => {
 }
 /** The quick-tips stand-in finished: this device can tip now. */
 export const setUpQuickTipsHere = () => set({ setUp: true })
+/** Set up in another tab: `window.__setUpElsewhere()`. */
+;(window as unknown as { __setUpElsewhere: () => void }).__setUpElsewhere =
+  setUpQuickTipsHere
 /** The signed-out reader made an account here (./cold.ts): signed in, with
  * `cents` of practice money. */
 export function signInHere(cents: number) {

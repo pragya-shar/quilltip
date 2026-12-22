@@ -1,7 +1,9 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 
 // Tip from wallet on the article's tip bar, built with it on
 // (e2e/fixtures/read, READ_FIXTURE_WALLET_TIP=1 and READ_FIXTURE_FIRST_TIP=1). An emulated wallet and
@@ -11,19 +13,6 @@ import { FONTS, setInAWideFont } from './helpers/wideFont'
 // on its way until the server has verified it, then the receipt says it
 // arrived; a declined approval sends nothing. The sheet only chooses a wallet.
 // Real taps only, on what is visible, at phone widths.
-
-/** A system that draws the interface in a wide font draws it so from the
- * first frame, before the bar is placed (setInAWideFont, once the page is
- * there, adds the same rule and checks the font is wide). */
-const wideFromTheStart = (page: Page) =>
-  page.addInitScript(() => {
-    addEventListener('DOMContentLoaded', () => {
-      const style = document.createElement('style')
-      style.textContent =
-        ":root { --qt-font-ui: Verdana, 'DejaVu Sans' !important; }"
-      document.head.append(style)
-    })
-  })
 
 let run = ''
 test.beforeEach(({}, info) => {
@@ -36,78 +25,6 @@ async function open(page: Page, query = '') {
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
-}
-
-/** The box of `target` once it is visible and still. */
-async function stillBox(page: Page, target: Locator) {
-  let box: Awaited<ReturnType<Locator['boundingBox']>> = null
-  await expect
-    .poll(async () => {
-      if (!(await target.isVisible())) return false
-      const first = await target.boundingBox()
-      await page.waitForTimeout(80)
-      box = await target.boundingBox()
-      return (
-        first !== null &&
-        box !== null &&
-        first.x === box.x &&
-        first.y === box.y &&
-        first.width === box.width &&
-        first.height === box.height
-      )
-    })
-    .toBe(true)
-  return box!
-}
-
-/** A finger tap at the middle of `target`, once it is visible and still. */
-async function tap(page: Page, target: Locator) {
-  const { x, y, width, height } = await stillBox(page, target)
-  await page.touchscreen.tap(x + width / 2, y + height / 2)
-}
-
-/** A tap on the middle of a line of the body. */
-async function tapLine(page: Page, needle: string) {
-  const point = async () =>
-    page.evaluate((needle) => {
-      const body = document.getElementById('read-body')!
-      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const at = node.textContent!.indexOf(needle)
-        if (at < 0) continue
-        const range = document.createRange()
-        const middle = at + Math.floor(needle.length / 2)
-        range.setStart(node, middle)
-        range.setEnd(node, middle + 1)
-        const rect = range.getBoundingClientRect()
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-      }
-      throw new Error(`Not in the body: ${needle}`)
-    }, needle)
-  await page.evaluate((needle) => {
-    const body = document.getElementById('read-body')!
-    const el = [...body.querySelectorAll('p')].find((p) =>
-      p.textContent?.includes(needle)
-    )
-    el?.scrollIntoView({ block: 'center', behavior: 'instant' })
-  }, needle)
-  await page.waitForTimeout(300)
-  // At large text the paragraph is taller than the view: the line itself is
-  // then brought to the middle of the room above the bar.
-  await page.evaluate(
-    (y) => {
-      const bar = document.querySelector('.qt-read__dock')
-      const foot = Math.min(
-        innerHeight,
-        bar?.getBoundingClientRect().top ?? innerHeight
-      )
-      if (y < 0 || y > foot)
-        window.scrollBy({ top: y - foot / 2, behavior: 'instant' })
-    },
-    (await point()).y
-  )
-  const { x, y } = await point()
-  await page.touchscreen.tap(x, y)
 }
 
 const action = (page: Page) =>
@@ -806,7 +723,9 @@ for (const { width, height, text, wide } of [
         )
       ).toBeNull()
 
-      // At a normal fee the same press asks the wallet.
+      // At a normal fee the same press asks the wallet, once the button takes
+      // one: the second tap of a double tap does nothing (holdTips).
+      await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
       await tap(page, action(page))
       await stands(page, 'sending')
       expect((await wallet(page)).approvals).toBe(1)
@@ -861,6 +780,8 @@ for (const [font, wide] of FONTS) {
     await expect(tip).toBeVisible()
     await tapLine(page, LINES.pesos)
     const before = await wholeAboveTheBar(page)
+    // The button came by itself: it takes no press at first (TipBar).
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
     await tap(page, tip)
     const note = dock(page).locator('.qt-read__dock-row .qt-tip__note')
     await expect(note).toHaveText(CANNOT_SEND)

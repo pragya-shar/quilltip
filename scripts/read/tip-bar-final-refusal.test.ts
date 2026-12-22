@@ -43,6 +43,7 @@ import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import {
   PRICE_PAUSE_AT_PRESS,
   PRICE_PAUSE_BALANCE_WORDS,
@@ -320,6 +321,12 @@ describe('the price pause', () => {
     expect(stoppedLine()).toBeNull()
     expect(said()).toBe('')
     expect(tipButton().getAttribute('aria-disabled')).toBeNull()
+    // A press at that moment was meant for what stood there.
+    act(() => tipButton().click())
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+    act(() => tipButton().click())
+    expect(back.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
     act(() => tipButton().click())
     expect(back.tip).toHaveBeenCalledTimes(1)
   })
@@ -351,6 +358,7 @@ describe('the price pause', () => {
     act(() => vi.advanceTimersByTime(PAUSE_MET_MS))
     expect(stoppedLine()).toBeNull()
     expect(said()).toBe('')
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
     act(() => tipButton().click())
     expect(idle.tip).toHaveBeenCalledTimes(1)
   })
@@ -378,6 +386,55 @@ describe('the price pause', () => {
     )
     render({ live: live(controller({ target: ARTICLE_TARGET })) })
     expect(stoppedLine()).toBeNull()
+  })
+})
+
+describe('a tip button that turns on', () => {
+  const target = { kind: 'article', articleId: ARTICLE_ID } as never
+  for (const [why, off] of [
+    ['tipping is not available', { unavailable: 'not-loaded' }],
+    ['tipping is paused', { unavailable: 'settlement-off' }],
+    ['today’s limit is met', { blocked: 'daily' }],
+  ] as const)
+    it(`by itself, after ${why}: a press within the hold sends nothing, one press after it sends one tip`, () => {
+      const before = controller({ target, ...(off as object) })
+      render({
+        live: {
+          ...live(before),
+          words: { daily: 'You have reached today’s tipping limit' },
+        },
+      })
+      expect(tipButton().getAttribute('aria-disabled')).toBe('true')
+      act(() => vi.advanceTimersByTime(2000))
+      const back = controller({ target })
+      render({ live: live(back) })
+      expect(tipButton().getAttribute('aria-disabled')).toBeNull()
+      act(() => tipButton().click())
+      act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+      act(() => tipButton().click())
+      expect(back.tip).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(1))
+      act(() => tipButton().click())
+      expect(back.tip).toHaveBeenCalledTimes(1)
+    })
+
+  it('on from the first draw: the first press sends a tip', () => {
+    const ready = controller({ target })
+    render({ live: live(ready) })
+    act(() => tipButton().click())
+    expect(ready.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('after the reader’s own tip: the next press sends the next tip', () => {
+    render({ live: live(controller({ target })) })
+    for (const phase of ['sending', 'sent'] as const) {
+      const state = { phase, requestId: 'own', amount: money(100) }
+      render({ live: live(controller({ target, state })) })
+    }
+    const next = controller({ target })
+    render({ live: live(next) })
+    act(() => tipButton().click())
+    expect(next.tip).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -460,6 +517,7 @@ it('announces consecutive stops found only on pressing the button', () => {
   const retry = controller({ target: t })
   render({ live: live(retry) })
   act(() => vi.advanceTimersByTime(PAUSE_MET_MS))
+  act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
   act(() => tipButton().click())
   expect(retry.tip).toHaveBeenCalledTimes(1)
   expect(stoppedLine()).toBeNull()

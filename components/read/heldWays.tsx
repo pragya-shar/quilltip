@@ -11,6 +11,7 @@ import type { BalanceView, Money } from '@/hooks/read/payments'
 import { amountWithin } from './amountWithin'
 import type { ChosenLine } from './LineEngine'
 import type { LiveTipValue } from './LiveTip'
+import { OffRow, type OffRowProps } from './OffRow'
 import type { IslandArticle } from './readModel'
 import type { ReadRefusal } from './refusalWords'
 import { NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
@@ -63,6 +64,8 @@ function offSaid(
   const said = pauseMet ? words?.atPress : paused ? words?.before : null
   return said && figure ? `${said} ${words!.figure}` : (said ?? null)
 }
+
+const offRow = (props: OffRowProps) => <OffRow {...props} />
 
 /** The choices for a browser that cannot hold a protected key. */
 function openNoKeyChoices(
@@ -241,6 +244,7 @@ function funds({
 export const heldWays = {
   amountWithin,
   offSaid,
+  offRow,
   openAddMoney,
   openQuickTips,
   openNoKeyChoices,

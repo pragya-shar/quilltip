@@ -3,10 +3,12 @@ import { defineConfig, devices } from '@playwright/test'
 // The article built with Tip from wallet and the first-tip path on (port
 // 4223). Serve it first:
 //   READ_FIXTURE_PORT=4223 READ_FIXTURE_WALLET_TIP=1 READ_FIXTURE_FIRST_TIP=1 bun e2e/fixtures/read/server.mjs
-// Phone widths with touch: 390 in Chromium and WebKit, 320 in Chromium.
+// Phone widths with touch: 390 in Chromium and WebKit, 320 in Chromium. The
+// bar's sentences (read-bar-notes) set their own screens, 320 included, so
+// they run once in each engine.
 export default defineConfig({
   testDir: '../..',
-  testMatch: /read-wallet-tip\.spec\.ts/,
+  testMatch: /read-(wallet-tip|bar-notes)\.spec\.ts/,
   globalSetup: '../../global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
@@ -27,6 +29,7 @@ export default defineConfig({
     },
     {
       name: 'chromium-320',
+      testMatch: /read-wallet-tip\.spec\.ts/,
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 320, height: 640 },
