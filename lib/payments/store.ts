@@ -75,8 +75,6 @@ export function tokenPair(storage?: Storage): string | null {
   }
 }
 
-/** The pair the server answered for lives in `storeActions.ts`. */
-
 export type EngineState = 'idle' | 'loading' | 'ready' | 'failed'
 export type AuthState = 'loading' | 'signed-out' | 'signed-in'
 
