@@ -93,6 +93,7 @@ import type * as lib_chain_tabEventHandlers from "../lib/chain/tabEventHandlers.
 import type * as lib_chain_tabLedger from "../lib/chain/tabLedger.js";
 import type * as lib_chain_tabOutside from "../lib/chain/tabOutside.js";
 import type * as lib_chain_tabReadiness from "../lib/chain/tabReadiness.js";
+import type * as lib_chain_tipAlerts from "../lib/chain/tipAlerts.js";
 import type * as lib_chain_tipArgs from "../lib/chain/tipArgs.js";
 import type * as lib_chain_tipPlan from "../lib/chain/tipPlan.js";
 import type * as lib_chain_tipPrepare from "../lib/chain/tipPrepare.js";
@@ -131,6 +132,7 @@ import type * as lib_passkey_deploy from "../lib/passkey/deploy.js";
 import type * as lib_passkey_messages from "../lib/passkey/messages.js";
 import type * as lib_passkey_sessionCredential from "../lib/passkey/sessionCredential.js";
 import type * as lib_passkey_signInChallenge from "../lib/passkey/signInChallenge.js";
+import type * as lib_passkey_stopOthers from "../lib/passkey/stopOthers.js";
 import type * as lib_passkey_webauthn from "../lib/passkey/webauthn.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
 import type * as lib_passwordWork from "../lib/passwordWork.js";
@@ -321,6 +323,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/tabLedger": typeof lib_chain_tabLedger;
   "lib/chain/tabOutside": typeof lib_chain_tabOutside;
   "lib/chain/tabReadiness": typeof lib_chain_tabReadiness;
+  "lib/chain/tipAlerts": typeof lib_chain_tipAlerts;
   "lib/chain/tipArgs": typeof lib_chain_tipArgs;
   "lib/chain/tipPlan": typeof lib_chain_tipPlan;
   "lib/chain/tipPrepare": typeof lib_chain_tipPrepare;
@@ -359,6 +362,7 @@ declare const fullApi: ApiFromModules<{
   "lib/passkey/messages": typeof lib_passkey_messages;
   "lib/passkey/sessionCredential": typeof lib_passkey_sessionCredential;
   "lib/passkey/signInChallenge": typeof lib_passkey_signInChallenge;
+  "lib/passkey/stopOthers": typeof lib_passkey_stopOthers;
   "lib/passkey/webauthn": typeof lib_passkey_webauthn;
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
   "lib/passwordWork": typeof lib_passwordWork;

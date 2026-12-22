@@ -434,18 +434,22 @@ describe('runSubmit', () => {
     expect(sent).toEqual([])
   })
 
-  it('refuses an envelope whose transaction data asks more than the cap, before signing', async () => {
-    const { d, p, sent } = await prepared({
-      minResourceFee: 1000,
-      dataResourceFee: 900_000_000,
-    })
-    expect(
-      await code(
-        runSubmit(d, spec, p.entries, signedOf(p.entries), p.maxExpiration)
-      )
-    ).toBe('SPONSOR_FEE_OVER_CAP')
-    expect(sent).toEqual([])
-  })
+  // The second is more than any transaction can carry.
+  it.each([900_000_000, 4_605_604_383])(
+    'refuses an envelope whose transaction data asks more than the cap (%i), before signing',
+    async (dataResourceFee) => {
+      const { d, p, sent } = await prepared({
+        minResourceFee: 1000,
+        dataResourceFee,
+      })
+      expect(
+        await code(
+          runSubmit(d, spec, p.entries, signedOf(p.entries), p.maxExpiration)
+        )
+      ).toBe('SPONSOR_FEE_OVER_CAP')
+      expect(sent).toEqual([])
+    }
+  )
 
   it('submit refuses below the balance floor', async () => {
     const { d, p } = await prepared({ balance: FLOOR - BigInt(1) })

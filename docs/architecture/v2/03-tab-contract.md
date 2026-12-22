@@ -471,6 +471,12 @@ when any of these holds:
 4. Sign within the limit, and submit.
 5. Apply the `TabSettled` and `VoucherSkipped` events.
 
+**Tips that need a person.** The health answer's `needsAttention` is true
+while a pair that cannot wait stays unpaid for about 15 minutes (its balance is
+closing, or its window ends within 2 days), and while a parked pair is unpaid.
+It is read from the stored pairs, not from the log
+(`convex/lib/chain/tipAlerts.ts`).
+
 **Balance alert.** An alert fires when the settler account's XLM balance falls
 below 50 XLM.
 

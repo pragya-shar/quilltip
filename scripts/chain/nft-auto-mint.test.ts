@@ -2191,6 +2191,16 @@ describe('refusals', () => {
       },
       1,
     ],
+    [
+      'no transaction can carry the fee',
+      (s) => (s.resourceFee = BigInt(4_605_604_383)),
+      {
+        state: 'held',
+        heldReason: 'fee_ceiling',
+        wait: MINT_RETRY_MS,
+      },
+      1,
+    ],
   ]
 
   it.each(refusals)(

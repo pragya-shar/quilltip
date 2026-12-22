@@ -16,6 +16,7 @@ import {
   type Transaction,
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
+import { FeeOverMaximum, assembleEnvelope } from '../../../lib/stellar/envelope'
 import { requireProtectedKey } from '../chain/keyProtection'
 import {
   addressCredentials,
@@ -342,17 +343,23 @@ async function signSendConfirm(
   rebuild?: () => Promise<Transaction>,
   confirmUnknownSend = false
 ): Promise<ConfirmedCall> {
+  const overCap = (fee: bigint | string): never =>
+    refuse(
+      'SPONSOR_FEE_OVER_CAP',
+      `The envelope fee ${fee} is over the cap ${resourceCap + BigInt(BASE_FEE)}.`
+    )
   // The envelope's fee is what is paid: inclusion fee plus the resource fee
   // from the simulation's transaction data, which a wrong or hostile RPC
   // could set apart from `minResourceFee`. Checked on every envelope built.
   const assemble = (from: Transaction) => {
-    const built = rpc.assembleTransaction(from, sim).build()
-    if (BigInt(built.fee) > resourceCap + BigInt(BASE_FEE)) {
-      refuse(
-        'SPONSOR_FEE_OVER_CAP',
-        `The envelope fee ${built.fee} is over the cap ${resourceCap + BigInt(BASE_FEE)}.`
-      )
+    let built: Transaction
+    try {
+      built = assembleEnvelope(from, sim)
+    } catch (error) {
+      if (error instanceof FeeOverMaximum) return overCap(error.fee)
+      throw error
     }
+    if (BigInt(built.fee) > resourceCap + BigInt(BASE_FEE)) overCap(built.fee)
     return built
   }
   let prepared = assemble(tx)
@@ -579,8 +586,8 @@ export type FeeProbe = 'within' | 'over_cap' | 'not_simulated'
  * Whether one operation's simulated fee fits its cap now, by the same two
  * comparisons a send makes (the simulation's fee and the assembled
  * envelope's). For readiness: nothing is signed or sent, and it never
- * throws. `not_simulated` when the network refused the call or gave no
- * answer.
+ * throws. A fee that no transaction can carry is over every cap.
+ * `not_simulated` when the network refused the call or gave no answer.
  */
 export async function probeFee(
   server: SponsorServer,
@@ -597,13 +604,13 @@ export async function probeFee(
       Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S
     )
     const sim = await simulate(d, tx)
-    const envelopeFee = BigInt(rpc.assembleTransaction(tx, sim).build().fee)
+    const envelopeFee = BigInt(assembleEnvelope(tx, sim).fee)
     return BigInt(sim.minResourceFee) > resourceCap ||
       envelopeFee > resourceCap + BigInt(BASE_FEE)
       ? 'over_cap'
       : 'within'
-  } catch {
-    return 'not_simulated'
+  } catch (error) {
+    return error instanceof FeeOverMaximum ? 'over_cap' : 'not_simulated'
   }
 }
 

@@ -3,6 +3,7 @@ import type { Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
 import { bindingIsCurrent, sessionBinding } from '../liveSession'
 import { originalCredential } from './accountOf'
+import { passkeyUseEnded } from './stopOthers'
 import { SIGN_IN_AGAIN } from '../signInAgain'
 import { PASSKEY_PROVIDER } from '../../passkeys'
 
@@ -21,7 +22,8 @@ function refuse(code: string, message: string): never {
 
 /**
  * Practice grants and first-tip holds require the exact session that
- * verified this credential. The existing freshness limits still apply.
+ * verified this credential. The existing freshness limits still apply, and
+ * the reader has not turned quick tips off from another device since.
  * No legacy session is inferred from the time of a nearby assertion.
  */
 export async function passkeySessionCredential(
@@ -57,6 +59,7 @@ export async function passkeySessionCredential(
     !binding ||
     binding.parentId !== credential._id ||
     binding.verifiedAt !== credential.lastUsedAt ||
+    passkeyUseEnded(credential, binding) ||
     !(await bindingIsCurrent(ctx, binding, o.now)) ||
     // The binding identifies the ceremony. Database creation time can
     // precede the mutation clock. Preserve the link and age limits.

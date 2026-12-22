@@ -78,9 +78,16 @@ describe('healthProblems', () => {
   it('reports an outstanding review only on an explicit yes', () => {
     const check = (needsAttention: unknown) =>
       healthProblems(200, { ...healthy, needsAttention }, head, after(0))
-    expect(check(true)).toEqual([
-      'needsAttention is true: check the operator counts',
-    ])
+    const [problem, ...others] = check(true)
+    expect(others).toEqual([])
+    expect(problem).toContain('needsAttention is true: an accepted tip')
+    // It is not taken for the practice offer, which has a line of its own.
+    expect(problem).not.toMatch(/practice/i)
+    expect(offerResult({ status: 'success', value: { mode: 'none' } })).toEqual(
+      {
+        problem: expect.stringMatching(/^practice offer(?!.*tip can be lost)/),
+      }
+    )
     for (const value of [false, null, undefined, 'true'])
       expect(check(value)).toEqual([])
   })

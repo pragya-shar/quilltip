@@ -597,6 +597,7 @@ import { HOLD_LIFE_MS } from '../../convex/lib/chain/firstTipHold'
 import { renewalMessage } from '../../lib/balance/renewal'
 import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
+import { endOtherUses } from '../../convex/lib/passkey/stopOthers'
 import { tokensFor } from '../../convex/lib/practiceTokens'
 import { refillRoom } from '../../convex/practiceStore'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
@@ -1050,6 +1051,47 @@ describe('a grant before the passkey account is deployed', () => {
     })
     expect(await given(t)).toEqual(['0'])
     expect(node.sent).toEqual([])
+  })
+
+  it("another device's stop while the send waits: SIGN_IN_AGAIN on the row, its amount given back once, nothing signed or sent", async () => {
+    const { t, id, as, sessionId } = await setup()
+    await notDeployed(t)
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    const grantId = (await grants(t))[0]!._id
+    const held = (await grants(t))[0]!.amount
+    expect(await given(t)).toEqual([held])
+    // The reader's other browser, signed in earlier, asks for the stop.
+    await t.run((ctx) => endOtherUses(ctx, { userId: id, sessionId: null }))
+    expect(await t.run((ctx) => ctx.db.get(sessionId))).not.toBeNull()
+    await deployed(t)
+    signs.n = 0
+    for (const attempt of [2, 3]) {
+      await t.action(internal.practice.sendWhenDeployed, { grantId, attempt })
+      expect((await grants(t))[0]).toMatchObject({
+        status: 'failed',
+        error: 'SIGN_IN_AGAIN',
+      })
+      expect(await given(t)).toEqual(['0'])
+    }
+    expect(signs.n).toBe(0)
+    expect(node.sent).toEqual([])
+    // A sign-in after the stop gets the gift.
+    const again = await t.run(async (ctx) => {
+      const now = Date.now() + 1_000
+      const credential = await ctx.db.query('passkeyCredentials').unique()
+      await ctx.db.patch(credential!._id, { lastUsedAt: now })
+      const sid = await ctx.db.insert('authSessions', {
+        userId: id,
+        expirationTime: now + 86_400_000,
+      })
+      await bindFixtureSession(ctx, sid)
+      return sid
+    })
+    expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    const g = await first(t.withIdentity({ subject: `${id}|${again}` }))
+    expect(g.code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+    expect(await given(t)).toEqual([held])
   })
 
   /** Each continuation's delay and attempt, in the order scheduled. */
@@ -4349,6 +4391,16 @@ describe('the signed-out offer', () => {
     expect((await offer(t)).mode).toBe('grant')
     expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(true)
     expect(node.sent).toEqual([])
+  })
+
+  it('a first grant that no transaction could pay for is over its cap, not unanswered', async () => {
+    const { t } = await ready()
+    node.grantSimFee = 4_605_604_383
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('grant_fee_over_cap')
+    expect(r?.warnings).not.toContain('grant_not_simulated')
+    expect(await offer(t)).toEqual(NONE)
   })
 
   it('a first grant the Tab refuses to simulate: no offer', async () => {

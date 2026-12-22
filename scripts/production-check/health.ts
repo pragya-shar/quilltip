@@ -43,7 +43,11 @@ export function healthProblems(
   if (report.tabReady === false)
     problems.push('tabReady is false: tab tips cannot be offered')
   if (report.needsAttention === true)
-    problems.push('needsAttention is true: check the operator counts')
+    problems.push(
+      'needsAttention is true: an accepted tip can be lost or was set aside, ' +
+        'or added money waits for a review (docs/DEPLOYMENT.md, Hourly ' +
+        'production check)'
+    )
   if (report.commit !== head.commit) {
     const ageMs = now.getTime() - head.committedAt.getTime()
     // An unreadable date gives NaN, which must fail too.

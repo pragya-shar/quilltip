@@ -18,6 +18,7 @@ import {
 } from '@/lib/addMoney/services'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { EarningsView } from './types'
+import { feeTooHighWords } from './withdrawalFee'
 
 /** What the claim sheet needs from the world: the wallet steps of Add
  * money, unchanged, plus the claim's own prepare and the paid read. */
@@ -360,6 +361,8 @@ export function claimFailureView(
   now?: number
 ): FailureView | null {
   switch (failure.kind) {
+    case 'fee-too-high':
+      return { body: feeTooHighWords('earnings', failure), action: 'try-again' }
     case 'failed':
       return {
         body: 'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',

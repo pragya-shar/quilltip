@@ -207,8 +207,9 @@ Two answers, two meanings:
   waited: practice money switched off, the Tab's old setting, a shared
   treasury key, open alerts (read directly, not from the readiness row), the
   treasury's floor, the account's address, and the session that consented
-  to the new key: if the reader signed out meanwhile, the reservation closes
-  with `SIGN_IN_AGAIN`, its amount goes back, and nothing is sent.
+  to the new key: if the reader signed out meanwhile, or stopped tips from
+  that device (below), the reservation closes with `SIGN_IN_AGAIN`, its
+  amount goes back, and nothing is sent.
 
 ## A new device key: the passkey's session
 
@@ -229,7 +230,9 @@ key only from a session the reader's passkey has just made:
   A nearby timestamp alone never establishes consent;
 - session creation and verification are at most two minutes apart in
   either clock order;
-- the session is at most 10 minutes old.
+- the session is at most 10 minutes old;
+- the reader has not stopped tips from other devices since that passkey use
+  (`keyUsesFrom`, below).
 
 Anything else gets `SIGN_IN_AGAIN`, with nothing reserved or counted. A
 passkey sign-in makes a new session that passes. Sessions from before
@@ -251,6 +254,32 @@ session (`sessionId`) next to the user, the device key, the amount (the key's ca
 
 A gift that raises a live granted key registers no key, and a proven renewal
 carries the old key's own signature, so neither needs this session.
+
+"Stop tips from other devices" (`tabs.prepareRevokeKey` with `otherDevice`)
+turns the other devices' keys off, and a key that is off never renews. It
+also ends the passkey uses before it, so a phone that signed in minutes
+earlier gets no new key until someone uses the passkey on it again:
+
+- The server writes one time on the reader's passkey row, `keyUsesFrom`. A
+  passkey use before it gives no right to a new key or a first-tip hold. The
+  time only moves forward.
+- The browser that asked keeps its own sign-in when that is the newest
+  passkey use, for the rest of its 10 minutes. A browser signed in earlier
+  confirms with the passkey at its next new key, as before the stop.
+- A key asked for by an ended sign-in and not signed yet is refused at the
+  send. A signed one stays as it is.
+- Live keys of the browser that asked are not touched: they tip, take the
+  next gift and renew as before.
+- The page also stops keys by itself: this browser's own keys at a sign-out,
+  and its older keys after a renewal. Those calls do not carry `otherDevice`
+  and end no sign-in.
+
+A row without `keyUsesFrom` had no such stop, and every rule above it works
+as if the field did not exist. Code from before the field ignores it, but its
+schema refuses a row that has it: a rollback of the backend keeps the field in
+the schema. That code also refuses the argument `otherDevice`, so roll the
+site back with it. After such a rollback a stop turns the keys off and ends no
+sign-in, as before.
 
 A proven renewal is silent only for 30 days after the reader's last
 passkey use (`RENEWAL_PASSKEY_DAYS` in `convex/lib/practiceKeyDays.ts`). The
@@ -323,7 +352,8 @@ first `grant_session`. Four warnings stop the offer and
 `passkeyTipAvailable`:
 
 - `deploy_fee_over_cap`, `grant_fee_over_cap`: the simulated fee is over
-  `DEPLOY_RESOURCE_FEE_CAP` or `GRANT_FEE_CAP`;
+  `DEPLOY_RESOURCE_FEE_CAP` or `GRANT_FEE_CAP`, also when it is more than any
+  transaction can carry (429.5 XLM);
 - `deploy_not_simulated`, `grant_not_simulated`: the network refused the call
   or did not answer.
 

@@ -7,6 +7,7 @@
  * and caches them in `chainConfig` (hourly cron).
  */
 import { needsAttention } from '../lib/sponsor/fundingQueue'
+import { tipsNeedAttention } from '../lib/chain/tipAlerts'
 import { ConvexError, v } from 'convex/values'
 import {
   Account,
@@ -45,6 +46,12 @@ import {
 /** Any valid account works as the source of a view simulation. */
 const VIEW_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
 
+/** One alarm is enough, and an unknown never hides it or reads as "none". */
+function eitherSignal(a: boolean | null, b: boolean | null): boolean | null {
+  if (a || b) return true
+  return a === null || b === null ? null : false
+}
+
 export const getChainConfig = query({
   args: { health: v.optional(v.boolean()) },
   handler: async (ctx, { health }) => {
@@ -74,7 +81,14 @@ export const getChainConfig = query({
       // check failed is for operators only (`chain/tabReadiness`).
       tabReady: evaluateTabReadiness(process.env, cached).ready,
       // Do not subscribe ordinary readers to changes in the work queue.
-      ...(health ? { needsAttention: await needsAttention(ctx) } : {}),
+      ...(health
+        ? {
+            needsAttention: eitherSignal(
+              await needsAttention(ctx),
+              await tipsNeedAttention(ctx)
+            ),
+          }
+        : {}),
     }
   },
 })

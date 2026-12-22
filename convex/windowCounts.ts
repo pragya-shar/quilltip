@@ -17,8 +17,11 @@
  * deploy and the first settler run after it.
  * `windowCounts:tabHistory` counts retained rows separately from daily traffic.
  * `windowCounts:passkeyRows` says if any user has more than one passkey row.
+ * `windowCounts:funding` and `windowCounts:tips` count what makes the health
+ * answer's `needsAttention` true.
  */
 import { fundingCounts } from './lib/sponsor/fundingQueue'
+import { tipAlerts } from './lib/chain/tipAlerts'
 import { ConvexError, v } from 'convex/values'
 import { internalQuery, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
@@ -34,6 +37,13 @@ import {
 
 // Includes fee-only work and parked rows. No account or request identifiers.
 export const funding = internalQuery({ args: {}, handler: fundingCounts })
+
+/**
+ * The pairs with an unpaid tip, and those of them that need a person
+ * (`TipAlerts`). With `complete: false` each count is a lower bound. The
+ * settler's log lines name the pairs.
+ */
+export const tips = internalQuery({ args: {}, handler: tipAlerts })
 
 /** Rows read per index range, plus one to tell a capped count. */
 export const LIMIT = 400
