@@ -10,6 +10,7 @@ import { Notice } from '@/system/components/Notice'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { AddIcon, WriteIcon } from '@/system/icons'
+import { useDeskEmptyMark } from '@/hooks/write/useDeskEmptyMark'
 import { useDrafts } from '@/hooks/write/useDrafts'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
 import { DESK_SHARE } from '@/lib/drafts/writerShare'
@@ -62,6 +63,11 @@ export function WriteDesk({
     desk.drafts.length === 0 &&
     desk.published.length === 0 &&
     desk.deleting.length === 0
+  // Until the desk knows its drafts the page holds both the empty desk and
+  // the space for drafts, and the mark set before the first paint
+  // (DeskFirstPaint) shows one of them. An empty desk stays as it was drawn.
+  const undecided = desk.loading && !desk.deviceSlow && !auth.userId
+  useDeskEmptyMark(undecided)
   return (
     <div className="qt-page qt-write-desk">
       <DeskDeviceCode onReady={setDevice} />
@@ -98,8 +104,12 @@ export function WriteDesk({
           <Skeleton shape="block" height="13.5rem" />
           <Skeleton shape="block" height="3.5rem" />
         </div>
-      ) : empty ? (
-        <div className="qt-write-desk__empty">
+      ) : null}
+      {undecided || empty ? (
+        <div
+          className="qt-write-desk__empty"
+          data-undecided={undecided || undefined}
+        >
           <p className="qt-write-desk__empty-line">{worth}</p>
           {/* The share arrives after the rest: the paragraph keeps room for
               its longest wording, so New article stays where it is drawn. */}
@@ -124,7 +134,8 @@ export function WriteDesk({
             New article
           </Button>
         </div>
-      ) : (
+      ) : null}
+      {desk.loading || empty ? null : (
         <>
           {desk.ownerless.length ? (
             <DeskOnDevice

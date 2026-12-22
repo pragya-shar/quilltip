@@ -6625,6 +6625,7 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     ])
     await page.goto('/write')
     await expect(body).toContainText('You keep 97.5% of every tip.')
+    await expect(body).toBeVisible()
     const said = await place()
     // Not said: the same room, nothing below moved.
     await context.clearCookies({ name: 'qt_passkey_tips' })
@@ -6632,6 +6633,7 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     await expect(body).toHaveText(
       'Readers tip the exact line that got them. No setup: you sign in when you publish.'
     )
+    await expect(body).toBeVisible()
     expect(await place()).toEqual(said)
     // The room holds no words: none to read or find.
     await expect(page.getByText('You keep 97.5% of every tip.')).toHaveCount(0)
@@ -6742,7 +6744,8 @@ test.describe('the desk and the Publish sheet, laid out', () => {
           const button = [...document.querySelectorAll('a')].find(
             (a) => a.textContent?.trim() === 'New article'
           )
-          if (button) seen.push(button.getBoundingClientRect().top + scrollY)
+          if (button?.checkVisibility())
+            seen.push(button.getBoundingClientRect().top + scrollY)
           requestAnimationFrame(look)
         }
         requestAnimationFrame(look)
