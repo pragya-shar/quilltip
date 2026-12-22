@@ -813,16 +813,15 @@ jobs:
   # authenticator (e2e/passkey-account.spec.ts). Playwright's WebKit on Linux
   # has no WebAuthn, so there the page offers email only and the Linux job
   # checks that fallback; WebKit on macOS has WebAuthn, as Safari does.
-  # The arm64 image, not Intel: on the Intel image this job took about twice
-  # as long and failed its first attempt about eight times as often, its
-  # backend running functions past their 1 s limit. An arm64 job can get no
-  # runner and be cancelled with no step run; rerun it.
-  # The macOS 15 image, not 26: on 22 December 2026 the arm64 macOS 26 image
-  # gave this job no runner five times in a row, while two jobs for macOS 15
-  # started within seconds. The same cases pass on both images.
+  # The first attempt runs on arm64, a rerun on Intel. From 12 to 22 December
+  # 2026 the job passed 98 of 100 times when an arm64 runner ran it, but about
+  # one arm64 job in six was cancelled with no step run, and on 22 December
+  # one in three, for want of a runner. The Intel image gives a runner within
+  # minutes and runs the same cases. It is slower, and 60 of 68 first attempts passed
+  # there: its backend can run functions past their 1 s limit.
   e2e-auth-webkit:
     name: Playwright (local auth, WebKit passkeys)
-    runs-on: macos-15
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-26-intel' }}
     timeout-minutes: 30
     permissions:
       contents: read
