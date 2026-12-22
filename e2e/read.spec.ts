@@ -3703,12 +3703,15 @@ test('each answer that is not the money is one line in the slot, whole at 320 px
       'PRACTICE_CAP_REACHED',
       'You have had all the practice money for this account.',
     ],
-    ['PRACTICE_KEY_NEEDED', 'This phone can’t get more practice money.'],
+    ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
     [
       'PRACTICE_BUSY',
       'There isn’t enough in the shared practice budget for this refill.',
     ],
-    ['PRACTICE_REFILL_CHANGED', 'Something changed before this press.'],
+    [
+      'PRACTICE_REFILL_CHANGED',
+      'Something changed first, so this press added nothing.',
+    ],
     [
       'PRACTICE_INDEX_WAITING',
       'Waiting for Stellar testnet to confirm your last practice money.',
@@ -3833,12 +3836,15 @@ test('an answer stays in the slot when the offer goes, and asks for nothing more
       'PRACTICE_CAP_REACHED',
       'You have had all the practice money for this account.',
     ],
-    ['PRACTICE_KEY_NEEDED', 'This phone can’t get more practice money.'],
+    ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
     [
       'PRACTICE_BUSY',
       'There isn’t enough in the shared practice budget for this refill.',
     ],
-    ['PRACTICE_REFILL_CHANGED', 'No practice money was added.'],
+    [
+      'PRACTICE_REFILL_CHANGED',
+      'Something changed first, so this press added nothing.',
+    ],
     ['PRACTICE_RATE_LIMITED', 'No practice money was added.'],
     ['PRACTICE_PAUSED', 'No practice money was added.'],
     ['PRACTICE_PRICE_UNAVAILABLE', 'No practice money was added.'],
@@ -3869,16 +3875,24 @@ test('a press for an offer that changed gives the new one back in the slot', asy
   await refillButton(page).focus()
   await page.keyboard.press('Enter')
   const line = refillLine(page)
-  await expect(line).toHaveText('Something changed before this press.')
+  await expect(line).toHaveText(
+    'Something changed first, so this press added nothing.'
+  )
   // The balance still shows the old offer: the press stays away.
   await page.clock.fastForward(60_000)
-  await expect(line).toHaveText('Something changed before this press.')
+  await expect(line).toHaveText(
+    'Something changed first, so this press added nothing.'
+  )
   await setOffer(page, 'offer-2')
-  await expect(line).toHaveText('Something changed before this press.')
+  await expect(line).toHaveText(
+    'Something changed first, so this press added nothing.'
+  )
   await page.clock.fastForward(8000)
   await expect(refillButton(page)).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(line).toHaveText('Something changed before this press.')
+  await expect(line).toHaveText(
+    'Something changed first, so this press added nothing.'
+  )
   expect(await refillAsks(page)).toEqual(['offer-1', 'offer-2'])
 })
 
@@ -3983,6 +3997,131 @@ test('a tip this phone’s practice key cannot send after a refill is refused in
   expect((await server(page)).accepted).toHaveLength(0)
   await expect(caption).toContainText('$5.40')
 })
+
+/** A sentence as it is drawn: its rows, whether any box from it to the bar
+ * cuts it, and whether all of it is on the screen. */
+const sentenceDrawn = (at: Locator, sentence: string) =>
+  at.evaluate((el, sentence) => {
+    const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let text = words.nextNode()
+    while (text && !text.textContent!.includes(sentence))
+      text = words.nextNode()
+    if (!text) return { rows: 0, cut: true, onScreen: false }
+    const range = document.createRange()
+    const start = text.textContent!.indexOf(sentence)
+    range.setStart(text, start)
+    range.setEnd(text, start + sentence.length)
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0)
+    let cut = false
+    for (
+      let box: Element | null = el;
+      box && !box.matches('.qt-read__dock');
+      box = box.parentElement
+    )
+      if (
+        getComputedStyle(box).overflow !== 'visible' &&
+        (box.scrollHeight > box.clientHeight + 1 ||
+          box.scrollWidth > box.clientWidth + 1)
+      )
+        cut = true
+    return {
+      rows: new Set(rects.map((r) => Math.round(r.top))).size,
+      cut,
+      onScreen: rects.every(
+        (r) =>
+          r.top >= 0 &&
+          r.bottom <= innerHeight &&
+          r.left >= 0 &&
+          r.right <= innerWidth
+      ),
+    }
+  }, sentence)
+
+const CANNOT_SEND = 'This tip can’t be sent with practice money right now.'
+const REFILLED_CANNOT_SEND =
+  '&pay=needs-funds&holds=practice&acct=passkey&refill=ok&afterRefill=TAB_GIFT_TOPPING_UP'
+
+for (const [font, wideFont] of FONTS)
+  test(`at 320 in ${font} a practice tip this phone cannot send is refused whole, in at most two rows, with the way on in view`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    await open(page, REFILLED_CANNOT_SEND)
+    if (wideFont) await setInAWideFont(page)
+    await refillButton(page).click()
+    await press(page, tipButton(page))
+    const note = page.locator('.qt-tip__note', { hasText: CANNOT_SEND })
+    await expect(note).toBeVisible()
+    const said = await sentenceDrawn(note, CANNOT_SEND)
+    expect(said).toMatchObject({ cut: false, onScreen: true })
+    expect(said.rows).toBeLessThanOrEqual(2)
+    await expect(
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Keep reading' })
+    ).toBeInViewport({ ratio: 1 })
+  })
+
+for (const [width, height] of [
+  [195, 422],
+  [201, 357],
+  [201, 377],
+] as const) {
+  test(`at 200% page zoom, ${width} by ${height}: a practice tip this phone cannot send is refused whole, with the way on in view`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    await pageZoom(page, 2)
+    await open(page, REFILLED_CANNOT_SEND)
+    await press(page, refillButton(page))
+    await expect(tipButton(page)).toBeVisible()
+    await press(page, tipButton(page))
+    const note = page.locator('.qt-tip__note', { hasText: CANNOT_SEND })
+    await expect(note).toBeVisible()
+    expect(await sentenceDrawn(note, CANNOT_SEND)).toMatchObject({
+      cut: false,
+      onScreen: true,
+    })
+    await expect(
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Keep reading' })
+    ).toBeInViewport({ ratio: 1 })
+  })
+
+  test(`at 200% page zoom, ${width} by ${height}: focus stays in the bar and on the screen from the practice money press to its answer and on`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    await pageZoom(page, 2)
+    // The money comes: the tip button.
+    await open(page, `${SPENT_PASSKEY}&refill=slow`)
+    await refillButton(page).focus()
+    await page.keyboard.press('Enter')
+    await expect(refillButton(page)).toBeInViewport({ ratio: 1 })
+    await page.evaluate(() =>
+      (window as unknown as { answerRefill: () => void }).answerRefill()
+    )
+    await expect(tipButton(page)).toBeFocused()
+    await expect(tipButton(page)).toBeInViewport({ ratio: 1 })
+    // An answer, and the offer that goes under it.
+    await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_TODAY_USED`)
+    await refillButton(page).focus()
+    await page.keyboard.press('Enter')
+    await expect(refillLine(page)).toBeFocused()
+    await expect(refillLine(page)).toBeInViewport({ ratio: 1 })
+    await setOffer(page, null)
+    await expect(refillLine(page)).toBeFocused()
+    // An offer that ends under the reader's focus: the account's line.
+    await open(page, `${SPENT_PASSKEY}&refill=ok`)
+    await refillButton(page).focus()
+    await setOffer(page, null)
+    await expect(refillLine(page)).toBeFocused()
+    await expect(refillLine(page)).toBeInViewport({ ratio: 1 })
+  })
+}
 
 test('while the account kind is not known, nothing flashes and the row keeps its height', async ({
   page,

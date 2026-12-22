@@ -790,7 +790,7 @@ test.describe('every money scenario', () => {
         'PRACTICE_CAP_REACHED',
         'You have had all the practice money for this account.',
       ],
-      ['PRACTICE_KEY_NEEDED', 'This phone can’t get more practice money.'],
+      ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
       [
         'PRACTICE_BUSY',
         'There isn’t enough in the shared practice budget for this refill.',
@@ -856,7 +856,7 @@ test.describe('every money scenario', () => {
     await press(refillButton(root))
     // The balance still shows the old offer: no press for it.
     await expect(refillSaid(root)).toHaveText(
-      'Something changed before this press.'
+      'Something changed first, so this press added nothing.'
     )
     await expect(refillButton(root)).toHaveCount(0)
     await setOffer(page, 'offer-2')

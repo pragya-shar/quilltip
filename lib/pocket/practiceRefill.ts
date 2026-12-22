@@ -200,9 +200,9 @@ export const REFILL_CONFIRMING =
 export const REFILL_SAID: Record<RefillWhy, string> = {
   today: 'You have had today’s practice money.',
   all: 'You have had all the practice money for this account.',
-  key: 'This phone can’t get more practice money.',
+  key: 'This device can’t get more practice money.',
   budget: 'There isn’t enough in the shared practice budget for this refill.',
-  changed: 'Something changed before this press.',
+  changed: 'Something changed first, so this press added nothing.',
   rate: 'Too many requests for practice money right now.',
   paused: 'Practice money is not available right now.',
   price: 'No dollar price right now, so practice money is paused.',
@@ -211,10 +211,9 @@ export const REFILL_SAID: Record<RefillWhy, string> = {
 }
 
 const NONE_ADDED = 'No practice money was added.'
-/** The same answers once the server offers none: a line that asks for
- * another press or a wait would then lead nowhere. */
+/** The answers that read otherwise once the server offers none: a line
+ * that asks for another press or a wait would then lead nowhere. */
 export const REFILL_SAID_GONE: Partial<Record<RefillWhy, string>> = {
-  changed: NONE_ADDED,
   rate: NONE_ADDED,
   paused: NONE_ADDED,
   price: NONE_ADDED,

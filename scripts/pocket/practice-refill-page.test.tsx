@@ -203,7 +203,7 @@ describe('the answer stays when the offer goes', () => {
         'PRACTICE_CAP_REACHED',
         'You have had all the practice money for this account.',
       ],
-      ['PRACTICE_KEY_NEEDED', 'This phone can’t get more practice money.'],
+      ['PRACTICE_KEY_NEEDED', 'This device can’t get more practice money.'],
       [
         'PRACTICE_BUSY',
         'There isn’t enough in the shared practice budget for this refill.',
@@ -281,7 +281,7 @@ describe('the answer stays when the offer goes', () => {
     await show(spent, reader.ask)
     expect(button()?.getAttribute('aria-busy')).toBe('true')
     await reader.refuse('PRACTICE_REFILL_CHANGED')
-    expect(line()).toBe('No practice money was added.')
+    expect(line()).toBe('Something changed first, so this press added nothing.')
     expect(button()).toBeNull()
   })
 
@@ -290,10 +290,10 @@ describe('the answer stays when the offer goes', () => {
     await show(offers('one'), reader.ask)
     await press()
     await reader.refuse('PRACTICE_REFILL_CHANGED')
-    expect(line()).toBe('Something changed before this press.')
+    expect(line()).toBe('Something changed first, so this press added nothing.')
     expect(button()).toBeNull()
     await show(offers('two'), reader.ask)
-    expect(line()).toBe('Something changed before this press.')
+    expect(line()).toBe('Something changed first, so this press added nothing.')
     await press()
     expect(reader.asked).toEqual(['one', 'two'])
   })
