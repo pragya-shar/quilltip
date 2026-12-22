@@ -137,3 +137,41 @@ export const unreadableWords = (part: Locator) =>
     },
     [SCREEN_READER_ONLY, CUT_BY_DESIGN, QUOTED, AMOUNT, CONTROLS] as const
   )
+
+/**
+ * What keeps an open sheet's head from reading whole: a word of its title
+ * broken or cut, then a close button under 44 px, out of its corner, or over
+ * a word of the title.
+ */
+export const sheetHeadFaults = async (sheet: Locator) => [
+  ...(await unreadableWords(sheet.locator('.qt-modal__head'))),
+  ...(await sheet.locator('.qt-modal__close').evaluate((close) => {
+    const panel = close.closest('.qt-modal__panel')!
+    const edge = panel.getBoundingClientRect()
+    const box = close.getBoundingClientRect()
+    const title = document.createRange()
+    title.selectNodeContents(panel.querySelector('.qt-modal__title')!)
+    const bad: string[] = []
+    if (Math.min(box.width, box.height) < 44)
+      bad.push(`Close (${box.width} by ${box.height} px)`)
+    if (
+      box.right > edge.right + 0.5 ||
+      box.top < edge.top - 0.5 ||
+      edge.right - box.right > 32 ||
+      box.top - edge.top > 48
+    )
+      bad.push('Close (out of its corner)')
+    if (
+      [...title.getClientRects()].some(
+        (line) =>
+          line.width > 0 &&
+          line.right > box.left + 0.5 &&
+          line.left < box.right - 0.5 &&
+          line.bottom > box.top + 0.5 &&
+          line.top < box.bottom - 0.5
+      )
+    )
+      bad.push('Close (over the title)')
+    return bad
+  })),
+]

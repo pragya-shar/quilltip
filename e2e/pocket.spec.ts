@@ -9,6 +9,7 @@ import {
   FONTS,
   notWhole,
   setInAWideFont,
+  sheetHeadFaults,
   unreadableWords,
 } from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
@@ -1307,6 +1308,43 @@ for (const [font, wideFont] of FONTS)
       sheet.locator('.qt-pocket__token-figure'),
       'the Withdraw sheet for 119.9484795 XLM'
     )
+  })
+
+for (const [font, wideFont] of FONTS)
+  test(`at 200% text in ${font} the Withdraw and Receipt sheets keep each word of their title whole beside the close button at 320, 360, 375 and 390`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    const root = page.locator('.qt-pocket:visible')
+    const whole = async (title: string) => {
+      const sheet = page.getByRole('dialog', { name: title, exact: true })
+      await expect(sheet).toBeVisible()
+      if (wideFont) await setInAWideFont(page)
+      for (const width of [320, 360, 375, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        await settled(page)
+        expect
+          .soft(await sheetHeadFaults(sheet), `${title} at ${width}`)
+          .toEqual([])
+      }
+    }
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&cents=70&withdraw=ready'
+    )
+    await press(root.getByRole('button', { name: 'Withdraw $0.6825' }))
+    await whole('Withdraw')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/pocket?scenario=ready&role=writer&cents=70')
+    await press(root.locator('.qt-activity__link'))
+    await whole('Receipt')
   })
 
 for (const [font, wideFont] of FONTS)
