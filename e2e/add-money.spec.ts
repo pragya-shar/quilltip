@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
 import {
   FONTS,
+  FONTS_WITH_AMOUNTS,
   notWhole,
   setInAWideFont,
   unreadableWords,
@@ -1615,6 +1616,97 @@ test.describe('turning quick tips off', () => {
   })
 })
 
+// A request belongs to the reader and the wallet it was made for. Another
+// reader signs in, in this browser, with the sheet open: nothing of the
+// first request is approved or sent for them.
+test.describe('two readers in one browser', () => {
+  const another = (page: Page) =>
+    page.evaluate(() => window.__chain.move(0, 'other'))
+  const sheets = [
+    {
+      name: 'add money',
+      query: 'connected',
+      open: async (page: Page) => {
+        await press(page.getByRole('button', { name: 'Add money' }))
+        await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+      },
+      confirm: 'Add $10',
+    },
+    {
+      name: 'set up quick tips',
+      query: 'balance=40&device=none&connected',
+      open: (page: Page) =>
+        press(page.getByRole('button', { name: 'Set up', exact: true })),
+      confirm: 'Set up quick tips',
+    },
+    {
+      name: 'turn off quick tips',
+      query: 'device=ready&connected',
+      open: (page: Page) =>
+        press(
+          page
+            .locator('.qt-quick__device')
+            .first()
+            .getByRole('button', { name: 'Turn off' })
+        ),
+      confirm: 'Turn off quick tips',
+      // The key it names is the first reader’s: the sheet closes.
+      ends: true,
+    },
+  ]
+  for (const { name, query, open: toConfirm, confirm, ends } of sheets) {
+    const button = (page: Page) =>
+      sheet(page).getByRole('button', { name: confirm, exact: true })
+
+    test(`${name}: another reader before the press gets a review of their own, or none`, async ({
+      page,
+    }) => {
+      await open(page, query, '/balance')
+      await toConfirm(page)
+      await expect(button(page)).toBeVisible()
+      await expect(sheet(page)).toContainText('GABC')
+      await another(page)
+      if (ends) await expect(page.getByRole('dialog')).toHaveCount(0)
+      else {
+        await expect(sheet(page)).not.toContainText('GABC')
+        if (name === 'add money')
+          await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+        await expect(sheet(page)).toContainText('GDEF')
+        // The wallet connected here is not theirs: it is not asked.
+        await press(button(page))
+        await expect(
+          sheet(page).getByRole('button', { name: /Albedo/ })
+        ).toBeVisible()
+      }
+      expect(await log(page)).toMatchObject({
+        signed: [],
+        sent: [],
+        stopped: [],
+      })
+    })
+
+    test(`${name}: another reader while the wallet is open, and what it approves is never sent`, async ({
+      page,
+    }) => {
+      await open(page, query, '/balance')
+      await toConfirm(page)
+      await answer(page, 'slow')
+      await press(button(page))
+      // The wallet is asked. A turn off tells Quilltip first, which takes a
+      // moment, and its review names the wallet too.
+      await expect(sheet(page)).toContainText('Open your wallet.')
+      await another(page)
+      if (ends) await expect(page.getByRole('dialog')).toHaveCount(0)
+      await page.waitForTimeout(3500)
+      expect((await log(page)).signed).toHaveLength(1)
+      expect((await log(page)).sent).toEqual([])
+      if (ends) await expect(page.getByRole('dialog')).toHaveCount(0)
+      else await expect(sheet(page)).not.toContainText('GABC')
+      await expect(page.getByText(/\badded\b/i)).toHaveCount(0)
+    })
+  }
+})
+
 test('a withdrawal under way: adding money says it cancels it, on its own button, and is not the primary action', async ({
   page,
 }) => {
@@ -1729,6 +1821,42 @@ for (const [font, wideFont] of FONTS)
       for (const name of names)
         await expect(s.getByRole('button', { name, exact: true })).toBeVisible()
       expect(await unreadableWords(s.locator('.qt-add')), state).toEqual([])
+    }
+  })
+
+for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
+  test(`at 200% text in ${font} the balance after a deposit stays whole at 320 and 375`, async ({
+    page,
+  }) => {
+    test.skip(!/-390$/.test(test.info().project.name), 'widths set here')
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    await page.setViewportSize({ width: 320, height: 844 })
+    await open(page, 'connected&balance=900', '/balance')
+    await setFonts(page)
+    await press(page.getByRole('button', { name: 'Add money' }))
+    const s = sheet(page)
+    await press(s.getByRole('button', { name: 'Review $10' }))
+    await press(s.getByRole('button', { name: 'Add $10', exact: true }))
+    await expect(s).toContainText('Added $10.00.')
+    const figure = s.locator('.qt-add__figure')
+    const amount = figure.locator('.qt-money__digits')
+    await expect(amount).toHaveText(/^≈\$1\d\d\.\d{2}$/)
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 844 })
+      expect(await unreadableWords(s.locator('.qt-add')), `${width}`).toEqual(
+        []
+      )
+      const right = async (part: Locator) => {
+        const box = (await part.boundingBox())!
+        return box.x + box.width
+      }
+      expect(await right(amount), `${width}`).toBeLessThanOrEqual(
+        (await right(figure)) + 0.5
+      )
     }
   })
 

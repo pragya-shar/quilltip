@@ -44,6 +44,7 @@ const outcomes = {
   TAB_CLOSED: 'refused',
   TAB_CLOSING: 'refused',
   TAB_READER_UNVERIFIED: 'refused',
+  TAB_READER_CHANGED: 'refused',
   TAB_ARTICLE_HAS_SPLITS: 'refused',
   TAB_ARTICLE_NOT_REGISTERED: 'refused',
   TAB_ARTICLE_UNKNOWN: 'refused',

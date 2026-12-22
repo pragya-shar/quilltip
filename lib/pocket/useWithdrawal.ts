@@ -19,6 +19,7 @@ export function useWithdrawal(
     readStatus,
     request,
     walletAddress,
+    walletNow,
     earnings,
     formatToken,
   }: {
@@ -29,6 +30,9 @@ export function useWithdrawal(
     readStatus(jobId: WithdrawalJob | null): WithdrawalStatus | undefined
     request(address: string): Promise<WithdrawalStatus | null>
     walletAddress: string | null | undefined
+    /** The wallet linked now, asked at the call: a change that no render has
+     * shown yet counts. */
+    walletNow?: () => string | null | undefined
     earnings: EarningsView
     formatToken(units: string): string
   }
@@ -60,6 +64,7 @@ export function useWithdrawal(
     entry: withdrawalEntry(intent, read),
     latest,
     walletAddress,
+    ...(walletNow && { walletNow }),
     updating: withdrawalUpdating(intent, status, available),
     receipt: withdrawalReceipt(status, intent, formatToken),
     open: () => store.open(read),

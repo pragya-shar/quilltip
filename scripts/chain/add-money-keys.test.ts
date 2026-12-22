@@ -10,6 +10,7 @@ import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import {
   LEDGER,
+  OTHER_WRITER,
   READER,
   SESSION_PUBLIC,
   VALID_UNTIL,
@@ -117,6 +118,93 @@ describe('stopping a key in Quilltip', () => {
     await reader.mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
     const tab = await t.run((ctx) => ctx.db.query('tabSessionKeys').first())
     expect(tab).toMatchObject({ keyId: 0, revoked: true, revokedInApp: true })
+  })
+})
+
+describe('stopping a key names the wallet its balance belongs to', () => {
+  // Key ids start again for each balance: both have a key 0.
+  const OTHER = OTHER_WRITER
+  const keysOf = (t: ReturnType<typeof convexTest>) =>
+    t.run((ctx) => ctx.db.query('tabSessionKeys').collect())
+  const twoBalances = async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await as(t, s.otherAuthorId).mutation(api.tabs.prepareDeposit, {
+      amount: (BigInt(10) * XLM).toString(),
+    })
+    await ingest(
+      t,
+      ev.deposited(OTHER, BigInt(10) * XLM, BigInt(10) * XLM),
+      ev.keyRegistered(OTHER, 0, undefined, undefined, {
+        publicKey: OTHER_PUBLIC,
+      })
+    )
+    const before = await keysOf(t)
+    expect(before.map((k) => [k.keyId, k.revoked])).toEqual([
+      [0, false],
+      [0, false],
+    ])
+    return { t, s, before }
+  }
+
+  it('refuses another account’s key with the same id, and writes nothing', async () => {
+    const { t, s, before } = await twoBalances()
+    expect(
+      await errorCode(
+        as(t, s.otherAuthorId).mutation(api.tabs.prepareRevokeKey, {
+          keyId: 0,
+          readerAddress: READER,
+        })
+      )
+    ).toBe('TAB_READER_CHANGED')
+    expect(await keysOf(t)).toEqual(before)
+  })
+
+  it('refuses once the same account has another linked wallet, and writes nothing', async () => {
+    const { t, s, before } = await twoBalances()
+    // The other account's wallet is now this reader's, with its balance.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(s.otherAuthorId, { stellarAddress: undefined })
+      await ctx.db.patch(s.readerId, { stellarAddress: OTHER })
+      for (const account of await ctx.db.query('tabAccounts').collect())
+        if (account.readerAddress === OTHER)
+          await ctx.db.patch(account._id, { userId: s.readerId })
+    })
+    const reader = as(t, s.readerId)
+    expect(
+      await errorCode(
+        reader.mutation(api.tabs.prepareRevokeKey, {
+          keyId: 0,
+          readerAddress: READER,
+        })
+      )
+    ).toBe('TAB_READER_CHANGED')
+    expect(await keysOf(t)).toEqual(before)
+    // The wallet linked now stops its own key 0, and only that one.
+    await reader.mutation(api.tabs.prepareRevokeKey, {
+      keyId: 0,
+      readerAddress: OTHER,
+    })
+    const after = await keysOf(t)
+    expect(after.find((k) => k.publicKey === SESSION_PUBLIC)).toEqual(
+      before.find((k) => k.publicKey === SESSION_PUBLIC)
+    )
+    expect(after.find((k) => k.publicKey === OTHER_PUBLIC)).toMatchObject({
+      revoked: true,
+      revokedInApp: true,
+    })
+  })
+
+  it('stops the key as before for a page that names no wallet', async () => {
+    const { t, s } = await twoBalances()
+    await as(t, s.readerId).mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
+    const after = await keysOf(t)
+    expect(
+      after.map((k) => [k.publicKey, k.revoked, k.revokedInApp ?? false])
+    ).toEqual([
+      [SESSION_PUBLIC, true, true],
+      [OTHER_PUBLIC, false, false],
+    ])
   })
 })
 

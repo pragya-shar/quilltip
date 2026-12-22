@@ -10,11 +10,13 @@ import { useClaimServices } from './claimServices'
 /** The wallet's withdrawal, with its services loaded with the sheet. */
 export function ClaimSheet({
   address,
+  linked,
   earnings,
   allowed,
   close,
 }: {
   address: string
+  linked: () => string | null | undefined
   earnings: EarningsView
   allowed: () => boolean
   close: () => void
@@ -39,6 +41,7 @@ export function ClaimSheet({
     <ClaimFlow
       services={loaded.services}
       address={address}
+      linked={linked}
       earnings={earnings}
       allowed={allowed}
       close={close}

@@ -46,11 +46,11 @@ export function AnalyticsConsent() {
       lastPath.current = null
       return
     }
-    if (consent !== 'granted' || lastPath.current === safeRoutePath) return
+    if (consent !== 'granted' || lastPath.current === pathname) return
     if (safeAnalyticsPath(window.location.pathname) !== safeRoutePath) return
-    lastPath.current = safeRoutePath
+    lastPath.current = pathname
     track('$pageview')
-  }, [consent, isPublicPath, safeRoutePath])
+  }, [consent, isPublicPath, pathname, safeRoutePath])
 
   if (consent === 'granted') return isPublicPath ? <WebVitalsReporter /> : null
   if (consent !== null || !isPublicPath) return null

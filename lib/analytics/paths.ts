@@ -7,7 +7,7 @@ import type { AnalyticsEvent } from './config'
 /**
  * Fixed public routes whose path is safe to record after opt-in consent.
  * Private signed-in, writing, account, wallet, operator, reset, share-code,
- * contact, and internal routes are intentionally excluded.
+ * sign-in, contact, and internal routes are intentionally excluded.
  */
 export const SAFE_PUBLIC_STATIC_PATHS: ReadonlySet<string> = new Set([
   '/',
@@ -17,7 +17,15 @@ export const SAFE_PUBLIC_STATIC_PATHS: ReadonlySet<string> = new Set([
   '/terms',
   '/support',
   '/search',
-  '/signin',
+])
+
+/** Route-shape tokens sent instead of individual writer handles or article slugs. */
+export const WRITER_PAGE_KIND = '/[writer]'
+export const ARTICLE_PAGE_KIND = '/[writer]/[article]'
+
+const SAFE_PAGE_KIND_PATHS: ReadonlySet<string> = new Set([
+  WRITER_PAGE_KIND,
+  ARTICLE_PAGE_KIND,
 ])
 
 const SAFE_USERNAME_SEGMENT = /^[a-z0-9][a-z0-9_-]{0,63}$/i
@@ -45,8 +53,10 @@ function hasControlChar(value: string): boolean {
 }
 
 /**
- * Returns a normalized safe public path (without query string or fragment),
- * or null for private, dynamic-token, malformed, or sensitive paths.
+ * Returns a safe public page kind (a fixed public static path, `/[writer]`,
+ * or `/[writer]/[article]`), without query string, fragment, writer handle,
+ * or article slug — or null for private, sign-in, contact, dynamic-token,
+ * malformed, or sensitive paths.
  */
 export function safeAnalyticsPath(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -61,6 +71,7 @@ export function safeAnalyticsPath(value: unknown): string | null {
   if (!normalized) return null
 
   if (SAFE_PUBLIC_STATIC_PATHS.has(normalized)) return normalized
+  if (SAFE_PAGE_KIND_PATHS.has(normalized)) return normalized
 
   // Reject percent-encoded or multi-slash trickery before matching dynamic public pages.
   if (normalized.includes('%') || normalized.includes('//')) return null
@@ -81,9 +92,9 @@ export function safeAnalyticsPath(value: unknown): string | null {
     ) {
       return null
     }
-    return `/${target.username}/${target.slug}`
+    return ARTICLE_PAGE_KIND
   }
-  return `/${target.username}`
+  return WRITER_PAGE_KIND
 }
 
 export type ResolvedEventPath =

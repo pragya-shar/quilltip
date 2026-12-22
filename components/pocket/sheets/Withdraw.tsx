@@ -63,6 +63,16 @@ export default function WithdrawBody({
   const chosen = useRef<
     { way: 'server' } | { way: 'wallet'; address: string } | null
   >(null)
+  // The wallet's way is of one linked wallet, and so of one writer: with
+  // another one linked, the choice is made again for whoever that is.
+  if (
+    chosen.current?.way === 'wallet' &&
+    wallet !== undefined &&
+    wallet !== chosen.current.address
+  )
+    chosen.current = null
+  const linkedNow = useRef<() => string | null | undefined>(() => wallet)
+  linkedNow.current = withdrawal?.walletNow ?? (() => wallet)
   if (chosen.current === null) {
     if (way !== null && wallet)
       chosen.current = { way: 'wallet', address: wallet }
@@ -74,7 +84,9 @@ export default function WithdrawBody({
   if (chosen.current?.way === 'wallet')
     return (
       <ClaimSheet
+        key={chosen.current.address}
         address={chosen.current.address}
+        linked={() => linkedNow.current()}
         earnings={earnings}
         allowed={() => latestState.current === 'off'}
         close={close}
