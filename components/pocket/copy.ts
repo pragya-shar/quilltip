@@ -200,8 +200,12 @@ export const recordHref = (hash: string) =>
   `https://stellar.expert/explorer/testnet/tx/${hash}`
 
 /** The figure's label while a balance is being withdrawn: it cannot be
- * tipped, it comes back to the reader. */
+ * tipped, it comes back to the reader. `closingLabel` picks it. */
 export const CLOSING_LABEL = 'Comes back to you'
+
+/** The same figure when practice money is in it, which does not come back
+ * (`practiceStaysBehind`): only where the money is. */
+export const CLOSING_PRACTICE_LABEL = 'In your balance'
 
 export type ClosingWords = {
   /** `day`: unlocks around a day; `soon`: that day has passed; `unlocked`;
@@ -284,6 +288,12 @@ export function practiceStaysBehind(
   if (balance.holds !== 'own') return true
   return balance.practice?.started === true && !balance.practiceLeft
 }
+
+/** The label over a closing balance's figure, which is the whole balance. */
+export const closingLabel = (
+  balance: Pick<BalanceView, 'holds' | 'practice' | 'practiceLeft'>
+): string =>
+  practiceStaysBehind(balance) ? CLOSING_PRACTICE_LABEL : CLOSING_LABEL
 
 /** Who this balance belongs to, for the words a closing balance gets. */
 export type ClosingReader = {

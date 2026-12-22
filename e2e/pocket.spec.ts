@@ -367,10 +367,15 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       /^Unlocked$/m,
+      'In your balance',
       'Includes $0.38 of practice money. It stays in your balance.',
       'The money you added can now be withdrawn to your wallet. Tipping stays paused. Adding money cancels the withdrawal.',
     ],
-    absent: [/Ready to tip/, /Your balance can now be withdrawn/],
+    absent: [
+      /Ready to tip/,
+      /Comes back to you/,
+      /Your balance can now be withdrawn/,
+    ],
     withdraw: true,
   },
   // Only practice money left: withdrawing would send nothing, so the
@@ -1278,7 +1283,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     const sheet = sheetOf(page)
     await expect(sheet).toContainText(/Unlocks around \w+/)
     await expect(sheet).toContainText(
-      'Your balance can be withdrawn here once it unlocks.'
+      'The money you added can be withdrawn here once it unlocks.'
     )
     await expect(sheet.getByRole('button', { name: /^Withdraw/ })).toHaveCount(
       0
@@ -1328,7 +1333,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await settledPress(root(page).getByRole('button', { name: LABEL }))
     await expect(
       sheetOf(page).locator('.qt-add__content').getByRole('status')
-    ).toContainText('Withdrawing your balance.')
+    ).toContainText('Withdrawing the money you added.')
     await expect(withdrawButton(sheetOf(page))).toHaveCount(0)
     await page.evaluate(() => window.__chain.release())
     await expect(
@@ -1515,7 +1520,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     const again = sheetOf(page)
     await expect(
       again.locator('.qt-add__content').getByRole('status')
-    ).toContainText('Withdrawing your balance.')
+    ).toContainText('Withdrawing the money you added.')
     // A slow answer: the reader is told nothing is needed of them.
     await page.clock.fastForward(21_000)
     await expect(
@@ -1715,7 +1720,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     })
     await press(root(page).getByRole('button', { name: 'End the withdrawal' }))
     const again = sheetOf(page)
-    // The note says it sends nothing: never "Withdrawing your balance".
+    // The note says it sends nothing: never "Withdrawing the money you added".
     await expect(
       again.locator('.qt-add__content').getByRole('status')
     ).toContainText('Ending the withdrawal.')
@@ -2038,7 +2043,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(startButton(sheet)).toBeVisible()
     await expect(sheet).toContainText('Withdraw in about 3 days.')
     await expect(sheet).toContainText(
-      'Starting a withdrawal locks your balance for about 3 days. Once it unlocks, you withdraw it to your wallet from here.'
+      'Starting a withdrawal locks your balance for about 3 days. Once it unlocks, the money you added can be withdrawn to your wallet from here.'
     )
     await expect(sheet).toContainText(
       'Until the withdrawal ends, tipping from your balance is paused, quick tips included. It ends when you withdraw after the unlock, or when you add money, which cancels it.'
@@ -2072,7 +2077,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(day).toBeVisible()
     const said = (await day.textContent())!.replace(/\.$/, '')
     await expect(sheet).toContainText(
-      'Tipping from your balance stays paused until the withdrawal ends. Once it unlocks, withdraw it to your wallet from your balance. Adding money cancels the withdrawal.'
+      'Tipping from your balance stays paused until the withdrawal ends. Once it unlocks, the money you added can be withdrawn to your wallet. Adding money cancels the withdrawal.'
     )
     expect(await log(page)).toMatchObject({
       signed: ['withdraw_start'],
@@ -5745,7 +5750,7 @@ test.describe('the earnings wallet', () => {
     await press(earnings(page).getByRole('button', { name: 'Change wallet' }))
     const sheet = sheetOf(page)
     await expect(sheet).toContainText(
-      'Your balance is being withdrawn to GABC…WXYZ. You can change your wallet once that withdrawal is done.'
+      'A withdrawal of your balance to GABC…WXYZ is under way. You can change your wallet once it ends.'
     )
     await expect(sheet.getByRole('button', { name: /Choose/ })).toHaveCount(0)
     expect((await log(page)).signed).toEqual([])

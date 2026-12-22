@@ -478,7 +478,7 @@ export function StartWithdrawalFlow({
         ) : null}
         <p className="qt-add__body" role="status">
           {unlockWords?.form === 'unlocked'
-            ? 'A withdrawal of your balance has already started, and it has unlocked. Withdraw it from your balance.'
+            ? 'A withdrawal of your balance has already started, and it has unlocked. The money you added can now be withdrawn.'
             : ALREADY_STARTED}
         </p>
         {closeButton()}
@@ -521,7 +521,8 @@ export function StartWithdrawalFlow({
         <p className="qt-add__lead">Withdraw in about {UNLOCK_DAYS} days.</p>
         <p className="qt-add__body">
           Starting a withdrawal locks your balance for about {UNLOCK_DAYS} days.
-          Once it unlocks, you withdraw it to your wallet from here.
+          Once it unlocks, the money you added can be withdrawn to your wallet
+          from here.
         </p>
         <p className="qt-add__body">
           Until the withdrawal ends, tipping from your balance is paused, quick
@@ -676,8 +677,8 @@ export function StartWithdrawalFlow({
         ) : null}
         <p className="qt-add__fine">
           Tipping from your balance stays paused until the withdrawal ends. Once
-          it unlocks, withdraw it to your wallet from your balance. Adding money
-          cancels the withdrawal.
+          it unlocks, the money you added can be withdrawn to your wallet.
+          Adding money cancels the withdrawal.
         </p>
         {closeButton('Done')}
       </div>

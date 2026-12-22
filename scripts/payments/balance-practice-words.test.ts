@@ -171,6 +171,15 @@ describe('a withdrawal that can be made now', () => {
       'The money you added can now be withdrawn to your wallet. Tipping stays paused.'
     )
     expect(t).not.toContain('Your balance can now be withdrawn')
+    expect(t).toContain('In your balance')
+    expect(t).not.toContain('Comes back to you')
+  })
+
+  it('says of practice money alone where it is, never that it comes back', async () => {
+    const t = text(await words(closingView('closing-ready-practice', NOW)))
+    expect(t).toContain('$0.38')
+    expect(t).toContain('In your balance')
+    expect(t).not.toContain('Comes back to you')
   })
 
   it('names the balance when it is all the reader’s own', async () => {
@@ -178,6 +187,7 @@ describe('a withdrawal that can be made now', () => {
     expect(t).toContain(
       'Your balance can now be withdrawn to your wallet. Tipping stays paused.'
     )
+    expect(t).toContain('Comes back to you')
     expect(t).not.toMatch(/practice money/i)
   })
 })

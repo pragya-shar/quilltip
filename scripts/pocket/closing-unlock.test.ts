@@ -12,6 +12,7 @@ import { balanceViewOf, type SessionRead } from '../../lib/payments/views'
 import type { BalanceView } from '../../lib/payments/types'
 import {
   CLOSING_LABEL,
+  closingLabel,
   closingWords,
   practiceStaysBehind,
   unlockedLeft,
@@ -311,6 +312,30 @@ describe('the Pocket words for a closing balance', () => {
 
   it('labels the figure as what comes back, not what can be tipped', () => {
     expect(CLOSING_LABEL).toBe('Comes back to you')
+    expect(closingLabel(closingView('closing-ready', NOW))).toBe(CLOSING_LABEL)
+    expect(closingLabel(closingView('closing', NOW))).toBe(CLOSING_LABEL)
+  })
+
+  it('and only where it is when practice money, which does not come back, is in it or may be', () => {
+    for (const kind of [
+      'closing-ready-both',
+      'closing-ready-practice',
+      'closing-ready-practice-spent',
+    ] as const)
+      expect(closingLabel(closingView(kind, NOW)), kind).toBe('In your balance')
+    // Practice money started, and the answer does not say how much is left.
+    expect(
+      closingLabel({
+        holds: 'own',
+        practice: {
+          started: true,
+          keyHere: false,
+          grantsOn: true,
+          grantWaiting: false,
+        },
+        practiceLeft: null,
+      })
+    ).toBe('In your balance')
   })
 })
 
