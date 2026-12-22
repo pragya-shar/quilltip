@@ -494,6 +494,7 @@ export function createCeremony(
    */
   function send(a: Answer, again: boolean): Promise<PasskeyResult> {
     running = true
+    let moved = false
     return deliver(a)
       .then(
         (): PasskeyResult => {
@@ -510,12 +511,15 @@ export function createCeremony(
           )
         },
         (error: unknown): PasskeyResult => {
-          if (kind === 'register' && isMoved(error)) {
-            // Answered on a page that loads afresh as the new account
-            // (lib/auth/accountMove.ts): the account exists, nothing is
-            // lost, and nothing goes on here.
-            keepLost(null)
-            throw error
+          if (isMoved(error)) {
+            moved = true
+            if (kind === 'register') {
+              // Answered on a page that loads afresh as the new account
+              // (lib/auth/accountMove.ts): the account exists, nothing is
+              // lost, and nothing goes on here.
+              keepLost(null)
+              throw error
+            }
           }
           const code = serverCode(error)
           if (kind === 'register' && a.credentialId) {
@@ -561,7 +565,8 @@ export function createCeremony(
       .finally(() => {
         running = false
         // Adding: the controller decides what comes after a sent answer.
-        if (!lost && kind !== 'add') fetchAhead()
+        // A moved page is loading afresh and needs no new challenge.
+        if (!lost && !moved && kind !== 'add') fetchAhead()
       })
   }
 
