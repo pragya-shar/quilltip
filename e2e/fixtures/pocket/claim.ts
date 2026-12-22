@@ -57,6 +57,8 @@ declare global {
       log: { signed: number; sent: number; prepared: number }
       release: () => void
       serverOn: () => void
+      /** Another wallet is linked: the page belongs to another writer. */
+      linkOther: () => void
     }
   }
 }
@@ -101,6 +103,7 @@ export function claimFixture(input: {
   onIndexed: (paid: string) => void
   /** Quilltip's own withdrawal comes on. */
   serverOn: () => void
+  linkOther?: () => void
 }): ClaimServices {
   const { address, amount } = input
   let connection: WalletConnection | null = params.has('claim-connected')
@@ -121,6 +124,7 @@ export function claimFixture(input: {
       waiting.forEach((go) => go())
     },
     serverOn: input.serverOn,
+    linkOther: () => input.linkOther?.(),
   }
   const take = (): Next => {
     const next = window.__claim.next

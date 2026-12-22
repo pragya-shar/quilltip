@@ -523,6 +523,17 @@ let nextKey = 2
 /** The next poll reports a failure (`poll-fail`). */
 let failNextPoll = false
 const WALLETS: WalletRow[] = [
+  // `?installed`: a wallet in this browser, which signs with the choice.
+  ...(params.has('installed')
+    ? [
+        {
+          id: 'freighter',
+          name: 'Freighter',
+          access: 'installed' as const,
+          howToUse: 'Browser extension',
+        },
+      ]
+    : []),
   {
     id: 'xbull',
     name: 'xBull',

@@ -1431,6 +1431,62 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
   const withdrawButton = (sheet: Locator) =>
     sheet.getByRole('button', { name: 'Withdraw 20 XLM' })
 
+  for (const open of [false, true])
+    test(`another reader ${open ? 'while the wallet is open' : 'before the press'}: a new review, and nothing of the first is sent`, async ({
+      page,
+    }) => {
+      const sheet = await openSheet(page, '&connected')
+      if (open) {
+        await answer(page, 'slow')
+        await settledPress(withdrawButton(sheet))
+      }
+      // Another account, with its own wallet and 5 XLM less.
+      await page.evaluate(() => window.__chain.move(-50_000_000, 'other'))
+      await expect(
+        sheet.getByRole('button', { name: 'Withdraw 15 XLM' })
+      ).toBeVisible()
+      await expect(sheet).not.toContainText('20 XLM')
+      await expect(sheet.locator('.qt-add__facts')).toContainText('15 XLM')
+      await expect(sheet.locator('.qt-add__facts')).toContainText('GDEF')
+      if (open) await page.waitForTimeout(3500)
+      // What the first reader’s wallet approved is dropped, never sent.
+      expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
+      expect((await log(page)).sent).toEqual([])
+      // The wallet connected here is not this reader’s: it is not asked.
+      await settledPress(sheet.getByRole('button', { name: 'Withdraw 15 XLM' }))
+      await expect(sheet.getByRole('button', { name: /Albedo/ })).toBeVisible()
+      expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
+    })
+
+  test('a tip that settles while the wallets are listed: the smaller amount is reviewed again before an installed wallet is asked', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=closing-ready&closing&balance=4&installed'
+    )
+    await press(root(page).getByRole('button', { name: LABEL }))
+    const sheet = sheetOf(page)
+    await settledPress(sheet.getByRole('button', { name: 'Withdraw 4 XLM' }))
+    const installed = sheet.getByRole('button', { name: /Freighter/ })
+    await expect(installed).toBeVisible()
+    await page.evaluate(() => window.__chain.move(-10_000_000, 'same'))
+    await settledPress(installed)
+    const again = sheet.getByRole('button', { name: 'Withdraw 3 XLM' })
+    await expect(again).toBeVisible()
+    await expect(sheet.locator('.qt-add__facts')).toContainText('3 XLM')
+    await expect(sheet).not.toContainText('4 XLM')
+    await page.waitForTimeout(1500)
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    await settledPress(again)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toContainText('Withdrawn. The money is in your wallet.')
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw'],
+      sent: ['withdraw'],
+    })
+  })
+
   test('the reader’s wallet signs, Withdrawn follows the balance read back, and the balance updates without a reload', async ({
     page,
   }) => {
@@ -2271,6 +2327,31 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(startButton(sheet)).toBeVisible()
     return sheet
   }
+
+  for (const open of [false, true])
+    test(`another reader ${open ? 'while the wallet is open' : 'before the press'}: a new review, and nothing of the first is sent`, async ({
+      page,
+    }) => {
+      const sheet = await openSheet(page, '&connected')
+      if (open) {
+        await answer(page, 'slow')
+        await settledPress(startButton(sheet))
+      }
+      // Another account, with its own wallet and 5 XLM less.
+      await page.evaluate(() => window.__chain.move(-50_000_000, 'other'))
+      await expect(startButton(sheet)).toBeVisible()
+      await expect(sheet).not.toContainText('20 XLM')
+      await expect(sheet.locator('.qt-add__facts')).toContainText('15 XLM')
+      await expect(sheet.locator('.qt-add__facts')).toContainText('GDEF')
+      if (open) await page.waitForTimeout(3500)
+      // What the first reader’s wallet approved is dropped, never sent.
+      expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
+      expect((await log(page)).sent).toEqual([])
+      // The wallet connected here is not this reader’s: it is not asked.
+      await settledPress(startButton(sheet))
+      await expect(sheet.getByRole('button', { name: /Albedo/ })).toBeVisible()
+      expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
+    })
 
   test('the review says what starting does, the reader’s wallet signs it, and the closing state shows with its day', async ({
     page,
@@ -4313,6 +4394,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       log: { signed: number; sent: number; prepared: number }
       release: () => void
       serverOn: () => void
+      linkOther: () => void
     }
   }
 
@@ -4559,6 +4641,35 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       earningsOf(page).getByRole('button', { name: 'Withdraw $0.6825' })
     ).toBeVisible()
   })
+
+  for (const open of [false, true])
+    test(`another writer’s wallet linked ${open ? 'while the wallet is open' : 'before the press'}: the first review is gone, and nothing is sent`, async ({
+      page,
+    }) => {
+      const sheet = await review(page, '&claim-connected')
+      if (open) {
+        await next(page, 'slow')
+        await withdraw(page)
+      }
+      await page.evaluate(() =>
+        (window as unknown as ClaimWindow).__claim.linkOther()
+      )
+      // Read again, for the wallet linked now: it holds nothing.
+      await expect(sheet).toContainText(
+        'Nothing is ready to withdraw to this wallet'
+      )
+      await expect(sheet).not.toContainText(AMOUNT)
+      await expect(sheet).not.toContainText('GABC')
+      await expect(
+        sheet.getByRole('button', { name: 'Withdraw', exact: true })
+      ).toHaveCount(0)
+      if (open) await page.waitForTimeout(3500)
+      expect(await log(page)).toMatchObject({ signed: open ? 1 : 0, sent: 0 })
+      expect(await note(page)).toBeNull()
+      await expect(sheet).toContainText(
+        'Nothing is ready to withdraw to this wallet'
+      )
+    })
 
   test('Quilltip’s own withdrawal coming on while the wallet is open drops the signed claim', async ({
     page,
