@@ -52,9 +52,13 @@ const WRITER_NAMES: Record<string, string> = {
   arabic: 'عبدالرحمن الحسيني',
 }
 const writerName = WRITER_NAMES[query.get('writer') ?? '']
-const articleFixture = writerName
-  ? { ...ARTICLE, author: { ...ARTICLE.author, name: writerName } }
-  : ARTICLE
+// `?title=`: the article's title, as the writer wrote it.
+const title = query.get('title')
+const articleFixture = {
+  ...ARTICLE,
+  ...(title ? { title } : {}),
+  ...(writerName ? { author: { ...ARTICLE.author, name: writerName } } : {}),
+}
 
 // The shell's pre-paint marker, as its script sets it for a browser that
 // holds a session token: every scenario but a signed-out visitor.
