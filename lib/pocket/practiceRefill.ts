@@ -50,9 +50,10 @@ export type RefillOffer = {
   newKey?: { signedInUntil: number | null }
 }
 
-/** The server's answer to one ask. `code` null: no answer came.
+/** The server's answer to one ask. `code` null: no answer came, to the ask
+ * or to what it needs first (the passkey's sign-in, a read).
  * `asked: false`: nothing was asked for (the passkey's prompt was closed, or
- * could not open), so there is nothing to say either. */
+ * did not open yet), so there is nothing to say either. */
 export type RefillAnswer =
   | { ok: true; ready: boolean }
   | { ok: false; code: string | null }

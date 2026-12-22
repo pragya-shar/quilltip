@@ -839,8 +839,8 @@ export function liveServices(): NewcomerServices {
     readySignIn(credentialId) {
       const flow = boundFlow(credentialId)
       return flow.prepare().then(
-        () => flow.hasFresh(),
-        () => false
+        () => (flow.hasFresh() ? 'here' : 'refused'),
+        (error) => (codeOf(error) ? 'refused' : 'no-answer')
       )
     },
 
@@ -1446,10 +1446,25 @@ export function liveServices(): NewcomerServices {
         if (d.publicKey) avoid.add(d.publicKey.toLowerCase())
       // After a lost answer the same offer goes with the same key, also once
       // the server lists it: it then gives its first answer again.
-      const before =
+      const last =
         lastAgain?.reader === reader && lastAgain.refillFor === refillFor
           ? lastAgain.key
           : null
+      let before: typeof last = null
+      if (last)
+        try {
+          // Unless a sign-out in another tab took it from this browser: the
+          // money would then be on a key that no one holds. A new one is
+          // safe: had the first ask landed, its offer is given and over.
+          const held = await deviceKeyStore().getByPublicKey(
+            scope,
+            last.publicKey
+          )
+          if (held) before = last
+          else avoid.add(last.publicKey.toLowerCase())
+        } catch {
+          return { ok: false, code: 'NO_KEY_NOW' }
+        }
       const ask = async (
         kept: typeof before,
         again = false

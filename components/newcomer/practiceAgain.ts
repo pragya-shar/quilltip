@@ -6,8 +6,8 @@ import type { LiveDeps } from './live/services'
 import {
   newcomerServices,
   servicesInstalled,
+  NewcomerError,
   type NewcomerServices,
-  type NewcomerError,
   type OpenedAccount,
 } from './services'
 
@@ -24,6 +24,10 @@ import {
  * prompt before anything else. A press that comes before the challenge
  * waits for it only while that tap still counts; then it asks for nothing,
  * and the next one opens the prompt.
+ *
+ * A prompt the reader closed is their choice, and nothing is said about it.
+ * What failed on the way to the ask is said: the reader may have approved
+ * with their passkey already.
  */
 
 /** What only React holds: the page's client and its one sign-in entry. */
@@ -40,6 +44,8 @@ const WARM_BEFORE_MS = 60_000
 const TAP_POLL_MS = 100
 
 const NOT_ASKED = { ok: false, asked: false } as const
+/** The press cannot go now, whatever the reader's connection does. */
+const NOT_NOW = { ok: false, code: 'PASSKEY_NOT_NOW' } as const
 
 type Kit = { services: NewcomerServices; credential: string | null }
 
@@ -110,17 +116,13 @@ const tapCounts = () => navigator.userActivation?.isActive === true
 
 /** `ready`, or null once the tap that waits for it no longer counts. */
 function insideTap<T>(ready: Promise<T>): Promise<T | null> {
-  return new Promise((resolve) => {
-    const poll = setInterval(() => {
-      if (!tapCounts()) end(null)
-    }, TAP_POLL_MS)
-    const end = (value: T | null) => {
-      clearInterval(poll)
-      resolve(value)
-    }
-    ready.then(end, () => end(null))
-    if (!tapCounts()) end(null)
+  let poll: ReturnType<typeof setInterval>
+  const over = new Promise<null>((resolve) => {
+    const look = () => void (tapCounts() || resolve(null))
+    poll = setInterval(look, TAP_POLL_MS)
+    look()
   })
+  return Promise.race([over, ready]).finally(() => clearInterval(poll))
 }
 
 const prompt = ({ services, credential }: Kit): Promise<OpenedAccount> =>
@@ -128,26 +130,47 @@ const prompt = ({ services, credential }: Kit): Promise<OpenedAccount> =>
     ? services.signInWithPasskey({ passkey: { lost: credential } })
     : Promise.reject(new Error('no passkey'))
 
-/** The passkey's sign-in, inside the tap. Whether it is this reader's. */
-async function confirm(page: Page, me: Mine): Promise<boolean> {
+/** The passkey's sign-in, inside the tap: null once it is this reader's,
+ * else what the press ends with. */
+async function confirm(page: Page, me: Mine): Promise<RefillAnswer | null> {
+  const mineIs = (opened: OpenedAccount) =>
+    opened.user === me.reader ? null : NOT_ASKED
   const opened = me.kit
-    ? await prompt(me.kit).catch((error: NewcomerError) => {
-        if (error?.kind === 'not-ready') return null
+    ? await prompt(me.kit).catch((error: unknown) => {
+        if (kindOf(error) === 'not-ready') return null
         throw error
       })
     : null
-  if (opened) return opened.user === me.reader
+  if (opened) return mineIs(opened)
   // No prompt opened: its challenge, or what it is made with, is on its way.
   const ready = await insideTap(
     kitOf(page, me).then(async (kit) => {
-      if (!kit.credential) return null
+      if (!kit.credential) return 'refused'
       const here = await kit.services.readySignIn?.(kit.credential)
-      return here === false ? null : kit
+      if (here === 'no-answer') throw new NewcomerError('network')
+      return here === 'refused' ? here : kit
     })
   )
-  if (!ready || !tapCounts()) return false
-  return (await prompt(ready)).user === me.reader
+  if (ready === 'refused') return NOT_NOW
+  if (!ready || !tapCounts()) return NOT_ASKED
+  return mineIs(await prompt(ready))
 }
+
+const kindOf = (error: unknown) =>
+  error instanceof NewcomerError ? error.kind : null
+
+/** The ends of a press that say nothing: the reader closed the prompt (a
+ * closed prompt may also answer what became of its passkey), it did not
+ * open yet, or the reader is no longer here. */
+const UNSAID: ReadonlySet<unknown> = new Set([
+  'cancelled',
+  'not-recognized',
+  'account-elsewhere',
+  'not-yet',
+  'not-ready',
+  'page-retired',
+  'stopped',
+])
 
 /** One press of an offer that comes with a new key. Never rejects. */
 export async function askAgain(
@@ -162,7 +185,8 @@ export async function askAgain(
       // The sign-in gives this page a new session of the same reader: what
       // they see stays in place until its figures are here.
       release = holdFigures(reader)
-      if (!(await confirm(page, me))) return NOT_ASKED
+      const ended = await confirm(page, me)
+      if (ended) return ended
       me.confirmedUntil = Date.now() + SIGN_IN_GOOD_MS
       me.mustConfirm = false
     }
@@ -180,10 +204,10 @@ export async function askAgain(
       ready(me)
     }
     return answer
-  } catch {
-    // The prompt was closed or could not open, or nothing could be read:
-    // no ask left this page.
-    return NOT_ASKED
+  } catch (error) {
+    // No ask left this page. Said, unless it is the reader's own choice: no
+    // answer came to the sign-in, or to a read the ask needs.
+    return UNSAID.has(kindOf(error)) ? NOT_ASKED : { ok: false, code: null }
   } finally {
     release()
   }

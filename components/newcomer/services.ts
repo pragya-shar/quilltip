@@ -263,8 +263,11 @@ export interface NewcomerServices extends PracticeKeyServices {
   grantWatch?(): GrantWatch
   /** Asks for the challenge of a sign-in bound to this passkey, so its
    * later tap opens the prompt at once. No prompt. The answer, where there
-   * is one: whether a tap opens it now. */
-  readySignIn?(credentialId: string): Promise<boolean> | void
+   * is one: `here`, a tap opens it now; `refused`, the server gives none
+   * now; `no-answer`, none came. */
+  readySignIn?(
+    credentialId: string
+  ): Promise<'here' | 'refused' | 'no-answer'> | void
   /** Nobody waits to tap for that sign-in any more: its challenge is not
    * renewed. */
   restSignIn?(credentialId: string): void

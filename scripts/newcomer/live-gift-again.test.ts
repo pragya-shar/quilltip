@@ -17,6 +17,9 @@ const { TESTNET, NoLocks, pages, keys, flows } = vi.hoisted(() => ({
      * avoid each time. */
     next: [] as (string | Error)[],
     avoided: [] as string[][],
+    /** The keys it holds; `broken`: it cannot be read now. */
+    held: new Set<string>(),
+    broken: false,
   },
   flows: [] as {
     options: { credentialId?: string }
@@ -53,12 +56,20 @@ vi.mock('@/lib/addMoney/keyReservation', async (original) => ({
 }))
 vi.mock('@/lib/addMoney/deviceKey', () => ({
   NoCrossTabLocksError: NoLocks,
-  deviceKeyStore: () => ({ list: async () => [], forget: async () => {} }),
+  deviceKeyStore: () => ({
+    list: async () => [],
+    forget: async () => {},
+    getByPublicKey: async (_: unknown, publicKey: string) => {
+      if (keys.broken) throw new Error('storage is busy')
+      return keys.held.has(publicKey) ? { info: { publicKey } } : null
+    },
+  }),
   deviceKeyFor: async (_: unknown, __: unknown, avoid: Set<string>) => {
     keys.avoided.push([...avoid].sort())
     const next = keys.next.shift()
     if (next === undefined) throw new Error('No key here.')
     if (typeof next !== 'string') throw next
+    keys.held.add(next)
     return { publicKey: next, extractable: false }
   },
 }))
@@ -117,6 +128,8 @@ beforeEach(() => {
   bearer = readerToken('reader-1')
   keys.next = [K1, K2, K3]
   keys.avoided = []
+  keys.held.clear()
+  keys.broken = false
   flows.length = 0
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { path, args } = JSON.parse(init.body as string) as {
@@ -193,6 +206,36 @@ describe('after an answer', () => {
     expect(keysSent()).toEqual([K1, K1])
   })
 
+  it('that was lost, its key gone from this browser since: the same offer goes with a new key', async () => {
+    const { services } = await live()
+    answers = [lost, refused('PRACTICE_REFILL_CHANGED')]
+    await services.giftAgain!(ask())
+    // A sign-out in another tab took it.
+    keys.held.delete(K1)
+    expect(await services.giftAgain!(ask())).toEqual({
+      ok: false,
+      code: 'PRACTICE_REFILL_CHANGED',
+    })
+    expect(sent.map((s) => s.args.refillFor)).toEqual(['one', 'one'])
+    expect(keysSent()).toEqual([K1, K2])
+    expect(keys.avoided).toEqual([[], [K1]])
+  })
+
+  it('that was lost, its key not readable now: nothing is sent, and the next press sends that key', async () => {
+    const { services } = await live()
+    answers = [lost, given()]
+    await services.giftAgain!(ask())
+    keys.broken = true
+    expect(await services.giftAgain!(ask())).toEqual({
+      ok: false,
+      code: 'NO_KEY_NOW',
+    })
+    expect(sent).toHaveLength(1)
+    keys.broken = false
+    expect(await services.giftAgain!(ask())).toEqual({ ok: true, ready: true })
+    expect(keysSent()).toEqual([K1, K1])
+  })
+
   it('another offer takes a key from the store again', async () => {
     const { services } = await live()
     answers = [lost, given()]
@@ -259,11 +302,15 @@ describe("the prompt's challenge", () => {
 
   it('says whether a tap opens the prompt now, and is let go when no press is drawn', async () => {
     const { services } = await live()
-    expect(await services.readySignIn!('cred')).toBe(true)
+    expect(await services.readySignIn!('cred')).toBe('here')
     bound()[0]!.hasFresh.mockReturnValue(false)
-    expect(await services.readySignIn!('cred')).toBe(false)
+    expect(await services.readySignIn!('cred')).toBe('refused')
     bound()[0]!.prepare.mockRejectedValue(new Error('offline'))
-    expect(await services.readySignIn!('cred')).toBe(false)
+    expect(await services.readySignIn!('cred')).toBe('no-answer')
+    bound()[0]!.prepare.mockRejectedValue(
+      Object.assign(new Error('busy'), { data: { code: 'BUSY' } })
+    )
+    expect(await services.readySignIn!('cred')).toBe('refused')
     expect(bound()).toHaveLength(1)
     // Never another passkey's, and never while its prompt is up.
     services.restSignIn!('other')
@@ -274,7 +321,7 @@ describe("the prompt's challenge", () => {
     services.restSignIn!('cred')
     expect(bound()[0]!.dispose).toHaveBeenCalledTimes(1)
     // The next one is made anew.
-    expect(await services.readySignIn!('cred')).toBe(true)
+    expect(await services.readySignIn!('cred')).toBe('here')
     expect(bound()).toHaveLength(2)
   })
 })

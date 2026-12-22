@@ -33,7 +33,7 @@ let calls: string[]
 let tap: boolean
 let gift: () => Promise<RefillAnswer>
 let prompt: () => Promise<{ account: string; user: string | null }>
-let ready: () => Promise<boolean>
+let ready: () => Promise<'here' | 'refused' | 'no-answer'>
 let passkey: () => Promise<string | null>
 
 const services = () =>
@@ -72,7 +72,7 @@ beforeEach(() => {
   tap = true
   gift = () => Promise.resolve({ ok: true, ready: true })
   prompt = () => Promise.resolve({ account: 'cred', user: READER })
-  ready = () => Promise.resolve(true)
+  ready = () => Promise.resolve('here')
   passkey = () => Promise.resolve('cred')
   Object.defineProperty(navigator, 'userActivation', {
     configurable: true,
@@ -140,7 +140,10 @@ describe('a press', () => {
 
   it.each([
     ['closed', () => Promise.reject(new NewcomerError('cancelled'))],
-    ['with no answer', () => Promise.reject(new NewcomerError('network'))],
+    [
+      'closed, its passkey on another device',
+      () => Promise.reject(new NewcomerError('account-elsewhere')),
+    ],
     [
       'answered for another account',
       () => Promise.resolve({ account: 'cred', user: 'reader-b' }),
@@ -166,6 +169,30 @@ describe('a press', () => {
         ready: true,
       })
       expect(calls).toEqual(['prompt cred', 'prompt cred', 'ask one'])
+    }
+  )
+
+  it.each([
+    ['the sign-in had no answer', new NewcomerError('network')],
+    ['the prompt could not be used', new NewcomerError('failed')],
+    ['a read failed', new TypeError('Failed to fetch')],
+  ])(
+    'after an approval says no answer came when %s, and asks for nothing',
+    async (_, error) => {
+      await drawn()
+      calls = []
+      prompt = () => Promise.reject(error)
+      expect(await askAgain(page, READER, offer())).toEqual({
+        ok: false,
+        code: null,
+      })
+      expect(calls).toEqual(['prompt cred'])
+      prompt = () => Promise.resolve({ account: 'cred', user: READER })
+      gift = () => Promise.reject(error)
+      expect(await askAgain(page, READER, offer())).toEqual({
+        ok: false,
+        code: null,
+      })
     }
   )
 
@@ -211,7 +238,7 @@ describe('a press that comes before the challenge', () => {
   })
 
   it('waits for it while the tap counts, and opens the prompt then', async () => {
-    let here = (_: boolean) => {}
+    let here = (_: 'here') => {}
     await drawn()
     calls = []
     ready = () => new Promise((resolve) => (here = resolve))
@@ -219,7 +246,7 @@ describe('a press that comes before the challenge', () => {
     await settle()
     expect(calls).toEqual(['prompt cred', 'challenge'])
     await vi.advanceTimersByTimeAsync(900)
-    here(true)
+    here('here')
     expect(await answer).toEqual({ ok: true, ready: true })
     expect(calls).toEqual([
       'prompt cred',
@@ -230,7 +257,7 @@ describe('a press that comes before the challenge', () => {
   })
 
   it('ends with the tap: no late prompt, and nothing asked', async () => {
-    let here = (_: boolean) => {}
+    let here = (_: 'here') => {}
     await drawn()
     calls = []
     ready = () => new Promise((resolve) => (here = resolve))
@@ -239,26 +266,32 @@ describe('a press that comes before the challenge', () => {
     tap = false
     await vi.advanceTimersByTimeAsync(100)
     expect(await answer).toEqual({ ok: false, asked: false })
-    here(true)
+    here('here')
     await vi.advanceTimersByTimeAsync(5_000)
     expect(calls).toEqual(['prompt cred', 'challenge'])
   })
 
-  it('and with the challenge refused, or no passkey named, asks for nothing', async () => {
+  it('and with the challenge refused, or no passkey named, says it cannot go now', async () => {
+    const notNow = { ok: false, code: 'PASSKEY_NOT_NOW' }
     await drawn()
     calls = []
-    ready = () => Promise.resolve(false)
-    expect(await askAgain(page, READER, offer())).toEqual({
-      ok: false,
-      asked: false,
-    })
+    ready = () => Promise.resolve('refused')
+    expect(await askAgain(page, READER, offer())).toEqual(notNow)
     resetPracticeAgain()
     passkey = () => Promise.resolve(null)
+    expect(await askAgain(page, READER, offer())).toEqual(notNow)
+    expect(calls).not.toContain('ask one')
+  })
+
+  it('and with no connection, says no answer came', async () => {
+    const none = { ok: false, code: null }
+    await drawn()
     calls = []
-    expect(await askAgain(page, READER, offer())).toEqual({
-      ok: false,
-      asked: false,
-    })
+    ready = () => Promise.resolve('no-answer')
+    expect(await askAgain(page, READER, offer())).toEqual(none)
+    resetPracticeAgain()
+    passkey = () => Promise.reject(new TypeError('Failed to fetch'))
+    expect(await askAgain(page, READER, offer())).toEqual(none)
     expect(calls).not.toContain('ask one')
   })
 })
