@@ -12,7 +12,12 @@ import {
   writeConsent,
   type AnalyticsConsent as Consent,
 } from '@/lib/analytics/consent'
-import { isNotFoundDocument } from '@/lib/analytics/pageState'
+import {
+  areVitalsDisabledForPageLoad,
+  disableVitalsForPageLoad,
+  isNotFoundDocument,
+  observeRouteForVitals,
+} from '@/lib/analytics/pageState'
 import { safeAnalyticsPath } from '@/lib/analytics/paths'
 import { activateAnalytics, track } from '@/lib/analytics/track'
 import './shellAnalytics.css'
@@ -51,13 +56,23 @@ export function ShellAnalyticsConsent() {
     setConsent(readConsent())
     const onChange = () => setConsent(readConsent())
     window.addEventListener(CONSENT_EVENT, onChange)
-    return () => window.removeEventListener(CONSENT_EVENT, onChange)
+    return () => {
+      window.removeEventListener(CONSENT_EVENT, onChange)
+      // Mark page-load vitals disabled on unmount in case the visitor moves to
+      // an excluded page outside this shell and later returns in the same load.
+      disableVitalsForPageLoad()
+    }
   }, [])
 
-  // Clear the one-time confirmation line and re-check not-found state on route change.
+  // Clear the one-time confirmation line, re-check not-found state, and record
+  // the route against this page load's initial page kind regardless of consent
+  // so leaving that kind (excluded, not-found, or another public kind) stops
+  // page-speed reporting for the rest of this page load.
   useEffect(() => {
     setJustChose(null)
-    setNotFound(isNotFoundDocument())
+    const isNotFound = isNotFoundDocument()
+    setNotFound(isNotFound)
+    observeRouteForVitals(pathname, isNotFound)
   }, [pathname])
 
   // Move focus to the confirmation line immediately after a choice so focus is
@@ -74,7 +89,12 @@ export function ShellAnalyticsConsent() {
   const canPromptHere = isPublicPath && safeRoutePath !== '/privacy'
 
   useEffect(() => {
-    if (consent === 'granted' && isPublicPath && !isNotFoundDocument()) {
+    if (
+      consent === 'granted' &&
+      isPublicPath &&
+      !isNotFoundDocument() &&
+      !areVitalsDisabledForPageLoad()
+    ) {
       setVitalsMounted(true)
     }
   }, [consent, isPublicPath])
@@ -85,6 +105,7 @@ export function ShellAnalyticsConsent() {
       return
     }
     if (isNotFoundDocument()) {
+      disableVitalsForPageLoad()
       setNotFound(true)
       lastTrackedPathname.current = null
       return

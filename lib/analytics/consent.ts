@@ -1,6 +1,8 @@
 // Consent for optional product analytics, stored only in this browser.
 // Nothing is recorded, and no identifier exists, until a visitor allows it.
 
+import { disableVitalsForPageLoad } from './pageState'
+
 export type AnalyticsConsent = 'granted' | 'denied'
 
 const CONSENT_KEY = 'quilltip.analytics-consent'
@@ -40,11 +42,15 @@ export function clearAnalyticsId() {
 export function readConsent(): AnalyticsConsent | null {
   if (browserOptsOut()) {
     clearAnalyticsId()
+    disableVitalsForPageLoad()
     return 'denied'
   }
   try {
     const value = window.localStorage.getItem(CONSENT_KEY)
-    if (value === 'denied') clearAnalyticsId()
+    if (value === 'denied') {
+      clearAnalyticsId()
+      disableVitalsForPageLoad()
+    }
     return value === 'granted' || value === 'denied' ? value : null
   } catch {
     return null
@@ -57,6 +63,7 @@ export function readConsent(): AnalyticsConsent | null {
  */
 export function writeConsent(value: AnalyticsConsent): boolean {
   const effective: AnalyticsConsent = browserOptsOut() ? 'denied' : value
+  if (effective === 'denied') disableVitalsForPageLoad()
   let saved = false
   try {
     window.localStorage.setItem(CONSENT_KEY, effective)

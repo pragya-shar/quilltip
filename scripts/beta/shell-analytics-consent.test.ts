@@ -499,100 +499,455 @@ test('storage blocked shows the blocked notice on Allow and No thanks, sends not
   }
 })
 
-test('WebVitalsReporter registers once per page load across page changes, excluded detours, and consent toggles', async () => {
-  const ShellAnalyticsConsent = await renderShellConsent()
-  await act(async () => button('Allow').click())
-  await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
-    timeout: 5000,
-  })
-  await settle()
+test('WebVitalsReporter keeps a stable callback on article-to-article navigation and keeps first value only for a repeated metric id', async () => {
+  const navSpy = vi
+    .spyOn(performance, 'getEntriesByType')
+    .mockImplementation((type: string) =>
+      type === 'navigation'
+        ? ([
+            {
+              name: 'https://quilltip.test/ada_lovelace/notes-on-the-analytical-engine',
+            },
+          ] as unknown as PerformanceEntryList)
+        : []
+    )
 
-  const vitalsBeforeNav = sent.filter((e) => e.event === 'web_vital').length
-  expect(vitalsBeforeNav).toBe(1)
-  expect(receivedVitalsCallbacks).toHaveLength(1)
+  try {
+    const ShellAnalyticsConsent = await renderShellConsent()
+    await act(async () => button('Allow').click())
+    await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+      timeout: 5000,
+    })
+    await settle()
 
-  // Move to a second article (same page kind): ShellAnalyticsConsent re-renders,
-  // but useReportWebVitals receives the exact same function reference and stays
-  // mounted so it does not re-run its effect or duplicate web_vital.
-  currentPathname = '/grace_hopper/compiler-notes'
-  window.history.pushState(null, '', '/grace_hopper/compiler-notes')
-  await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
-  await settle()
+    expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+    expect(receivedVitalsCallbacks).toHaveLength(1)
 
-  expect(receivedVitalsCallbacks.length).toBeGreaterThanOrEqual(2)
-  expect(
-    Object.is(receivedVitalsCallbacks[0], receivedVitalsCallbacks[1])
-  ).toBe(true)
-  expect(reporterMounts).toHaveBeenCalledTimes(1)
-  expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
-    vitalsBeforeNav
-  )
-  expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(2)
+    // Move to a second article (same page kind, never touched an excluded route):
+    // callback identity stays identical, reporter stays mounted once, buffered
+    // LCP is not resent, and a new INP still reports.
+    currentPathname = '/grace_hopper/compiler-notes'
+    window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+    await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+    await settle()
 
-  // Detour to an excluded page (/contact#volunteer) and return to an article:
-  // the reporter stays mounted (no double registration on return), and any
-  // vital firing on the excluded page is dropped.
-  currentPathname = '/contact'
-  window.history.pushState(null, '', '/contact#volunteer')
-  await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
-  await settle()
+    expect(receivedVitalsCallbacks.length).toBeGreaterThanOrEqual(2)
+    expect(
+      Object.is(receivedVitalsCallbacks[0], receivedVitalsCallbacks[1])
+    ).toBe(true)
+    expect(reporterMounts).toHaveBeenCalledTimes(1)
+    expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+    expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(2)
 
-  receivedVitalsCallbacks[0]!({
-    id: 'v4-cls-contact',
-    name: 'CLS',
-    value: 0.02,
-    rating: 'good',
-  })
-  expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
-    vitalsBeforeNav
-  )
+    receivedVitalsCallbacks[0]!({
+      id: 'v4-inp-article',
+      name: 'INP',
+      value: 120,
+      rating: 'good',
+    })
+    // Repeated metric id with a larger value keeps the first value only.
+    receivedVitalsCallbacks[0]!({
+      id: 'v4-inp-article',
+      name: 'INP',
+      value: 620,
+      rating: 'poor',
+    })
+    const vitals = sent.filter((e) => e.event === 'web_vital')
+    expect(vitals).toHaveLength(2)
+    expect(vitals[1]?.properties).toMatchObject({
+      metric: 'INP',
+      rating: 'good',
+    })
+  } finally {
+    navSpy.mockRestore()
+  }
+})
 
-  currentPathname = '/ada_lovelace/second-essay'
-  window.history.pushState(null, '', '/ada_lovelace/second-essay')
-  await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
-  await settle()
-  expect(reporterMounts).toHaveBeenCalledTimes(1)
+test('page-speed values are dropped for the rest of a page load after leaving the initial page kind, shell unmount, or denial while page views continue and a full load clears the mark', async () => {
+  // 1 & 2 (with consent granted first): article -> /pocket or /contact#volunteer
+  // -> article, then a late INP/CLS arrives on the second article: page view
+  // continues, reporter stays at 1 mount, and the late vital is dropped.
+  for (const [detourPath, detourUrl] of [
+    ['/pocket', '/pocket'],
+    ['/contact', '/contact#volunteer'],
+  ] as const) {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.replaceState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine'
+    )
 
-  // Revoke consent and re-grant: the reporter still does not register a second
-  // time, vitals while revoked are dropped, a fresh metric after re-grant is
-  // sent once, and a repeated metric id is deduplicated.
-  const { writeConsent } = await import('../../lib/analytics/consent')
-  await act(async () => {
-    writeConsent('denied')
-  })
-  await settle()
+    try {
+      const ShellAnalyticsConsent = await renderShellConsent()
+      await act(async () => button('Allow').click())
+      await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+        timeout: 5000,
+      })
+      await settle()
+      expect(
+        sent.filter((e) => e.event === 'web_vital'),
+        detourUrl
+      ).toHaveLength(1)
 
-  receivedVitalsCallbacks[0]!({
-    id: 'v4-inp-revoked',
-    name: 'INP',
-    value: 120,
-    rating: 'good',
-  })
-  expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
-    vitalsBeforeNav
-  )
+      // Move to excluded route.
+      currentPathname = detourPath
+      window.history.pushState(null, '', detourUrl)
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
 
-  await act(async () => {
-    writeConsent('granted')
-  })
-  await settle()
-  expect(reporterMounts).toHaveBeenCalledTimes(1)
+      // Return to a public article: page view is counted, reporter does not
+      // remount, and any late INP or CLS arriving on the second article is dropped.
+      currentPathname = '/grace_hopper/compiler-notes'
+      window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
 
-  receivedVitalsCallbacks[0]!({
-    id: 'v4-inp-fresh',
-    name: 'INP',
-    value: 120,
-    rating: 'good',
-  })
-  receivedVitalsCallbacks[0]!({
-    id: 'v4-inp-fresh',
-    name: 'INP',
-    value: 120,
-    rating: 'good',
-  })
-  expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
-    vitalsBeforeNav + 1
-  )
+      expect(reporterMounts, detourUrl).toHaveBeenCalledTimes(1)
+      expect(
+        sent.filter((e) => e.event === '$pageview'),
+        detourUrl
+      ).toHaveLength(2)
+
+      receivedVitalsCallbacks[0]!({
+        id: `v4-inp-after-${detourPath}`,
+        name: 'INP',
+        value: 280,
+        rating: 'needs-improvement',
+      })
+      receivedVitalsCallbacks[0]!({
+        id: `v4-cls-after-${detourPath}`,
+        name: 'CLS',
+        value: 0.14,
+        rating: 'needs-improvement',
+      })
+      expect(
+        sent.filter((e) => e.event === 'web_vital'),
+        detourUrl
+      ).toHaveLength(1)
+    } finally {
+      await unmountMounted()
+    }
+  }
+
+  // 3 (before any choice made): article -> /contact -> article, and only then
+  // Allow: page view is sent, but no page-speed value (buffered or late) is sent.
+  {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.replaceState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine'
+    )
+
+    try {
+      const ShellAnalyticsConsent = await renderShellConsent()
+      await settle()
+
+      currentPathname = '/contact'
+      window.history.pushState(null, '', '/contact#volunteer')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      currentPathname = '/grace_hopper/compiler-notes'
+      window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      await act(async () => button('Allow').click())
+      await settle()
+
+      expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(1)
+      expect(reporterMounts).not.toHaveBeenCalled()
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(0)
+    } finally {
+      await unmountMounted()
+    }
+  }
+
+  // 4 (cross-kind public detour): article -> Today (`/`) -> article drops all
+  // later page-speed values while page views continue on Today and the article.
+  {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.replaceState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine'
+    )
+
+    try {
+      const ShellAnalyticsConsent = await renderShellConsent()
+      await act(async () => button('Allow').click())
+      await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+        timeout: 5000,
+      })
+      await settle()
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+
+      currentPathname = '/'
+      window.history.pushState(null, '', '/')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      currentPathname = '/grace_hopper/compiler-notes'
+      window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(3)
+      receivedVitalsCallbacks[0]!({
+        id: 'v4-cls-after-today',
+        name: 'CLS',
+        value: 0.08,
+        rating: 'good',
+      })
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+    } finally {
+      await unmountMounted()
+    }
+  }
+
+  // 5 (not-found detour): article -> not-found page -> article drops all later
+  // page-speed values while page views resume on the second article.
+  {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.replaceState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine'
+    )
+
+    const notFoundMarker = document.createElement('div')
+    notFoundMarker.setAttribute('data-not-found', '')
+    try {
+      const ShellAnalyticsConsent = await renderShellConsent()
+      await act(async () => button('Allow').click())
+      await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+        timeout: 5000,
+      })
+      await settle()
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+
+      document.body.append(notFoundMarker)
+      currentPathname = '/nosuchwriter/nosucharticle'
+      window.history.pushState(null, '', '/nosuchwriter/nosucharticle')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      notFoundMarker.remove()
+      currentPathname = '/grace_hopper/compiler-notes'
+      window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(2)
+      receivedVitalsCallbacks[0]!({
+        id: 'v4-inp-after-not-found',
+        name: 'INP',
+        value: 210,
+        rating: 'needs-improvement',
+      })
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+    } finally {
+      notFoundMarker.remove()
+      await unmountMounted()
+    }
+  }
+
+  // 6 (early route change before hydration): initial load on Today (`/`),
+  // already navigated to an article before ShellAnalyticsConsent mounts:
+  // page view sends, no page-speed value sends.
+  {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/grace_hopper/compiler-notes'
+    window.history.replaceState(null, '', '/grace_hopper/compiler-notes')
+    const navSpy = vi
+      .spyOn(performance, 'getEntriesByType')
+      .mockImplementation((type: string) =>
+        type === 'navigation'
+          ? ([
+              { name: 'https://quilltip.test/' },
+            ] as unknown as PerformanceEntryList)
+          : []
+      )
+
+    try {
+      await renderShellConsent()
+      await act(async () => button('Allow').click())
+      await settle()
+
+      expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(1)
+      expect(reporterMounts).not.toHaveBeenCalled()
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(0)
+    } finally {
+      navSpy.mockRestore()
+      await unmountMounted()
+    }
+  }
+
+  // 7 (shell unmount in between): leaving the app shell and returning in the
+  // same page load without a full reload drops later vitals while page views
+  // continue; a subsequent full load clears the mark.
+  {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.replaceState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine'
+    )
+
+    try {
+      const ShellAnalyticsConsent = await renderShellConsent()
+      await act(async () => button('Allow').click())
+      await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+        timeout: 5000,
+      })
+      await settle()
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+
+      // Unmount ShellAnalyticsConsent (simulating leaving the app shell).
+      await unmountMounted()
+
+      // Remount the same module instance in the same page load on another article.
+      currentPathname = '/grace_hopper/compiler-notes'
+      window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+      container = document.createElement('div')
+      document.body.append(container)
+      root = createRoot(container)
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      // Page view continues; reporter does not remount; late INP is dropped.
+      expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(2)
+      expect(reporterMounts).toHaveBeenCalledTimes(1)
+      receivedVitalsCallbacks[0]!({
+        id: 'v4-inp-after-unmount',
+        name: 'INP',
+        value: 310,
+        rating: 'needs-improvement',
+      })
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+    } finally {
+      await unmountMounted()
+    }
+
+    // Full page load (fresh module graph) clears the page-load mark so vitals
+    // resume on the next full load with consent still granted.
+    sent.length = 0
+    reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterMounts.mockClear()
+    currentPathname = '/grace_hopper/compiler-notes'
+    window.history.replaceState(null, '', '/grace_hopper/compiler-notes')
+    try {
+      await renderShellConsent()
+      await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+        timeout: 5000,
+      })
+      await settle()
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+    } finally {
+      await unmountMounted()
+    }
+  }
+
+  // 8 (Allow -> No thanks -> Allow within the same page load): drops all later
+  // vitals while page views resume after re-grant.
+  {
+    sent.length = 0
+    sentRequests.length = 0
+    reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.replaceState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine'
+    )
+
+    try {
+      const ShellAnalyticsConsent = await renderShellConsent()
+      await act(async () => button('Allow').click())
+      await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+        timeout: 5000,
+      })
+      await settle()
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+
+      const { writeConsent } = await import('../../lib/analytics/consent')
+      await act(async () => {
+        writeConsent('denied')
+      })
+      await settle()
+
+      receivedVitalsCallbacks[0]!({
+        id: 'v4-inp-while-denied',
+        name: 'INP',
+        value: 190,
+        rating: 'good',
+      })
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+
+      await act(async () => {
+        writeConsent('granted')
+      })
+      currentPathname = '/grace_hopper/compiler-notes'
+      window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+
+      // Page view resumes on the next article, reporter stays at 1 mount, and
+      // any later INP in this page load is dropped.
+      expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(2)
+      expect(reporterMounts).toHaveBeenCalledTimes(1)
+      receivedVitalsCallbacks[0]!({
+        id: 'v4-inp-after-reallow',
+        name: 'INP',
+        value: 240,
+        rating: 'needs-improvement',
+      })
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(1)
+    } finally {
+      await unmountMounted()
+    }
+  }
 })
 
 test('buffered web_vital is dropped after an excluded first load OR a cross-kind public navigation, and kept on same-kind loads', async () => {
@@ -629,10 +984,22 @@ test('buffered web_vital is dropped after an excluded first load OR a cross-kind
     try {
       await renderShellConsent()
       await act(async () => button('Allow').click())
-      await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
-        timeout: 5000,
-      })
+      if (expectVital) {
+        await vi.waitFor(
+          () => expect(reporterMounts).toHaveBeenCalledTimes(1),
+          {
+            timeout: 5000,
+          }
+        )
+      }
       await settle()
+
+      if (!expectVital) {
+        expect(
+          reporterMounts,
+          `${initialUrl} -> ${currentPath}`
+        ).not.toHaveBeenCalled()
+      }
 
       expect(
         sent.filter((e) => e.event === '$pageview'),

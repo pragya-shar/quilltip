@@ -3,8 +3,9 @@
 import { useReportWebVitals } from 'next/web-vitals'
 import { readConsent } from '@/lib/analytics/consent'
 import {
-  initialDocumentPathname,
+  areVitalsDisabledForPageLoad,
   isNotFoundDocument,
+  observeRouteForVitals,
 } from '@/lib/analytics/pageState'
 import { safeAnalyticsPath } from '@/lib/analytics/paths'
 import { track } from '@/lib/analytics/track'
@@ -15,6 +16,11 @@ import {
 
 type ReportedMetricWithId = ReportedMetric & { id?: string }
 
+// Keeps only the first report for each metric id, so a later, larger CLS or
+// INP update with the same id (for example after a hidden tab) is lost on
+// purpose. Each useReportWebVitals registration creates fresh ids, so the
+// single mount in ShellAnalyticsConsent prevents duplicate registrations; this
+// set only deduplicates repeated emissions for one metric id.
 const seenMetricIds = new Set<string>()
 
 // Module-scope callback so Next.js's `useReportWebVitals` effect receives a
@@ -22,20 +28,15 @@ const seenMetricIds = new Set<string>()
 // observers on in-app page changes.
 function reportWebVital(metric: ReportedMetricWithId) {
   if (readConsent() !== 'granted') return
-  if (isNotFoundDocument()) return
+  // Next.js 16.4.6 registers CLS/LCP/INP/FCP with `reportSoftNavs: true`, and
+  // INP/CLS span the whole life of a page load. Drop every value once the
+  // page load has left its initial public page kind, visited an excluded or
+  // not-found route, unmounted the shell consent boundary, or denied consent;
+  // this can also drop valid cross-kind soft-nav values on purpose.
+  observeRouteForVitals(window.location.pathname, isNotFoundDocument())
+  if (areVitalsDisabledForPageLoad()) return
   const safePath = safeAnalyticsPath(window.location.pathname)
   if (!safePath) return
-  const initialPath = initialDocumentPathname()
-  if (initialPath !== null) {
-    const safeInitial = safeAnalyticsPath(initialPath)
-    // Next.js 16.4.6 registers CLS/LCP/INP/FCP with `reportSoftNavs: true`, so
-    // browsers with soft-navigation support can report in-app page changes too.
-    // Because a metric does not carry which route produced it, we still drop
-    // values when the initial document load was excluded or a different page
-    // kind than the current route; this can also drop valid cross-kind values,
-    // prioritizing exclusion and attribution accuracy over volume.
-    if (!safeInitial || safeInitial !== safePath) return
-  }
   if (typeof metric.id === 'string' && metric.id) {
     if (seenMetricIds.has(metric.id)) return
     seenMetricIds.add(metric.id)
