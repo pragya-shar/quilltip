@@ -1291,13 +1291,14 @@ test('choosing an amount in the docked tip bar moves neither the page nor the ba
   page,
 }) => {
   await page.goto('/reading')
+  const dock = page.locator('.qt-dock')
+  await expect(dock).toBeVisible()
   await lengthen(page)
   await page.evaluate(() => window.scrollTo(0, 900))
   await page.waitForTimeout(200)
   const at = () => page.evaluate(() => Math.round(window.scrollY))
   const start = await at()
   expect(start).toBeGreaterThan(0)
-  const dock = page.locator('.qt-dock')
   const before = await dock.boundingBox()
   // Raw input at the control's centre: Playwright's own scroll before a
   // press moves a page under a sticky dock, and that is not the product's.
