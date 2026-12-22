@@ -82,6 +82,7 @@ import {
   nextRun,
   settleAfterAcceptMs,
 } from '../../convex/lib/chain/settleSchedule'
+import { WITHDRAW_DELAY_LEDGERS } from '../../convex/lib/chain/tipAlerts'
 import crons from '../../convex/crons'
 import { createBackendRpcClient } from '../../convex/lib/chain/rpc'
 import {
@@ -2588,6 +2589,60 @@ describe('the price of a settlement', () => {
     const settled = depsFor(t, fake)
     expect(await runSettlementCycle(settled)).toMatchObject({ submitted: 2 })
     expect(codes(settled)).not.toContain('TAB_SETTLER_TIP_AT_RISK')
+  })
+
+  /** The health answer an operator's hourly check reads. */
+  const needsPerson = async (t: T) =>
+    (await t.query(api.chain.config.getChainConfig, { health: true }))
+      .needsAttention
+  /** The ledger and the clock go on together; one fallback run each time. */
+  async function runAfter(t: T, fake: FakeTab, minutes: number) {
+    vi.advanceTimersByTime(minutes * 60_000)
+    fake.ledger += minutes * 12
+    fake.closeTime += minutes * 60
+    const deps = depsFor(t, fake, { returnParked: true })
+    await runSettlementCycle(deps)
+    return codes(deps)
+  }
+
+  it('a tip at risk reaches the health answer, until it is paid', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, { accountStatus: 'CLOSING' })
+    await run(t, (ctx) =>
+      ctx.db.patch(pair.accountId, {
+        withdrawUnlockLedger: LEDGER + WITHDRAW_DELAY_LEDGERS,
+      })
+    )
+    fake.costs.set(pair.writer, SETTLE_FEE_LAST * BigInt(2))
+    // The settler says so at once; the answer gives it 15 minutes.
+    expect(await runAfter(t, fake, 0)).toContain('TAB_SETTLER_TIP_AT_RISK')
+    expect(await needsPerson(t)).toBe(false)
+    expect(await runAfter(t, fake, 15)).toContain('TAB_SETTLER_TIP_AT_RISK')
+    expect(await needsPerson(t)).toBe(true)
+    fake.costs.clear()
+    await runAfter(t, fake, 1)
+    expect(await paidOf(t, pair)).toBe(pair.cumulative.toString())
+    expect(await needsPerson(t)).toBe(false)
+  })
+
+  it('a pair set aside reaches the health answer, until it is paid', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, { ageMs: OLD })
+    fake.notAccepted.add(pair.writer)
+    await runAfter(t, fake, 0)
+    expect(await voucher(t, pair.voucherId)).toMatchObject({
+      settleQueue: 'blocked',
+    })
+    expect(await needsPerson(t)).toBe(true)
+    // Tried again and skipped again.
+    await runAfter(t, fake, 61)
+    expect(await needsPerson(t)).toBe(true)
+    fake.notAccepted.clear()
+    await runAfter(t, fake, 61)
+    expect(await paidOf(t, pair)).toBe(pair.cumulative.toString())
+    expect(await needsPerson(t)).toBe(false)
   })
 
   it('a pair that can wait is never called a tip at risk', async () => {

@@ -262,11 +262,14 @@ needs no secret. It fails when:
   `tacit-salmon-216`, or does not name the head of `main` more than 30 minutes
   after that commit, or answers `tabReady: false` (tab tips cannot be
   offered; an unknown `null` passes);
-- `GET /api/health` reports `needsAttention: true` for a parked or overdue
-  testnet add awaiting review. Acknowledged checks stay open and listed.
-  A new conflict or park reason raises the alert again.
-  Check `windowCounts:funding` and follow
+- `GET /api/health` reports `needsAttention: true`, for one of two causes.
+  Check both `windowCounts:funding` and `windowCounts:tips`.
+  A parked or overdue testnet add awaits review: follow
   [Review a checked add](operations/chain-runbook.md#review-a-checked-add).
+  Acknowledged checks stay open and listed. A new conflict or park reason
+  raises the alert again.
+  An accepted tip is at risk or was set aside: follow
+  [Tips that need a person](operations/chain-runbook.md#tips-that-need-a-person).
   A failed or capped read can return `null`. Check the private lists even
   after a passing run, since a closed receipt can still have a fee dispute.
 - once the site serves the head of `main`, `GET /api/practice/first` fails
