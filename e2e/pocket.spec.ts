@@ -4395,6 +4395,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       release: () => void
       serverOn: () => void
       linkOther: () => void
+      signIn: (auth: 'signed-in' | 'loading' | 'signed-out') => void
     }
   }
 
@@ -4670,6 +4671,95 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
         'Nothing is ready to withdraw to this wallet'
       )
     })
+
+  const signIn = (page: Page, auth: 'signed-in' | 'loading' | 'signed-out') =>
+    page.evaluate(
+      (auth) => (window as unknown as ClaimWindow).__claim.signIn(auth),
+      auth
+    )
+  /** No amount and no wallet of the writer who was here, one live message,
+   * no word broken. */
+  async function namesNothing(page: Page) {
+    await expect(flowOf(page)).not.toContainText(/XLM|\$|GABC|WXYZ/)
+    await expect(said(page)).toHaveCount(1)
+    expect(await brokenWords(flowOf(page))).toEqual([])
+  }
+
+  test('signed out at the review: no amount and no wallet, a way to sign in, and a new review after it', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    await signIn(page, 'signed-out')
+    await expect(said(page)).toHaveText(
+      'You are signed out, so nothing was sent. Sign in, then start again.'
+    )
+    await namesNothing(page)
+    await expect(
+      flowOf(page).getByRole('link', { name: 'Sign in' })
+    ).toHaveAttribute('href', /signin|sign-in|login/)
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    await namesNothing(page)
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = ''
+    })
+    await signIn(page, 'signed-in')
+    await expect(
+      sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    ).toBeVisible()
+    await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
+    expect(await log(page)).toMatchObject({ signed: 0, sent: 0, prepared: 2 })
+  })
+
+  test('the sign-in is checked while the wallet is open: what it approves is not sent, and no sign-out is said', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    await next(page, 'slow')
+    await withdraw(page)
+    await expect(flowOf(page)).toContainText('Open your wallet.')
+    await signIn(page, 'loading')
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await namesNothing(page)
+    await expect
+      .poll(async () => (await log(page)).signed, { timeout: 8000 })
+      .toBe(1)
+    await page.waitForTimeout(500)
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await namesNothing(page)
+    await signIn(page, 'signed-in')
+    await expect(
+      sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    ).toBeVisible()
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
+    expect(await note(page)).toBeNull()
+  })
+
+  test('signed out after the send: nothing of it is said, and the writer who comes back finds it withdrawn', async ({
+    page,
+  }) => {
+    await review(page, '&claim-connected')
+    await next(page, 'hold')
+    await withdraw(page)
+    await expect.poll(async () => (await log(page)).sent).toBe(1)
+    await signIn(page, 'signed-out')
+    await expect(said(page)).toHaveText(
+      'Sign in to see where this withdrawal stands.'
+    )
+    await namesNothing(page)
+    await page.evaluate(() =>
+      (window as unknown as ClaimWindow).__claim.release()
+    )
+    await page.waitForTimeout(1500)
+    await expect(said(page)).toHaveText(
+      'Sign in to see where this withdrawal stands.'
+    )
+    await namesNothing(page)
+    await signIn(page, 'signed-in')
+    await expect(flowOf(page).getByRole('status')).toContainText('Withdrawn.')
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 1 })
+  })
 
   test('Quilltip’s own withdrawal coming on while the wallet is open drops the signed claim', async ({
     page,

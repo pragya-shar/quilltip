@@ -432,7 +432,12 @@ const reading: BalanceReading = {
         ? 'loading'
         : 'unavailable',
 }
-const useFakeBalance = () => reading
+const useFakeBalance = (): BalanceReading => {
+  const auth = withdrawals.useSignIn()
+  return auth === 'signed-in'
+    ? reading
+    : { auth, available: null, status: 'unavailable' }
+}
 
 const pages: Record<string, () => React.ReactNode> = {
   '/': () => <TodayStandIn />,
