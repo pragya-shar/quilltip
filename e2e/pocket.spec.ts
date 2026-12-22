@@ -2112,7 +2112,11 @@ test.describe('starting the withdrawal of an open balance', () => {
     await settledPress(startButton(sheet))
     await expect(status(sheet)).toContainText('Withdrawal started.')
     await settledPress(sheet.getByRole('button', { name: 'Done' }))
-    await expect(root(page).getByText('Comes back to you')).toBeVisible()
+    // Not all of the figure comes back, so the label never says it does.
+    await expect(
+      root(page).getByText('In your balance', { exact: true })
+    ).toBeVisible()
+    await expect(root(page).getByText('Comes back to you')).toHaveCount(0)
     await expect(root(page)).toContainText(
       /Includes \$\d+\.\d\d of practice money\. It stays in your balance\./
     )
@@ -3176,11 +3180,13 @@ test.describe('starting the withdrawal of an open balance', () => {
           await page.goto(at('&connected'))
           // Each width a fresh balance: this tab forgets the last one's note.
           await page.evaluate(() => sessionStorage.clear())
-          // A start with no answer: the time-out, then the note outside.
+          // A start with no answer and a balance that does not show it yet:
+          // the time-out, then the note outside.
           const sheet = await openSheet(page, '&connected')
           if (wideFont) await setInAWideFont(page)
           await page.evaluate(() => {
             window.__chain.pollUnanswered = true
+            window.__chain.withhold = true
           })
           await settledPress(startButton(sheet))
           await expect(
