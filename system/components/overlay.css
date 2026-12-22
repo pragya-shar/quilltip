@@ -170,9 +170,10 @@
   .qt-modal__title {
     border-radius: var(--qt-radius-tag);
     font-family: var(--qt-font-read);
-    /* In large text on a phone, at most an eighth of the width, and never
-     * under 1.25 times the body text. */
-    font-size: max(var(--qt-text-ui) * 1.25, min(var(--qt-text-title), 12.5vw));
+    /* In large text on a phone, and on a page zoomed to 188 px wide, at
+     * most 10.5% of the width ("Withdraw" stays whole in Literata and its
+     * fallbacks), and never under 1.25 times the body text. */
+    font-size: max(var(--qt-text-ui) * 1.25, min(var(--qt-text-title), 10.5vw));
     line-height: var(--qt-lh-title);
     font-weight: var(--qt-weight-title);
   }
@@ -240,7 +241,7 @@
     padding: 0 min(var(--qt-space-6), max(7.5vw, 24px));
   }
   .qt-modal[data-kind='dialog'] .qt-modal__title {
-    font-size: max(var(--qt-text-ui) * 1.25, min(1.375rem, 12.5vw));
+    font-size: max(var(--qt-text-ui) * 1.25, min(1.375rem, 10.5vw));
   }
   .qt-modal[data-kind='dialog'] .qt-modal__actions {
     padding: var(--qt-space-6) min(var(--qt-space-6), max(7.5vw, 24px));

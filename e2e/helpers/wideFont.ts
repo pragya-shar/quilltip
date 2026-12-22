@@ -139,6 +139,31 @@ export const unreadableWords = (part: Locator) =>
   )
 
 /**
+ * The views a sheet's head must hold in: a phone at 200% text, 320 to 390
+ * wide, then Safari's Page Zoom at 200% on an iPhone 17 (201 by 357) and an
+ * iPhone SE (188 by 277), where the text keeps its 100% size.
+ */
+export const SHEET_HEAD_VIEWS = [
+  { width: 320, height: 844, text: 200 },
+  { width: 360, height: 844, text: 200 },
+  { width: 375, height: 844, text: 200 },
+  { width: 390, height: 844, text: 200 },
+  { width: 201, height: 357, text: 100 },
+  { width: 188, height: 277, text: 100 },
+] as const
+
+/** Sets the browser's text size and the view, for one of SHEET_HEAD_VIEWS. */
+export const showSheetHeadView = async (
+  page: Page,
+  { width, height, text }: (typeof SHEET_HEAD_VIEWS)[number]
+) => {
+  await page.evaluate((text) => {
+    document.documentElement.style.fontSize = `${text}%`
+  }, text)
+  await page.setViewportSize({ width, height })
+}
+
+/**
  * What keeps an open sheet's head from reading whole: a word of its title
  * broken or cut, then a close button under 44 px, out of its corner, or over
  * a word of the title.

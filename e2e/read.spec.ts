@@ -12,7 +12,13 @@ import {
   PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '../lib/payments/pricePause'
-import { FONTS, setInAWideFont, sheetHeadFaults } from './helpers/wideFont'
+import {
+  FONTS,
+  setInAWideFont,
+  SHEET_HEAD_VIEWS,
+  sheetHeadFaults,
+  showSheetHeadView,
+} from './helpers/wideFont'
 import {
   UNAVAILABLE_DETAIL,
   unavailableHeading,
@@ -1327,7 +1333,7 @@ test('signed out, the tip opens sign-in with the intent and sends nothing', asyn
 })
 
 for (const [font, wideFont] of FONTS)
-  test(`at 200% text in ${font} the sign-in sheet over an article keeps each word of its title whole beside the close button at 320, 360, 375 and 390`, async ({
+  test(`in ${font} the sign-in sheet over an article keeps each word of its title whole beside the close button, at 200% text from 320 to 390 and at 200% Page Zoom (201 and 188)`, async ({
     page,
   }) => {
     test.skip(
@@ -1345,12 +1351,17 @@ for (const [font, wideFont] of FONTS)
     const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
     await expect(sheet).toBeVisible()
     if (wideFont) await setInAWideFont(page)
-    for (const width of [320, 360, 375, 390]) {
-      await page.setViewportSize({ width, height: 844 })
+    for (const view of SHEET_HEAD_VIEWS) {
+      await showSheetHeadView(page, view)
       await sheet.evaluate((el) =>
         Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
       )
-      expect.soft(await sheetHeadFaults(sheet), `at ${width}`).toEqual([])
+      expect
+        .soft(
+          await sheetHeadFaults(sheet),
+          `at ${view.width}, ${view.text}% text`
+        )
+        .toEqual([])
     }
   })
 
