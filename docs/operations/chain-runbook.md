@@ -309,21 +309,46 @@ and reads the contract ID from the
 `--contract-id C…` for a contract that is not in the record. It reads public
 ledger entries on testnet only, needs no key and sends no transaction.
 
-| Exit | Last line      | Meaning                                                                                                   |
+| Exit | Output         | Meaning                                                                                                   |
 | ---: | -------------- | --------------------------------------------------------------------------------------------------------- |
 |    0 | `IDENTICAL`    | The installed bytes are those of the build.                                                               |
 |    1 | `OTHER BUILD`  | The code is the same, but the build metadata, such as the commit, is not.                                 |
 |    1 | `DIFFERENT`    | The code differs. The lines above it name each function, type, event or error group that differs, if any. |
+|    1 | `NOT READY`    | With `--for`: the installed contract lacks a function of the feature, or has it with another signature.   |
 |    2 | `NOT COMPARED` | The build does not match the committed clients, or the network gave no usable answer. No conclusion.      |
+|    2 | `Usage`        | An argument is missing or not valid. Nothing was read.                                                    |
 
-Turn on a feature that needs new contract code only after exit 0. `DIFFERENT`
-with the line `interface: the same …` is normal while `main` is ahead of
-testnet: a dependency update alone changes the bytes. A function that is
-`only in the build` fails when the client calls it on testnet.
+Exit 0 without `--for` does not show that the installed code is new enough. An
+old build, its clients and the old contract match each other too. Matching
+clients also do not prove which commit a build came from: compare the SHA-256
+and the commit in the `build` line with those of the reviewed artifact.
+
+`DIFFERENT` with the line `interface: the same …` is normal while `main` is
+ahead of testnet: a dependency update alone changes the bytes. A function that
+is `only in the build` fails when the client calls it on testnet.
 
 The comparison covers the code only. It says nothing about roles, the token,
 limits, balances, stored history or whether the indexer reads the events of the
 new code. Check those separately.
+
+### Before checked funding
+
+Keep `CHECKED_TAB_FUNDING` absent until all of these are true:
+
+1. The command exits 0 for the feature. It then has found the reviewed
+   `deposit_checked` and `open_session_checked` in the installed Tab, with the
+   reviewed signatures, and the installed bytes are those of the build:
+
+   ```bash
+   bun run contracts:installed-code --contract tab --wasm-dir <dir> --for checked-funding
+   ```
+
+2. The contract ID in its first line is the `TAB_CONTRACT_ID` of the deployment
+   where the switch is set, and that deployment uses testnet.
+3. The SHA-256 and the commit in its `build` line are those of the reviewed
+   artifact.
+4. The separate activation checks pass. They cover roles, the token, limits,
+   balances, history, open adds and their fees, and the indexer.
 
 ## One write on the live deployment
 

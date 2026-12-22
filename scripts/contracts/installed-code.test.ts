@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { xdr } from '@stellar/stellar-sdk'
+import { contract, xdr } from '@stellar/stellar-sdk'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { CONTRACT_RECORD, parseContractIds } from '../production-check/ttl'
@@ -42,6 +42,53 @@ const withCommit = (wasm: Uint8Array, commit: string) =>
         'contractmetav0',
         Buffer.concat([Buffer.alloc(4), text(key!), text(value!)])
       )
+    ),
+  ])
+
+/** The Tab that public testnet ran at ledger 6381651, byte for byte. */
+const INSTALLED_TAB = readFileSync(
+  join(__dirname, 'fixtures/tab_testnet_4bad87d0.wasm')
+)
+
+/** The interface entries of the two functions in the reviewed build. */
+const DEPOSIT_CHECKED = Buffer.from(
+  'AAAAAAAAADhBZGQgZnVuZHMgb25jZSwgY2FuY2VsbGluZyBvbmx5IHRoZSByZXZpZXdlZCB3aXRoZHJhd2FsLgAAAA9kZXBvc2l0X2NoZWNrZWQAAAAABQAAAAAAAAAGcmVhZGVyAAAAAAATAAAAAAAAAAZhbW91bnQAAAAAAAsAAAAAAAAAD2V4cGVjdGVkX3VubG9jawAAAAAEAAAAAAAAAAlyZWZlcmVuY2UAAAAAAAPuAAAAIAAAAAAAAAAKbGFzdF92YWxpZAAAAAAABAAAAAA=',
+  'base64'
+)
+const OPEN_SESSION_CHECKED = Buffer.from(
+  'AAAAAAAAAF1BZGQgZnVuZHMgYW5kIHJlZ2lzdGVyIHRoZSByZXZpZXdlZCBrZXkgYXRvbWljYWxseS4gVXNlIHJlZ2lzdGVyX2tleQpmb3IgYW4gdW5mdW5kZWQgc2Vzc2lvbi4AAAAAAAAUb3Blbl9zZXNzaW9uX2NoZWNrZWQAAAAIAAAAAAAAAAZyZWFkZXIAAAAAABMAAAAAAAAABmFtb3VudAAAAAAACwAAAAAAAAAKcHVibGljX2tleQAAAAAD7gAAACAAAAAAAAAAC3ZhbGlkX3VudGlsAAAAAAQAAAAAAAAAC3NwZW5kX2xpbWl0AAAAAAsAAAAAAAAAD2V4cGVjdGVkX3VubG9jawAAAAAEAAAAAAAAAAlyZWZlcmVuY2UAAAAAAAPuAAAAIAAAAAAAAAAKbGFzdF92YWxpZAAAAAAABAAAAAEAAAAE',
+  'base64'
+)
+
+/** The same function without its last input, or without its result. */
+function without(what: 'input' | 'result', entry: Buffer): Buffer {
+  const decoded = xdr.ScSpecEntry.fromXDR(entry)
+  if (decoded.type !== 'scSpecEntryFunctionV0') throw new Error('not reached')
+  const { doc, name, inputs, outputs } = decoded.functionV0
+  return Buffer.from(
+    xdr.ScSpecEntry.scSpecEntryFunctionV0(
+      new xdr.ScSpecFunctionV0({
+        doc,
+        name,
+        inputs: what === 'input' ? inputs.slice(0, -1) : inputs,
+        outputs: what === 'result' ? [] : outputs,
+      })
+    ).toXDR()
+  )
+}
+
+/** The installed Tab's interface with these functions added. */
+const tabWith = (...added: Buffer[]) =>
+  Buffer.concat([
+    Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]),
+    section(
+      'contractspecv0',
+      Buffer.concat([
+        ...contract.Spec.fromWasm(INSTALLED_TAB).entries.map((entry) =>
+          Buffer.from(entry.toXDR())
+        ),
+        ...added,
+      ])
     ),
   ])
 
@@ -194,6 +241,75 @@ describe('the command', () => {
     expect(lines.at(-1)).toMatch(/^DIFFERENT/)
   })
 
+  describe('for checked funding', () => {
+    const FOR = ['--for', 'checked-funding']
+    const checkTab = (built: Uint8Array, ...more: string[]) => {
+      writeFileSync(join(dir, 'quilltip_tab.wasm'), built)
+      return check(
+        ...['--contract', 'tab', '--wasm-dir', dir, '--contract-id', NFT],
+        ...more
+      )
+    }
+
+    it('fails on the Tab of testnet, although its own build matches it', async () => {
+      const record = join(__dirname, '../..', CONTRACT_RECORD)
+      expect(readFileSync(record, 'utf8')).toContain(sha256(INSTALLED_TAB))
+      install(INSTALLED_TAB)
+      expect(await checkTab(INSTALLED_TAB)).toBe(0)
+      expect(await checkTab(INSTALLED_TAB, ...FOR)).toBe(1)
+      expect(lines.slice(-2)).toEqual([
+        'IDENTICAL: testnet runs this build.',
+        'NOT READY for checked-funding on testnet: deposit_checked is missing, open_session_checked is missing.',
+      ])
+    })
+
+    it('reads the functions of the installed Tab, not of the build', async () => {
+      install(INSTALLED_TAB)
+      const built = tabWith(DEPOSIT_CHECKED, OPEN_SESSION_CHECKED)
+      expect(await checkTab(built, ...FOR)).toBe(1)
+      expect(lines).toContain(
+        'only in the build: function deposit_checked, function open_session_checked'
+      )
+      expect(lines.at(-1)).toMatch(/^NOT READY/)
+    })
+
+    it('passes when the build is installed and has both functions', async () => {
+      const wasm = tabWith(DEPOSIT_CHECKED, OPEN_SESSION_CHECKED)
+      install(wasm)
+      expect(await checkTab(wasm, ...FOR)).toBe(0)
+      expect(lines.at(-1)).toBe(
+        'checked-funding: testnet has deposit_checked and open_session_checked as reviewed.'
+      )
+    })
+
+    it('fails when both functions are installed from another build', async () => {
+      const wasm = tabWith(DEPOSIT_CHECKED, OPEN_SESSION_CHECKED)
+      install(withCommit(wasm, A))
+      expect(await checkTab(withCommit(wasm, B), ...FOR)).toBe(1)
+      expect(lines.at(-2)).toMatch(/^OTHER BUILD/)
+    })
+
+    it.each([
+      ['open_session_checked is missing', [DEPOSIT_CHECKED]],
+      ['deposit_checked is missing', [OPEN_SESSION_CHECKED]],
+      [
+        'deposit_checked has another signature',
+        [without('input', DEPOSIT_CHECKED), OPEN_SESSION_CHECKED],
+      ],
+      [
+        'open_session_checked has another signature',
+        [DEPOSIT_CHECKED, without('result', OPEN_SESSION_CHECKED)],
+      ],
+    ])('fails when %s', async (reason, functions) => {
+      const wasm = tabWith(...functions)
+      install(wasm)
+      expect(await checkTab(wasm, ...FOR)).toBe(1)
+      expect(lines.at(-1)).toBe(
+        `NOT READY for checked-funding on testnet: ${reason}.`
+      )
+    })
+  })
+
   it('only reads', async () => {
     await check()
     expect(new Set(ledger.requests)).toEqual(
@@ -275,6 +391,9 @@ describe('the command', () => {
     [['--contract', 'other', '--wasm-dir', '.']],
     [['--contract', 'nft', '--wasm-dir', '.', '--contract-id', 'C1']],
     [['--contract', 'nft', '--wasm-dir', '.', '--submit']],
+    [['--contract', 'tab', '--wasm-dir', '.', '--for', 'other']],
+    [['--contract', 'tab', '--wasm-dir', '.', '--for', 'toString']],
+    [['--contract', 'nft', '--wasm-dir', '.', '--for', 'checked-funding']],
   ])('refuses %j', async (argv) => {
     expect(await check(...argv)).toBe(2)
     expect(lines[0]).toMatch(/^Usage/)

@@ -13,9 +13,15 @@
  * must be the one that the committed bindings come from. The contract ID comes
  * from the public deployment record, or from `--contract-id`.
  *
+ * An old build, its clients and the old contract match each other. Before a
+ * feature that needs newer code is turned on, `--for` names it, and the
+ * installed contract must have its functions too:
+ *
+ *   bun run contracts:installed-code --contract tab --wasm-dir <dir> --for checked-funding
+ *
  * Reads public ledger entries only. It needs no key and changes nothing.
  * Exits 0 when the installed bytes are those of the build, 1 when they are
- * not, and 2 when they were not compared.
+ * not or a function of the feature is missing, and 2 when nothing was compared.
  */
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
@@ -33,9 +39,10 @@ import {
 import { commitHash, fit } from './deploy-v2/replies'
 import { Chain, codeKey, sha256 } from './upgrade-v2/chain'
 import { ReadFailed } from './upgrade-v2/errors'
+import { inputsOf } from './upgrade-v2/steps'
 
 const USAGE =
-  'Usage: bun run contracts:installed-code --contract core|tab|nft --wasm-dir <dir> [--contract-id C…]'
+  'Usage: bun run contracts:installed-code --contract core|tab|nft --wasm-dir <dir> [--contract-id C…] [--for checked-funding]'
 
 const NET: DeployNetwork = {
   operation: 'installed-code',
@@ -154,6 +161,48 @@ export function compare(installed: Uint8Array, built: Uint8Array): Comparison {
   }
 }
 
+// ------------------------------------------------------------ features
+
+/** The functions, as reviewed, that a switch needs in the installed code. */
+const FEATURES: Record<
+  string,
+  { contract: string; functions: Record<string, string> }
+> = {
+  // CHECKED_TAB_FUNDING
+  'checked-funding': {
+    contract: 'tab',
+    functions: {
+      deposit_checked:
+        '(reader: Address, amount: I128, expected_unlock: U32, reference: BytesN32, last_valid: U32)',
+      open_session_checked:
+        '(reader: Address, amount: I128, public_key: BytesN32, valid_until: U32, spend_limit: I128, expected_unlock: U32, reference: BytesN32, last_valid: U32) -> U32',
+    },
+  },
+}
+
+function signatureOf(spec: sdkContract.Spec, fn: string): string {
+  const returned = spec
+    .getFunc(fn)
+    .outputs.map((output) => ` -> ${output.type.replace('scSpecType', '')}`)
+  return `(${inputsOf(spec, fn)})${returned.join('')}`
+}
+
+/** What the installed code lacks of these functions. */
+export function missingFor(
+  functions: Record<string, string>,
+  wasm: Uint8Array
+): string[] {
+  const spec = sdkContract.Spec.fromWasm(wasm)
+  const installed = new Set(spec.funcs().map((fn) => fn.name.toString()))
+  return Object.entries(functions).flatMap(([fn, reviewed]) =>
+    !installed.has(fn)
+      ? [`${fn} is missing`]
+      : signatureOf(spec, fn) !== reviewed
+        ? [`${fn} has another signature`]
+        : []
+  )
+}
+
 // ------------------------------------------------------------ testnet
 
 type Fetcher = ConstructorParameters<typeof Chain>[1]
@@ -207,7 +256,12 @@ export type Deps = {
 
 export async function run(argv: string[], deps: Deps): Promise<number> {
   const { log } = deps
-  let values: { contract?: string; 'wasm-dir'?: string; 'contract-id'?: string }
+  let values: {
+    contract?: string
+    'wasm-dir'?: string
+    'contract-id'?: string
+    for?: string
+  }
   try {
     values = parseArgs({
       args: argv,
@@ -215,6 +269,7 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
         contract: { type: 'string' },
         'wasm-dir': { type: 'string' },
         'contract-id': { type: 'string' },
+        for: { type: 'string' },
       },
     }).values
   } catch {
@@ -224,10 +279,12 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
   const c = CONTRACTS.find(({ name }) => name === values.contract)
   const wasmDir = values['wasm-dir']
   const given = values['contract-id']
+  const feature = values.for === undefined ? undefined : FEATURES[values.for]
   if (
     !c ||
     !wasmDir ||
-    (given !== undefined && !StrKey.isValidContract(given))
+    (given !== undefined && !StrKey.isValidContract(given)) ||
+    (values.for !== undefined && feature?.contract !== c.name)
   ) {
     log(USAGE)
     return 2
@@ -263,7 +320,14 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
     if (differences.every(([, names]) => names.length === 0))
       log('interface: the same functions, types, events and errors')
     log(VERDICTS[result.verdict])
-    return result.verdict === 'identical' ? 0 : 1
+    const missing = feature ? missingFor(feature.functions, wasm) : []
+    if (feature)
+      log(
+        missing.length > 0
+          ? `NOT READY for ${values.for} on testnet: ${missing.join(', ')}.`
+          : `${values.for}: testnet has ${Object.keys(feature.functions).join(' and ')} as reviewed.`
+      )
+    return result.verdict === 'identical' && missing.length === 0 ? 0 : 1
   } catch (error) {
     log(
       `NOT COMPARED: ${error instanceof Error ? error.message : String(error)}`
