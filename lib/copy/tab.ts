@@ -20,16 +20,30 @@ export const TAB_BALANCE = {
   freeNote: 'What quick tips can use now.',
   /** The same figure while the tab is closing: quick tips are off (#547). */
   closingFree: 'Comes back to you',
+  /** The same figure when practice money is in it, or may be: that stays. */
+  closingFreePractice: 'In your balance',
   /**
    * Under the closing figure: when it unlocks and what the reader does then
-   * (#671). The date is an estimate from ledger times.
+   * (#671). The date is an estimate from ledger times. With nothing of the
+   * reader's own in the tab there is no Withdraw to choose.
    */
-  closingFreeNote: (date: string | null, ready: boolean, overdue = false) =>
-    ready
-      ? 'Unlocked. Choose Withdraw to move it to your wallet.'
-      : overdue
-        ? `${TAB_CLOSE.unlocksSoon}. Check back and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.`
-        : `${TAB_CLOSE.unlocks(date)}. Come back then and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.`,
+  closingFreeNote: (
+    date: string | null,
+    ready: boolean,
+    overdue = false,
+    nothingOwn = false
+  ) => {
+    if (ready)
+      return nothingOwn
+        ? `${TAB_CLOSE.unlocked}.`
+        : `${TAB_CLOSE.unlocked}. Choose Withdraw to get back the money you added.`
+    const when = overdue ? TAB_CLOSE.unlocksSoon : TAB_CLOSE.unlocks(date)
+    const next = overdue ? 'Check back' : 'Come back then'
+    const off = 'Quick tips are off while your tab closes.'
+    return nothingOwn
+      ? `${when}. ${off}`
+      : `${when}. ${next} and choose Withdraw to get back the money you added. ${off}`
+  },
   settling: 'Settling',
   settlingNote: 'Tips sent, not settled on chain yet.',
   confirmed: 'Tab balance',
@@ -185,7 +199,12 @@ export const TAB_CLOSE = {
   /** The estimated day has passed, the unlock ledger has not (#671). */
   unlocksSoon: 'Unlocks soon',
   ready: 'Ready to withdraw',
+  /** Unlocked, with nothing of the reader's own to withdraw. */
+  unlocked: 'Unlocked',
   nothingLeft: 'Nothing is left to withdraw.',
+  /** Then a link to Pocket, and a full stop. */
+  practiceOnly:
+    'Nothing of your own is left to withdraw, only practice money. You can end the withdrawal in',
 } as const
 
 export const TAB_SETTLEMENT = {

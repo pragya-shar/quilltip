@@ -70,6 +70,7 @@ function openTab(balance = '200000000', keys: MyTab['keys'] = []): MyTab {
     readerAddress: READER,
     status: 'OPEN',
     confirmedBalance: balance,
+    gift: '0',
     outstanding: '0',
     available: balance,
     acceptedToday: '0',

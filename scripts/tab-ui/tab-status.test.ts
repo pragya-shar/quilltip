@@ -33,6 +33,7 @@ const tab = (o: Partial<MyTab> = {}) =>
     readerAddress: 'G',
     status: 'OPEN',
     confirmedBalance: '100',
+    gift: '0',
     outstanding: '30',
     available: '70',
     acceptedToday: '0',
