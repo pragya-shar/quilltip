@@ -334,6 +334,117 @@ test('the article reads in full with its title, byline and end', async ({
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
+// Titles with words longer than a narrow head's line. Each starts with a
+// short word: Chromium does not hyphenate a word that starts with a capital.
+const LONG_TITLES = [
+  'My grandmother’s kitchen',
+  'The responsibility of remembering',
+  'Our neighbourhood photographers',
+]
+
+/** Whether the engine hyphenates English here: a long word in a box far
+ * narrower than it, with hyphenation on and no other break, takes more than
+ * one line only if the engine breaks it at a syllable. Linux Chromium may
+ * have no hyphenation list. */
+const hyphenates = (page: Page) =>
+  page.evaluate(() => {
+    const probe = document.createElement('span')
+    probe.textContent = 'responsibility'
+    probe.style.cssText =
+      'display: inline-block; width: 4ch; hyphens: auto; -webkit-hyphens: auto; overflow-wrap: normal; word-break: normal; position: absolute; visibility: hidden;'
+    document.querySelector('.qt-read__head')!.append(probe)
+    const words = document.createRange()
+    words.selectNodeContents(probe)
+    const lines = new Set(
+      [...words.getClientRects()].map((line) => Math.round(line.top))
+    ).size
+    probe.remove()
+    return lines > 1
+  })
+
+/** The words of the title broken inside with no hyphen, as "grandmo|ther's".
+ * A copy of the title with no emergency break (only a break at a syllable,
+ * where hyphenation is on) is laid out at the same width: a word the title
+ * breaks at a letter where the copy does not was broken with no hyphen. */
+const brokenWithoutHyphen = (page: Page) =>
+  page.locator('.qt-read__head h1').evaluate((title) => {
+    const copy = title.cloneNode(true) as HTMLElement
+    copy.removeAttribute('id')
+    copy.style.cssText = `overflow-wrap: normal; word-break: normal; width: ${title.clientWidth}px; position: absolute; visibility: hidden; inset-block-start: 0; inset-inline-start: 0;`
+    title.after(copy)
+    const breaks = (text: Node, from: number, to: number) => {
+      const at: number[] = []
+      let last: number | null = null
+      for (let i = from; i < to; i++) {
+        const letter = document.createRange()
+        letter.setStart(text, i)
+        letter.setEnd(text, i + 1)
+        const top = letter.getClientRects()[0]?.top
+        if (top === undefined) continue
+        if (last !== null && Math.round(top) > Math.round(last)) at.push(i)
+        last = top
+      }
+      return at
+    }
+    const text = title.textContent!
+    const found: string[] = []
+    for (const word of text.matchAll(/\S+/g)) {
+      const start = word.index!
+      const end = start + word[0].length
+      const own = breaks(title.firstChild!, start, end)
+      const syllables = breaks(copy.firstChild!, start, end)
+      for (const at of own)
+        if (!syllables.includes(at))
+          found.push(`${text.slice(start, at)}|${text.slice(at, end)}`)
+    }
+    copy.remove()
+    return found
+  })
+
+// A narrow head (Page Zoom 200% on a phone, or 200% text) breaks a long word
+// of the title only at a syllable, with a hyphen, where the engine
+// hyphenates. The title stays one text: no soft hyphen is added to it.
+for (const [width, height, text] of [
+  [201, 357, '100%'],
+  [320, 568, '200%'],
+] as const)
+  test(`a narrow title, ${width} by ${height} at ${text} text: a long word breaks only at a syllable, with a hyphen, and the title stays one text`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    await page.addInitScript((size) => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = size
+      })
+    }, text)
+    await page.route(VIDEO_HOST, (route) => route.abort())
+    let canHyphenate: boolean | null = null
+    const words: Record<string, string[]> = {}
+    for (const title of LONG_TITLES) {
+      await page.goto(
+        `${ARTICLE_PATH}?run=${run}&title=${encodeURIComponent(title)}`
+      )
+      const heading = page.getByRole('heading', { level: 1 })
+      await expect(heading).toHaveAccessibleName(title)
+      expect(await heading.textContent()).toBe(title)
+      await page.evaluate(() => document.fonts.ready)
+      canHyphenate ??= await hyphenates(page)
+      words[title] = await brokenWithoutHyphen(page)
+    }
+    if (!canHyphenate) {
+      // No hyphenation list in this engine: a long word can only break
+      // where it must, and the rule is not checked here.
+      info.annotations.push({
+        type: 'not checked',
+        description: `this engine does not hyphenate English; words broken where they must: ${JSON.stringify(words)}`,
+      })
+      return
+    }
+    expect(words).toEqual(
+      Object.fromEntries(LONG_TITLES.map((title) => [title, []]))
+    )
+  })
+
 test('the embedded video is a fixed, sandboxed no-cookie frame', async ({
   page,
 }) => {
