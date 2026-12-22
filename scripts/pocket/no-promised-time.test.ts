@@ -64,10 +64,6 @@ const ALLOWED_IN_SHARED_COPY: Record<string, string[]> = {
     'Stellar testnet confirmed the mint. The token and its owner show here in a moment.',
     'Stellar testnet confirmed it. The owner shown here updates in a moment.',
     'Tips for this article turn on in a moment.',
-    'Install Varial (formerly Freighter), fund with free testnet XLM, and send tips that settle in about 3 seconds.',
-    'Tips settle in about 3 seconds with near-zero fees.',
-    'Readers connect a Stellar wallet, browse articles, and click Tip to send funds directly to the writer. Transactions complete in a few seconds through Soroban smart contracts. Writers receive funds in their wallet with no withdrawal delay.',
-    "We're live on testnet for now and working towards our mainnet launch soon. You can test all features with free testnet XLM — no real money needed.",
   ],
 }
 

@@ -387,3 +387,21 @@ describe('the Pocket suite in two shards', () => {
     }
   })
 })
+
+describe('a server that several suites start', () => {
+  // The planner starts every suite's server at the same time, and a build
+  // writes its file in place. With one fixed folder, a server can load the
+  // half-written file of the other one, and its suite then runs for every
+  // change.
+  it('builds into a folder of its own', () => {
+    const servers = FIXTURES.map((suite) => suite.server)
+    const shared = new Set(servers.filter((s, i) => servers.indexOf(s) !== i))
+    expect(shared).toContain('e2e/fixtures/pocket/server.mjs')
+    for (const server of shared) {
+      const source = readFileSync(path.join(__dirname, '../..', server), 'utf8')
+      if (!source.includes('outdir:')) continue
+      expect(source, server).toContain('mkdtemp(')
+      expect(source, server).not.toMatch(/outdir: path\.join\((os\.)?tmpdir\(/)
+    }
+  })
+})

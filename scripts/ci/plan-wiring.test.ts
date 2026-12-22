@@ -20,7 +20,7 @@ type Row = {
  * The rows name jobs, not suites, so deleting a fixture suite cannot break
  * them.
  */
-function probe(files: string[]): Map<string, Row> {
+function probe(files: string[]): { rows: Map<string, Row>; notes: string } {
   const bun = process.env.npm_execpath?.includes('bun')
     ? process.env.npm_execpath
     : 'bun'
@@ -30,11 +30,11 @@ function probe(files: string[]): Map<string, Row> {
   })
   expect(run.status, run.stderr).toBe(0)
   const rows = JSON.parse(run.stdout) as Row[]
-  return new Map(rows.map((r) => [r.file, r]))
+  return { rows: new Map(rows.map((r) => [r.file, r])), notes: run.stderr }
 }
 
 describe('the planner, wired to its real inputs', () => {
-  const rows = probe([
+  const { rows, notes } = probe([
     'convex/tabs.ts',
     'convex/chain/indexer.ts',
     'scripts/lib/edge-runtime-uint8array.ts',
@@ -77,7 +77,9 @@ describe('the planner, wired to its real inputs', () => {
   })
 
   it('reads the route trees by name only: an edit to a page is not a new path', () => {
-    expect(row('app/(legacy)/newsegment/page.tsx').shards).toEqual([])
+    // A suite whose inputs could not be read runs for every change, and the
+    // planner says why: `notes` shows it when this fails.
+    expect(row('app/(legacy)/newsegment/page.tsx').shards, notes).toEqual([])
   })
 
   it('runs contracts, not the app, for a contract file; nothing but the always-on jobs for docs', () => {
@@ -88,12 +90,10 @@ describe('the planner, wired to its real inputs', () => {
       false,
     ])
     const docs = row('docs/workflow/ci-pipeline.md')
-    expect([docs.app, docs.contracts, docs.integration, docs.shards]).toEqual([
-      false,
-      false,
-      false,
-      [],
-    ])
+    expect(
+      [docs.app, docs.contracts, docs.integration, docs.shards],
+      notes
+    ).toEqual([false, false, false, []])
   })
 }, 120_000)
 
