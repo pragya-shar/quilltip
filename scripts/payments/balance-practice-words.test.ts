@@ -33,6 +33,12 @@ import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
 import type { BalanceView } from '@/lib/payments/types'
 import type { SessionRead } from '@/lib/payments/views'
 import {
+  clearAddedDeposit,
+  noteAddedDeposit,
+  useAddedDeposit,
+} from '@/lib/pocket/addedDeposit'
+import type { DepositReceipt } from '@/lib/addMoney/services'
+import {
   practiceAndOwnSession,
   practiceSession,
   practiceSpentSession,
@@ -52,7 +58,8 @@ afterEach(async () => {
 
 async function words(
   balance: BalanceView,
-  source: Partial<PocketSource> = {}
+  source: Partial<PocketSource> = {},
+  quiet = false
 ): Promise<HTMLElement> {
   const el = document.createElement('div')
   document.body.append(el)
@@ -70,7 +77,7 @@ async function words(
             ...source,
           },
         },
-        h(SpendableSection, { balance, compact: false })
+        h(SpendableSection, { balance, compact: quiet, quiet })
       )
     )
   )
@@ -162,8 +169,16 @@ describe('both pots', () => {
 })
 
 describe('a withdrawal that can be made now', () => {
+  /** The names a screen reader lists the balance's section by. */
+  const sectionNames = (el: HTMLElement) =>
+    [...el.querySelectorAll('section.qt-pocket__spend')].map((section) =>
+      section.getAttribute('aria-label')
+    )
+
   it('names only the money the reader added when practice money stays', async () => {
-    const t = text(await words(closingView('closing-ready-both', NOW)))
+    const el = await words(closingView('closing-ready-both', NOW))
+    expect(sectionNames(el)).toEqual(['In your balance'])
+    const t = text(el)
     expect(t).toContain(
       'Includes $0.38 of practice money. It stays in your balance.'
     )
@@ -176,19 +191,117 @@ describe('a withdrawal that can be made now', () => {
   })
 
   it('says of practice money alone where it is, never that it comes back', async () => {
-    const t = text(await words(closingView('closing-ready-practice', NOW)))
+    const el = await words(closingView('closing-ready-practice', NOW))
+    expect(sectionNames(el)).toEqual(['In your balance'])
+    const t = text(el)
     expect(t).toContain('$0.38')
     expect(t).toContain('In your balance')
     expect(t).not.toContain('Comes back to you')
   })
 
   it('names the balance when it is all the reader’s own', async () => {
-    const t = text(await words(closingView('closing-ready', NOW)))
+    const el = await words(closingView('closing-ready', NOW))
+    expect(sectionNames(el)).toEqual(['Comes back to you'])
+    const t = text(el)
     expect(t).toContain(
       'Your balance can now be withdrawn to your wallet. Tipping stays paused.'
     )
     expect(t).toContain('Comes back to you')
     expect(t).not.toMatch(/practice money/i)
+  })
+})
+
+describe('a deposit Stellar testnet confirmed that the balance does not show', () => {
+  const HASH = 'aa'.repeat(32)
+  const OWN = {
+    userId: 'reader',
+    address: 'G'.padEnd(56, 'A'),
+    hash: HASH,
+    amount: '785545955',
+    cents: 1000,
+  }
+  afterEach(() => clearAddedDeposit(HASH))
+  /** The page of this reader, with this tab's real note, and the deposit's
+   * receipt as the server answers it (null: not in the balance yet). */
+  const page = async (
+    balance: BalanceView,
+    quiet = false,
+    receipt: () => DepositReceipt | null | undefined = () => null
+  ) => {
+    const el = await words(
+      balance,
+      { useAddedDeposit: () => useAddedDeposit('reader', receipt) },
+      quiet
+    )
+    const said = [...el.querySelectorAll<HTMLElement>('[role="status"]')].map(
+      text
+    )
+    await act(async () => root?.unmount())
+    root = null
+    return said
+  }
+  const SAID = ['$10.00 added on Stellar testnet. Your balance is updating.']
+  /** A person who never held a balance: the server answered none. */
+  const noBalance = () =>
+    practiceView(
+      {
+        ...practiceAndOwnSession(NOW),
+        status: 'none',
+        tokens: [],
+        practice: undefined,
+      } as unknown as NonNullable<SessionRead>,
+      NOW
+    )
+  const withBalance = () => practiceView(practiceAndOwnSession(NOW), NOW)
+
+  it('is said after a first deposit, with no balance yet, as with one', async () => {
+    expect(noBalance().status).toBe('none')
+    noteAddedDeposit({ ...OWN, confirmedAt: Date.now() })
+    for (const quiet of [false, true]) {
+      expect(await page(noBalance(), quiet)).toEqual(SAID)
+      expect(await page(withBalance(), quiet)).toEqual(SAID)
+    }
+  })
+
+  it('with no balance and no confirmed deposit, says nothing', async () => {
+    for (const quiet of [false, true])
+      expect(await page(noBalance(), quiet)).toEqual([])
+  })
+
+  it('never says another reader’s deposit', async () => {
+    noteAddedDeposit({
+      ...OWN,
+      userId: 'another-reader',
+      confirmedAt: Date.now(),
+    })
+    for (const quiet of [false, true]) {
+      expect(await page(noBalance(), quiet)).toEqual([])
+      expect(await page(withBalance(), quiet)).toEqual([])
+    }
+  })
+
+  it('says nothing while the server has not said whether the balance holds it, and ends once it does', async () => {
+    noteAddedDeposit({ ...OWN, confirmedAt: Date.now() })
+    expect(await page(noBalance(), false, () => undefined)).toEqual([])
+    const { address, amount } = OWN
+    expect(
+      await page(noBalance(), false, () => ({
+        txHash: HASH,
+        address,
+        amount,
+      }))
+    ).toEqual([])
+    // The note went with the receipt.
+    expect(await page(noBalance())).toEqual([])
+  })
+
+  it('says nothing beside a balance that is not known', async () => {
+    noteAddedDeposit({ ...OWN, confirmedAt: Date.now() })
+    for (const status of ['loading', 'unavailable', 'signed-out'] as const)
+      expect(
+        await page({ ...noBalance(), status, available: null }),
+        status
+      ).toEqual([])
   })
 })
 

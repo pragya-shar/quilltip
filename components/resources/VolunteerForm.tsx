@@ -10,7 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { api } from '@/convex/_generated/api'
+import { api } from '@/lib/convex/api'
 
 const subscribe = () => () => {}
 
@@ -35,9 +35,11 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer)
   }, [pending])
   useEffect(() => {
-    // Disabling the fieldset while saving can move focus to the body.
-    if (done || error || (slow && document.activeElement === document.body))
-      outcome.current?.focus()
+    // Disabling the fieldset while saving takes focus from its controls. WebKit
+    // still names the disabled control for a moment before the body.
+    const at = document.activeElement
+    const lost = at === document.body || at?.matches(':disabled')
+    if (done || error || (slow && lost)) outcome.current?.focus()
   }, [done, error, slow])
 
   async function submit(event: FormEvent<HTMLFormElement>) {

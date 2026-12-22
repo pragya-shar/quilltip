@@ -7,6 +7,7 @@ import {
 } from './helpers/systemAudit'
 import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
+import { SETTLE_MS } from '../hooks/addMoney/useSettlingPresses'
 import {
   EARNINGS_PAID_IN_XLM,
   EARNINGS_WITHDRAW_LABEL,
@@ -36,6 +37,19 @@ const tabKey = (browserName: string) =>
 async function press(target: Locator) {
   if (hasTouch()) await target.tap()
   else await target.click()
+}
+
+/**
+ * A press on a money sheet after its last change has settled. A sheet holds
+ * pointer presses for `SETTLE_MS` after its content changes, so a double tap
+ * never presses what took its place. The page does not say when that hold
+ * ends, so this waits for the button first (a step that follows a network
+ * answer draws it later) and then a fixed time longer than the hold.
+ */
+async function settledPress(target: Locator) {
+  await expect(target).toBeVisible()
+  await target.page().waitForTimeout(SETTLE_MS + 50)
+  await press(target)
 }
 
 /** The open Pocket: a sheet on a phone, the right panel on a desktop. */
@@ -1185,12 +1199,6 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     page.evaluate((n) => {
       ;(window.__wallet as { next: string }).next = n
     }, next)
-  /** A press after the sheet's last change has settled (a press right after
-   * a change is held, so a double tap never presses what took its place). */
-  async function settledPress(target: Locator) {
-    await target.page().waitForTimeout(450)
-    await press(target)
-  }
   const root = (page: Page) => page.locator('.qt-pocket:visible')
   const sheetOf = (page: Page) => page.getByRole('dialog', { name: TITLE })
 
@@ -2010,10 +2018,6 @@ test.describe('starting the withdrawal of an open balance', () => {
     page.evaluate((n) => {
       ;(window.__wallet as { next: string }).next = n
     }, next)
-  async function settledPress(target: Locator) {
-    await target.page().waitForTimeout(450)
-    await press(target)
-  }
   const root = (page: Page) => page.locator('.qt-pocket:visible')
   const spend = (page: Page) => root(page).locator('.qt-pocket__spend')
   const sheetOf = (page: Page) => page.getByRole('dialog', { name: TITLE })
@@ -2634,6 +2638,31 @@ test.describe('starting the withdrawal of an open balance', () => {
     })
   })
 
+  test('a first deposit, with no balance yet: the page says it is added until the balance shows it', async ({
+    page,
+  }) => {
+    await page.goto(at('&balance=0&connected'))
+    await expect(figure(page)).toHaveText('$0.00')
+    await expect(addedLine(page)).toHaveCount(0)
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    const sheet = page.getByRole('dialog', { name: 'Add money' })
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText('Added $10.00.')
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(sheet).toHaveCount(0)
+    await expect(figure(page)).toHaveText('$0.00')
+    await expect(addedLine(page)).toBeVisible()
+    await page.evaluate(() => window.__chain.release())
+    await expect(addedLine(page)).toHaveCount(0)
+    await expect(figure(page)).not.toHaveText('$0.00')
+  })
+
   test('a deposit that the balance shows at once leaves no line behind', async ({
     page,
   }) => {
@@ -2851,10 +2880,12 @@ test.describe('starting the withdrawal of an open balance', () => {
     await page.evaluate(() => {
       window.__chain.holdPressCheck = true
     })
-    await press(sheet.getByRole('button', { name: 'Add $10', exact: true }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
     // The wallet has approved; the check has not answered.
     await expect.poll(async () => (await log(page)).signed).toEqual(['deposit'])
-    await press(sheet.getByRole('button', { name: 'Cancel' }))
+    await settledPress(sheet.getByRole('button', { name: 'Cancel' }))
     await expect(sheet).toContainText(
       'Nothing was added, and nothing was sent.'
     )
@@ -5568,10 +5599,6 @@ test.describe('the earnings wallet', () => {
     page.evaluate((n) => {
       ;(window.__wallet as { next: string }).next = n
     }, next)
-  async function settledPress(target: Locator) {
-    await target.page().waitForTimeout(450)
-    await press(target)
-  }
   const earnings = (page: Page) =>
     page.getByRole('region', { name: 'Your earnings' })
   const sheetOf = (page: Page) => page.getByRole('dialog', { name: TITLE })

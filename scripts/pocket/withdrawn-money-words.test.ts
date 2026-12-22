@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pocketTexts, textsOf } from './sentences'
+import { pocketTexts, sharedTexts, textsOf } from './sentences'
 
 /**
  * A withdrawal pays what the reader added. Practice money stays in the
@@ -8,11 +8,12 @@ import { pocketTexts, textsOf } from './sentences'
  */
 const NAMES_THE_WHOLE_BALANCE = [
   // The balance as what is paid.
-  /\byour balance (?:can|will be|will go|goes|went|is ready)\b.*\b(?:withdraw|wallet)/i,
-  /\b(?:sends?|withdraw|withdrawing|withdrew) your balance\b/i,
+  /\byour (?:whole |entire |full |tab )?balance (?:can|will be|will go|goes|went|is ready|is back)\b.*\b(?:withdraw|wallet)/i,
+  /\b(?:sends?|withdraw|withdrawing|withdrew|receives?) your (?:whole |entire |full |tab )?balance\b/i,
   /\bbalance is being withdrawn to\b/i,
   // "It", said of the balance.
   /\bwithdraw it\b/i,
+  /\b(?:all of it|everything)\b.*\b(?:wallet|comes? back|goes? back)\b/i,
   // The balance as the one word for the money, between two values.
   /^your balance$/i,
 ]
@@ -40,6 +41,13 @@ describe('a withdrawal pays what the reader added', () => {
     expect(namesTheWhole(pocketTexts()).sort()).toEqual([...ALLOWED].sort())
   })
 
+  it('and the shared copy says it nowhere', () => {
+    const shared = sharedTexts()
+    // The tab page's own words are among those read.
+    expect(shared).toContain('Your tab is closed')
+    expect(namesTheWhole(shared)).toEqual([])
+  })
+
   it('finds it in a string, a template, a choice between values and an element’s text', () => {
     const sample = [
       "const a = 'Your balance can be withdrawn once it unlocks.'",
@@ -48,6 +56,8 @@ describe('a withdrawal pays what the reader added', () => {
       'const g = <p>It sends your balance to {h}.</p>',
       "const i = 'Once it unlocks, withdraw it to your wallet.'",
       "const j = 'The money you added can be withdrawn once it unlocks.'",
+      "const k = 'In three days your whole balance goes to your wallet.'",
+      "const l = 'All of it comes back to you.'",
       '// Your balance can go to your wallet.',
     ].join('\n')
     expect(namesTheWhole(textsOf('sample.tsx', sample))).toEqual([
@@ -56,6 +66,8 @@ describe('a withdrawal pays what the reader added', () => {
       'your balance',
       'It sends your balance to',
       'Once it unlocks, withdraw it to your wallet.',
+      'In three days your whole balance goes to your wallet.',
+      'All of it comes back to you.',
     ])
   })
 })
