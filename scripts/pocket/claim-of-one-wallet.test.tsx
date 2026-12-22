@@ -925,8 +925,6 @@ for (const listed of [false, true])
     await link(OTHER)
     await toReview()
     if (listed) {
-      // Past the time in which a second press counts as the first one.
-      await run(1_000)
       await choose()
       expect(waiting).toHaveLength(2)
     }

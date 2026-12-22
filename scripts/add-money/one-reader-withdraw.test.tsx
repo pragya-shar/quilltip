@@ -8,7 +8,6 @@ import {
   open,
   press,
   read,
-  run,
   until,
   type Sheet,
 } from './one-reader'
@@ -47,8 +46,6 @@ describe('withdraw, with the wallet chosen after the review', () => {
     await click(row()!)
     await until(() => expect(button('Withdraw 3 XLM')).toBeDefined())
     expect(log.asked).toEqual([])
-    // Past the time in which a second press counts as the first one.
-    await run(1_000)
     await press('Withdraw 3 XLM')
     await until(() => expect(log.asked).toEqual(['request 1']))
   })
