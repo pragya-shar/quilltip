@@ -1294,13 +1294,16 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
     await page.setViewportSize({ width: 320, height: 844 })
     await page.goto('/pocket?page=fails')
     await setFonts(page)
-    const place = page.locator('[data-when="held"]')
-    await expect(place).toContainText('The balance did not load')
-    await expect(place.getByRole('button', { name: 'Try again' })).toBeVisible()
+    const notice = page
+      .locator('.qt-notice')
+      .filter({ hasText: 'The balance did not load' })
+    await expect(
+      notice.getByRole('button', { name: 'Try again' })
+    ).toBeVisible()
     for (const width of [320, 375]) {
       await page.setViewportSize({ width, height: 844 })
       await settled(page)
-      expect.soft(await unreadableWords(place), `at ${width}`).toEqual([])
+      expect.soft(await unreadableWords(notice), `at ${width}`).toEqual([])
     }
   })
 
