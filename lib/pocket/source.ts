@@ -6,6 +6,7 @@ import type { ClaimServices } from './claim'
 import { liveSource } from './liveSource'
 import type { RefillAsk } from './practiceRefill'
 import type { SentStart } from './sentStart'
+import type { StopKeys } from './stopOthers'
 import type { ActivityView, BalanceView, EarningsView } from './types'
 import type { Withdrawal } from './useWithdrawal'
 
@@ -70,6 +71,11 @@ export type PocketSource = {
    * for is the balance's word (`practice.refillFor`). Null where the money
    * layer cannot ask. Absent: never offered. */
   usePracticeAsk?(): RefillAsk | null
+  /** Turns quick tips off for the reader's other devices
+   * (`lib/pocket/stopOthers.ts`). Which keys those are is the balance's word
+   * (`otherKeys`). Null where the money layer cannot ask. Absent: never
+   * offered. */
+  useStopKeys?(): StopKeys | null
   /** A start of the balance's withdrawal this tab sent, which the balance
    * read does not show yet (./sentStart). Absent: none. */
   useSentStart?(balance: BalanceView): SentStart

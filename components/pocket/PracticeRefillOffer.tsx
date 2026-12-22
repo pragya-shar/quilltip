@@ -1,8 +1,8 @@
 'use client'
 
-import { useLayoutEffect, useRef } from 'react'
-import { rescueFocus } from '@/system/focusRescue'
+import { useRef } from 'react'
 import { REFILL_FINE, type RefillView } from '@/lib/pocket/practiceRefill'
+import { useFocusToSection } from './answerFocus'
 import { PracticeRefillPress } from './PracticeRefillPress'
 
 /** The press while it is offered, the answer's line, and what the money is. */
@@ -16,14 +16,7 @@ export function PracticeRefillOffer({
   const box = useRef<HTMLDivElement>(null)
   const line = useRef<HTMLParagraphElement>(null)
   // The offer went with focus on it: focus stays in the section it was in.
-  useLayoutEffect(() => {
-    const node = box.current
-    return () => {
-      const section = node?.closest('section') ?? null
-      if (section && !section.hasAttribute('tabindex')) section.tabIndex = -1
-      rescueFocus(node, section)
-    }
-  }, [])
+  useFocusToSection(box)
   return (
     <div className="qt-pocket__refill" ref={box}>
       {view.button ? (

@@ -67,6 +67,11 @@ export type DeviceReading = {
   practiceKeyId?: number
   /** First ledger that will refuse a tip from this practice key. */
   practiceCutoffLedger?: number
+  /** The live keys of this balance that are not this browser's: on another
+   * device, or here before the browser's storage was cleared. Absent when
+   * this browser's own keys, or the ledger, could not be read: then no key
+   * may be called another device's. */
+  otherKeyIds?: number[]
 }
 
 /**
@@ -83,6 +88,31 @@ export function deviceReading(view: DeviceKeyView): DeviceReading {
   if (view.kind === 'unchecked' || view.kind === 'pending')
     return { state: 'checking', keyId: null, view: view.kind }
   return { state: 'needs-setup', keyId: null, view: view.kind }
+}
+
+/**
+ * The keys that can still tip and that this browser neither holds nor ever
+ * held: by the id it bound or noted, and by the public key itself.
+ */
+function otherLiveKeys(
+  devices: readonly ServerDevice[],
+  held: readonly { publicKey: string; keyIds: readonly number[] }[],
+  seen: readonly number[],
+  currentLedger: number | null
+): number[] | undefined {
+  if (currentLedger === null) return undefined
+  const ids = new Set([...seen, ...held.flatMap((k) => k.keyIds)])
+  const publicKeys = new Set(held.map((k) => k.publicKey.toLowerCase()))
+  return devices
+    .filter(
+      (d) =>
+        !d.revoked &&
+        d.publicKey !== null &&
+        !ids.has(d.keyId) &&
+        !publicKeys.has(d.publicKey.toLowerCase()) &&
+        currentLedger < acceptsUntilLedger(d.validUntilLedger)
+    )
+    .map((d) => d.keyId)
 }
 
 export type Signer = {
@@ -164,11 +194,8 @@ export function createSigner(readerAddress: string): Signer {
           sentKeyRequests(scope.tabContractId, scope.readerAddress),
           now
         )
-        const local = {
-          localKeys: counted,
-          currentLedger,
-          seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
-        }
+        const seen = seenKeyIds(scope.tabContractId, scope.readerAddress)
+        const local = { localKeys: counted, currentLedger, seenKeyIds: seen }
         const view = deviceKeyView({ ...local, serverKeys: devices })
         const granted = devices.filter((device) => device.granted === true)
         const practice = deviceKeyView({ ...local, serverKeys: granted })
@@ -182,6 +209,12 @@ export function createSigner(readerAddress: string): Signer {
           practiceKeyId: practiceKey?.keyId,
           practiceCutoffLedger:
             practiceKey && acceptsUntilLedger(practiceKey.validUntilLedger),
+          otherKeyIds: otherLiveKeys(
+            devices,
+            [...bound, ...held].map((k) => k.info),
+            seen,
+            currentLedger
+          ),
         }
       } catch (error) {
         // Storage this browser cannot give (no IndexedDB, or one it refuses

@@ -20,6 +20,7 @@ import { PracticeRefill } from './PracticeRefill'
 import type { AddMoneyProps } from './sheets/AddMoney'
 import { figureWidthStyle, tokenWidth } from './figureWidth'
 import { LargeMoney } from './LargeMoney'
+import { OtherDevices } from './OtherDevices'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import {
@@ -58,7 +59,8 @@ import {
  * the reader's own money, one line says how much of the figure it is.
  * Where the server offers a passkey account more of it, one press asks from
  * here (`PracticeRefill`); "Adding your own money comes later." stays beside
- * it, since practice money is never the reader's own.
+ * it, since practice money is never the reader's own. Quick tips on the
+ * reader's other devices can be turned off from here (`OtherDevices`).
  *
  * A balance being withdrawn is what comes back to the reader, not what can
  * be tipped: two lines say when it unlocks (a day, "soon", or unlocked,
@@ -381,7 +383,9 @@ export function SpendableSection({
         </Button>
       ) : null}
       {/* Quick tips are off while a balance is being withdrawn. */}
-      {status === 'ready' && !practiceOnly && !closing ? (
+      {practiceOnly ? (
+        <OtherDevices balance={balance} />
+      ) : status === 'ready' && !closing ? (
         <QuickTipsSection />
       ) : null}
     </section>

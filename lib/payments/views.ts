@@ -243,6 +243,8 @@ export function balanceViewOf(input: {
   practiceKeyHere?: boolean
   /** The practice key this browser holds, while `practiceKeyHere`. */
   practiceKeyId?: number
+  /** The other devices' live keys; null while not known. */
+  otherKeys?: BalanceView['otherKeys']
 }): BalanceView {
   const { session } = input
   const base: BalanceView = {
@@ -427,6 +429,7 @@ export function balanceViewOf(input: {
     status: session.status === 'closing' ? 'closing' : 'ready',
     ...(session.status === 'open' && {
       pricePausedUntil: input.pricePausedUntil ?? null,
+      otherKeys: input.otherKeys ?? null,
     }),
     // When a closing balance unlocks, by the one rule the legacy tab page
     // used; only on a closing view, so every other view is unchanged. An

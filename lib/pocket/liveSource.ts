@@ -6,6 +6,7 @@ import { useActivity } from '@/hooks/payments/useActivity'
 import { useBalance } from '@/hooks/payments/useBalance'
 import { useEarnings } from '@/hooks/payments/useEarnings'
 import { usePracticeAsk } from '@/hooks/payments/usePracticeAsk'
+import { useStopKeys } from '@/hooks/payments/useStopKeys'
 import { useSupporterNumber } from '@/hooks/payments/useSupporterNumber'
 import { useSayThanks, useThanks } from '@/hooks/payments/useThanks'
 import { usePasskeyAccount } from '@/hooks/profile/usePasskeyAccount'
@@ -46,6 +47,7 @@ export const liveSource: PocketSource = {
   useAddMoney: () => null,
   usePasskeyAccount,
   usePracticeAsk,
+  useStopKeys,
   useSentStart: (balance) =>
     useSentStart(
       useSyncExternalStore(paymentsStore.subscribe, shownAccount, () => null),
