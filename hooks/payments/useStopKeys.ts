@@ -19,7 +19,8 @@ const refusedByServer = (error: unknown) =>
 
 /**
  * Turns quick tips off for keys of the signed-in reader's balance
- * (`tabs.prepareRevokeKey`): Quilltip refuses tips under them at once.
+ * (`tabs.prepareRevokeKey`): Quilltip refuses tips under them at once, and
+ * gives those devices no new key until they sign in with the passkey again.
  * Nothing is signed and nothing is sent to the network. Each call names the
  * reader the keys were read for, since a key id alone names no key once the
  * account has changed. Null where there is no backend client, or no reader.
@@ -43,7 +44,11 @@ export function useStopKeys(): StopKeys | null {
           resolve(why)
         }
         client
-          .mutation(api.tabs.prepareRevokeKey, { keyId, readerAddress })
+          .mutation(api.tabs.prepareRevokeKey, {
+            keyId,
+            readerAddress,
+            otherDevice: true,
+          })
           .then(
             () => say(null),
             (error) => say(refusedByServer(error) ? 'refused' : 'no-answer')

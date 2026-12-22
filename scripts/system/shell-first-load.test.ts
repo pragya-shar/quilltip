@@ -87,3 +87,19 @@ describe('the shell’s first load', () => {
     expect(defines).toEqual([])
   })
 })
+
+describe('the article’s first load', () => {
+  const reached = closure('components/read/ArticleIsland.tsx')
+
+  it('says the amounts and links to sign-in without the figure or the address rules', () => {
+    expect(reached).toContain('system/components/AmountPicks.tsx')
+    expect(reached).toContain('shell/signInAddress.ts')
+    expect(
+      [
+        'system/money/figure.ts',
+        'shell/signInHref.ts',
+        'lib/auth/safeReturnPath.ts',
+      ].filter((file) => reached.has(file))
+    ).toEqual([])
+  })
+})

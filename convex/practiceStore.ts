@@ -114,6 +114,7 @@ import {
   passkeyConsent,
   passkeySessionCredential,
 } from './lib/passkey/sessionCredential'
+import { keyConsentEnded } from './lib/passkey/stopOthers'
 
 /**
  * Whether a passkey that controls the reader's account was last used at most
@@ -1434,9 +1435,10 @@ export const SIGN_CLAIM_TTL_MS = 15_000
 /**
  * Claims a grant for one run to sign (internal), with the checks that come
  * right before signing: no open alert, and the session the grant was asked
- * from still there. `closed`: signed, sent or closed meanwhile, so nothing
- * is signed for it here. `busy`: another run holds a live claim and signs
- * it. Only the claiming run signs; `markSigned` refuses any other.
+ * from still there, its consent not ended by a stop. `closed`: signed, sent
+ * or closed meanwhile, so nothing is signed for it here. `busy`: another
+ * run holds a live claim and signs it. Only the claiming run signs;
+ * `markSigned` refuses any other.
  */
 export const claimToSign = internalMutation({
   args: { grantId: v.id('practiceGrants'), claim: v.string(), now: v.number() },
@@ -1472,6 +1474,9 @@ export const claimToSign = internalMutation({
     // A reader who signed out meanwhile has no device key left in that
     // browser; the gift comes with a new key at their next sign-in.
     if (row.sessionId && (await ctx.db.get(row.sessionId)) === null) {
+      return { ok: false, why: 'refused', code: 'SIGN_IN_AGAIN' }
+    }
+    if (await keyConsentEnded(ctx, row)) {
       return { ok: false, why: 'refused', code: 'SIGN_IN_AGAIN' }
     }
     await ctx.db.patch(args.grantId, {
@@ -1543,6 +1548,10 @@ export const markSigned = internalMutation({
       // ownership. Throwing here would undo the release.
       await failGrant(ctx, row, { error: 'PRACTICE_CLAIM_EXPIRED', now })
       return 'expired' as const
+    }
+    // A stop from another device since the claim: nothing is signed yet.
+    if (args.beforeSign && (await keyConsentEnded(ctx, row))) {
+      practiceError('SIGN_IN_AGAIN', 'Sign in again with your passkey.')
     }
     // A send with no upper time bound is a fault: it could land at any
     // time, so its outcome could never be proved. Refused here, before the
@@ -2067,15 +2076,17 @@ export const recordStartProven = internalMutation({
 
 /**
  * False when the grant was asked from a session that no longer exists (the
- * reader signed out); true when it still does, or when the grant records
- * none (gifts and keys that need no session).
+ * reader signed out), or whose consent to a new key a stop from another
+ * device ended; true otherwise, also when the grant records no session
+ * (gifts and keys that need none).
  */
 export const grantSessionLive = internalQuery({
   args: { grantId: v.id('practiceGrants') },
   handler: async (ctx, args): Promise<boolean> => {
     const row = await ctx.db.get(args.grantId)
     if (!row?.sessionId) return true
-    return (await ctx.db.get(row.sessionId)) !== null
+    if ((await ctx.db.get(row.sessionId)) === null) return false
+    return !(await keyConsentEnded(ctx, row))
   },
 })
 
