@@ -944,9 +944,10 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
 })
 
 /** Waits until the page and the bar hold still: the bar's box, the chosen
- * line and the page's scroll read the same twice, 150 ms apart. A move of
+ * line and the page's scroll read the same twice, 450 ms apart. A move of
  * the page (a line brought above the bar, the bar put in the flow) has
- * then ended. Each read waits for two of the page's frames first, so still
+ * then ended, and so has the check of a smooth move (300 ms after it was
+ * asked, in LineEngine). Each read waits for two of the page's frames first, so still
  * means still across frames: a page that draws no frame for a while is
  * waited for, not read as still. */
 const heldStill = async (page: Page) => {
@@ -976,7 +977,7 @@ const heldStill = async (page: Page) => {
         last = now
         return same
       },
-      { intervals: [150] }
+      { intervals: [450] }
     )
     .toBe(true)
 }

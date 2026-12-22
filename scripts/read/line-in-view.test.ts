@@ -5,7 +5,8 @@
 // there. The page here moves the way WebKit's does: a smooth move runs at
 // the next frame, and a distance asked for meanwhile is added to the move
 // under way; an instant move ends a move under way. Over a capped bar, and
-// with less motion, the move is instant.
+// with less motion, the move is instant. A smooth move WebKit loses (rarely)
+// is asked again at once, after a check.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { keepInView } from '@/components/read/LineEngine'
 import { READ_BODY_ID } from '@/components/read/readIds'
@@ -22,6 +23,8 @@ let barTop = 0
 const VIEW = 400
 const ROOM = 16
 let reduce = false
+/** The browser loses the next smooth move: the page does not move. */
+let lose = false
 
 /** The next frame: the move under way runs to its end. */
 const frame = () => {
@@ -34,6 +37,8 @@ beforeEach(() => {
   to = null
   moves.length = 0
   reduce = false
+  lose = false
+  vi.useFakeTimers()
   document.body.innerHTML = `<div id="${READ_BODY_ID}"><p>A date, a name, a coin. She wrote it in pencil.</p></div><div class="qt-read__dock"></div>`
   document.documentElement.style.scrollPaddingTop = `${ROOM}px`
   Object.defineProperty(window, 'scrollY', {
@@ -74,7 +79,8 @@ beforeEach(() => {
     if (options.behavior === 'instant') {
       y = target
       to = null
-    } else to = target
+    } else if (lose) lose = false
+    else to = target
   }
   window.scrollBy = ((options: ScrollToOptions) =>
     move(options, true)) as typeof window.scrollBy
@@ -83,6 +89,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // A check still waiting belongs to this case only.
+  window.dispatchEvent(new Event('wheel'))
+  vi.useRealTimers()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
@@ -199,5 +208,82 @@ describe('keepInView', () => {
     frame()
     expect(y).toBe(1000)
     expect(moves).toHaveLength(0)
+  })
+})
+
+describe('a smooth move is asked once, and checked once', () => {
+  const underBar = () => {
+    barTop = 250
+    lineAt = 1300
+    lineHeight = 30
+  }
+  const placed = () => lineAt + lineHeight - y
+
+  it('the same place asked twice before the first step is one ask', () => {
+    underBar()
+    keepInView(LINE)
+    keepInView(LINE)
+    expect(moves).toEqual([{ top: 1300 + 30 - (250 - 8), behavior: 'smooth' }])
+    frame()
+    expect(placed()).toBe(barTop - 8)
+  })
+
+  it('a lost move is asked again at once after the check time, and only then', () => {
+    underBar()
+    lose = true
+    keepInView(LINE)
+    frame()
+    expect(y).toBe(1000)
+    vi.advanceTimersByTime(299)
+    expect(moves).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(moves.at(-1)).toEqual({
+      top: 1300 + 30 - (250 - 8),
+      behavior: 'instant',
+    })
+    expect(placed()).toBe(barTop - 8)
+    // Once: no later check.
+    vi.advanceTimersByTime(1000)
+    expect(moves).toHaveLength(2)
+  })
+
+  it('a move that ran is not asked again', () => {
+    underBar()
+    keepInView(LINE)
+    frame()
+    vi.advanceTimersByTime(1000)
+    expect(moves).toHaveLength(1)
+  })
+
+  it('a reader who scrolled is left alone', () => {
+    underBar()
+    lose = true
+    keepInView(LINE)
+    // The reader moves the page (a scrollbar, find in page): no wheel.
+    y = 900
+    vi.advanceTimersByTime(1000)
+    expect(moves).toHaveLength(1)
+    expect(y).toBe(900)
+  })
+
+  it('a wheel before the check stops it', () => {
+    underBar()
+    lose = true
+    keepInView(LINE)
+    window.dispatchEvent(new Event('wheel'))
+    vi.advanceTimersByTime(1000)
+    expect(moves).toHaveLength(1)
+    expect(y).toBe(1000)
+  })
+
+  it('a line already clear at the check is not moved', () => {
+    underBar()
+    lose = true
+    keepInView(LINE)
+    // The bar went down (its rows closed) before the check.
+    barTop = 360
+    vi.advanceTimersByTime(1000)
+    expect(moves).toHaveLength(1)
+    expect(y).toBe(1000)
   })
 })
