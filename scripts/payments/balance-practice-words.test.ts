@@ -22,7 +22,13 @@ vi.mock('next/navigation', () => ({
 }))
 
 import { SpendableSection } from '@/components/pocket/SpendableSection'
-import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
+import { sheetStack } from '@/shell/sheetStack'
+import {
+  PocketSourceContext,
+  unwiredSource,
+  type MoneyAct,
+  type PocketSource,
+} from '@/lib/pocket/source'
 import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
 import type { BalanceView } from '@/lib/payments/types'
 import type { SessionRead } from '@/lib/payments/views'
@@ -40,9 +46,13 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   document.body.innerHTML = ''
+  sheetStack.closeAll()
 })
 
-async function words(balance: BalanceView): Promise<HTMLElement> {
+async function words(
+  balance: BalanceView,
+  source: Partial<PocketSource> = {}
+): Promise<HTMLElement> {
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)
@@ -56,6 +66,7 @@ async function words(balance: BalanceView): Promise<HTMLElement> {
             useWired: () => true,
             format: { money: formatMoney, token: formatTokenAmount },
             useBalance: () => balance,
+            ...source,
           },
         },
         h(SpendableSection, { balance, compact: false })
@@ -146,6 +157,53 @@ describe('both pots', () => {
     expect(t).not.toMatch(/Practice money from Quilltip/)
     expect(t).not.toMatch(/Adding your own money/)
     expect(el.querySelector('[data-quick-tips]')).not.toBeNull()
+  })
+})
+
+/** The sheets the page asked the shell to open. */
+const opened = () =>
+  sheetStack
+    .get()
+    .filter((entry) => entry.open)
+    .map(({ id, props }) => ({ id, props }))
+
+describe('the way to add money', () => {
+  const both = () => practiceView(practiceAndOwnSession(NOW), NOW)
+  const ADDS: MoneyAct = {
+    label: 'Add $10',
+    state: { phase: 'idle' },
+    start: () => {},
+    reset: () => {},
+  }
+  const press = (el: HTMLElement, name: string) =>
+    act(async () => {
+      ;[...el.querySelectorAll<HTMLElement>('a, button')]
+        .find((b) => b.textContent?.trim() === name)!
+        .click()
+    })
+
+  it('tells the sheet the practice money in the dollars the page states', async () => {
+    const el = await words(both())
+    expect(text(el)).toContain('Includes $2.00 of practice money.')
+    await press(el, 'Add testnet money')
+    expect(opened()).toEqual([
+      { id: 'add-money', props: { practice: '$2.00' } },
+    ])
+  })
+
+  it('tells it the same from the button', async () => {
+    const el = await words(both(), { useAddMoney: () => ADDS })
+    await press(el, 'Add money')
+    expect(opened()).toEqual([
+      { id: 'add-money', props: { practice: '$2.00' } },
+    ])
+  })
+
+  it('says nothing of practice money when the page states none', async () => {
+    const el = await words({ ...both(), holds: 'own' })
+    expect(text(el)).not.toMatch(/practice money/i)
+    await press(el, 'Add testnet money')
+    expect(opened()).toEqual([{ id: 'add-money', props: undefined }])
   })
 })
 

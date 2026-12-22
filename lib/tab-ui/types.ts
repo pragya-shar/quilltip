@@ -62,7 +62,7 @@ export type TabCall =
       amount: string
       key: Omit<KeyParams, 'extractable'>
     }
-  | { method: 'deposit'; amount: string }
+  | { method: 'deposit'; amount: string; cancelUnlockLedger?: number | null }
   | { method: 'register_key'; key: Omit<KeyParams, 'extractable'> }
   | { method: 'revoke_key'; keyId: number }
   | { method: 'withdraw_start' }

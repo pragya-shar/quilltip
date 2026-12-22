@@ -25,7 +25,7 @@ type TabFundFormProps = {
   /** Confirmed tab balance before this deposit. */
   tabBalance: string
   /** A deposit now cancels a pending withdrawal. */
-  closing?: boolean
+  withdrawal?: { unlockLedger: number | null } | null
   /**
    * Opening only: this browser cannot hold a protected key, and a tab opens
    * with one (#764). The form says so and offers no submit.
@@ -77,7 +77,7 @@ export function TabFundForm({
   mode,
   address,
   tabBalance,
-  closing = false,
+  withdrawal,
   unprotected = false,
   onSubmit,
   onCancel,
@@ -101,6 +101,7 @@ export function TabFundForm({
     return () => form.removeEventListener('keydown', onKey)
   }, [])
   const [value, setValue] = useState('10')
+  const [cancelWait, setCancelWait] = useState(false)
   const [funds, setFunds] = useState<WalletFunds | null | undefined>(undefined)
   const [limits, setLimits] = useState<TabLimits | null | undefined>(undefined)
   const [shown, setShown] = useState<DepositProblem | null>(null)
@@ -145,6 +146,7 @@ export function TabFundForm({
   const rangeBlocked = range !== null && range.kind !== 'range'
   const keyOff = mode === 'open' && unprotected
   const blocked = rangeBlocked || keyOff
+  const needsConsent = !!withdrawal && (!withdrawal.unlockLedger || !cancelWait)
   const label = amount && amount !== '0' ? formatXlm(amount) : null
   const title =
     mode === 'open' ? TAB_FUND_FORM.openHeading : TAB_FUND_FORM.topUpHeading
@@ -157,7 +159,7 @@ export function TabFundForm({
       noValidate
       onSubmit={(event) => {
         event.preventDefault()
-        if (blocked) return
+        if (blocked || needsConsent) return
         if (problem) {
           setShown(problem)
           inputRef.current?.focus()
@@ -234,7 +236,18 @@ export function TabFundForm({
           <p>{TAB_FUND_FORM.after(formatXlm(addUnits(tabBalance, amount)))}</p>
         ) : null}
         {mode === 'open' && !keyOff ? <p>{TAB_FUND_FORM.keyNote}</p> : null}
-        {closing ? <p>{TAB_FUND_FORM.cancelsWithdrawal}</p> : null}
+        {withdrawal && !withdrawal.unlockLedger ? (
+          <p>{TAB_FUND_FORM.waitUnknown}</p>
+        ) : withdrawal ? (
+          <label>
+            <input
+              type="checkbox"
+              checked={cancelWait}
+              onChange={(event) => setCancelWait(event.target.checked)}
+            />{' '}
+            {TAB_FUND_FORM.cancelChoice}
+          </label>
+        ) : null}
         <TestnetLabel />
       </div>
       {keyOff ? (
@@ -248,7 +261,7 @@ export function TabFundForm({
       ) : null}
       <div className="tab-actions">
         {blocked ? null : (
-          <button type="submit" className="tab-primary">
+          <button type="submit" className="tab-primary" disabled={needsConsent}>
             {label
               ? mode === 'open'
                 ? TAB_FUND_FORM.submitOpen(label)

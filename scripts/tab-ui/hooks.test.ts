@@ -43,6 +43,7 @@ import {
   type SessionKeyStore,
 } from '../../lib/stellar/v2/tab'
 import { writePendingOperation } from '../../lib/tab-ui/device-memory'
+import { DepositWithdrawalStop } from '../../lib/tab-ui/operation-flow'
 import { KeyStepTimeout, deviceKeyWithinLimit } from '../../lib/tab-ui/key-step'
 import type { MyTab, MyTabTips, TabServices } from '../../lib/tab-ui/types'
 import {
@@ -331,6 +332,111 @@ function newWorld(tab: MyTab | null): World {
 }
 
 describe('useTabOperation', () => {
+  it('requires a new choice when the reviewed withdrawal changes and returns to the balance on a stop', async () => {
+    const world = newWorld({
+      ...openTab(),
+      status: 'CLOSING',
+      withdrawUnlockLedger: LEDGER + 10,
+    })
+    const services = makeServices(world, createSessionKeyStore(db))
+    const send = vi
+      .spyOn(services, 'send')
+      .mockRejectedValue(new DepositWithdrawalStop('Check your balance again.'))
+    render(services, createElement(TabHome))
+    const button = (name: string) =>
+      [...container.querySelectorAll('button')].find(
+        (b) => b.textContent === name
+      )!
+    const choice = () =>
+      container.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    const submit = () =>
+      container.querySelector<HTMLButtonElement>('button[type=submit]')!
+    await act(async () => {
+      button('Top up').click()
+    })
+    expect(submit().disabled).toBe(true)
+    act(() => choice().click())
+    expect(submit().disabled).toBe(false)
+    world.tab = { ...world.tab!, withdrawUnlockLedger: LEDGER + 11 }
+    await act(async () => {
+      emit(world)
+    })
+    expect(choice().checked).toBe(false)
+    expect(submit().disabled).toBe(true)
+    // Exercise the form itself, independently of the disabled button.
+    await act(async () => {
+      submit().form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true })
+      )
+    })
+    expect(send).not.toHaveBeenCalled()
+    act(() => choice().click())
+    await act(async () => {
+      submit().click()
+    })
+    expect(send.mock.calls[0]?.[0].call).toMatchObject({
+      method: 'deposit',
+      cancelUnlockLedger: LEDGER + 11,
+    })
+    expect(container.textContent).toContain('Check your balance again.')
+    expect(container.textContent).toContain('No money was added')
+    // A deposit made elsewhere must not confirm this refused request.
+    world.tab = openTab('210000000')
+    await act(async () => {
+      emit(world)
+    })
+    expect(container.textContent).toContain('No money was added')
+    expect(button('Try again')).toBeUndefined()
+    act(() => button('Done').click())
+    expect(button('Top up')).toBeDefined()
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('a retry cannot silently approve a wait that started after the first press', async () => {
+    const world = newWorld(openTab())
+    world.send = 'rejected'
+    const services = makeServices(world, createSessionKeyStore(db))
+    const send = vi.spyOn(services, 'send')
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-top-up', amount: '10000000' })
+    })
+    world.tab = {
+      ...openTab(),
+      status: 'CLOSING',
+      withdrawUnlockLedger: LEDGER + 5,
+    }
+    emit(world)
+    await act(async () => {
+      out.op!.retry()
+    })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]?.[0].call).toEqual({
+      method: 'deposit',
+      amount: '10000000',
+    })
+    expect(out.op!.view).toMatchObject({ cancelledWithdrawal: false })
+  })
+
+  it('keeps the approved cancellation in the result even if the index still shows an open tab', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await act(async () => {
+      await out.op!.start({
+        flow: 'tab-top-up',
+        amount: '10000000',
+        cancelUnlockLedger: LEDGER + 5,
+      })
+    })
+    world.tab = openTab('210000000')
+    emit(world)
+    expect(out.op!.applied).toBe(true)
+    expect(out.op!.view).toMatchObject({ cancelledWithdrawal: true })
+  })
+
   it('top-up: checking once sent, confirmed only when the indexed balance rises', async () => {
     const world = newWorld(openTab())
     const services = makeServices(world, createSessionKeyStore(db))
