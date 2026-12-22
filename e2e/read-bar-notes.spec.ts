@@ -790,3 +790,33 @@ for (const text of [100, 200])
       await expect(page.locator('dialog[open]')).toHaveCount(1)
       expect(new URL(page.url()).pathname).toBe(ARTICLE_PATH)
     })
+
+for (const text of [100, 200])
+  test(`with no account, at ${text}% text: a second tap in the place of Keep reading, or on a link under it, stays on the article; after a moment the links work`, async ({
+    page,
+  }) => {
+    const { x, y, width, height } = await stoppedWithNoAccount(page, text)
+    const links = [
+      dock(page).getByRole('link', { name: 'I have an account' }),
+      dock(page).getByRole('link', { name: 'Terms' }),
+    ]
+    await standStill(page)
+    await page.touchscreen.tap(x + width / 2, y + height / 2)
+    await expect(note(page)).toHaveCount(0)
+    // Anywhere in that place, then on each link where it is on the screen.
+    for (const across of [0.15, 0.5, 0.85])
+      for (const down of [0.2, 0.5, 0.8])
+        await page.touchscreen.tap(x + width * across, y + height * down)
+    const at = async (link: Locator) => {
+      const box = (await link.boundingBox())!
+      return [box.x + box.width / 2, box.y + box.height / 2] as const
+    }
+    for (const link of links)
+      if ((await at(link))[1] < page.viewportSize()!.height)
+        await page.touchscreen.tap(...(await at(link)))
+    await onTheArticle(page)
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS)
+    await page.clock.resume()
+    await tap(page, links[1]!)
+    await expect(page).toHaveURL(/\/terms$/)
+  })
