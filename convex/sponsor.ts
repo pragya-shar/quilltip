@@ -45,6 +45,11 @@
  * (`sponsorStore.logDetail`), because a development deployment returns a
  * function's log lines to its caller.
  */
+import { fundingAppliedOf } from './lib/chain/fundingApplied'
+import { createBackendRpcClient, withinMs } from './lib/chain/rpc'
+import { FUNDING_CHECK } from './lib/sponsor/fundingQueue'
+import { claimed } from './lib/sponsor/fundingCheckArgs'
+import { readAdd } from './lib/sponsor/fundingRun'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import {
   Keypair,
@@ -1034,5 +1039,59 @@ export const reconcile = internalAction({
       }
     }
     return { checked: open.pending.length + open.abandoned.length }
+  },
+})
+
+// A cancelled or killed action leaves only the two-minute claim. Even a
+// late RPC answer cannot submit evidence once the claim's read time ends.
+export const checkFunding = internalAction({
+  args: { id: v.id('sponsoredCalls') },
+  handler: async (ctx, { id }): Promise<void> => {
+    const row = await ctx.runMutation(internal.sponsorStore.claimFunding, {
+      id,
+    })
+    if (!row) return
+    const key = claimed(row)
+    const { duration, claim, rpcTimeout, reads } = FUNDING_CHECK
+    const deadline = key.next - claim + duration
+    let left = reads
+    const bounded = <T>(call: () => Promise<T>) => {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0 || left-- <= 0) throw new Error('Funding check ended')
+      return withinMs(call(), Math.min(rpcTimeout, remaining), 'funding')
+    }
+    let evidence: Awaited<ReturnType<typeof readAdd>> | null = null
+    try {
+      const chain = readChainEnv()
+      if (
+        chain.network !== row.funding.network ||
+        chain.chainEpoch !== row.funding.chainEpoch
+      )
+        return
+      const net = server(chain.rpcUrl, rpcTimeout)
+      const events = createBackendRpcClient()
+      evidence = await withinMs(
+        readAdd(row, {
+          events: {
+            getEvents: (params) => bounded(() => events.getEvents(params)),
+          },
+          server: {
+            getTransaction: (hash) => bounded(() => net.getTransaction(hash)),
+          },
+          decode: fundingAppliedOf,
+          window: () =>
+            ctx.runQuery(internal.sponsorStore.checkFundingWindow, { key }),
+        }),
+        Math.max(0, deadline - Date.now()),
+        'funding'
+      )
+    } catch {
+      // Keep the request and its full fee reservation. Retry at the same
+      // interval as a valid answer that could not decide either outcome.
+    }
+    await ctx.runMutation(internal.sponsorStore.finishFunding, {
+      key,
+      evidence,
+    })
   },
 })

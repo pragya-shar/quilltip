@@ -75,6 +75,16 @@ describe('healthProblems', () => {
       expect(healthProblems(200, body, head, after(0))).toHaveLength(1)
   })
 
+  it('reports an outstanding review only on an explicit yes', () => {
+    const check = (needsAttention: unknown) =>
+      healthProblems(200, { ...healthy, needsAttention }, head, after(0))
+    expect(check(true)).toEqual([
+      'needsAttention is true: check the operator counts',
+    ])
+    for (const value of [false, null, undefined, 'true'])
+      expect(check(value)).toEqual([])
+  })
+
   it('refuses tabReady false, and lets an unknown tabReady pass', () => {
     const off = healthProblems(
       200,

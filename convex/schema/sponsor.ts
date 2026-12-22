@@ -1,6 +1,32 @@
 import { defineTable } from 'convex/server'
 import { v } from 'convex/values'
 
+// Fixed slots for two independent reads. Only canonical transaction hashes
+// and operation event IDs are retained, never envelopes or credentials.
+export const fundingRead = v.object({
+  checkedAt: v.number(),
+  txHash: v.string(),
+  eventId: v.optional(v.string()),
+  otherTxHash: v.optional(v.string()),
+  otherEventId: v.optional(v.string()),
+})
+
+// Most significant difference first.
+export const fundingAuthorization = v.union(
+  v.literal('reviewed'),
+  v.literal('different-nonce'),
+  v.literal('different-expiry'),
+  v.literal('different-credentials')
+)
+
+export const fundingReceipt = v.object({
+  companionEventId: v.string(),
+  depositEventId: v.string(),
+  keyId: v.union(v.number(), v.null()),
+  keyEventId: v.union(v.string(), v.null()),
+  cancellationEventId: v.union(v.string(), v.null()),
+})
+
 /**
  * The fee sponsor (`convex/sponsor.ts`): one row per sponsored call (a
  * balance call, an account deploy or an article's registration), and one fee
@@ -9,6 +35,87 @@ import { v } from 'convex/values'
 export const sponsorTables = {
   sponsoredCalls: defineTable({
     requestId: v.string(),
+    // Only reviewed, positive funding has these fields. The sponsor envelope
+    // and the reader's execution can be different transactions.
+    fundingIntentId: v.optional(v.string()),
+    fundingOpen: v.optional(v.boolean()),
+    fundingNextCheckAt: v.optional(v.number()),
+    fundingAlertedAt: v.optional(v.number()),
+    fundingParked: v.optional(
+      v.union(
+        v.literal('damaged'),
+        v.literal('overflow'),
+        v.literal('conflict'),
+        v.literal('epoch'),
+        v.literal('scope')
+      )
+    ),
+    // Unsigned requests expire. A dispatched envelope keeps its place
+    // until its own fee check ends, even after the deposit is credited.
+    fundingCommitUntil: v.optional(v.number()),
+    funding: v.optional(
+      v.object({
+        // Display only. The transfer and all limits use integer stroops.
+        quotedCents: v.optional(v.number()),
+        previousId: v.union(v.string(), v.null()),
+        network: v.literal('TESTNET'),
+        chainEpoch: v.string(),
+        tabContractId: v.string(),
+        tokenContractId: v.string(),
+        parentId: v.id('passkeyCredentials'),
+        binding: v.optional(
+          v.object({
+            sessionId: v.id('authSessions'),
+            credentialId: v.string(),
+            generation: v.number(),
+          })
+        ),
+        expectedUnlock: v.number(),
+        reference: v.string(),
+        firstLedger: v.number(),
+        lastValid: v.number(),
+        releasedAt: v.optional(v.number()),
+        sponsorSource: v.string(),
+        sponsorLedger: v.optional(v.number()),
+        // Missing means no sponsor envelope was committed for dispatch.
+        // Dispatch writes 'open' atomically with its hash. 'unprovable'
+        // leaves status pending and the maximum on the original day only.
+        feeState: v.optional(
+          v.union(
+            v.literal('open'),
+            v.literal('paid'),
+            v.literal('absent'),
+            v.literal('unprovable')
+          )
+        ),
+        uncertain: v.optional(v.boolean()),
+        conflict: v.optional(v.boolean()),
+        evidence: v.optional(
+          v.object({
+            first: fundingRead,
+            second: v.optional(fundingRead),
+          })
+        ),
+        balanceAfter: v.optional(v.string()),
+        execution: v.optional(
+          v.object({
+            txHash: v.string(),
+            ledger: v.number(),
+            authorization: v.optional(fundingAuthorization),
+          })
+        ),
+        receipt: v.optional(fundingReceipt),
+        reason: v.optional(
+          v.union(
+            v.literal('stopped'),
+            v.literal('expired'),
+            v.literal('refused'),
+            v.literal('failed'),
+            v.literal('unknown')
+          )
+        ),
+      })
+    ),
     /** The caller; unset for an account deploy (internal, after a verified registration). */
     userId: v.optional(v.id('users')),
     /** The caller's passkey account (a contract address); for a deploy, the new account. */
@@ -86,6 +193,21 @@ export const sponsorTables = {
     updatedAt: v.number(),
   })
     .index('by_request', ['requestId'])
+    .index('by_owner_funding_intent', ['userId', 'fundingIntentId'])
+    .index('by_reader_funding_open', [
+      'reader',
+      'fundingOpen',
+      'userId',
+      'funding.parentId',
+      'funding.network',
+      'funding.chainEpoch',
+      'funding.tabContractId',
+      'funding.tokenContractId',
+    ])
+    .index('by_reader_funding_amount', ['reader', 'fundingOpen', 'amount'])
+    .index('by_funding_due', ['fundingNextCheckAt'])
+    .index('by_funding_tx', ['txHash'])
+    .index('by_funding_commit', ['fundingCommitUntil'])
     .index('by_user_created', ['userId', 'createdAt'])
     .index('by_day_status', ['day', 'status'])
     .index('by_status_updated', ['status', 'updatedAt'])
