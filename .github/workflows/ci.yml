@@ -366,16 +366,17 @@ jobs:
       - name: Check that an unpublished article leaves the page
         run: bun run perf:unpublish-refresh
 
-      # The same first-load budgets with the first-tip path switched on, as
-      # a release that turns it on would build. It replaces .next, so it runs
-      # after every step that reads the first build. No tracked config sets
-      # the switch (scripts/newcomer/switch.test.ts).
-      - name: First-load JavaScript, first tip on
+      # The same first-load budgets with the switches the live site builds
+      # with: the first tip and the tip from a wallet. It replaces .next, so
+      # it runs after every step that reads the first build. No other tracked
+      # config sets the first tip (scripts/newcomer/switch.test.ts).
+      - name: First-load JavaScript, as the live site builds
         run: |
           bun run build
           bun run perf:first-load
         env:
           NEXT_PUBLIC_FIRST_TIP: 'passkey'
+          NEXT_PUBLIC_WALLET_TIP: 'on'
           SKIP_ENV_VALIDATION: '1'
           NEXT_PUBLIC_CONVEX_URL: 'http://127.0.0.1:3299'
           NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET'

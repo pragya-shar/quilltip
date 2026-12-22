@@ -45,9 +45,9 @@ async function notJoined(services: NewcomerServices): Promise<string[]> {
 
 /**
  * The one step that may build with the switch on: CI measures the first
- * load as a release with it on would build, and ships nothing from it.
+ * load as the live site builds, and ships nothing from it.
  */
-export const MEASURE_STEP = 'First-load JavaScript, first tip on'
+export const MEASURE_STEP = 'First-load JavaScript, as the live site builds'
 
 /** A workflow's text without its measuring step. */
 export function withoutMeasureStep(text: string): string {
@@ -140,6 +140,21 @@ describe('the first-tip switch for readers', () => {
       '"NEXT_PUBLIC_FIRST_TIP": "passkey"',
     ])
       expect(SWITCH_ON.test(line)).toBe(true)
+  })
+
+  it('measures the first load with both switches the live site builds with', () => {
+    const workflow = readFileSync(
+      path.join(root, '.github/workflows/ci.yml'),
+      'utf8'
+    )
+    const without = withoutMeasureStep(workflow).split('\n')
+    const step = workflow.split('\n').filter((line) => !without.includes(line))
+    expect(step.map((line) => line.trim())).toEqual(
+      expect.arrayContaining([
+        "NEXT_PUBLIC_FIRST_TIP: 'passkey'",
+        "NEXT_PUBLIC_WALLET_TIP: 'on'",
+      ])
+    )
   })
 
   it('lets only the first-load measuring step build with the switch on', () => {

@@ -92,8 +92,8 @@ export function rowWords(item: ActivityItem): RowWords {
             status: 'pending',
             short: 'On its way, slower than usual',
             long: reader
-              ? 'It is taking longer than usual to reach the writer, and stays on its way until it does.'
-              : 'It is taking longer than usual to arrive, and stays on its way until it does.',
+              ? 'It is taking longer than usual and is not paid out to the writer yet.'
+              : 'It is taking longer than usual and is not paid out to you yet.',
           }
         : {
             status: 'pending',
