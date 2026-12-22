@@ -84,6 +84,14 @@ afterEach(() => {
 const light = (): Promise<Light> => import('@/system/modalHistory')
 /** Lets settled imports through. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 20))
+/** The code the page asked for arrives, and the page has it. On a busy
+ * machine its first import takes longer than any fixed wait. */
+async function arrives(code: ReturnType<typeof stepsCode>) {
+  code.arrive()
+  await vi.waitFor(() => expect(code.answered).toBe(1), { timeout: 4000 })
+  await code.useModal()
+  await flush()
+}
 /** Back or Forward lands on `state` at `path`. */
 function land(state: unknown, path = '/article') {
   window.history.replaceState(state, '', path)
@@ -115,8 +123,7 @@ describe('with no modal open', () => {
     const { watchModalHistory, loadedModalHistory } = await light()
     watchModalHistory()
     const before = { ...here() }
-    code.arrive()
-    await flush()
+    await arrives(code)
     expect({
       asked: code.asked,
       before,
@@ -137,8 +144,7 @@ describe('with no modal open', () => {
     land({ qtModal: 1, qtModalClosed: true })
     await flush()
     const waiting = back.mock.calls.length
-    code.arrive()
-    await flush()
+    await arrives(code)
     expect({
       asked: code.asked,
       waiting,
@@ -160,8 +166,7 @@ describe('with no modal open', () => {
     // onto the closed sheet's, where the browser is when they arrive.
     land(null, '/sheets/next')
     land({ qtModal: 1, qtModalClosed: true }, '/sheets')
-    code.arrive()
-    await flush()
+    await arrives(code)
     const { modalHistory } =
       (await import('@/system/modalHistorySteps')) as Steps
     // The steps' own Back lands later: theirs, so it steps no further.
@@ -180,8 +185,7 @@ describe('with no modal open', () => {
     watchModalHistory()
     land({ qtModal: 1, qtModalClosed: true })
     land(null)
-    code.arrive()
-    await flush()
+    await arrives(code)
     expect({ asked: code.asked, backs: back.mock.calls.length }).toEqual({
       asked: 1,
       backs: 0,
@@ -195,8 +199,7 @@ describe('with no modal open', () => {
     watchModalHistory()
     land({ qtModal: 1 })
     land(null)
-    code.arrive()
-    await flush()
+    await arrives(code)
     expect({
       asked: code.asked,
       backs: back.mock.calls.length,
@@ -211,8 +214,7 @@ describe('with no modal open', () => {
     land({ qtModal: 1, qtModalClosed: true })
     // A link: a new entry, and no popstate.
     window.history.pushState(null, '', '/shelf')
-    code.arrive()
-    await flush()
+    await arrives(code)
     expect({
       backs: back.mock.calls.length,
       path: window.location.pathname,
@@ -229,12 +231,14 @@ describe('with no modal open', () => {
     try {
       land({ qtModal: 1, qtModalClosed: true })
       code.refuse()
+      await vi.waitFor(() => expect(code.asked).toBe(1), { timeout: 4000 })
       await flush()
       const refused = {
         backs: back.mock.calls.length,
         loaded: loadedModalHistory(),
       }
       land({ qtModal: 2, qtModalClosed: true })
+      await vi.waitFor(() => expect(code.asked).toBe(2), { timeout: 4000 })
       await flush()
       expect({ refused, unhandled, asked: code.asked }).toEqual({
         refused: { backs: 0, loaded: null },
@@ -297,8 +301,7 @@ describe('a modal that opens while the steps load, after Backs', () => {
     steps.opened({}, () => closes.push('sheet'))
     const opened = { ...here() }
     const answered = code.answered
-    code.arrive()
-    await flush()
+    await arrives(code)
     expect({
       answered,
       loaded: loadedModalHistory() === steps,
@@ -325,8 +328,7 @@ describe('a modal that opens while the steps load, after Backs', () => {
     steps.opened({}, () => closes.push('sheet'))
     const opened = { ...here() }
     const answered = code.answered
-    code.arrive()
-    await flush()
+    await arrives(code)
     const backsOpen = back.mock.calls.length
     land(null)
     await flush()
