@@ -114,6 +114,17 @@ export const sponsorTables = {
     checkedAt: v.number(),
     /** A check in progress holds this lease, so concurrent callers run one check. */
     checkingUntil: v.optional(v.number()),
+    /**
+     * `practice` only: the Tab's own grant limits at this check, in base
+     * units, as its admin set them on chain. Absent when they were not read.
+     */
+    grantLimits: v.optional(
+      v.object({
+        dailyCap: v.string(),
+        readerCap: v.string(),
+        keyCap: v.string(),
+      })
+    ),
   }).index('by_service', ['service']),
 
   /** Fees the sponsor paid per UTC day, for the global budget. */

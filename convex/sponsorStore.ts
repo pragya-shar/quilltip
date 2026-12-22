@@ -849,6 +849,13 @@ export const recordReadiness = internalMutation({
     failed: v.array(v.string()),
     warnings: v.array(v.string()),
     fingerprint: v.string(),
+    grantLimits: v.optional(
+      v.object({
+        dailyCap: v.string(),
+        readerCap: v.string(),
+        keyCap: v.string(),
+      })
+    ),
   },
   handler: async (ctx, args) => {
     const now = Date.now()
@@ -866,6 +873,9 @@ export const recordReadiness = internalMutation({
       fingerprint: args.fingerprint,
       checkedAt: now,
       checkingUntil: 0,
+      // Undefined removes the last check's limits: never kept past a check
+      // that could not read them.
+      grantLimits: args.grantLimits,
     }
     if (row) await ctx.db.patch(row._id, doc)
     else await ctx.db.insert('signerReadiness', doc)
