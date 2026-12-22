@@ -92,6 +92,20 @@ async function tapLine(page: Page, needle: string) {
     el?.scrollIntoView({ block: 'center', behavior: 'instant' })
   }, needle)
   await page.waitForTimeout(300)
+  // At large text the paragraph is taller than the view: the line itself is
+  // then brought to the middle of the room above the bar.
+  await page.evaluate(
+    (y) => {
+      const bar = document.querySelector('.qt-read__dock')
+      const foot = Math.min(
+        innerHeight,
+        bar?.getBoundingClientRect().top ?? innerHeight
+      )
+      if (y < 0 || y > foot)
+        window.scrollBy({ top: y - foot / 2, behavior: 'instant' })
+    },
+    (await point()).y
+  )
   const { x, y } = await point()
   await page.touchscreen.tap(x, y)
 }
@@ -656,13 +670,15 @@ const HIGH_FEE =
 // A network fee far above normal stops the tip before the wallet is asked.
 // The one way on is Keep reading: the bar is then as before the press, and
 // a press at a normal fee asks the wallet.
-for (const { width, height, text } of [
-  { width: 390, height: 844, text: 100 },
-  { width: 320, height: 568, text: 100 },
-  { width: 320, height: 568, text: 200 },
+for (const { width, height, text, wide } of [
+  { width: 390, height: 844, text: 100, wide: false },
+  { width: 320, height: 568, text: 100, wide: false },
+  { width: 320, height: 568, text: 200, wide: false },
+  { width: 320, height: 568, text: 200, wide: true },
+  { width: 375, height: 553, text: 200, wide: true },
 ])
   for (const line of [false, true])
-    test(`a network fee far above normal, ${line ? 'a line' : 'the article'}, ${width} wide at ${text}% text: one sentence, the wallet not asked, then Keep reading`, async ({
+    test(`a network fee far above normal, ${line ? 'a line' : 'the article'}, ${width} by ${height} at ${text}% text${wide ? ' in a wide font' : ''}: one sentence, the wallet not asked, then Keep reading`, async ({
       page,
     }, info) => {
       // The 390 project runs the same widths; 320 is set here for WebKit.
@@ -671,13 +687,13 @@ for (const { width, height, text } of [
         'chromium-390 sets the same sizes'
       )
       await page.setViewportSize({ width, height })
+      if (wide) await wideFromTheStart(page)
       await open(page, '&wallet=connected')
-      // The line is chosen first: at 200% its paragraph is taller than the
-      // view, so its middle can sit above the screen.
-      if (line) await tapLine(page, LINES.pesos)
+      if (wide) await setInAWideFont(page)
       await page.evaluate((text) => {
         document.documentElement.style.fontSize = `${text}%`
       }, text)
+      if (line) await tapLine(page, LINES.pesos)
       const label = line ? 'Tip line $1 from wallet' : 'Tip $1 from wallet'
       await expect(action(page)).toHaveText(label)
       const pressed = await stillBox(page, dock(page))
@@ -739,9 +755,27 @@ for (const { width, height, text } of [
       // Where the bar is after the press: in the page's flow or pinned.
       const after = (await dock(page).boundingBox())!
       const inFlow = (await dock(page).getAttribute('data-in-flow')) !== null
-      // The chosen line stays whole above a taller bar: the page may move it
-      // up by as much as the bar grew, never more.
+      // The bar stays under half of the screen, and the chosen line whole
+      // above it, in a wide font too: the page may move the line up by as
+      // much as the bar grew, never more.
       const chosenStopped = line ? await stillBox(page, chosen) : null
+      info.annotations.push({
+        type: 'bar',
+        description: JSON.stringify({
+          width,
+          height,
+          text,
+          line,
+          wide,
+          inFlow,
+          before: pressed,
+          after,
+          reason: { top: shown.top, bottom: shown.bottom },
+          lineBefore: chosenAt,
+          lineStopped: chosenStopped,
+        }),
+      })
+      expect(after.height).toBeLessThan(height / 2)
       if (chosenAt && chosenStopped) {
         expect(chosenStopped.height).toBe(chosenAt.height)
         expect(chosenStopped.y + chosenStopped.height).toBeLessThanOrEqual(
@@ -751,24 +785,9 @@ for (const { width, height, text } of [
           Math.max(0, pressed.y - after.y) + 0.5
         )
       }
-      info.annotations.push({
-        type: 'bar',
-        description: JSON.stringify({
-          width,
-          height,
-          text,
-          line,
-          inFlow,
-          before: pressed,
-          after,
-          reason: { top: shown.top, bottom: shown.bottom },
-          lineBefore: chosenAt,
-          lineStopped: chosenStopped,
-        }),
-      })
       await page.screenshot({
         path: info.outputPath(
-          `high-fee-${line ? 'line' : 'article'}-${width}-${text}.png`
+          `high-fee-${line ? 'line' : 'article'}-${width}-${text}${wide ? '-wide' : ''}.png`
         ),
       })
 
