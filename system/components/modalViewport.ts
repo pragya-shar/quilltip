@@ -1,5 +1,5 @@
 import { focusDestination } from '../inputModality'
-import { keyboardInset } from '../keyboardInset'
+import { keyboardRoom, zoomedIn } from '../keyboardInset'
 
 /**
  * A modal <dialog> fitted to the visible area, above the on-screen
@@ -109,20 +109,60 @@ function focusedIn(dialog: HTMLDialogElement): HTMLElement | null {
     : null
 }
 
+/** The top of what the panel shows, in client px. */
+function panelTop(panel: HTMLElement): number {
+  return panel.getBoundingClientRect().top + panel.clientTop
+}
+
+/** Where the reader is in the sheet before a fit: whether it scrolls as
+ * one, the panel's scroll, and how far the reader is into the body (see
+ * fitWhole). */
+type Scrolled = { was: boolean; at: number; into: number }
+
+function readScrolled(dialog: HTMLDialogElement): Scrolled {
+  const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')
+  const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
+  const was = dialog.hasAttribute('data-whole')
+  if (!panel || !body) return { was, at: 0, into: 0 }
+  return was
+    ? {
+        was,
+        at: panel.scrollTop,
+        into: Math.max(0, panelTop(panel) - body.getBoundingClientRect().top),
+      }
+    : { was, at: 0, into: body.scrollTop }
+}
+
 /** Sets or clears `data-whole` for the current fit: with the keyboard up,
  * too little room for the focused field; with it down, a crowded sheet.
  * With the keyboard up the body is short by design (the panel's foot
  * reaches under the keyboard), so only the field decides. The attribute
- * comes off first, so the room is measured in the usual layout; a panel
- * that stays whole keeps where the reader scrolled it, so a field already
- * in view does not move. */
-function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
+ * comes off first, so the room is measured in the usual layout.
+ *
+ * The body's first shown line stays the first shown line when the part
+ * that scrolls changes. `into` is how far the reader is into the body: the
+ * body's scroll, or in `data-whole` how far the body's start lies above the
+ * top of the panel (0 while the head shows). Body to panel: the panel
+ * scrolls that line to its top and the head scrolls away, or stays at 0
+ * with the head when `into` is 0. Panel to body: the body scrolls to
+ * `into`. A panel that stays whole keeps its scroll, so a field already in
+ * view does not move. `from` is where the reader was before the fit
+ * changed the dialog's size: a panel made taller cuts its own scroll. */
+export function fitWhole(
+  dialog: HTMLDialogElement,
+  keyboard: boolean,
+  from: Scrolled = readScrolled(dialog)
+) {
   const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')
   const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
-  const at = dialog.hasAttribute('data-whole') ? panel?.scrollTop : undefined
+  const { was, at, into } = from
   dialog.removeAttribute('data-whole')
   if (!panel || !body) return
   const field = keyboard ? focusedIn(dialog) : null
+  // The surface under the visible area (overlay.css, `data-below`) hangs
+  // below the panel and counts in its scrollHeight, yet it is no part of
+  // what the panel holds: measured at no height.
+  if (!keyboard) panel.style.setProperty('--qt-modal-below', '0px')
   const whole = keyboard
     ? field !== null &&
       needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight)
@@ -130,10 +170,12 @@ function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
         { content: panel.scrollHeight, room: panel.clientHeight },
         { content: body.scrollHeight, room: body.clientHeight }
       )
-  if (whole) {
-    dialog.setAttribute('data-whole', '')
-    if (at !== undefined) panel.scrollTop = at
-  }
+  panel.style.removeProperty('--qt-modal-below')
+  if (whole) dialog.setAttribute('data-whole', '')
+  if (was && whole) panel.scrollTop = at
+  else if (whole && into > 0)
+    panel.scrollTop += body.getBoundingClientRect().top - panelTop(panel) + into
+  else if (was && !whole) body.scrollTop = into
 }
 
 /** Whether a control takes text, so the on-screen keyboard comes up for it:
@@ -208,13 +250,22 @@ function revealFocused(dialog: HTMLDialogElement) {
   )
 }
 
+/** The part of the sheet that scrolls: its panel in `data-whole`, else its
+ * body. */
+function scrollerOf(dialog: HTMLDialogElement): HTMLElement | null {
+  return dialog.querySelector<HTMLElement>(
+    dialog.hasAttribute('data-whole') ? '.qt-modal__panel' : '.qt-modal__body'
+  )
+}
+
 /**
- * Fits `dialog` to the visual viewport until the returned stop runs. With
- * the keyboard up, the dialog still reaches the foot of the layout
+ * Fits `dialog` to the visual viewport until the returned stop runs. Where
+ * the layout goes on below the visible area (the keyboard is up, or the
+ * page is pinch-zoomed), the dialog still reaches the foot of the layout
  * viewport: the part under the visible area becomes its bottom padding
- * (`--qt-modal-below`), where a sheet's surface continues
- * (overlay.css), so the bars iOS floats over the keyboard show the sheet
- * through them, not the page. The panel itself ends at the visible bottom.
+ * (`--qt-modal-below`, `data-below`), where a sheet's surface continues
+ * (overlay.css), so the bars iOS floats at the foot show the sheet through
+ * them, not the page. The panel itself ends at the visible bottom.
  */
 export function fitToViewport(
   dialog: HTMLDialogElement,
@@ -240,8 +291,24 @@ export function fitToViewport(
   // opens (placeOwnFocus); a control that takes text, which the keyboard
   // covers; and another control when the phone turned (the layout's width
   // changed, which no pinch, pan or keyboard does). A place (a step's
-  // message) never: the reader's scroll stays, also after a turn.
+  // message) never: the reader's place stays, also after a turn.
   let layoutWidth = document.documentElement.clientWidth
+  // A turn wraps the text anew, so the same scroll is another place. The
+  // reader's share of the scroll (0 at the top, 1 at the end) is kept as it
+  // changes and comes back after a turn: the top stays the top, the end the
+  // end, and in between the text is close to where it was. A part that
+  // does not scroll keeps the share it had. Safari may cut the scroll for a
+  // turn before the view reports it: a scroll with the layout's width
+  // already changed is not the reader's.
+  let share: number | null = null
+  const keepShare = () => {
+    if (document.documentElement.clientWidth !== layoutWidth) return
+    const part = scrollerOf(dialog)
+    const room = part ? part.scrollHeight - part.clientHeight : 0
+    if (part && room > 0) share = part.scrollTop / room
+  }
+  // Whether the keyboard is up, as the last fit read it.
+  let keyboard = false
   const placeAgain = (turned: boolean) => {
     if (!readerActed && placeOwnFocus(dialog)) return
     const field = focusedIn(dialog)
@@ -256,42 +323,58 @@ export function fitToViewport(
     // keyboard, and the sheet stops short of it. The page goes back.
     if (window.scrollX !== pageAt.x || window.scrollY !== pageAt.y)
       window.scrollTo(pageAt.x, pageAt.y)
+    const from = readScrolled(dialog)
     const top = Math.round(viewport.offsetTop)
     const height = Math.round(viewport.height)
-    const below = keyboardInset(
-      document.documentElement.clientHeight,
-      top,
-      height
-    )
+    const layoutHeight = document.documentElement.clientHeight
+    const room = keyboardRoom(viewport.scale, layoutHeight, top, height)
+    keyboard = room > 0
+    // A pinch-zoomed page leaves part of the layout below what is visible
+    // too, however little: no keyboard, but the sheet's surface fills it.
+    const below = keyboard
+      ? room
+      : zoomedIn(viewport.scale)
+        ? Math.max(0, Math.round(layoutHeight - (top + height)))
+        : 0
     dialog.style.top = `${top}px`
     dialog.style.height = `${height + below}px`
     if (below) {
       dialog.style.setProperty('--qt-modal-below', `${below}px`)
-      dialog.setAttribute('data-keyboard', '')
+      dialog.setAttribute('data-below', '')
     } else {
       dialog.style.removeProperty('--qt-modal-below')
-      dialog.removeAttribute('data-keyboard')
+      dialog.removeAttribute('data-below')
     }
-    fitWhole(dialog, below > 0)
+    fitWhole(dialog, keyboard, from)
     const width = document.documentElement.clientWidth
     const turned = width !== layoutWidth
     layoutWidth = width
     if (opening) place()
-    else placeAgain(turned)
+    else {
+      const part = turned && share !== null ? scrollerOf(dialog) : null
+      if (part && share !== null)
+        part.scrollTop = share * (part.scrollHeight - part.clientHeight)
+      placeAgain(turned)
+    }
+    keepShare()
   }
   const onViewChange = () => fit(false)
   const onFocusIn = (event: FocusEvent) => {
     // The title takes focus from placeOwnFocus; that is not the reader.
     if (!(event.target as Element).matches('[data-modal-title]'))
       readerActed = true
-    fitWhole(dialog, dialog.hasAttribute('data-keyboard'))
+    fitWhole(dialog, keyboard)
     place()
+    keepShare()
   }
   const onClose = () => exiting.delete(dialog)
   fit(true)
   viewport?.addEventListener('resize', onViewChange)
   viewport?.addEventListener('scroll', onViewChange)
   dialog.addEventListener('focusin', onFocusIn)
+  // In the capture phase: the scroll of the body or the panel does not
+  // bubble.
+  dialog.addEventListener('scroll', keepShare, true)
   // In the capture phase, so a Tab counts before the modal moves focus.
   dialog.addEventListener('keydown', acted, true)
   dialog.addEventListener('pointerdown', acted, true)
@@ -299,6 +382,7 @@ export function fitToViewport(
     viewport?.removeEventListener('resize', onViewChange)
     viewport?.removeEventListener('scroll', onViewChange)
     dialog.removeEventListener('focusin', onFocusIn)
+    dialog.removeEventListener('scroll', keepShare, true)
     dialog.removeEventListener('keydown', acted, true)
     dialog.removeEventListener('pointerdown', acted, true)
     if (dialog.open) {
