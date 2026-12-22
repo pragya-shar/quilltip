@@ -243,11 +243,25 @@ const barButton = (page: Page) =>
 /** The receipt in the bar, and the one row it is put away as. */
 const receiptIn = (page: Page) => page.locator('.qt-read__dock .qt-receipt')
 const tippedRow = (page: Page) => page.locator('.qt-read__dock .qt-tipped')
+/**
+ * Waits until nothing in `target` is moving. An animation that is cancelled
+ * has ended too, and another can follow it, so it looks again until none is
+ * left.
+ */
+async function animationsDone(target: Locator) {
+  await target.evaluate(async (el) => {
+    for (;;) {
+      const moving = el
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation.playState !== 'finished')
+      if (moving.length === 0) return
+      await Promise.allSettled(moving.map((animation) => animation.finished))
+    }
+  })
+}
 /** The receipt has risen, and the page has made its room. */
 async function receiptAtRest(page: Page) {
-  await receiptIn(page).evaluate((el) =>
-    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-  )
+  await animationsDone(receiptIn(page))
   await settled(page)
 }
 /** The browser's own text size, from before the first paint. */
@@ -912,9 +926,7 @@ test.describe('Follow on the receipt', () => {
   const toastCovers = async (page: Page) => {
     const toast = page.locator('.qt-toast')
     await expect(toast).toBeVisible()
-    await toast.evaluate((el) =>
-      Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-    )
+    await animationsDone(toast)
     return page.evaluate(() => {
       const toast = document.querySelector('.qt-toast')!.getBoundingClientRect()
       const under = [
@@ -1353,9 +1365,7 @@ for (const [font, wideFont] of FONTS)
     if (wideFont) await setInAWideFont(page)
     for (const view of SHEET_HEAD_VIEWS) {
       await showSheetHeadView(page, view)
-      await sheet.evaluate((el) =>
-        Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-      )
+      await animationsDone(sheet)
       expect
         .soft(
           await sheetHeadFaults(sheet),
