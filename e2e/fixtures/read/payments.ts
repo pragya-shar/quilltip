@@ -112,6 +112,9 @@ export function signInHere(cents: number) {
   base = fakePayments('ready')
   set({ available: cents })
 }
+/** The money a reader was short of arrived: `window.__moneyArrives()`. */
+;(window as unknown as { __moneyArrives: () => void }).__moneyArrives = () =>
+  signInHere(1840)
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => listeners.delete(listener)
