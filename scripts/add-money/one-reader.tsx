@@ -517,8 +517,6 @@ export function oneReaderCases(sheet: Sheet) {
         await read({ userId: 'another', address: OTHER })
         await startsAgain(sheet, OTHER)
         if (listed) {
-          // Past the time in which a second press counts as the first one.
-          await run(1_000)
           await choose()
           expect(waiting).toHaveLength(2)
         }

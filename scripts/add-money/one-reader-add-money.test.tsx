@@ -70,8 +70,6 @@ async function toConfirmation() {
     })
   )
   const confirm = async () => {
-    // Past the time in which a second press counts as the first one.
-    await run(1_000)
     await press(wallet)
     await press('Confirm wallet')
   }

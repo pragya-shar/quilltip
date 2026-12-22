@@ -352,15 +352,16 @@ export function StartWithdrawalFlow({
     return () => clearTimeout(timer)
   }, [step.at, slow])
 
-  const press = useRef(0)
+  // The review a press acted on: a second press on the same review, before
+  // the sheet moves on, does nothing. A review shown again (after a
+  // decline, or a wallet connected) is a new one and takes a press.
+  const pressed = useRef<Step | null>(null)
   const onStart = useCallback(() => {
     // Refused before the wallet when the balance read no longer allows it.
     if (step.at !== 'review' || gate.kind !== 'ready') return
-    // One request per press: a second press while the first is handled
-    // does nothing.
+    if (pressed.current === step) return
+    pressed.current = step
     const now = services.now()
-    if (now - press.current < 1_000) return
-    press.current = now
     // Old, or near its time bound: built again and shown again first.
     if (needsNewRequest(step.prepared, step.preparedAt, now)) {
       prepare()
