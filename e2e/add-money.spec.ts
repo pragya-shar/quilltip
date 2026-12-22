@@ -1658,6 +1658,47 @@ test('a withdrawal that can be made now: the review offers it first, and its she
   expect(await log(page)).toMatchObject({ signed: [], sent: [] })
 })
 
+for (const { state, quickTips, names } of [
+  {
+    state: 'connected&closing',
+    quickTips: false,
+    names: ['Withdraw first', 'Add $10 and cancel the withdrawal'],
+  },
+  {
+    state: 'connected&closing&unlock=later',
+    quickTips: false,
+    names: ['Keep the withdrawal', 'Add $10 and cancel the withdrawal'],
+  },
+  {
+    state: 'connected',
+    quickTips: true,
+    names: ['Add $10 and set up quick tips'],
+  },
+])
+  test(`the review at 320 px never cuts a button's words: ${names.join(', ')}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    await open(page, state, '/balance')
+    await press(page.getByRole('button', { name: 'Add money' }))
+    const s = sheet(page)
+    await press(s.getByRole('button', { name: 'Review $10' }))
+    if (quickTips)
+      await press(
+        s.getByRole('switch', { name: 'Also set up quick tips on this device' })
+      )
+    for (const name of names) {
+      const label = s
+        .getByRole('button', { name, exact: true })
+        .locator('.qt-button__label')
+      await expect(label).toBeVisible()
+      expect(
+        await label.evaluate((el) => el.scrollWidth - el.clientWidth)
+      ).toBeLessThanOrEqual(0)
+    }
+    expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+  })
+
 test('a withdrawal that can be made now, with practice money in the balance: only the money the reader added is said to be withdrawn', async ({
   page,
 }) => {
@@ -1881,9 +1922,7 @@ test('a limit tipped in full reads as one figure in the list of devices and in t
   await expect(rows.first()).toContainText(
     'Used 406.504065 of 406.504065 XLM (≈ $50.00 of $50.00)'
   )
-  await press(
-    page.getByRole('button', { name: 'Open the sheet for a reached limit' })
-  )
+  await press(page.getByRole('button', { name: 'Open for a reached limit' }))
   await expect(sheet(page)).toContainText(
     'This device has tipped ≈ $50.00, the most its approval allows.'
   )

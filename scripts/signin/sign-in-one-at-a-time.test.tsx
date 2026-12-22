@@ -21,7 +21,7 @@ const auth = vi.hoisted(() => ({
 }))
 const passkey = vi.hoisted(() => ({
   runs: 0,
-  release: null as null | (() => void),
+  release: null as null | ((ok?: boolean) => void),
 }))
 
 vi.mock('@/components/signin/signin.css', () => ({}))
@@ -86,9 +86,13 @@ vi.mock('@/hooks/auth/usePasskeyAuth', async () => {
           passkey.runs += 1
           setPending(true)
           return new Promise((resolve) => {
-            passkey.release = () => {
+            passkey.release = (ok = false) => {
               setPending(false)
-              resolve({ ok: false, failure: { kind: 'cancelled' } })
+              resolve(
+                ok
+                  ? { ok: true }
+                  : { ok: false, failure: { kind: 'cancelled' } }
+              )
             }
           })
         },
@@ -391,6 +395,26 @@ it('a late success while the sheet is closing cannot mark or run another account
   expect(auth.after).not.toHaveBeenCalled()
   expect(close).not.toHaveBeenCalled()
 })
+
+it.each([true, false])(
+  'a passkey success marks the intent only while the sheet is open (open %s)',
+  async (open) => {
+    const close = vi.fn()
+    const props = { mode: 'sign-in' as const }
+    const show = (visible: boolean) =>
+      root.render(createElement(Sheet, { open: visible, close, props }))
+    act(() => show(true))
+    await click(button('Sign in with a passkey'))
+    expect(passkey.runs).toBe(1)
+    act(() => show(open))
+    expect(host.querySelector('form')).not.toBeNull()
+    auth.phase = 'signed-in'
+    await act(async () => passkey.release!(true))
+    expect(auth.mark).toHaveBeenCalledTimes(open ? 1 : 0)
+    expect(auth.after).toHaveBeenCalledTimes(open ? 1 : 0)
+    expect(close).toHaveBeenCalledTimes(open ? 1 : 0)
+  }
+)
 
 it('this tab’s own successful storage write does not show the other-tab warning', async () => {
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://fixture.test')
