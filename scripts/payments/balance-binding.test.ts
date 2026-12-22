@@ -13,7 +13,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
-import { PaymentsShell } from '../../components/payments/PaymentsShell'
+import {
+  PaymentsShell,
+  engineCode,
+} from '../../components/payments/PaymentsShell'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { installWebLocks } from '../browser/webLocks'
@@ -25,6 +28,7 @@ import {
   viewsOf,
 } from '../../lib/payments/runtime'
 import { figuresShown, paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type {
   BalanceView,
   TipController,
@@ -164,7 +168,7 @@ afterEach(async () => {
   detach?.()
   detach = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   window.localStorage.clear()
   paymentsStore.setAuth('loading')
   paymentsStore.setSession(null)
@@ -207,7 +211,7 @@ async function readyA() {
   writeToken(A)
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () => root!.render(h(PaymentsShell)))
-  paymentsStore.register('control', { target, meta })
+  paymentsActions.register('control', { target, meta })
   await vi.waitFor(
     () => {
       const s = paymentsStore.get()
@@ -326,7 +330,7 @@ describe('the real shell and engine', () => {
       articleId: ARTICLE,
       passage: { text: 'A line', startOffset: 0, endOffset: 6 },
     }
-    paymentsStore.register('second', { target: line, meta })
+    paymentsActions.register('second', { target: line, meta })
     await vi.waitFor(
       () => expect(paymentsStore.get().tips.second?.ready).toBe(true),
       { timeout: 4000 }
@@ -392,7 +396,7 @@ describe('the real shell and engine', () => {
         { timeout: 4000 }
       )
       expect(fake.sends).toHaveLength(0)
-      await act(async () => paymentsStore.sendWaiting('left-from-before'))
+      await act(async () => paymentsActions.sendWaiting('left-from-before'))
       await vi.waitFor(() =>
         expect(fake.sends).toEqual([
           { requestId: 'left-from-before', userId: 'user-a' },
@@ -439,7 +443,7 @@ describe('the real shell and engine', () => {
     )
     expect(row?.waiting).toBe(true)
     // A press sends it, once, for A.
-    await act(async () => paymentsStore.sendWaiting('left-from-before'))
+    await act(async () => paymentsActions.sendWaiting('left-from-before'))
     await vi.waitFor(() =>
       expect(fake.sends).toEqual([
         { requestId: 'left-from-before', userId: 'user-a' },
@@ -462,7 +466,7 @@ describe('the real shell and engine', () => {
         document.body.appendChild(document.createElement('div'))
       )
       await act(async () => root!.render(h(PaymentsShell)))
-      paymentsStore.register('control', { target, meta })
+      paymentsActions.register('control', { target, meta })
       await vi.waitFor(
         () => {
           const c = paymentsStore.get().tips.control
@@ -595,6 +599,82 @@ describe('the real shell and engine', () => {
     })
   })
 
+  it('resume a pending outbox entry for A after a failure and Try again', async () => {
+    unansweredOfA()
+    await noSessionForA()
+    await pause(200)
+    expect(fake.sends).toHaveLength(0)
+    // The server answers again and the reader presses Try again.
+    fake.noSession = false
+    await act(async () => paymentsStore.retry())
+    await vi.waitFor(
+      () => {
+        // Available reflects the $2.54 balance less the pending outbox entry's
+        // 7,853,732-stroop ($0.10) estimate, and the entry resumes for A.
+        expect(figure()).toBe('≈ $2.44')
+        expect(paymentsStore.get().pending[ARTICLE]).toEqual([
+          ['left-from-before'],
+        ])
+        expect(fake.sends).toEqual([
+          { requestId: 'left-from-before', userId: 'user-a' },
+        ])
+      },
+      { timeout: 4000 }
+    )
+  })
+
+  it('drop a tap pressed while the engine loads when the account changes before it arrives', async () => {
+    const realLoad = engineCode.load
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    engineCode.load = async () => {
+      await gate
+      return realLoad()
+    }
+    try {
+      writeToken(A)
+      root = createRoot(
+        document.body.appendChild(document.createElement('div'))
+      )
+      await act(async () => root!.render(h(PaymentsShell)))
+      paymentsActions.register('control', { target, meta })
+      await vi.waitFor(
+        () => expect(paymentsStore.get().engine).toBe('loading'),
+        { timeout: 4000 }
+      )
+      // A presses while the engine chunk is still loading.
+      await act(async () => shellRuntimeTip())
+      expect(paymentsStore.get().queuedTaps.control?.pair).toBe(A)
+      // Another tab switches to B before the engine finishes loading.
+      await otherTabSignsIn(B)
+      expect(paymentsStore.get().queuedTaps).toEqual({})
+      await serverAnswersFor(B)
+      release()
+      await vi.waitFor(
+        () => {
+          expect(paymentsStore.get().owner).toBe(B)
+          expect(figure()).toBe('≈ $2.54')
+          expect(paymentsStore.get().tips.control?.ready).toBe(true)
+        },
+        { timeout: 4000 }
+      )
+      await pause(300)
+      expect(fake.sends).toHaveLength(0)
+      expect(paymentsStore.get().missedTaps).toEqual({})
+      // B's own press sends once for B.
+      await act(async () => paymentsStore.get().tips.control!.tip())
+      await pause(300)
+      expect(fake.sends).toEqual([
+        { requestId: expect.any(String), userId: 'user-b' },
+      ])
+    } finally {
+      release()
+      engineCode.load = realLoad
+    }
+  })
+
   it('leave no unavailable behind after sign-out from a missing session', async () => {
     await noSessionForA()
     answers.auth.isAuthenticated = false
@@ -641,10 +721,10 @@ describe('each reader of the store checks the binding itself', () => {
     writeToken(A)
     paymentsStore.readSession()
     paymentsStore.setAuth('signed-in')
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     writeToken(B)
     paymentsStore.readSession()
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
   }
 
   async function render<T>(use: () => T): Promise<() => T> {

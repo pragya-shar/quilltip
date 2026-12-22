@@ -13,6 +13,7 @@ import { Pocket } from '../../components/pocket/Pocket'
 import { writerMemory } from '../../components/pocket/writerMemory'
 import { PocketSourceContext, unwiredSource } from '../../lib/pocket/source'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import { BalanceSourceContext } from '../../shell/balance'
 import { A, B, tokenNames } from './sessionToken'
 ;(
@@ -53,7 +54,7 @@ describe('the remembered writer layout', () => {
     detach = paymentsStore.attachShell()
     tokenNames(A)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     root = createRoot(el)
     await act(async () =>
       root!.render(
@@ -84,7 +85,7 @@ describe('the remembered writer layout', () => {
     detach = paymentsStore.attachShell()
     tokenNames(B)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     root = createRoot(el)
     await act(async () =>
       root!.render(

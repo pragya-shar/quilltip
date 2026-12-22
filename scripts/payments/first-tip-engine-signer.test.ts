@@ -20,6 +20,7 @@ import {
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import { FIRST_TIP_FOR_MS, clocksNow } from '../../lib/payments/firstTipRequest'
 import { centsToBaseUnits } from '../../lib/payments/money'
 import type {
@@ -231,7 +232,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   paymentsStore.setSession(null)
   detach?.()
@@ -250,7 +251,7 @@ async function handFirstTip(
   detach = paymentsStore.attachShell()
   tokenNames(`${world.user}|session-${world.user}`)
   paymentsStore.setAuth('signed-in')
-  paymentsStore.register('control', { target: line, meta })
+  paymentsActions.register('control', { target: line, meta })
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)

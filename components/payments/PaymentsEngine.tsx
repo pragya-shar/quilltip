@@ -42,7 +42,12 @@ import {
   type OutboxEntry,
 } from '@/lib/payments/outbox'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
-import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
+import { paymentsStore } from '@/lib/payments/store'
+import {
+  bindingHolds,
+  pairOf,
+  paymentsActions,
+} from '@/lib/payments/storeActions'
 import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
 import {
@@ -354,7 +359,7 @@ export function PaymentsEngine() {
   // whenever the store is unclaimed (another tab's sign-in cleared it) and
   // whenever the answer changes, so A, then B, then A again recovers.
   useLayoutEffect(() => {
-    if (pair && owner !== pair) paymentsStore.claim(pair)
+    if (pair && owner !== pair) paymentsActions.claim(pair)
   }, [pair, owner])
   const entries = useMemo(
     () =>
@@ -579,7 +584,7 @@ export function PaymentsEngine() {
       context: () => kept.live.context,
       // Read when each job starts: the token is read again, so a send
       // queued behind one in flight never starts under another pair.
-      mayStart: () => paymentsStore.bound(pair),
+      mayStart: () => paymentsActions.bound(pair),
       outbox,
       convex: {
         // A first tip's own prepare, made by its gift ask, once; every
@@ -721,13 +726,13 @@ export function PaymentsEngine() {
       // once right after it ends; then up to every 5 minutes.
       wait = nextAskIn(asked, Date.now(), wait)
       timer = window.setTimeout(check, wait)
-      if ((asking && !fresh) || !paymentsStore.bound(pair)) return
+      if ((asking && !fresh) || !paymentsActions.bound(pair)) return
       const mine = ++questions
       asking = mine
       void askInGroups(ids)
         .then((byId) => {
           if (!byId || !alive || asking !== mine) return
-          if (!paymentsStore.bound(pair)) return
+          if (!paymentsActions.bound(pair)) return
           const now = Date.now()
           for (const entry of asked) {
             let ended = conclude(entry, byId, now)
@@ -772,7 +777,7 @@ export function PaymentsEngine() {
     const resume = () => {
       // An early exit only: each job checks the binding again when it
       // starts (the queue's mayStart), which is the guard.
-      if (!paymentsStore.bound(pair)) return
+      if (!paymentsActions.bound(pair)) return
       for (const entry of unansweredEntries(entries, session))
         if (!entry.waiting) queue.enqueue(entry)
     }
@@ -800,7 +805,7 @@ export function PaymentsEngine() {
   useEffect(() => {
     if (waitingSends.length === 0 || !queue || !userId || !pair) return
     paymentsStore.set({ waitingSends: [] })
-    if (!paymentsStore.bound(pair)) return
+    if (!paymentsActions.bound(pair)) return
     for (const { requestId, pair: pressedUnder } of waitingSends) {
       // A press made under another pair (or before a sign-out) sends nothing.
       if (pressedUnder !== pair) continue
@@ -826,7 +831,13 @@ export function PaymentsEngine() {
       // (a controller's tip() and a taken tap) check this first; this is
       // the net under them, so the outbox never holds an entry made under
       // another pair, and each job checks again when it starts.
-      if (!session || !binding || !queue || !pair || !paymentsStore.bound(pair))
+      if (
+        !session ||
+        !binding ||
+        !queue ||
+        !pair ||
+        !paymentsActions.bound(pair)
+      )
         return
       // The price of the token this build's Tab moves, never another's
       // (lib/payments/signBounds.ts): the signer checks it again, with the
@@ -1152,7 +1163,7 @@ export function PaymentsEngine() {
     let timer = 0
     let wait = RESUME_EVERY_MS / 2
     const ask = () => {
-      if (!alive || !paymentsStore.bound(pair)) return
+      if (!alive || !paymentsActions.bound(pair)) return
       window.clearTimeout(timer)
       const now = Date.now()
       const tips = orphansRef.current.flatMap(({ id, phase }) => {
@@ -1221,7 +1232,7 @@ export function PaymentsEngine() {
         ...new Set(tips.flatMap((t) => [...t.ids, ...keysOf(t.entry)])),
       ]
       void askInGroups(keys).then((answers) => {
-        if (!alive || !paymentsStore.bound(pair) || !answers) return
+        if (!alive || !paymentsActions.bound(pair) || !answers) return
         for (const t of tips) {
           // Every id it had must prove a refusal, and only a live record
           // can say which ids those are; an acceptance under any ends it.
@@ -1424,8 +1435,8 @@ export function PaymentsEngine() {
         first?: FirstTipRequest
       }) => {
         // The engine's own check, whoever holds this controller.
-        if (!paymentsStore.bound(pair)) return
-        paymentsStore.clearMissed(id)
+        if (!paymentsActions.bound(pair)) return
+        paymentsActions.clearMissed(id)
         if (!ready || unavailable) return
         const current = phases.current[id] ?? { phase: 'idle' as const }
         const b = balanceRef.current
@@ -1547,7 +1558,7 @@ export function PaymentsEngine() {
     for (const [id, controller] of Object.entries(controllers)) {
       if (!(id in queuedTaps)) continue
       if (!controller.ready) continue
-      const tap = paymentsStore.takeTap(id, pair)
+      const tap = paymentsActions.takeTap(id, pair)
       if (!tap || controller.unavailable) continue
       const cents = sendablePressedAmount(
         tap.cents,
@@ -1558,7 +1569,7 @@ export function PaymentsEngine() {
         // a control blocked for another reason (today's limit, no price)
         // keeps that reason's sentence.
         if (controller.blocked === null || controller.blocked === 'balance')
-          paymentsStore.missTap(id)
+          paymentsActions.missTap(id)
         continue
       }
       const b = balanceRef.current

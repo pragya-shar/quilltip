@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { BalanceView } from '../../lib/payments/types'
 import { BalanceSourceContext } from '../../shell/balance'
 import { firstTip, firstTipWriter } from '../../shell/firstTip'
@@ -62,7 +63,7 @@ async function itemFor(pair: string, balance: BalanceView = BALANCE) {
   detach = paymentsStore.attachShell()
   tokenNames(pair)
   paymentsStore.setAuth('signed-in')
-  paymentsStore.claim(pair)
+  paymentsActions.claim(pair)
   paymentsStore.set({ balance })
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () =>
@@ -106,7 +107,7 @@ describe('the bar’s balance item under the session binding', () => {
     await itemFor(A)
     await act(async () => {
       tokenNames(B)
-      paymentsStore.claim(A)
+      paymentsActions.claim(A)
       paymentsStore.set({ balance: BALANCE })
     })
     expect(held().getAttribute('aria-label')).toBe('Balance. Open balance')

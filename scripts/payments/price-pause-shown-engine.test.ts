@@ -17,6 +17,7 @@ import {
 } from '../../components/payments/PaymentsEngine'
 import type { OutboxEntry } from '../../lib/payments/outbox'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipController, TipTarget } from '../../lib/payments/types'
 import { readPriceMemory, signingBounds } from '../../lib/payments/signBounds'
 import { baseUnitsToCents, centsToBaseUnits } from '../../lib/payments/money'
@@ -156,7 +157,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -176,7 +177,7 @@ describe('a price three times the remembered one', () => {
     detach = paymentsStore.attachShell()
     tokenNames(`${fake.user}|session-${fake.user}`)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.register('control', { target, meta })
+    paymentsActions.register('control', { target, meta })
     const el = document.createElement('div')
     document.body.append(el)
     root = createRoot(el)
@@ -226,7 +227,7 @@ async function mountAt(
   detach = paymentsStore.attachShell()
   tokenNames(`${fake.user}|session-${fake.user}`)
   paymentsStore.setAuth('signed-in')
-  paymentsStore.register('control', { target, meta })
+  paymentsActions.register('control', { target, meta })
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)

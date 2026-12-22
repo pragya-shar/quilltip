@@ -1,14 +1,16 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { writerMemory } from '../../components/pocket/writerMemory'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { shellController, viewsOf } from '../../lib/payments/runtime'
 import {
+  TAP_WAIT_MS,
   figuresShown,
   paymentsStore,
   tokenKey,
   tokenPair,
 } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type {
   BalanceView,
   EarningsView,
@@ -56,7 +58,7 @@ function readerA() {
   const detach = paymentsStore.attachShell()
   tokenNames(A)
   paymentsStore.setAuth('signed-in')
-  paymentsStore.claim(A)
+  paymentsActions.claim(A)
   paymentsStore.set({ engine: 'ready', balance: BALANCE, earnings: EARNINGS })
   return detach
 }
@@ -79,7 +81,7 @@ let detaches: (() => void)[] = []
 afterEach(() => {
   for (const detach of detaches) detach()
   detaches = []
-  paymentsStore.unregister('control')
+  paymentsActions.unregister('control')
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -109,12 +111,12 @@ describe('the last reader’s figures', () => {
     detaches.push(readerA())
     tokenNames(B)
     // The engine, still authenticated as A, claims and publishes again.
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     paymentsStore.set({ balance: BALANCE, earnings: EARNINGS })
     expect(shown()).toEqual({ balance: null, earnings: null })
     expect(liveFigure()).toBeNull()
     // Once it answers for B, B's own figures show.
-    paymentsStore.claim(B)
+    paymentsActions.claim(B)
     expect(shown()).toEqual({ balance: null, earnings: null })
     paymentsStore.set({ balance: BALANCE })
     expect(shown().balance).toBe('≈ $2.54')
@@ -126,7 +128,7 @@ describe('the last reader’s figures', () => {
     paymentsStore.setAuth('signed-in')
     paymentsStore.set({ engine: 'ready', balance: BALANCE, earnings: EARNINGS })
     expect(shown()).toEqual({ balance: null, earnings: null })
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     paymentsStore.set({ balance: BALANCE })
     expect(shown().balance).toBe('≈ $2.54')
   })
@@ -134,14 +136,14 @@ describe('the last reader’s figures', () => {
   it('stay for the same reader', () => {
     detaches.push(readerA())
     tokenNames(A)
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     expect(shown()).toEqual({ balance: '≈ $2.54', earnings: '$9.75' })
   })
 
   it('go when the engine publishes for someone else', () => {
     detaches.push(readerA())
     tokenNames(null)
-    paymentsStore.claim(B)
+    paymentsActions.claim(B)
     expect(shown()).toEqual({ balance: null, earnings: null })
     expect(paymentsStore.get().owner).toBe(B)
   })
@@ -191,56 +193,56 @@ describe('an outage', () => {
 describe('a press made in one session', () => {
   it('is never sent for the reader the engine still answers for', async () => {
     detaches.push(readerA())
-    paymentsStore.register('control', { target, meta })
+    paymentsActions.register('control', { target, meta })
     tokenNames(B)
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     // B presses; the control waits, and the engine for A cannot take it.
     await shellController('control').tip()
     expect(paymentsStore.get().queuedTaps.control?.pair).toBe(B)
-    expect(paymentsStore.takeTap('control', A)).toBeUndefined()
+    expect(paymentsActions.takeTap('control', A)).toBeUndefined()
     // The engine answers for B: B's press is taken once, for B.
-    paymentsStore.claim(B)
-    expect(paymentsStore.takeTap('control', B)?.pair).toBe(B)
-    expect(paymentsStore.takeTap('control', B)).toBeUndefined()
+    paymentsActions.claim(B)
+    expect(paymentsActions.takeTap('control', B)?.pair).toBe(B)
+    expect(paymentsActions.takeTap('control', B)).toBeUndefined()
   })
 
   it('made before the engine claimed the store for that pair is kept', async () => {
     detaches.push(paymentsStore.attachShell())
     tokenNames(A)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.register('control', { target, meta })
+    paymentsActions.register('control', { target, meta })
     await shellController('control').tip()
-    paymentsStore.claim(A)
-    expect(paymentsStore.takeTap('control', A)?.target).toEqual(target)
+    paymentsActions.claim(A)
+    expect(paymentsActions.takeTap('control', A)?.target).toEqual(target)
   })
 
   it('made in A before any claim is dropped when B signs in and is claimed', async () => {
     detaches.push(paymentsStore.attachShell())
     tokenNames(A)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.register('control', { target, meta })
+    paymentsActions.register('control', { target, meta })
     await shellController('control').tip()
     tokenNames(B)
-    paymentsStore.claim(B)
-    expect(paymentsStore.takeTap('control', B)).toBeUndefined()
+    paymentsActions.claim(B)
+    expect(paymentsActions.takeTap('control', B)).toBeUndefined()
     expect(paymentsStore.get().queuedTaps.control).toBeUndefined()
   })
 
   it('made under token B while A was claimed is not taken when the token names A again', async () => {
     detaches.push(readerA())
-    paymentsStore.register('control', { target, meta })
+    paymentsActions.register('control', { target, meta })
     tokenNames(B)
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     await shellController('control').tip()
     tokenNames(A)
-    expect(paymentsStore.takeTap('control', A)).toBeUndefined()
+    expect(paymentsActions.takeTap('control', A)).toBeUndefined()
     expect(paymentsStore.get().queuedTaps.control).toBeUndefined()
   })
 
   it('is refused with no session token', async () => {
     detaches.push(paymentsStore.attachShell())
     paymentsStore.setAuth('signed-in')
-    paymentsStore.register('control', { target, meta })
+    paymentsActions.register('control', { target, meta })
     await shellController('control').tip()
     expect(paymentsStore.get().queuedTaps.control).toBeUndefined()
   })
@@ -249,11 +251,44 @@ describe('a press made in one session', () => {
     detaches.push(paymentsStore.attachShell())
     tokenNames(A)
     paymentsStore.setAuth('signed-in')
-    paymentsStore.register('control', { target, meta })
+    paymentsActions.register('control', { target, meta })
     await shellController('control').tip()
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     writeToken(B)
-    expect(paymentsStore.takeTap('control', A)).toBeUndefined()
+    expect(paymentsActions.takeTap('control', A)).toBeUndefined()
+  })
+
+  it('dropped on account change does not expire into the next reader’s missedTaps', async () => {
+    vi.useFakeTimers()
+    try {
+      detaches.push(paymentsStore.attachShell())
+      tokenNames(A)
+      paymentsStore.setAuth('signed-in')
+      paymentsActions.register('control', { target, meta })
+      await shellController('control').tip()
+      tokenNames(B)
+      paymentsActions.claim(B)
+      vi.advanceTimersByTime(TAP_WAIT_MS + 10)
+      expect(paymentsStore.get().queuedTaps).toEqual({})
+      expect(paymentsStore.get().missedTaps).toEqual({})
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sendWaiting reads the live session after readSession clears stale sends', () => {
+    detaches.push(readerA())
+    paymentsActions.sendWaiting('req-a')
+    expect(paymentsStore.get().waitingSends).toEqual([
+      { requestId: 'req-a', pair: A },
+    ])
+    // Token silently changes to B before a press: readSession clears A's
+    // waitingSends before recording B's press.
+    writeToken(B)
+    paymentsActions.sendWaiting('req-b')
+    expect(paymentsStore.get().waitingSends).toEqual([
+      { requestId: 'req-b', pair: B },
+    ])
   })
 })
 
@@ -262,7 +297,7 @@ describe('figures for one session of a reader', () => {
     detaches.push(readerA())
     tokenNames(A_AGAIN)
     expect(shown()).toEqual({ balance: null, earnings: null })
-    paymentsStore.claim(A_AGAIN)
+    paymentsActions.claim(A_AGAIN)
     paymentsStore.set({ balance: BALANCE })
     expect(shown().balance).toBe('≈ $2.54')
   })
@@ -273,7 +308,7 @@ describe('figures for one session of a reader', () => {
     expect(shown().balance).toBeNull()
     window.localStorage.setItem(tokenKey()!, 'not a token')
     paymentsStore.readSession()
-    paymentsStore.claim(A)
+    paymentsActions.claim(A)
     paymentsStore.set({ balance: BALANCE })
     expect(shown().balance).toBeNull()
   })

@@ -14,6 +14,7 @@ import type { Id } from '../../convex/_generated/dataModel'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import type { OutboxEntry } from '../../lib/payments/outbox'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipTarget } from '../../lib/payments/types'
 import { A, writeToken } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
@@ -161,7 +162,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   paymentsStore.setSession(null)
   window.localStorage.clear()
@@ -172,7 +173,7 @@ describe('a remount whose session answer is not cached', () => {
     writeToken(A)
     root = createRoot(document.body.appendChild(document.createElement('div')))
     await act(async () => root!.render(h(PaymentsShell)))
-    paymentsStore.register('control', { target, meta })
+    paymentsActions.register('control', { target, meta })
     await vi.waitFor(
       () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
       { timeout: 4000 }
@@ -199,7 +200,7 @@ describe('a remount whose session answer is not cached', () => {
     // The answer arrives again; a registration change renders the engine.
     fake.cold = false
     await act(async () => {
-      paymentsStore.register('other', {
+      paymentsActions.register('other', {
         target: {
           kind: 'article',
           articleId: 'jh7777s11fpgcd26ntb8fzy45s8k1zzz' as Id<'articles'>,

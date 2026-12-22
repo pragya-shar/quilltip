@@ -17,6 +17,7 @@ import {
 import { writeTipIds } from '../../lib/payments/tipEnds'
 import { createOutbox, type SignedSubmit } from '../../lib/payments/outbox'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { tokenNames } from './sessionToken'
@@ -267,7 +268,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -282,7 +283,7 @@ async function pressWhileOtherTabHoldsIt() {
     'pressed-1' as `${string}-${string}-${string}-${string}-${string}`
   )
   otherTabHolds('pressed-1')
-  paymentsStore.register('control', { target: LINE, meta })
+  paymentsActions.register('control', { target: LINE, meta })
   await mountEngine()
   await vi.waitFor(() => expect(control()?.ready).toBe(true), {
     timeout: 3000,
@@ -378,7 +379,7 @@ describe('a tip another tab ran, and how soon it ends', () => {
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(
       'own-1' as `${string}-${string}-${string}-${string}-${string}`
     )
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
     await mountEngine()
     await vi.waitFor(() => expect(control()?.ready).toBe(true), {
       timeout: 3000,
@@ -405,7 +406,7 @@ describe('a tip another tab ran, and how soon it ends', () => {
         // The session lists it now (a reactive query).
         fake.recent = ['own-1']
         await act(async () =>
-          paymentsStore.register('other', {
+          paymentsActions.register('other', {
             target: {
               kind: 'article',
               articleId: 'jh7777s11fpgcd26ntb8fzy45s8k1zzz' as Id<'articles'>,

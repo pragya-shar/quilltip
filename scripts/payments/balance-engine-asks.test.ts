@@ -18,6 +18,7 @@ import {
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { paymentsStore } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
 import type { DeviceReading } from '../../lib/payments/live/signer'
 import type { TipTarget } from '../../lib/payments/types'
 import { installWebLocks } from '../browser/webLocks'
@@ -254,7 +255,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))
-    paymentsStore.unregister(id)
+    paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   window.localStorage.clear()
   paymentsStore.setSession(null)
@@ -286,7 +287,7 @@ describe('a device the engine could not read', () => {
       { state: 'checking', keyId: null, view: 'unchecked' },
       { state: 'ready', keyId: 1, view: 'ready' },
     ]
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
     await mountEngine()
     await vi.waitFor(() =>
       expect(paymentsStore.get().balance?.device).toBe('checking')
@@ -509,7 +510,7 @@ describe('what a remount keeps', () => {
         },
       },
     }
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
     // The first renders have no session answer, so no reader yet.
     fake.coldRenders = 3
     await mountEngine()
@@ -519,7 +520,7 @@ describe('what a remount keeps', () => {
     // The answer arrives; a registration change renders the engine.
     fake.coldRenders = 0
     await act(async () => {
-      paymentsStore.register('other', {
+      paymentsActions.register('other', {
         target: { kind: 'article', articleId: ARTICLE },
         meta,
       })
@@ -548,7 +549,7 @@ describe('a tip this page never saw', () => {
       },
     }
     fake.answers.set('never-seen', { requestId: 'never-seen', state: 'none' })
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
   }
 
   it('with no record of its ids: never refused, and after the window it cannot be confirmed', async () => {
@@ -596,7 +597,7 @@ describe('when the engine asks at once', () => {
     // The session lists it now; a render follows.
     fake.recent = ['listed-1']
     await act(async () => {
-      paymentsStore.register('other', {
+      paymentsActions.register('other', {
         target: { kind: 'article', articleId: ARTICLE },
         meta,
       })
@@ -637,7 +638,7 @@ describe('a device read that keeps failing', () => {
 describe('the engine’s own wiring', () => {
   it('writes the record of a pressed tip’s ids before anything is asked of the server', async () => {
     start()
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
     await mountEngine()
     await vi.waitFor(
       () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
@@ -702,14 +703,14 @@ describe('the engine’s own wiring', () => {
         },
       },
     }
-    paymentsStore.register('control', { target: LINE, meta })
+    paymentsActions.register('control', { target: LINE, meta })
     await mountEngine()
     await tick(2_000)
     const before = fake.questions.length
     expect(before).toBeGreaterThan(0)
     fake.recent = ['orphan-1']
     await act(async () => {
-      paymentsStore.register('other', {
+      paymentsActions.register('other', {
         target: { kind: 'article', articleId: ARTICLE },
         meta,
       })
