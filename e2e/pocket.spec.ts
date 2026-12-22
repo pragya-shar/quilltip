@@ -55,6 +55,23 @@ async function press(target: Locator) {
  * ends, so this waits for the button first (a step that follows a network
  * answer draws it later) and then a fixed time longer than the hold.
  */
+const signedOut = (page: Page, yes: boolean) =>
+  page.evaluate((out) => window.__chain.signedOut(out), yes)
+
+/** A balance sheet whose reader signed out: one line, Sign in back to
+ * Pocket, and Close. No amount and no wallet. */
+async function saysSignedOut(sheet: Locator, words: string) {
+  const content = sheet.locator('.qt-add__content')
+  await expect(content.getByRole('status')).toHaveText(words)
+  await expect(content.getByRole('link')).toHaveText(['Sign in'])
+  await expect(content.getByRole('link')).toHaveAttribute(
+    'href',
+    '/login?returnTo=%2Fpocket'
+  )
+  await expect(content.getByRole('button')).toHaveText(['Close'])
+  await expect(content).not.toContainText(/GABC|XLM|\$/)
+}
+
 async function settledPress(target: Locator) {
   await expect(target).toBeVisible()
   await target.page().waitForTimeout(SETTLE_MS + 50)
@@ -1756,6 +1773,39 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
     })
 
+  test('signed out before the press, and once it is sent: it says what is known, with a way to sign in', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await expect(withdrawButton(sheet)).toBeVisible()
+    await signedOut(page, true)
+    await saysSignedOut(
+      sheet,
+      'You are signed out. Sign in to see your balance.'
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    // The same reader again: a new review, and it is sent this time.
+    await signedOut(page, false)
+    await expect(withdrawButton(sheet)).toBeVisible()
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+    })
+    await settledPress(withdrawButton(sheet))
+    await expect.poll(async () => (await log(page)).sent).toHaveLength(1)
+    await signedOut(page, true)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toHaveText('Waiting for Stellar testnet to confirm.')
+    // Past the pause before the held answer.
+    await page.waitForTimeout(600)
+    await page.evaluate(() => window.__chain.answerPoll())
+    await saysSignedOut(
+      sheet,
+      'Stellar testnet confirmed it. Sign in to see your balance.'
+    )
+    expect((await log(page)).sent).toHaveLength(1)
+  })
+
   test('a tip that settles while the wallets are listed: the smaller amount is reviewed again before an installed wallet is asked', async ({
     page,
   }) => {
@@ -2650,6 +2700,39 @@ test.describe('starting the withdrawal of an open balance', () => {
       await expect(sheet.getByRole('button', { name: /Albedo/ })).toBeVisible()
       expect((await log(page)).signed).toHaveLength(open ? 1 : 0)
     })
+
+  test('signed out before the press, and once it is sent: it says what is known, with a way to sign in', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await expect(startButton(sheet)).toBeVisible()
+    await signedOut(page, true)
+    await saysSignedOut(
+      sheet,
+      'You are signed out. Sign in to see your balance.'
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    // The same reader again: a new review, and it is sent this time.
+    await signedOut(page, false)
+    await expect(startButton(sheet)).toBeVisible()
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+    })
+    await settledPress(startButton(sheet))
+    await expect.poll(async () => (await log(page)).sent).toHaveLength(1)
+    await signedOut(page, true)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toHaveText('Waiting for Stellar testnet to confirm.')
+    // Past the pause before the held answer.
+    await page.waitForTimeout(600)
+    await page.evaluate(() => window.__chain.answerPoll())
+    await saysSignedOut(
+      sheet,
+      'Stellar testnet confirmed it. Sign in to see your balance.'
+    )
+    expect((await log(page)).sent).toHaveLength(1)
+  })
 
   test('the review says what starting does, the reader’s wallet signs it, and the closing state shows with its day', async ({
     page,
@@ -4693,6 +4776,9 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       release: () => void
       serverOn: () => void
       linkOther: () => void
+      signIn: (auth: 'signed-in' | 'loading' | 'signed-out') => void
+      walletUnread: (yes: boolean) => void
+      statusUnread: (yes: boolean) => void
     }
   }
 
@@ -4876,9 +4962,17 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       'Switch your wallet to GABC…WXYZ.'
     )
     await expect(alertOf(page)).toContainText('Nothing was signed.')
+    // The way on is a new review and a new press, then the wallets.
+    await press(sheet.getByRole('button', { name: 'Connect again' }))
     await expect(
-      sheet.getByRole('button', { name: 'Connect again' })
+      sheet.getByRole('button', { name: 'Withdraw', exact: true })
     ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: /Freighter|Albedo/ })
+    ).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ prepared: 2, signed: 0, sent: 0 })
+    await withdraw(page)
+    await expect(sheet.getByRole('button', { name: /Freighter/ })).toBeVisible()
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
   })
 
@@ -4930,7 +5024,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     )
     await withdraw(page)
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
+      'Quilltip can withdraw your earnings for you now. Close this and withdraw from your earnings. No money was sent.'
     )
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
     await press(flowOf(page).getByRole('button', { name: 'Close' }))
@@ -4969,6 +5063,162 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       )
     })
 
+  const signIn = (page: Page, auth: 'signed-in' | 'loading' | 'signed-out') =>
+    page.evaluate(
+      (auth) => (window as unknown as ClaimWindow).__claim.signIn(auth),
+      auth
+    )
+  const SIGNED_OUT = 'You are signed out. Sign in to see your earnings.'
+  /** No amount and no wallet of the writer who was here, one live message,
+   * no word broken. */
+  async function namesNothing(page: Page) {
+    await expect(flowOf(page)).not.toContainText(/XLM|\$|GABC|WXYZ/)
+    await expect(said(page)).toHaveCount(1)
+    expect(await brokenWords(flowOf(page))).toEqual([])
+  }
+
+  test('signed out at the review: no amount and no wallet, a way to sign in, and a new review after it', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    await signIn(page, 'signed-out')
+    await expect(said(page)).toHaveText(SIGNED_OUT)
+    await namesNothing(page)
+    await expect(
+      flowOf(page).getByRole('link', { name: 'Sign in' })
+    ).toHaveAttribute('href', /signin|sign-in|login/)
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    await namesNothing(page)
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = ''
+    })
+    await signIn(page, 'signed-in')
+    await expect(
+      sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    ).toBeVisible()
+    await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
+    expect(await log(page)).toMatchObject({ signed: 0, sent: 0, prepared: 2 })
+  })
+
+  test('the sign-in is checked while the wallet is open: what it approves is not sent, and no sign-out is said', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    await next(page, 'slow')
+    await withdraw(page)
+    await expect(flowOf(page)).toContainText('Open your wallet.')
+    await signIn(page, 'loading')
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await namesNothing(page)
+    await expect
+      .poll(async () => (await log(page)).signed, { timeout: 8000 })
+      .toBe(1)
+    await page.waitForTimeout(500)
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await namesNothing(page)
+    await signIn(page, 'signed-in')
+    await expect(
+      sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    ).toBeVisible()
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
+    expect(await note(page)).toBeNull()
+  })
+
+  test('signed in again before the linked wallet is read: still checking and no Withdraw, then the same review', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    const button = sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    const unread = (yes: boolean) =>
+      page.evaluate(
+        (yes) => (window as unknown as ClaimWindow).__claim.walletUnread(yes),
+        yes
+      )
+    await signIn(page, 'loading')
+    await unread(true)
+    await signIn(page, 'signed-in')
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await namesNothing(page)
+    await expect(button).toHaveCount(0)
+    await unread(false)
+    await expect(button).toBeVisible()
+    await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
+    expect(await log(page)).toMatchObject({ signed: 0, sent: 0, prepared: 1 })
+  })
+
+  test('signed in again, and the wallet approves before the page has read again: dropped unsent, then a new review', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    const button = sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    const unread = (what: 'walletUnread' | 'statusUnread', yes: boolean) =>
+      page.evaluate(
+        ([what, yes]) => (window as unknown as ClaimWindow).__claim[what](yes),
+        [what, yes] as const
+      )
+    await next(page, 'slow')
+    await withdraw(page)
+    await expect(flowOf(page)).toContainText('Open your wallet.')
+    await signIn(page, 'loading')
+    await unread('walletUnread', true)
+    await unread('statusUnread', true)
+    await signIn(page, 'signed-in')
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await expect
+      .poll(async () => (await log(page)).signed, { timeout: 8000 })
+      .toBe(1)
+    await page.waitForTimeout(500)
+    // Not read is no change: no refusal, and nothing of the review.
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await namesNothing(page)
+    await unread('walletUnread', false)
+    await page.waitForTimeout(500)
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await expect(button).toHaveCount(0)
+    await unread('statusUnread', false)
+    await expect(button).toBeVisible()
+    await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 0, prepared: 2 })
+    expect(await note(page)).toBeNull()
+  })
+
+  test('confirmed with nothing paid, then signed out: no word of what was sent', async ({
+    page,
+  }) => {
+    await review(page, '&claim-connected&claim=paid-zero')
+    await withdraw(page)
+    await expect(flowOf(page)).toContainText(
+      'These earnings were already collected to your wallet.'
+    )
+    expect(await note(page)).toBeNull()
+    await signIn(page, 'signed-out')
+    await expect(said(page)).toHaveText(SIGNED_OUT)
+    await namesNothing(page)
+  })
+
+  test('signed out after the send: nothing of it is said, and the writer who comes back finds it withdrawn', async ({
+    page,
+  }) => {
+    await review(page, '&claim-connected')
+    await next(page, 'hold')
+    await withdraw(page)
+    await expect.poll(async () => (await log(page)).sent).toBe(1)
+    await signIn(page, 'signed-out')
+    await expect(said(page)).toHaveText(SIGNED_OUT)
+    await namesNothing(page)
+    await page.evaluate(() =>
+      (window as unknown as ClaimWindow).__claim.release()
+    )
+    await page.waitForTimeout(1500)
+    await expect(said(page)).toHaveText(SIGNED_OUT)
+    await namesNothing(page)
+    await signIn(page, 'signed-in')
+    await expect(flowOf(page).getByRole('status')).toContainText('Withdrawn.')
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 1 })
+  })
+
   test('Quilltip’s own withdrawal coming on while the wallet is open drops the signed claim', async ({
     page,
   }) => {
@@ -4985,7 +5235,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       (window as unknown as ClaimWindow).__claim.serverOn()
     )
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
+      'Quilltip can withdraw your earnings for you now. Close this and withdraw from your earnings. No money was sent.'
     )
     // Signed, then dropped: never sent, and nothing left to follow.
     expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
@@ -5092,11 +5342,10 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     const sheet = await review(page, '&claim=index-late&claim-connected')
     await next(page, 'hold')
     await withdraw(page)
+    // The send has no answer yet: the sheet does not say that it waits for
+    // the network to confirm it.
     await expect(
-      sheet.getByText(
-        `Withdrawing ${PAID}. Waiting for Stellar testnet to confirm.`,
-        { exact: false }
-      )
+      sheet.getByText(`Withdrawing ${PAID}.`, { exact: true })
     ).toBeVisible()
     const noted = JSON.parse((await note(page))!)
     expect(Object.keys(noted).sort()).toEqual([
@@ -5126,7 +5375,9 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     const sheet = await review(page, '&claim-connected')
     await next(page, 'hold')
     await withdraw(page)
-    await expect(sheet.getByText(/Waiting for Stellar testnet/)).toBeVisible()
+    await expect(
+      sheet.getByText(`Withdrawing ${PAID}.`, { exact: true })
+    ).toBeVisible()
     await press(flowOf(page).getByRole('button', { name: 'Close' }))
     await expect(sheet).toBeHidden()
     await press(

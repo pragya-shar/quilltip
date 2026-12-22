@@ -19,6 +19,7 @@ const sheet: Sheet = {
   name: 'withdraw',
   search: 'connected&closing',
   confirm: 'Withdraw 4 XLM',
+  noted: true,
   async element(services, close) {
     const { createElement } = await import('react')
     const { BalanceWithdrawFlow } =
