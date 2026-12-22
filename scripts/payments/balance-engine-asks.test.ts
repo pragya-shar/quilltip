@@ -53,6 +53,8 @@ const fake = vi.hoisted(() => ({
   real: null as null | {
     deviceState: (...args: never[]) => Promise<DeviceReading>
   },
+  /** Whether this browser can make a key, each time it is asked. */
+  makesKeys: vi.fn(async (): Promise<'yes' | 'no'> => 'yes'),
 }))
 
 const answers = vi.hoisted(() => {
@@ -164,6 +166,9 @@ vi.mock('convex/react', async () =>
   })
 )
 
+vi.mock('@/components/newcomer/keySupport', () => ({
+  keySupport: () => fake.makesKeys(),
+}))
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({
     scope: { tabContractId: 'CTAB', readerAddress },
@@ -205,6 +210,7 @@ function start() {
   fake.coldRenders = 0
   fake.hold = null
   fake.real = null
+  fake.makesKeys.mockReset().mockResolvedValue('yes')
   detach = paymentsStore.attachShell()
   tokenNames(`${fake.user}|session-${fake.user}`)
   paymentsStore.setAuth('signed-in')
@@ -298,6 +304,69 @@ describe('a device the engine could not read', () => {
       { timeout: 3000 }
     )
     expect(fake.reads).toBeGreaterThan(1)
+  })
+})
+
+describe('practice money with a new key, on a phone without one', () => {
+  const offered = () => paymentsStore.get().balance?.practice?.refillNew
+  /** The server offers it (or not), and this browser holds no key. */
+  function onNewPhone(offers = true) {
+    start()
+    const session = answers.of('balance:session', fake.user, fake.recent)
+    Object.assign(session as object, {
+      ledger: { sequence: 100, closedAt: Date.now() },
+      practice: {
+        started: true,
+        grantsOn: true,
+        grantWaiting: false,
+        ...(offers
+          ? { refillNew: { refillFor: 'one', signedInUntil: null } }
+          : {}),
+      },
+    })
+    fake.readings = [
+      {
+        state: 'needs-setup',
+        keyId: null,
+        view: 'none',
+        practiceKeyHere: false,
+      },
+    ]
+  }
+  const mounted = async () => {
+    await mountEngine()
+    // The keys are read once the page is idle.
+    await tick(1_000)
+    expect(fake.reads).toBeGreaterThan(0)
+    expect(paymentsStore.get().balance?.practice?.started).toBe(true)
+  }
+
+  it('is offered once this browser says it can make a key, not before', async () => {
+    onNewPhone()
+    let says = (_: 'yes' | 'no') => {}
+    fake.makesKeys.mockReturnValue(new Promise((resolve) => (says = resolve)))
+    await mounted()
+    expect(fake.makesKeys).toHaveBeenCalledTimes(1)
+    expect(offered()).toBeUndefined()
+    await act(async () => says('yes'))
+    expect(offered()).toEqual({ refillFor: 'one', signedInUntil: null })
+    // It said yes once: no later render asks again.
+    await tick(10_000)
+    expect(fake.makesKeys).toHaveBeenCalledTimes(1)
+  })
+
+  it('is not offered in a browser that cannot make one: no passkey prompt for nothing', async () => {
+    onNewPhone()
+    fake.makesKeys.mockResolvedValue('no')
+    await mounted()
+    expect(fake.makesKeys).toHaveBeenCalled()
+    expect(offered()).toBeUndefined()
+  })
+
+  it('asks the browser nothing where the server offers none', async () => {
+    onNewPhone(false)
+    await mounted()
+    expect(fake.makesKeys).not.toHaveBeenCalled()
   })
 })
 

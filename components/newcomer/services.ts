@@ -1,5 +1,6 @@
 import { hasWebAuthn } from '@/lib/passkey/support'
 import type { FirstTipRequest } from '@/lib/payments/types'
+import type { RefillAnswer } from '@/lib/pocket/practiceRefill'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 import type { HeldEnd, HeldFirstTip } from './live/heldTip'
 
@@ -261,8 +262,15 @@ export interface NewcomerServices extends PracticeKeyServices {
    * already does) and never while nothing changes; `close` lets it go. */
   grantWatch?(): GrantWatch
   /** Asks for the challenge of a sign-in bound to this passkey, so its
-   * later tap opens the prompt at once. No prompt. */
-  readySignIn?(credentialId: string): void
+   * later tap opens the prompt at once. No prompt. The answer, where there
+   * is one: `here`, a tap opens it now; `refused`, the server gives none
+   * now; `no-answer`, none came. */
+  readySignIn?(
+    credentialId: string
+  ): Promise<'here' | 'refused' | 'no-answer'> | void
+  /** Nobody waits to tap for that sign-in any more: its challenge is not
+   * renewed. */
+  restSignIn?(credentialId: string): void
   /** True only if the server scheduled another attempt to open the account. */
   retryAccount?(): Promise<boolean>
   /** The prepared challenge is no longer needed (the sheet closed). */
@@ -338,6 +346,14 @@ export interface PracticeKeyServices {
      * request without that proof (a new phone is a visible step). */
     renewOnly?: boolean
   }): Promise<GiftKeyResult>
+  /** Practice money again, with a new key of this phone for all of it
+   * (`practice.grantDaily`): one ask, for the offer `refillFor` alone. After
+   * a lost answer the same call sends the same key, and the server gives
+   * the first answer. No prompt; `SIGN_IN_AGAIN` asks for one. */
+  giftAgain?(input: {
+    refillFor: string
+    reader: string
+  }): Promise<RefillAnswer>
   /** This browser's practice key for the signed-in account: none held,
    * or held with its end (ms), ended or not. */
   giftKey(): Promise<

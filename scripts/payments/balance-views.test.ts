@@ -205,6 +205,81 @@ describe('practice grant information', () => {
       expect(view.practice, why).not.toHaveProperty('refillFor')
     }
   })
+  // The server offers practice money with a new key too: this phone takes it
+  // where its own key cannot.
+  describe('the offer that comes with a new key', () => {
+    const refillNew = { refillFor: 'a.new.500', signedInUntil: NOW + 60_000 }
+    const both = {
+      started: true,
+      grantsOn: true,
+      grantWaiting: false,
+      refillKeyId: 3,
+      refillFor: 'a.b.3.500',
+      refillNew,
+    }
+    const seen = (
+      phone: {
+        practiceKeyHere?: boolean
+        practiceKeyId?: number
+        practiceKeyMissing?: boolean
+      },
+      offered: Partial<typeof both> = both,
+      status: 'none' | 'closing' | 'open' = 'open'
+    ) => {
+      const { practice: p } = balanceViewOf({
+        ...input,
+        practiceKeyHere: false,
+        ...phone,
+        session: session({
+          status,
+          practice: { ...practice, grantWaiting: false, ...offered },
+        }),
+      })
+      return { refillFor: p?.refillFor, refillNew: p?.refillNew }
+    }
+    const { refillKeyId: _id, refillFor: _for, ...newOnly } = both
+
+    it('never beside the one that raises the key this phone holds', () => {
+      expect(seen({ practiceKeyHere: true, practiceKeyId: 3 })).toEqual({
+        refillFor: 'a.b.3.500',
+        refillNew: undefined,
+      })
+    })
+    it.each([
+      ['no key here', { practiceKeyMissing: true }, both],
+      ['an older key here', { practiceKeyHere: true, practiceKeyId: 2 }, both],
+      ['a full key here', { practiceKeyHere: true, practiceKeyId: 3 }, newOnly],
+    ])('on a phone with %s', (_, phone, offered) => {
+      expect(seen(phone, offered)).toEqual({ refillFor: undefined, refillNew })
+    })
+    it.each([
+      ['the keys here are not read', {}, both, 'open'],
+      [
+        'the id of the key here is not read',
+        { practiceKeyHere: true },
+        both,
+        'open',
+      ],
+      [
+        'the server makes none',
+        { practiceKeyMissing: true },
+        { refillFor: 'x' },
+        'open',
+      ],
+      [
+        'the balance is being withdrawn',
+        { practiceKeyMissing: true },
+        both,
+        'closing',
+      ],
+      ['there is no balance', { practiceKeyMissing: true }, both, 'none'],
+    ] as const)('and none while %s', (_, phone, offered, status) => {
+      expect(seen(phone, offered, status)).toEqual({
+        refillFor: undefined,
+        refillNew: undefined,
+      })
+    })
+  })
   it('drops an earlier grant state during authentication and after sign-out', () => {
     const prior = session({ practice })
     expect(

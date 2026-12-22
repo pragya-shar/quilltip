@@ -1212,6 +1212,8 @@ export function TipBar({
   let held: React.ReactNode
   /** The tip button itself stands in the slot, and tipping is on. */
   let tipDrawn = false
+  /** What a reader short of money has in the slot: a way to more, or a line. */
+  let shortDrawn = false
   if (newcomerOpening) {
     held = newcomerOpening
   } else if (tip.unavailable === 'own-article') {
@@ -1253,15 +1255,18 @@ export function TipBar({
       label,
       amount: deviceAmount ? short(deviceAmount).display : undefined,
       way: deviceWay,
+      addMoney: live?.addMoney,
       cannot: keyHold === 'no',
       waiting: waitingKey,
       setUp: live?.setUp?.words,
       onPress: (opener) => deviceEnd(undefined, opener),
     })
+    shortDrawn = !!deviceWay && deviceWay !== true
   } else if (
     !showDisabledTip &&
     (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
   ) {
+    shortDrawn = true
     held = ways?.funds({
       need,
       amount: need ? short(need).display : undefined,
@@ -1350,6 +1355,10 @@ export function TipBar({
   // meant for one amount never sends another. An amount the reader picks, or
   // another line, is their own choice, and its tip is ready at once. (A new
   // line and what is known of it can come in two commits: `aligned`.)
+  // And so does the device's button that sends (`deviceWay`), where money
+  // that landed takes away the way to more, also when something else stood
+  // there for a moment in between: it is not `tipDrawn`, since it also comes
+  // back by itself after a key step that sent nothing.
   const pausing = paused || pauseMet
   const reads = checking || state.phase === 'checking' || !!live?.heldChoice
   const line = `${passage?.startOffset} ${passage?.endOffset}`
@@ -1364,12 +1373,16 @@ export function TipBar({
   // The first paint's amount stands for the line it is shown with.
   const painted = tip === firstTip
   const tipStood = useRef(tipDrawn)
+  // Until when what stood there counts: no end while it stands.
+  const shortUntil = useRef(shortDrawn ? Infinity : 0)
   const pauseStood = useRef(pausing)
   const tipFrom = useRef(0)
   const walletFrom = useRef(0)
   useLayoutEffect(() => {
-    const from = performance.now() + SELF_CLOSE_HOLD_MS
+    const now = performance.now()
+    const from = now + SELF_CLOSE_HOLD_MS
     const over = pauseStood.current && !pausing
+    const sendsHere = deviceWay === true
     if (over) walletFrom.current = from
     const was = stated.current
     const states = (aligned || painted) && cents !== null
@@ -1380,10 +1393,14 @@ export function TipBar({
         was.cents !== cents &&
         picked.current !== cents) ||
       (tipDrawn && !tipStood.current) ||
+      (sendsHere && now < shortUntil.current) ||
       (!reads && readFor.current === line)
     )
       tipFrom.current = from
     tipStood.current = tipDrawn
+    if (shortDrawn) shortUntil.current = Infinity
+    else if (sendsHere) shortUntil.current = 0
+    else if (shortUntil.current === Infinity) shortUntil.current = from
     pauseStood.current = pausing
     if (aligned) readFor.current = reads ? line : null
     if (!states) return
@@ -1392,6 +1409,8 @@ export function TipBar({
     // `tip.amount` too: a pick of an amount that is itself being checked.
   }, [
     tipDrawn,
+    shortDrawn,
+    deviceWay,
     pausing,
     reads,
     line,
@@ -1409,7 +1428,7 @@ export function TipBar({
       const until = Math.max(from.current, +(dock?.dataset.tipsFrom ?? 0))
       return (
         performance.now() < until &&
-        !!(event.target as Element).closest('.qt-tip__button')
+        !!(event.target as Element).closest('.qt-tip__button, [data-tips]')
       )
     }
     return {
