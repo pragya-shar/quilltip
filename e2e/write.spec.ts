@@ -6820,6 +6820,12 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     }) => {
       await page.setViewportSize({ width, height: 780 })
       const sheet = await firstPublishSheet(page, context)
+      // At rest: on its way up, a browser rounds one height two ways.
+      await page.evaluate(() =>
+        Promise.all(
+          document.getAnimations().map((animation) => animation.finished)
+        )
+      )
       const site = await linkField(sheet, 'quilltip.me')
       // The site's host: whole, and the host and slash as wide as one run of
       // `quilltip.me/` and the gap before the handle.
