@@ -38,6 +38,11 @@ import type { RefillAnswer, RefillAsk } from '../../lib/pocket/practiceRefill'
 // `window.newKey` holds what happened and the calls above: `prompts`, one for
 // each prompt opened, true where it opened inside a tap; `challenges`, how
 // many were asked for; `asks`, the offer each ask with a new key was for.
+//
+// Whether a tap still counts is the fixture's own rule here: from the
+// reader's own press or key until `endTap()`, or 5 s. The browser's own flag
+// says nothing in these tests, since each look they take at the page renews
+// it. Only `prompt=system` leaves that flag and the prompt to the browser.
 
 const params = new URLSearchParams(location.search)
 export const withNewKey = params.has('new-key')
@@ -50,9 +55,13 @@ export type NewKeyLog = {
   answerChallenge(): void
   answerPrompt(end: PromptEnd): void
   answerFigures(): void
+  /** The last press no longer lets a prompt open. */
+  endTap(): void
 }
 
 const PASSKEY = 'fixture-credential'
+/** As long as a tap counts in Chromium. */
+const TAP_MS = 5_000
 const wait = (ms: number) => new Promise<void>((go) => setTimeout(go, ms))
 
 /** The browser's own passkey prompt, for a passkey of this device. */
@@ -94,6 +103,7 @@ export function setUpNewKey({
   let answerChallenge = () => {}
   let answerPrompt = (_end: PromptEnd) => {}
   let answerFigures = () => {}
+  let tapAt = -Infinity
   const log: NewKeyLog = {
     prompts: [],
     challenges: 0,
@@ -101,8 +111,22 @@ export function setUpNewKey({
     answerChallenge: () => answerChallenge(),
     answerPrompt: (end) => answerPrompt(end),
     answerFigures: () => answerFigures(),
+    endTap: () => (tapAt = -Infinity),
   }
   Object.assign(window, { newKey: log })
+  if (params.get('prompt') !== 'system') {
+    for (const press of ['pointerup', 'keydown'])
+      addEventListener(
+        press,
+        (event) => {
+          if (event.isTrusted) tapAt = performance.now()
+        },
+        { capture: true }
+      )
+    Object.defineProperty(navigator, 'userActivation', {
+      get: () => ({ isActive: performance.now() - tapAt < TAP_MS }),
+    })
+  }
 
   const pair = () => `${reader}|session${sessions}`
   /** The figures as they are now, once this session has them. */

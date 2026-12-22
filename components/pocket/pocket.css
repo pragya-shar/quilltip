@@ -34,6 +34,7 @@
    * text none of this changes a button. */
   .qt-pocket__add,
   .qt-pocket__closing,
+  .qt-pocket__refill,
   .qt-pocket__others,
   .qt-pocket__wallet {
     max-width: 100%;
@@ -42,6 +43,7 @@
       .qt-pocket__spend,
       .qt-pocket__add,
       .qt-pocket__closing,
+      .qt-pocket__refill,
       .qt-pocket__others,
       .qt-pocket__wallet,
       .qt-pocket__earn
@@ -61,6 +63,7 @@
       .qt-pocket__spend,
       .qt-pocket__add,
       .qt-pocket__closing,
+      .qt-pocket__refill,
       .qt-pocket__others,
       .qt-pocket__wallet
     )

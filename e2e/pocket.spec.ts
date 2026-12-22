@@ -1012,7 +1012,7 @@ test.describe('every money scenario', () => {
     })
   const answerNewKey = (
     page: Page,
-    call: 'answerChallenge' | 'answerPrompt' | 'answerFigures'
+    call: 'answerChallenge' | 'answerPrompt' | 'answerFigures' | 'endTap'
   ) =>
     page.evaluate((call) => {
       ;(window as unknown as { newKey: NewKeyLog }).newKey[call]('ok')
@@ -1135,7 +1135,7 @@ test.describe('every money scenario', () => {
     await refillButton(root).dblclick()
     const busy = root.getByRole('button', { name: 'Getting practice money' })
     await expect(busy).toHaveAttribute('aria-busy', 'true')
-    await press(busy)
+    await busy.dispatchEvent('click')
     expect(await newKey(page)).toEqual({ prompts: [true], asks: [] })
     await answerNewKey(page, 'answerPrompt')
     await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
@@ -1176,8 +1176,8 @@ test.describe('every money scenario', () => {
     await expect(
       root.getByRole('button', { name: 'Getting practice money' })
     ).toBeVisible()
-    // As long as this browser lets a tap count.
-    await expect(refillButton(root)).toBeVisible({ timeout: 15_000 })
+    await answerNewKey(page, 'endTap')
+    await expect(refillButton(root)).toBeVisible()
     await expect(refillSaid(root)).toHaveText('')
     expect(await newKey(page)).toEqual({ prompts: [], asks: [] })
     // Late, it opens nothing by itself.
