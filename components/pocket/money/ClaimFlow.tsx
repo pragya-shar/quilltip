@@ -48,7 +48,6 @@ import {
   within,
   type ClaimServices,
 } from '@/lib/pocket/claim'
-import { useSentRequest } from '@/hooks/addMoney/useSentRequest'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { withdrawalMoney } from '@/lib/pocket/withdrawal'
@@ -176,10 +175,6 @@ export function ClaimFlow({
   // only: the checking step follows it.
   const pending = peekSentClaim(address, services.now())
 
-  // Whether a request left this browser: what became of it is not said to
-  // nobody.
-  const { sent, sending } = useSentRequest()
-
   useStepFocus(shown, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
@@ -251,7 +246,6 @@ export function ClaimFlow({
     const earlier = sentClaim(address, services.now())
     if (earlier) {
       const before = collectedAt(earlier.hash)
-      sent.current = true
       setStep({
         at: 'sending',
         amount: null,
@@ -291,7 +285,7 @@ export function ClaimFlow({
             })
           )
       )
-  }, [step.at, who, address, services, follow, fail, sent])
+  }, [step.at, who, address, services, follow, fail])
 
   // The request is this wallet's only: with another one linked, with nobody
   // known to be signed in, or before Quilltip's own withdrawal is read, the
@@ -311,11 +305,10 @@ export function ClaimFlow({
     return false
   }, [isTheirs, again])
   // Signed out before the request is sent: it ends, also with the wallet
-  // open. A problem of one that was sent stays for its writer.
+  // open. A problem stays for its writer.
   useLayoutEffect(() => {
-    if (who !== 'signed-out') return
-    if (UNSENT.has(step.at) || (step.at === 'problem' && !sent.current)) again()
-  }, [who, step.at, again, sent])
+    if (who === 'signed-out' && UNSENT.has(step.at)) again()
+  }, [who, step.at, again])
 
   const sign = useCallback(
     (ready: Ready) => {
@@ -361,8 +354,7 @@ export function ClaimFlow({
             address,
             preparedHash,
             maxTime: ready.prepared.maxTime,
-            submit: () =>
-              sending(() => services.submit(signed, ready.prepared, isTheirs)),
+            submit: () => services.submit(signed, ready.prepared, isTheirs),
           })
           if (before !== null && hash !== preparedHash)
             rememberCollected(hash, before)
@@ -381,17 +373,7 @@ export function ClaimFlow({
           else fail(failure)
         })
     },
-    [
-      address,
-      services,
-      allowed,
-      isTheirs,
-      stillTheirs,
-      again,
-      fail,
-      follow,
-      sending,
-    ]
+    [address, services, allowed, isTheirs, stillTheirs, again, fail, follow]
   )
 
   // Withdrawn: this claim confirmed by the network, and the server's paid
@@ -564,13 +546,7 @@ export function ClaimFlow({
 
   let body: ReactNode = null
   if (who !== 'here') {
-    body = (
-      <AwayBody
-        who={who}
-        sent={sent.current || pending !== null}
-        close={close}
-      />
-    )
+    body = <AwayBody who={who} close={close} />
   } else if (step.at === 'checking') {
     // A live region unless the sheet's own loading line has just said
     // these words; while a sent claim is followed, the next step says it.

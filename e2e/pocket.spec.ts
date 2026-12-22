@@ -1483,7 +1483,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await signedOut(page, true)
     await saysSignedOut(
       sheet,
-      'You are signed out, so nothing was sent. Sign in, then start again.'
+      'You are signed out. Sign in to see your balance.'
     )
     expect(await log(page)).toMatchObject({ signed: [], sent: [] })
     // The same reader again: a new review, and it is sent this time.
@@ -2411,7 +2411,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await signedOut(page, true)
     await saysSignedOut(
       sheet,
-      'You are signed out, so nothing was sent. Sign in, then start again.'
+      'You are signed out. Sign in to see your balance.'
     )
     expect(await log(page)).toMatchObject({ signed: [], sent: [] })
     // The same reader again: a new review, and it is sent this time.
@@ -4762,6 +4762,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       (auth) => (window as unknown as ClaimWindow).__claim.signIn(auth),
       auth
     )
+  const SIGNED_OUT = 'You are signed out. Sign in to see your earnings.'
   /** No amount and no wallet of the writer who was here, one live message,
    * no word broken. */
   async function namesNothing(page: Page) {
@@ -4775,9 +4776,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
   }) => {
     const sheet = await review(page, '&claim-connected')
     await signIn(page, 'signed-out')
-    await expect(said(page)).toHaveText(
-      'You are signed out, so nothing was sent. Sign in, then start again.'
-    )
+    await expect(said(page)).toHaveText(SIGNED_OUT)
     await namesNothing(page)
     await expect(
       flowOf(page).getByRole('link', { name: 'Sign in' })
@@ -4879,7 +4878,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     expect(await note(page)).toBeNull()
   })
 
-  test('confirmed with nothing paid, then signed out: it does not say that nothing was sent', async ({
+  test('confirmed with nothing paid, then signed out: no word of what was sent', async ({
     page,
   }) => {
     await review(page, '&claim-connected&claim=paid-zero')
@@ -4889,9 +4888,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     )
     expect(await note(page)).toBeNull()
     await signIn(page, 'signed-out')
-    await expect(said(page)).toHaveText(
-      'Sign in to see where this withdrawal stands.'
-    )
+    await expect(said(page)).toHaveText(SIGNED_OUT)
     await namesNothing(page)
   })
 
@@ -4903,17 +4900,13 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await withdraw(page)
     await expect.poll(async () => (await log(page)).sent).toBe(1)
     await signIn(page, 'signed-out')
-    await expect(said(page)).toHaveText(
-      'Sign in to see where this withdrawal stands.'
-    )
+    await expect(said(page)).toHaveText(SIGNED_OUT)
     await namesNothing(page)
     await page.evaluate(() =>
       (window as unknown as ClaimWindow).__claim.release()
     )
     await page.waitForTimeout(1500)
-    await expect(said(page)).toHaveText(
-      'Sign in to see where this withdrawal stands.'
-    )
+    await expect(said(page)).toHaveText(SIGNED_OUT)
     await namesNothing(page)
     await signIn(page, 'signed-in')
     await expect(flowOf(page).getByRole('status')).toContainText('Withdrawn.')

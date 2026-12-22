@@ -272,9 +272,9 @@ it('a change no render has shown, as the wallet answers: nothing is sent', async
 })
 
 const CHECKING = 'Checking your sign-in.'
-const NOTHING_SENT =
-  'You are signed out, so nothing was sent. Sign in, then start again.'
-const SENT = 'Sign in to see where this withdrawal stands.'
+const SIGNED_OUT = 'You are signed out. Sign in to see your earnings.'
+/** Of a withdrawal that Quilltip itself has. */
+const QUILLTIP_HAS_IT = 'Sign in to see where this withdrawal stands.'
 const signIn = () =>
   [...host.querySelectorAll('a')].find((a) => a.textContent === 'Sign in')
 /** No amount and no wallet of the writer who was here. */
@@ -286,7 +286,7 @@ it('signed out at the review: it says so, with no amount and no wallet, and revi
   expect(host.textContent).toMatch(/XLM.*GABC/)
   await link(null)
   namesNothing()
-  expect(host.textContent).toContain(NOTHING_SENT)
+  expect(host.textContent).toContain(SIGNED_OUT)
   expect(signIn()).toBeDefined()
   expect(withdraw()).toBeUndefined()
   expect(log.closed).toBe(0)
@@ -321,7 +321,7 @@ for (const known of ['signed-out', 'loading'] as const)
     expect(log.sent).toEqual([])
     namesNothing()
     expect(host.textContent).toContain(
-      known === 'loading' ? CHECKING : NOTHING_SENT
+      known === 'loading' ? CHECKING : SIGNED_OUT
     )
     await link(FIRST)
     await toReview()
@@ -358,13 +358,12 @@ it('signed out after it was sent: it is followed, and nothing of it is said unti
   expect(host.textContent).toContain(CHECKING)
   await link(null)
   namesNothing()
-  expect(host.textContent).toContain(SENT)
-  expect(host.textContent).not.toContain('nothing was sent')
+  expect(host.textContent).toContain(SIGNED_OUT)
   expect(signIn()).toBeDefined()
   await act(async () => confirm('SUCCESS'))
   await run(50)
   namesNothing()
-  expect(host.textContent).toContain(SENT)
+  expect(host.textContent).toContain(SIGNED_OUT)
   await link(FIRST)
   expect(host.textContent).toContain('Stellar testnet confirmed it.')
   expect(followed).toHaveLength(1)
@@ -395,7 +394,9 @@ for (const state of ['ready', 'checking', 'received'] as const)
     expect(host.textContent).not.toContain('signed out')
     await link(null)
     namesNothing()
-    expect(host.textContent).toContain(state === 'ready' ? NOTHING_SENT : SENT)
+    expect(host.textContent).toContain(
+      state === 'ready' ? SIGNED_OUT : QUILLTIP_HAS_IT
+    )
     expect(signIn()).toBeDefined()
     await link(FIRST)
     expect(host.textContent).toBe(before)
@@ -549,7 +550,7 @@ it('sent, then the linked wallet is not read for a moment: it is followed all th
 })
 
 // Sent, confirmed and found empty before the sheet is drawn once.
-it('confirmed as it is sent, then signed out: it does not say that nothing was sent', async () => {
+it('confirmed as it is sent, then signed out: no word of what was sent', async () => {
   await open({ poll: async () => 'SUCCESS', paid: async () => '0' })
   await press()
   await until(() => expect(host.textContent).toContain('already'))
@@ -557,8 +558,7 @@ it('confirmed as it is sent, then signed out: it does not say that nothing was s
   expect(sessionStorage.getItem('quilltip-earnings-claim-sent')).toBeNull()
   await link(null)
   namesNothing()
-  expect(host.textContent).toContain(SENT)
-  expect(host.textContent).not.toContain('nothing was sent')
+  expect(host.textContent).toContain(SIGNED_OUT)
 })
 
 const problem = () =>
@@ -566,7 +566,7 @@ const problem = () =>
     (b) => b.textContent?.trim() === 'Try again'
   )
 
-it('refused before it is sent, then signed out: nothing was sent, and it says so', async () => {
+it('refused before it is sent, then signed out: no word of what was sent, and the refusal waits for its writer', async () => {
   await open({
     submit: async () => {
       throw new StepError({ kind: 'failed' })
@@ -576,13 +576,14 @@ it('refused before it is sent, then signed out: nothing was sent, and it says so
   await until(() => expect(problem()).toBeDefined())
   await link(null)
   namesNothing()
-  expect(host.textContent).toContain(NOTHING_SENT)
+  expect(host.textContent).toContain(SIGNED_OUT)
   await link(FIRST)
+  await act(async () => problem()!.click())
   await toReview()
   expect(log.prepared).toEqual([FIRST, FIRST])
 })
 
-it('signed out at a review after a claim that failed: it does not say that nothing was sent, and reviews again', async () => {
+it('signed out at a review after a claim that failed: no word of what was sent, and reviews again', async () => {
   await open({
     // Sent, and refused by the network: the earnings are still there.
     submit: async (_, prepared) => {
@@ -597,7 +598,7 @@ it('signed out at a review after a claim that failed: it does not say that nothi
   await toReview()
   await link(null)
   namesNothing()
-  expect(host.textContent).toContain(SENT)
+  expect(host.textContent).toContain(SIGNED_OUT)
   await link(FIRST)
   await toReview()
   expect(log.prepared).toEqual([FIRST, FIRST, FIRST])

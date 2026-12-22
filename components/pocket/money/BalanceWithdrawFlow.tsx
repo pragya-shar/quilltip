@@ -17,6 +17,7 @@ import type { FailureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
   approveFor,
+  followedAt,
   nobodyHere,
   prepareFor,
   submitFor,
@@ -47,19 +48,10 @@ import {
 } from '@/lib/pocket/balanceWithdraw'
 import { nothingOwnWords } from '@/lib/pocket/withdrawAmount'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
-import {
-  useSentRequest,
-  type SentBefore,
-} from '@/hooks/addMoney/useSentRequest'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
-import {
-  BALANCE_END_WITHDRAWAL_LABEL,
-  SIGN_IN_FOR_WITHDRAWAL,
-  closingWords,
-} from '../copy'
+import { BALANCE_END_WITHDRAWAL_LABEL, closingWords } from '../copy'
 import { Rows } from './Rows'
-import { SignInBody } from './SignInBody'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 
@@ -169,8 +161,6 @@ export function BalanceWithdrawFlow({
   const left = useRef(false)
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
-  // Whether a request left this browser: said once nobody is signed in.
-  const { sent, sending } = useSentRequest()
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(
     step.at,
@@ -207,25 +197,9 @@ export function BalanceWithdrawFlow({
   const blocked = BEFORE_SEND.has(step.at) && gate.kind !== 'ready' && !pending
   const shown = blocked ? `gate-${gate.kind}` : step.at
 
-  // For when its reader signs out: whether one was here, and what is known
-  // of the last request.
-  const wasHere = useRef(false)
-  if (userId) wasHere.current = true
-  const sentBefore: SentBefore =
-    step.at === 'sending'
-      ? step.polled === 'SUCCESS'
-        ? 'confirmed'
-        : 'waiting'
-      : step.at === 'done'
-        ? 'confirmed'
-        : sent.current
-          ? 'ended'
-          : 'no'
-
-  // Followed by its hash, with nobody signed in.
-  const followed =
-    nobodyHere(reading) && (step.at === 'sending' || step.at === 'done')
-  useStepFocus(followed ? `signed-out-${sentBefore}` : shown, message)
+  const nobody = nobodyHere(reading)
+  const followed = followedAt(step)
+  useStepFocus(nobody ? `signed-out-${followed}` : shown, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -316,7 +290,6 @@ export function BalanceWithdrawFlow({
     if (step.at !== 'checking') return
     const earlier = sentWithdrawal(address, services.now())
     if (earlier && address) {
-      sent.current = true
       setStep({
         at: 'sending',
         address,
@@ -331,7 +304,7 @@ export function BalanceWithdrawFlow({
       return
     }
     if (gate.kind === 'ready') prepare()
-  }, [step.at, gate.kind, address, services, prepare, follow, sent])
+  }, [step.at, gate.kind, address, services, prepare, follow])
 
   const sign = useCallback(
     (prepared: ReaderRequest, preparedAt: number, amount: string) => {
@@ -360,7 +333,7 @@ export function BalanceWithdrawFlow({
               prepared.payload.kind === 'tx' ? prepared.payload.hash : null,
             maxTime: prepared.maxTime,
             nothingSent,
-            submit: () => sending(() => submitFor(services, signed, prepared)),
+            submit: () => submitFor(services, signed, prepared),
           })
           setStep((s) => (s.at === 'sending' ? { ...s, hash } : s))
           follow(hash, prepared.maxTime)
@@ -382,7 +355,7 @@ export function BalanceWithdrawFlow({
           else fail(failure)
         })
     },
-    [services, fail, follow, restart, sending]
+    [services, fail, follow, restart]
   )
 
   // Withdrawn: this request confirmed by the network, and the balance read
@@ -543,7 +516,9 @@ export function BalanceWithdrawFlow({
   )
 
   let body: ReactNode = null
-  if (blocked && gate.kind === 'loading') {
+  if (nobody) {
+    body = <SignedOutBody followed={followed} close={close} />
+  } else if (blocked && gate.kind === 'loading') {
     // A live region unless the sheet's own loading line (sheets/
     // BalanceWithdraw.tsx) has just said these words: on a reopen, with
     // the services already loaded, this is the only one.
@@ -555,20 +530,6 @@ export function BalanceWithdrawFlow({
         <Spinner /> Checking your balance.
       </p>
     )
-  } else if (blocked && gate.kind === 'signed-out') {
-    body = wasHere.current ? (
-      <SignedOutBody
-        sent={sentBefore}
-        ended={SIGN_IN_FOR_WITHDRAWAL}
-        close={close}
-      />
-    ) : (
-      <SignInBody close={close}>
-        Sign in to withdraw your balance. It is safe.
-      </SignInBody>
-    )
-  } else if (followed) {
-    body = <SignedOutBody sent={sentBefore} close={close} />
   } else if (blocked && gate.kind === 'no-wallet') {
     body = (
       <>

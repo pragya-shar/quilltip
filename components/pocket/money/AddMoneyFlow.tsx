@@ -32,6 +32,7 @@ import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
   approveFor,
+  followedAt,
   nobodyHere,
   prepareFor,
   submitFor,
@@ -70,10 +71,6 @@ import {
   WITHDRAWAL_UNDER_WAY,
 } from '@/lib/addMoney/words'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
-import {
-  useSentRequest,
-  type SentBefore,
-} from '@/hooks/addMoney/useSentRequest'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import {
   ADDED_WAIT_MS,
@@ -241,8 +238,6 @@ export function AddMoneyFlow({
   const stepNow = useRef(step)
   stepNow.current = step
   const isCurrent = (n: number) => !left.current && attempt.current === n
-  // Whether a request left this browser: said once nobody is signed in.
-  const { sent, sending, answered } = useSentRequest('add-money')
   // The review to return to after a wallet is connected for it.
   const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
   if (step.at === 'review') lastReview.current = step
@@ -278,20 +273,8 @@ export function AddMoneyFlow({
   // until the sheet closes on its receipt.
   const shown = entry === 'tip' && step.at === 'added' ? 'adding' : step.at
   const nobody = nobodyHere(reading)
-  // Opened signed out: what was sent before is not known.
-  const wasHere = useRef(false)
-  if (reading?.userId) wasHere.current = true
-  const sentBefore: SentBefore =
-    step.at === 'adding'
-      ? step.polled === 'SUCCESS'
-        ? 'confirmed'
-        : 'waiting'
-      : step.at === 'added'
-        ? 'confirmed'
-        : sent.current || !wasHere.current
-          ? 'ended'
-          : 'no'
-  useStepFocus(nobody ? `signed-out-${sentBefore}` : shown, message)
+  const followed = followedAt(step)
+  useStepFocus(nobody ? `signed-out-${followed}` : shown, message)
 
   // Leaving the sheet: no further step starts, the wallet is never asked
   // after it, and a connection this sheet made and did not use goes.
@@ -506,9 +489,7 @@ export function AddMoneyFlow({
             slow: false,
             sender,
           })
-          const hash = await sending(() =>
-            submitFor(services, signed, prepared)
-          )
+          const hash = await submitFor(services, signed, prepared)
           // The poll starts even when the sheet closed during the send: a
           // failure it finds ends the confirming state at once.
           setStep((s) => (s.at === 'adding' ? { ...s, hash } : s))
@@ -517,7 +498,6 @@ export function AddMoneyFlow({
             prepared.maxTime,
             new AbortController().signal
           )
-          answered()
           // Also with the sheet closed: the balance outside it says the
           // deposit is confirmed, until the balance read shows it.
           // Quilltip is asked to read the network soon. Best effort.
@@ -550,7 +530,7 @@ export function AddMoneyFlow({
           )
         })
     },
-    [reading, services, fail, restart, sending, answered]
+    [reading, services, fail, restart]
   )
 
   // A withdrawal that starts while a review with quick tips is open: the
@@ -885,7 +865,7 @@ export function AddMoneyFlow({
 
   const quickTipsText = entry === 'balance' ? (outcome?.line ?? null) : null
   let body: ReactNode = null
-  if (nobody) body = <SignedOutBody sent={sentBefore} close={close} />
+  if (nobody) body = <SignedOutBody followed={followed} close={close} />
   else if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
     body = (
       <p className="qt-add__body qt-add__status" role="status">

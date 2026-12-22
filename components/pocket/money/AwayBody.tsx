@@ -1,6 +1,6 @@
 import { Button } from '@/system/components/Button'
 import { Spinner } from '@/system/components/Spinner'
-import { SIGNED_OUT_UNSENT, SIGN_IN_FOR_WITHDRAWAL } from '../copy'
+import { SIGNED_OUT_EARNINGS, SIGN_IN_FOR_WITHDRAWAL } from '../copy'
 import { SignInBody } from './SignInBody'
 
 /** Whether the writer the sheet belongs to is here: `checking` while the
@@ -10,16 +10,16 @@ export type Here = 'here' | 'checking' | 'signed-out'
 /**
  * What an earnings withdrawal says while its writer is not known to be
  * signed in here: no amount and no wallet. That they are signed out is said
- * only once the page knows it. `sent`: a request of theirs is on its way,
- * so what became of it is not said.
+ * only once the page knows it. `sent`: Quilltip has their withdrawal; what
+ * became of it is not said.
  */
 export function AwayBody({
   who,
-  sent,
+  sent = false,
   close,
 }: {
   who: Exclude<Here, 'here'>
-  sent: boolean
+  sent?: boolean
   close: () => void
 }) {
   if (who === 'checking')
@@ -35,7 +35,7 @@ export function AwayBody({
     )
   return (
     <SignInBody close={close}>
-      {sent ? SIGN_IN_FOR_WITHDRAWAL : SIGNED_OUT_UNSENT}
+      {sent ? SIGN_IN_FOR_WITHDRAWAL : SIGNED_OUT_EARNINGS}
     </SignInBody>
   )
 }

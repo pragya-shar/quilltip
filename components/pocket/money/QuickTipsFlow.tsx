@@ -23,6 +23,7 @@ import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
   approveFor,
+  followedAt,
   nobodyHere,
   prepareFor,
   submitFor,
@@ -52,10 +53,6 @@ import {
   whyLine,
 } from '@/lib/addMoney/words'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
-import {
-  useSentRequest,
-  type SentBefore,
-} from '@/hooks/addMoney/useSentRequest'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
@@ -121,8 +118,6 @@ export function QuickTipsFlow({
   const left = useRef(false)
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
-  // Whether a request left this browser: said once nobody is signed in.
-  const { sent, sending, answered } = useSentRequest('quick-tips')
   const made = useRef(false)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
@@ -157,18 +152,8 @@ export function QuickTipsFlow({
 
   // Focus follows a change of state; on opening it stays on the title.
   const nobody = nobodyHere(reading)
-  // Opened signed out: what was sent before is not known.
-  const wasHere = useRef(false)
-  if (reading?.userId) wasHere.current = true
-  const sentBefore: SentBefore =
-    step.at === 'setting-up'
-      ? step.polled === 'SUCCESS'
-        ? 'confirmed'
-        : 'waiting'
-      : sent.current || !wasHere.current
-        ? 'ended'
-        : 'no'
-  useStepFocus(nobody ? `signed-out-${sentBefore}` : step.at, message)
+  const followed = followedAt(step)
+  useStepFocus(nobody ? `signed-out-${followed}` : step.at, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -357,15 +342,12 @@ export function QuickTipsFlow({
             sender: prepared.reader,
             late: false,
           })
-          const hash = await sending(() =>
-            submitFor(services, signed, prepared)
-          )
+          const hash = await submitFor(services, signed, prepared)
           const result = await services.poll(
             hash,
             prepared.maxTime,
             new AbortController().signal
           )
-          answered()
           if (left.current) return
           if (result === 'FAILED') fail({ kind: 'failed' })
           else if (result === 'TIMEOUT') fail({ kind: 'expired' })
@@ -380,7 +362,7 @@ export function QuickTipsFlow({
           fail(asFailure(error))
         })
     },
-    [services, fail, restart, sending, answered]
+    [services, fail, restart]
   )
 
   const onPrimary = () => {
@@ -437,7 +419,7 @@ export function QuickTipsFlow({
   }
 
   let body: ReactNode = null
-  if (nobody) body = <SignedOutBody sent={sentBefore} close={close} />
+  if (nobody) body = <SignedOutBody followed={followed} close={close} />
   else if (step.at === 'checking') {
     body = (
       <p className="qt-add__body qt-add__status" role="status">

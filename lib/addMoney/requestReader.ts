@@ -29,6 +29,19 @@ export class ReaderChanged extends Error {
 export const nobodyHere = (reading: Reading | undefined): boolean =>
   reading !== undefined && reading.userId === null
 
+/** A request the open sheet sent, as that sheet follows it; null when it
+ * follows none. Only a step after the send has a `polled`. */
+export type Followed = 'waiting' | 'confirmed' | null
+export const followedAt = (step: {
+  at: string
+  polled?: 'SUCCESS' | null
+}): Followed =>
+  step.at === 'added' || step.at === 'done' || step.polled === 'SUCCESS'
+    ? 'confirmed'
+    : step.polled === null
+      ? 'waiting'
+      : null
+
 export async function prepareFor(
   services: AddMoneyServices,
   op: Operation,

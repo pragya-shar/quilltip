@@ -15,12 +15,18 @@ import { NOTHING_LEFT, ONLY_PRACTICE_LEFT } from '@/lib/pocket/withdrawAmount'
  * writer and no line. */
 export const KEPT_TITLE = 'A tip from before you signed out'
 
-/** A money sheet whose reader signed out: said only while nothing was sent. */
-export const SIGNED_OUT_UNSENT =
-  'You are signed out, so nothing was sent. Sign in, then start again.'
+/** A money sheet with nobody signed in. It never says whether something was
+ * sent: an earlier request of the same reader is not known to it. */
+export const SIGNED_OUT_BALANCE =
+  'You are signed out. Sign in to see your balance.'
+export const SIGNED_OUT_EARNINGS =
+  'You are signed out. Sign in to see your earnings.'
+/** The sheet itself followed the request until this answer. */
+export const SIGNED_OUT_CONFIRMED =
+  'Stellar testnet confirmed it. Sign in to see your balance.'
+/** Quilltip took the withdrawal of the earnings. */
 export const SIGN_IN_FOR_WITHDRAWAL =
   'Sign in to see where this withdrawal stands.'
-export const SIGN_IN_FOR_BALANCE = 'Sign in to see your balance.'
 
 /** The earnings' button for the writer's own wallet withdrawal: it names
  * the money, apart from the balance's "Withdraw to your wallet". It opens

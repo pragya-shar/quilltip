@@ -1,11 +1,16 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest'
 import {
+  act,
+  again,
+  log,
   oneReaderCases,
   open,
   press,
   read,
   run,
+  signOut,
+  toReview,
   until,
   type Sheet,
 } from './one-reader'
@@ -26,6 +31,25 @@ const sheet: Sheet = {
 }
 
 oneReaderCases(sheet)
+
+for (const answered of [false, true])
+  it(`two deposits sent, the first ${answered ? 'answered' : 'not answered either'}, then signed out in the sheet opened again: no word of what was sent`, async () => {
+    const answers: ((answer: 'SUCCESS') => void)[] = []
+    await open(sheet, () => ({
+      poll: () => new Promise((answer) => answers.push(answer)),
+    }))
+    for (const sent of [1, 2]) {
+      await press(sheet.confirm)
+      await until(() => expect(answers).toHaveLength(sent))
+      if (sent === 2 && answered) await act(async () => answers[0]!('SUCCESS'))
+      await again()
+      await toReview(sheet)
+    }
+    await signOut()
+    expect(log.sent).toHaveLength(2)
+    await act(async () => answers.forEach((answer) => answer('SUCCESS')))
+    await signOut()
+  })
 
 const LINKED = 'GABC' + 'X'.repeat(48) + 'WXYZ'
 

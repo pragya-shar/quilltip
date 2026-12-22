@@ -1731,7 +1731,7 @@ test.describe('two readers in one browser', () => {
       await signedOut(page, true)
       await saysSignedOut(
         page,
-        'You are signed out, so nothing was sent. Sign in, then start again.'
+        'You are signed out. Sign in to see your balance.'
       )
       expect(await log(page)).toMatchObject({
         signed: [],
@@ -1757,10 +1757,7 @@ test.describe('two readers in one browser', () => {
       await press(button(page))
       await expect(sheet(page)).toContainText('Open your wallet.')
       await signedOut(page, true)
-      // Quick tips stop on the press itself, before the wallet is asked.
-      const words = ends
-        ? 'Sign in to see your balance.'
-        : 'You are signed out, so nothing was sent. Sign in, then start again.'
+      const words = 'You are signed out. Sign in to see your balance.'
       await saysSignedOut(page, words)
       await page.waitForTimeout(3500)
       await saysSignedOut(page, words)
