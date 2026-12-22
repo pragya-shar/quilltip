@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from 'react'
 import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
+import { shellRuntime } from '../../../lib/payments/runtime'
 import { paymentsStore } from '../../../lib/payments/store'
 import { targetKey } from '../../../lib/payments/target'
 import { effectiveChoice, tipChoices } from '../../../lib/payments/views'
@@ -27,6 +28,7 @@ import type {
 } from '../../../lib/payments/types'
 import type { RefillAsk } from '../../../lib/pocket/practiceRefill'
 import type { BalanceReading } from '../../../shell/balance'
+import { setUpNewKey, withNewKey } from '../newKey'
 
 export type Scenario =
   | 'ready'
@@ -89,8 +91,14 @@ type Sent = { requestId: string; cents: number; target: TipTarget }
 
 let state = {
   cents: 100,
-  // Short of the $1 default when blocked on the balance.
-  available: scenario === 'needs-funds' ? 40 : 1840,
+  // Short of the $1 default when blocked on the balance. Nothing: all of the
+  // practice money tipped, on a phone that holds no key (`practiceLeft=0`).
+  available:
+    scenario === 'needs-funds'
+      ? 40
+      : scenario === 'device' && params.get('practiceLeft') === '0'
+        ? 0
+        : 1840,
   online: navigator.onLine,
   phase: { phase: 'idle' } as TipPhase,
   /** `device`: quick tips were set up here (the quick-tips stand-in). */
@@ -243,7 +251,7 @@ function unavailable(): UnavailableReason | null {
 // Read at each use: practice money again (`?refill=`) turns a blocked
 // account into one that can tip.
 const blocked = (): TipController['blocked'] =>
-  scenario === 'needs-funds'
+  scenario === 'needs-funds' || (scenario === 'device' && state.available === 0)
     ? 'balance'
     : scenario === 'no-price'
       ? 'price'
@@ -411,28 +419,34 @@ function deviceOf(): Partial<
 
 /** `holds=practice`: only practice money: all of it tipped, or (with
  * `pay=needs-funds`) a few cents of it left. `practiceKey=none`: this phone
- * holds no live key for it; `practiceLeft=<cents>`: what is left of it. */
+ * holds no live key for it; `practiceKey=unread`: this browser's keys were
+ * not read; `practiceLeft=<cents>`: what is left of it before a grant. */
 const holds = params.get('holds') === 'practice' ? 'practice' : null
 const practiceLeft = params.get('practiceLeft')
-const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
-  holds
-    ? {
-        holds,
-        practiceLeft:
-          practiceLeft === null ? left : money(Number(practiceLeft)),
-        practice: {
-          started: true,
-          keyHere: params.get('practiceKey') !== 'none',
-          grantsOn: true,
-          grantWaiting: refilled === 'waiting',
-          // As `balanceViewOf` reads it: only for the phone whose key the
-          // server raises.
-          ...(refillFor && params.get('practiceKey') !== 'none'
-            ? { refillFor }
-            : {}),
-        },
-      }
-    : {}
+const practiceKey = params.get('practiceKey')
+const practiceOf = (left: Money = money(0)): Partial<BalanceView> => {
+  if (!holds) return {}
+  const landed = refilled === 'landed'
+  const keyHere = !practiceKey || (landed && scenario !== 'device')
+  return {
+    holds,
+    practiceLeft:
+      practiceLeft === null || landed ? left : money(Number(practiceLeft)),
+    practice: {
+      started: true,
+      keyHere,
+      grantsOn: true,
+      grantWaiting: refilled === 'waiting',
+      // As `balanceViewOf` reads it: the phone whose key the server raises,
+      // or, with a new key, one that is known to hold none.
+      ...(!refillFor || practiceKey === 'unread'
+        ? {}
+        : keyHere
+          ? { refillFor }
+          : { refillNew: { refillFor, signedInUntil } }),
+    },
+  }
+}
 
 // Practice money again (`?refill=`, with `holds=practice&acct=passkey`):
 // the fixture's server, as the balance page's fixture has it: absent, the
@@ -443,10 +457,17 @@ const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
 // `late`: granted, in the balance only after `landRefill()`; `slow`: no
 // answer until `answerRefill()`, then as `ok`; `none`: no answer at all;
 // any other value: the server's refusal code. `refillAsks` holds the offer
-// each ask was for.
+// each press was for.
+// `new-key` (with `practiceKey=none`): that press is the app's own, with the
+// passkey's prompt it may open (../newKey, which has its own switches), and
+// the bar reads the app's own money store, which that sign-in clears.
+// `landMoney()`: the grant is in the balance, and this browser has not read
+// the key that came with it yet (`readKey()`).
 // `afterRefill=<code>`: see `refusedAfterRefill`.
 const refill = params.get('refill')
 const GIFT_CENTS = 500
+/** Until when this session's passkey sign-in counts (`new-key`). */
+let signedInUntil: number | null = null
 let refillFor: string | null = refill ? 'offer-1' : null
 let refilled: 'no' | 'waiting' | 'landed' = 'no'
 // `afterRefill=<code>`: once the grant is in the balance, the server
@@ -456,14 +477,22 @@ let refilled: 'no' | 'waiting' | 'landed' = 'no'
 const refusedAfterRefill = () =>
   refilled === 'landed' ? params.get('afterRefill') : null
 let answerRefill: (() => void) | null = null
-function landRefill() {
+function landMoney(then = scenario) {
   // The cents left before the grant: none with no balance, else the state's.
   const left = scenario === 'no-balance' ? 0 : state.available
   refilled = 'landed'
   refillFor = null
-  scenario = 'ready'
-  base = fakePayments('ready')
+  scenario = then
   set({ available: left + GIFT_CENTS })
+}
+function landRefill() {
+  base = fakePayments('ready')
+  landMoney('ready')
+}
+function readKey() {
+  base = fakePayments('ready')
+  scenario = 'ready'
+  set({})
 }
 const refillAsk: RefillAsk = async (asked) => {
   refillWindow.refillAsks.push(asked.refillFor)
@@ -486,12 +515,16 @@ const refillWindow = Object.assign(
     refillAsks: string[]
     answerRefill: () => void
     landRefill: () => void
+    landMoney: () => void
+    readKey: () => void
     setOffer: (next: string | null) => void
   },
   {
     refillAsks: [],
     answerRefill: () => answerRefill?.(),
     landRefill,
+    landMoney: () => landMoney(),
+    readKey,
     setOffer: (next: string | null) => {
       refillFor = next
       set({})
@@ -534,9 +567,42 @@ let cached: { key: unknown; target: TipTarget; value: TipController } | null =
   null
 let cachedBalance: { key: unknown; value: BalanceView } | null = null
 
+const newKey = withNewKey
+  ? setUpNewKey({
+      reader: 'u1',
+      figures(until) {
+        signedInUntil = until
+        const { registrations } = paymentsStore.get()
+        return {
+          shells: 1,
+          balance: balanceView(state),
+          tips: Object.fromEntries(
+            Object.entries(registrations).map(([id, { target }]) => [
+              id,
+              controller(target),
+            ])
+          ),
+        }
+      },
+      give: (offer) => refillAsk({ refillFor: offer }),
+    })
+  : null
+if (newKey) {
+  listeners.add(newKey.show)
+  // A control for another line has its controller at once, as the engine's.
+  let known = paymentsStore.get().registrations
+  paymentsStore.subscribe(() => {
+    const { registrations } = paymentsStore.get()
+    if (registrations === known) return
+    known = registrations
+    newKey.show()
+  })
+}
+const practiceAsk = newKey ? newKey.asking(refillAsk) : refillAsk
+
 /** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
 export const fakeRuntime: PaymentsRuntime = {
-  usePracticeAsk: () => refillAsk,
+  usePracticeAsk: () => practiceAsk,
   useActivity: (role) =>
     role === 'reader' ? base.readerActivity : base.writerActivity,
   useEarnings: () => base.earnings,
@@ -552,6 +618,10 @@ export const fakeRuntime: PaymentsRuntime = {
       cached = { key: s, target, value: controller(target) }
     return cached.value
   },
+  ...(newKey && {
+    useBalance: shellRuntime.useBalance,
+    useTip: shellRuntime.useTip,
+  }),
 }
 
 /**

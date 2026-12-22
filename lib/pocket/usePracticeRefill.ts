@@ -48,7 +48,10 @@ export function usePracticeRefill(
   /** A surface with room for one control (the tip bar): a line stands in
    * the press's place, so where a press may ask again it comes back after
    * `REFILL_AGAIN_MS`. */
-  oneControl = false
+  oneControl = false,
+  /** Whether the surface draws the press now. Undrawn, nothing is made ready
+   * for a press (`RefillAsk.warm`). */
+  drawn = true
 ): { view: RefillView | null; press: () => void } {
   const [kept, dispatch] = useReducer(keep, { ask, state: REFILL_START })
   const read = ask ? refillOffer(balance, passkey) : null
@@ -91,7 +94,7 @@ export function usePracticeRefill(
   const pressable = refillPressable(state, offer)
   // From the offer's first drawing to the last: also while an ask is open,
   // so a prompt that was closed can open again at the next press.
-  const warms = now !== null && (pressable || state.phase === 'asking')
+  const warms = drawn && now !== null && (pressable || state.phase === 'asking')
   useEffect(() => {
     if (warms && now?.newKey) return ask?.warm?.(now)
   }, [ask, now, warms])

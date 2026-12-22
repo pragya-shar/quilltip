@@ -1,5 +1,8 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
+import type { NewKeyLog } from './fixtures/newKey'
 import { ARTICLE_PATH, TITLE } from './fixtures/read/article'
+import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // The article's own tip bar, built with the first-tip path on
 // (e2e/fixtures/read, READ_FIXTURE_FIRST_TIP=1), for a signed-in passkey
@@ -265,3 +268,328 @@ test('tipping paused: the pause in the dock, and no key request', async ({
   await expect(dockButton(page, 'Tip Tomás $1')).toHaveCount(0)
   expect(await keyAsks(page)).toBe(0)
 })
+
+// Practice money again on such a phone (`refill=`, ./fixtures/read/payments):
+// all of it is tipped, so no press can send, and where the server offers more
+// with a new key, one press in the line's place asks for it.
+const SPENT = `${RENEWING.replace('key=expired', 'key=none')}&practiceLeft=0`
+const GET = 'Get practice money'
+const SPENT_LINE =
+  'Your practice money is spent. Adding your own money comes later.'
+
+type RefillPage = {
+  refillAsks: string[]
+  answerRefill(): void
+  landMoney(): void
+  readKey(): void
+  answerKind(): void
+  setOffer(next: null): void
+  newKey: NewKeyLog
+}
+/** Something the money layer does by itself, with no press on the page. */
+const itself = (
+  page: Page,
+  what: 'answerRefill' | 'landMoney' | 'readKey' | 'answerKind'
+) => page.evaluate((what) => (window as unknown as RefillPage)[what](), what)
+/** What the presses did: the passkey's prompts (true: inside its tap), and
+ * the offer each ask was for. */
+const refills = (page: Page) =>
+  page.evaluate(() => {
+    const { newKey, refillAsks } = window as unknown as RefillPage
+    return { prompts: newKey.prompts, asks: refillAsks }
+  })
+const dockLine = (page: Page) =>
+  dock(page).locator('.qt-read__control .qt-read__dock-line').filter({
+    visible: true,
+  })
+
+/** A tap on the sentence with `needle`, in the middle of the screen. */
+async function tapLine(page: Page, needle: string) {
+  const at = () =>
+    page.evaluate((needle) => {
+      const walker = document.createTreeWalker(
+        document.getElementById('read-body')!,
+        NodeFilter.SHOW_TEXT
+      )
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text
+        const from = node.data.indexOf(needle)
+        if (from < 0) continue
+        const range = document.createRange()
+        range.setStart(node, from)
+        range.setEnd(node, from + 1)
+        const { left, top, height } = range.getBoundingClientRect()
+        return { x: left + 2, y: top + height / 2 }
+      }
+      throw new Error(`Not in the body: ${needle}`)
+    }, needle)
+  await page.evaluate(
+    (by) => window.scrollBy({ top: by - innerHeight / 2, behavior: 'instant' }),
+    (await at()).y
+  )
+  let last = -1
+  await expect
+    .poll(
+      async () => {
+        const { y } = await at()
+        const still = y === last
+        last = y
+        return still
+      },
+      { intervals: [100] }
+    )
+    .toBe(true)
+  const { x, y } = await at()
+  await page.touchscreen.tap(x, y)
+}
+
+/** Every state the bar's control and the chosen line are drawn in from now
+ * on, in order: the page's own record, so none is missed between looks. */
+const recordBar = (page: Page) =>
+  page.evaluate(() => {
+    const drawn: string[] = []
+    const look = () => {
+      const control = [
+        ...document.querySelectorAll<HTMLElement>(
+          '.qt-read__control button, .qt-read__control .qt-read__dock-line'
+        ),
+      ].find((el) => el.checkVisibility())
+      const chosen = document.querySelector(
+        '.qt-read__tick[data-kind="chosen"]'
+      )
+      const now = [
+        control?.getAttribute('aria-label') ||
+          control?.textContent?.trim() ||
+          'nothing',
+        control?.getAttribute('aria-busy') === 'true' ? 'busy' : 'idle',
+        chosen ? 'line' : 'no line',
+      ].join(' | ')
+      if (drawn.at(-1) !== now) drawn.push(now)
+    }
+    look()
+    new MutationObserver(look).observe(document.body, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    })
+    Object.assign(window, { drawnStates: drawn })
+  })
+const barDrawn = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { drawnStates: string[] }).drawnStates
+  )
+
+test('a new phone with the practice money spent: one press opens the passkey and brings it here, the bar and the place stay, and the same line is tipped', async ({
+  page,
+}) => {
+  await open(page, `${SPENT}&new-key&refill=slow&figures=slow`)
+  await tapLine(page, 'person next to')
+  const get = dockButton(page, GET)
+  const { x, y } = await middle(get)
+  const scrolled = await page.evaluate(() => scrollY)
+  await recordBar(page)
+  await page.touchscreen.tap(x, y)
+  // The passkey's sign-in gave the page a new session, whose figures are not
+  // here: what the reader saw stays, and a second tap does nothing.
+  await expect
+    .poll(() => refills(page))
+    .toEqual({ prompts: [true], asks: ['offer-1'] })
+  await page.touchscreen.tap(x, y)
+  await page.evaluate(() =>
+    (window as unknown as RefillPage).newKey.answerFigures()
+  )
+  await itself(page, 'answerRefill')
+  const tip = dockButton(page, 'Tip this line $1')
+  await expect(tip).toBeVisible()
+  expect(await barDrawn(page)).toEqual([
+    `${GET} | idle | line`,
+    `${GET} | busy | line`,
+    'Tip this line $1 | idle | line',
+  ])
+  expect(await page.evaluate(() => scrollY)).toBe(scrolled)
+  expect(await refills(page)).toEqual({ prompts: [true], asks: ['offer-1'] })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await accepted(page)).toBe(0)
+  // The button came by itself: it takes a press once that moment is over.
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+  await tap(page, tip)
+  await expect(dock(page)).toContainText('Sent', { timeout: 10_000 })
+  expect(await accepted(page)).toBe(1)
+})
+
+test('a closed passkey prompt leaves the same button for the same line, with the focus, and says nothing', async ({
+  page,
+}) => {
+  await open(page, `${SPENT}&new-key&refill=ok&prompt=closed-once`)
+  await tapLine(page, 'person next to')
+  const get = dockButton(page, GET)
+  await get.focus()
+  await recordBar(page)
+  await page.keyboard.press('Enter')
+  await expect
+    .poll(() => barDrawn(page))
+    .toEqual([
+      `${GET} | idle | line`,
+      `${GET} | busy | line`,
+      `${GET} | idle | line`,
+    ])
+  await expect(get).toBeFocused()
+  expect(await refills(page)).toEqual({ prompts: [true], asks: [] })
+  await expect(page.locator('.qt-read__said')).toHaveText('')
+  // The next press opens it again.
+  await page.keyboard.press('Enter')
+  await expect(dockButton(page, 'Tip this line $1')).toBeFocused()
+  expect(await refills(page)).toEqual({
+    prompts: [true, true],
+    asks: ['offer-1'],
+  })
+  expect(await accepted(page)).toBe(0)
+})
+
+test('a new phone is offered more practice money where the bar has no tip to send and nowhere else, and no passkey is made ready before', async ({
+  page,
+}) => {
+  const challenges = () =>
+    page.evaluate(() => (window as unknown as RefillPage).newKey.challenges)
+  // The server offers none, or this browser's keys are not read.
+  for (const query of [
+    SPENT,
+    `${SPENT.replace('practiceKey=none', 'practiceKey=unread')}&refill=ok`,
+  ]) {
+    await open(page, `${query}&new-key`)
+    await expect(dockLine(page)).toHaveText(SPENT_LINE)
+    await expect(dockButton(page, GET)).toHaveCount(0)
+    expect(await challenges(), query).toBe(0)
+  }
+  // An offer that ends while the reader is on its button: the line takes the
+  // place and the focus.
+  await open(page, `${SPENT}&new-key&refill=ok`)
+  await dockButton(page, GET).focus()
+  await expect.poll(challenges).toBe(1)
+  await page.evaluate(() => (window as unknown as RefillPage).setOffer(null))
+  await expect(dockLine(page)).toHaveText(SPENT_LINE)
+  await expect(dockLine(page)).toBeFocused()
+  // Less than a gift is left and it covers the tip: the tip, though the
+  // server offers more.
+  await open(
+    page,
+    `${SPENT.replace('practiceLeft=0', 'practiceLeft=300')}&new-key&refill=ok`
+  )
+  await expect(dockButton(page, 'Tip Tomás $1')).toBeVisible()
+  await expect(dockButton(page, GET)).toHaveCount(0)
+  await page.waitForTimeout(500)
+  expect(await challenges()).toBe(0)
+  expect(await refills(page)).toEqual({ prompts: [], asks: [] })
+})
+
+for (const by of ['a tap', 'a key'] as const)
+  test(`practice money that lands by itself on a new phone: ${by} meant for the control before the tip button sends no tip`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await open(page, `${SPENT}&refill=ok&renew=ok`)
+    const get = dockButton(page, GET)
+    await get.focus()
+    const { x, y } = await middle(get)
+    const tip = dockButton(page, 'Tip Tomás $1')
+    const press = async () => {
+      if (by === 'a tap') return page.touchscreen.tap(x, y)
+      await expect(tip).toBeFocused()
+      await page.keyboard.press('Enter')
+    }
+    const nothing = async () => {
+      await expect(tip).not.toHaveAttribute('aria-busy', 'true')
+      expect({
+        asks: await keyAsks(page),
+        tips: await accepted(page),
+      }).toEqual({ asks: 0, tips: 0 })
+    }
+    // The page's clock stands, so each press is at its own time in the hold
+    // on any machine.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+    // Another phone got it: this one has no key for it, and its tip goes
+    // through the key step.
+    await itself(page, 'landMoney')
+    await expect(tip).toBeVisible()
+    await press()
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
+    await press()
+    await nothing()
+    await page.clock.runFor(100)
+    await nothing()
+    // The moment is over: one press, one key, one tip.
+    await page.clock.resume()
+    await press()
+    await expect(dock(page)).toContainText('Sent', { timeout: 10_000 })
+    expect({ asks: await keyAsks(page), tips: await accepted(page) }).toEqual({
+      asks: 1,
+      tips: 1,
+    })
+  })
+
+test('the tip button that stood from the first paint takes a press at once when the account’s kind answers', async ({
+  page,
+}) => {
+  // The page's own clock stands from its start: a hold would not end.
+  await page.addInitScript(() => {
+    performance.now = () => 1
+  })
+  await open(page, `${RENEWING}&kind=late&renew=ok`)
+  // Its line is empty, and busy.
+  await expect(
+    dock(page).locator('.qt-read__dock-line[aria-busy="true"]')
+  ).toBeAttached()
+  await itself(page, 'answerKind')
+  await tap(page, dockButton(page, 'Tip Tomás $1'))
+  await expect(dock(page)).toContainText('Sent', { timeout: 10_000 })
+  expect(await accepted(page)).toBe(1)
+})
+
+for (const [font, wideFont] of FONTS)
+  for (const [width, height, scale, what] of [
+    [1440, 900, 100, 'button and its answer are'],
+    [390, 844, 100, 'button and its answer are'],
+    [320, 568, 100, 'button and its answer are'],
+    // A line in the slot has two rows at any text size (read.css).
+    [320, 568, 200, 'button is'],
+  ] as const)
+    test(`at ${width} by ${height} and ${scale}% text in ${font}, a new phone’s practice money ${what} whole`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height })
+      await page.addInitScript((scale) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${scale}%`
+        })
+      }, scale)
+      await open(page, `${SPENT}&refill=none`)
+      if (wideFont) await setInAWideFont(page)
+      const cut = (target: Locator) =>
+        target.evaluate((el) => {
+          const words = document.createRange()
+          words.selectNodeContents(el)
+          const inner = words.getBoundingClientRect()
+          const box = el.getBoundingClientRect()
+          const bar = el.closest('.qt-read__dock')!.getBoundingClientRect()
+          return {
+            words:
+              inner.left < box.left - 1 ||
+              inner.right > box.right + 1 ||
+              inner.bottom > box.bottom + 1,
+            screen:
+              Math.round(bar.left) < 0 ||
+              box.right > innerWidth ||
+              box.bottom > innerHeight,
+          }
+        })
+      const whole = { words: false, screen: false }
+      const get = dockButton(page, GET)
+      await expect.poll(() => cut(get)).toEqual(whole)
+      await tap(page, get)
+      await expect(dockLine(page)).toHaveText(
+        'No answer came. Check your connection and try again.'
+      )
+      if (scale === 100)
+        await expect.poll(() => cut(dockLine(page))).toEqual(whole)
+    })
