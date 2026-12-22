@@ -85,8 +85,14 @@
   .qt-pocket .qt-money[data-size='m'] .qt-money__figure {
     font-size: min(var(--qt-money-m), 17vw, 100cqi / var(--qt-figure-em, 1));
   }
+  /* What is on its way stays below what can be withdrawn now: an amount of
+   * that in XLM stops at 12.5% of the screen's width. */
   .qt-pocket .qt-money[data-size='pending'] .qt-money__figure {
-    font-size: min(var(--qt-money-pending), 100cqi / var(--qt-figure-em, 1));
+    font-size: min(
+      var(--qt-money-pending),
+      10.5vw,
+      100cqi / var(--qt-figure-em, 1)
+    );
   }
   /* The same on a receipt and in the sheet that withdraws earnings, at 44 px
    * on a 320 px screen: its size there at 100% text. */

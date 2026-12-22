@@ -216,13 +216,15 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
     // yet.
     return (
       <div className="qt-pocket" data-wired="false">
-        <LargeMoney
-          value={reading.available}
-          status={reading.status}
-          size="xl"
-          label="Ready to tip"
-          unavailableText="Not available right now"
-        />
+        <div className="qt-pocket__spend">
+          <LargeMoney
+            value={reading.available}
+            status={reading.status}
+            size="xl"
+            label="Ready to tip"
+            unavailableText="Not available right now"
+          />
+        </div>
         <Notice tone="info" title="Your tips and earnings are not here yet">
           This build does not show them yet. They are safe.
         </Notice>
