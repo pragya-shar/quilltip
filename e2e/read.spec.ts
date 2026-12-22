@@ -4492,62 +4492,73 @@ test('back from sign-in, the line is chosen again where the reader left it', asy
   expect((await server(page)).requests).toBe(0)
 })
 
-test('back from sign-in, the line stays where the reader left it when the reading font comes late', async ({
-  page,
-}) => {
-  await open(page, '&pay=signed-out&offer=high')
-  await tapLine(page, 'person next to')
-  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
-    LINES.gate
-  )
-  await placeHeld(page)
-  const line = () =>
-    page.evaluate(() => ({
-      top: document
-        .querySelector('mark.qt-mark[data-state="chosen"]')!
-        .getBoundingClientRect().top,
-      text: document.getElementById('read-body')!.getBoundingClientRect()
-        .height,
-    }))
-  const before = await line()
-  await press(
+for (const scrolled of [false, true])
+  test(`back from sign-in, a late reading font ${scrolled ? 'does not take back a reader who has scrolled' : 'leaves the line where the reader left it'}`, async ({
     page,
-    page
-      .locator('.qt-read__dock')
-      .getByRole('link', { name: 'Tip this line $1', exact: true })
-  )
-  await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
-  await signedIn(page)
-  // On the return the fonts wait, and the text takes them whenever they
-  // come, so that they always come after the line has been placed.
-  let send = () => {}
-  const held = new Promise<void>((resolve) => (send = resolve))
-  await page.route('**/fonts/**', async (route) => {
-    await held
-    await route.continue()
-  })
-  await page.route('**/*.css', async (route) => {
-    const response = await route.fetch()
-    const css = await response.text()
-    await route.fulfill({
-      response,
-      body: css.replaceAll('font-display: optional', 'font-display: swap'),
+  }) => {
+    test.skip(
+      !touch(page),
+      'On a wide page this text breaks alike in both fonts'
+    )
+    await open(page, '&pay=signed-out&offer=high')
+    await tapLine(page, 'person next to')
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.gate
+    )
+    await placeHeld(page)
+    const line = () =>
+      page.evaluate(() => ({
+        top: document
+          .querySelector('mark.qt-mark[data-state="chosen"]')!
+          .getBoundingClientRect().top,
+        text: document.getElementById('read-body')!.getBoundingClientRect()
+          .height,
+      }))
+    const before = await line()
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('link', { name: 'Tip this line $1', exact: true })
+    )
+    await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+    await signedIn(page)
+    // On the return the fonts wait, and the text takes them whenever they
+    // come, so that they always come after the line has been placed.
+    let send = () => {}
+    const held = new Promise<void>((resolve) => (send = resolve))
+    await page.route('**/fonts/**', async (route) => {
+      await held
+      await route.continue()
     })
+    await page.route('**/*.css', async (route) => {
+      const response = await route.fetch()
+      const css = await response.text()
+      await route.fulfill({
+        response,
+        body: css.replaceAll('font-display: optional', 'font-display: swap'),
+      })
+    })
+    await page.goto(`${ARTICLE_PATH}?run=${run}`, { waitUntil: 'commit' })
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.gate
+    )
+    const moved = async () => Math.abs((await line()).top - before.top)
+    await expect.poll(moved).toBeLessThanOrEqual(2)
+    if (scrolled) {
+      await page.keyboard.press('PageDown')
+      await scrollQuiet(page)
+      expect(await moved()).toBeGreaterThan(200)
+    }
+    const early = await line()
+    // The fonts come, and the text breaks into other lines.
+    send()
+    await expect.poll(async () => (await line()).text).not.toBe(early.text)
+    if (!scrolled) await expect.poll(moved).toBeLessThanOrEqual(2)
+    await scrollQuiet(page)
+    if (scrolled) expect(await moved()).toBeGreaterThan(200)
+    else expect(await moved()).toBeLessThanOrEqual(2)
   })
-  await page.goto(`${ARTICLE_PATH}?run=${run}`, { waitUntil: 'commit' })
-  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
-    LINES.gate
-  )
-  const moved = async () => Math.abs((await line()).top - before.top)
-  await expect.poll(moved).toBeLessThanOrEqual(2)
-  const early = await line()
-  // The fonts come, and the text breaks into other lines.
-  send()
-  await expect.poll(async () => (await line()).text).not.toBe(early.text)
-  await expect.poll(moved).toBeLessThanOrEqual(2)
-  await scrollQuiet(page)
-  expect(await moved()).toBeLessThanOrEqual(2)
-})
 
 test('back from sign-in, a reader who scrolled before the lines arrived stays where they are', async ({
   page,
