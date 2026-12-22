@@ -19,7 +19,7 @@ const unavailable = {
 const changed = {
   reason: 'changed',
   message:
-    'Check your balance again. Adding money cancels a withdrawal that’s under way.',
+    'A withdrawal of your balance just started, changed or ended. Check your balance before you try again.',
 } as const
 
 function isU32(value: unknown): value is number {

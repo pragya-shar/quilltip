@@ -28,6 +28,7 @@ import {
   START_SENT_NOTE,
   START_WITHDRAWAL_LABEL,
   closingWords,
+  practiceStaysBehind,
   unlockedLeft,
 } from './copy'
 import type { BalanceView } from '@/lib/pocket/types'
@@ -142,6 +143,7 @@ export function SpendableSection({
     balance.status === 'closing'
       ? closingWords(balance.closing, {
           left,
+          practiceStays: practiceStaysBehind(balance),
           canAdd: way === 'add',
           passkey: passkey === true,
           grantsOn: balance.practice?.grantsOn === true,

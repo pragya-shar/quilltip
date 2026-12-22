@@ -271,10 +271,27 @@ export function unlockedLeft(
   return (balance.available?.cents ?? 0) > 0 ? 'own' : 'nothing'
 }
 
+/**
+ * Whether practice money stays behind when the reader's own money is
+ * withdrawn: the contract pays the balance less the practice money. Also
+ * true when practice money started and the server does not say how much is
+ * left, as on the review of Add money (`withdrawalReady`,
+ * lib/addMoney/withdrawalReady.ts).
+ */
+export function practiceStaysBehind(
+  balance: Pick<BalanceView, 'holds' | 'practice' | 'practiceLeft'>
+): boolean {
+  if (balance.holds !== 'own') return true
+  return balance.practice?.started === true && !balance.practiceLeft
+}
+
 /** Who this balance belongs to, for the words a closing balance gets. */
 export type ClosingReader = {
   /** What an unlocked balance has to withdraw (`unlockedLeft`). */
   left?: 'own' | 'practice' | 'nothing'
+  /** Practice money stays behind (`practiceStaysBehind`): the words then name the
+   * money the reader added, never the whole balance. */
+  practiceStays?: boolean
   /** The reader can add money now (`addMoneyWay` is `add`): only then do
    * the words say that adding money cancels the withdrawal. */
   canAdd?: boolean
@@ -303,6 +320,7 @@ export function closingWords(
 ): ClosingWords {
   const {
     left = 'own',
+    practiceStays = false,
     canAdd = true,
     passkey = false,
     grantsOn = false,
@@ -324,7 +342,7 @@ export function closingWords(
                     ? ' Until it ends, no new practice money can reach your balance.'
                     : ''
               }`
-            : `Your balance can now be withdrawn to your wallet. Tipping stays paused.${cancels}`,
+            : `${practiceStays ? 'The money you added' : 'Your balance'} can now be withdrawn to your wallet. Tipping stays paused.${cancels}`,
     }
   if (closing?.overdue)
     return {

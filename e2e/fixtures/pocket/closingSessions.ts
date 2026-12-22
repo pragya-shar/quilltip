@@ -14,6 +14,8 @@
  *   `withdrawUnlockLedger` at all: no estimate, the 3-day wait.
  * - `closing-ready-practice`: unlocked, with none of the reader's own
  *   money and 3 XLM of practice money counted in cents ($0.38).
+ * - `closing-ready-both`: unlocked, with the reader's own 20 XLM and 3 XLM
+ *   of practice money ($0.38), which stays in the balance.
  * - `closing-ready-empty`: unlocked, with nothing left at all, for a
  *   reader who never had practice money (a wallet account can add money).
  * - `closing-ready-practice-spent`: unlocked, nothing left, for a practice
@@ -36,6 +38,7 @@ export type ClosingKind =
   | 'closing-overdue'
   | 'closing-ready'
   | 'closing-no-day'
+  | 'closing-ready-both'
   | 'closing-ready-practice'
   | 'closing-ready-empty'
   | 'closing-ready-practice-spent'
@@ -58,6 +61,7 @@ function clockFor(
     case 'closing-overdue':
       return { sequence: UNLOCK_LEDGER - 100, closedAt: now - 2 * DAY_MS }
     case 'closing-ready':
+    case 'closing-ready-both':
     case 'closing-ready-practice':
     case 'closing-ready-empty':
     case 'closing-ready-practice-spent':
@@ -72,14 +76,16 @@ export function closingSession(
   kind: ClosingKind,
   now: number
 ): NonNullable<SessionRead> {
-  const practiceReader =
+  const practiceOnly =
     kind === 'closing-ready-practice' || kind === 'closing-ready-practice-spent'
+  const gift =
+    kind === 'closing-ready-practice' || kind === 'closing-ready-both'
   return sessionOf({
     status: 'closing',
     ownUnits:
-      practiceReader || kind === 'closing-ready-empty' ? BigInt(0) : UNITS,
-    giftUnits: kind === 'closing-ready-practice' ? GIFT_UNITS : BigInt(0),
-    practiceStarted: practiceReader,
+      practiceOnly || kind === 'closing-ready-empty' ? BigInt(0) : UNITS,
+    giftUnits: gift ? GIFT_UNITS : BigInt(0),
+    practiceStarted: practiceOnly || gift,
     clock: clockFor(kind, now),
     // An older deployment sends no such field.
     unlockLedger: kind === 'closing-no-day' ? undefined : UNLOCK_LEDGER,

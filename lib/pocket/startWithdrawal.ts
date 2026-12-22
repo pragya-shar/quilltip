@@ -76,9 +76,10 @@ export function startWithdrawalState(
   }
 }
 
-/** A withdrawal is under way already: the contract refuses another. */
+/** A withdrawal is under way already: the contract refuses another. The
+ * contract pays what the reader added, and practice money stays behind. */
 export const ALREADY_STARTED =
-  'A withdrawal of your balance has already started. Your balance can be withdrawn once it unlocks.'
+  'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.'
 
 /** Nothing of the reader's own: the contract refuses a start. */
 export const NOTHING_OF_YOUR_OWN =

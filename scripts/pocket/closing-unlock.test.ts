@@ -13,6 +13,7 @@ import type { BalanceView } from '../../lib/payments/types'
 import {
   CLOSING_LABEL,
   closingWords,
+  practiceStaysBehind,
   unlockedLeft,
 } from '../../components/pocket/copy'
 import { closingView } from '../../e2e/fixtures/pocket/closingSessions'
@@ -212,6 +213,19 @@ describe('the Pocket words for a closing balance', () => {
     })
   })
 
+  it('once unlocked with practice money in the balance too, names only the money the reader added', () => {
+    expect(
+      closingWords(closing({ ready: true }), { practiceStays: true }).body
+    ).toBe(
+      'The money you added can now be withdrawn to your wallet. Tipping stays paused. Adding money cancels the withdrawal.'
+    )
+    // Before the unlock it changes nothing: the line above the words says
+    // that the practice money stays.
+    expect(closingWords(closing({}), { practiceStays: true })).toEqual(
+      closingWords(closing({}))
+    )
+  })
+
   it('once unlocked with nothing of the reader’s own, says ending it sends nothing and costs a fee', () => {
     const FEE =
       'Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee.'
@@ -312,6 +326,37 @@ describe('what an unlocked balance has to withdraw', () => {
     const spent = closingView('closing-ready-practice-spent', NOW)
     expect(spent.holds).toBe('practice')
     expect(unlockedLeft(spent)).toBe('nothing')
+  })
+
+  it('says that practice money stays, unless the server says there is none', () => {
+    const at = (kind: Parameters<typeof closingView>[0]) =>
+      practiceStaysBehind(closingView(kind, NOW))
+    expect(at('closing-ready')).toBe(false)
+    expect(at('closing-ready-both')).toBe(true)
+    expect(at('closing-ready-practice')).toBe(true)
+    const started = {
+      started: true,
+      keyHere: false,
+      grantsOn: true,
+      grantWaiting: false,
+    }
+    const none = { cents: 0, display: '$0.00' }
+    // It started and is spent: the server's own zero.
+    expect(
+      practiceStaysBehind({
+        holds: 'own',
+        practice: started,
+        practiceLeft: none,
+      })
+    ).toBe(false)
+    // It started, and the answer says nothing of how much is left.
+    expect(
+      practiceStaysBehind({
+        holds: 'own',
+        practice: started,
+        practiceLeft: null,
+      })
+    ).toBe(true)
   })
 
   it('counts own money with no dollar value, and both kinds as own', () => {

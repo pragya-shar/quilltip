@@ -361,6 +361,18 @@ const SCENARIOS: Record<string, Expect> = {
     absent: [/Ready to tip/, /Unlocks around/, /Unlocks soon/],
     withdraw: true,
   },
+  // The reader's own money and practice money: only the first is paid, so
+  // the words name it and never the whole balance.
+  'closing-ready-both': {
+    earnings: null,
+    texts: [
+      /^Unlocked$/m,
+      'Includes $0.38 of practice money. It stays in your balance.',
+      'The money you added can now be withdrawn to your wallet. Tipping stays paused. Adding money cancels the withdrawal.',
+    ],
+    absent: [/Ready to tip/, /Your balance can now be withdrawn/],
+    withdraw: true,
+  },
   // Only practice money left: withdrawing would send nothing, so the
   // control says it ends the withdrawal.
   'closing-ready-practice': {
@@ -1070,6 +1082,7 @@ test.describe('a balance being withdrawn', () => {
           'closing-overdue',
           'closing-ready',
           'closing-no-day',
+          'closing-ready-both',
           'closing-ready-practice',
           'closing-ready-empty',
           'closing-ready-practice-spent',
@@ -2288,7 +2301,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(
       sheet.locator('.qt-add__content').getByRole('alert')
     ).toHaveText(
-      'A withdrawal of your balance has already started. Your balance can be withdrawn once it unlocks. No money was sent.'
+      'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks. No money was sent.'
     )
     await expect(startButton(sheet)).toHaveCount(0)
     await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
@@ -2308,7 +2321,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     const sheet = await openSheet(page, '&connected')
     await page.evaluate(() => window.__chain.startedElsewhere())
     await expect(status(sheet)).toHaveText(
-      'A withdrawal of your balance has already started. Your balance can be withdrawn once it unlocks.'
+      'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.'
     )
     await expect(sheet.locator('.qt-add__lead')).toHaveText(/^Unlocks around /)
     await expect(startButton(sheet)).toHaveCount(0)
@@ -2751,7 +2764,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await settledPress(add)
     // The wallet approved: the sheet says what became of that.
     await expect(sheet).toContainText(
-      'You approved this in your wallet, but Quilltip did not send it. Check your balance again. Adding money cancels a withdrawal that’s under way.'
+      'You approved this in your wallet, but Quilltip did not send it. A withdrawal of your balance just started, changed or ended. Check your balance before you try again.'
     )
     expect(await log(page)).toMatchObject({
       signed: ['deposit'],
@@ -3095,6 +3108,57 @@ test.describe('starting the withdrawal of an open balance', () => {
             after.scrollWidth,
             `${done}: ${after.offenders}`
           ).toBeLessThanOrEqual(after.width)
+        }
+      })
+
+  for (const scale of [100, 200])
+    for (const [font, wideFont] of FONTS)
+      test(`at ${scale}% text in ${font} the words for a balance that is behind stay whole at 320 and 375`, async ({
+        page,
+      }) => {
+        test.skip(
+          !test.info().project.name.endsWith('-390'),
+          'one project per browser'
+        )
+        await page.addInitScript((scale) => {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = `${scale}%`
+          })
+        }, scale)
+        const whole = async (part: Locator, what: string) => {
+          await settled(page)
+          expect(await brokenOrWide(part), what).toEqual([])
+          const overflow = await horizontalOverflow(page)
+          expect(
+            overflow.scrollWidth,
+            `${what}: ${overflow.offenders}`
+          ).toBeLessThanOrEqual(overflow.width)
+        }
+        for (const width of [320, 375]) {
+          await page.setViewportSize({ width, height: 844 })
+          await page.goto(at('&connected'))
+          // Each width a fresh balance: this tab forgets the last one's note.
+          await page.evaluate(() => sessionStorage.clear())
+          // A start with no answer: the time-out, then the note outside.
+          const sheet = await openSheet(page, '&connected')
+          if (wideFont) await setInAWideFont(page)
+          await page.evaluate(() => {
+            window.__chain.pollUnanswered = true
+          })
+          await settledPress(startButton(sheet))
+          await expect(
+            sheet.locator('.qt-add__content').getByRole('alert')
+          ).toContainText('that can take a while.')
+          await whole(sheet.locator('.qt-add'), `timed out at ${width}`)
+          await settledPress(sheet.getByRole('button', { name: 'Cancel' }))
+          await expect(spend(page).getByText(SENT_NOTE)).toBeVisible()
+          await whole(spend(page), `no answer at ${width}`)
+          // A deposit that Stellar testnet confirmed.
+          await page.evaluate(() => sessionStorage.clear())
+          await seedAdded(page)
+          if (wideFont) await setInAWideFont(page)
+          await expect(addedLine(page)).toBeVisible()
+          await whole(spend(page), `added at ${width}`)
         }
       })
 })

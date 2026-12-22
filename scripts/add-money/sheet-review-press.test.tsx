@@ -193,6 +193,37 @@ describe('the sheet with its own review, while a withdrawal is under way', () =>
     expect(sheet.button('Add $10')).toBeNull()
     expect(sheet.button('Keep the withdrawal')).not.toBeNull()
   })
+
+  it('prepares a money-only request again, once, when a withdrawal starts while its review is open', async () => {
+    const waits: (number | null | undefined)[] = []
+    sheet = await openSheet('connected', (emulated) => ({
+      ...noted(emulated),
+      prepare: async (op, address) => {
+        const prepared = await emulated.prepare(op, address)
+        waits.push(prepared.funding?.unlockLedger)
+        return prepared
+      },
+    }))
+    await sheet.press('Review $10')
+    await sheet.until(
+      () => sheet!.button('Add $10') !== null,
+      'offered the button of a review with no withdrawal'
+    )
+    expect(waits).toEqual([null])
+    window.__chain.startedElsewhere()
+    await sheet.until(() => waits.length === 2, 'prepared the request again')
+    // The button that cancels the withdrawal names the wait of the request
+    // it signs, not the one built when there was none.
+    expect(waits[1]).toEqual(expect.any(Number))
+    await sheet.press('Add $10 and cancel the withdrawal')
+    await sheet.until(
+      () => sheet!.text().includes('Added $10.00.'),
+      'said the money was added'
+    )
+    expect(waits).toHaveLength(2)
+    expect(consents).toEqual([{ cancelsWithdrawal: true }])
+    expect(window.__wallet.log.sent).toEqual(['deposit'])
+  })
 })
 
 describe('the sheet with its own review, once the withdrawal can be made', () => {

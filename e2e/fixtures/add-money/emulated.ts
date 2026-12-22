@@ -390,7 +390,7 @@ const chainWait = () =>
       : null
 // The check's own words (lib/tab-ui/depositWithdrawal).
 const WAIT_CHANGED =
-  'Check your balance again. Adding money cancels a withdrawal that’s under way.'
+  'A withdrawal of your balance just started, changed or ended. Check your balance before you try again.'
 const WAIT_UNREAD =
   'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
 /** What each withdrawal paid when the contract ran it, by hash. */

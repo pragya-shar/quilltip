@@ -196,7 +196,7 @@ describe('wallet errors, from the existing mapping', () => {
 
   it('says a request the wallet approved and Quilltip dropped in its own sentence, apart from one the wallet was never asked for', () => {
     const changed =
-      'Check your balance again. Adding money cancels a withdrawal that’s under way.'
+      'A withdrawal of your balance just started, changed or ended. Check your balance before you try again.'
     const unread =
       'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
     const view = (failure: StepFailure) =>

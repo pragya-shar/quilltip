@@ -761,7 +761,7 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
   const changed = {
     reason: 'changed',
     message:
-      'Check your balance again. Adding money cancels a withdrawal that’s under way.',
+      'A withdrawal of your balance just started, changed or ended. Check your balance before you try again.',
   } as const
   const unread = {
     ok: false,

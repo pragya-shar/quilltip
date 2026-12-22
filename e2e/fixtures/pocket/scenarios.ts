@@ -15,6 +15,7 @@
  *   balance being withdrawn, as the server sends it, through the money
  *   layer's own view (./closingSessions): a day, "soon", unlocked, and an
  *   older deployment's answer with no unlock ledger;
+ *   `closing-ready-both`: unlocked, with practice money in it too;
  *   `closing-ready-practice` and `closing-ready-empty`: unlocked, with
  *   only practice money left, and with nothing left;
  *   `closing-ready-practice-spent`: nothing left for a practice reader.
@@ -59,6 +60,7 @@ const EXTRAS = [
   'closing-overdue',
   'closing-ready',
   'closing-no-day',
+  'closing-ready-both',
   'closing-ready-practice',
   'closing-ready-empty',
   'closing-ready-practice-spent',
@@ -200,6 +202,7 @@ export function scenario(
     case 'closing-overdue':
     case 'closing-ready':
     case 'closing-no-day':
+    case 'closing-ready-both':
     case 'closing-ready-practice':
     case 'closing-ready-empty':
     case 'closing-ready-practice-spent': {
