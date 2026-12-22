@@ -1132,10 +1132,13 @@ test.describe('every money scenario', () => {
   test('where no other device can tip, or it is not known, nothing on the page names one', async ({
     page,
   }) => {
+    // A reader, one with nothing left, and a writer: the earnings lead there
+    // and an empty balance is one line below them.
+    const WRITER = '/pocket?scenario=practice-spent&passkey&cents=100'
     for (const url of [
       OTHERS,
       '/pocket?scenario=practice-spent&role=reader&passkey',
-      '/pocket?scenario=practice-spent&role=writer&passkey',
+      WRITER,
     ]) {
       await page.goto(url)
       const root = page.locator('.qt-pocket:visible')
@@ -1143,11 +1146,11 @@ test.describe('every money scenario', () => {
       await expect(otherDevices(root), url).toHaveCount(0)
       await expect(root, url).not.toContainText(/another device/i)
     }
-    // Known from the start on a writer's page too, below the earnings.
-    await page.goto(
-      '/pocket?scenario=practice-spent&role=writer&passkey&others=ok'
-    )
+    await page.goto(`${WRITER}&others=ok`)
     const root = page.locator('.qt-pocket:visible')
+    await expect(
+      root.getByRole('region', { name: 'Ready to tip' })
+    ).toHaveCount(0)
     await pressStop(root)
     await expect(stopSaid(root)).toHaveText(OTHERS_OFF)
   })

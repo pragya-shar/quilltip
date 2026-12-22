@@ -21,8 +21,8 @@ const noStop = () => null
  * Quick tips off on the reader's other devices (`lib/pocket/stopOthers.ts`),
  * for a balance of practice money, where the list of devices is not shown:
  * the reader who loses a phone turns its quick tips off from here. One line
- * and one press, only once another device was seen to be able to tip; free,
- * with nothing to approve.
+ * and one quiet press, only once another device was seen to be able to tip;
+ * free, with nothing to approve.
  */
 export function OtherDevices({ balance }: { balance: BalanceView }) {
   const source = usePocketSource()
@@ -80,7 +80,7 @@ function StopPress({
     if (performance.now() >= from.current) onPress()
   }
   return (
-    <Button variant="secondary" loading={busy} onClick={chosen} ref={button}>
+    <Button variant="quiet" loading={busy} onClick={chosen} ref={button}>
       {busy ? STOP_BUSY : STOP_LABEL}
     </Button>
   )

@@ -53,7 +53,12 @@
     white-space: normal;
     text-wrap: balance;
   }
-  :is(.qt-pocket__spend, .qt-pocket__add, .qt-pocket__closing)
+  :is(
+      .qt-pocket__spend,
+      .qt-pocket__add,
+      .qt-pocket__closing,
+      .qt-pocket__others
+    )
     > .qt-button[data-variant='quiet'] {
     padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-3));
   }
