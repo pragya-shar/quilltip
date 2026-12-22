@@ -382,10 +382,10 @@ const LONG_TITLES = [
  * narrower than it, with hyphenation on and no other break, takes more than
  * one line only if the engine breaks it at a syllable. Linux Chromium may
  * have no hyphenation list. */
-const hyphenates = (page: Page) =>
-  page.evaluate(() => {
+const hyphenates = (page: Page, word = 'responsibility') =>
+  page.evaluate((word) => {
     const probe = document.createElement('span')
-    probe.textContent = 'responsibility'
+    probe.textContent = word
     probe.style.cssText =
       'display: inline-block; width: 4ch; hyphens: auto; -webkit-hyphens: auto; overflow-wrap: normal; word-break: normal; position: absolute; visibility: hidden;'
     document.querySelector('.qt-read__head')!.append(probe)
@@ -396,7 +396,7 @@ const hyphenates = (page: Page) =>
     ).size
     probe.remove()
     return lines > 1
-  })
+  }, word)
 
 /** The words of the title broken inside with no hyphen, as "grandmo|ther's".
  * A copy of the title with no emergency break (only a break at a syllable,
@@ -456,6 +456,7 @@ for (const [width, height, text] of [
     await page.route(VIDEO_HOST, (route) => route.abort())
     let canHyphenate: boolean | null = null
     const words: Record<string, string[]> = {}
+    const notHyphenated: string[] = []
     for (const title of LONG_TITLES) {
       await page.goto(
         `${ARTICLE_PATH}?run=${run}&title=${encodeURIComponent(title)}`
@@ -465,7 +466,15 @@ for (const [width, height, text] of [
       expect(await heading.textContent()).toBe(title)
       await page.evaluate(() => document.fonts.ready)
       canHyphenate ??= await hyphenates(page)
-      words[title] = await brokenWithoutHyphen(page)
+      words[title] = []
+      for (const broken of await brokenWithoutHyphen(page)) {
+        // An engine may hyphenate English but not this word: Chromium on
+        // Linux leaves one with an apostrophe whole ("grandmother’s"), so
+        // it breaks where it must.
+        if (canHyphenate && !(await hyphenates(page, broken.replace('|', ''))))
+          notHyphenated.push(broken)
+        else words[title].push(broken)
+      }
     }
     if (!canHyphenate) {
       // No hyphenation list in this engine: a long word can only break
@@ -476,6 +485,11 @@ for (const [width, height, text] of [
       })
       return
     }
+    if (notHyphenated.length)
+      info.annotations.push({
+        type: 'not checked',
+        description: `this engine does not hyphenate these words, broken where they must: ${JSON.stringify(notHyphenated)}`,
+      })
     expect(words).toEqual(
       Object.fromEntries(LONG_TITLES.map((title) => [title, []]))
     )
