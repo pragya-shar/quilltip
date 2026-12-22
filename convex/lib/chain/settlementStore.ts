@@ -62,6 +62,9 @@ function candidateOf(
     oldestUnsettledAt: v.oldestUnsettledAt ?? null,
     accountStatus: account?.status ?? null,
     settleBy: v.settleBy ?? 0,
+    ...(account?.withdrawUnlockLedger
+      ? { unlockLedger: account.withdrawUnlockLedger }
+      : {}),
     ...(v.parked ? { parked: true } : {}),
   }
 }

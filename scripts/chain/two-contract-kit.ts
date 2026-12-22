@@ -25,6 +25,8 @@ import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import {
   EXTRA_POLL_MS,
   EXTRA_SETTLE_MS,
+  MAX_SETTLE_BATCH,
+  SETTLE_FEE_PER_PAIR,
   extraRequest,
   newRun,
   settleArgs,
@@ -355,6 +357,8 @@ export class FakeAccount {
   stuck = new Set<string>()
   /** Writers whose voucher fails a simulation by itself. */
   poisoned = new Set<string>()
+  /** Writers whose voucher costs more than the limit of one pair. */
+  dear = new Set<string>()
   windows: Record<string, number> = {}
   /** The account's, as of the last transaction that landed. */
   sequence = 42
@@ -396,7 +400,17 @@ export class FakeAccount {
               kind: 'contract',
               message: 'HostError: Error(Crypto, InvalidInput)',
             }
-          : { ok: true }
+          : {
+              ok: true,
+              fee: vouchers.reduce(
+                (sum, v) =>
+                  sum +
+                  (this.dear.has(v.writer)
+                    ? SETTLE_FEE_PER_PAIR * BigInt(MAX_SETTLE_BATCH)
+                    : BigInt(5_000)),
+                BigInt(10_000)
+              ),
+            }
       },
       prepare: async (vouchers, maxTime) => {
         await this.call(contract, 'prepare', vouchers.length)
@@ -481,8 +495,8 @@ export function runDeps(
       submitter: {
         ...rest,
         simulate: (v) => ask('simulate', EXTRA_SETTLE_MS, () => simulate(v)),
-        prepare: (v, maxTime) =>
-          ask('prepare', EXTRA_SETTLE_MS, () => prepare(v, maxTime)),
+        prepare: (v, maxTime, maxFee) =>
+          ask('prepare', EXTRA_SETTLE_MS, () => prepare(v, maxTime, maxFee)),
         send: (p) => ask('send', EXTRA_SETTLE_MS, () => send(p)),
         lookup: (p) => ask('lookup', EXTRA_POLL_MS, () => lookup(p)),
       },
