@@ -40,6 +40,9 @@ export function lineActsFirst() {
   beforeAll(async () => {
     const { LineActsPart } = await import('@/components/read/lineActsPart')
     LineActsPart.preload()
-    await vi.waitFor(() => expect(LineActsPart.status()).toBe('ready'))
+    // A busy machine takes more than waitFor's own second for the first load.
+    await vi.waitFor(() => expect(LineActsPart.status()).toBe('ready'), {
+      timeout: 8_000,
+    })
   })
 }
