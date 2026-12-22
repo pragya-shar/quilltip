@@ -14,10 +14,10 @@ import {
 /**
  * Below a writer's earnings when the tip balance is empty: one line about
  * adding money, true for this account (`addMoneyWay`: a passkey account
- * cannot be funded from a wallet), and no line until that is known. A
- * passkey account that can ask for practice money again has that press
- * above the line (`PracticeRefill`). Quick
- * tips stay here, so a device's quick tips can still be turned off.
+ * cannot be funded from a wallet), and no line until that is known. Where
+ * the server offers a passkey account practice money again, that press
+ * stands above the line (`PracticeRefill`). Quick tips stay here, so a
+ * device's quick tips can still be turned off.
  * `lead`: a line said above it (a deposit the balance does not show yet).
  */
 export function QuietAdd({

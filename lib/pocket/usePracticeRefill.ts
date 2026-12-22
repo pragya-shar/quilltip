@@ -8,38 +8,62 @@ import {
   REFILL_SHOWN_WAIT_MS,
   REFILL_START,
   refillNext,
+  refillOffer,
   refillPressable,
-  refillShown,
+  refillView,
   type RefillAsk,
+  type RefillEvent,
+  type RefillState,
   type RefillView,
 } from './practiceRefill'
 
+/** A press's state, with the ask it was made with: another account is
+ * another ask, and never sees this one's answer. */
+type Kept = { ask: RefillAsk | null; state: RefillState }
+
+function keep(kept: Kept, event: RefillEvent & { ask: RefillAsk }): Kept {
+  if (event.ask !== kept.ask)
+    return event.type === 'press'
+      ? { ask: event.ask, state: refillNext(REFILL_START, event) }
+      : kept
+  const state = refillNext(kept.state, event)
+  return state === kept.state ? kept : { ask: kept.ask, state }
+}
+
 /**
- * One surface's refill press (`practiceRefill.ts`): what to draw and the
- * press. One press asks once: a second press while the first has no answer
- * sends nothing. A granted refill reads "on its way" until the balance
- * shows more practice money, the server stops waiting for a grant it was
- * waiting for, or the wait for either runs out; then the press is offered
- * again. Nothing here sends a tip or opens anything.
+ * One surface's refill press (`practiceRefill.ts`): what to draw (null:
+ * nothing) and the press. One press asks once, for the offer it was drawn
+ * with: a second press while the first has no answer sends nothing, and
+ * nothing here asks again by itself. A granted refill reads "on its way"
+ * until the balance shows more practice money, the server stops waiting for
+ * a grant it was waiting for, or the wait for either runs out. Nothing here
+ * sends a tip or opens anything.
  */
 export function usePracticeRefill(
   balance: Pick<BalanceView, 'practice' | 'practiceLeft'>,
+  passkey: boolean | null,
   ask: RefillAsk | null,
   /** A surface with room for one control (the tip bar): a line stands in
    * the press's place, so where a press may ask again it comes back after
    * `REFILL_AGAIN_MS`. */
   oneControl = false
-): { view: RefillView; press: () => void } {
-  const [state, dispatch] = useReducer(refillNext, REFILL_START)
-  const live = useRef(true)
+): { view: RefillView | null; press: () => void } {
+  const [kept, dispatch] = useReducer(keep, { ask, state: REFILL_START })
+  const offer = ask ? refillOffer(balance, passkey) : null
+  const left = balance.practiceLeft?.cents ?? 0
+  const grantWaiting = balance.practice?.grantWaiting === true
+  // The state as this reading of the balance leaves it, drawn at once and
+  // kept by the effect below.
+  const state = refillNext(kept.ask === ask ? kept.state : REFILL_START, {
+    type: 'read',
+    offer,
+    waiting: grantWaiting,
+  })
   useEffect(() => {
-    live.current = true
-    return () => {
-      live.current = false
-    }
-  }, [])
+    if (ask) dispatch({ ask, type: 'read', offer, waiting: grantWaiting })
+  }, [ask, offer, grantWaiting, kept])
   // The ask under way, so two presses in one frame ask once.
-  const open = useRef(false)
+  const open = useRef<RefillAsk | null>(null)
   // The practice money left when the press was made, and whether the server
   // was seen waiting for a grant since, and how long the answer lets the
   // balance take.
@@ -48,51 +72,52 @@ export function usePracticeRefill(
     waited: false,
     waitMs: REFILL_INDEX_WAIT_MS,
   })
-  const left = balance.practiceLeft?.cents ?? 0
-  const grantWaiting = balance.practice?.grantWaiting === true
 
+  const pressable = refillPressable(state, offer)
   const press = useCallback(() => {
-    if (!ask || open.current || !refillPressable(state)) return
-    open.current = true
-    pressed.current = { left, waited: false, waitMs: REFILL_INDEX_WAIT_MS }
-    dispatch({ type: 'press' })
-    void ask()
+    if (!ask || offer === null || !pressable || open.current === ask) return
+    open.current = ask
+    const own = { left, waited: false, waitMs: REFILL_INDEX_WAIT_MS }
+    pressed.current = own
+    dispatch({ ask, type: 'press', refillFor: offer })
+    void ask(offer)
       .catch(() => ({ ok: false as const, code: null }))
       .then((answer) => {
-        open.current = false
-        if (!live.current) return
-        if (answer.ok && answer.ready)
-          pressed.current.waitMs = REFILL_SHOWN_WAIT_MS
-        dispatch({ type: 'answer', answer })
+        if (open.current === ask) open.current = null
+        if (answer.ok && answer.ready) own.waitMs = REFILL_SHOWN_WAIT_MS
+        dispatch({ ask, type: 'answer', answer })
       })
-  }, [ask, state, left])
+  }, [ask, offer, pressable, left])
 
   const waiting = state.phase === 'on-its-way' || state.phase === 'confirming'
+  const said = state.phase === 'said'
   useEffect(() => {
-    if (!waiting) return
+    if (!ask || (!waiting && !said)) return
     if (grantWaiting) pressed.current.waited = true
     if (
       left > pressed.current.left ||
       (pressed.current.waited && !grantWaiting)
     )
-      dispatch({ type: 'landed' })
-  }, [waiting, left, grantWaiting])
+      dispatch({ ask, type: 'landed' })
+  }, [ask, waiting, said, left, grantWaiting])
   useEffect(() => {
-    if (!waiting) return
+    if (!ask || !waiting) return
     const late = setTimeout(
-      () => dispatch({ type: 'landed' }),
+      () => dispatch({ ask, type: 'landed' }),
       pressed.current.waitMs
     )
     return () => clearTimeout(late)
-  }, [waiting])
+  }, [ask, waiting])
 
-  const comesBack =
-    oneControl && state.phase !== 'offer' && refillPressable(state)
+  const comesBack = oneControl && said && pressable
   useEffect(() => {
-    if (!comesBack) return
-    const again = setTimeout(() => dispatch({ type: 'again' }), REFILL_AGAIN_MS)
+    if (!ask || !comesBack) return
+    const again = setTimeout(
+      () => dispatch({ ask, type: 'again' }),
+      REFILL_AGAIN_MS
+    )
     return () => clearTimeout(again)
-  }, [comesBack])
+  }, [ask, comesBack])
 
-  return { view: refillShown(state, grantWaiting), press }
+  return { view: refillView(state, offer), press }
 }

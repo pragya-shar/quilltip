@@ -29,7 +29,7 @@ import {
   dockAddMoney,
   type DockAddMoney,
 } from '@/lib/pocket/addMoneyWay'
-import { dockRefillOf, refillApplies } from '@/lib/pocket/practiceRefill'
+import { dockRefillOf } from '@/lib/pocket/practiceRefill'
 import { usePracticeRefill } from '@/lib/pocket/usePracticeRefill'
 import { usePracticeAsk } from '@/hooks/payments/usePracticeAsk'
 import { devicePressOf, KIND_WAIT_MS } from './practicePress'
@@ -109,10 +109,10 @@ export type LiveTipValue = {
   /**
    * The way forward when no amount fits (`dockAddMoney`): the add-money
    * sheet, or a line for an account that cannot add money (a passkey
-   * account, which no wallet can fund, or only practice money), or for a
-   * passkey account that can ask from this phone, practice money again
-   * (`DockRefill`: one press, no sheet); null until the account kind is
-   * known. Absent: an account a wallet funds.
+   * account, which no wallet can fund, or only practice money), or, where
+   * the server offers it, practice money again (`DockRefill`: one press, no
+   * sheet); null until the account kind is known. Absent: an account a
+   * wallet funds.
    */
   addMoney?: DockAddMoney
   /**
@@ -344,18 +344,19 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // stand: one press asks, and when the balance covers the tip the bar
   // draws its tip button there, for the same line and amount.
   const ask = usePracticeAsk()
-  const refill = usePracticeRefill(balance, ask, true)
-  const refillState = dockRefillOf(refill.view)
+  const refill = usePracticeRefill(balance, passkey, ask, true)
+  const refillSlot = refill.view ? dockRefillOf(refill.view) : null
+  const refillState = refillSlot?.state
+  const refillSaid = refillSlot?.line
   const refillPress = refill.press
-  const canRefill = ask !== null && refillApplies(balance, passkey)
   useEffect(() => {
     const way = dockAddMoney(balance, passkey)
     const addMoney: DockAddMoney =
-      canRefill && way !== 'add' && way !== null
+      refillState && way !== 'add' && way !== null
         ? {
             refill: {
-              state: refillState.state,
-              line: refillState.line,
+              state: refillState,
+              line: refillSaid,
               fine: ADD_MONEY_LATER,
               onPress: refillPress,
             },
@@ -400,9 +401,8 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     keyCause,
     passkey,
     kindLate,
-    canRefill,
-    refillState.state,
-    refillState.line,
+    refillState,
+    refillSaid,
     refillPress,
     onLive,
     article.writer.firstName,

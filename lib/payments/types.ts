@@ -234,9 +234,10 @@ export type BalanceView = {
     /** One of the reader's money grants waits for Stellar testnet's index:
      * the daily gift is asked for again only once this turns false. */
     grantWaiting: boolean
-    /** One gift in cents, when the server says it: practice money again
-     * tops the reader up to it (`lib/pocket/practiceRefill.ts`). */
-    giftCents?: number
+    /** Practice money again can be asked for from this phone now, and a
+     * press sends this back (`practice.grantDaily`). Absent: nothing to
+     * offer now, whatever the reason; it says nothing of a later one. */
+    refillFor?: string
   } | null
   limits: {
     perTip: Money

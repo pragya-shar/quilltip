@@ -80,13 +80,15 @@ import { holdReceipts } from './convex-react'
 //               none of those read on an earlier wallet), partial-old (not
 //               every article read, one of those read on EARLIER_WALLET)
 //   ?writer-converted, ?unwired  see below
-//   ?refill=    practice money again can be asked for (with ?passkey and
-//               a practice scenario): `ok` (granted, and the balance shows
-//               a whole gift added at once), `late` (granted, on its way until
-//               `landRefill()`), `slow` (no answer until `answerRefill()`),
-//               `none` (no answer came), or a code of `practice.grantDaily`
-//               (PRACTICE_TODAY_USED, ...). `refillAsks` counts the asks.
-//               `?giftCents=` is the gift's size, when the server says it.
+//   ?refill=    the server offers practice money again (with ?passkey and
+//               a practice scenario), and answers a press: `ok` (granted,
+//               and the balance shows a whole gift added at once), `late`
+//               (granted, on its way until `landRefill()`), `slow` (no
+//               answer until `answerRefill()`), `none` (no answer came), or
+//               a code of `practice.grantDaily` (PRACTICE_TODAY_USED, ...).
+//               `refillAsks` holds the offer each ask was for; `setOffer()`
+//               is the server's next offer (null: none). Absent: the ask is
+//               there and the server offers none, as for most readers.
 //   ?page=fails the balance's own code does not load (./pageChunk)
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
@@ -392,22 +394,28 @@ const afterClosing = {
 const startsOpen = params.has('start')
 // Practice money again (`?refill=`): the fixture's server. An ask is
 // answered as the address says; a grant shows in the balance at once, or
-// once `landRefill()` is called.
+// once `landRefill()` is called, and the server then offers none.
 const refill = params.get('refill')
-const giftCents = Number(params.get('giftCents')) || null
+let refillFor: string | null = refill ? 'offer-1' : null
 let refilled: 'no' | 'waiting' | 'landed' = 'no'
 const refillListeners = new Set<() => void>()
+const showRefill = () => {
+  refillBalance = balanceAfterRefill()
+  refillListeners.forEach((listener) => listener())
+}
 const setRefilled = (next: typeof refilled) => {
   refilled = next
-  refillListeners.forEach((listener) => listener())
+  refillFor = null
+  showRefill()
 }
 const subscribeRefill = (listener: () => void) => {
   refillListeners.add(listener)
   return () => void refillListeners.delete(listener)
 }
 let answerHeldRefill: (() => void) | null = null
-const refillAsk: RefillAsk = async () => {
-  ;(window as unknown as { refillAsks: number }).refillAsks += 1
+const refillAsks: string[] = []
+const refillAsk: RefillAsk = async (asked) => {
+  refillAsks.push(asked)
   if (refill === 'slow')
     await new Promise<void>((resolve) => (answerHeldRefill = resolve))
   else await new Promise((resolve) => setTimeout(resolve, 150))
@@ -423,9 +431,13 @@ const refillAsk: RefillAsk = async () => {
   return { ok: false, code: refill }
 }
 Object.assign(window, {
-  refillAsks: 0,
+  refillAsks,
   answerRefill: () => answerHeldRefill?.(),
   landRefill: () => setRefilled('landed'),
+  setOffer: (next: string | null) => {
+    refillFor = next
+    showRefill()
+  },
 })
 const withPractice = (
   balance: BalanceView,
@@ -434,22 +446,22 @@ const withPractice = (
   balance.practice
     ? { ...balance, practice: { ...balance.practice, ...over } }
     : balance
-const refillBalances = {
-  no: withPractice(views.balance, giftCents ? { giftCents } : {}),
-  waiting: withPractice(views.balance, {
-    grantWaiting: true,
-    ...(giftCents ? { giftCents } : {}),
-  }),
-  landed: withPractice(
-    practiceView(practiceAgainSession(NOW, name === 'practice-spent'), NOW),
-    giftCents ? { giftCents } : {}
-  ),
-}
+const balanceAfterRefill = () =>
+  withPractice(
+    refilled === 'landed'
+      ? practiceView(practiceAgainSession(NOW, name === 'practice-spent'), NOW)
+      : views.balance,
+    {
+      ...(refilled === 'waiting' ? { grantWaiting: true } : {}),
+      ...(refillFor ? { refillFor } : {}),
+    }
+  )
+let refillBalance = balanceAfterRefill()
 function useFixtureBalance() {
   const chain = useSyncExternalStore(subscribeChain, readingNow)
-  const again = useSyncExternalStore(subscribeRefill, () => refilled)
+  const again = useSyncExternalStore(subscribeRefill, () => refillBalance)
   if (startsOpen) return chainView(chain, NOW) ?? afterClosing.none
-  if (refill) return refillBalances[again]
+  if (refill) return again
   if (!followsChain || chain.status === 'closing') return views.balance
   return afterClosing[chain.status]
 }
@@ -483,7 +495,7 @@ const source: PocketSource = {
   claimServices: withdrawals.claimServices,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
-  ...(refill ? { usePracticeAsk: () => refillAsk } : {}),
+  usePracticeAsk: () => refillAsk,
   // The emulated reader's own note, as the live source reads the account's.
   useSentStart: (balance) =>
     useSentStart(

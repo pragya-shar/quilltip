@@ -399,20 +399,29 @@ const practiceOf = (left: Money = money(0)): Partial<BalanceView> =>
           keyHere: params.get('practiceKey') !== 'none',
           grantsOn: true,
           grantWaiting: refilled === 'waiting',
+          // As `balanceViewOf` reads it: only for the phone whose key the
+          // server raises.
+          ...(refillFor && params.get('practiceKey') !== 'none'
+            ? { refillFor }
+            : {}),
         },
       }
     : {}
 
 // Practice money again (`?refill=`, with `holds=practice&acct=passkey`):
-// the fixture's server, as the balance page's fixture has it. A grant adds
+// the fixture's server, as the balance page's fixture has it: absent, the
+// ask is there and the server offers none. `setOffer()` is the server's
+// next offer (null: none); a grant ends it. A grant adds
 // a whole gift to the cents left (40 left and a 500 gift read 540). `ok`:
 // the grant is in the balance when the answer comes, and the account can tip;
 // `late`: granted, in the balance only after `landRefill()`; `slow`: no
 // answer until `answerRefill()`, then as `ok`; `none`: no answer at all;
-// any other value: the server's refusal code. `refillAsks` counts the asks.
+// any other value: the server's refusal code. `refillAsks` holds the offer
+// each ask was for.
 // `afterRefill=<code>`: see `refusedAfterRefill`.
 const refill = params.get('refill')
 const GIFT_CENTS = 500
+let refillFor: string | null = refill ? 'offer-1' : null
 let refilled: 'no' | 'waiting' | 'landed' = 'no'
 // `afterRefill=<code>`: once the grant is in the balance, the server
 // refuses every tip from this phone with that code (a grant that raised
@@ -425,12 +434,13 @@ function landRefill() {
   // The cents left before the grant: none with no balance, else the state's.
   const left = scenario === 'no-balance' ? 0 : state.available
   refilled = 'landed'
+  refillFor = null
   scenario = 'ready'
   base = fakePayments('ready')
   set({ available: left + GIFT_CENTS })
 }
-const refillAsk: RefillAsk = async () => {
-  refillWindow.refillAsks += 1
+const refillAsk: RefillAsk = async (asked) => {
+  refillWindow.refillAsks.push(asked)
   if (refill === 'slow') await new Promise<void>((go) => (answerRefill = go))
   if (refill === 'none') return { ok: false, code: null }
   if (refill === 'ok' || refill === 'slow') {
@@ -439,6 +449,7 @@ const refillAsk: RefillAsk = async () => {
   }
   if (refill === 'late') {
     refilled = 'waiting'
+    refillFor = null
     set({})
     return { ok: true, ready: false }
   }
@@ -446,11 +457,20 @@ const refillAsk: RefillAsk = async () => {
 }
 const refillWindow = Object.assign(
   window as unknown as {
-    refillAsks: number
+    refillAsks: string[]
     answerRefill: () => void
     landRefill: () => void
+    setOffer: (next: string | null) => void
   },
-  { refillAsks: 0, answerRefill: () => answerRefill?.(), landRefill }
+  {
+    refillAsks: [],
+    answerRefill: () => answerRefill?.(),
+    landRefill,
+    setOffer: (next: string | null) => {
+      refillFor = next
+      set({})
+    },
+  }
 )
 
 function balanceView(s: typeof state): BalanceView {
@@ -490,8 +510,7 @@ let cachedBalance: { key: unknown; value: BalanceView } | null = null
 
 /** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
 export const fakeRuntime: PaymentsRuntime = {
-  // Absent `?refill=`, no ask: the account's line, as before the refill.
-  usePracticeAsk: () => (refill ? refillAsk : null),
+  usePracticeAsk: () => refillAsk,
   useActivity: (role) =>
     role === 'reader' ? base.readerActivity : base.writerActivity,
   useEarnings: () => base.earnings,

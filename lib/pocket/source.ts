@@ -66,8 +66,9 @@ export type PocketSource = {
    * null until known. Absent: a wallet account. */
   usePasskeyAccount?(): boolean | null
   /** Practice money again for a passkey account
-   * (`lib/pocket/practiceRefill.ts`): one ask; null where the money layer
-   * cannot ask. Absent: never offered. */
+   * (`lib/pocket/practiceRefill.ts`): the ask. Whether there is one to ask
+   * for is the balance's word (`practice.refillFor`). Null where the money
+   * layer cannot ask. Absent: never offered. */
   usePracticeAsk?(): RefillAsk | null
   /** A start of the balance's withdrawal this tab sent, which the balance
    * read does not show yet (./sentStart). Absent: none. */

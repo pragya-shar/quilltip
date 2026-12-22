@@ -34,17 +34,17 @@ export const PRACTICE_ON_ITS_WAY = 'Your practice money is on its way.'
 /**
  * The tip bar's way forward when no amount fits (`addMoneyWay`): `add`
  * opens the add-money sheet; an account that cannot add money gets one
- * line; null while the account kind is not known. A passkey account that
- * can ask for practice money again gets that press instead of the line
- * (`DockRefill`, built where the press is held: `LiveTip`). Worked out where the
- * balance is read (`LiveTip`), so the bar every signed-out reader loads
- * carries none of it.
+ * line; null while the account kind is not known. Where the server offers a
+ * passkey account practice money again, that press stands instead of the
+ * line (`DockRefill`, built where the press is held: `LiveTip`). Worked out
+ * where the balance is read (`LiveTip`), so the bar every signed-out reader
+ * loads carries none of it.
  */
 export type DockAddMoney = 'add' | { line: string } | DockRefill | null
 
 /**
- * Practice money again in the tip bar's slot (`practiceRefill.ts`), for a
- * passkey account that can ask for it from this phone: one button
+ * Practice money again in the tip bar's slot (`practiceRefill.ts`), where
+ * the server offers it to a passkey account on this phone: one button
  * (`offer`, and the same button busy while `asking`), or one line in its
  * place (`on-its-way`, or `said`: the answer in its own sentence). `fine`
  * is the sentence that stays true beside the press, for the bar's note

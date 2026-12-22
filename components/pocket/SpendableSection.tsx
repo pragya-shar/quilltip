@@ -56,10 +56,9 @@ import {
  * its exact dollars, no token amount, no wallet and no quick tips, since a
  * reader who holds it approves nothing for it. In a balance that also holds
  * the reader's own money, one line says how much of the figure it is.
- * A passkey account with less than one gift of it left can ask for
- * practice money again from here (`PracticeRefill`); "Adding your own money
- * comes later." stays beside it, since practice money is never the reader's
- * own.
+ * Where the server offers a passkey account more of it, one press asks from
+ * here (`PracticeRefill`); "Adding your own money comes later." stays beside
+ * it, since practice money is never the reader's own.
  *
  * A balance being withdrawn is what comes back to the reader, not what can
  * be tipped: two lines say when it unlocks (a day, "soon", or unlocked,

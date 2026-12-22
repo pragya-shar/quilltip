@@ -3624,9 +3624,9 @@ test('an account that cannot add money gets one line, never Add money', async ({
   await expect(addMoney).toHaveCount(0)
 })
 
-// Practice money again, for a passkey account that can ask from this
-// phone: one press in the bar's slot, no sheet and no other page, and the
-// tip button comes back for the line the reader chose.
+// Practice money again, where the server offers it to a passkey account on
+// this phone: one press in the bar's slot, no sheet and no other page, and
+// the tip button comes back for the line the reader chose.
 const SPENT_PASSKEY = '&pay=no-balance&holds=practice&acct=passkey'
 const refillButton = (page: Page) =>
   page
@@ -3634,8 +3634,20 @@ const refillButton = (page: Page) =>
     .getByRole('button', { name: 'Get practice money', exact: true })
 const refillLine = (page: Page) =>
   page.locator('.qt-read__dock .qt-read__control .qt-read__dock-line')
+/** The offer each ask was for. */
 const refillAsks = (page: Page) =>
-  page.evaluate(() => (window as unknown as { refillAsks: number }).refillAsks)
+  page.evaluate(
+    () => (window as unknown as { refillAsks: string[] }).refillAsks
+  )
+/** The server's next offer; null: it offers none. */
+const setOffer = (page: Page, next: string | null) =>
+  page.evaluate(
+    (next) =>
+      (
+        window as unknown as { setOffer: (next: string | null) => void }
+      ).setOffer(next),
+    next
+  )
 
 test('a passkey account gets practice money again in the bar and tips the same line', async ({
   page,
@@ -3652,7 +3664,7 @@ test('a passkey account gets practice money again in the bar and tips the same l
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   await expect(tipButton(page)).toBeFocused()
   await expect(refillButton(page)).toHaveCount(0)
-  expect(await refillAsks(page)).toBe(1)
+  expect(await refillAsks(page)).toEqual(['offer-1'])
   expect(page.url()).toContain(ARTICLE_PATH)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   // And the tip goes through from it.
@@ -3673,12 +3685,12 @@ test('a second press while practice money is asked for sends nothing', async ({
   await expect(button).toBeFocused()
   await page.keyboard.press('Enter')
   await button.click({ force: true })
-  expect(await refillAsks(page)).toBe(1)
+  expect(await refillAsks(page)).toEqual(['offer-1'])
   await page.evaluate(() =>
     (window as unknown as { answerRefill: () => void }).answerRefill()
   )
   await expect(tipButton(page)).toBeFocused()
-  expect(await refillAsks(page)).toBe(1)
+  expect(await refillAsks(page)).toEqual(['offer-1'])
 })
 
 test('each answer that is not the money is one line in the slot, whole at 320 px', async ({
@@ -3686,14 +3698,20 @@ test('each answer that is not the money is one line in the slot, whole at 320 px
 }) => {
   await page.setViewportSize({ width: 320, height: 640 })
   for (const [answer, words] of [
-    ['PRACTICE_TODAY_USED', "You have had today's practice money."],
+    ['PRACTICE_TODAY_USED', 'You have had today’s practice money.'],
     [
       'PRACTICE_CAP_REACHED',
       'You have had all the practice money for this account.',
     ],
+    ['PRACTICE_KEY_NEEDED', 'This phone can’t get more practice money.'],
     [
       'PRACTICE_BUSY',
       'There isn’t enough in the shared practice budget for this refill.',
+    ],
+    ['PRACTICE_REFILL_CHANGED', 'Something changed before this press.'],
+    [
+      'PRACTICE_INDEX_WAITING',
+      'Waiting for Stellar testnet to confirm your last practice money.',
     ],
     [
       'PRACTICE_RATE_LIMITED',
@@ -3724,7 +3742,7 @@ test('each answer that is not the money is one line in the slot, whole at 320 px
         `${answer}: "${words}" is cut at 320 px`
       )
       .toBeLessThanOrEqual(1)
-    expect(await refillAsks(page)).toBe(1)
+    expect(await refillAsks(page)).toEqual(['offer-1'])
   }
 })
 
@@ -3746,7 +3764,7 @@ test('a refusal that can pass gives the press back; one that cannot stays a line
   await expect(refillLine(page)).toBeFocused()
   await page.clock.fastForward(60_000)
   await expect(refillLine(page)).toHaveText(
-    "You have had today's practice money."
+    'You have had today’s practice money.'
   )
   await expect(refillButton(page)).toHaveCount(0)
 
@@ -3765,7 +3783,7 @@ test('a refusal that can pass gives the press back; one that cannot stays a line
   await expect(refillLine(page)).toHaveText(
     'Sign in again to get practice money.'
   )
-  expect(await refillAsks(page)).toBe(2)
+  expect(await refillAsks(page)).toHaveLength(2)
 })
 
 test('practice money on its way turns into the tip button when it lands', async ({
@@ -3784,7 +3802,7 @@ test('practice money on its way turns into the tip button when it lands', async 
   )
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   await expect(tipButton(page)).toBeFocused()
-  expect(await refillAsks(page)).toBe(1)
+  expect(await refillAsks(page)).toEqual(['offer-1'])
 })
 
 test('focus the reader moved away is not taken back when practice money lands', async ({
@@ -3802,6 +3820,106 @@ test('focus the reader moved away is not taken back when practice money lands', 
   )
   await expect(tipButton(page)).toBeVisible()
   await expect(title).toBeFocused()
+})
+
+test('an answer stays in the slot when the offer goes, and asks for nothing more', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.clock.install()
+  for (const [answer, words] of [
+    ['PRACTICE_TODAY_USED', 'You have had today’s practice money.'],
+    [
+      'PRACTICE_CAP_REACHED',
+      'You have had all the practice money for this account.',
+    ],
+    ['PRACTICE_KEY_NEEDED', 'This phone can’t get more practice money.'],
+    [
+      'PRACTICE_BUSY',
+      'There isn’t enough in the shared practice budget for this refill.',
+    ],
+    ['PRACTICE_REFILL_CHANGED', 'No practice money was added.'],
+    ['PRACTICE_RATE_LIMITED', 'No practice money was added.'],
+    ['PRACTICE_PAUSED', 'No practice money was added.'],
+    ['PRACTICE_PRICE_UNAVAILABLE', 'No practice money was added.'],
+    ['SIGN_IN_AGAIN', 'No practice money was added.'],
+    ['none', 'No answer came.'],
+  ] as const) {
+    await open(page, `${SPENT_PASSKEY}&refill=${answer}`)
+    await refillButton(page).focus()
+    await page.keyboard.press('Enter')
+    const line = refillLine(page)
+    await expect(line, answer).toBeFocused()
+    await setOffer(page, null)
+    await expect(line, answer).toHaveText(words)
+    await expect(line, answer).toBeFocused()
+    // No press comes back for an offer that is not there.
+    await page.clock.fastForward(8000)
+    await expect(line, answer).toHaveText(words)
+    await expect(refillButton(page), answer).toHaveCount(0)
+    expect(await refillAsks(page), answer).toEqual(['offer-1'])
+  }
+})
+
+test('a press for an offer that changed gives the new one back in the slot', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await open(page, `${SPENT_PASSKEY}&refill=PRACTICE_REFILL_CHANGED`)
+  await refillButton(page).focus()
+  await page.keyboard.press('Enter')
+  const line = refillLine(page)
+  await expect(line).toHaveText('Something changed before this press.')
+  // The balance still shows the old offer: the press stays away.
+  await page.clock.fastForward(60_000)
+  await expect(line).toHaveText('Something changed before this press.')
+  await setOffer(page, 'offer-2')
+  await expect(line).toHaveText('Something changed before this press.')
+  await page.clock.fastForward(8000)
+  await expect(refillButton(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(line).toHaveText('Something changed before this press.')
+  expect(await refillAsks(page)).toEqual(['offer-1', 'offer-2'])
+})
+
+test('where the server offers no more practice money, the bar says only the account’s line', async ({
+  page,
+}) => {
+  const dock = page.locator('.qt-read__dock')
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    for (const [state, words] of [
+      [
+        SPENT_PASSKEY,
+        'Your practice money is spent. Adding your own money comes later.',
+      ],
+      [
+        '&pay=needs-funds&holds=practice&acct=passkey',
+        'Adding your own money comes later.',
+      ],
+    ] as const) {
+      const at = `${state} at ${width}`
+      await open(page, state)
+      await expect(refillLine(page), at).toHaveText(words)
+      await expect(refillButton(page), at).toHaveCount(0)
+      await expect(
+        dock.locator('.qt-read__control').getByRole('button'),
+        at
+      ).toHaveCount(0)
+      expect(await refillAsks(page), at).toEqual([])
+    }
+    // An offer that ends while the reader is on its button: the line takes
+    // the slot and the focus, and names no refill.
+    await open(page, `${SPENT_PASSKEY}&refill=ok`)
+    await refillButton(page).focus()
+    await expect(refillButton(page)).toBeFocused()
+    await setOffer(page, null)
+    await expect(refillLine(page)).toHaveText(
+      'Your practice money is spent. Adding your own money comes later.'
+    )
+    await expect(refillLine(page)).toBeFocused()
+    await expect(refillButton(page)).toHaveCount(0)
+  }
 })
 
 test('practice money again is offered only where a press can get it', async ({
@@ -3854,14 +3972,14 @@ test('a tip this phone’s practice key cannot send after a refill is refused in
   // Nothing was sent, the money is as it was, and one grant was asked for.
   expect((await server(page)).accepted).toHaveLength(0)
   await expect(caption).toContainText('$5.40')
-  expect(await refillAsks(page)).toBe(1)
+  expect(await refillAsks(page)).toEqual(['offer-1'])
   // Leaving it asks for no second grant and no new key: no press for
   // either comes back.
   await page.waitForTimeout(600)
   await press(page, dock.getByRole('button', { name: 'Keep reading' }))
   await expect(refillButton(page)).toHaveCount(0)
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  expect(await refillAsks(page)).toBe(1)
+  expect(await refillAsks(page)).toEqual(['offer-1'])
   expect((await server(page)).accepted).toHaveLength(0)
   await expect(caption).toContainText('$5.40')
 })

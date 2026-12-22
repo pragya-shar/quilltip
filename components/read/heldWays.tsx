@@ -224,9 +224,14 @@ function funds({
   // An account that cannot add money: no way to add money that would lead
   // nowhere, one line that is true for it. While the account kind is not
   // known, an empty line: nothing that may turn into another control, and
-  // the control's box keeps its height.
+  // the control's box keeps its height. The line can take focus from a
+  // press that went by itself (an offer of practice money that ended).
   return (
-    <p className="qt-read__dock-line" aria-busy={!addMoney}>
+    <p
+      className="qt-read__dock-line"
+      aria-busy={!addMoney}
+      {...(addMoney ? { tabIndex: -1, 'data-focus-main': '' } : null)}
+    >
       {addMoney?.line}
     </p>
   )
