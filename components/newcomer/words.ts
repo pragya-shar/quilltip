@@ -10,6 +10,9 @@ import { PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
 import { PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 import { TAB_KEY_PROTECTION } from '@/lib/copy/tab'
 
+const confirmForTip =
+  'Your tip was not sent. Sign in again with your passkey to send it.'
+
 /** Why the tip was not sent, after the passkey. */
 /** 'unanswered': the grant had no answer within its bound; the tip never
  * left this browser. 'not-open': the same, and the server last said the
@@ -222,11 +225,10 @@ export const words = {
   // this session: one passkey sign-in, then tipping goes on.
   renewalTitle: 'Confirm it’s you',
   renewal:
-    'It has been a while since you confirmed it’s you on this phone, so your tip was not sent. Confirm with your passkey to keep tipping here.',
+    'Your tip was not sent. Confirm with your passkey, then send it again.',
   confirmPasskey: 'Confirm with passkey',
   // The same, when this account's passkey cannot be named here.
-  renewalSignIn:
-    'It has been a while since you confirmed it’s you on this phone, so your tip was not sent. Sign in to keep tipping here.',
+  renewalSignIn: 'Your tip was not sent. Sign in, then send it again.',
   signIn: 'Sign in',
   readyTitle: 'Your account is ready',
   refused: {
@@ -241,8 +243,7 @@ export const words = {
       'Stellar testnet has not opened your account yet, so the tip was not sent. Your passkey is saved.',
     'not-passkey':
       'Practice money is not available for this account, so the tip was not sent.',
-    'sign-in-again':
-      "Opening it took a while, so to send this tip, confirm it's you. Nothing was sent.",
+    'sign-in-again': confirmForTip,
     'retry-later':
       'Practice money could not be checked right now, so the tip was not sent.',
     refused:

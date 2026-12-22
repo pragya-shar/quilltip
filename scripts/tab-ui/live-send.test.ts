@@ -31,7 +31,11 @@ describe('the live Tab send', () => {
     const server = {} as never
     await liveTabSend(
       () => server,
-      { source: 'GREADER', tabContractId: 'CTAB' } as never,
+      {
+        source: 'GREADER',
+        tabContractId: 'CTAB',
+        call: { method: 'register_key' },
+      } as never,
       onStep,
       beforeSend
     )

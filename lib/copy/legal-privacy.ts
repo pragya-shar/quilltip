@@ -22,6 +22,7 @@ export const privacySections: LegalSection[] = [
       'Content and activity: We store articles, drafts, highlights, tips, and related metadata you create or interact with on the Service.',
       'Wallet and blockchain data: When you connect a wallet or send tips, we process public blockchain addresses and transaction-related data needed to display balances, history, and withdrawals. On-chain transactions are public by nature.',
       TESTNET_PRACTICE_NOTE,
+      'Study volunteers: If you volunteer for a study on our Contact page, we keep your email, whether you want to read or write, your phone type and your permission for up to 90 days, and use them only to arrange that study. Email support@quilltip.me to have them deleted sooner.',
       'Technical data: We automatically collect information such as device type, browser, IP address, and usage logs to secure and operate the Service.',
     ],
   },
