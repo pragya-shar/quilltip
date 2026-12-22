@@ -3989,10 +3989,18 @@ describe('practice money again with a live granted key', () => {
       await liveKey(s, true)
       await left(s, 100, '1000000000')
       const { practice } = await balance(s)
+      const { refillFor, signedInUntil } = practice.refillNew!
       const sent = node.sent.length
-      expect((await askNew(s, practice.refillNew!.refillFor)).code).toBe(
-        'ALLOWED'
-      )
+      // No money moves, and the key needs the passkey sign-in all the same.
+      const now = vi.spyOn(Date, 'now')
+      try {
+        now.mockReturnValue(Math.floor(signedInUntil!) + 1)
+        expect((await askNew(s, refillFor)).code).toBe('SIGN_IN_AGAIN')
+      } finally {
+        now.mockRestore()
+      }
+      expect(node.sent).toHaveLength(sent)
+      expect((await askNew(s, refillFor)).code).toBe('ALLOWED')
       expect(lastCall()[0]).toBe('New')
       expect(node.sent).toHaveLength(sent + 1)
       expect((await grants(s.t)).at(-1)).toMatchObject({
