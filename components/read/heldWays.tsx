@@ -136,7 +136,8 @@ function refillSlot({ state, line, onPress }: DockRefill['refill']) {
  * covers it sends it, under the usual words, through this phone's key step;
  * else that account sees its line here (`way`), never the wallet's set-up,
  * or, where the server offers it, gets practice money again in that place
- * (`addMoney`): the press brings this phone its key too.
+ * (`addMoney`): the press brings this phone its key too, so a browser that
+ * cannot hold one is not offered it.
  * Else it leads to the set-up, or, on a browser that cannot hold a protected
  * key (`cannot`), to the choices (the line's address, Keep reading): a
  * set-up cannot finish there. Neither sends. A press while the check runs
@@ -167,7 +168,7 @@ function device({
   // add-money line does: no set-up that a passkey account may not have, and
   // the control's box keeps its height.
   if (typeof way == 'string')
-    return way && offersRefill(addMoney) ? (
+    return way && !cannot && offersRefill(addMoney) ? (
       refillSlot(addMoney.refill)
     ) : (
       // It can take focus from a press that went by itself, as in `funds`.

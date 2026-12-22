@@ -1356,8 +1356,9 @@ export function TipBar({
   // another line, is their own choice, and its tip is ready at once. (A new
   // line and what is known of it can come in two commits: `aligned`.)
   // And so does the device's button that sends (`deviceWay`), where money
-  // that landed takes away the way to more: it is not `tipDrawn`, since it
-  // also comes back by itself after a key step that sent nothing.
+  // that landed takes away the way to more, also when something else stood
+  // there for a moment in between: it is not `tipDrawn`, since it also comes
+  // back by itself after a key step that sent nothing.
   const pausing = paused || pauseMet
   const reads = checking || state.phase === 'checking' || !!live?.heldChoice
   const line = `${passage?.startOffset} ${passage?.endOffset}`
@@ -1372,13 +1373,16 @@ export function TipBar({
   // The first paint's amount stands for the line it is shown with.
   const painted = tip === firstTip
   const tipStood = useRef(tipDrawn)
-  const shortStood = useRef(shortDrawn)
+  // Until when what stood there counts: no end while it stands.
+  const shortUntil = useRef(shortDrawn ? Infinity : 0)
   const pauseStood = useRef(pausing)
   const tipFrom = useRef(0)
   const walletFrom = useRef(0)
   useLayoutEffect(() => {
-    const from = performance.now() + SELF_CLOSE_HOLD_MS
+    const now = performance.now()
+    const from = now + SELF_CLOSE_HOLD_MS
     const over = pauseStood.current && !pausing
+    const sendsHere = deviceWay === true
     if (over) walletFrom.current = from
     const was = stated.current
     const states = (aligned || painted) && cents !== null
@@ -1389,12 +1393,14 @@ export function TipBar({
         was.cents !== cents &&
         picked.current !== cents) ||
       (tipDrawn && !tipStood.current) ||
-      (shortStood.current && deviceWay === true) ||
+      (sendsHere && now < shortUntil.current) ||
       (!reads && readFor.current === line)
     )
       tipFrom.current = from
     tipStood.current = tipDrawn
-    shortStood.current = shortDrawn
+    if (shortDrawn) shortUntil.current = Infinity
+    else if (sendsHere) shortUntil.current = 0
+    else if (shortUntil.current === Infinity) shortUntil.current = from
     pauseStood.current = pausing
     if (aligned) readFor.current = reads ? line : null
     if (!states) return

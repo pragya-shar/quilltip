@@ -347,7 +347,8 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // Practice money again, in the slot where the add-money line would
   // stand: one press asks, and when the balance covers the tip the bar
   // draws its tip button there, for the same line and amount. The bar draws
-  // it where no amount fits, or in place of this phone's line.
+  // it where no amount fits, or in place of this phone's line (never in a
+  // browser that cannot keep the key the press brings).
   const ask = usePracticeAsk()
   const devicePress = useMemo(
     () => devicePressOf(balance, passkey, kindLate),
@@ -355,8 +356,9 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   )
   const refillDrawn =
     tip.unavailable === 'device'
-      ? typeof devicePress(tip.amount ?? balance.limits?.defaultTip ?? null) ===
-        'string'
+      ? shownHold !== 'no' &&
+        typeof devicePress(tip.amount ?? balance.limits?.defaultTip ?? null) ===
+          'string'
       : tip.unavailable === 'no-balance' || tip.blocked === 'balance'
   const refill = usePracticeRefill(balance, passkey, ask, true, refillDrawn)
   const refillSlot = refill.view ? dockRefillOf(refill.view) : null

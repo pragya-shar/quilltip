@@ -528,6 +528,29 @@ for (const by of ['a tap', 'a key'] as const)
     })
   })
 
+test('a browser that cannot keep a key is not offered practice money: the line alone, and no passkey prompt', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const { subtle } = crypto
+    const generateKey = subtle.generateKey.bind(subtle) as (
+      ...a: unknown[]
+    ) => Promise<unknown>
+    subtle.generateKey = ((algorithm: AlgorithmIdentifier, ...rest: never[]) =>
+      (typeof algorithm === 'string' ? algorithm : algorithm.name) === 'Ed25519'
+        ? Promise.reject(new DOMException('No Ed25519', 'NotSupportedError'))
+        : generateKey(algorithm, ...rest)) as typeof subtle.generateKey
+  })
+  await open(page, `${SPENT}&new-key&refill=ok`)
+  await expect(page.locator('.qt-read__dock-row')).toHaveAttribute(
+    'data-key-hold',
+    'no'
+  )
+  await expect(dockLine(page)).toHaveText(SPENT_LINE)
+  await expect(dockButton(page, GET)).toHaveCount(0)
+  expect(await refills(page)).toEqual({ prompts: [], asks: [] })
+})
+
 test('the tip button that stood from the first paint takes a press at once when the account’s kind answers', async ({
   page,
 }) => {
