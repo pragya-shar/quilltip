@@ -35,10 +35,10 @@ import {
   sentWithdrawal,
 } from '@/lib/pocket/balanceWithdraw'
 import {
-  ALREADY_STARTED,
   NOTHING_OF_YOUR_OWN,
   NOTHING_TO_WITHDRAW,
   UNLOCK_DAYS,
+  alreadyStartedWords,
   startFailureView,
   startWithdrawalState,
 } from '@/lib/pocket/startWithdrawal'
@@ -477,9 +477,9 @@ export function StartWithdrawalFlow({
           <p className="qt-add__lead">{unlockWords.title}</p>
         ) : null}
         <p className="qt-add__body" role="status">
-          {unlockWords?.form === 'unlocked'
-            ? 'A withdrawal of your balance has already started, and it has unlocked. Withdraw it from your balance.'
-            : ALREADY_STARTED}
+          {reading
+            ? alreadyStartedWords(reading, unlockWords?.form === 'unlocked')
+            : null}
         </p>
         {closeButton()}
       </>
@@ -521,7 +521,8 @@ export function StartWithdrawalFlow({
         <p className="qt-add__lead">Withdraw in about {UNLOCK_DAYS} days.</p>
         <p className="qt-add__body">
           Starting a withdrawal locks your balance for about {UNLOCK_DAYS} days.
-          Once it unlocks, you withdraw it to your wallet from here.
+          Once it unlocks, the money you added can be withdrawn to your wallet
+          from here.
         </p>
         <p className="qt-add__body">
           Until the withdrawal ends, tipping from your balance is paused, quick
@@ -654,7 +655,7 @@ export function StartWithdrawalFlow({
           <Spinner />
           {step.polled === 'SUCCESS'
             ? step.slow
-              ? ' Stellar testnet confirmed it, and Quilltip has not read it back yet. You need not do anything, and you can close this: your balance shows the withdrawal in a few minutes.'
+              ? ' Stellar testnet confirmed it. Your balance is updating. You need not do anything, and you can close this.'
               : ' Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
@@ -676,8 +677,8 @@ export function StartWithdrawalFlow({
         ) : null}
         <p className="qt-add__fine">
           Tipping from your balance stays paused until the withdrawal ends. Once
-          it unlocks, withdraw it to your wallet from your balance. Adding money
-          cancels the withdrawal.
+          it unlocks, the money you added can be withdrawn to your wallet.
+          Adding money cancels the withdrawal.
         </p>
         {closeButton('Done')}
       </div>

@@ -7,7 +7,7 @@ import { expect, test } from '@playwright/test'
 
 test.skip(
   !process.env.POCKET_FIXTURES,
-  'Needs the Pocket fixture server (bun run test:e2e:fixtures --suite pocket)'
+  'Needs the Pocket fixture server (bun run test:e2e:fixtures --suite pocket-chromium)'
 )
 
 test('with no script, /pocket asks to sign in and shows no figures', async ({

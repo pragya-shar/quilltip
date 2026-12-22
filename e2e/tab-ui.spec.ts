@@ -66,7 +66,9 @@ const EXPECT: Record<string, string | RegExp> = {
   'wallet-funded': 'Settling',
   'wallet-zero': 'Settling',
   'wallet-short-tab-loading': 'Loading your tips…',
-  'home-withdraw-ready': 'Your balance is ready to withdraw',
+  'home-withdraw-ready': 'Your withdrawal is ready',
+  'home-withdraw-ready-both': 'In your balance',
+  'home-withdraw-ready-practice': 'In your balance',
   'home-closed': 'Your tab is closed',
   'key-none': 'Quick tips aren’t set up on this device',
   'key-pending': 'Setting up quick tips',
@@ -865,7 +867,7 @@ test('while the tab is closing, the free balance is not offered for quick tips (
   // Beside the figure: when it unlocks and what to do then (#671).
   await expect(
     balance.getByText(
-      /^Unlocks around .+\. Come back then and choose Withdraw to move it to your wallet\. Quick tips are off while your tab closes\.$/
+      /^Unlocks around .+\. Come back then and choose Withdraw to get back the money you added\. Quick tips are off while your tab closes\.$/
     )
   ).toBeVisible()
   // The withdrawal timeline comes before the tip history on a closing tab,
@@ -897,7 +899,7 @@ test('after the estimated day, a closing tab says "soon", never a past date (#67
   const balance = page.getByRole('region', { name: 'Balance' })
   await expect(
     balance.getByText(
-      'Unlocks soon. Check back and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.',
+      'Unlocks soon. Check back and choose Withdraw to get back the money you added. Quick tips are off while your tab closes.',
       { exact: true }
     )
   ).toBeVisible()
@@ -917,11 +919,43 @@ test('once a closing tab unlocks, the balance note says so and names Withdraw (#
   await open(page, 'home-withdraw-ready')
   const balance = page.getByRole('region', { name: 'Balance' })
   await expect(
-    balance.getByText('Unlocked. Choose Withdraw to move it to your wallet.', {
-      exact: true,
-    })
+    balance.getByText(
+      'Unlocked. Choose Withdraw to get back the money you added.',
+      {
+        exact: true,
+      }
+    )
   ).toBeVisible()
   await expect(page.getByRole('button', { name: 'Withdraw' })).toBeVisible()
+})
+
+test('with practice money in it, the button names only the reader’s own money', async ({
+  page,
+}) => {
+  await open(page, 'home-withdraw-ready-both')
+  await expect(
+    page.getByRole('button', { name: 'Withdraw 7 XLM', exact: true })
+  ).toBeVisible()
+  await expect(visibleText(page, 'Comes back to you')).toHaveCount(0)
+})
+
+test('with practice money alone, the page offers no withdrawal and links Pocket', async ({
+  page,
+}) => {
+  await open(page, 'home-withdraw-ready-practice')
+  await expect(
+    visibleText(
+      page,
+      'Nothing of your own is left to withdraw, only practice money.'
+    )
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: /Withdraw/ })).toHaveCount(0)
+  const pocket = page
+    .locator('.tab-ui')
+    .getByRole('link', { name: 'Pocket', exact: true })
+  await expect(pocket).toHaveAttribute('href', '/pocket')
+  // It reads as a link among the words around it.
+  await expect(pocket).toHaveCSS('text-decoration-line', 'underline')
 })
 
 test('the stats cover the same tips in XLM, dollars and count (#552)', async ({
@@ -1149,7 +1183,26 @@ test('withdraws once the unlock ledger has passed', async ({ page }) => {
   await open(page, 'home-withdraw-ready')
   await page.getByRole('button', { name: /^Withdraw / }).click()
   await expect(visibleText(page, 'Withdrawal complete')).toBeVisible()
+  await expect(
+    visibleText(page, 'Your wallet shows what was sent to it.')
+  ).toBeVisible()
   await shot(page, 'withdraw-confirmed')
+})
+
+test('a withdrawal that leaves practice money in the tab is complete too', async ({
+  page,
+}) => {
+  await open(page, 'home-withdraw-ready-both')
+  await page.getByRole('button', { name: 'Withdraw 7 XLM' }).click()
+  await expect(visibleText(page, 'Withdrawal complete')).toBeVisible()
+  await expect(
+    visibleText(page, 'Your wallet shows what was sent to it.')
+  ).toBeVisible()
+  await expect(visibleText(page, 'Your tab is closed')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: /^(Withdraw|Try again)/ })
+  ).toHaveCount(0)
+  await shot(page, 'withdraw-confirmed-practice')
 })
 
 // --- Collect -----------------------------------------------------------------

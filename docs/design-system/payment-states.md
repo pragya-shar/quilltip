@@ -245,7 +245,7 @@ Try again appears at that time, with no countdown, and the sentence then ends
 
 While a request of the reader's may still register its key, it stops with:
 
-> Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.
+> Quick tips on this device are still being confirmed. Nothing was sent.
 
 These three offer no Try again. When the request's note could not be saved, it stops with Try again:
 
@@ -418,7 +418,7 @@ Confirmed copy per flow:
 | New key             | Quick tips are on for this device  | This browser can tip from your tab without a wallet prompt.                       |
 | Revoke key          | Quick tips are off for this device | This browser can no longer tip from your tab. Tips you already sent still settle. |
 | Close tab (start)   | Withdrawal started                 | Your balance unlocks after about 3 days. Tips you already sent settle first.      |
-| Withdraw            | Withdrawal complete                | Your tab balance is back in your wallet.                                          |
+| Withdraw            | Withdrawal complete                | Your wallet shows what was sent to it.                                            |
 | Collect             | Earnings collected                 | They are in your wallet now.                                                      |
 | Settle own voucher  | Voucher settled                    | These tips are paid. Collect them to move them to your wallet.                    |
 | Mint                | Article NFT minted                 | The NFT is in your wallet on Stellar testnet.                                     |
@@ -520,7 +520,7 @@ condition there when the page loads) it is not announced.
 | Settlement delayed, writer   | Taking longer than usual                                                                  | Tips sent to you are recorded. You can settle them yourself with your saved voucher.                                                                                                                                                                             | Settle it yourself                 | secondary | info    |
 | Basket item unavailable      | An article in your basket can’t take tips right now                                       | Remove it to send the rest. Nothing was sent.                                                                                                                                                                                                                    | Remove it                          | secondary | warning |
 | Withdrawal pending           | Your balance unlocks around {date} (without a date: Your withdrawal is waiting to unlock) | Your tab is closing. Tips you already sent settle first, and quick tips are off. Adding funds before then cancels the withdrawal.                                                                                                                                | none                               |           | info    |
-| Withdrawal ready             | Your balance is ready to withdraw                                                         | The waiting period is over. Withdraw to move it to your wallet.                                                                                                                                                                                                  | Withdraw {amount}                  | primary   | success |
+| Withdrawal ready             | Your withdrawal is ready                                                                  | The waiting period is over. The money you added can now go to your wallet.                                                                                                                                                                                       | Withdraw {amount}                  | primary   | success |
 | Before closing the tab       | Before you close your tab                                                                 | Closing locks your tab balance for about 3 days. Tips you already sent settle first. Adding funds before then cancels it.                                                                                                                                        | the flow's "Close tab"             | secondary | info    |
 | NFT threshold                | {tipped} of {threshold} tipped                                                            | Minting unlocks at {threshold}.                                                                                                                                                                                                                                  | none                               |           | neutral |
 | Network busy                 | Stellar testnet is busy                                                                   | Stellar testnet did not accept it. Try again in a minute.                                                                                                                                                                                                        | none                               |           | warning |

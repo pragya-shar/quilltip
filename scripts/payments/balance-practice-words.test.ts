@@ -44,6 +44,7 @@ import {
   practiceSpentSession,
   practiceView,
 } from '../../e2e/fixtures/pocket/practiceSessions'
+import { closingView } from '../../e2e/fixtures/pocket/closingSessions'
 
 const NOW = Date.UTC(2026, 11, 2, 18, 30, 0)
 
@@ -167,6 +168,49 @@ describe('both pots', () => {
   })
 })
 
+describe('a withdrawal that can be made now', () => {
+  /** The names a screen reader lists the balance's section by. */
+  const sectionNames = (el: HTMLElement) =>
+    [...el.querySelectorAll('section.qt-pocket__spend')].map((section) =>
+      section.getAttribute('aria-label')
+    )
+
+  it('names only the money the reader added when practice money stays', async () => {
+    const el = await words(closingView('closing-ready-both', NOW))
+    expect(sectionNames(el)).toEqual(['In your balance'])
+    const t = text(el)
+    expect(t).toContain(
+      'Includes $0.38 of practice money. It stays in your balance.'
+    )
+    expect(t).toContain(
+      'The money you added can now be withdrawn to your wallet. Tipping stays paused.'
+    )
+    expect(t).not.toContain('Your balance can now be withdrawn')
+    expect(t).toContain('In your balance')
+    expect(t).not.toContain('Comes back to you')
+  })
+
+  it('says of practice money alone where it is, never that it comes back', async () => {
+    const el = await words(closingView('closing-ready-practice', NOW))
+    expect(sectionNames(el)).toEqual(['In your balance'])
+    const t = text(el)
+    expect(t).toContain('$0.38')
+    expect(t).toContain('In your balance')
+    expect(t).not.toContain('Comes back to you')
+  })
+
+  it('names the balance when it is all the reader’s own', async () => {
+    const el = await words(closingView('closing-ready', NOW))
+    expect(sectionNames(el)).toEqual(['Comes back to you'])
+    const t = text(el)
+    expect(t).toContain(
+      'Your balance can now be withdrawn to your wallet. Tipping stays paused.'
+    )
+    expect(t).toContain('Comes back to you')
+    expect(t).not.toMatch(/practice money/i)
+  })
+})
+
 describe('a deposit Stellar testnet confirmed that the balance does not show', () => {
   const HASH = 'aa'.repeat(32)
   const OWN = {
@@ -196,9 +240,7 @@ describe('a deposit Stellar testnet confirmed that the balance does not show', (
     root = null
     return said
   }
-  const SAID = [
-    '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.',
-  ]
+  const SAID = ['$10.00 added on Stellar testnet. Your balance is updating.']
   /** A person who never held a balance: the server answered none. */
   const noBalance = () =>
     practiceView(

@@ -446,6 +446,31 @@ const S: Scenario[] = [
     },
   },
   {
+    // 12 in the tab, 5 of it practice money: a withdrawal pays 7.
+    id: 'home-withdraw-ready-both',
+    title: 'Closing: withdrawal ready, practice money stays',
+    view: 'home',
+    device: 'ready',
+    seed: (s) => {
+      open(s, 12)
+      s.tab!.gift = (BigInt(5) * XLM).toString()
+      s.tab!.status = 'CLOSING'
+      s.tab!.withdrawUnlockLedger = LEDGER - 10
+    },
+  },
+  {
+    id: 'home-withdraw-ready-practice',
+    title: 'Closing: unlocked, only practice money left',
+    view: 'home',
+    device: 'ready',
+    seed: (s) => {
+      open(s, 5)
+      s.tab!.gift = s.tab!.confirmedBalance
+      s.tab!.status = 'CLOSING'
+      s.tab!.withdrawUnlockLedger = LEDGER - 10
+    },
+  },
+  {
     id: 'home-closed',
     title: 'Tab closed',
     view: 'home',

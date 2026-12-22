@@ -12,7 +12,9 @@ import { balanceViewOf, type SessionRead } from '../../lib/payments/views'
 import type { BalanceView } from '../../lib/payments/types'
 import {
   CLOSING_LABEL,
+  closingLabel,
   closingWords,
+  practiceStaysBehind,
   unlockedLeft,
 } from '../../components/pocket/copy'
 import { closingView } from '../../e2e/fixtures/pocket/closingSessions'
@@ -212,6 +214,19 @@ describe('the Pocket words for a closing balance', () => {
     })
   })
 
+  it('once unlocked with practice money in the balance too, names only the money the reader added', () => {
+    expect(
+      closingWords(closing({ ready: true }), { practiceStays: true }).body
+    ).toBe(
+      'The money you added can now be withdrawn to your wallet. Tipping stays paused. Adding money cancels the withdrawal.'
+    )
+    // Before the unlock it changes nothing: the line above the words says
+    // that the practice money stays.
+    expect(closingWords(closing({}), { practiceStays: true })).toEqual(
+      closingWords(closing({}))
+    )
+  })
+
   it('once unlocked with nothing of the reader’s own, says ending it sends nothing and costs a fee', () => {
     const FEE =
       'Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee.'
@@ -297,6 +312,30 @@ describe('the Pocket words for a closing balance', () => {
 
   it('labels the figure as what comes back, not what can be tipped', () => {
     expect(CLOSING_LABEL).toBe('Comes back to you')
+    expect(closingLabel(closingView('closing-ready', NOW))).toBe(CLOSING_LABEL)
+    expect(closingLabel(closingView('closing', NOW))).toBe(CLOSING_LABEL)
+  })
+
+  it('and only where it is when practice money, which does not come back, is in it or may be', () => {
+    for (const kind of [
+      'closing-ready-both',
+      'closing-ready-practice',
+      'closing-ready-practice-spent',
+    ] as const)
+      expect(closingLabel(closingView(kind, NOW)), kind).toBe('In your balance')
+    // Practice money started, and the answer does not say how much is left.
+    expect(
+      closingLabel({
+        holds: 'own',
+        practice: {
+          started: true,
+          keyHere: false,
+          grantsOn: true,
+          grantWaiting: false,
+        },
+        practiceLeft: null,
+      })
+    ).toBe('In your balance')
   })
 })
 
@@ -312,6 +351,37 @@ describe('what an unlocked balance has to withdraw', () => {
     const spent = closingView('closing-ready-practice-spent', NOW)
     expect(spent.holds).toBe('practice')
     expect(unlockedLeft(spent)).toBe('nothing')
+  })
+
+  it('says that practice money stays, unless the server says there is none', () => {
+    const at = (kind: Parameters<typeof closingView>[0]) =>
+      practiceStaysBehind(closingView(kind, NOW))
+    expect(at('closing-ready')).toBe(false)
+    expect(at('closing-ready-both')).toBe(true)
+    expect(at('closing-ready-practice')).toBe(true)
+    const started = {
+      started: true,
+      keyHere: false,
+      grantsOn: true,
+      grantWaiting: false,
+    }
+    const none = { cents: 0, display: '$0.00' }
+    // It started and is spent: the server's own zero.
+    expect(
+      practiceStaysBehind({
+        holds: 'own',
+        practice: started,
+        practiceLeft: none,
+      })
+    ).toBe(false)
+    // It started, and the answer says nothing of how much is left.
+    expect(
+      practiceStaysBehind({
+        holds: 'own',
+        practice: started,
+        practiceLeft: null,
+      })
+    ).toBe(true)
   })
 
   it('counts own money with no dollar value, and both kinds as own', () => {

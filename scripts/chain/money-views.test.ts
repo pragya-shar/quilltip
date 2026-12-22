@@ -1853,6 +1853,25 @@ describe('balance session', () => {
     expect(reopened).not.toHaveProperty('withdrawUnlockLedger')
   })
 
+  it('gives both reads the same unspent practice money', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const both = async () => {
+      const session = await reader.query(api.balance.session, {})
+      const tab = await reader.query(api.tabs.getMyTab, {})
+      return [session!.tokens[0]!.gift, tab!.gift]
+    }
+    // An account that never had practice money has no such field stored.
+    expect(await both()).toEqual(['0', '0'])
+    const gift = (BigInt(5) * XLM).toString()
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(account._id, { gift })
+    })
+    expect(await both()).toEqual([gift, gift])
+  })
+
   it('says whether an article can take a balance tip', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)

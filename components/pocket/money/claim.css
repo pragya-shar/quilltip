@@ -16,10 +16,6 @@
     flex: 1 1 auto;
     overflow-wrap: normal;
   }
-  /* The press keeps its word whole in large text on a narrow phone. */
-  .qt-claim .qt-add__actions > .qt-button {
-    padding-inline: var(--qt-space-2);
-  }
   /* Withdrawn and its figure stay whole: in large text the mark takes a
    * row of its own. */
   .qt-claim .qt-add__done {

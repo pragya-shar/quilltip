@@ -439,7 +439,8 @@ function exec(
     let stderr = ''
     child.stdout.on('data', (d) => (stdout += d))
     child.stderr.on('data', (d) => (stderr += d))
-    child.on('exit', (code) => resolve({ code: code ?? 1, stdout, stderr }))
+    // `close`, not `exit`: a child can exit before its output has all arrived.
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }))
   })
 }
 

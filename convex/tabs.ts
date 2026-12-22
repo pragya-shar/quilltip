@@ -657,6 +657,9 @@ export const getMyTab = query({
       readerAddress: account.readerAddress,
       status: account.status,
       confirmedBalance: account.confirmedBalance,
+      // Unspent practice money in `confirmedBalance`, which a withdrawal
+      // leaves there; "0" when none. The value `balance.session` sends.
+      gift: account.gift ?? '0',
       // Accepted and unsettled, plus settled amounts whose debit is not
       // indexed yet: `confirmedBalance − outstanding` is always `available`.
       outstanding: reservedOf(account).toString(),
