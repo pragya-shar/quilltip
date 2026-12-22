@@ -68,6 +68,8 @@ type Step =
     }
   | {
       at: 'signing'
+      /** The wallet asked to approve it. */
+      address: string
       prepared: PreparedRequest
       preparedAt: number
       nothingSent: boolean
@@ -96,7 +98,7 @@ type Step =
    * change it. When that cannot be read, a request reviewed as sending
    * nothing sent nothing (the balance only falls while closing), and one
    * reviewed with money says only that the wallet shows what came. */
-  | { at: 'done'; sent: 'money' | 'nothing' | 'unknown' }
+  | { at: 'done'; address: string; sent: 'money' | 'nothing' | 'unknown' }
   | { at: 'problem'; view: FailureView }
 
 /** Steps that wait on the reader, where the balance read decides first. */
@@ -276,7 +278,7 @@ export function BalanceWithdrawFlow({
       if (!address) return
       const n = ++attempt.current
       const nothingSent = amount === '0'
-      setStep({ at: 'signing', prepared, preparedAt, nothingSent })
+      setStep({ at: 'signing', address, prepared, preparedAt, nothingSent })
       services
         .approve(prepared, address)
         .then(async (signed) => {
@@ -332,6 +334,7 @@ export function BalanceWithdrawFlow({
     if (step.hash) clearSentWithdrawal(step.hash)
     setStep({
       at: 'done',
+      address: step.address,
       sent:
         step.paid !== null
           ? BigInt(step.paid) > BigInt(0)
@@ -458,6 +461,10 @@ export function BalanceWithdrawFlow({
   }, [step, services])
 
   // ---------------------------------------------------------------------
+  // Whether the balance read is still the one this request is about. Once
+  // another reader, or nobody, is signed in here, the sheet names no
+  // amount and no wallet, and states no balance: the figures are not theirs.
+  const own = 'address' in step && reading?.address === step.address
   const network = networkName()
   const price = reading?.priceUsd ?? null
   const tokens = (stroops: string) => formatTokenAmount(stroops)
@@ -735,7 +742,7 @@ export function BalanceWithdrawFlow({
           ) : (
             <>
               Approve the withdrawal in your wallet. The money you added goes to{' '}
-              {address ? whole(address) : 'your wallet'} on {network}.
+              {own ? whole(step.address) : 'your wallet'} on {network}.
             </>
           )}
         </p>
@@ -767,7 +774,7 @@ export function BalanceWithdrawFlow({
             ? ` Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.`
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'
-              : ` ${step.nothingSent ? 'Ending the withdrawal' : `Withdrawing ${step.amount ? tokens(step.amount) : 'the money you added'}`}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
+              : ` ${step.nothingSent ? 'Ending the withdrawal' : `Withdrawing ${own && step.amount ? tokens(step.amount) : 'the money you added'}`}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
         <Button variant="secondary" block onClick={close}>
           Close
@@ -785,17 +792,19 @@ export function BalanceWithdrawFlow({
               ? 'The withdrawal has ended. Nothing was sent to your wallet.'
               : 'The withdrawal has ended. Your wallet shows what was sent to it.'}
         </p>
-        {address && step.sent !== 'nothing' ? (
+        {own && step.sent !== 'nothing' ? (
           <p className="qt-add__fine">
             {step.sent === 'money' ? 'It went' : 'Anything sent went'} to your
-            wallet {whole(address)} on {network}.
+            wallet {whole(step.address)} on {network}.
           </p>
         ) : null}
-        <p className="qt-add__fine">
-          {BigInt(reading?.confirmed ?? '0') > BigInt(0)
-            ? 'The practice money left in your balance stays there and can still be tipped.'
-            : 'Your Quilltip balance is empty now.'}
-        </p>
+        {own ? (
+          <p className="qt-add__fine">
+            {BigInt(reading.confirmed) > BigInt(0)
+              ? 'The practice money left in your balance stays there and can still be tipped.'
+              : 'Your Quilltip balance is empty now.'}
+          </p>
+        ) : null}
         {closeButton('Done')}
       </div>
     )
