@@ -666,6 +666,16 @@ const endRecent = (page: Page, state: string) =>
     state
   )
 
+/** Two frames: the page has drawn what the fixture last answered, so a
+ * check after it cannot pass on what the page showed before. */
+const drawn = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  )
+
 /** A press whose own request is listed as pending, and is then refused
  * because that request holds the choice: the bar holds it as this tip. */
 async function heldByOwnTip(page: Page) {
@@ -735,6 +745,26 @@ test('a line paid for on an earlier visit is marked as tipped', async ({
   // The mark is of that line only, and the bar offers a new tip as usual.
   await expect(mark).toHaveCount(1)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+})
+
+test('a paid line keeps one mark when its tip goes back to accepted and is settled again', async ({
+  page,
+}) => {
+  await open(page, '&recent=paid')
+  const mark = page.locator('#read-body mark.qt-mark[data-state="mine"]')
+  const dock = page.locator('.qt-read__dock')
+  await expect(mark).toHaveText('It rarely remembers anyone.')
+  // Settled, then accepted again (its index evidence not there yet), then
+  // settled: the same line, one mark, the usual button, no earlier tip.
+  for (const state of [null, 'accepted', 'settled']) {
+    if (state) await endRecent(page, state)
+    await drawn(page)
+    await expect(mark).toHaveCount(1)
+    await expect(mark).toHaveText('It rarely remembers anyone.')
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    await expect(dock.locator('[data-row="earlier-end"]')).toHaveCount(0)
+    await expect(dock).not.toContainText('earlier')
+  }
 })
 
 test('the tip bar works by keyboard: amount, then tip', async ({ page }) => {

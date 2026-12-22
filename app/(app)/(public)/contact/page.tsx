@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import '@/components/resources/resources.css'
 import { ResourceAnchor } from '@/components/resources/ResourceAnchor'
+import { VolunteerSignup } from '@/components/resources/VolunteerSignup'
 import { ResourcePage } from '@/components/resources/ResourcePage'
 import {
   contactChannels,
@@ -39,6 +40,7 @@ export default function ContactPage() {
           label: channel.title,
           href: `#${channel.id}`,
         })),
+        { label: 'Volunteer for a study', href: '#volunteer' },
         { label: 'Important notes', href: '#notes' },
       ]}
     >
@@ -57,6 +59,7 @@ export default function ContactPage() {
           </p>
         </section>
       ))}
+      <VolunteerSignup />
       <section id="notes" aria-labelledby="notes-title">
         <h2 id="notes-title">Important notes</h2>
         {contactNotes.map((note, index) => (

@@ -1,6 +1,6 @@
 /**
  * Records and limits for testnet practice money (`convex/practice.ts`).
- * Internal, except `renewalChallenge` (signed in).
+ * Internal, except `renewalChallenge` (signed in) and the gate health check.
  *
  * Limits, all checked before the treasury signs anything and before any
  * network read:
@@ -36,12 +36,20 @@ import {
   internalMutation,
   internalQuery,
   mutation,
+  query,
   type MutationCtx,
   type QueryCtx,
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { readChainEnv } from './lib/chain/env'
+import { openGate } from './lib/passkey/callerGate'
+import {
+  firstConnection,
+  firstGate,
+  reserveConnection,
+  resolveConnection,
+} from './lib/practiceConnection'
 import { tokensFor } from './lib/practiceTokens'
 import { cachedXlmPrice } from './xlmPrice'
 import {
@@ -81,7 +89,7 @@ import { tipFieldsValidator } from './lib/chain/tipArgs'
 import { failHoldsOfGift, signedHoldOfGift } from './lib/chain/firstTipHold'
 import { noteStage } from './lib/firstTipStages'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import { passkeyAccountOf } from './lib/passkey/accountOf'
+import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
 
 /**
  * A grant is reserved before the deploy only for an account written this
@@ -99,81 +107,7 @@ export const UNDEPLOYED_ACCOUNT_MS = 10 * 60_000
  */
 export const UNDEPLOYED_RESERVATIONS = 3
 const ACCOUNT_WAIT = 'Your account is still being set up.'
-import { SIGN_IN_AGAIN } from './lib/signInAgain'
-import { PASSKEY_PROVIDER } from './passkeys'
-
-/** How old the caller's session may be for a new device key: ten minutes. */
-export const KEY_SESSION_MS = 10 * 60_000
-/**
- * How long after a passkey's use (registration or sign-in) the session it
- * made may start. Convex Auth makes the session right after the passkey
- * step, in the same sign-in call.
- */
-export const PASSKEY_SESSION_LINK_MS = 2 * 60_000
-
-/**
- * The credential id of the passkey that controls `reader`, when the
- * caller's session is one that passkey made within
- * `KEY_SESSION_MS` of `now`: the session started at, or up to
- * `PASSKEY_SESSION_LINK_MS` after, the passkey's last use (`lastUsedAt`,
- * set at registration and at each sign-in with it). Anything else is
- * `SIGN_IN_AGAIN`. A reader no passkey controls, or an account with any
- * other way to sign in (a password, another provider), is
- * `PRACTICE_NOT_PASSKEY`: the first-tip sheet makes passkey-only accounts.
- *
- * A new device key spends the gift without the reader's own signature, so
- * the server takes it only from the browser that has just used the
- * passkey: not from an older session, a password session, or one made
- * before another use of the passkey.
- */
-async function passkeySessionCredential(
-  ctx: QueryCtx,
-  o: {
-    userId: Id<'users'>
-    reader: string
-    passphrase: string
-    sessionId: Id<'authSessions'> | undefined
-    now: number
-  }
-): Promise<string> {
-  const credential = (
-    await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', o.userId))
-      .collect()
-  ).find(
-    (c) =>
-      c.account?.contractId === o.reader && c.account.network === o.passphrase
-  )
-  // The account signs in with its passkey only: a session in the window
-  // cannot be told apart by how it was made, so no other way in may exist.
-  const logins = await ctx.db
-    .query('authAccounts')
-    .withIndex('userIdAndProvider', (q) => q.eq('userId', o.userId))
-    .collect()
-  if (
-    !credential ||
-    logins.length === 0 ||
-    logins.some((a) => a.provider !== PASSKEY_PROVIDER)
-  ) {
-    practiceError(
-      'PRACTICE_NOT_PASSKEY',
-      'Practice money goes to a passkey account.'
-    )
-  }
-  const session = o.sessionId ? await ctx.db.get(o.sessionId) : null
-  const made = session?._creationTime ?? NaN
-  if (
-    !session ||
-    session.userId !== o.userId ||
-    !(made >= credential.lastUsedAt) ||
-    made - credential.lastUsedAt > PASSKEY_SESSION_LINK_MS ||
-    o.now - made > KEY_SESSION_MS
-  ) {
-    practiceError(SIGN_IN_AGAIN, 'Sign in again with your passkey.')
-  }
-  return credential.credentialId
-}
+import { passkeySessionCredential } from './lib/passkey/sessionCredential'
 
 /**
  * Whether a passkey that controls the reader's account was last used at most
@@ -512,8 +446,19 @@ export const renewalChallenge = mutation({
   },
 })
 
+/** Public read, with no account, local bypass, challenge or counter. */
+export const firstGateAgrees = query({
+  args: { gate: firstGate },
+  returns: v.boolean(),
+  handler: async (_ctx, { gate }) =>
+    (await openGate(process.env, gate, false, Date.now(), 'practice-check')).ok,
+})
+
 export const reserve = internalMutation({
   args: {
+    gate: firstGate,
+    retryHoldId: v.optional(v.id('firstTipHolds')),
+    requestId: v.optional(v.string()),
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** Practice money this grant gives, in US cents (0 for `key`). */
@@ -657,7 +602,6 @@ export const reserve = internalMutation({
     if (alerts.unexplained.length > 0 || alerts.unindexed.length > 0) {
       practiceError('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
-    const day = utcDay(args.now)
     const allMine = await ctx.db
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
@@ -684,6 +628,25 @@ export const reserve = internalMutation({
             now: args.now,
           })
         : null
+    const today = utcDay(args.now)
+    const connection =
+      args.kind === 'session'
+        ? await firstConnection(ctx, {
+            gate: args.gate,
+            requestId: args.requestId,
+            retryHoldId: args.retryHoldId,
+            // The index orders this reader's grants by creation. Never fall
+            // back to an earlier refusal on another device or connection.
+            previous: allMine.filter((g) => g.kind === 'session').pop(),
+            reader,
+            sessionId: args.sessionId,
+            devicePublicKey: args.devicePublicKey,
+            chainEpoch: args.chainEpoch,
+            tabContractId: args.tabContractId,
+            day: today,
+          })
+        : null
+    const day = connection?.day ?? today
     if (args.kind !== 'session' && !mine.some(openedPractice)) {
       practiceError(
         'PRACTICE_NOT_STARTED',
@@ -994,6 +957,16 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
+    // Existing requests returned before any budget check. A refusal
+    // rolls back this entire reservation, including its fees and windows.
+    if (connection) {
+      await reserveConnection(ctx, {
+        ...connection,
+        amount,
+        budget: BigInt(args.dailyBudgetStroops),
+        grantId,
+      })
+    }
     // A hold signed before its gift is reserved is ready now (a hold signed
     // after it says so at its signature, `firstTips.sign`).
     if (
@@ -1195,6 +1168,7 @@ export const finish = internalMutation({
       ...(args.ledger !== undefined ? { ledger: args.ledger } : {}),
       updatedAt: args.now,
     })
+    await resolveConnection(ctx, row, 'keep')
     // The cents count once, when the grant is confirmed.
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
@@ -1282,6 +1256,7 @@ async function failGrant(
       })
     )
     await ctx.db.patch(row._id, { status: 'sent', updatedAt: args.now })
+    await resolveConnection(ctx, row, 'keep')
     // It landed: its cents count, as `finish` would have counted them.
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
     return
@@ -1292,6 +1267,11 @@ async function failGrant(
   // charged, so the commitment goes back. Any other signed grant closed by
   // force keeps it (a failed transaction pays).
   const feeBack = !row.txHash || args.noFee === true
+  await resolveConnection(
+    ctx,
+    row,
+    args.noFee ? 'not-queued' : feeBack ? 'unsent' : 'keep'
+  )
   if (feeBack && row.feeStroops) {
     await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind)
   }
@@ -1527,20 +1507,20 @@ export const firstGrantDeployRow = internalQuery({
     if (verified && StrKey.isValidContract(verified)) return null
     const passkey = await firstAskAccount(ctx, args)
     if (!passkey || passkey.stage !== 'pending') return null
-    const rows = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', args.userId))
-      .take(10)
-    const row = rows.find(
-      (r) =>
-        r.account?.contractId === passkey.contractId &&
-        r.account.network === args.passphrase &&
-        r.account.stage === 'pending' &&
-        r.account.attempts === 0 &&
-        // Given back once: the scheduled run and its retries own it.
-        !r.account.givenBack
+    const row = await originalCredential(ctx, args.userId)
+    const account = row?.account
+    if (
+      !row ||
+      !account ||
+      account.contractId !== passkey.contractId ||
+      account.network !== args.passphrase ||
+      account.stage !== 'pending' ||
+      account.attempts !== 0 ||
+      // Given back once: the scheduled run and its retries own it.
+      account.givenBack
     )
-    return row?._id ?? null
+      return null
+    return row._id
   },
 })
 
@@ -1734,6 +1714,7 @@ export const closeStuckGrant = internalMutation({
       )
     }
     const now = Date.now()
+    await resolveConnection(ctx, row, 'keep')
     // No amount goes back: it counts as landed (`countsAsGiven`).
     await ctx.db.patch(row._id, {
       status: 'failed',

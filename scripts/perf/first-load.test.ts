@@ -106,6 +106,38 @@ describe('the first tip in a first load', () => {
   })
 })
 
+describe('the money figure in a first load', () => {
+  // In the order the lines come back: sorted.
+  const figure = [
+    '[project]/system/components/MoneyDigits.tsx [app-client] (ecmascript)',
+    '[project]/system/components/MoneyFigure.tsx [app-client] (ecmascript)',
+  ]
+  it("is refused on the article and writer pages, whose balance line loads it late, and allowed on others' first loads", () => {
+    const others = FIRST_LOAD_ROUTES.filter(
+      (route) => route !== '/[username]/[slug]' && route !== '/[username]'
+    )
+    expect(others).toContain('/pocket')
+    expect({
+      article: forbiddenModules(figure, '/[username]/[slug]'),
+      writer: forbiddenModules(figure, '/[username]').length,
+      others: others.filter(
+        (route) => forbiddenModules(figure, route).length > 0
+      ),
+    }).toEqual({
+      article: figure.map(
+        (path) =>
+          `the money figure on the article and writer pages (system/components/MoneyFigure; take it from shell/balanceFigure): ${path}`
+      ),
+      writer: 2,
+      others: [],
+    })
+    // The figure's words stay: the amount picks read them.
+    expect(
+      forbiddenModules(['[project]/system/money/figure.ts'], '/[username]')
+    ).toEqual([])
+  })
+})
+
 describe('forbiddenModules', () => {
   it('flags wallet, SDK, binding, IndexedDB and editor modules', () => {
     const found = forbiddenModules([

@@ -108,6 +108,7 @@ export type View =
   | {
       name: 'refused'
       reason: Refusal
+      resetAt?: number
       /** Why a sign-in is needed, when it is not the session's age: this
        * browser was signed out, or the passkey step named no one. */
       why?: SignInWhy
@@ -1398,7 +1399,13 @@ export function createFlow(deps: Deps) {
       // challenge is asked for now, so the sheet's sign-in opens in its tap.
       const own = reason === 'sign-in-again' ? ownCredential() : null
       if (own) services.readySignIn?.(own)
-      set({ name: 'refused', reason })
+      set({
+        name: 'refused',
+        reason,
+        ...(gift.ok === false && gift.resetAt !== undefined
+          ? { resetAt: gift.resetAt }
+          : {}),
+      })
       ui.open(intent!)
     } catch (error) {
       if (id !== runId) return
@@ -2223,15 +2230,31 @@ export function createFlow(deps: Deps) {
         (view.reason === 'account-failed' || view.reason === 'account-fee')
       ) {
         const { reason } = view
-        if (accountRetried || !services.retryAccount) {
+        const sheet = ui.shown?.() ?? null
+        if (
+          accountRetried ||
+          !services.retryAccount ||
+          closed ||
+          (ui.shown && sheet === null)
+        ) {
           lock.release()
           return
         }
         accountRetried = true
-        services.retryAccount().then(go, () => {
+        const id = runId
+        const resume = (scheduled: boolean) => {
+          if (ended || id !== runId) return
+          // Keep reading closes the entry before the sheet unmounts.
+          // A reopened sheet cannot inherit the old press either.
+          if (closed || (ui.shown && ui.shown() !== sheet)) {
+            lock.release()
+            return
+          }
+          if (scheduled) return go()
           lock.release()
           set({ name: 'refused', reason })
-        })
+        }
+        services.retryAccount().then(resume, () => resume(false))
         return
       }
       // The first call is still in flight: this try waits for it, and never

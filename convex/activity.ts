@@ -25,6 +25,8 @@ import {
 import { tokenCodeOf, type TipTokenCode } from './lib/chain/tokens'
 import {
   caller,
+  indexedPair,
+  receiptDisplayStatus,
   moneyStateOf,
   passagePreview,
   receiptCents,
@@ -83,13 +85,19 @@ export type ActivityEntry = {
  * What of this receipt its pair has paid on chain, gross and net, and the
  * token the pair is in.
  */
-async function paidOf(ctx: QueryCtx, receipt: Doc<'tabReceipts'>) {
-  const pair = await tabVoucher(
-    ctx,
-    receipt.tabAccountId,
-    receipt.keyId,
-    receipt.writerAddress
-  )
+async function paidOf(
+  ctx: QueryCtx,
+  receipt: Doc<'tabReceipts'>,
+  indexed: Doc<'tabVouchers'> | null
+) {
+  const pair =
+    indexed ??
+    (await tabVoucher(
+      ctx,
+      receipt.tabAccountId,
+      receipt.keyId,
+      receipt.writerAddress
+    ))
   return {
     ...paidPartOf(receipt, BigInt(pair?.paidOnChain ?? '0')),
     token: tokenCodeOf(receipt.network, pair?.tokenContractId),
@@ -104,9 +112,12 @@ async function entryOf(
   const row = await tipRowOf(ctx, receipt)
   const cents = await receiptCents(ctx, receipt)
   const author = await ctx.db.get(receipt.authorId)
-  const { state, reason } = moneyStateOf(receipt.status)
+  const indexed = await indexedPair(ctx, receipt, row)
+  const { state, reason } = moneyStateOf(
+    receiptDisplayStatus(receipt, indexed, row)
+  )
   const net = receiptNet(receipt)
-  const paid = await paidOf(ctx, receipt)
+  const paid = await paidOf(ctx, receipt, indexed)
   const gross = BigInt(receipt.amount)
   const share = receiptShareCents(receipt, cents)
   // The paid part as the lifetime totals count it (#552): the writer's
@@ -143,7 +154,8 @@ async function entryOf(
     state,
     notPaidReason: reason,
     at: receipt.acceptedAt,
-    txHash: role === 'reader' ? await settledTxHash(ctx, receipt) : null,
+    txHash:
+      role === 'reader' ? await settledTxHash(ctx, receipt, indexed) : null,
     baseUnits: {
       token: paid.token,
       gross: receipt.amount,
@@ -282,14 +294,17 @@ export const mineOnArticle = query({
               endOffset: row.endOffset,
             }
           : null
+      const status = receiptDisplayStatus(
+        receipt,
+        await indexedPair(ctx, receipt, row),
+        row
+      )
       tips.push({
         requestId: receipt.requestId ?? row?.requestId ?? null,
         passage,
         amountCents: await receiptCents(ctx, receipt),
         state:
-          receipt.status === 'SETTLED'
-            ? ('on-chain' as const)
-            : ('accepted' as const),
+          status === 'SETTLED' ? ('on-chain' as const) : ('accepted' as const),
         at: receipt.acceptedAt,
       })
     }

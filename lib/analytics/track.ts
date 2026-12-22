@@ -1,5 +1,10 @@
-import { ANALYTICS_ENABLED, type AnalyticsEvent } from './config'
+import {
+  ANALYTICS_ENABLED,
+  cleanEventProperties,
+  type AnalyticsEvent,
+} from './config'
 import { analyticsId } from './consent'
+import { resolveAnalyticsEventPath } from './paths'
 
 // Set by the consent prompt, which renders only when the deployment has both
 // the public flag and the server key. Until then nothing is sent.
@@ -10,8 +15,9 @@ export function activateAnalytics() {
 
 /**
  * Records one product event when analytics is enabled and the visitor has
- * allowed it. Sends only the event name, the page path without its query
- * string, and the given properties. Never throws.
+ * allowed it. Sends only the event name, a safe public page path (never a
+ * private route, query string, or fragment), and allowlisted properties.
+ * Never throws.
  */
 export function track(
   event: AnalyticsEvent,
@@ -20,12 +26,21 @@ export function track(
   if (!ANALYTICS_ENABLED || !active || typeof window === 'undefined') return
   const distinctId = analyticsId()
   if (!distinctId) return
-  const body = JSON.stringify({
+  const resolved = resolveAnalyticsEventPath(event, window.location.pathname)
+  if (!resolved.ok) return
+  const cleanProperties = cleanEventProperties(event, properties)
+  const payload: {
+    event: AnalyticsEvent
+    distinctId: string
+    path?: string
+    properties: Record<string, string>
+  } = {
     event,
     distinctId,
-    path: window.location.pathname,
-    properties,
-  })
+    properties: cleanProperties,
+  }
+  if (resolved.path !== null) payload.path = resolved.path
+  const body = JSON.stringify(payload)
   try {
     if (navigator.sendBeacon?.('/api/analytics', body)) return
     void fetch('/api/analytics', {

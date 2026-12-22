@@ -12,13 +12,21 @@ export const STALE_MS = 120_000
 /** A request this close to its time bound is prepared again. */
 export const MAX_TIME_MARGIN_MS = 30_000
 
+/** The last moment (ms) at which a prepared request is still recent. */
+export function recentUntil(
+  prepared: { maxTime: number },
+  preparedAt: number
+): number {
+  return Math.min(
+    preparedAt + STALE_MS,
+    prepared.maxTime * 1000 - MAX_TIME_MARGIN_MS
+  )
+}
+
 export function needsNewRequest(
   prepared: { maxTime: number },
   preparedAt: number,
   now: number
 ): boolean {
-  return (
-    now - preparedAt > STALE_MS ||
-    prepared.maxTime * 1000 - now < MAX_TIME_MARGIN_MS
-  )
+  return now > recentUntil(prepared, preparedAt)
 }

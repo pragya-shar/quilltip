@@ -28,6 +28,7 @@ import {
 import { isStellarAddressVerified } from './lib/walletVerification'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
+import { originalCredential } from './lib/passkey/accountOf'
 import { LAND_MARGIN_MS, NOT_LANDED } from './lib/passkey/deploy'
 
 /** Most automatic attempts before the account waits for a manual retry. */
@@ -66,6 +67,12 @@ export const REPLACEABLE_CONFLICTS = new Set([
   'deployer_changed',
 ])
 const RETRY_MS = [5_000, 30_000, 2 * 60_000, 10 * 60_000]
+/**
+ * A failure that still says a retry is to come this long after it: the
+ * longest wait before a retry, and 10 minutes more for a late start. A
+ * retry that ran would have changed the row, so this one is lost.
+ */
+export const RETRY_LOST_MS = Math.max(...RETRY_MS) + 10 * 60_000
 /**
  * When an attempt run inside a reader's request (`claimDeploy` with
  * `inline`) is checked: past every bound of that request, so a run still
@@ -676,10 +683,7 @@ export const retryMyAccount = mutation({
         message: 'Sign in first.',
       })
     }
-    const row = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_user', (q) => q.eq('userId', userId))
-      .first()
+    const row = await originalCredential(ctx, userId)
     if (!row?.account || row.account.stage !== 'failed') return false
     const limit = await consumeFixedWindow(
       ctx,

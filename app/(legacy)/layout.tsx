@@ -3,7 +3,6 @@ import { headers } from 'next/headers'
 import '../globals.css'
 import Providers from '@/components/providers/Providers'
 import { PaymentsShell } from '@/components/payments/PaymentsShell'
-import { Analytics } from '@vercel/analytics/react'
 import { AnalyticsConsent } from '@/components/analytics/AnalyticsConsent'
 import { analyticsServerKey } from '@/lib/analytics/config'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
@@ -49,9 +48,6 @@ export default async function RootLayout({
           {children}
           <PaymentsShell />
         </Providers>
-        {/* Vercel serves the analytics script; anywhere else it is a 404
-            and a refused script on every page. */}
-        {process.env.VERCEL ? <Analytics /> : null}
         {analyticsServerKey() && <AnalyticsConsent />}
       </body>
     </html>

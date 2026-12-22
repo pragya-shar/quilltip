@@ -22,6 +22,13 @@ export const EARNINGS_WITHDRAW_LABEL = 'Withdraw earnings'
 /** The first line of that withdrawal's review in the Withdraw sheet. */
 export const EARNINGS_WITHDRAW_LEAD = 'Withdraw your earnings to your wallet.'
 
+/**
+ * Why a withdrawal of earnings names XLM where "Your earnings" names
+ * dollars: beside every XLM figure of that withdrawal.
+ */
+export const EARNINGS_PAID_IN_XLM =
+  'Tips are counted in dollars when they arrive. You are paid in XLM, so the same tips can be worth more or less today.'
+
 export type RowWords = {
   /** How the row draws (ActivityRow): sending, pending, done or failed. */
   status: ActivityStatus
@@ -219,6 +226,20 @@ export const BALANCE_END_WITHDRAWAL_LABEL = 'End the withdrawal'
  * own: it opens the same sheet at its first step, the start of the
  * withdrawal (`Tab.withdraw_start`). Never the primary control. */
 export const START_WITHDRAWAL_LABEL = 'Start a withdrawal'
+
+/** In place of that control while a start this tab sent is not in the
+ * balance read yet: Stellar testnet answers in seconds, the balance follows
+ * a minute or more later. True whatever the network answered. */
+export const START_SENT_NOTE =
+  'You asked to start a withdrawal. If it went through, your balance shows it in a few minutes.'
+
+/** The same, once Stellar testnet confirmed the start. */
+export const START_CONFIRMED_NOTE =
+  'Your withdrawal started on Stellar testnet. Your balance shows it in a few minutes.'
+
+/** Its control: the same sheet, which follows the request already sent and
+ * never asks the wallet again. */
+export const START_SENT_LABEL = 'Check the withdrawal'
 
 /** The start's own button in that sheet, after its review. */
 export const START_WITHDRAWAL_CONFIRM = 'Start the withdrawal'

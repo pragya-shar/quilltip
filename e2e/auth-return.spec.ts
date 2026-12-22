@@ -313,20 +313,23 @@ test('a sign-in the backend never answers says so on the sign-in page', async ({
   await signIn(page)
   // Waits for the backend on the sign-in page, saying so, and never goes on
   // to the protected page with a token nobody confirmed.
-  await expect(page.getByText('Signing you in…')).toBeVisible()
+  await expect(page.getByText('Checking your sign-in…')).toBeVisible()
   const started = Date.now()
   await expect(
-    page.getByText('Signing in is taking longer than usual.', { exact: false })
+    page.getByText('We couldn’t confirm whether you signed in.', {
+      exact: false,
+    })
   ).toBeVisible({ timeout: CONFIRM_MS + 10_000 })
   expect(Date.now() - started).toBeGreaterThan(CONFIRM_MS - 3_000)
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
-  // A second sign-in, with the first one's session still stored here,
-  // signs nothing more in: the page loads its target afresh, once. With no
+  // The link reloads the page without submitting the password. With no
   // one confirming the token there either, the protected page never shows.
   await page.evaluate(() => {
     ;(window as unknown as { __before?: boolean }).__before = true
   })
-  await signIn(page)
+  const reload = page.getByRole('link', { name: 'Reload and check' })
+  await expect(reload).toHaveAttribute('href', loginUrl('/dashboard/stats'))
+  await reload.click()
   await expect
     .poll(
       () =>
@@ -723,6 +726,39 @@ test.describe('Sign out on You never does nothing', () => {
     expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
   })
 
+  test('You keeps the warning and retry when the browser silently keeps a stored credential', async ({
+    page,
+  }) => {
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    const original = await page.evaluateHandle(() => {
+      const remove = Storage.prototype.removeItem
+      Storage.prototype.removeItem = function (key: string) {
+        if (key.startsWith('__convexAuthRefreshToken')) return
+        return remove.call(this, key)
+      }
+      return remove
+    })
+    const button = page.getByRole('button', { name: 'Sign out', exact: true })
+    await button.click()
+    await expect(
+      page.getByText('You may still be signed in on this device. Try again.')
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(page).toHaveURL('/you')
+    await expect(button).toBeEnabled()
+    await page.evaluate((remove) => {
+      Storage.prototype.removeItem = remove
+    }, original)
+    await button.click()
+    await expect(page).toHaveURL('/', { timeout: 15_000 })
+    expect(await storedSession(page)).toEqual([])
+    await page.goto('/you')
+    await expect(page.getByText('Sign in to see your account.')).toBeVisible()
+  })
+
   test('offline, with its code warmed, the press signs out on this device', async ({
     page,
   }) => {
@@ -791,7 +827,7 @@ test.describe('signing out from a legacy page ends the session first', () => {
     await expect(
       page
         .getByRole('alert')
-        .filter({ hasText: 'Sign-out could not be confirmed on this device.' })
+        .filter({ hasText: 'You may still be signed in on this device.' })
     ).toBeVisible({ timeout: 15_000 })
     await expect(page).toHaveURL('/dashboard/stats')
     expect((await storedSession(page)).length).toBeGreaterThan(0)
@@ -1646,6 +1682,11 @@ test('reset requests and refused codes give both readers the same browser logs',
       await page.getByLabel('Email', { exact: true }).fill(email)
       if (verify) {
         await page.getByLabel('New password').fill('Synthetic test password')
+        // The link swaps the initial request form for the code form.
+        // An address filled before that swap must survive it.
+        await expect(page.getByLabel('Email', { exact: true })).toHaveValue(
+          email
+        )
         await page.getByRole('button', { name: 'Change password' }).click()
         await expect(page.getByText(/That code didn’t work/)).toBeVisible()
       } else {

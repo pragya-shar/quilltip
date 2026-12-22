@@ -8,7 +8,8 @@
  * which reads `tabSettlement.selectCandidates`.
  */
 import { recordShareSource } from './lib/counts/shareSource'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { ConvexError, v } from 'convex/values'
 import { paginationOptsValidator, type PaginationOptions } from 'convex/server'
@@ -173,6 +174,56 @@ export const submitTip = mutation({
 // applies their events. Prepare checks the inputs and returns what the
 // client needs to build the call.
 
+/**
+ * Best effort after the wallet's transaction succeeds. A call proves nothing
+ * about a payment. Only the regular indexer can apply an event. All callers
+ * get the same answer, including when another reader just requested a poll.
+ */
+export const refreshAfterWalletConfirmation = mutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx): Promise<null> => {
+    const now = Date.now()
+    const userId = await getAuthUserId(ctx)
+    const raw = await getAuthSessionId(ctx)
+    if (!userId || !raw) return null
+    const sessionId = ctx.db.normalizeId('authSessions', raw)
+    const session = sessionId && (await ctx.db.get(sessionId))
+    if (!session || session.userId !== userId || session.expirationTime <= now)
+      return null
+
+    const chain = readChainEnv()
+    if (!chain.tabContractId || !chain.coreContractId) return null
+    const readerAddress = verifiedStellarAddress(
+      await ctx.db.get(userId),
+      chain.passphrase
+    )
+    if (!readerAddress) return null
+    const account = await tabAccountForReader(ctx, {
+      readerAddress,
+      tabContractId: chain.tabContractId,
+      chainEpoch: chain.chainEpoch,
+    })
+    if (account?.userId !== userId || account.network !== chain.network)
+      return null
+
+    // Both limits and the job commit together. The minute cron remains the
+    // fallback if a call is lost, coalesced, or the indexer is already busy.
+    const reader = await consumeFixedWindow(
+      ctx,
+      'tab-poll:reader:' + userId,
+      1,
+      30_000,
+      now
+    )
+    if (!reader.ok) return null
+    const all = await consumeFixedWindow(ctx, 'tab-poll:all', 1, 10_000, now)
+    if (all.ok)
+      await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {})
+    return null
+  },
+})
+
 type ReaderContext = {
   chain: ReturnType<typeof requireTabChain>
   user: Doc<'users'>
@@ -256,9 +307,9 @@ function checkKeyParams(
  * The flag is a client declaration. Earlier keys remain usable through
  * their existing lifecycle, and already registered keys cannot be reused.
  */
-async function declareKey(
+export async function declareKey(
   ctx: MutationCtx,
-  c: ReaderContext,
+  c: Omit<ReaderContext, 'ledger'>,
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {

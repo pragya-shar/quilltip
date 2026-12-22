@@ -121,7 +121,8 @@ jobs:
   quality:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The suites take 12 to 15 minutes, by how fast the machine is.
+    timeout-minutes: 25
     permissions:
       contents: read
 

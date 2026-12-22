@@ -133,6 +133,7 @@ const refusal = (code: string) =>
 type Stage = 'setting-up' | 'ready' | 'failed'
 function convexWith(answers: {
   grantFirst: (args?: Record<string, unknown>) => Promise<unknown>
+  retryAccount?: boolean
 }) {
   let stage: Stage = 'setting-up'
   const watchers = new Set<() => void>()
@@ -153,12 +154,12 @@ function convexWith(answers: {
     action: vi.fn(async (_path: unknown, args?: Record<string, unknown>) =>
       answers.grantFirst(args)
     ),
-    // The renewal's one-time value; other mutations answer nothing.
-    mutation: vi.fn(async (fn: unknown) =>
-      getFunctionName(fn as never) === 'practiceStore:renewalChallenge'
-        ? { nonce: 'n1' }
-        : {}
-    ),
+    mutation: vi.fn(async (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      if (name === 'passkeyAccountStore:retryMyAccount')
+        return answers.retryAccount ?? false
+      return name === 'practiceStore:renewalChallenge' ? { nonce: 'n1' } : {}
+    }),
     watchQuery: vi.fn((fn: unknown) => ({
       onUpdate(cb: () => void) {
         watchers.add(cb)
@@ -234,6 +235,19 @@ async function load() {
 
 beforeEach(() => reservation.reset())
 afterEach(() => vi.useRealTimers())
+
+it.each([false, true])(
+  'returns the account retry decision (%s) to the sheet',
+  async (scheduled) => {
+    const m = await load()
+    const c = convexWith({ grantFirst: vi.fn(), retryAccount: scheduled })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(await m.liveServices().retryAccount!()).toBe(scheduled)
+    expect(getFunctionName(c.convex.mutation.mock.calls[0]![0] as never)).toBe(
+      'passkeyAccountStore:retryMyAccount'
+    )
+  }
+)
 
 describe('the grant, when its answer is late', () => {
   it('the deploy succeeds but its reply is lost: waiting, then the same grant, one key', async () => {
@@ -391,6 +405,25 @@ describe('the grant, when its answer is late', () => {
       await live.grantGift({ extractable: false, devicePublicKey: KEY })
     ).toEqual({ ok: true })
     expect(reservation.opened).toBe(1)
+  })
+
+  it('keeps the first gift connection reset separate from a global limit and releases its setup', async () => {
+    const m = await load()
+    const resetAt = Date.UTC(2026, 11, 22)
+    const c = convexWith({
+      grantFirst: async () => {
+        throw Object.assign(new Error('limit'), {
+          data: { code: 'PRACTICE_CONNECTION_LIMIT', resetAt },
+        })
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: false, reason: 'connection-limit', resetAt })
+    expect([reservation.notSent, reservation.ended]).toEqual([1, 1])
   })
 
   it('maps each confirmed refusal, and gives the reservation back', async () => {
@@ -1407,17 +1440,28 @@ describe('the signed-in account, on every load', () => {
       },
     })
   })
-  afterEach(() => {
+  /** The renewal a case sent. */
+  let renewal: Promise<unknown> | null = null
+  afterEach(async () => {
+    // A case that ran out of time failed with its renewal on its way. It
+    // ends here, in its own stand-ins, never in the next case's.
+    await renewal?.catch(() => {})
+    renewal = null
     held.keys = []
     balanceSession = null
     vi.unstubAllGlobals()
   })
 
-  it("a fresh load renews the key quietly: the account is the session's, before any key scope is read", async () => {
+  it("a fresh load renews the key quietly: the account is the session's, before any key scope is read", async ({
+    signal,
+  }) => {
     const m = await load()
     const { paymentsStore } = await import('@/lib/payments/store')
     const { giftMark } = await import('@/components/newcomer/giftMark')
     const { renewQuietly } = await import('@/components/newcomer/practiceHere')
+    // The first import of these can outlast the case on a busy machine. The
+    // next case runs by then: nothing is written or sent any more.
+    signal.throwIfAborted()
     vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
     paymentsStore.setSession('user-a|s1')
     // An earlier load of this browser held the key, which ends in 5 min.
@@ -1440,7 +1484,8 @@ describe('the signed-in account, on every load', () => {
     const live = m.liveServices()
     try {
       expect(live.account()).toBe('user-a')
-      expect(await renewQuietly(live)).toBe('renewed')
+      renewal = renewQuietly(live)
+      expect(await renewal).toBe('renewed')
       expect(c.convex.action).toHaveBeenCalledTimes(1)
     } finally {
       paymentsStore.setSession(null)
@@ -1582,7 +1627,7 @@ describe('the signed-in account, on every load', () => {
           .catch(() => null)
         // The grant's requests, not the reads over HTTP beside them.
         return posted.mock.calls
-          .filter((call) => String(call[0]).endsWith('/api/action'))
+          .filter((call) => String(call[0]).endsWith('/api/practice/first'))
           .map(
             (call) =>
               ((call[1] as RequestInit).headers as Record<string, string>)

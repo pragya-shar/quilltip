@@ -59,6 +59,13 @@ fails that check: the build ends `PUSH_FAILED`, the site is not promoted, and
 building the commit again fails the same way. The undo is then a forward
 change that reverts the behavior and keeps the schema lines.
 
+Once a checked add has `funding.history`, keep that field and its stored
+values in the `sponsoredCalls` schema through rollback. Also retain
+`fundingDamageHistory` on damaged records and the `evidence` park reason.
+Preserve the worker's hold on acknowledged adds. Convex refuses a push that
+cannot read stored history. A refusal can print whole payment rows. Only
+push through `scripts/deploy/filtered.sh`, including during rollback.
+
 To keep a plain revert possible, add a new field as optional in one release,
 and write it in a later release: a revert of the later release then keeps
 the field in the schema. Make a field required, or remove an old field, only
@@ -255,6 +262,17 @@ needs no secret. It fails when:
   `tacit-salmon-216`, or does not name the head of `main` more than 30 minutes
   after that commit, or answers `tabReady: false` (tab tips cannot be
   offered; an unknown `null` passes);
+- `GET /api/health` reports `needsAttention: true` for a parked or overdue
+  testnet add awaiting review. Acknowledged checks stay open and listed.
+  A new conflict or park reason raises the alert again.
+  Check `windowCounts:funding` and follow
+  [Review a checked add](operations/chain-runbook.md#review-a-checked-add).
+  A failed or capped read can return `null`. Check the private lists even
+  after a passing run, since a closed receipt can still have a fee dispute.
+- once the site serves the head of `main`, `GET /api/practice/first` fails
+  to return HTTP 200 with the JSON boolean `true`. This checks the trusted
+  caller header and agreement on the passkey gate secret without a grant,
+  challenge or account lookup. It cannot verify available funds.
 - the public practice offer (`practiceOffer:offer`, the query the signed-out
   first-tip sheet calls) answers `none`: newcomers get no practice money.
   [Practice money](operations/practice-money.md#the-signed-out-offer) lists

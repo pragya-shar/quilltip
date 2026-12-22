@@ -8,7 +8,11 @@
 import { shortAddress } from '@/lib/payments/format'
 import { formatTokenAmount } from '@/lib/payments/money'
 import type { StepFailure } from './services'
-import { heldElsewhereWords } from './words'
+import {
+  APPROVED_NOT_SENT,
+  OTHER_REQUEST_ENDING,
+  heldElsewhereWords,
+} from './words'
 
 export type FailureAction =
   | 'try-again'
@@ -90,12 +94,23 @@ export function failureView(
       }
     case 'refused':
       return {
-        body: `${failure.message} Nothing was sent.`,
+        body: `${failure.message} ${failure.otherRequest ? OTHER_REQUEST_ENDING : 'No money was sent.'}`,
         action: failure.retry === false ? 'none' : 'try-again',
+      }
+    // Try again builds the request and reads the withdrawal again; the
+    // review that follows shows what is there now. A request the wallet
+    // had approved says so first: it is never the sentence for a wallet
+    // that was not asked.
+    case 'withdrawal-check':
+      return {
+        body: failure.approved
+          ? `${APPROVED_NOT_SENT} ${failure.message}`
+          : `${failure.message} Nothing was sent.`,
+        action: 'try-again',
       }
     case 'held-elsewhere':
       return {
-        body: `${heldElsewhereWords(failure.until, context.now ?? Date.now())} Nothing was sent.`,
+        body: `${heldElsewhereWords(failure.until, context.now ?? Date.now())} ${OTHER_REQUEST_ENDING}`,
         action: 'try-again',
         retryAt: failure.until,
       }

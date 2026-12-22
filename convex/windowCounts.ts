@@ -16,12 +16,24 @@
  * `windowCounts:otherContracts` is a second read, for the time between a
  * deploy and the first settler run after it.
  * `windowCounts:tabHistory` counts retained rows separately from daily traffic.
+ * `windowCounts:passkeyRows` says if any user has more than one passkey row.
  */
+import { fundingCounts } from './lib/sponsor/fundingQueue'
 import { ConvexError, v } from 'convex/values'
 import { internalQuery, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { contractOfSettlement } from './lib/chain/tabLedger'
-import { daySpent, utcDay } from './sponsorStore'
+import {
+  activeFunding,
+  carriedFee,
+  committedFee,
+  daySpent,
+  FUNDING_SLOTS,
+  utcDay,
+} from './sponsorStore'
+
+// Includes fee-only work and parked rows. No account or request identifiers.
+export const funding = internalQuery({ args: {}, handler: fundingCounts })
 
 /** Rows read per index range, plus one to tell a capped count. */
 export const LIMIT = 400
@@ -107,6 +119,29 @@ export const tabHistory = internalQuery({
   }),
 })
 
+/**
+ * The passkey rows, and the users with more than one of them. Read it before
+ * a release that expects one row for each user. `usersWithSeveral` is null
+ * when there are more than `LIMIT` rows: a number it returns is never too low.
+ */
+export const passkeyRows = internalQuery({
+  args: {},
+  returns: v.object({
+    rows: countResult,
+    usersWithSeveral: v.union(v.number(), v.null()),
+  }),
+  handler: async (ctx) => {
+    const found = await ctx.db.query('passkeyCredentials').take(LIMIT + 1)
+    const rows = counted(found)
+    const once = new Set<string>()
+    const several = new Set<string>()
+    for (const { userId } of found)
+      if (once.has(userId)) several.add(userId)
+      else once.add(userId)
+    return { rows, usersWithSeveral: rows.capped ? null : several.size }
+  },
+})
+
 async function readiness(ctx: QueryCtx, service: string) {
   const row = await ctx.db
     .query('signerReadiness')
@@ -130,6 +165,9 @@ export const read = internalQuery({
     const day = utcDay(now)
 
     const passkeyStages = {} as Record<(typeof STAGES)[number], Count>
+    // Spend only unused range capacity on older commitments. Even on a
+    // saturated day the existing document bound remains unchanged.
+    let spare = 0
     for (const stage of STAGES) {
       passkeyStages[stage] = counted(
         await ctx.db
@@ -137,16 +175,18 @@ export const read = internalQuery({
           .withIndex('by_deploy_stage', (q) => q.eq('account.stage', stage))
           .take(LIMIT + 1)
       )
+      if (!passkeyStages[stage].capped)
+        spare += LIMIT + 1 - passkeyStages[stage].count
     }
 
     // Today's sponsored requests. A `prepared` row keeps that status after it
     // expires; only one still in time can be sent, so the two are apart.
     const calls = {} as Record<(typeof CALL_STATUSES)[number], Count>
     let preparedExpired = 0
-    // What open requests may still cost, by the rule of the budget check
-    // (`dayCommitted`): live prepared, submitting and pending rows. Taken
-    // from the rows read here, so nothing is read twice; null when a range
-    // was capped and the total would be short.
+    // Today's maximum includes terminal unprovable fees on their original
+    // day and open commitments from prior days. Share the budget predicates
+    // and report null whenever the coverage is incomplete.
+    let unprovableFees: number | null = 0
     let committed: bigint | null = BigInt(0)
     for (const status of CALL_STATUSES) {
       const rows = await ctx.db
@@ -155,10 +195,16 @@ export const read = internalQuery({
           q.eq('day', day).eq('status', status)
         )
         .take(LIMIT + 1)
+      spare += LIMIT + 1 - rows.length
       const kept =
         status === 'prepared' ? rows.filter((r) => r.expiresAt > now) : rows
       if (status === 'prepared') preparedExpired = rows.length - kept.length
       calls[status] = counted(kept)
+      if (status === 'pending')
+        unprovableFees =
+          rows.length > LIMIT
+            ? null
+            : rows.filter((r) => r.funding?.feeState === 'unprovable').length
       if (
         status === 'prepared' ||
         status === 'submitting' ||
@@ -166,8 +212,14 @@ export const read = internalQuery({
       ) {
         if (rows.length > LIMIT) committed = null
         else if (committed !== null)
-          for (const r of kept) committed += BigInt(r.feeStroops)
+          for (const r of kept) committed += committedFee(r, now)
       }
+    }
+    if (committed !== null) {
+      const limit = Math.min(spare, FUNDING_SLOTS + 1)
+      const active = limit > 0 ? await activeFunding(ctx, now).take(limit) : []
+      if (active.length === limit) committed = null
+      else for (const row of active) committed += carriedFee(row, day, now)
     }
     const { spent } = await daySpent(ctx, day)
 
@@ -211,6 +263,7 @@ export const read = internalQuery({
       sponsor: {
         calls,
         preparedExpired,
+        unprovableFees,
         spentStroops: spent.toString(),
         committedStroops: committed === null ? null : committed.toString(),
         readiness: await readiness(ctx, 'sponsor'),

@@ -1372,6 +1372,70 @@ is given: the counts are unknown, not zero, and a second call fails in the same
 way. Leave settlement off. Count the rows of that table by the same rules in a
 private export of the deployment, or roll back ("Before a rollback").
 
+## Review a checked add
+
+Use the private Convex dashboard on the approved testnet deployment. Leave
+new adds switched off during rollout. Keep request IDs, transaction hashes
+and results out of public issues and logs.
+
+1. Read `windowCounts:funding` with `{}`. A parked check or one open for
+   15 minutes trips the hourly check until acknowledged. `open` includes
+   acknowledged checks. `parked` and `overdue` count outstanding alerts
+   and can overlap. A capped count is incomplete. Look for
+   `FUNDING_OVERDUE`, `FUNDING_SCOPE`, `FUNDING_EPOCH`, `FUNDING_OVERFLOW`,
+   `FUNDING_EVIDENCE`, `FUNDING_DAMAGED` and `FUNDING_CONFLICT` in the private logs.
+2. Run `sponsorStore:listFundingReviews` with
+   `{"list":"parked","cursor":null}`, then `{"list":"conflict","cursor":null}`.
+   Follow each returned cursor on its own list until `complete` is true,
+   even after an empty page. The first list continues from parked requests
+   to ordinary overdue checks. Parked conflicts appear once with both reasons.
+   The second finds the remaining conflicts, even on closed receipts.
+   Check `needsAttention` on each row to find the ones behind the alert.
+   Repeat both reads after changes. Zero overdue checks cannot clear a dispute.
+3. Run `sponsor:reviewFunding` with `{"requestId":"<request ID>"}`. This is
+   read-only. Check the preview against the original request and ledger.
+   `added` requires the indexed deposit and all reviewed effects.
+   `not-added` requires complete coverage through the approval deadline.
+   `resume-fee` returns the pending fee to the worker. Only the worker
+   can book a fee. A receipt may be complete while its fee is still open.
+4. For `checking`, leave the request with the worker. For `changed`, start
+   again at the lists. For `unproven`, investigate the missing evidence.
+   Stop if there is no plan. An `unproven` preview with an `acknowledged`
+   plan lets a person record that the outcome cannot be established.
+   Ordinary overdue checks require evidence that the node has lost the
+   original ledger range. A slow answer alone cannot justify acknowledgement.
+5. Only after a person approves that exact result, run the **same action**
+   with the same request ID and the entire returned `plan` object as
+   `approve`. It repeats the checks. `applied` records one decision in
+   that request’s `funding.history`, or in `fundingDamageHistory` only if
+   the entire funding object is missing. It never signs, sends or credits money.
+   Check the history, both lists and the counts again. If the reply was lost or says
+   `check-history`, inspect the history before doing anything else. The
+   eighth entry fills the history. Further reviews require investigation.
+
+An acknowledgement keeps any dispute and blocks a second add while the
+reader's outcome is open. The request stays listed for review. The worker
+keeps the fee reservation until it proves a charge. It then replaces the
+reservation with the actual cost once, on the original day, even for a
+failed transaction. Booking that cost alone does not raise an alert or
+decide the reader's outcome. A new conflict or park reason raises the alert
+again. Review new evidence on the same request.
+
+Before reading network evidence the worker and the review check the node's
+own testnet passphrase. A wrong, missing or failed answer stops that read.
+It proves nothing and does not park the request. A damaged or disputed
+record can be unprovable locally without a network call. Never substitute
+another network or ask for a second wallet approval to resolve uncertainty.
+Mainnet requires independent replay from a second source before any decision.
+
+After the first acknowledgement, a plain revert to an earlier version
+without review support is unsafe. Keep the schema for `funding.history`,
+`fundingDamageHistory`, their stored decisions and reasons, and
+`fundingParked: "evidence"`. Preserve the worker's hold on the reader's
+outcome. Convex refuses a push that omits stored history and can print
+whole rows on refusal. Use only
+`scripts/deploy/filtered.sh` for any such push.
+
 ## Testnet reset
 
 Detection: the ledger sequence dropped below the highest ledger recorded for

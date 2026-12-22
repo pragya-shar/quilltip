@@ -267,7 +267,24 @@ export function sponsorSecret(env: EnvLike = process.env): string {
 
 // ----- Balance calls -----
 
+// An absent switch leaves existing accounts on the original route. During
+// cutover and rollback, hold stops both routes. Lookups and evidence checks
+// must still understand either call, irrespective of today's switch.
+export function fundingMode(env: EnvLike = process.env) {
+  const mode = env.CHECKED_TAB_FUNDING?.trim()
+  if (mode === undefined || mode === 'false') return 'legacy'
+  return mode === 'true' ? 'checked' : 'hold'
+}
+
+export type FundingCheck = {
+  expectedUnlock: number
+  reference: string
+  lastValid: number
+}
+
 export type BalanceCallSpec = {
+  /** Present only on a reviewed, positive transfer. */
+  funding?: FundingCheck
   call: SponsoredCall
   tabContractId: string
   tokenContractId: string
@@ -294,6 +311,24 @@ export function checkSpec(spec: BalanceCallSpec): void {
     refuse('SPONSOR_READER_NOT_PASSKEY', 'Only a passkey account is sponsored.')
   }
   if (spec.amount < BigInt(0)) refuse('SPONSOR_INVALID', 'Invalid amount.')
+  const check = spec.funding
+  if (check) {
+    if (
+      spec.amount <= BigInt(0) ||
+      spec.keyId !== null ||
+      !Number.isInteger(check.expectedUnlock) ||
+      check.expectedUnlock < 0 ||
+      check.expectedUnlock > 0xffffffff ||
+      !Number.isInteger(check.lastValid) ||
+      check.lastValid <= 0 ||
+      check.lastValid > 0xffffffff ||
+      !/^[0-9a-f]{64}$/.test(check.reference) ||
+      parseInt(check.reference.slice(0, 8), 16) !== check.lastValid ||
+      /^0+$/.test(check.reference.slice(8)) ||
+      (spec.key && spec.key.spendLimit > spec.amount)
+    )
+      refuse('SPONSOR_INVALID', 'A deposit needs a matching funding review.')
+  }
   const needsKey = spec.call === 'open_session' || spec.call === 'register_key'
   if (needsKey !== (spec.key !== null)) {
     refuse('SPONSOR_INVALID', 'The device key does not fit this call.')
@@ -332,7 +367,7 @@ export function checkSpec(spec: BalanceCallSpec): void {
 /** The Tab invocation for a spec: the only way a sponsored call is built. */
 export function balanceCallArgs(spec: BalanceCallSpec): {
   contract: string
-  function: SponsoredCall
+  function: SponsoredCall | 'open_session_checked' | 'deposit_checked'
   args: xdr.ScVal[]
 } {
   checkSpec(spec)
@@ -363,6 +398,16 @@ export function balanceCallArgs(spec: BalanceCallSpec): {
     case 'revoke_key':
       args = [reader, u32(spec.keyId!)]
       break
+  }
+  if (spec.funding) {
+    const { expectedUnlock, reference, lastValid } = spec.funding
+    args.push(u32(expectedUnlock), bytes32(reference), u32(lastValid))
+    return {
+      contract: spec.tabContractId,
+      function:
+        spec.call === 'deposit' ? 'deposit_checked' : 'open_session_checked',
+      args,
+    }
   }
   return { contract: spec.tabContractId, function: spec.call, args }
 }

@@ -21,7 +21,7 @@
  * - Every file must be the file itself, with no symbolic link in its path.
  */
 import { Refusal } from './upgrade-v2/errors'
-import { STEPS, type StepName } from './upgrade-v2/expect'
+import { ALL_STEPS as STEPS, type StepName } from './upgrade-v2/expect'
 import { readInput, readJson } from './upgrade-v2/files'
 import { report } from './upgrade-v2/report'
 import { realDeps, runStep, type Deps } from './upgrade-v2/run'
@@ -30,13 +30,25 @@ const MAX_REQUESTS = 30
 
 export const USAGE = `Usage: bun scripts/contracts/upgrade-v2-testnet.ts --expect <file> [options]
 
-  --expect <file>     JSON file with the expected values
+  --expect <file>     JSON with expected values (v1, v2 "code-only", v3 "installed")
+                      v2 requires paused=true and only upload, extend, upgrade
+                      and rollback-code fees. Omit minter, minterFunding and otherKeys.
   --wasm <file>       The new contract Wasm
   --step <name>       Dry run of one step: ${STEPS.join(', ')}
+  --review <file>     Fresh independent journal and inventory review for v3 resume
+  --review-sha256 <hash>  Exact file digest from the independent reviewer, supplied separately
   --quiet <file>      JSON quiet statement to check with a dry run
   --max-requests <n>  Requests to the server at most; ${MAX_REQUESTS} when not given`
 
-const OPTIONS = ['expect', 'wasm', 'step', 'quiet', 'max-requests']
+const OPTIONS = [
+  'expect',
+  'wasm',
+  'step',
+  'quiet',
+  'review',
+  'review-sha256',
+  'max-requests',
+]
 
 function parseArgs(argv: string[]): Map<string, string> {
   const values = new Map<string, string>()
@@ -105,9 +117,16 @@ async function run(
   if (!STEPS.includes(step as StepName))
     throw new Error(`Unknown step.\n${USAGE}`)
   const quietPath = values.get('quiet')
+  const reviewPath = values.get('review')
   const result = await runStep({
     ...common,
     step: step as StepName,
+    ...(reviewPath
+      ? {
+          review: () => readInput(reviewPath, 'the resume review'),
+          reviewSha256: values.get('review-sha256'),
+        }
+      : {}),
     ...(quietPath
       ? { quiet: () => readJson(quietPath, 'the quiet statement') }
       : {}),
