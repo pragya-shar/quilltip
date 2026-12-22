@@ -276,6 +276,37 @@ describe('a smooth move is asked once, and checked once', () => {
     expect(y).toBe(1000)
   })
 
+  it('a key that scrolls stops the check; a key the page took (the line cursor) does not', () => {
+    underBar()
+    lose = true
+    keepInView(LINE)
+    const cursor = (event: Event) => event.preventDefault()
+    document.body.addEventListener('keydown', cursor)
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        cancelable: true,
+      })
+    )
+    document.body.removeEventListener('keydown', cursor)
+    // The cursor's next line, on the same line of the page: the same place.
+    keepInView(LINE)
+    expect(moves).toHaveLength(1)
+    vi.advanceTimersByTime(300)
+    expect(moves.at(-1)?.behavior).toBe('instant')
+    expect(placed()).toBe(barTop - 8)
+
+    lineAt = 1600
+    lose = true
+    keepInView(LINE)
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'PageDown', cancelable: true })
+    )
+    vi.advanceTimersByTime(1000)
+    expect(moves.at(-1)?.behavior).toBe('smooth')
+  })
+
   it('a line already clear at the check is not moved', () => {
     underBar()
     lose = true

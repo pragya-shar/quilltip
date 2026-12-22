@@ -221,10 +221,12 @@ function checkMove(span: PaintedSpan, from: number, to: number) {
   const passive = { passive: true, signal: off.signal }
   window.addEventListener('wheel', dropCheck, passive)
   window.addEventListener('touchmove', dropCheck, passive)
+  // A key the page took for itself (the line cursor's arrows) scrolls
+  // nothing: the cursor's next line is asked through here, as one move.
   window.addEventListener(
     'keydown',
     (event) => {
-      if (SCROLL_KEYS.has(event.key)) dropCheck()
+      if (SCROLL_KEYS.has(event.key) && !event.defaultPrevented) dropCheck()
     },
     { signal: off.signal }
   )
