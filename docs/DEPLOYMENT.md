@@ -255,6 +255,11 @@ needs no secret. It fails when:
   `tacit-salmon-216`, or does not name the head of `main` more than 30 minutes
   after that commit, or answers `tabReady: false` (tab tips cannot be
   offered; an unknown `null` passes);
+- `GET /api/health` reports `needsAttention: true` for a parked or overdue
+  testnet add. Check `windowCounts:funding` and follow
+  [Review a checked add](operations/chain-runbook.md#review-a-checked-add).
+  A failed or capped read can return `null`. Check the private lists even
+  after a passing run, since a closed receipt can still have a fee dispute.
 - once the site serves the head of `main`, `GET /api/practice/first` fails
   to return HTTP 200 with the JSON boolean `true`. This checks the trusted
   caller header and agreement on the passkey gate secret without a grant,

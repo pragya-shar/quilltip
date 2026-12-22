@@ -7,6 +7,9 @@ import type { Doc } from '../../_generated/dataModel'
 import {
   fundingAuthorization,
   fundingRead,
+  fundingDecision,
+  fundingParkReason,
+  sponsorTables,
   fundingReceipt,
 } from '../../schema/sponsor'
 
@@ -116,3 +119,71 @@ const fee = v.union(
 )
 
 export const fundingEvidence = v.union(v.null(), v.object({ execution, fee }))
+
+// The operator gets a plan. Only the internal read passes prepared entries.
+const requestId = v.string()
+const nullable = v.union(v.string(), v.null())
+
+export const listArgs = {
+  list: v.union(v.literal('parked'), v.literal('conflict')),
+  cursor: nullable,
+}
+export const listPage = v.object({
+  rows: v.array(
+    v.object({
+      requestId,
+      parked: v.union(fundingParkReason, v.null()),
+      conflict: v.boolean(),
+    })
+  ),
+  cursor: nullable,
+  complete: v.boolean(),
+})
+
+export const reviewPlan = v.object({
+  requestId,
+  reason: fundingParkReason,
+  decision: fundingDecision,
+  txHash: nullable,
+  state: v.string(),
+})
+export const reviewResult = v.union(
+  v.object({ status: v.literal('preview'), plan: reviewPlan }),
+  v.object({
+    status: v.union(
+      v.literal('applied'),
+      v.literal('changed'),
+      v.literal('check-history'),
+      v.literal('unproven')
+    ),
+  })
+)
+
+export const reviewInput = v.union(
+  v.null(),
+  v.object({
+    row: v.object({
+      ...sponsorTables.sponsoredCalls.validator.fields,
+      _id: v.id('sponsoredCalls'),
+      _creationTime: v.number(),
+    }),
+    version: v.string(),
+    deposits: v.union(
+      v.literal('hold'),
+      v.literal('overflow'),
+      v.array(
+        v.object({
+          txHash: v.string(),
+          ledger: v.number(),
+          eventId: v.string(),
+        })
+      )
+    ),
+  })
+)
+
+export const reviewArgs = {
+  requestId,
+  version: v.string(),
+  evidence: fundingEvidence,
+}

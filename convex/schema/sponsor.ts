@@ -27,6 +27,20 @@ export const fundingReceipt = v.object({
   cancellationEventId: v.union(v.string(), v.null()),
 })
 
+export const fundingParkReason = v.union(
+  v.literal('damaged'),
+  v.literal('overflow'),
+  v.literal('conflict'),
+  v.literal('epoch'),
+  v.literal('scope')
+)
+
+export const fundingDecision = v.union(
+  v.literal('added'),
+  v.literal('not-added'),
+  v.literal('resume-fee')
+)
+
 /**
  * The fee sponsor (`convex/sponsor.ts`): one row per sponsored call (a
  * balance call, an account deploy or an article's registration), and one fee
@@ -41,15 +55,7 @@ export const sponsorTables = {
     fundingOpen: v.optional(v.boolean()),
     fundingNextCheckAt: v.optional(v.number()),
     fundingAlertedAt: v.optional(v.number()),
-    fundingParked: v.optional(
-      v.union(
-        v.literal('damaged'),
-        v.literal('overflow'),
-        v.literal('conflict'),
-        v.literal('epoch'),
-        v.literal('scope')
-      )
-    ),
+    fundingParked: v.optional(fundingParkReason),
     // Unsigned requests expire. A dispatched envelope keeps its place
     // until its own fee check ends, even after the deposit is credited.
     fundingCommitUntil: v.optional(v.number()),
@@ -90,6 +96,16 @@ export const sponsorTables = {
         ),
         uncertain: v.optional(v.boolean()),
         conflict: v.optional(v.boolean()),
+        history: v.optional(
+          v.array(
+            v.object({
+              at: v.number(),
+              reason: fundingParkReason,
+              decision: fundingDecision,
+              txHash: v.union(v.string(), v.null()),
+            })
+          )
+        ),
         evidence: v.optional(
           v.object({
             first: fundingRead,
@@ -206,6 +222,7 @@ export const sponsorTables = {
     ])
     .index('by_reader_funding_amount', ['reader', 'fundingOpen', 'amount'])
     .index('by_funding_due', ['fundingNextCheckAt'])
+    .index('by_funding_review', ['fundingParked', 'funding.conflict'])
     .index('by_funding_tx', ['txHash'])
     .index('by_funding_commit', ['fundingCommitUntil'])
     .index('by_user_created', ['userId', 'createdAt'])

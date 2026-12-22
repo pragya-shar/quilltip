@@ -1372,6 +1372,42 @@ is given: the counts are unknown, not zero, and a second call fails in the same
 way. Leave settlement off. Count the rows of that table by the same rules in a
 private export of the deployment, or roll back ("Before a rollback").
 
+## Review a checked add
+
+Use the private Convex dashboard on the approved testnet deployment. Leave
+new adds switched off during rollout. Keep request IDs, transaction hashes
+and results out of public issues and logs.
+
+1. Read `windowCounts:funding` with `{}`. A parked check or one open for
+   15 minutes trips the hourly check. A capped count is incomplete. Look for
+   `FUNDING_OVERDUE`, `FUNDING_SCOPE`, `FUNDING_EPOCH`, `FUNDING_OVERFLOW`,
+   `FUNDING_DAMAGED` and `FUNDING_CONFLICT` in the private logs.
+2. Run `sponsorStore:listFundingReviews` with
+   `{"list":"parked","cursor":null}`, then `{"list":"conflict","cursor":null}`.
+   Follow each returned cursor on its own list until `complete` is true.
+   Parked conflicts appear once in the first list with both reasons.
+   The second finds the remaining conflicts, even on closed receipts.
+   Repeat both reads after changes. Zero overdue checks cannot clear a dispute.
+3. Run `sponsor:reviewFunding` with `{"requestId":"<request ID>"}`. This is
+   read-only. Check the preview against the original request and ledger.
+   `added` requires the indexed deposit and all reviewed effects.
+   `not-added` requires complete coverage through the approval deadline.
+   `resume-fee` returns the pending fee to the worker. Only the worker
+   can book a fee. A receipt may be complete while its fee is still open.
+4. Only after a person approves that exact result, run the **same action**
+   with the same request ID and the entire returned `plan` object as
+   `approve`. It reads the network again. `applied` records one decision in
+   that request’s `funding.history`. It never signs, sends or credits money.
+   Check the history, both lists and the counts again. If the reply was lost or says
+   `check-history`, inspect the history before doing anything else. The
+   eighth entry fills the history. Further reviews require investigation.
+
+Stop on `changed` or `unproven`. Missing history, a reset, damaged data or
+conflicting evidence requires investigation. Keep the original record and
+fee reservation. Never substitute another network or request a new approval
+to resolve an uncertain payment. Mainnet requires independent replay from
+a second source before any operator decision.
+
 ## Testnet reset
 
 Detection: the ledger sequence dropped below the highest ledger recorded for

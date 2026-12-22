@@ -48,7 +48,12 @@
 import { fundingAppliedOf } from './lib/chain/fundingApplied'
 import { createBackendRpcClient, withinMs } from './lib/chain/rpc'
 import { FUNDING_CHECK } from './lib/sponsor/fundingQueue'
-import { claimed } from './lib/sponsor/fundingCheckArgs'
+import {
+  claimed,
+  reviewPlan,
+  reviewResult,
+} from './lib/sponsor/fundingCheckArgs'
+import { asAdd, type Add } from './lib/sponsor/fundingStore'
 import { readAdd } from './lib/sponsor/fundingRun'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import {
@@ -63,7 +68,7 @@ import {
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import { createHash, randomBytes } from 'node:crypto'
-import { ConvexError, v } from 'convex/values'
+import { ConvexError, v, type Infer } from 'convex/values'
 import { internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
@@ -1042,6 +1047,92 @@ export const reconcile = internalAction({
   },
 })
 
+// The operator and scheduled checks have the same read budget and use
+// only the server's testnet endpoint. No signer is loaded here.
+async function fundingRead(
+  row: Add,
+  deadline: number,
+  window: Parameters<typeof readAdd>[1]['window']
+) {
+  const { rpcTimeout, reads } = FUNDING_CHECK
+  let left = reads
+  const bounded = <T>(call: () => Promise<T>) => {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0 || left-- <= 0) throw new Error('Funding check ended')
+    return withinMs(call(), Math.min(rpcTimeout, remaining), 'funding')
+  }
+  const chain = readChainEnv()
+  if (
+    chain.network !== row.funding.network ||
+    chain.chainEpoch !== row.funding.chainEpoch
+  )
+    return null
+  const net = server(chain.rpcUrl, rpcTimeout)
+  const events = createBackendRpcClient()
+  return withinMs(
+    readAdd(row, {
+      events: {
+        getEvents: (params) => bounded(() => events.getEvents(params)),
+      },
+      server: {
+        getTransaction: (hash) => bounded(() => net.getTransaction(hash)),
+      },
+      decode: fundingAppliedOf,
+      window,
+    }),
+    Math.max(0, deadline - Date.now()),
+    'funding'
+  )
+}
+
+// Omit approve for a read-only preview. On approval re-read both the
+// network and the local effects. Never accept evidence from the operator.
+export const reviewFunding = internalAction({
+  args: { requestId: v.string(), approve: v.optional(reviewPlan) },
+  returns: reviewResult,
+  handler: async (
+    ctx,
+    { requestId, approve }
+  ): Promise<Infer<typeof reviewResult>> => {
+    const store = internal.sponsorStore
+    const unproven = { status: 'unproven' } as const
+    let applying = false
+    if (approve && requestId !== approve.requestId) return { status: 'changed' }
+    try {
+      const input = await ctx.runQuery(store.fundingReviewInput, { requestId })
+      if (!input) return approve ? { status: 'changed' } : unproven
+      const row = asAdd(input.row)
+      const deadline = Date.now() + FUNDING_CHECK.duration
+      // Force a fresh execution read even when we already have a candidate.
+      // The database comparison keeps the original candidate immutable.
+      const evidence = await fundingRead(
+        {
+          ...row,
+          fundingParked: undefined,
+          funding: { ...row.funding, execution: undefined },
+        },
+        deadline,
+        async () => input.deposits
+      )
+      if (!evidence || Date.now() >= deadline) return unproven
+      const args = { requestId, version: input.version, evidence }
+      if (!approve) {
+        const plan = await ctx.runQuery(store.previewFundingReview, args)
+        return plan ? { status: 'preview', plan } : unproven
+      }
+      applying = true
+      const applied = await ctx.runMutation(store.applyFundingReview, {
+        ...args,
+        approve,
+      })
+      return { status: applied ? 'applied' : 'changed' }
+    } catch {
+      // A lost reply may follow a committed write. Inspect the same request.
+      return applying ? { status: 'check-history' } : unproven
+    }
+  },
+})
+
 // A cancelled or killed action leaves only the two-minute claim. Even a
 // late RPC answer cannot submit evidence once the claim's read time ends.
 export const checkFunding = internalAction({
@@ -1052,39 +1143,13 @@ export const checkFunding = internalAction({
     })
     if (!row) return
     const key = claimed(row)
-    const { duration, claim, rpcTimeout, reads } = FUNDING_CHECK
-    const deadline = key.next - claim + duration
-    let left = reads
-    const bounded = <T>(call: () => Promise<T>) => {
-      const remaining = deadline - Date.now()
-      if (remaining <= 0 || left-- <= 0) throw new Error('Funding check ended')
-      return withinMs(call(), Math.min(rpcTimeout, remaining), 'funding')
-    }
+    const deadline = key.next - FUNDING_CHECK.claim + FUNDING_CHECK.duration
     let evidence: Awaited<ReturnType<typeof readAdd>> | null = null
     try {
-      const chain = readChainEnv()
-      if (
-        chain.network !== row.funding.network ||
-        chain.chainEpoch !== row.funding.chainEpoch
+      evidence = await fundingRead(row, deadline, () =>
+        ctx.runQuery(internal.sponsorStore.checkFundingWindow, { key })
       )
-        return
-      const net = server(chain.rpcUrl, rpcTimeout)
-      const events = createBackendRpcClient()
-      evidence = await withinMs(
-        readAdd(row, {
-          events: {
-            getEvents: (params) => bounded(() => events.getEvents(params)),
-          },
-          server: {
-            getTransaction: (hash) => bounded(() => net.getTransaction(hash)),
-          },
-          decode: fundingAppliedOf,
-          window: () =>
-            ctx.runQuery(internal.sponsorStore.checkFundingWindow, { key }),
-        }),
-        Math.max(0, deadline - Date.now()),
-        'funding'
-      )
+      if (!evidence) return
     } catch {
       // Keep the request and its full fee reservation. Retry at the same
       // interval as a valid answer that could not decide either outcome.

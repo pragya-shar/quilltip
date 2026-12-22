@@ -83,10 +83,28 @@ export async function fundingWindow(ctx: QueryCtx, row: Add) {
   return deposits
 }
 
+export function clearFundingWindow(
+  scan: Awaited<ReturnType<typeof fundingWindow>> | null,
+  execution: ExecutionEvidence
+) {
+  return (
+    execution.kind === 'absent' &&
+    Array.isArray(scan) &&
+    scan.every((e) =>
+      execution.unrelated?.some(
+        (other) =>
+          other.txHash === e.txHash &&
+          other.ledger === e.ledger &&
+          other.eventId === e.eventId
+      )
+    )
+  )
+}
+
 // Keep only bounded references. checkedAt comes from the start of the RPC
 // read, never from this mutation, so a retried write is not another read.
-// Repeated observations can hold work for review. An operator decision
-// requires replay from another source.
+// Repeated observations can hold work for review. The testnet operator
+// cannot dismiss a contradiction or replace its evidence.
 function observe(f: Add['funding'], read: FundingRead) {
   const { checkedAt, txHash, eventId, otherTxHash, otherEventId } = read
   const hash = /^[0-9a-f]{64}$/
@@ -146,7 +164,7 @@ export async function endFeeReview(ctx: MutationCtx, reviewed: Add) {
   return true
 }
 
-async function applied(ctx: QueryCtx, row: Add, decode: DecodeReceipt) {
+export async function applied(ctx: QueryCtx, row: Add, decode: DecodeReceipt) {
   const f = row.funding
   const expected = f.receipt
   if (!f.execution || !expected) return false
@@ -316,17 +334,7 @@ export async function reconcile(
     row.fundingOpen && inScope && execution.kind === 'absent' && !winner
       ? await fundingWindow(ctx, row)
       : null
-  const clear =
-    execution.kind === 'absent' &&
-    Array.isArray(scan) &&
-    scan.every((e) =>
-      execution.unrelated?.some(
-        (other) =>
-          other.txHash === e.txHash &&
-          other.ledger === e.ledger &&
-          other.eventId === e.eventId
-      )
-    )
+  const clear = clearFundingWindow(scan, execution)
   if (
     sent &&
     clear &&

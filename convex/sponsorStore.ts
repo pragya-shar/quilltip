@@ -27,7 +27,21 @@ import {
   checkWindow,
   finishCheck,
 } from './lib/sponsor/fundingWorker'
-import { claimKey, fundingEvidence } from './lib/sponsor/fundingCheckArgs'
+import {
+  applyReview,
+  listReviews,
+  previewReview,
+  readReview,
+} from './lib/sponsor/fundingReview'
+import {
+  claimKey,
+  fundingEvidence,
+  listArgs,
+  listPage,
+  reviewArgs,
+  reviewInput,
+  reviewPlan,
+} from './lib/sponsor/fundingCheckArgs'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { storedSponsoredKey } from './lib/sponsor/run'
 import { StrKey } from '@stellar/stellar-sdk'
@@ -1126,4 +1140,28 @@ export const checkFundingWindow = internalQuery({
 export const finishFunding = internalMutation({
   args: { key: claimKey, evidence: fundingEvidence },
   handler: finishCheck,
+})
+
+export const listFundingReviews = internalQuery({
+  args: listArgs,
+  returns: listPage,
+  handler: listReviews,
+})
+
+export const fundingReviewInput = internalQuery({
+  args: { requestId: v.string() },
+  returns: reviewInput,
+  handler: readReview,
+})
+
+export const previewFundingReview = internalQuery({
+  args: reviewArgs,
+  returns: v.union(reviewPlan, v.null()),
+  handler: previewReview,
+})
+
+export const applyFundingReview = internalMutation({
+  args: { ...reviewArgs, approve: reviewPlan },
+  returns: v.boolean(),
+  handler: applyReview,
 })
