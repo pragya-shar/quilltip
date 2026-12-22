@@ -243,11 +243,25 @@ const barButton = (page: Page) =>
 /** The receipt in the bar, and the one row it is put away as. */
 const receiptIn = (page: Page) => page.locator('.qt-read__dock .qt-receipt')
 const tippedRow = (page: Page) => page.locator('.qt-read__dock .qt-tipped')
+/**
+ * Waits until nothing in `target` is moving. An animation that is cancelled
+ * has ended too, and another can follow it, so it looks again until none is
+ * left.
+ */
+async function animationsDone(target: Locator) {
+  await target.evaluate(async (el) => {
+    for (;;) {
+      const moving = el
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation.playState !== 'finished')
+      if (moving.length === 0) return
+      await Promise.allSettled(moving.map((animation) => animation.finished))
+    }
+  })
+}
 /** The receipt has risen, and the page has made its room. */
 async function receiptAtRest(page: Page) {
-  await receiptIn(page).evaluate((el) =>
-    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-  )
+  await animationsDone(receiptIn(page))
   await settled(page)
 }
 /** The browser's own text size, from before the first paint. */
@@ -912,9 +926,7 @@ test.describe('Follow on the receipt', () => {
   const toastCovers = async (page: Page) => {
     const toast = page.locator('.qt-toast')
     await expect(toast).toBeVisible()
-    await toast.evaluate((el) =>
-      Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-    )
+    await animationsDone(toast)
     return page.evaluate(() => {
       const toast = document.querySelector('.qt-toast')!.getBoundingClientRect()
       const under = [
@@ -1353,9 +1365,7 @@ for (const [font, wideFont] of FONTS)
     if (wideFont) await setInAWideFont(page)
     for (const view of SHEET_HEAD_VIEWS) {
       await showSheetHeadView(page, view)
-      await sheet.evaluate((el) =>
-        Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
-      )
+      await animationsDone(sheet)
       expect
         .soft(
           await sheetHeadFaults(sheet),
@@ -4471,14 +4481,84 @@ test('back from sign-in, the line is chosen again where the reader left it', asy
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
   )
-  await settled(page)
-  // The line comes back; the reader's saved place does not move the page.
-  expect(
-    Math.abs((await lineTop()) - before.top),
-    `y ${before.y}`
-  ).toBeLessThanOrEqual(2)
+  // The line comes back to where it was. Its place is set a few frames after
+  // its mark, so a page that stands still for a moment can still be on its
+  // way: wait for the place itself.
+  const moved = async () => Math.abs((await lineTop()) - before.top)
+  await expect.poll(moved, { message: `y ${before.y}` }).toBeLessThanOrEqual(2)
+  // And it stays: the reader's saved place does not move the page.
+  await scrollQuiet(page)
+  expect(await moved(), `y ${before.y}`).toBeLessThanOrEqual(2)
   expect((await server(page)).requests).toBe(0)
 })
+
+for (const scrolled of [false, true])
+  test(`back from sign-in, a late reading font ${scrolled ? 'does not take back a reader who has scrolled' : 'leaves the line where the reader left it'}`, async ({
+    page,
+  }) => {
+    test.skip(
+      !touch(page),
+      'On a wide page this text breaks alike in both fonts'
+    )
+    await open(page, '&pay=signed-out&offer=high')
+    await tapLine(page, 'person next to')
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.gate
+    )
+    await placeHeld(page)
+    const line = () =>
+      page.evaluate(() => ({
+        top: document
+          .querySelector('mark.qt-mark[data-state="chosen"]')!
+          .getBoundingClientRect().top,
+        text: document.getElementById('read-body')!.getBoundingClientRect()
+          .height,
+      }))
+    const before = await line()
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('link', { name: 'Tip this line $1', exact: true })
+    )
+    await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+    await signedIn(page)
+    // On the return the fonts wait, and the text takes them whenever they
+    // come, so that they always come after the line has been placed.
+    let send = () => {}
+    const held = new Promise<void>((resolve) => (send = resolve))
+    await page.route('**/fonts/**', async (route) => {
+      await held
+      await route.continue()
+    })
+    await page.route('**/*.css', async (route) => {
+      const response = await route.fetch()
+      const css = await response.text()
+      await route.fulfill({
+        response,
+        body: css.replaceAll('font-display: optional', 'font-display: swap'),
+      })
+    })
+    await page.goto(`${ARTICLE_PATH}?run=${run}`, { waitUntil: 'commit' })
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.gate
+    )
+    const moved = async () => Math.abs((await line()).top - before.top)
+    await expect.poll(moved).toBeLessThanOrEqual(2)
+    if (scrolled) {
+      await page.keyboard.press('PageDown')
+      await scrollQuiet(page)
+      expect(await moved()).toBeGreaterThan(200)
+    }
+    const early = await line()
+    // The fonts come, and the text breaks into other lines.
+    send()
+    await expect.poll(async () => (await line()).text).not.toBe(early.text)
+    if (!scrolled) await expect.poll(moved).toBeLessThanOrEqual(2)
+    await scrollQuiet(page)
+    if (scrolled) expect(await moved()).toBeGreaterThan(200)
+    else expect(await moved()).toBeLessThanOrEqual(2)
+  })
 
 test('back from sign-in, a reader who scrolled before the lines arrived stays where they are', async ({
   page,
