@@ -5386,7 +5386,7 @@ test.describe('thanks that come late', () => {
           document.documentElement.style.fontSize = `${scale}%`
         })
       }, scale)
-      await page.goto('/pocket?scenario=ready&role=writer&thanks=fail')
+      await page.goto('/pocket?scenario=ready&role=writer&thanks=slow-fail')
       await press(received(page).getByRole('button', { name: /^A reader/ }))
       const receipt = page.getByRole('dialog', { name: 'Receipt' })
       await settled(page)
@@ -5400,6 +5400,8 @@ test.describe('thanks that come late', () => {
           el.scrollHeight - el.clientHeight,
         ])
       ).toEqual([0, 0])
+      // It fails only now, so that a slow machine still sees "Thanked".
+      await server(page, 'answerThanks')
       const toast = receipt.locator('.qt-toast')
       await expect(toast).toBeVisible()
       await settled(page)

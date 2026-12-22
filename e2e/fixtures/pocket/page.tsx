@@ -87,8 +87,9 @@ import { holdReceipts } from './convex-react'
 //               (said, once `answerThanksRead()` is called), error (the
 //               read failed), or a refusal of the tap: fail, or a code of
 //               `thanks.say`. `thanksSaid` is what was sent; ?thanks=slow
-//               holds the tap until `answerThanks()`. `thankNow(id)`: the
-//               writer of a tip sent thanks it now.
+//               holds the tap until `answerThanks()`, and slow-fail fails
+//               it then. `thankNow(id)`: the writer of a tip sent thanks
+//               it now.
 //               ./convex-react answers for the server.
 //   ?receipt=held  a receipt's own read of its thanks has no answer until
 //               `answerThanksRead()`; the lists' reads have theirs

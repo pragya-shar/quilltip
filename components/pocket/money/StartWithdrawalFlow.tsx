@@ -77,6 +77,8 @@ type Step =
   | { at: 'elsewhere' }
   | {
       at: 'sending'
+      /** The wallet it comes from: only that wallet's balance ends it. */
+      address: string
       hash: string | null
       /** The network's own answer for this request; Started also waits for
        * the balance read back to show the withdrawal. */
@@ -84,7 +86,7 @@ type Step =
       slow: boolean
     }
   /** Confirmed, and the balance read back is being withdrawn. */
-  | { at: 'done' }
+  | { at: 'done'; address: string }
   | { at: 'problem'; view: FailureView }
 
 /** Steps that wait on the reader, where the balance read decides first. */
@@ -234,8 +236,14 @@ export function StartWithdrawalFlow({
   useEffect(() => {
     if (step.at !== 'checking') return
     const earlier = sentWithdrawal(address, services.now(), undefined, START)
-    if (earlier) {
-      setStep({ at: 'sending', hash: earlier.hash, polled: null, slow: false })
+    if (earlier && address) {
+      setStep({
+        at: 'sending',
+        address,
+        hash: earlier.hash,
+        polled: null,
+        slow: false,
+      })
       follow(earlier.hash, earlier.maxTime)
       return
     }
@@ -252,7 +260,13 @@ export function StartWithdrawalFlow({
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent.
           if (!isCurrent(n)) return services.drop(signed)
-          setStep({ at: 'sending', hash: null, polled: null, slow: false })
+          setStep({
+            at: 'sending',
+            address,
+            hash: null,
+            polled: null,
+            slow: false,
+          })
           // Noted before it is sent (lib/pocket/balanceWithdraw.ts).
           const hash = await sendNotedWithdrawal({
             kind: START,
@@ -287,12 +301,14 @@ export function StartWithdrawalFlow({
   )
 
   // Started: this request confirmed by the network, and the balance read
-  // back being withdrawn. The poll alone is not enough.
+  // back being withdrawn. The poll alone is not enough, and neither is the
+  // balance of another wallet, which the account can confirm meanwhile on
+  // another device.
   useEffect(() => {
     if (step.at !== 'sending' || step.polled !== 'SUCCESS' || !reading) return
-    if (reading.status !== 'closing') return
+    if (reading.address !== step.address || reading.status !== 'closing') return
     if (step.hash) clearSentWithdrawal(step.hash)
-    setStep({ at: 'done' })
+    setStep({ at: 'done', address: step.address })
   }, [step, reading])
 
   // Timed from the send, as the withdrawal's: past it, a confirmation whose
@@ -423,9 +439,10 @@ export function StartWithdrawalFlow({
     </Button>
   )
   // The day it unlocks, from the server's read (S2's words): never from
-  // the review.
+  // the review, and once started, only from the same wallet's balance.
   const unlockWords =
-    reading?.status === 'closing'
+    reading?.status === 'closing' &&
+    (step.at !== 'done' || reading.address === step.address)
       ? (() => {
           const unlock = withdrawUnlock({
             unlockLedger: reading.withdrawUnlockLedger ?? null,
