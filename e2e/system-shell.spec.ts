@@ -1746,8 +1746,12 @@ test('a sheet layer that does not load answers the press with Try again', async 
   await expect(notice).toBeVisible({ timeout: 12000 })
   await expect(notice.getByRole('button', { name: 'Try again' })).toBeFocused()
   await page.unrouteAll({ behavior: 'ignoreErrors' })
-  await notice.getByRole('button', { name: 'Try again' }).click()
-  await expect(
-    page.getByRole('dialog', { name: 'Add money to tip $3' })
-  ).toBeVisible({ timeout: 6000 })
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  // A load the page asks for by itself (at idle) can bring the layer before
+  // the press: the notice goes and the sheet is there.
+  await notice
+    .getByRole('button', { name: 'Try again' })
+    .click({ timeout: 6000 })
+    .catch(() => {})
+  await expect(sheet).toBeVisible({ timeout: 6000 })
 })

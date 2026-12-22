@@ -3537,8 +3537,13 @@ test('by keyboard: the arrows move between sentences, Enter chooses, Escape lets
   test.skip(touch(page), 'Keyboard on the desktop projects')
   await open(page)
   await page.locator('#read-body').focus()
-  await page.keyboard.press('ArrowDown')
   const cursor = page.locator('mark.qt-read__cursor')
+  // The code that reads the keys comes after the page: a key before it only
+  // scrolls.
+  await expect(async () => {
+    await page.keyboard.press('ArrowDown')
+    await expect(cursor).toBeVisible({ timeout: 1000 })
+  }).toPass()
   await expect(cursor).toHaveText(LINES.opening)
   await page.keyboard.press('ArrowDown')
   await expect(cursor).toHaveText(LINES.green)
