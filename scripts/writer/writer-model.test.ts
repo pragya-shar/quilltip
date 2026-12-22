@@ -38,8 +38,32 @@ describe('what the writer typed', () => {
       firstName: 'Noor',
       bio: null,
       avatar: null,
+      avatarShown: null,
       href: '/noor',
     })
+  })
+
+  it('draws the small copy of the photo where there is one, and keeps the photo for the preview', () => {
+    const storageOrigin = 'https://quiet-otter-123.convex.cloud'
+    const stored = (id: string) => `${storageOrigin}/api/storage/${id}`
+    const read = {
+      userId: USER,
+      username: 'noor',
+      name: 'Noor Qasim',
+      bio: null,
+      avatar: stored('photo'),
+      payTo: null,
+    }
+    const drawn = (avatarSmall?: string | null) => {
+      const page = toWriterPage({ ...read, avatarSmall }, { storageOrigin })
+      expect(page.avatar).toBe(stored('photo'))
+      return page.avatarShown
+    }
+    expect(drawn(stored('small'))).toBe(stored('small'))
+    expect(drawn(null)).toBe(stored('photo'))
+    // A backend from before the copies sends no field.
+    expect(drawn()).toBe(stored('photo'))
+    expect(drawn('https://elsewhere.example/a.png')).toBe(stored('photo'))
   })
 })
 

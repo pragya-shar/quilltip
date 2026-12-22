@@ -635,14 +635,91 @@ describe('the sign-in entry', () => {
     expect(signIn).toHaveBeenCalledTimes(1)
   })
 
-  it('a passkey sign-in on a page that holds an account is still refused before it is sent', async () => {
-    const { gate } = await client()
+  it('a passkey confirmation on a page holding X: same account takes the new session in place with no reload', async () => {
+    const { gate, swaps } = await client()
     await signedIn(gate, 'x|s1')
+    const signIn = signingInAs('x|s2')
+    await expect(
+      move.enter(gate, signIn, 'passkey', { flow: 'signIn' })
+    ).resolves.toEqual({ signingIn: true })
+    expect(signIn).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(gate.handed).toBe(token('x|s2')))
+    expect(swaps).toEqual([])
+    expect(gate.retired).toBeUndefined()
+    expect(reloads).not.toHaveBeenCalled()
+  })
+
+  it('a passkey confirmation on a page holding X answered as Y: retired, closed, reloads once, and nothing goes on', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const socket = sockets[0]!
+    const before = socket.frames.length
     const signIn = signingInAs('y|s9')
     await expect(
       move.enter(gate, signIn, 'passkey', { flow: 'signIn' })
     ).rejects.toThrow('moved')
-    expect(signIn).not.toHaveBeenCalled()
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(closed(gate)).toBe(true)
+    expect(swaps).toHaveLength(1)
+    expect(swaps[0]!.retired).toBe(true)
+    expect(gate.handed).toBe(token('x|s1'))
+    expect(socket.frames.slice(before)).toEqual([])
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a passkey confirmation on a page holding X whose answer names no account: retired and reloads once', async () => {
+    const { gate, swaps } = await client()
+    await signedIn(gate, 'x|s1')
+    const signIn = vi.fn(async () => {
+      localStorage.setItem(KEY, 'not-a-token')
+      return { signingIn: true }
+    })
+    await expect(
+      move.enter(gate, signIn, 'passkey', { flow: 'signIn' })
+    ).rejects.toThrow('moved')
+    expect(closed(gate)).toBe(true)
+    expect(swaps[0]!.retired).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a passkey sign-in on a page holding X is refused before sending when storage moved, on a retired page, or on /signin', async () => {
+    // Another tab stored Y (not heard yet): refused before send, Y stays.
+    {
+      const { gate } = await client()
+      await signedIn(gate, 'x|s1')
+      localStorage.setItem(KEY, token('y|s9'))
+      const signIn = signingInAs('x|s2')
+      await expect(
+        move.enter(gate, signIn, 'passkey', { flow: 'signIn' })
+      ).rejects.toThrow('moved')
+      expect(signIn).not.toHaveBeenCalled()
+      expect(localStorage.getItem(KEY)).toBe(token('y|s9'))
+    }
+    // Retired page: refused before send.
+    {
+      const { gate } = await client()
+      await signedIn(gate, 'x|s1')
+      gate.retired = true
+      const signIn = signingInAs('x|s2')
+      await expect(
+        move.enter(gate, signIn, 'passkey', { flow: 'signIn' })
+      ).rejects.toThrow('moved')
+      expect(signIn).not.toHaveBeenCalled()
+    }
+    // /signin page holding X: refused before send, loads its target.
+    {
+      window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+      const { gate } = await client()
+      await signedIn(gate, 'x|s1')
+      const signIn = signingInAs('x|s2')
+      await expect(
+        move.enter(gate, signIn, 'passkey', { flow: 'signIn' })
+      ).rejects.toThrow('moved')
+      expect(signIn).not.toHaveBeenCalled()
+      expect(String(assigns.mock.calls.at(-1)?.[0])).toBe(
+        `${window.location.origin}/write`
+      )
+    }
   })
 
   it('asking for a reset code starts no session: it goes straight through', async () => {

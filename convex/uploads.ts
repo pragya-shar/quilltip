@@ -10,7 +10,9 @@ import { PROFILE_AVATAR_MAX_LENGTH } from '../lib/profile/profileRules'
 
 import type { Id } from './_generated/dataModel'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from './lib/imageUpload'
+import { dropPhotoCopy } from './lib/photoCopy'
 import {
+  deleteOldPhoto,
   syncArticleUploadReferences,
   syncAvatarUploadReference,
 } from './lib/uploadReferences'
@@ -228,11 +230,14 @@ export const updateUserAvatar = mutation({
       createdAt: now,
     })
 
+    // The small copy was made from the photo this one replaces.
+    await dropPhotoCopy(ctx, userId)
     // Update user profile
     await ctx.db.patch(userId, {
       avatar: avatarUrl || undefined,
       updatedAt: now,
     })
+    await deleteOldPhoto(ctx, userId, user.avatar)
 
     return {
       avatarUrl,
