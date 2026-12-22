@@ -1187,6 +1187,25 @@ const brokenOrWide = (root: Locator) =>
     return bad
   })
 
+/** The large amounts that run past their own section of the balance. The page
+ * has a margin beside it, so its edge does not tell. */
+const pastTheirSection = (root: Locator) =>
+  root.evaluate((el) =>
+    [
+      ...el.querySelectorAll(
+        '.qt-money__digits, .qt-pocket__token-figure, .qt-pocket__withdraw-words'
+      ),
+    ].flatMap((amount) => {
+      const section = amount.closest('.qt-pocket__spend, .qt-pocket__earn')
+      return section &&
+        amount.checkVisibility() &&
+        amount.getBoundingClientRect().right >
+          section.getBoundingClientRect().right + 0.5
+        ? [amount.textContent]
+        : []
+    })
+  )
+
 for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} every word and amount of the balance page stays whole at 320 and 375`, async ({
     page,
@@ -1218,8 +1237,8 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       // An amount in XLM: what is ready to tip, and what is ready to withdraw.
       'no-price',
       'ready&role=writer&withdraw=long&ready=1199484795',
-      // Earnings with five places after the point.
-      'ready&role=writer&cents=25',
+      // Earnings with five places after the point, here and on their way.
+      'ready&role=writer&cents=25&on-its-way=24.375',
     ]) {
       await page.setViewportSize({ width: 320, height: 844 })
       await page.goto(`/pocket?scenario=${scenario}`)
@@ -1229,9 +1248,9 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       for (const width of [320, 375]) {
         await page.setViewportSize({ width, height: 844 })
         await settled(page)
-        expect
-          .soft(await unreadableWords(root), `${scenario} at ${width}`)
-          .toEqual([])
+        const at = `${scenario} at ${width}`
+        expect.soft(await unreadableWords(root), at).toEqual([])
+        expect.soft(await pastTheirSection(root), at).toEqual([])
       }
     }
   })
