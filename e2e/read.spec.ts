@@ -264,6 +264,14 @@ async function receiptAtRest(page: Page) {
   await animationsDone(receiptIn(page))
   await settled(page)
 }
+/** How far the receipt's foot is from the bar's, in px. */
+const receiptOffFoot = (page: Page) =>
+  receiptIn(page).evaluate((el) =>
+    Math.abs(
+      el.getBoundingClientRect().bottom -
+        el.closest('.qt-read__dock')!.getBoundingClientRect().bottom
+    )
+  )
 /** The browser's own text size, from before the first paint. */
 const textSize = (page: Page, scale: number) =>
   page.addInitScript((scale) => {
@@ -625,6 +633,41 @@ test('a tip on a line is sent once, keeps the line in view, and its receipt rise
     LINES.gate,
     LINES.quote,
   ])
+})
+
+test('Tab while the receipt is still rising takes its first button, and the page stays where it was', async ({
+  page,
+}) => {
+  await open(page)
+  // A rise slow enough to press Tab in, as a busy phone draws it.
+  await page.addStyleTag({
+    content: ':root { --qt-dur-sheet: 20s !important; }',
+  })
+  await tapLine(page, 'person next to')
+  await press(page, tipButton(page))
+  const receipt = receiptIn(page)
+  await expect(receipt.getByRole('heading')).toBeFocused()
+  await settled(page)
+  const stood = await page.evaluate(() => Math.round(scrollY))
+  const share = receipt.getByRole('button', { name: 'Share this line' })
+  expect(
+    await share.evaluate(
+      (el) => el.getBoundingClientRect().bottom > window.innerHeight
+    ),
+    'the button is still below the screen'
+  ).toBe(true)
+  for (const button of [
+    share,
+    receipt.getByRole('button', { name: /Follow Tomás/ }),
+  ]) {
+    await page.keyboard.press(tabKey(page))
+    await expect(button).toBeFocused()
+    await settled(page)
+    expect(await page.evaluate(() => Math.round(scrollY))).toBe(stood)
+    // The receipt took its place at once: the button is seen whole.
+    expect(await receiptOffFoot(page)).toBeLessThan(1)
+    await expect(button).toBeInViewport({ ratio: 1 })
+  }
 })
 
 test('the amounts stand in the bar: one tap chooses, none sends, and the press sends the one shown', async ({

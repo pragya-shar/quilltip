@@ -109,7 +109,12 @@ export function DockReceipt({
     addEventListener(
       'keydown',
       (event) => {
-        if (event.key === 'Escape' && !event.defaultPrevented) away()
+        // Focus is about to move, and the browser scrolls the page to a
+        // control where it is drawn: until the rise ends, that is below the
+        // screen. The receipt takes its place now.
+        if (event.key === 'Tab')
+          box.current?.style.setProperty('animation', 'none')
+        else if (event.key === 'Escape' && !event.defaultPrevented) away()
         else if (SCROLL_KEYS.has(event.key)) takeOver(event)
       },
       options
