@@ -6,6 +6,7 @@
  * a failed grant gives its budget back, a sent or hashed one never fails
  * without the network's answer. The sign-in gate of the actions too.
  */
+import { bindFixtureSession } from './fixtures/passkeySession'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
@@ -14,6 +15,7 @@ import { createHash } from 'node:crypto'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import { gateFor } from '../../lib/passkey/routeGate'
 import { renewalMessage } from '../../lib/balance/renewal'
 import { matchPracticeGrant } from '../../convex/lib/chain/practiceMatch'
 import { readChainEnv } from '../../convex/lib/chain/env'
@@ -111,6 +113,7 @@ async function passkeySession(
         .filter((q) => q.eq(q.field('userId'), userId))
         .first()
       if (credential) await ctx.db.patch(credential._id, { lastUsedAt: made })
+      await bindFixtureSession(ctx, sessionId)
       return sessionId
     })
   } finally {
@@ -340,6 +343,302 @@ async function started(
 
 const given = (t: T) =>
   t.run(async (ctx) => (await ctx.db.query('practiceDays').collect())[0])
+
+describe('first grant connection budget', () => {
+  const secret = 'fixture secret for the first grant only'
+  const proof = (
+    ip = '192.0.2.1',
+    purpose: 'practice-first' | 'passkey' | 'practice-check' = 'practice-first'
+  ) =>
+    gateFor(
+      new Request('https://example.test/api/practice/first', {
+        headers: { 'x-vercel-forwarded-for': ip },
+      }),
+      purpose,
+      { VERCEL: '1', PASSKEY_GATE_SECRET: secret }
+    )
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    vi.stubEnv('SITE_URL', 'https://example.test')
+    vi.stubEnv('CONVEX_CLOUD_URL', 'https://example.convex.cloud')
+    vi.stubEnv('PASSKEY_GATE_SECRET', secret)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  })
+  async function first(t: T, budget = AMOUNT * BigInt(4)) {
+    const userId = await user(t)
+    const now = Date.now()
+    const sessionId = await passkeySession(t, userId, now)
+    const { priceUsd, ...a } = args(userId, {
+      kind: 'session',
+      budget,
+      now,
+      devicePublicKey: device(),
+    })
+    await price(t, priceUsd)
+    return { ...a, sessionId }
+  }
+
+  it('the public gate check proves agreement without a gift, reservation, counter, handle or challenge', async () => {
+    const t = convexTest(schema, modules)
+    const gate = await proof('192.0.2.1', 'practice-check')
+    const check = () => t.query(api.practiceStore.firstGateAgrees, { gate })
+    expect(await check()).toBe(true)
+    expect(
+      await t.query(api.practiceStore.firstGateAgrees, { gate: await proof() })
+    ).toBe(false)
+    expect(
+      await code(
+        t.mutation(internal.practiceStore.reserve, {
+          ...(await first(t)),
+          gate,
+        })
+      )
+    ).toBe('PRACTICE_NOT_READY')
+    vi.stubEnv('PASSKEY_GATE_SECRET', 'other')
+    expect(await check()).toBe(false)
+    vi.stubEnv('PASSKEY_GATE_SECRET', '')
+    expect(await check()).toBe(false)
+    await t.run(async (ctx) => {
+      for (const table of [
+        'practiceGrants',
+        'practiceDays',
+        'practiceFirstCharges',
+        'practiceFirstConnections',
+        'rateLimits',
+        'passkeyChallenges',
+      ] as const) {
+        expect(await ctx.db.query(table).collect()).toEqual([])
+      }
+    })
+  })
+
+  it('serializes the last slot, keeps another network open, and replays before verifying a gate', async () => {
+    const t = convexTest(schema, modules)
+    const one = await first(t)
+    const two = await first(t)
+    const gate = await proof()
+    const ask = (a: typeof one, g = gate) =>
+      t.mutation(internal.practiceStore.reserve, { ...a, gate: g })
+    const outcomes = await Promise.all([code(ask(one)), code(ask(two))])
+    expect(outcomes.slice().sort()).toEqual([
+      'ALLOWED',
+      'PRACTICE_CONNECTION_LIMIT',
+    ])
+    const [winner, loser] = outcomes[0] === 'ALLOWED' ? [one, two] : [two, one]
+    expect(
+      await t.mutation(internal.practiceStore.reserve, winner)
+    ).toMatchObject({ replay: { status: 'pending' } })
+    expect(await ask(winner, await proof('192.0.2.2'))).toMatchObject({
+      replay: { status: 'pending' },
+    })
+    await expect(ask(loser)).rejects.toMatchObject({
+      data: { code: 'PRACTICE_CONNECTION_LIMIT', resetAt: NOW + DAY / 2 },
+    })
+    expect(await code(ask(loser, await proof('192.0.2.2')))).toBe('ALLOWED')
+    expect((await given(t))?.givenStroops).toBe(String(AMOUNT * BigInt(2)))
+    const grants = await t.run((ctx) =>
+      ctx.db.query('practiceGrants').collect()
+    )
+    expect(grants).toHaveLength(2)
+    expect(JSON.stringify(grants)).not.toContain(gate!.caller)
+  })
+
+  it('rejects absent, old, altered and other-purpose proofs on hosted first grants', async () => {
+    const t = convexTest(schema, modules)
+    const a = await first(t)
+    const gate = (await proof())!
+    for (const invalid of [
+      undefined,
+      await proof('192.0.2.1', 'passkey'),
+      { ...gate, caller: 'x'.repeat(43) },
+    ]) {
+      expect(
+        await code(
+          t.mutation(internal.practiceStore.reserve, { ...a, gate: invalid })
+        )
+      ).toBe('PRACTICE_NOT_READY')
+    }
+    vi.setSystemTime(NOW + 60_001)
+    expect(
+      await code(t.mutation(internal.practiceStore.reserve, { ...a, gate }))
+    ).toBe('PRACTICE_NOT_READY')
+    vi.stubEnv('PASSKEY_GATE_SECRET', '')
+    expect(await code(t.mutation(internal.practiceStore.reserve, a))).toBe(
+      'PRACTICE_NOT_READY'
+    )
+    expect(await given(t)).toBeNull()
+  })
+
+  it('returns an unsent reservation once and keeps a confirmed grant counted without its temporary link', async () => {
+    const t = convexTest(schema, modules)
+    const gate = await proof()
+    const ask = async () =>
+      t.mutation(internal.practiceStore.reserve, { ...(await first(t)), gate })
+    const r = await ask()
+    if (!('grantId' in r)) throw Error('expected a new grant')
+    for (const n of [1, 2])
+      await t.mutation(internal.practiceStore.fail, {
+        grantId: r.grantId,
+        now: NOW + n,
+        error: 'PRACTICE_FAILED',
+      })
+    const next = await ask()
+    if (!('grantId' in next)) throw Error('expected a replacement')
+    await finishSeen(t, {
+      grantId: next.grantId,
+      txHash: 'confirmed',
+      now: NOW,
+    })
+    expect(await code(ask())).toBe('PRACTICE_CONNECTION_LIMIT')
+    expect(
+      await t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+    ).toHaveLength(0)
+  })
+
+  it.each(['not queued', 'signed', 'indexed'] as const)(
+    'resolves a %s grant without returning the same share twice',
+    async (state) => {
+      const t = convexTest(schema, modules)
+      const gate = await proof()
+      const ask = async () =>
+        t.mutation(internal.practiceStore.reserve, {
+          ...(await first(t)),
+          gate,
+        })
+      const grant = await ask()
+      if (!('grantId' in grant)) throw Error('expected a new grant')
+      const { grantId } = grant
+      const txHash = 'signed'
+      await t.mutation(internal.practiceStore.markSigned, {
+        grantId,
+        txHash,
+        maxTime: NOW / 1000 + 120,
+        now: NOW,
+      })
+      const fail = { grantId, txHash, error: 'SPONSOR_PENDING', now: NOW + 1 }
+      await t.mutation(internal.practiceStore.fail, fail)
+      expect(await code(ask())).toBe('PRACTICE_CONNECTION_LIMIT')
+      if (state === 'indexed') {
+        await t.run((ctx) =>
+          matchPracticeGrant(ctx, {
+            event: 'session_granted',
+            eventId: 'index',
+            txHash,
+            ledger: LEDGER,
+            funder: 'treasury',
+            reader: grant.reader,
+            amount: AMOUNT,
+            now: NOW + 1,
+          })
+        )
+        expect(
+          await t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+        ).toHaveLength(0)
+      }
+      const close = () =>
+        t.mutation(internal.practiceStore.fail, {
+          ...fail,
+          force: true,
+          noFee: state !== 'signed',
+        })
+      await close()
+      expect(await code(ask())).toBe(
+        state === 'not queued' ? 'ALLOWED' : 'PRACTICE_CONNECTION_LIMIT'
+      )
+      await close()
+      expect(await code(ask())).toBe('PRACTICE_CONNECTION_LIMIT')
+    }
+  )
+
+  it.each([-10_000, 10_000])(
+    'a proof and reservation on opposite sides of midnight (offset %i) wait for a fresh ask without a charge',
+    async (offset) => {
+      const t = convexTest(schema, modules)
+      const midnight = NOW + DAY / 2
+      vi.setSystemTime(midnight + offset)
+      const gate = await proof()
+      vi.setSystemTime(midnight - offset)
+      const a = await first(t)
+      expect(
+        await code(t.mutation(internal.practiceStore.reserve, { ...a, gate }))
+      ).toBe('PRACTICE_PENDING')
+      const fresh = await proof()
+      expect(
+        await code(
+          t.mutation(internal.practiceStore.reserve, {
+            ...a,
+            now: midnight + offset,
+            gate: fresh,
+          })
+        )
+      ).toBe('PRACTICE_PENDING')
+      expect(await given(t)).toBeNull()
+      expect(
+        await t.run((ctx) => ctx.db.query('practiceFirstConnections').collect())
+      ).toEqual([])
+      expect(
+        await code(
+          t.mutation(internal.practiceStore.reserve, { ...a, gate: fresh })
+        )
+      ).toBe('ALLOWED')
+      expect(
+        (await t.run((ctx) => ctx.db.query('practiceGrants').unique()))?.day
+      ).toBe(new Date(midnight - offset).toISOString().slice(0, 10))
+    }
+  )
+
+  it('scopes a connection to a UTC day and purpose, splits IPv6 at /64, and prunes only the previous day', async () => {
+    const t = convexTest(schema, modules)
+    vi.setSystemTime(NOW + DAY / 2 - 2000)
+    const gate = (await proof('2001:db8:1:2::5'))!
+    expect(gate.caller).toBe((await proof('2001:0db8:1:2:ff::1'))!.caller)
+    expect(gate.caller).not.toBe(
+      (await proof('2001:db8:1:2::5', 'passkey'))!.caller
+    )
+    await t.mutation(internal.practiceStore.reserve, {
+      ...(await first(t)),
+      gate,
+    })
+    vi.setSystemTime(NOW + DAY / 2 + 1)
+    const a = await first(t)
+    expect(
+      await code(t.mutation(internal.practiceStore.reserve, { ...a, gate }))
+    ).toBe('PRACTICE_PENDING')
+    const fresh = (await proof('2001:db8:1:2::5'))!
+    expect(fresh.caller).not.toBe(gate.caller)
+    await t.mutation(internal.practiceStore.reserve, { ...a, gate: fresh })
+    vi.setSystemTime(NOW + DAY / 2 + 21 * 60_000)
+    await t.mutation(internal.passkeys.pruneLimits, {})
+    const counters = await t.run((ctx) =>
+      ctx.db.query('practiceFirstConnections').collect()
+    )
+    expect(counters.map((c) => c.caller)).toEqual([fresh.caller])
+    expect(
+      await t.run((ctx) => ctx.db.query('practiceFirstCharges').collect())
+    ).toHaveLength(1)
+  })
+
+  it('allows one affordable first gift in a small budget and no extra count cap in a larger one', async () => {
+    for (const [multiple, count] of [
+      [3, 1],
+      [16, 4],
+    ] as const) {
+      const t = convexTest(schema, modules)
+      const gate = await proof()
+      const ask = async () =>
+        t.mutation(internal.practiceStore.reserve, {
+          ...(await first(t, AMOUNT * BigInt(multiple))),
+          gate,
+        })
+      for (let i = 0; i < count; i++) expect(await code(ask())).toBe('ALLOWED')
+      expect(await code(ask())).toBe('PRACTICE_CONNECTION_LIMIT')
+    }
+  })
+})
 
 describe('practice money limits', () => {
   it('refuses the actions to a stranger', async () => {
@@ -583,6 +882,7 @@ describe("the first grant takes the device key only from the passkey's own sessi
           .filter((q) => q.eq(q.field('userId'), userId))
           .first()
         if (c) await ctx.db.patch(c._id, { lastUsedAt: usedAt })
+        await bindFixtureSession(ctx, id)
         return id
       })
     } finally {
@@ -615,6 +915,70 @@ describe("the first grant takes the device key only from the passkey's own sessi
     )
   }
 
+  it('refuses a fresh unbound session before reserving a grant', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t)
+    const s = await session(t, id, T0)
+    await t.run(async (ctx) => {
+      const binding = await ctx.db.query('passkeySessionBindings').unique()
+      await ctx.db.delete(binding!._id)
+    })
+    expect(await first(t, id, s, T0 + MIN)).toBe('SIGN_IN_AGAIN')
+    await nothingUsed(t)
+  })
+
+  it('does not spend the first ask before passkey confirmation', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t)
+    const s = await passkeySession(t, id, NOW)
+    const mark = (sid: Id<'authSessions'>) =>
+      t
+        .withIdentity({ subject: `${id}|${sid}` })
+        .mutation(internal.practiceStore.markFirstAsk, {
+          passphrase: PASSPHRASE,
+          now: NOW,
+        })
+    await t.run(async (ctx) => {
+      const binding = await ctx.db.query('passkeySessionBindings').unique()
+      await ctx.db.delete(binding!._id)
+    })
+    expect(await mark(s)).toBe('no')
+    expect(
+      await t.run((ctx) => ctx.db.query('practiceFirstAsks').collect())
+    ).toEqual([])
+    expect(await mark(await passkeySession(t, id, NOW))).toBe('first_deployed')
+  })
+
+  it('keeps a reserved grant through a binding rollout', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t)
+    const sessionId = await passkeySession(t, id, NOW)
+    const request = {
+      ...args(id, { kind: 'session', devicePublicKey: device() }),
+      sessionId,
+    }
+    const { grantId } = await reserve(t, request)
+    await t.run(async (ctx) => {
+      const binding = await ctx.db.query('passkeySessionBindings').unique()
+      await ctx.db.delete(binding!._id)
+    })
+    expect(await code(reserve(t, request))).toBe('REPLAY_pending')
+    await t.mutation(internal.practiceStore.markSigned, {
+      grantId,
+      txHash: 'first',
+      maxTime: Math.floor(NOW / 1000) + 120,
+      validUntil: LEDGER + 7 * 17_280,
+      now: NOW,
+    })
+    await finishSeen(t, { grantId, txHash: 'first', keyId: 0, now: NOW })
+    expect(
+      await t.run((ctx) => ctx.db.query('practiceGrants').unique())
+    ).toMatchObject({
+      _id: grantId,
+      status: 'sent',
+    })
+  })
+
   it('records the credential id of the passkey that made the session', async () => {
     const t = convexTest(schema, modules)
     const id = await user(t)
@@ -630,6 +994,23 @@ describe("the first grant takes the device key only from the passkey's own sessi
     expect(row!.credentialId).toBe(cred!.credentialId)
     expect(row!.credentialId).toMatch(/^cred-/)
   })
+
+  it.each([false, true])(
+    'checks the binding despite clock order, later assertion %s',
+    async (later) => {
+      const t = convexTest(schema, modules)
+      const id = await user(t)
+      const s = await session(t, id, T0, T0 + 1)
+      if (later)
+        await t.run(async (ctx) => {
+          const c = await ctx.db.query('passkeyCredentials').unique()
+          await ctx.db.patch(c!._id, { lastUsedAt: T0 + 2 })
+        })
+      expect(await first(t, id, s, T0 + MIN)).toBe(
+        later ? 'SIGN_IN_AGAIN' : 'ALLOWED'
+      )
+    }
+  )
 
   it('a session up to ten minutes old, started up to two minutes after the passkey step, is taken', async () => {
     const t = convexTest(schema, modules)
@@ -649,11 +1030,11 @@ describe("the first grant takes the device key only from the passkey's own sessi
       3 * 60_000,
     ],
     [
-      'a session from before the passkey was used again (another sign-in since)',
+      'a binding outside the two-minute link window in the other direction',
       'own' as const,
       0,
-      1,
-      60_000,
+      2 * MIN + 1,
+      3 * MIN,
     ],
     ["another user's session", 'other' as const, 0, 0, 60_000],
   ])(
@@ -1548,6 +1929,29 @@ describe("a new device key needs the passkey's new session; a raise and a proven
     const row = await t.run((ctx) => ctx.db.get(r.grantId))
     expect(row!.credentialId).toBe(await credentialOf(t, id))
   })
+
+  it.each(['gift', 'key'] as const)(
+    'refuses a fresh unbound session for a new %s device key',
+    async (kind) => {
+      const t = convexTest(schema, modules)
+      const id = await started(t, { revoked: true })
+      const sessionId = await passkeySession(t, id, NOW)
+      const before = await rows(t)
+      await t.run(async (ctx) => {
+        const binding = await ctx.db
+          .query('passkeySessionBindings')
+          .withIndex('by_session', (q) => q.eq('sessionId', sessionId))
+          .unique()
+        await ctx.db.delete(binding!._id)
+      })
+      const request = args(id, { kind, devicePublicKey: device() })
+      expect(await code(reserve(t, { ...request, sessionId }))).toBe(
+        'SIGN_IN_AGAIN'
+      )
+      expect(await rows(t)).toEqual(before)
+      expect((await reserve(t, request)).newKey).toBe(true)
+    }
+  )
 
   it('a gift that raises a live key needs no session, and records no credential', async () => {
     const t = convexTest(schema, modules)

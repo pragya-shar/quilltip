@@ -31,6 +31,7 @@ import type {
 import {
   SCENARIOS,
   elsewhereTip,
+  liveTip,
   exactCents,
   scenario,
   tokenAmount,
@@ -48,6 +49,8 @@ import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
 import { chainView } from './closingSessions'
+import { useSentStart } from '@/lib/pocket/sentStart'
+import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
 
 // The balance inside the real application shell, on the money layer's own
@@ -101,6 +104,9 @@ import { holdReceipts } from './convex-react'
 //               the start of the withdrawal
 //   ?waiting-tip  the reader's tip that is sending was kept unsent (an
 //               account switch): a $1 tip that goes only on their press
+//   ?no-record  the reader's tips that arrived have no public record yet
+//   ?live-tip   one tip in the server's list that `moveLiveTip()` moves
+//               between arrived and sent while the page is open
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
 // fixture's server, so they survive a reload the way the server's do.
 
@@ -140,6 +146,19 @@ export function sendElsewhere() {
   window.dispatchEvent(new Event('pocket-fixture:server'))
 }
 
+// `?live-tip`: one tip of the reader's in the server's list, arrived at
+// first; `moveLiveTip('sent' | 'on-chain')` changes it while the list is
+// open, as the live read answers anew when the row changes.
+const LIVE_AT = Date.now()
+function moveLiveTip(status: 'on-chain' | 'sent') {
+  localStorage.setItem(SERVER_KEY, JSON.stringify([liveTip(LIVE_AT, status)]))
+  window.dispatchEvent(new Event('pocket-fixture:server'))
+}
+if (params.has('live-tip')) {
+  moveLiveTip('on-chain')
+  Object.assign(window, { moveLiveTip })
+}
+
 const NOW = Date.now()
 // `?writer-converted`: the money layer marks the writer's figures as
 // converted at today's price: two decimals and the flag; the figure adds
@@ -171,6 +190,13 @@ if (params.has('waiting-tip'))
           }
         : item
     ),
+  }
+// `?no-record`: the reader's tips that arrived have no transaction of their
+// own, as the server sends them until the payment's own event is known.
+if (params.has('no-record'))
+  base.reader = {
+    ...base.reader,
+    items: base.reader.items.map((item) => ({ ...item, txHash: null })),
   }
 holdReceipts(
   [...base.reader.items, ...base.writer.items].map((item) => ({
@@ -364,6 +390,18 @@ const source: PocketSource = {
   claimServices: withdrawals.claimServices,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
+  // The emulated reader's own note, as the live source reads the account's.
+  useSentStart: (balance) =>
+    useSentStart(
+      useSyncExternalStore(subscribeChain, readingNow).userId,
+      balance.status === 'closing'
+    ),
+  // The emulated reader's own note and the emulated index's receipt.
+  useAddedDeposit: () =>
+    useAddedDeposit(
+      useSyncExternalStore(subscribeChain, readingNow).userId,
+      emulatedServices.useDepositReceipt
+    ),
   // The real hooks, over ./convex-react.
   useSupporterNumber,
   useThanks,

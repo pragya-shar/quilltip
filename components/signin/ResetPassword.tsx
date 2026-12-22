@@ -1,5 +1,6 @@
 'use client'
 
+import { PasswordProgress } from './PasswordProgress'
 import { signInHref } from '@/shell/signIn'
 import './signin.css'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
@@ -32,7 +33,8 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const [step, setStep] = useState<Step>('request')
   const [errors, setErrors] = useState<Errors>({})
   const [formError, setFormError] = useState<string | null>(null)
-  const { requestCode, setNewPassword, pending } = usePasswordReset()
+  const [uncertain, setUncertain] = useState(false)
+  const { requestCode, setNewPassword, pending, saving } = usePasswordReset()
   const email = useRef<HTMLInputElement>(null)
   const code = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
@@ -54,7 +56,11 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
         '',
         location.pathname + location.search
       )
-    setPrefill({ email: recallResetEmail(), code: fromLink })
+    // The request form is replaced on a link visit. Keep anything already
+    // typed or autofilled before this effect, ahead of a remembered address.
+    const address = email.current?.value || recallResetEmail()
+    // Strict Mode can repeat the effect after the fragment has gone.
+    setPrefill((old) => ({ email: address, code: fromLink || old.code }))
     if (fromLink) setStep('verify')
     // A kept intent the sheet did not hand to this page is not its own.
     keepHandedIntent({ consume: false })
@@ -112,6 +118,11 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     const result = await setNewPassword(values)
     if (result === null) return
     if (result === 'done') return setStep('done')
+    if (result.uncertain) {
+      if (password.current) password.current.value = ''
+      if (code.current) code.current.value = ''
+      setUncertain(true)
+    }
     if (result.field) {
       setErrors({ [result.field]: result.message })
       focusFirst({ [result.field]: result.message })
@@ -166,7 +177,18 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
           <Notice tone="failure">{formError}</Notice>
         </div>
       ) : null}
-      {step === 'request' ? (
+      {saving ? <PasswordProgress initial="Saving your password…" /> : null}
+      {uncertain ? (
+        <a
+          className="qt-button"
+          data-variant="primary"
+          data-size="l"
+          data-block
+          href={signInHref(returnTo === '/' ? undefined : returnTo)}
+        >
+          Sign in
+        </a>
+      ) : step === 'request' ? (
         <form
           {...earlyRequest}
           key="request"
@@ -206,7 +228,11 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
             <button
               type="button"
               className="qt-signin__text-button"
-              onClick={() => setStep('verify')}
+              onClick={() => {
+                const address = email.current?.value ?? ''
+                setPrefill((old) => ({ ...old, email: address }))
+                setStep('verify')
+              }}
             >
               Enter it
             </button>
@@ -271,6 +297,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
             <button
               type="button"
               className="qt-signin__text-button"
+              disabled={pending}
               onClick={() => setStep('request')}
             >
               Send one

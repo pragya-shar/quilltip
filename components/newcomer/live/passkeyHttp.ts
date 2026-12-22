@@ -38,9 +38,8 @@ export function passkeyMutation(
 /**
  * A Convex function over plain HTTP. `token`: the signed-in session's
  * token as Convex Auth gives it (`useAuthToken`), sent as the bearer, as
- * `ConvexHttpClient.setAuth` sends it; null sends none. The first tip's
- * grant goes this way, signed in: through the page's Convex client, a
- * reload while it is under way would ask "Leave page?".
+ * `ConvexHttpClient.setAuth` sends it; null sends none. The first gift uses
+ * the same response format through the site's own route (firstGrant).
  */
 export async function convexHttp(
   deploymentUrl: string,
@@ -59,7 +58,30 @@ export async function convexHttp(
     options.timeoutMs !== undefined && typeof AbortSignal.timeout === 'function'
       ? AbortSignal.timeout(options.timeoutMs)
       : undefined
-  const response = await fetchImpl(`${deploymentUrl}/api/${kind}`, {
+  return post(
+    `${deploymentUrl}/api/${kind}`,
+    { path, format: 'convex_encoded_json', args: [args] },
+    token,
+    fetchImpl,
+    signal
+  )
+}
+
+/** Send only this run's bearer and the original grant fields, never cookies
+ * or a connection identifier. The server supplies the caller proof. */
+export function firstGrant(args: Record<string, unknown>, token: string) {
+  return post('/api/practice/first', args, token, fetch)
+}
+
+async function post(
+  url: string,
+  body: Record<string, unknown>,
+  token: string | null,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal
+) {
+  const response = await fetchImpl(url, {
+    credentials: 'omit',
     method: 'POST',
     ...(signal ? { signal } : {}),
     // A redirect is never followed: the token goes to this address only.
@@ -68,7 +90,7 @@ export async function convexHttp(
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({ path, format: 'convex_encoded_json', args: [args] }),
+    body: JSON.stringify(body),
   })
   if (!response.ok && response.status !== FUNCTION_FAILED)
     // The status is kept: 401 and 403 are the token refused.

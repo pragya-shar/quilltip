@@ -14,24 +14,53 @@ type Crypto = {
 const { crypto } = (Password() as unknown as { options: { crypto: Crypto } })
   .options
 
-export function hashNewPassword(password: string) {
-  return crypto.hashSecret(password)
+// A minute is the reporting ceiling, never a deadline for password work.
+export const MAX_PASSWORD_TIMING_MS = 60_000
+
+type TimingContext = Pick<ActionCtx, 'runMutation'>
+
+async function timed<T>(
+  ctx: TimingContext,
+  kind: 'hash' | 'verify',
+  work: () => Promise<T>
+): Promise<T> {
+  const start = Date.now()
+  try {
+    return await work()
+  } finally {
+    const ms = Math.min(MAX_PASSWORD_TIMING_MS, Math.max(0, Date.now() - start))
+    try {
+      await ctx.runMutation(internal.auth.passwordTiming, { kind, ms })
+    } catch {
+      // A measurement must never change the provider's answer.
+    }
+  }
+}
+
+export function hashNewPassword(ctx: TimingContext, password: string) {
+  return timed(ctx, 'hash', () => crypto.hashSecret(password))
 }
 
 // The result never leaves this action and its synchronous internal store
 // call. Even on success the store must compare with the CURRENT credential.
 // An account created or changed during the work cannot inherit the answer.
 async function verifyPassword(
-  ctx: Pick<ActionCtx, 'runQuery'>,
+  ctx: Pick<ActionCtx, 'runQuery' | 'runMutation'>,
   id: string,
-  password: string
+  password: string,
+  purpose: 'provider' | 'confirmation'
 ) {
   const hash: string | null | false = await ctx.runQuery(
     internal.auth.passwordForCheck,
     { id, now: Date.now() }
   )
   if (hash === false) throw new Error('TooManyFailedAttempts')
-  return hash && (await crypto.verifySecret(password, hash)) ? hash : ''
+  if (!hash) return ''
+  const verify = () => crypto.verifySecret(password, hash)
+  // Confirmation and passkey attachment retain their existing call order.
+  const matches =
+    purpose === 'provider' ? await timed(ctx, 'verify', verify) : await verify()
+  return matches ? hash : ''
 }
 
 // Only the internal prepared store uses these callbacks. A create always
@@ -63,7 +92,7 @@ export function preparedCrypto(value: string): Crypto {
 // prepared value. All other calls retain the SDK's store and session handling.
 export function passwordAction<
   T extends Pick<ActionCtx, 'runMutation' | 'runQuery'>,
->(ctx: T): T {
+>(ctx: T, purpose: 'provider' | 'confirmation' = 'provider'): T {
   const runMutation: ActionCtx['runMutation'] = async (ref, ...rest) => {
     const input = rest[0] as FunctionArgs<typeof internal.auth.preparedStore>
     const args = input?.args
@@ -84,13 +113,13 @@ export function passwordAction<
           throw new Error('Expected create-only password')
         prepared =
           CREATE_ONLY_PREFIX +
-          (await hashNewPassword(secret.slice(CREATE_ONLY_PREFIX.length)))
+          (await hashNewPassword(ctx, secret.slice(CREATE_ONLY_PREFIX.length)))
         break
       case 'modifyAccount':
-        prepared = await hashNewPassword(secret)
+        prepared = await hashNewPassword(ctx, secret)
         break
       case 'retrieveAccountWithCredentials':
-        prepared = await verifyPassword(ctx, id, secret)
+        prepared = await verifyPassword(ctx, id, secret, purpose)
         break
       default:
         throw new Error('Unsupported password operation')
@@ -107,9 +136,12 @@ export async function checkAccountPassword(
   id: string,
   password: string
 ) {
-  const { account } = await retrieveAccount(passwordAction(ctx), {
-    provider: 'password',
-    account: { id, secret: password },
-  })
+  const { account } = await retrieveAccount(
+    passwordAction(ctx, 'confirmation'),
+    {
+      provider: 'password',
+      account: { id, secret: password },
+    }
+  )
   return account.userId
 }

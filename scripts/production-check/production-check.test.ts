@@ -6,6 +6,7 @@ import { LEDGERS_PER_DAY } from '../contracts/ops-v2/common'
 import { codeEntryXdr, instanceEntryXdr } from '../contracts/token-tab/fixtures'
 import {
   DEPLOY_GRACE_MS,
+  gateAgrees,
   healthProblems,
   parseMainHead,
   readHealth,
@@ -31,6 +32,14 @@ const healthy = {
   network: 'TESTNET',
   backendDeployment: 'tacit-salmon-216',
 }
+
+it('only a successful, bare true proves site and backend gate agreement', () => {
+  expect(gateAgrees(200, true)).toBe(true)
+  expect(gateAgrees(503, true)).toBe(false)
+  for (const body of [false, 'true', { agrees: true }, null, 1]) {
+    expect(gateAgrees(200, body)).toBe(false)
+  }
+})
 
 describe('healthProblems', () => {
   it('accepts production on testnet at the head of main', () => {

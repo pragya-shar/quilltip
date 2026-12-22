@@ -11,7 +11,13 @@ import type { Transaction, xdr } from '@stellar/stellar-sdk'
 
 import { codeKey, instanceKey, roleKeys } from './chain'
 import { Refusal } from './errors'
-import type { Expectation, StepName } from './expect'
+import {
+  installed,
+  withMinter,
+  type InstalledExpectation,
+  type UpgradeExpectation as Expectation,
+  type StepName,
+} from './expect'
 
 export const ATTESTER = 'attester'
 export const UPGRADER = 'upgrader'
@@ -23,6 +29,15 @@ export type Access = {
   reads: string[]
   /** Read-write. */
   writes: string[]
+}
+
+export function restoreKeys(e: InstalledExpectation) {
+  const id = e.nftContractId
+  return [PAUSER, UPGRADER].flatMap((role) => [
+    roleKeys.has(id, role === PAUSER ? e.pauser : e.upgrader, role),
+    roleKeys.member(id, role),
+    roleKeys.count(id, role),
+  ])
 }
 
 /** `running`: the code the contract runs now, if there is one. */
@@ -43,6 +58,20 @@ export function accessOf(
     writes: [instanceKey(id)],
   })
   switch (step) {
+    case 'restore-roles':
+      return { reads: [], writes: restoreKeys(installed(expect)) }
+    case 'pause':
+      return {
+        reads: [
+          ...code(running),
+          roleKeys.has(id, installed(expect).pauser, PAUSER),
+        ],
+        writes: [instanceKey(id)],
+      }
+    case 'resume':
+    case 'resume-abort':
+    case 'resume-rollback':
+      return { reads: code(running), writes: [instanceKey(id)] }
     case 'account':
       return undefined
     case 'upload':
@@ -50,7 +79,10 @@ export function accessOf(
     case 'extend':
       return { reads: [newCode], writes: [] }
     case 'extend-role':
-      return { reads: [roleKeys.has(id, expect.minter, ATTESTER)], writes: [] }
+      return {
+        reads: [roleKeys.has(id, withMinter(expect).minter, ATTESTER)],
+        writes: [],
+      }
     case 'upgrade':
       return upgradeTo(expect.newWasmSha256)
     case 'rollback-code':
@@ -68,7 +100,7 @@ export function accessOf(
         ],
         // The one holder comes or goes: each of these changes.
         writes: [
-          roleKeys.has(id, expect.minter, ATTESTER),
+          roleKeys.has(id, withMinter(expect).minter, ATTESTER),
           roleKeys.count(id, ATTESTER),
           roleKeys.member(id, ATTESTER),
           roleKeys.existing(id),
@@ -165,7 +197,18 @@ export function checkEnvelope(
     )
   if (restored.length > 0 && body.type !== 'invokeHostFunction')
     throw new Refusal('RESTORE', 'an extension restores nothing')
-  const left = archived.filter((key) => !restored.includes(key))
+  // A separate RestoreFootprint operation names the entire set as writes.
+  // It has no inline archive indices.
+  if (
+    body.type === 'restoreFootprint' &&
+    (archived.length !== readWrite.length ||
+      readWrite.some((key) => !archived.includes(key)))
+  )
+    throw new Refusal('RESTORE', 'the restore set changed')
+  const left =
+    body.type === 'restoreFootprint'
+      ? []
+      : archived.filter((key) => !restored.includes(key))
   if (left.length > 0)
     throw new Refusal(
       'RESTORE',

@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
+import { FreshSignInRequired } from '@/lib/auth/moved'
 import { isMoved, useSignIn } from './useSignIn'
 import {
   authFailure,
@@ -42,6 +43,17 @@ export function usePasswordAuth() {
         signInSession.markSignedIn()
         return { ok: true }
       } catch (error) {
+        if (error instanceof FreshSignInRequired)
+          return {
+            ok: false,
+            failure: {
+              field: null,
+              code: 'fresh-sign-in',
+              message: error.storageUnreadable
+                ? 'Quilltip can’t read this browser’s storage, which signing in needs. Your password was not sent. Allow site storage for Quilltip, then load sign-in again.'
+                : 'This page is out of date. Your password was not sent.',
+            },
+          }
         // The page loads afresh instead: nothing goes on here.
         if (isMoved(error)) return null
         return {

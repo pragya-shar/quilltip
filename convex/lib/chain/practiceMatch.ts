@@ -10,6 +10,7 @@
  * are stored and logged.
  */
 import type { MutationCtx } from '../../_generated/server'
+import { resolveConnection } from '../practiceConnection'
 import { GRANT_FEE_COMMIT } from '../practiceConfig'
 import {
   addDayFees,
@@ -79,6 +80,9 @@ export async function matchPracticeGrant(
             ? 'failed_landed'
             : null
   if (row && reason === null) {
+    if (row.indexedAt === undefined && row.status === 'pending') {
+      await resolveConnection(ctx, row, 'keep')
+    }
     if (row.indexedAt === undefined || row.keyId === undefined) {
       // The key's id from the event, so a grant closed by its event (not by
       // the send's answer) can still be renewed.

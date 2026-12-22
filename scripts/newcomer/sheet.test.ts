@@ -267,6 +267,37 @@ describe('true words on every view', () => {
     })
   })
 
+  it('a first gift refused on this connection shows the local reset and only Keep reading', async () => {
+    const resetAt = Date.UTC(2026, 11, 22)
+    const grant = vi.fn(
+      async (): Promise<GiftResult> => ({
+        ok: false,
+        reason: 'connection-limit',
+        resetAt,
+      })
+    )
+    answer.grantGift = grant
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect(text(el)).toContain('Your tip was not sent')
+    expect(notice(el)).toContain('on this connection')
+    expect(notice(el)).toContain(
+      new Date(resetAt).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    )
+    expect(notice(el)).toContain(
+      new Date(resetAt).toLocaleDateString('en-US', {
+        month: 'long',
+        day: 'numeric',
+      })
+    )
+    expect(buttons(el)).toEqual(['Keep reading'])
+    expect(grant).toHaveBeenCalledTimes(1)
+  })
+
   it('every refusal says "not sent" and never "Sent"', async () => {
     const seen: Record<string, unknown> = {}
     for (const reason of [
@@ -652,6 +683,9 @@ describe('true words on every view', () => {
     try {
       const { el, tap, ready } = await signedInStartAs('user-a')
       await tap('Get $5 and tip $1')
+      expect(notice(el)).toBe(
+        'Your tip was not sent. Sign in again with your passkey to send it.'
+      )
       const offered = buttons(el)
       const prepared = ready.mock.calls.map((c) => c[0])
       await tap('Sign in and tip $1')
@@ -1011,7 +1045,8 @@ describe('a press past the renewal window', () => {
       }).toEqual({
         before: {
           title: words.renewalTitle,
-          notice: words.renewal,
+          notice:
+            'Your tip was not sent. Confirm with your passkey, then send it again.',
           offered: [words.confirmPasskey, 'Keep reading'],
         },
         readied: [['cred-own']],
@@ -1089,7 +1124,7 @@ describe('a press past the renewal window, while it runs and with no passkey nam
       opened: open.mock.calls.map((c) => c[0]),
     }).toEqual({
       before: {
-        notice: words.renewalSignIn,
+        notice: 'Your tip was not sent. Sign in, then send it again.',
         offered: [words.signIn, 'Keep reading'],
       },
       opened: ['sign-in'],

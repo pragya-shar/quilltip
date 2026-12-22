@@ -100,6 +100,7 @@ export type GiftRefusal =
   | 'refused'
   | 'run-out'
   | 'had-today'
+  | 'connection-limit'
   | 'phones-today'
   | 'network'
   | 'paused'
@@ -125,7 +126,7 @@ export type GiftResult =
   /** Sent and not yet confirmed: keep waiting, and ask again.
    * `account`: the server last said the account is not open yet. */
   | { ok: 'pending'; account?: 'not-open' }
-  | { ok: false; reason: GiftRefusal }
+  | { ok: false; reason: GiftRefusal; resetAt?: number }
 
 /** The gift's key for this browser: 'none' when the account has no
  * unspent practice money, so no key was registered. */
