@@ -2,9 +2,10 @@ import type { OtherKeys } from '@/lib/payments/types'
 
 /**
  * Quick tips off on the reader's other devices, for a reader who signs in
- * with a passkey: a lost phone can tip from this balance until its key ends.
- * One press asks Quilltip to refuse every live key that is not this
- * browser's (`tabs.prepareRevokeKey`). That needs no approval, costs nothing
+ * with a passkey: a lost phone can tip from this balance, and renews its key
+ * with no passkey until a week after the key's end. One press asks Quilltip
+ * to refuse every such key that is not this browser's
+ * (`tabs.prepareRevokeKey`). That needs no approval, costs nothing
  * and holds at once; tips already accepted from those devices still go
  * through, and the devices stay signed in.
  *

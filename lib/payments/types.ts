@@ -165,8 +165,9 @@ export type TipPhase =
   | { phase: 'offline'; amount: Money }
   | { phase: 'needs-funds'; amount: Money; available: Money | null }
 
-/** The live keys of a balance that are not this browser's, with the reader
- * they belong to: key ids start again for each balance. */
+/** The keys of a balance that can still tip, or renew with no passkey, and are
+ * not this browser's, with the reader they belong to: key ids start again
+ * for each balance. */
 export type OtherKeys = {
   readerAddress: string
   keyIds: readonly number[]

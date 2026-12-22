@@ -5,6 +5,7 @@
  * money, only where another device can tip, one ask for exactly the keys on
  * the page, and never another account's.
  */
+import 'fake-indexeddb/auto'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,13 +30,19 @@ import {
 } from '@/lib/pocket/source'
 import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
 import type { BalanceView, OtherKeys } from '@/lib/payments/types'
+import { createSigner } from '@/lib/payments/live/signer'
+import { DAY_LEDGERS } from '@/lib/stellar/v2/tab/session-key'
 import type { StopAnswer, StopKeys } from '@/lib/pocket/stopOthers'
+import { installWebLocks } from '../browser/webLocks'
+import { PASSPHRASE, READER, TAB } from '../tab/helpers'
 import {
   practiceAndOwnSession,
   practiceSession,
   practiceSpentSession,
   practiceView,
 } from '../../e2e/fixtures/pocket/practiceSessions'
+
+installWebLocks()
 
 const NOW = Date.UTC(2026, 11, 2, 18, 30, 0)
 const LINE = 'Another device can also tip from this balance.'
@@ -83,6 +90,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   document.body.innerHTML = ''
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 async function show(
@@ -156,6 +164,42 @@ describe('where it is', () => {
       expect(text()).not.toContain(LINE)
       expect(button()).toBeNull()
     }
+  })
+
+  it('stays while the other key ends with the page open, for as long as it renews by itself', async () => {
+    vi.stubEnv('NEXT_PUBLIC_TAB_CONTRACT_ID', TAB)
+    vi.stubEnv('NEXT_PUBLIC_NETWORK_PASSPHRASE', PASSPHRASE)
+    const { stop } = account()
+    const start = { sequence: 1_000, closedAt: NOW }
+    const end = start.sequence + 2 * DAY_LEDGERS
+    const phone = {
+      keyId: 3,
+      publicKey: 'ab'.repeat(32),
+      validUntilLedger: end,
+      revoked: false,
+      granted: true,
+    }
+    // This browser's own reading of the keys, at each ledger.
+    const at = async (ledger: number) => {
+      const now = NOW + (ledger - start.sequence) * 5_000
+      const { otherKeyIds } = await createSigner(READER).deviceState(
+        [phone],
+        start,
+        now
+      )
+      await show(
+        withOthers({ readerAddress: READER, keyIds: otherKeyIds! }),
+        stop
+      )
+    }
+    for (const days of [-2, -1, 0, 7]) {
+      await at(end + days * DAY_LEDGERS)
+      expect(button()?.textContent).toBe('Turn off quick tips there')
+      expect(line()).toBe('')
+    }
+    await at(end + 7 * DAY_LEDGERS + 1)
+    expect(button()).toBeNull()
+    expect(line()).toBe(DONE)
   })
 
   it('not beside the list a reader with money of their own has', async () => {
