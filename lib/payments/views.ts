@@ -19,7 +19,6 @@ import type {
   BalanceView,
   EarningsView,
   Money,
-  OwnTipsView,
 } from './types'
 
 export type SessionRead = FunctionReturnType<typeof api.balance.session>
@@ -29,7 +28,6 @@ export type ActivityEntry = FunctionReturnType<
 export type EarningsRead = FunctionReturnType<typeof api.earnings.mine>
 /** Public tip terms for a signed-out visitor (`balance.publicTipTerms`). */
 export type PublicTerms = FunctionReturnType<typeof api.balance.publicTipTerms>
-export type OwnTipsRead = FunctionReturnType<typeof api.activity.mineOnArticle>
 
 /** The amounts a signed-out visitor's button offers: the cap and minimum
  * only, never a balance or a daily remainder. */
@@ -643,20 +641,5 @@ export function pageState(
     firstLoad: status === 'LoadingFirstPage',
     canLoadMore: status === 'CanLoadMore',
     loadingMore: status === 'LoadingMore',
-  }
-}
-
-/** The reader's own tips on one article, from `activity.mineOnArticle`. */
-export function ownTipsViewOf(read: OwnTipsRead): OwnTipsView {
-  return {
-    status: 'ready',
-    complete: read.complete,
-    tips: read.tips.map((tip) => ({
-      requestId: tip.requestId,
-      passage: tip.passage,
-      amount: money(tip.amountCents),
-      state: tip.state,
-      at: tip.at,
-    })),
   }
 }

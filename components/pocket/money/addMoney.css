@@ -238,6 +238,18 @@
     flex-direction: column;
     gap: var(--qt-space-2);
   }
+  /* A long label ("Add $10 and cancel the withdrawal") takes a second row
+   * on a narrow phone, in a wide font or in large text, never an ellipsis.
+   * Narrow side padding: "withdrawal" needs the whole width of a 320 px
+   * sheet at 200% text in a wide font. */
+  .qt-add__actions > .qt-button {
+    padding-inline: var(--qt-space-1);
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .qt-add__actions > .qt-button > .qt-button__label {
+    overflow: visible;
+  }
   .qt-add__done {
     display: flex;
     align-items: center;
@@ -398,19 +410,6 @@
     display: inline-block;
     vertical-align: -0.2em;
     margin-inline-end: var(--qt-space-2);
-  }
-  /* Narrow side padding: "withdrawal" in "End the withdrawal" needs the
-   * whole width of a 320 px sheet at 200% text in a wide font. */
-  .qt-add[data-sheet='balance-withdraw'] .qt-add__actions > .qt-button {
-    padding-inline: var(--qt-space-1);
-    white-space: normal;
-    text-wrap: balance;
-  }
-  .qt-add[data-sheet='balance-withdraw']
-    .qt-add__actions
-    > .qt-button
-    > .qt-button__label {
-    overflow: visible;
   }
   /* Two wallet rows' place while they are read. */
   .qt-add__rows-wait {

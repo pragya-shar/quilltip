@@ -526,19 +526,5 @@ export function fakeRuntime(
     useActivity: (role) =>
       role === 'reader' ? views.readerActivity : views.writerActivity,
     useEarnings: () => views.earnings,
-    // The reader's tips in this scenario, as their own tips on the article.
-    useOwnTips: () => ({
-      status: views.balance.status === 'signed-out' ? 'signed-out' : 'ready',
-      complete: true,
-      tips: views.readerActivity.items
-        .filter((i) => i.status === 'sent' || i.status === 'on-chain')
-        .map((i) => ({
-          requestId: i.requestId,
-          passage: null,
-          amount: i.amount,
-          state: i.status === 'on-chain' ? 'on-chain' : 'accepted',
-          at: i.at,
-        })),
-    }),
   }
 }

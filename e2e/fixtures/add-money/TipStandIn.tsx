@@ -38,7 +38,7 @@ export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
             sheetStack.open('quick-tips', { verb: 'renew', limitReached: true })
           }
         >
-          Open the sheet for a reached limit
+          Open for a reached limit
         </Button>
         <QuickTipsSection />
       </main>

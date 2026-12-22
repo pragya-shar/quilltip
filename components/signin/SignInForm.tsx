@@ -172,6 +172,7 @@ export function SignInForm({
         blocked={emailPending}
         onPending={setPasskeyPending}
         onSignedIn={() => {
+          if (interrupted.current) return
           setPasswordAttempt(false)
           // The intent kept in this tab is this sign-in's, as for a password.
           markIntentSignedIn()

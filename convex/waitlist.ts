@@ -258,3 +258,21 @@ export const volunteerCount = internalQuery({
     }
   },
 })
+
+// For a withdrawal: finds one request without opening the table. The operator
+// confirms the address first and compares the consent time, then passes the id
+// to expireVolunteer. No contact detail is returned.
+export const volunteerRequest = internalQuery({
+  args: { email: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({ id: v.id('pilotVolunteers'), consentAt: v.number() })
+  ),
+  handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query('pilotVolunteers')
+      .withIndex('by_email_key', (q) => q.eq('emailKey', emailKey(args.email)))
+      .unique()
+    return row && { id: row._id, consentAt: row.consentAt }
+  },
+})
