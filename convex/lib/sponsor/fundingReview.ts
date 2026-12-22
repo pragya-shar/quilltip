@@ -3,11 +3,13 @@
 import type { Infer, ObjectType } from 'convex/values'
 import { xdr } from '@stellar/stellar-sdk'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
+import type { Doc } from '../../_generated/dataModel'
 import { canonicalJson, canonicalJsonBytes } from '../chain/canonicalJson'
 import { readChainEnv, UNSET_CHAIN_EPOCH } from '../chain/env'
 import { fundingAppliedOf } from '../chain/fundingApplied'
 import { bytesToHex, sha256 } from '../chain/ids'
 import type { listArgs, reviewArgs, reviewPlan } from './fundingCheckArgs'
+import { heldForReview, reviewHistory, reviewStatus } from './fundingQueue'
 import { applied, clearFundingWindow, fundingWindow } from './fundingReconcile'
 import { asAdd, specForAdd, type Add } from './fundingStore'
 import {
@@ -18,28 +20,41 @@ import {
 
 const HISTORY_LIMIT = 8
 
-// The two ranges partition the index. A parked conflict is in the first
-// list with BOTH reasons. The second also sees receipts with no due time.
+// Keep the original two disjoint ranges, including closed fee disputes.
+// The parked list continues through the due index for ordinary overdue
+// checks. Filter AFTER paging to bound reads even on a quiet queue.
 export async function listReviews(
   ctx: QueryCtx,
   { list, cursor }: ObjectType<typeof listArgs>
 ) {
-  const page = await ctx.db
-    .query('sponsoredCalls')
-    .withIndex('by_funding_review', (q) =>
-      list === 'parked'
-        ? q.gt('fundingParked', undefined)
-        : q.eq('fundingParked', undefined).eq('funding.conflict', true)
-    )
-    .paginate({ cursor, numItems: 50 })
+  const now = Date.now()
+  const calls = ctx.db.query('sponsoredCalls')
+  const tail = list === 'parked' && cursor !== null && cursor.startsWith('due:')
+  const page = tail
+    ? await calls
+        .withIndex('by_funding_due', (q) => q.gte('fundingNextCheckAt', 0))
+        .paginate({ cursor: cursor.slice(4) || null, numItems: 50 })
+    : await calls
+        .withIndex('by_funding_review', (q) =>
+          list === 'parked'
+            ? q.gt('fundingParked', undefined)
+            : q.eq('fundingParked', undefined).eq('funding.conflict', true)
+        )
+        .paginate({ cursor, numItems: 50 })
+  const complete = page.isDone && (list === 'conflict' || tail)
   return {
-    rows: page.page.map((row) => ({
-      requestId: row.requestId,
-      parked: row.fundingParked ?? null,
-      conflict: !!row.funding?.conflict,
-    })),
-    complete: page.isDone,
-    cursor: page.isDone ? null : page.continueCursor,
+    rows: page.page.flatMap((row) => {
+      const status = reviewStatus(row, now)
+      if (tail && (status.parked || status.conflict || !status.overdue))
+        return []
+      return [{ requestId: row.requestId, ...status }]
+    }),
+    complete,
+    cursor: complete
+      ? null
+      : page.isDone
+        ? 'due:'
+        : (tail ? 'due:' : '') + page.continueCursor,
   }
 }
 
@@ -81,23 +96,19 @@ function validDispatch(row: Add) {
   )
 }
 
-async function eligible(ctx: QueryCtx, id: string) {
-  const raw = await ctx.db
-    .query('sponsoredCalls')
-    .withIndex('by_request', (q) => q.eq('requestId', id))
-    .unique()
+function eligible(
+  raw: Doc<'sponsoredCalls'>,
+  chain: ReturnType<typeof readChainEnv>
+) {
   if (
-    !raw?.fundingParked ||
     raw.fundingParked === 'damaged' ||
     raw.fundingParked === 'conflict' ||
     raw.funding?.conflict ||
-    raw.funding?.evidence ||
-    (raw.funding?.history?.length ?? 0) >= HISTORY_LIMIT
+    raw.funding?.evidence
   )
     return null
   const row = asAdd(raw)
   const f = row.funding
-  const chain = readChainEnv()
   if (
     chain.network !== f.network ||
     chain.chainEpoch === UNSET_CHAIN_EPOCH ||
@@ -125,7 +136,37 @@ async function eligible(ctx: QueryCtx, id: string) {
       ),
       spec
     )
-  return { row, version: await version({ row, rpc: chain.rpcUrl }) }
+  return row
+}
+
+// An unprovable park can still be acknowledged, including a damaged
+// record that cannot be converted to an Add. Never send it to the node.
+async function inspect(ctx: QueryCtx, requestId: string) {
+  const raw = await ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_request', (q) => q.eq('requestId', requestId))
+    .unique()
+  if (!raw || reviewHistory(raw).length >= HISTORY_LIMIT) return null
+  const status = reviewStatus(raw, Date.now())
+  if (!status.needsAttention && !status.acknowledged) return null
+  const chain = readChainEnv()
+  let row: Add | null
+  try {
+    row = eligible(raw, chain)
+  } catch {
+    row = null
+  }
+  if (!row && !status.parked && !status.conflict) return null
+  const deposits = row?.fundingOpen
+    ? await fundingWindow(ctx, row)
+    : ('hold' as const)
+  return {
+    raw,
+    status,
+    row,
+    deposits,
+    version: await version({ raw, chain, deposits }),
+  }
 }
 
 // Used only by the internal action. Never print this intermediate read.
@@ -133,14 +174,10 @@ export async function readReview(
   ctx: QueryCtx,
   { requestId }: { requestId: string }
 ) {
-  const current = await eligible(ctx, requestId)
+  const current = await inspect(ctx, requestId)
   if (!current) return null
-  return {
-    ...current,
-    deposits: current.row.fundingOpen
-      ? await fundingWindow(ctx, current.row)
-      : ('hold' as const),
-  }
+  const { row, version, deposits } = current
+  return row ? { row, version, deposits } : { row: null, version }
 }
 
 type Args = ObjectType<typeof reviewArgs>
@@ -170,7 +207,8 @@ function feeAgrees(
 async function decide(
   ctx: QueryCtx,
   row: Add,
-  { execution, fee }: Evidence
+  { execution, fee }: Evidence,
+  scan: Awaited<ReturnType<typeof fundingWindow>>
 ): Promise<Plan['decision'] | null> {
   const f = row.funding
   if (!row.fundingOpen) {
@@ -206,7 +244,6 @@ async function decide(
     !execution.unrelated
   )
     return null
-  const scan = await fundingWindow(ctx, row)
   if (
     !Array.isArray(scan) ||
     scan.length !== execution.unrelated.length ||
@@ -219,32 +256,58 @@ async function decide(
 }
 
 async function evaluate(ctx: QueryCtx, args: Args) {
-  const { evidence } = args
-  if (!evidence) return null
-  const current = await eligible(ctx, args.requestId)
+  const { evidence, historyLost } = args
+  const current = await inspect(ctx, args.requestId)
   if (!current || current.version !== args.version) return null
-  const { row } = current
-  const { execution, fee } = evidence
-  const decision = await decide(ctx, row, evidence)
-  if (!decision) return null
+  const { raw, row, deposits, status } = current
+  if (!!row !== !!evidence) return null
+  const outcome =
+    row && evidence ? await decide(ctx, row, evidence, deposits) : null
+  // The worker keeps ordinary delayed reads. An overdue request alone
+  // cannot be silenced. Require a lost ledger window, with neither a
+  // stored execution waiting for the index nor a fee ready to book.
+  if (!status.parked && !status.conflict && !heldForReview(raw)) {
+    if (
+      outcome ||
+      !historyLost ||
+      !row ||
+      !evidence ||
+      (row.fundingOpen &&
+        (row.funding.execution ||
+          (evidence.execution.kind !== 'gap' &&
+            evidence.execution.kind !== 'unavailable'))) ||
+      evidence.fee.kind !== 'unknown'
+    )
+      return null
+  }
+  if (!outcome && status.acknowledged) return null
+  const decision = outcome ?? 'acknowledged'
+  const execution = evidence?.execution ?? null
+  const fee = evidence?.fee ?? null
   // Compare observations, ignoring only the time of each independent read.
   const state = await version({
     version: current.version,
+    historyLost,
+    eventDigest: args.eventDigest,
     execution:
-      'checkedAt' in execution ? { ...execution, checkedAt: 0 } : execution,
-    fee: 'checkedAt' in fee ? { ...fee, checkedAt: 0 } : fee,
+      execution?.kind === 'contradiction'
+        ? { ...execution, read: { ...execution.read, checkedAt: 0 } }
+        : execution && 'checkedAt' in execution
+          ? { ...execution, checkedAt: 0 }
+          : execution,
+    fee: fee && 'checkedAt' in fee ? { ...fee, checkedAt: 0 } : fee,
   })
-  const plan = {
-    requestId: row.requestId,
-    reason: row.fundingParked!,
+  const plan: Plan = {
+    requestId: raw.requestId,
+    reason: raw.fundingParked ?? 'overdue',
     decision,
     state,
     txHash:
-      execution.kind === 'found'
+      execution?.kind === 'found' && outcome
         ? execution.proof.execution.txHash
-        : (row.txHash ?? null),
+        : (raw.txHash ?? null),
   }
-  return { row, plan }
+  return { raw, row, plan }
 }
 
 export async function previewReview(ctx: QueryCtx, args: Args) {
@@ -259,10 +322,31 @@ export async function applyReview(
   if (!result || canonicalJson(result.plan) !== canonicalJson(args.approve))
     return false
   const {
+    raw,
     row,
     plan: { reason, decision, txHash },
   } = result
   const now = Date.now()
+  if (decision === 'acknowledged') {
+    const history = [
+      ...reviewHistory(raw),
+      {
+        at: now,
+        reason,
+        decision,
+        txHash,
+        conflict: !!raw.funding?.conflict,
+      },
+    ]
+    await ctx.db.patch(
+      raw._id,
+      raw.funding
+        ? { funding: { ...raw.funding, history } }
+        : { fundingDamageHistory: history }
+    )
+    return true
+  }
+  if (!row) return false
   const f = row.funding
   const history = [...(f.history ?? []), { at: now, reason, decision, txHash }]
   if (decision === 'resume-fee') {

@@ -13,7 +13,7 @@ import {
   type IndexedDeposit,
 } from './fundingProof'
 import { claimed, stillCurrent } from './fundingCheckArgs'
-import { nextCheck, reportChange } from './fundingQueue'
+import { heldForReview, nextCheck, reportChange } from './fundingQueue'
 
 const WINDOW_EVENTS = 2000
 const MAX_DEPOSIT_LOOKUPS = 20
@@ -143,6 +143,7 @@ export async function endFeeReview(ctx: MutationCtx, reviewed: Add) {
   const row = await byRequest(ctx, reviewed.requestId)
   if (
     row._id !== reviewed._id ||
+    heldForReview(row) ||
     row.status !== 'pending' ||
     row.funding.feeState !== 'open' ||
     !row.txHash ||
@@ -353,6 +354,35 @@ export async function reconcile(
       ? !feeMismatch || (f.conflict && feeOnly())
       : !feeMismatch &&
         (winner ? winner.txHash !== row.txHash : clear && !f.evidence)
+  // Keep watching an acknowledged request for changes. New evidence
+  // brings it back to the operator. Even a complete answer cannot close
+  // the reader's review or release the fee reservation automatically.
+  if (heldForReview(row)) {
+    const parked =
+      row.fundingParked ??
+      (!inScope
+        ? 'scope'
+        : scan === 'overflow'
+          ? 'overflow'
+          : f.conflict
+            ? 'conflict'
+            : found || clear || (charge && resolvedCharge)
+              ? 'evidence'
+              : undefined)
+    reportChange(row, parked, f.conflict)
+    await ctx.db.patch(row._id, {
+      funding: f,
+      fundingParked: parked,
+      fundingNextCheckAt: nextCheck(
+        row,
+        now,
+        row.fundingOpen,
+        f.feeState === 'open',
+        parked
+      ),
+    })
+    return
+  }
   if (charge && resolvedCharge) {
     if (charge.kind === 'paid') {
       f.feeState = 'paid'

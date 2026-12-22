@@ -47,7 +47,7 @@
  */
 import { fundingAppliedOf } from './lib/chain/fundingApplied'
 import { createBackendRpcClient, withinMs } from './lib/chain/rpc'
-import { FUNDING_CHECK } from './lib/sponsor/fundingQueue'
+import { FUNDING_CHECK, heldForReview } from './lib/sponsor/fundingQueue'
 import {
   claimed,
   reviewPlan,
@@ -1052,7 +1052,8 @@ export const reconcile = internalAction({
 async function fundingRead(
   row: Add,
   deadline: number,
-  window: Parameters<typeof readAdd>[1]['window']
+  window: Parameters<typeof readAdd>[1]['window'],
+  review?: { checkRetention: boolean }
 ) {
   const { rpcTimeout, reads } = FUNDING_CHECK
   let left = reads
@@ -1068,11 +1069,40 @@ async function fundingRead(
   )
     return null
   const net = server(chain.rpcUrl, rpcTimeout)
+  // Do not even ask for evidence before confirming this endpoint.
+  if ((await bounded(() => net.getNetwork()))?.passphrase !== chain.passphrase)
+    return null
   const events = createBackendRpcClient()
-  return withinMs(
+  const lostRange = (range: { oldestLedger: number; latestLedger: number }) =>
+    Number.isSafeInteger(range.oldestLedger) &&
+    Number.isSafeInteger(range.latestLedger) &&
+    range.latestLedger >= range.oldestLedger &&
+    range.oldestLedger > row.funding.firstLedger
+  let historyLost = false
+  let eventDigest: string | null = null
+  const evidence = await withinMs(
     readAdd(row, {
       events: {
-        getEvents: (params) => bounded(() => events.getEvents(params)),
+        getEvents: async (params) => {
+          const page = await bounded(() => events.getEvents(params))
+          historyLost = lostRange(page)
+          // A contradiction keeps only the event IDs and transaction
+          // hashes. Bind the preview to the observed contents as well.
+          if (review && page.events.length && page.events.length <= 2) {
+            const observations = page.events.map((e) => [
+              e.id,
+              e.txHash,
+              e.ledger,
+              e.contractId,
+              e.topic,
+              e.value,
+            ])
+            eventDigest = createHash('sha256')
+              .update(JSON.stringify(observations))
+              .digest('hex')
+          }
+          return page
+        },
       },
       server: {
         getTransaction: (hash) => bounded(() => net.getTransaction(hash)),
@@ -1083,6 +1113,18 @@ async function fundingRead(
     Math.max(0, deadline - Date.now()),
     'funding'
   )
+  // Some nodes refuse an old start ledger outright. A timeout alone
+  // cannot prove lost history. Ask the same node for its retained range.
+  const kind = evidence.execution.kind
+  if (
+    review?.checkRetention &&
+    (kind === 'unavailable' ||
+      (!row.fundingOpen && evidence.fee.kind === 'unknown'))
+  ) {
+    const health = await bounded(() => events.getHealth())
+    historyLost = health.status === 'healthy' && lostRange(health)
+  }
+  return { evidence, historyLost, eventDigest }
 }
 
 // Omit approve for a read-only preview. On approval re-read both the
@@ -1101,24 +1143,42 @@ export const reviewFunding = internalAction({
     try {
       const input = await ctx.runQuery(store.fundingReviewInput, { requestId })
       if (!input) return approve ? { status: 'changed' } : unproven
-      const row = asAdd(input.row)
       const deadline = Date.now() + FUNDING_CHECK.duration
-      // Force a fresh execution read even when we already have a candidate.
-      // The database comparison keeps the original candidate immutable.
-      const evidence = await fundingRead(
-        {
-          ...row,
-          fundingParked: undefined,
-          funding: { ...row.funding, execution: undefined },
-        },
-        deadline,
-        async () => input.deposits
-      )
-      if (!evidence || Date.now() >= deadline) return unproven
-      const args = { requestId, version: input.version, evidence }
+      let observed = null
+      if (input.row) {
+        const row = asAdd(input.row)
+        // Force a fresh read even with a stored candidate. The mutation
+        // compares the original record again, including the park reason.
+        observed = await fundingRead(
+          {
+            ...row,
+            fundingParked: undefined,
+            funding: { ...row.funding, execution: undefined },
+          },
+          deadline,
+          async () => input.deposits,
+          { checkRetention: !row.fundingParked }
+        )
+        if (!observed || Date.now() >= deadline) return unproven
+      }
+      const args = {
+        requestId,
+        version: input.version,
+        evidence: observed?.evidence ?? null,
+        historyLost: observed?.historyLost ?? false,
+        eventDigest: observed?.eventDigest ?? null,
+      }
       if (!approve) {
         const plan = await ctx.runQuery(store.previewFundingReview, args)
-        return plan ? { status: 'preview', plan } : unproven
+        if (!plan)
+          return input.row &&
+            !input.row.fundingParked &&
+            !heldForReview(input.row)
+            ? { status: 'checking' }
+            : unproven
+        return plan.decision === 'acknowledged'
+          ? { status: 'unproven', plan }
+          : { status: 'preview', plan }
       }
       applying = true
       const applied = await ctx.runMutation(store.applyFundingReview, {
@@ -1146,10 +1206,11 @@ export const checkFunding = internalAction({
     const deadline = key.next - FUNDING_CHECK.claim + FUNDING_CHECK.duration
     let evidence: Awaited<ReturnType<typeof readAdd>> | null = null
     try {
-      evidence = await fundingRead(row, deadline, () =>
+      const observed = await fundingRead(row, deadline, () =>
         ctx.runQuery(internal.sponsorStore.checkFundingWindow, { key })
       )
-      if (!evidence) return
+      if (!observed) return
+      evidence = observed.evidence
     } catch {
       // Keep the request and its full fee reservation. Retry at the same
       // interval as a valid answer that could not decide either outcome.

@@ -32,13 +32,31 @@ export const fundingParkReason = v.union(
   v.literal('overflow'),
   v.literal('conflict'),
   v.literal('epoch'),
+  v.literal('evidence'),
   v.literal('scope')
+)
+
+export const fundingReviewReason = v.union(
+  fundingParkReason,
+  v.literal('overdue')
 )
 
 export const fundingDecision = v.union(
   v.literal('added'),
   v.literal('not-added'),
+  v.literal('acknowledged'),
   v.literal('resume-fee')
+)
+
+const fundingHistory = v.array(
+  v.object({
+    at: v.number(),
+    reason: fundingReviewReason,
+    decision: fundingDecision,
+    txHash: v.union(v.string(), v.null()),
+    // An acknowledgement covers only the dispute actually seen.
+    conflict: v.optional(v.boolean()),
+  })
 )
 
 /**
@@ -56,6 +74,8 @@ export const sponsorTables = {
     fundingNextCheckAt: v.optional(v.number()),
     fundingAlertedAt: v.optional(v.number()),
     fundingParked: v.optional(fundingParkReason),
+    // Only for a damaged row missing the entire funding object.
+    fundingDamageHistory: v.optional(fundingHistory),
     // Unsigned requests expire. A dispatched envelope keeps its place
     // until its own fee check ends, even after the deposit is credited.
     fundingCommitUntil: v.optional(v.number()),
@@ -96,16 +116,7 @@ export const sponsorTables = {
         ),
         uncertain: v.optional(v.boolean()),
         conflict: v.optional(v.boolean()),
-        history: v.optional(
-          v.array(
-            v.object({
-              at: v.number(),
-              reason: fundingParkReason,
-              decision: fundingDecision,
-              txHash: v.union(v.string(), v.null()),
-            })
-          )
-        ),
+        history: v.optional(fundingHistory),
         evidence: v.optional(
           v.object({
             first: fundingRead,

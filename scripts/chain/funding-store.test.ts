@@ -1931,7 +1931,16 @@ describe('separate funding and fee evidence', () => {
         ).toEqual({
           complete: true,
           cursor: null,
-          rows: [{ requestId: row.requestId, parked: null, conflict: true }],
+          rows: [
+            {
+              requestId: row.requestId,
+              parked: null,
+              conflict: true,
+              overdue: false,
+              acknowledged: false,
+              needsAttention: false,
+            },
+          ],
         })
         expect(
           await t.action(internal.sponsor.reviewFunding, {
@@ -3091,13 +3100,18 @@ function nodeAnswers() {
   // Never perform external reads, even if the implementation changes clients.
   vi.stubEnv('STELLAR_RPC_URL', 'http://127.0.0.1:1')
   const getEvents = vi.fn().mockResolvedValue(page())
+  const getNetwork = vi
+    .spyOn(rpc.Server.prototype, 'getNetwork')
+    .mockResolvedValue({ passphrase: PASSPHRASE, protocolVersion: '23' })
+  const getHealth = vi.fn().mockRejectedValue(new Error('offline'))
   const getTransaction = vi
     .spyOn(rpc.Server.prototype, 'getTransaction')
     .mockRejectedValue(new Error('offline'))
   vi.spyOn(chainRpc, 'createBackendRpcClient').mockReturnValue({
     getEvents,
+    getHealth,
   } as unknown as chainRpc.RpcClient)
-  return { getEvents, getTransaction }
+  return { getNetwork, getHealth, getEvents, getTransaction }
 }
 
 describe('checked add worker', () => {
@@ -3152,6 +3166,8 @@ describe('checked add worker', () => {
     const ordinary = await t.query(api.chain.config.getChainConfig, {})
     expect(ordinary).not.toHaveProperty('needsAttention')
     expect(await health(t)).toEqual({ ...ordinary, needsAttention: false })
+    expect(node.getNetwork).not.toHaveBeenCalled()
+    expect(node.getHealth).not.toHaveBeenCalled()
     expect(node.getEvents).not.toHaveBeenCalled()
     expect(node.getTransaction).not.toHaveBeenCalled()
   })
@@ -3825,12 +3841,14 @@ describe('checked add worker', () => {
       // Exercise the same limit without needing a page larger than the
       // worker's normal worst case. The production budget is checked above.
       const reads = FUNDING_CHECK.reads
-      if (limit === 'reads') FUNDING_CHECK.reads = 1
+      // The network identity and event page each consume one read.
+      if (limit === 'reads') FUNDING_CHECK.reads = 2
       try {
         await t.action(internal.sponsor.checkFunding, { id: row._id })
       } finally {
         FUNDING_CHECK.reads = reads
       }
+      expect(node.getNetwork).toHaveBeenCalledOnce()
       expect(node.getEvents).toHaveBeenCalledOnce()
       expect(node.getTransaction).not.toHaveBeenCalled()
       expect(await get()).toMatchObject({
@@ -4000,6 +4018,36 @@ describe('funding operator', () => {
     list: 'parked' | 'conflict',
     cursor: string | null = null
   ) => t.query(internal.sponsorStore.listFundingReviews, { list, cursor })
+  async function all(t: FundingTest, name: 'parked' | 'conflict') {
+    let page = await list(t, name)
+    const rows = [...page.rows]
+    const seen = new Set()
+    while (!page.complete) {
+      if (!page.cursor || seen.has(page.cursor))
+        throw new Error('Bad review cursor')
+      seen.add(page.cursor)
+      page = await list(t, name, page.cursor)
+      rows.push(...page.rows)
+    }
+    expect(page.cursor).toBeNull()
+    return rows
+  }
+
+  async function acknowledgment(t: FundingTest, requestId: string) {
+    const result = await t.action(internal.sponsor.reviewFunding, { requestId })
+    if (
+      result.status !== 'unproven' ||
+      result.plan?.decision !== 'acknowledged'
+    )
+      throw new Error('No acknowledgement')
+    const plan = result.plan
+    return {
+      plan,
+      apply: () =>
+        t.action(internal.sponsor.reviewFunding, { requestId, approve: plan }),
+    }
+  }
+
   async function parked(c: Choice = choice) {
     const data = await published(c)
     const { t, get, id } = data
@@ -4037,6 +4085,431 @@ describe('funding operator', () => {
     return { ...data, node, tx, index, review, preview, row: await get() }
   }
 
+  it('lists exactly the alerts across empty pages, plus disputes and acknowledged requests', async () => {
+    const { t, row, id } = await parked()
+    expect(await (await acknowledgment(t, id)).apply()).toEqual({
+      status: 'applied',
+    })
+    const overdueId = 'fa'.repeat(16),
+      conflictId = 'fb'.repeat(16),
+      bothId = 'fc'.repeat(16)
+    const counts = () => t.query(internal.windowCounts.funding, {})
+    const now = Date.now()
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...rest } = row
+      const fresh = {
+        ...rest,
+        fundingParked: undefined,
+        fundingNextCheckAt: now,
+      }
+      for (let n = 0; n < 51; n++)
+        await ctx.db.insert('sponsoredCalls', {
+          ...fresh,
+          requestId: n.toString(16).padStart(32, '0'),
+        })
+      const old = {
+        ...fresh,
+        fundingNextCheckAt: now + 1,
+        createdAt: now - FUNDING_CHECK.overdue + 1000,
+      }
+      await ctx.db.insert('sponsoredCalls', { ...old, requestId: overdueId })
+      const disputed = { ...old, funding: { ...row.funding, conflict: true } }
+      await ctx.db.insert('sponsoredCalls', {
+        ...disputed,
+        requestId: conflictId,
+      })
+      await ctx.db.insert('sponsoredCalls', {
+        ...disputed,
+        requestId: bothId,
+        fundingParked: 'scope',
+      })
+    })
+    expect(await counts()).toEqual({
+      open: 55,
+      overdue: 0,
+      parked: 1,
+      capped: false,
+    })
+    vi.advanceTimersByTime(1000)
+    const rows = [...(await all(t, 'parked')), ...(await all(t, 'conflict'))]
+    expect(rows).toHaveLength(4)
+    expect(rows.find((r) => r.requestId === id)).toMatchObject({
+      acknowledged: true,
+      needsAttention: false,
+    })
+    const alerts = rows.filter((r) => r.needsAttention)
+    expect(alerts.map((r) => r.requestId).sort()).toEqual([
+      overdueId,
+      conflictId,
+      bothId,
+    ])
+    expect(await counts()).toEqual({
+      open: 55,
+      overdue: alerts.filter((r) => r.overdue).length,
+      parked: alerts.filter((r) => r.parked).length,
+      capped: false,
+    })
+    expect(await t.run(needsAttention)).toBe(true)
+  })
+
+  it('keeps ordinary overdue work with the worker and rechecks a lost window on approval', async () => {
+    const { t, id, get } = await published(choice)
+    const row = await get()
+    const node = nodeAnswers()
+    vi.setSystemTime(row.createdAt + FUNDING_CHECK.overdue)
+    const review = () =>
+      t.action(internal.sponsor.reviewFunding, { requestId: id })
+    expect(await review()).toEqual({ status: 'checking' })
+    node.getEvents.mockRejectedValue(new Error('start ledger unavailable'))
+    const retained = { ...page([], row.funding.firstLedger), status: 'healthy' }
+    node.getHealth.mockResolvedValue(retained)
+    expect(await review()).toEqual({ status: 'checking' })
+    const lost = { ...retained, oldestLedger: row.funding.firstLedger + 1 }
+    for (const invalid of [
+      { ...lost, status: 'unhealthy' },
+      { ...lost, latestLedger: LEDGER },
+    ]) {
+      node.getHealth.mockResolvedValue(invalid)
+      expect(await review()).toEqual({ status: 'checking' })
+    }
+    node.getHealth.mockResolvedValue(lost)
+    const { apply } = await acknowledgment(t, id)
+    node.getHealth.mockResolvedValue(retained)
+    expect(await apply()).toEqual({ status: 'changed' })
+    await advanceIndex(t)
+    node.getEvents.mockResolvedValue(page())
+    expect(await review()).toEqual({ status: 'checking' })
+    expect(await get()).toEqual(row)
+    await t.action(internal.sponsor.checkFunding, { id: row._id })
+    expect(await get()).toMatchObject({
+      fundingOpen: false,
+      funding: { reason: 'expired' },
+    })
+  })
+
+  for (const outcome of ['added', 'not-added'])
+    it(
+      'holds the original add and fee across devices even after new proof of ' +
+        outcome,
+      async () => {
+        const { t, id, get, row, tx, policy, second, start } =
+          await dispatchedAdd()
+        const node = nodeAnswers()
+        node.getEvents.mockResolvedValue(page([], row.funding.firstLedger + 1))
+        vi.setSystemTime(row.createdAt + FUNDING_CHECK.overdue)
+        const claim = await t.mutation(internal.sponsorStore.claimFunding, {
+          id: row._id,
+        })
+        const before = await get()
+        const { plan, apply } = await acknowledgment(t, id)
+        expect(plan).toMatchObject({
+          requestId: id,
+          reason: 'overdue',
+          txHash: row.txHash,
+        })
+        expect(await get()).toEqual(before)
+        expect(
+          (await Promise.all([apply(), apply()])).map((r) => r.status).sort()
+        ).toEqual(['applied', 'changed'])
+        const held = await get()
+        expect(held).toEqual({
+          ...before,
+          funding: {
+            ...before.funding,
+            history: [
+              {
+                at: expect.any(Number),
+                reason: 'overdue',
+                decision: 'acknowledged',
+                txHash: row.txHash,
+                conflict: false,
+              },
+            ],
+          },
+        })
+        await t.mutation(internal.sponsorStore.finishFunding, {
+          key: claimed(claim!),
+          evidence: null,
+        })
+        expect(await get()).toEqual(held)
+        expect(await t.query(internal.windowCounts.funding, {})).toEqual({
+          open: 1,
+          overdue: 0,
+          parked: 0,
+          capped: false,
+        })
+        expect(await t.run(needsAttention)).toBe(false)
+        expect(await all(t, 'parked')).toEqual([
+          {
+            requestId: id,
+            parked: null,
+            overdue: true,
+            conflict: false,
+            acknowledged: true,
+            needsAttention: false,
+          },
+        ])
+        expect(await second.run((ctx) => current(ctx, policy))).toMatchObject({
+          open: { requestId: id, state: 'under-review', next: 'check' },
+        })
+        expect(await start(another, second)).toMatchObject({
+          kind: 'current',
+          open: { requestId: id, state: 'under-review' },
+        })
+        await advanceIndex(t)
+        if (outcome === 'added') {
+          node.getEvents.mockResolvedValue(page([tx.events.at(-1)!]))
+          node.getTransaction.mockResolvedValue(tx.answer as never)
+          await ingestAnyOrder(t, ...tx.events)
+          await indexCompanion(t, tx.events.at(-1)!.id)
+        } else {
+          node.getEvents.mockResolvedValue(page())
+          node.getTransaction.mockResolvedValue({
+            ...tx.answer,
+            status: 'FAILED',
+          } as never)
+        }
+        vi.setSystemTime(held.fundingNextCheckAt!)
+        await t.action(internal.sponsor.checkFunding, { id: row._id })
+        expect(await get()).toMatchObject({
+          fundingOpen: true,
+          fundingParked: 'evidence',
+          fundingCommitUntil: Number.MAX_SAFE_INTEGER,
+          status: 'pending',
+          feeStroops: '1000000',
+          funding: { feeState: 'open', history: held.funding.history },
+        })
+        expect(
+          await t.run((ctx) => ctx.db.query('sponsorDays').collect())
+        ).toEqual([])
+        expect(await t.run(needsAttention)).toBe(true)
+        expect(await all(t, 'parked')).toMatchObject([
+          { requestId: id, acknowledged: false, needsAttention: true },
+        ])
+        expect(
+          await t.action(internal.sponsor.reviewFunding, { requestId: id })
+        ).toMatchObject({
+          status: 'preview',
+          plan: { decision: outcome === 'added' ? 'added' : 'resume-fee' },
+        })
+      }
+    )
+
+  it('requires a new acknowledgement for a new conflict or park reason without clearing either', async () => {
+    const { t, id, row, get } = await parked()
+    const first = await acknowledgment(t, id)
+    expect(await first.apply()).toEqual({ status: 'applied' })
+    expect(await t.run(needsAttention)).toBe(false)
+    const held = await get()
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, { funding: { ...held.funding, conflict: true } })
+    )
+    expect(await t.run(needsAttention)).toBe(true)
+    expect(await first.apply()).toEqual({ status: 'changed' })
+    expect(await (await acknowledgment(t, id)).apply()).toEqual({
+      status: 'applied',
+    })
+    expect(await get()).toMatchObject({
+      fundingOpen: true,
+      fundingParked: 'scope',
+      funding: { conflict: true },
+    })
+    expect(await t.run(needsAttention)).toBe(false)
+    expect(await all(t, 'parked')).toMatchObject([
+      { requestId: id, conflict: true, acknowledged: true },
+    ])
+    await t.run((ctx) => ctx.db.patch(row._id, { fundingParked: 'epoch' }))
+    expect(await t.run(needsAttention)).toBe(true)
+    expect((await get()).funding.history).toHaveLength(2)
+  })
+
+  it('keeps the original hold and reader guard through a testnet reset', async () => {
+    const { t, id, row, get, start, second } = await dispatchedAdd()
+    const node = nodeAnswers()
+    vi.stubEnv('CHAIN_EPOCH', 'new-testnet')
+    vi.setSystemTime(row.createdAt + FUNDING_CHECK.overdue)
+    await t.action(internal.sponsor.checkFunding, { id: row._id })
+    expect(await t.run(needsAttention)).toBe(true)
+    const { plan, apply } = await acknowledgment(t, id)
+    expect(plan.reason).toBe('epoch')
+    expect(await apply()).toEqual({ status: 'applied' })
+    expect(await t.run(needsAttention)).toBe(false)
+    expect(await t.run((ctx) => endFeeReview(ctx, row))).toBe(false)
+    expect(await start(another, second)).toMatchObject({
+      kind: 'blocked',
+      reason: 'prior-add',
+    })
+    expect(await get()).toMatchObject({
+      fundingParked: 'epoch',
+      fundingOpen: true,
+      fundingCommitUntil: Number.MAX_SAFE_INTEGER,
+      funding: {
+        feeState: 'open',
+        history: [{ reason: 'epoch', decision: 'acknowledged' }],
+      },
+    })
+    expect(await t.mutation(internal.sponsorStore.sweepFunding, {})).toBe(0)
+    expect(node.getNetwork).not.toHaveBeenCalled()
+  })
+
+  it('compares the actual contradiction across reads taken at different times', async () => {
+    const { t, row, id, get, node } = await parked()
+    function answer(change: 'amount' | 'wait') {
+      const tx = transaction(row, source, 10, change)
+      node.getEvents.mockResolvedValue(page([tx.events.at(-1)!]))
+      node.getTransaction.mockResolvedValue(tx.answer as never)
+    }
+    answer('amount')
+    const first = await acknowledgment(t, id)
+    answer('wait')
+    expect(await first.apply()).toEqual({ status: 'changed' })
+    expect(await get()).toEqual(row)
+    const second = await acknowledgment(t, id)
+    vi.advanceTimersByTime(60_000)
+    expect(await second.apply()).toEqual({ status: 'applied' })
+    expect(await get()).toMatchObject({
+      fundingOpen: true,
+      fundingParked: 'scope',
+    })
+    expect(await t.run(needsAttention)).toBe(false)
+  })
+
+  it('can acknowledge damage without reconstructing a missing funding object', async () => {
+    const { t, id, row, node } = await parked()
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, {
+        fundingParked: 'damaged',
+        funding: undefined,
+        fundingIntentId: undefined,
+      })
+    )
+    const read = () => t.run((ctx) => ctx.db.get(row._id))
+    const before = await read()
+    const { apply } = await acknowledgment(t, id)
+    expect(await apply()).toEqual({ status: 'applied' })
+    expect(await apply()).toEqual({ status: 'changed' })
+    expect(await read()).toEqual({
+      ...before,
+      fundingDamageHistory: [
+        {
+          at: expect.any(Number),
+          reason: 'damaged',
+          decision: 'acknowledged',
+          txHash: null,
+          conflict: false,
+        },
+      ],
+    })
+    expect(await all(t, 'parked')).toMatchObject([
+      { requestId: id, acknowledged: true },
+    ])
+    expect(await t.run(needsAttention)).toBe(false)
+    expect(node.getNetwork).not.toHaveBeenCalled()
+  })
+
+  for (const mode of ['wrong', 'missing', 'failed'])
+    it(
+      'stops the review and worker before evidence when the network response is ' +
+        mode,
+      async () => {
+        const { t, row, id, get } = await dispatchedAdd()
+        const node = nodeAnswers()
+        vi.setSystemTime(row.createdAt + FUNDING_CHECK.overdue)
+        node.getEvents.mockResolvedValue(page([], row.funding.firstLedger + 1))
+        const { apply } = await acknowledgment(t, id)
+        if (mode === 'failed')
+          node.getNetwork.mockRejectedValue(new Error('offline'))
+        else
+          node.getNetwork.mockResolvedValue(
+            (mode === 'wrong' ? { passphrase: 'other' } : undefined) as never
+          )
+        node.getEvents.mockClear()
+        node.getTransaction.mockClear()
+        node.getNetwork.mockClear()
+        const before = await get()
+        expect(
+          await t.action(internal.sponsor.reviewFunding, { requestId: id })
+        ).toEqual({ status: 'unproven' })
+        expect(await apply()).toEqual({ status: 'unproven' })
+        expect(await get()).toEqual(before)
+        await t.action(internal.sponsor.checkFunding, { id: row._id })
+        expect(await get()).toEqual({
+          ...before,
+          fundingAlertedAt: expect.any(Number),
+          fundingNextCheckAt: expect.any(Number),
+        })
+        expect(node.getNetwork).toHaveBeenCalledTimes(3)
+        expect(node.getHealth).not.toHaveBeenCalled()
+        expect(node.getEvents).not.toHaveBeenCalled()
+        expect(node.getTransaction).not.toHaveBeenCalled()
+      }
+    )
+
+  it('refuses a negative scan against a booked successful sponsor fee', async () => {
+    const { t, row, id, get, tx } = await dispatchedAdd()
+    const node = nodeAnswers()
+    node.getTransaction.mockResolvedValue(tx.answer as never)
+    node.getEvents.mockRejectedValue(new Error('offline'))
+    vi.advanceTimersByTime(FUNDING_CHECK.firstDelay + 10)
+    await t.action(internal.sponsor.checkFunding, { id: row._id })
+    expect(await get()).toMatchObject({
+      status: 'sent',
+      funding: { feeState: 'paid' },
+    })
+    await t.run((ctx) => ctx.db.patch(row._id, { fundingParked: 'scope' }))
+    node.getEvents.mockResolvedValue(page())
+    await advanceIndex(t)
+    const before = await get()
+    expect(
+      await t.action(internal.sponsor.reviewFunding, { requestId: id })
+    ).toMatchObject({ status: 'unproven', plan: { decision: 'acknowledged' } })
+    expect(await get()).toEqual(before)
+  })
+
+  it('refuses a stored conflict even with a matching indexed receipt', async () => {
+    const { t, row, index, review } = await parked()
+    await index()
+    expect(await review()).toMatchObject({
+      status: 'preview',
+      plan: { decision: 'added' },
+    })
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, { funding: { ...row.funding, conflict: true } })
+    )
+    expect(await review()).toMatchObject({
+      status: 'unproven',
+      plan: { decision: 'acknowledged' },
+    })
+  })
+
+  it('refuses a stored balance that disagrees with the indexed receipt', async () => {
+    const { t, row, index, review, tx } = await parked()
+    const found = await observeTransaction(row, tx)
+    if (found.kind !== 'found') throw new Error('Missing proof')
+    await index()
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, {
+        funding: { ...row.funding, ...found.proof, balanceAfter: '1' },
+      })
+    )
+    expect(await review()).toMatchObject({
+      status: 'unproven',
+      plan: { decision: 'acknowledged' },
+    })
+  })
+
+  it('refuses a failed dispatch with a fee and no transaction hash', async () => {
+    const { t, row, index, review } = await parked()
+    await index()
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, { status: 'failed', feeStroops: '1' })
+    )
+    expect(await review()).toMatchObject({
+      status: 'unproven',
+      plan: { decision: 'acknowledged' },
+    })
+  })
+
   it('lists both reasons once and finds conflicts on closed receipts outside the due index', async () => {
     const { t, row, id, review } = await parked()
     await t.run(async (ctx) => {
@@ -4070,23 +4543,35 @@ describe('funding operator', () => {
     const first = await list(t, 'parked')
     expect(first.complete).toBe(false)
     expect(first.cursor).toBeTruthy()
-    const last = await list(t, 'parked', first.cursor)
-    expect(last.complete).toBe(true)
-    expect(last.cursor).toBeNull()
-    const rows = first.rows.concat(last.rows)
+    const rows = await all(t, 'parked')
     expect(rows).toHaveLength(52)
     expect(new Set(rows.map((r) => r.requestId)).size).toBe(52)
     expect(rows.find((r) => r.requestId === id)).toEqual({
       requestId: id,
       parked: 'scope',
       conflict: true,
+      needsAttention: true,
+      overdue: false,
+      acknowledged: false,
     })
     expect(await list(t, 'conflict')).toEqual({
-      rows: [{ requestId: 'ff'.repeat(16), parked: null, conflict: true }],
+      rows: [
+        {
+          requestId: 'ff'.repeat(16),
+          parked: null,
+          conflict: true,
+          overdue: false,
+          acknowledged: false,
+          needsAttention: false,
+        },
+      ],
       complete: true,
       cursor: null,
     })
-    expect(await review()).toEqual({ status: 'unproven' })
+    expect(await review()).toMatchObject({
+      status: 'unproven',
+      plan: { decision: 'acknowledged' },
+    })
   })
 
   for (const c of [choice, session])
@@ -4173,7 +4658,10 @@ describe('funding operator', () => {
 
   it('clears the hourly failure only after a complete negative scan and explicit approval', async () => {
     const { t, id, row, review, preview, get, node } = await parked()
-    expect(await review()).toEqual({ status: 'unproven' })
+    expect(await review()).toMatchObject({
+      status: 'unproven',
+      plan: { decision: 'acknowledged' },
+    })
     await advanceIndex(t)
     vi.advanceTimersByTime(FUNDING_CHECK.overdue)
     const { plan, apply } = await preview()
@@ -4190,7 +4678,7 @@ describe('funding operator', () => {
       },
     })
     expect(await t.run(needsAttention)).toBe(false)
-    expect(await list(t, 'parked')).toMatchObject({ complete: true, rows: [] })
+    expect(await all(t, 'parked')).toEqual([])
     expect(
       await t.action(internal.sponsor.reviewFunding, {
         requestId: id,
@@ -4288,7 +4776,14 @@ describe('funding operator', () => {
         node.getEvents.mockRejectedValue(new Error('history gone'))
       if (condition === 'overflow') await localEvents(t, 21)
       const before = await get()
-      expect(await review()).toEqual({ status: 'unproven' })
+      const answer = await review()
+      if (condition === 'eight decisions')
+        expect(answer).toEqual({ status: 'unproven' })
+      else
+        expect(answer).toMatchObject({
+          status: 'unproven',
+          plan: { decision: 'acknowledged' },
+        })
       expect(await get()).toEqual(before)
       expect(await t.run(needsAttention)).toBe(true)
       expect(node.getTransaction).not.toHaveBeenCalled()
@@ -4369,7 +4864,7 @@ describe('funding operator', () => {
     const before = await get()
     expect(
       await t.action(internal.sponsor.reviewFunding, { requestId: id })
-    ).toEqual({ status: 'unproven' })
+    ).toMatchObject({ status: 'unproven', plan: { decision: 'acknowledged' } })
     expect(await get()).toEqual(before)
     expect(await t.run((ctx) => ctx.db.query('sponsorDays').collect())).toEqual(
       []

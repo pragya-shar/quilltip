@@ -6,7 +6,7 @@
 import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import { Asset, StrKey, xdr } from '@stellar/stellar-sdk'
 import { internal } from '../../_generated/api'
-import { FUNDING_CHECK, retryAt } from './fundingQueue'
+import { FUNDING_CHECK, heldForReview, retryAt } from './fundingQueue'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import {
@@ -206,7 +206,7 @@ function view(row: Add) {
       } as const
     refuse('SPONSOR_BAD_STATE', 'Missing funding outcome.')
   }
-  if (row.fundingParked)
+  if (row.fundingParked || heldForReview(row))
     return { ...request, state: 'under-review', next: 'check' } as const
   if (f.uncertain)
     return {
@@ -510,6 +510,7 @@ async function requireStage(
     row.funding.execution ||
     row.funding.uncertain ||
     row.fundingParked ||
+    heldForReview(row) ||
     Date.now() >= row.expiresAt ||
     !b ||
     b.sessionId !== who.binding.sessionId ||
@@ -552,6 +553,7 @@ export async function closeUnreleased(
   const row = await byRequest(ctx, requestId)
   if (
     row.status !== 'reserved' ||
+    heldForReview(row) ||
     !row.fundingOpen ||
     row.funding.releasedAt !== undefined
   )

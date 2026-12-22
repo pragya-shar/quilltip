@@ -41,14 +41,48 @@ export function reportChange(row: Row, parked?: Reason, conflict = false) {
     report(row, parked)
 }
 
+export function reviewHistory(row: Row) {
+  return (row.funding ? row.funding.history : row.fundingDamageHistory) ?? []
+}
+
+function lastReview(row: Row) {
+  const history = reviewHistory(row)
+  return history[history.length - 1]
+}
+
+// Only a person may end a review after acknowledging it. New evidence
+// raises the alarm again without itself deciding the payment.
+export function heldForReview(row: Row) {
+  return lastReview(row)?.decision === 'acknowledged'
+}
+
+// Used by the health read, both operator lists and the guarded review.
+// A closed fee dispute is visible even though it has no scheduled check.
+export function reviewStatus(row: Row, now: number) {
+  const active =
+    row.fundingNextCheckAt !== undefined && row.fundingNextCheckAt >= 0
+  const overdue = active && now - row.createdAt >= FUNDING_CHECK.overdue
+  const parked = row.fundingParked ?? null
+  const conflict = !!row.funding?.conflict
+  const reason = parked ?? (overdue ? ('overdue' as const) : null)
+  const last = lastReview(row)
+  const acknowledged =
+    last?.decision === 'acknowledged' &&
+    last.reason === reason &&
+    last.conflict === conflict
+  return {
+    parked,
+    conflict,
+    overdue,
+    acknowledged,
+    needsAttention: active && !!reason && !acknowledged,
+  }
+}
+
 export function alertOverdue(row: Row, now: number) {
   if (row.fundingAlertedAt !== undefined) return row.fundingAlertedAt
-  if (
-    row.fundingParked ||
-    row.funding?.conflict ||
-    now - row.createdAt < FUNDING_CHECK.overdue
-  )
-    return
+  const status = reviewStatus(row, now)
+  if (!status.needsAttention || status.parked || status.conflict) return
   report(row, 'overdue')
   return now
 }
@@ -91,13 +125,12 @@ export async function fundingCounts(ctx: QueryCtx) {
     .withIndex('by_funding_due', (q) => q.gte('fundingNextCheckAt', 0))
     .take(limit + 1)
   const now = Date.now()
-  const sample = rows.slice(0, limit)
+  const sample = rows.slice(0, limit).map((row) => reviewStatus(row, now))
+  const alerts = sample.filter((state) => state.needsAttention)
   return {
     open: sample.length,
-    overdue: sample.filter(
-      (row) => now - row.createdAt >= FUNDING_CHECK.overdue
-    ).length,
-    parked: sample.filter((row) => row.fundingParked).length,
+    overdue: alerts.filter((state) => state.overdue).length,
+    parked: alerts.filter((state) => state.parked).length,
     capped: rows.length > limit,
   }
 }
