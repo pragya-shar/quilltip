@@ -1002,14 +1002,14 @@ test.describe('every money scenario', () => {
   // sentence for each answer.
   const OTHERS = '/pocket?scenario=practice&role=reader&passkey'
   const otherDevices = (root: Locator) =>
-    root.getByRole('region', { name: 'Quick tips' })
+    root.getByRole('region', { name: 'Other devices' })
   const stopButton = (root: Locator) =>
     otherDevices(root).getByRole('button', {
-      name: 'Turn off quick tips there',
+      name: 'Stop tips from other devices',
     })
   const stopSaid = (root: Locator) => otherDevices(root).getByRole('status')
   const OTHERS_OFF =
-    'Quick tips are off on your other devices. They stay signed in.'
+    'Other devices can no longer tip from this balance. They stay signed in, and tips already sent still go through.'
   /** The keys each press named. */
   const stopAsks = (page: Page) =>
     page.evaluate(
@@ -1038,7 +1038,7 @@ test.describe('every money scenario', () => {
     await page.goto(`${OTHERS}&others=ok`)
     const root = page.locator('.qt-pocket:visible')
     await expect(otherDevices(root)).toContainText(
-      'Another device can also tip from this balance. To tip from it again later, sign in there with your passkey.'
+      'Another device may still be able to tip from this balance. Lost a phone? This stops it from tipping. To tip there again, sign in on it with your passkey.'
     )
     await expect(otherDevices(root)).not.toContainText(/wallet|network/i)
     await pressStop(root)
@@ -1071,7 +1071,7 @@ test.describe('every money scenario', () => {
     const root = page.locator('.qt-pocket:visible')
     await pressStop(root)
     const busy = otherDevices(root).getByRole('button', {
-      name: 'Turning off quick tips there',
+      name: 'Stopping tips from other devices',
     })
     await expect(busy).toHaveAttribute('aria-busy', 'true')
     await busy.dispatchEvent('click')
@@ -1091,7 +1091,7 @@ test.describe('every money scenario', () => {
     const root = page.locator('.qt-pocket:visible')
     await pressStop(root)
     await expect(stopSaid(root)).toHaveText(
-      'No answer came, so quick tips may still be on there. Check your connection and try again.'
+      'No answer came, so other devices may still be able to tip. Try again.'
     )
     await expect(stopButton(root)).toBeVisible()
     // The balance shows later that it was turned off after all.
@@ -1102,7 +1102,7 @@ test.describe('every money scenario', () => {
     await page.goto(`${OTHERS}&others=refused`)
     await pressStop(root)
     await expect(stopSaid(root)).toHaveText(
-      'Quick tips could not be turned off there. Try again.'
+      'Other devices can still tip. Try again.'
     )
     await press(stopButton(root))
     await expect.poll(() => stopAsks(page)).toEqual([[3, 5], [5]])

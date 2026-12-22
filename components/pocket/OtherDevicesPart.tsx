@@ -1,11 +1,7 @@
 'use client'
 
 import { useRef } from 'react'
-import {
-  STOP_AGAIN_LATER,
-  STOP_LINE,
-  type StopView,
-} from '@/lib/pocket/stopOthers'
+import { STOP_LINE, STOP_WHY, type StopView } from '@/lib/pocket/stopOthers'
 import { useFocusToSection } from './answerFocus'
 import { OtherDevicesPress } from './OtherDevicesPress'
 
@@ -21,11 +17,15 @@ export function OtherDevicesPart({
   const line = useRef<HTMLParagraphElement>(null)
   useFocusToSection(part)
   return (
-    <section className="qt-pocket__others" aria-label="Quick tips" ref={part}>
+    <section
+      className="qt-pocket__others"
+      aria-label="Other devices"
+      ref={part}
+    >
       {view.on ? (
         <>
           <p className="qt-pocket__fine">
-            {STOP_LINE} {STOP_AGAIN_LATER}
+            {STOP_LINE} {STOP_WHY}
           </p>
           <OtherDevicesPress busy={view.busy} to={line} onPress={onPress} />
         </>

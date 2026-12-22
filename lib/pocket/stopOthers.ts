@@ -92,15 +92,18 @@ export function stopView(
     : { on: false, busy: false, line: STOP_DONE }
 }
 
-export const STOP_LINE = 'Another device can also tip from this balance.'
-export const STOP_LABEL = 'Turn off quick tips there'
-export const STOP_BUSY = 'Turning off quick tips there'
-export const STOP_AGAIN_LATER =
-  'To tip from it again later, sign in there with your passkey.'
+/** "May": the key can be one that has to renew first, or this browser's own
+ * from before its storage was cleared. */
+export const STOP_LINE =
+  'Another device may still be able to tip from this balance.'
+export const STOP_WHY =
+  'Lost a phone? This stops it from tipping. To tip there again, sign in on it with your passkey.'
+export const STOP_LABEL = 'Stop tips from other devices'
+export const STOP_BUSY = 'Stopping tips from other devices'
 export const STOP_DONE =
-  'Quick tips are off on your other devices. They stay signed in.'
+  'Other devices can no longer tip from this balance. They stay signed in, and tips already sent still go through.'
 export const STOP_SAID: Record<StopWhy, string> = {
-  refused: 'Quick tips could not be turned off there. Try again.',
+  refused: 'Other devices can still tip. Try again.',
   'no-answer':
-    'No answer came, so quick tips may still be on there. Check your connection and try again.',
+    'No answer came, so other devices may still be able to tip. Try again.',
 }

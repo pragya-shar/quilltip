@@ -45,8 +45,10 @@ import {
 installWebLocks()
 
 const NOW = Date.UTC(2026, 11, 2, 18, 30, 0)
-const LINE = 'Another device can also tip from this balance.'
-const DONE = 'Quick tips are off on your other devices. They stay signed in.'
+const LINE = 'Another device may still be able to tip from this balance.'
+const DONE =
+  'Other devices can no longer tip from this balance. They stay signed in, and tips already sent still go through.'
+const PRESS = 'Stop tips from other devices'
 
 const some = practiceView(practiceSession(NOW), NOW)
 const spent = practiceView(practiceSpentSession(NOW), NOW)
@@ -147,7 +149,7 @@ describe('where it is', () => {
     const { stop } = account()
     await show(withOthers(others(3)), stop)
     expect(text()).toContain(LINE)
-    expect(button()?.textContent).toBe('Turn off quick tips there')
+    expect(button()?.textContent).toBe(PRESS)
     expect(text()).not.toContain('The list of devices')
     // Also below a writer's earnings, where the empty balance is one line.
     for (const quiet of [false, true]) {
@@ -194,7 +196,7 @@ describe('where it is', () => {
     }
     for (const days of [-2, -1, 0, 7]) {
       await at(end + days * DAY_LEDGERS)
-      expect(button()?.textContent).toBe('Turn off quick tips there')
+      expect(button()?.textContent).toBe(PRESS)
       expect(line()).toBe('')
     }
     await at(end + 7 * DAY_LEDGERS + 1)
@@ -256,12 +258,12 @@ describe('one press', () => {
     await show(withOthers(others(3, 5)), reader.stop)
     await press()
     await reader.answer([3], 'refused')
-    expect(line()).toBe('Quick tips could not be turned off there. Try again.')
+    expect(line()).toBe('Other devices can still tip. Try again.')
     await press()
     expect(reader.asked.at(-1)).toEqual(others(5))
     await reader.answer([], 'no-answer')
-    expect(line()).toContain('quick tips may still be on there')
-    expect(button()?.textContent).toBe('Turn off quick tips there')
+    expect(line()).toContain('other devices may still be able to tip')
+    expect(button()?.textContent).toBe(PRESS)
   })
 
   it('a stop that fails in the page itself is no answer', async () => {

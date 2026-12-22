@@ -5,12 +5,12 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  STOP_AGAIN_LATER,
   STOP_BUSY,
   STOP_DONE,
   STOP_LABEL,
   STOP_LINE,
   STOP_SAID,
+  STOP_WHY,
   STOP_START,
   stillLive,
   stopNext,
@@ -114,19 +114,21 @@ describe('the words', () => {
   it('name no wallet, no number of devices, and no refused device', () => {
     const all = [
       STOP_LINE,
-      STOP_AGAIN_LATER,
+      STOP_WHY,
       STOP_LABEL,
       STOP_BUSY,
       STOP_DONE,
       ...Object.values(STOP_SAID),
     ].join(' ')
-    expect(all).not.toMatch(/wallet|network|\d|phone|forever|lost/i)
-    // The devices stay signed in, and a sign-in there turns it on again.
-    expect(STOP_DONE).toContain('They stay signed in.')
-    expect(STOP_AGAIN_LATER).toContain('sign in there with your passkey')
+    expect(all).not.toMatch(/wallet|network|stellar|\d|forever/i)
+    // The devices stay signed in, a tip that lands later was sent before
+    // the press, and a sign-in there lets it tip again.
+    expect(STOP_DONE).toContain('They stay signed in')
+    expect(STOP_DONE).toContain('tips already sent still go through')
+    expect(STOP_WHY).toContain('sign in on it with your passkey')
   })
 
-  it('no answer never says that quick tips are off, or that they are on', () => {
-    expect(STOP_SAID['no-answer']).toContain('may still be on')
+  it('no answer never says that other devices can tip, or that they cannot', () => {
+    expect(STOP_SAID['no-answer']).toContain('may still be able to tip')
   })
 })
