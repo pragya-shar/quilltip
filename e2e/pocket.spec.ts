@@ -1662,71 +1662,85 @@ const shownWords = (page: Page, mark: boolean) =>
 
 // A pinch of the page leaves part of the layout below what is visible, as
 // a keyboard does; it is no keyboard. The sheet fits what is visible and
-// gets shorter, so the reader keeps the line at its top, not its end: the
-// text that showed still shows, also where the pinch makes the sheet
-// scroll as one. Zoomed out again, the reader is at the end again. Chromium
-// only: Playwright drives no pinch of the page in WebKit.
-for (const view of [
-  { width: 402, height: 680 },
-  { width: 201, height: 357 },
-])
-  for (const scale of [1.4, 3])
-    test(`at ${view.width} by ${view.height}, a pinch to ${scale} is no keyboard, and the reader stays at the end of Withdraw your balance`, async ({
-      page,
-    }) => {
-      test.skip(
-        test.info().project.name !== 'chromium-390',
-        'Playwright drives a pinch of the page only in Chromium (CDP)'
-      )
-      await page.setViewportSize(view)
-      await openWithdrawYourBalance(page)
-      await toSheetEnd(page)
-      await page.waitForTimeout(100)
-      const before = await sheetScroll(page)
-      expect(before, 'at the end, before the pinch').toMatchObject({
-        end: true,
-        whole: false,
+// gets shorter, and its first shown line stays the first shown line: text
+// that showed still shows, also where the pinch is deep enough that the
+// sheet scrolls as one (5 at 402 by 680, 3 at 201 by 357). Zoomed out
+// again, the reader is where they were. Chromium only: Playwright drives
+// no pinch of the page in WebKit. The zoom out sets the page's scale, as a
+// synthesized pinch out does not come back to 1 in Chromium.
+for (const { width, height, scale, where, deep } of [
+  { width: 402, height: 680, scale: 1.4, where: 'end', deep: false },
+  { width: 402, height: 680, scale: 5, where: 'end', deep: true },
+  { width: 201, height: 357, scale: 1.4, where: 'end', deep: false },
+  { width: 201, height: 357, scale: 3, where: 'end', deep: true },
+  { width: 201, height: 357, scale: 3, where: 'middle', deep: true },
+] as const)
+  test(`at ${width} by ${height}, a pinch to ${scale} is no keyboard, and a reader at the ${where} of Withdraw your balance keeps the place`, async ({
+    page,
+  }) => {
+    test.skip(
+      test.info().project.name !== 'chromium-390',
+      'Playwright drives a pinch of the page only in Chromium (CDP)'
+    )
+    await page.setViewportSize({ width, height })
+    await openWithdrawYourBalance(page)
+    if (where === 'end') await toSheetEnd(page)
+    else
+      await page.evaluate(() => {
+        const body = document.querySelector<HTMLElement>(
+          'dialog[open] .qt-modal__body'
+        )!
+        body.scrollTop = Math.round((body.scrollHeight - body.clientHeight) / 2)
       })
-      expect(await shownWords(page, true), 'words shown').toBeGreaterThan(0)
-      const cdp = await page.context().newCDPSession(page)
-      const pinch = (factor: number) =>
-        cdp.send('Input.synthesizePinchGesture', {
-          x: Math.round(view.width / 2),
-          // Lower down: at 201 by 357 a pinch at the middle of the view
-          // does not zoom the page in Chromium.
-          y: Math.round(view.height * 0.75),
-          scaleFactor: factor,
-          relativeSpeed: 800,
-          gestureSourceType: 'touch',
-        })
-      await pinch(scale)
-      await page.waitForTimeout(400)
-      const zoomed = await page.evaluate(() => {
-        const dialog = document.querySelector<HTMLElement>('dialog[open]')!
-        return {
-          scale: window.visualViewport!.scale,
-          keyboard: dialog.hasAttribute('data-keyboard'),
-          below: dialog.style.getPropertyValue('--qt-modal-below'),
-        }
-      })
-      expect(zoomed.scale, 'the page is zoomed in').toBeGreaterThan(1.01)
-      expect(zoomed.keyboard, 'a keyboard, in the pinch').toBe(false)
-      expect(zoomed.below, 'room for a keyboard, in the pinch').toBe('')
-      const pinched = await sheetScroll(page)
-      expect(
-        await shownWords(page, false),
-        'words shown before the pinch that still show in it'
-      ).toBeGreaterThan(0)
-      // Deep enough, the sheet cannot hold its parts and scrolls as one.
-      if (scale >= 3)
-        expect(pinched.whole, 'the sheet scrolls as one').toBe(true)
-      await pinch(1 / scale)
-      await page.waitForTimeout(400)
-      expect(
-        await sheetScroll(page),
-        'at the end, zoomed out again'
-      ).toMatchObject({ end: true })
+    await page.waitForTimeout(100)
+    const before = await sheetScroll(page)
+    expect(before.whole, 'the body scrolls, before the pinch').toBe(false)
+    if (where === 'end')
+      expect(before.end, 'at the end, before the pinch').toBe(true)
+    else expect(before.top, 'in the middle').toBeGreaterThan(0)
+    expect(await shownWords(page, true), 'words shown').toBeGreaterThan(0)
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Input.synthesizePinchGesture', {
+      x: Math.round(width / 2),
+      // Lower down: at 201 by 357 a pinch at the middle of the view does
+      // not zoom the page in Chromium.
+      y: Math.round(height * 0.75),
+      scaleFactor: scale,
+      relativeSpeed: 800,
+      gestureSourceType: 'touch',
     })
+    await page.waitForTimeout(400)
+    const zoomed = await page.evaluate(() => {
+      const dialog = document.querySelector<HTMLElement>('dialog[open]')!
+      return {
+        scale: window.visualViewport!.scale,
+        keyboard: dialog.hasAttribute('data-keyboard'),
+        below: dialog.style.getPropertyValue('--qt-modal-below'),
+      }
+    })
+    expect(zoomed.scale, 'the page is zoomed in').toBeGreaterThan(1.01)
+    expect(zoomed.keyboard, 'a keyboard, in the pinch').toBe(false)
+    expect(zoomed.below, 'room for a keyboard, in the pinch').toBe('')
+    expect(
+      (await sheetScroll(page)).whole,
+      'the sheet scrolls as one, in the pinch'
+    ).toBe(deep)
+    expect(
+      await shownWords(page, false),
+      'words shown before the pinch that still show in it'
+    ).toBeGreaterThan(0)
+    await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+    await page.waitForTimeout(400)
+    const after = await sheetScroll(page)
+    expect(after.whole, 'the body scrolls, zoomed out again').toBe(false)
+    if (where === 'end')
+      expect(after.end, 'at the end, zoomed out again').toBe(true)
+    else
+      expect(
+        Math.abs(after.top - before.top),
+        `the scroll zoomed out again (${after.top} against ${before.top})`
+      ).toBeLessThanOrEqual(2)
+  })
 
 // The phone turns: the text wraps anew, so the same scroll is another
 // place. A reader at the end stays at the end on its side and upright

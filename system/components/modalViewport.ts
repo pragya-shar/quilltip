@@ -109,30 +109,36 @@ function focusedIn(dialog: HTMLDialogElement): HTMLElement | null {
     : null
 }
 
-/** Where the body's content starts, in px below the top of the panel:
- * negative once the reader scrolled past the body's top. It moves with the
- * body's own scroll or, in `data-whole`, with the panel's. */
-function bodyAt(panel: HTMLElement, body: HTMLElement): number {
-  return (
-    body.getBoundingClientRect().top -
-    body.scrollTop -
-    panel.getBoundingClientRect().top
-  )
+/** The top of what the panel shows, in client px. */
+function panelTop(panel: HTMLElement): number {
+  return panel.getBoundingClientRect().top + panel.clientTop
 }
 
 /** Sets or clears `data-whole` for the current fit: with the keyboard up,
  * too little room for the focused field; with it down, a crowded sheet.
  * With the keyboard up the body is short by design (the panel's foot
  * reaches under the keyboard), so only the field decides. The attribute
- * comes off first, so the room is measured in the usual layout. Where the
- * reader scrolled stays: the line of the body at a height in the panel
- * stays there, also when the part that scrolls changes (the body, or the
- * panel in `data-whole`), so a field already in view does not move. */
+ * comes off first, so the room is measured in the usual layout.
+ *
+ * The body's first shown line stays the first shown line when the part
+ * that scrolls changes. `into` is how far the reader is into the body: the
+ * body's scroll, or in `data-whole` how far the body's start lies above the
+ * top of the panel (0 while the head shows). Body to panel: the panel
+ * scrolls that line to its top and the head scrolls away, or stays at 0
+ * with the head when `into` is 0. Panel to body: the body scrolls to
+ * `into`. A panel that stays whole keeps its scroll, so a field already in
+ * view does not move. */
 export function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
   const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')
   const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
   const was = dialog.hasAttribute('data-whole')
-  const at = panel && body ? bodyAt(panel, body) : 0
+  const at = was ? (panel?.scrollTop ?? 0) : 0
+  const into =
+    panel && body
+      ? was
+        ? Math.max(0, panelTop(panel) - body.getBoundingClientRect().top)
+        : body.scrollTop
+      : 0
   dialog.removeAttribute('data-whole')
   if (!panel || !body) return
   const field = keyboard ? focusedIn(dialog) : null
@@ -144,7 +150,10 @@ export function fitWhole(dialog: HTMLDialogElement, keyboard: boolean) {
         { content: body.scrollHeight, room: body.clientHeight }
       )
   if (whole) dialog.setAttribute('data-whole', '')
-  if (was || whole) (whole ? panel : body).scrollTop += bodyAt(panel, body) - at
+  if (was && whole) panel.scrollTop = at
+  else if (whole && into > 0)
+    panel.scrollTop += body.getBoundingClientRect().top - panelTop(panel) + into
+  else if (was && !whole) body.scrollTop = into
 }
 
 /** Whether a control takes text, so the on-screen keyboard comes up for it:

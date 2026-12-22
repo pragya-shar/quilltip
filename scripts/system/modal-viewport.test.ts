@@ -464,9 +464,11 @@ describe('the scroll when a sheet starts or stops scrolling as one', () => {
   // A 60 px head over a body that holds 1000 px. Without `data-whole` the
   // body scrolls; with it the panel scrolls, head and body as one, in
   // 255 px. As in a browser, a part that does not scroll reads 0, and a
-  // change of the part that scrolls starts both at 0.
+  // change of the part that scrolls starts both at 0. Tight, the body has
+  // only 40 px of room and the sheet is crowded.
   const HEAD = 60
   const sheet = (tight: boolean) => {
+    let crowdedNow = tight
     document.body.innerHTML = `<dialog class="qt-modal" open><div class="qt-modal__panel"><div class="qt-modal__head"></div><div class="qt-modal__body"><p>Withdraw in about 3 days.</p><input aria-label="Amount"></div></div></dialog>`
     const dialog = document.querySelector('dialog')!
     const panel = dialog.querySelector<HTMLElement>('.qt-modal__panel')!
@@ -481,12 +483,12 @@ describe('the scroll when a sheet starts or stops scrolling as one', () => {
       at.panel = 0
       at.body = 0
     }
-    const room = { panel: 255, body: tight ? 40 : 200 }
+    const room = { panel: 255 }
     const content = () => ({
-      panel: whole() ? HEAD + 1000 : tight ? 300 : 255,
+      panel: whole() ? HEAD + 1000 : crowdedNow ? 300 : 255,
       body: 1000,
     })
-    const bodyRoom = () => (whole() ? 1000 : room.body)
+    const bodyRoom = () => (whole() ? 1000 : crowdedNow ? 40 : 200)
     const scrolls = { panel: () => whole(), body: () => !whole() }
     for (const [name, el] of [
       ['panel', panel],
@@ -532,17 +534,21 @@ describe('the scroll when a sheet starts or stops scrolling as one', () => {
     /** Where the body's line `y` is, in px below the panel's top. */
     const line = (y: number) =>
       body.getBoundingClientRect().top - body.scrollTop + y
-    return { dialog, panel, body, field, line }
+    const setTight = (value: boolean) => {
+      crowdedNow = value
+    }
+    return { dialog, panel, body, field, line, setTight }
   }
 
-  it("gives the body's scroll to the panel when the sheet becomes whole", () => {
+  it("puts the body's first shown line at the panel's top when the sheet becomes whole", () => {
     const { dialog, panel, body, line } = sheet(true)
     body.scrollTop = 500
     expect(line(500)).toBe(HEAD)
     fitWhole(dialog, false)
     expect(dialog.hasAttribute('data-whole')).toBe(true)
-    expect(panel.scrollTop).toBe(500)
-    expect(line(500)).toBe(HEAD)
+    // The head scrolls away; line 500 of the body is the first shown.
+    expect(panel.scrollTop).toBe(HEAD + 500)
+    expect(line(500)).toBe(0)
   })
 
   it('keeps the head in view when the body was at its top', () => {
@@ -552,15 +558,24 @@ describe('the scroll when a sheet starts or stops scrolling as one', () => {
     expect(panel.scrollTop).toBe(0)
   })
 
-  it("gives the panel's scroll to the body when the sheet stops being whole", () => {
+  it("gives the body the panel's first shown line when the sheet stops being whole", () => {
     const { dialog, panel, body, line } = sheet(false)
     dialog.setAttribute('data-whole', '')
-    panel.scrollTop = 500
-    expect(line(500)).toBe(HEAD)
+    panel.scrollTop = HEAD + 500
+    expect(line(500)).toBe(0)
     fitWhole(dialog, false)
     expect(dialog.hasAttribute('data-whole')).toBe(false)
     expect(body.scrollTop).toBe(500)
     expect(line(500)).toBe(HEAD)
+  })
+
+  it('gives the body its top while the panel still shows part of its head', () => {
+    const { dialog, panel, body } = sheet(false)
+    dialog.setAttribute('data-whole', '')
+    panel.scrollTop = 30
+    fitWhole(dialog, false)
+    expect(dialog.hasAttribute('data-whole')).toBe(false)
+    expect(body.scrollTop).toBe(0)
   })
 
   it("keeps the panel's scroll when the sheet stays whole, as before", () => {
@@ -572,14 +587,30 @@ describe('the scroll when a sheet starts or stops scrolling as one', () => {
     expect(panel.scrollTop).toBe(500)
   })
 
-  it('gives the scroll over too when the keyboard makes the sheet whole', () => {
+  it('comes back to the same scroll when the sheet becomes whole and then not', () => {
+    const { dialog, panel, body, setTight } = sheet(true)
+    body.scrollTop = 437
+    fitWhole(dialog, false)
+    expect(dialog.hasAttribute('data-whole')).toBe(true)
+    setTight(false)
+    fitWhole(dialog, false)
+    expect(dialog.hasAttribute('data-whole')).toBe(false)
+    expect(Math.abs(body.scrollTop - 437)).toBeLessThanOrEqual(1)
+    expect(panel.scrollTop).toBe(0)
+  })
+
+  it('comes back to the same scroll when the keyboard comes and goes', () => {
     // 40 px of body cannot hold the 48 px field with room: whole.
-    const { dialog, panel, body, field } = sheet(true)
-    body.scrollTop = 500
+    const { dialog, panel, body, field, setTight } = sheet(true)
+    body.scrollTop = 437
     field.focus()
     fitWhole(dialog, true)
     expect(dialog.hasAttribute('data-whole')).toBe(true)
-    expect(panel.scrollTop).toBe(500)
+    expect(panel.scrollTop).toBe(HEAD + 437)
+    setTight(false)
+    fitWhole(dialog, false)
+    expect(dialog.hasAttribute('data-whole')).toBe(false)
+    expect(Math.abs(body.scrollTop - 437)).toBeLessThanOrEqual(1)
   })
 })
 
