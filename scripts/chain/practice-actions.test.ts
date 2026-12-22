@@ -3215,6 +3215,30 @@ describe('practice money again with a live granted key', () => {
     expect(refillFor).toBeTruthy()
     return outcome(s.as.action(api.practice.grantDaily, { refillFor }))
   }
+  /** The same press from a phone that brings a new key. */
+  const NEW_KEY = 'ef'.repeat(32)
+  const askNew = (s: Reader, refillFor: string, devicePublicKey = NEW_KEY) => {
+    expect(refillFor).toBeTruthy()
+    return outcome(
+      s.as.action(api.practice.grantDaily, {
+        refillFor,
+        devicePublicKey,
+        extractable: false,
+      })
+    )
+  }
+  /** Both ways to ask: for the phone with the live key, and for another. */
+  const WAYS = {
+    'the live key': {
+      offer: async (s: Reader) => (await balance(s)).practice.refillFor,
+      ask,
+    },
+    'a new key': {
+      offer: async (s: Reader) =>
+        (await balance(s)).practice.refillNew?.refillFor,
+      ask: askNew,
+    },
+  }
   const left = (s: Reader, cents: number, cover = '50000000') =>
     s.t.run(async (ctx) => {
       const row = (await ctx.db.query('practiceCents').unique())!
@@ -3388,26 +3412,28 @@ describe('practice money again with a live granted key', () => {
   ] as const)(
     '%s: one stroop short offers nothing and refuses an older press; just enough gives it',
     async (_name, limit, enough, refusal) => {
-      const s = await setup()
-      await liveKey(s, true)
-      await left(s, 100)
-      const press = (await balance(s)).practice.refillFor!
-      expect(press).toBeTruthy()
-      const sent = node.sent.length
+      for (const way of Object.values(WAYS)) {
+        const s = await setup()
+        await liveKey(s, true)
+        await left(s, 100)
+        const press = (await way.offer(s))!
+        const sent = node.sent.length
 
-      await limit(s, enough - BigInt(1))
-      const { practice } = await balance(s)
-      expect(practice.giftCents).toBe(500)
-      expect(practice.refillFor).toBeUndefined()
-      expect(practice.refillKeyId).toBeUndefined()
-      expect((await ask(s, press)).code).toBe(refusal)
-      expect(await grants(s.t)).toHaveLength(1)
+        await limit(s, enough - BigInt(1))
+        const { practice } = await balance(s)
+        expect(practice.giftCents).toBe(500)
+        expect(practice.refillFor).toBeUndefined()
+        expect(practice.refillKeyId).toBeUndefined()
+        expect(practice.refillNew).toBeUndefined()
+        expect((await way.ask(s, press)).code).toBe(refusal)
+        expect(await grants(s.t)).toHaveLength(1)
 
-      await limit(s, enough)
-      expect((await balance(s)).practice.refillFor).toBe(press)
-      expect((await ask(s, press)).code).toBe('ALLOWED')
-      expect((await grants(s.t)).at(-1)!.amount).toBe(MORE.toString())
-      expect(node.sent).toHaveLength(sent + 1)
+        await limit(s, enough)
+        expect(await way.offer(s)).toBe(press)
+        expect((await way.ask(s, press)).code).toBe('ALLOWED')
+        expect((await grants(s.t)).at(-1)!.amount).toBe(MORE.toString())
+        expect(node.sent).toHaveLength(sent + 1)
+      }
     }
   )
 
@@ -3668,6 +3694,7 @@ describe('practice money again with a live granted key', () => {
       const { practice } = await balance(s)
       expect(practice.refillFor).toBeUndefined()
       expect(practice.refillKeyId).toBeUndefined()
+      expect(practice.refillNew).toBeUndefined()
       // No money is on its way, so the page does not wait for a gift.
       expect(practice.grantWaiting).toBe(false)
       expect((await ask(s, old)).code).toBe('PRACTICE_REFILL_CHANGED')
@@ -3778,6 +3805,290 @@ describe('practice money again with a live granted key', () => {
     expect((await ask(s, press)).code).toBe('PRACTICE_REFILL_CHANGED')
     expect(await grants(s.t)).toHaveLength(1)
     expect(node.sent).toHaveLength(1)
+  })
+
+  describe('from a phone that does not hold the live key', () => {
+    /** The reader has spent it all, and the first phone's key ended. */
+    async function ended(over: Record<string, string> = {}) {
+      const s = await setup(over)
+      await liveKey(s, true)
+      await left(s, 0, '0')
+      await s.t.run(async (ctx) => {
+        const key = (await ctx.db.query('tabSessionKeys').unique())!
+        await ctx.db.patch(key._id, { validUntilLedger: 1 })
+      })
+      return s
+    }
+    /** The index sees the last gift, and its new key where it has one. */
+    const seen = (s: Reader) =>
+      s.t.run(async (ctx) => {
+        const gift = (await ctx.db.query('practiceGrants').collect()).at(-1)!
+        await ctx.db.patch(gift._id, { indexedAt: Date.now() })
+        const { _id, _creationTime, ...key } = (await ctx.db
+          .query('tabSessionKeys')
+          .first())!
+        await ctx.db.insert('tabSessionKeys', {
+          ...key,
+          keyId: 1,
+          publicKey: gift.devicePublicKey!,
+          validUntilLedger: 101_000,
+          spendLimit: gift.amount,
+        })
+      })
+    const lastCall = () =>
+      scValToNative(
+        node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
+          .args[3] as xdr.ScVal
+      )
+
+    it('one press gives one gift with a new key, and a lost answer asked again gives the first one', async () => {
+      const s = await ended()
+      const { practice } = await balance(s)
+      expect(practice.refillFor).toBeUndefined()
+      expect(practice.refillKeyId).toBeUndefined()
+      const press = practice.refillNew!.refillFor
+      const sent = node.sent.length
+      const first = await askNew(s, press)
+      expect(first.code).toBe('ALLOWED')
+      expect(lastCall().slice(0, 1)).toEqual(['New'])
+      expect(Buffer.from(lastCall()[1]).toString('hex')).toBe(NEW_KEY)
+      const gift = (await grants(s.t)).at(-1)!
+      expect(gift).toMatchObject({
+        kind: 'gift',
+        status: 'sent',
+        cents: 500,
+        devicePublicKey: NEW_KEY,
+        credentialId: 'cred-reader1',
+        sessionId: s.sessionId,
+        expectedEvent: 'session_granted',
+      })
+      // On its way: no phone is offered another.
+      expect((await balance(s)).practice).toMatchObject({ grantWaiting: true })
+      expect((await balance(s)).practice.refillNew).toBeUndefined()
+
+      const same = { txHash: gift.txHash, amount: gift.amount }
+      expect((await askNew(s, press)).value).toMatchObject(same)
+      await seen(s)
+      await left(s, 100)
+      expect((await askNew(s, press)).value).toMatchObject(same)
+      // The first day is over.
+      await s.t.run((ctx) => ctx.db.patch(gift._id, { day: '2000-01-01' }))
+      expect((await askNew(s, press)).value).toMatchObject(same)
+      // An older page names no press: its same key on another day is used.
+      const older = s.as.action(api.practice.grantDaily, {
+        devicePublicKey: NEW_KEY,
+        extractable: false,
+      })
+      expect((await outcome(older)).code).toBe('PRACTICE_KEY_USED')
+
+      // Another phone's late press, and this key with the next offer.
+      expect((await askNew(s, press, 'aa'.repeat(32))).code).toBe(
+        'PRACTICE_REFILL_CHANGED'
+      )
+      const next = (await balance(s)).practice
+      expect(next.refillKeyId).toBe(1)
+      expect((await askNew(s, next.refillNew!.refillFor)).code).toBe(
+        'PRACTICE_KEY_USED'
+      )
+      expect(await grants(s.t)).toHaveLength(2)
+      expect(node.sent).toHaveLength(sent + 1)
+      expect((await ask(s, next.refillFor!)).code).toBe('ALLOWED')
+    })
+
+    it('two phones that press at once get one gift', async () => {
+      const s = await setup({ PRACTICE_READER_DAILY_STROOPS: '2000000000' })
+      await liveKey(s, true)
+      await left(s, 0, '0')
+      const { practice } = await balance(s)
+      const sent = node.sent.length
+      const replies = await Promise.all([
+        askNew(s, practice.refillNew!.refillFor),
+        ask(s, practice.refillFor!),
+        askNew(s, practice.refillNew!.refillFor, 'aa'.repeat(32)),
+      ])
+      expect(replies.map((r) => r.code)).toEqual([
+        'ALLOWED',
+        'PRACTICE_INDEX_WAITING',
+        'PRACTICE_INDEX_WAITING',
+      ])
+      await seen(s)
+      await left(s, 0, '0')
+      expect((await ask(s, practice.refillFor!)).code).toBe(
+        'PRACTICE_REFILL_CHANGED'
+      )
+      expect(await grants(s.t)).toHaveLength(2)
+      expect(node.sent).toHaveLength(sent + 1)
+      // The first phone's key is still live, and it can ask with a new one.
+      const after = (await balance(s)).practice
+      expect(after.refillKeyId).toBe(1)
+      const again = () => askNew(s, after.refillNew!.refillFor, 'aa'.repeat(32))
+      const gift = await again()
+      expect(gift.code).toBe('ALLOWED')
+      expect(await again()).toEqual(gift)
+      expect(await grants(s.t)).toHaveLength(3)
+    })
+
+    it('neither offer is taken in the place of the other', async () => {
+      const s = await setup()
+      await liveKey(s, true)
+      await left(s, 0, '0')
+      const { practice } = await balance(s)
+      expect((await ask(s, practice.refillNew!.refillFor)).code).toBe(
+        'PRACTICE_REFILL_CHANGED'
+      )
+      expect((await askNew(s, practice.refillFor!)).code).toBe(
+        'PRACTICE_REFILL_CHANGED'
+      )
+      expect(await grants(s.t)).toHaveLength(1)
+    })
+
+    it('a gift whose tokens are already there still sends the new key', async () => {
+      const s = await setup()
+      await liveKey(s, true)
+      await left(s, 100, '1000000000')
+      const { practice } = await balance(s)
+      const sent = node.sent.length
+      expect((await askNew(s, practice.refillNew!.refillFor)).code).toBe(
+        'ALLOWED'
+      )
+      expect(lastCall()[0]).toBe('New')
+      expect(node.sent).toHaveLength(sent + 1)
+      expect((await grants(s.t)).at(-1)).toMatchObject({
+        amount: '0',
+        cents: 500,
+        feeStroops: GRANT_FEE_COMMIT.toString(),
+      })
+    })
+
+    it('with the tokens already there, a new key still needs a fee and a limit that holds them', async () => {
+      const s = await setup()
+      await liveKey(s, true)
+      const cover = BigInt(1_000_000_000)
+      await left(s, 100, cover.toString())
+      const { practice } = await balance(s)
+      const press = practice.refillNew!.refillFor
+      const raise = { refillKeyId: 0, refillFor: practice.refillFor }
+      const refused = async (code: string) => {
+        const now = (await balance(s)).practice
+        expect(now).toMatchObject(raise)
+        expect(now.refillNew).toBeUndefined()
+        expect((await askNew(s, press)).code).toBe(code)
+      }
+
+      // Room for the first grant's fee and no later one.
+      const fees = 'PRACTICE_DAILY_FEE_BUDGET_STROOPS'
+      vi.stubEnv(fees, GRANT_FEE_COMMIT.toString())
+      await refused('PRACTICE_BUSY')
+      vi.stubEnv(fees, undefined)
+
+      // The Tab counts no gift for the reader or the day here. It does cap
+      // the new key.
+      const caps = async (key_cap: bigint) => {
+        node.limitOf = { reader_cap: FIRST, daily_cap: FIRST, key_cap }
+        await s.t.action(internal.practice.checkReadiness, {})
+        await s.t.run(async (ctx) => {
+          const grant = (await ctx.db.query('practiceGrants').first())!
+          await ctx.db.patch(grant._id, { amount: cover.toString() })
+          const day = (await ctx.db.query('practiceDays').unique())!
+          await ctx.db.patch(day._id, { givenStroops: cover.toString() })
+        })
+      }
+      await caps(cover - BigInt(1))
+      await refused('PRACTICE_KEY_NEEDED')
+      await caps(cover)
+      expect((await balance(s)).practice).toMatchObject({
+        ...raise,
+        refillNew: practice.refillNew,
+      })
+      expect((await askNew(s, press)).code).toBe('ALLOWED')
+    })
+
+    it('a live key at its limit leaves the offer for a new key', async () => {
+      const s = await setup()
+      await liveKey(s, true)
+      await left(s, 0, '0')
+      const { practice } = await balance(s)
+      // By the limit as last read: it holds one gift, and that key had more.
+      await onTab('key_cap')(s, FIRST)
+      const full = (await balance(s)).practice
+      expect(full.refillFor).toBeUndefined()
+      expect(full.refillNew).toEqual(practice.refillNew)
+      // And by the Tab's own answer to a raise.
+      await onTab('key_cap')(s, FIRST * BigInt(9))
+      expect((await balance(s)).practice.refillFor).toBe(practice.refillFor)
+      node.tabRefuses = { code: 56, raiseOnly: true }
+      expect((await ask(s, practice.refillFor!)).code).toBe(
+        'PRACTICE_KEY_NEEDED'
+      )
+      const next = (await balance(s)).practice
+      expect(next.refillFor).toBeUndefined()
+      expect((await askNew(s, next.refillNew!.refillFor)).code).toBe('ALLOWED')
+    })
+
+    it('an ask that failed for sure goes again with the same key and the new offer', async () => {
+      const s = await ended()
+      const press = (await balance(s)).practice.refillNew!.refillFor
+      const before = await given(s.t)
+      node.tabRefuses = { code: 54 }
+      expect((await askNew(s, press)).code).toBe('PRACTICE_BUSY')
+      expect(await given(s.t)).toEqual(before)
+      node.tabRefuses = null
+      expect((await askNew(s, press)).code).toBe('PRACTICE_REFILL_CHANGED')
+      const next = (await balance(s)).practice.refillNew!.refillFor
+      expect(next).not.toBe(press)
+      expect((await askNew(s, next)).code).toBe('ALLOWED')
+    })
+
+    it('needs a passkey sign-in of the last ten minutes, and says until when it holds', async () => {
+      const s = await ended()
+      const made = await s.t.run(
+        async (ctx) => (await ctx.db.get(s.sessionId))!._creationTime
+      )
+      const { refillFor, signedInUntil } = (await balance(s)).practice
+        .refillNew!
+      expect(signedInUntil).toBe(made + 10 * 60_000)
+
+      const now = vi.spyOn(Date, 'now')
+      try {
+        now.mockReturnValue(signedInUntil!)
+        expect((await balance(s)).practice.refillNew).toEqual({
+          refillFor,
+          signedInUntil,
+        })
+        now.mockReturnValue(signedInUntil! + 1)
+        expect((await balance(s)).practice.refillNew).toEqual({
+          refillFor,
+          signedInUntil: null,
+        })
+        const windows = () =>
+          s.t.run((ctx) => ctx.db.query('rateLimits').collect())
+        const before = [await windows(), await given(s.t)]
+        expect((await askNew(s, refillFor)).code).toBe('SIGN_IN_AGAIN')
+        expect([await windows(), await given(s.t)]).toEqual(before)
+        expect(await grants(s.t)).toHaveLength(1)
+      } finally {
+        now.mockRestore()
+      }
+      expect((await askNew(s, refillFor)).code).toBe('ALLOWED')
+    })
+
+    it('is not offered to an account with another way to sign in, which keeps the offer for its live key', async () => {
+      const s = await setup()
+      await liveKey(s, true)
+      await left(s, 0, '0')
+      const press = (await balance(s)).practice.refillNew!.refillFor
+      await s.t.run((ctx) =>
+        ctx.db.insert('authAccounts', {
+          userId: s.id,
+          provider: 'password',
+          providerAccountId: 'reader1@example.test',
+        })
+      )
+      const { practice } = await balance(s)
+      expect(practice.refillNew).toBeUndefined()
+      expect((await askNew(s, press)).code).toBe('PRACTICE_NOT_PASSKEY')
+      expect((await ask(s, practice.refillFor!)).code).toBe('ALLOWED')
+    })
   })
 
   it('a raise refused at the key cap comes with a new key at once, when the browser presents one', async () => {

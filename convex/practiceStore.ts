@@ -110,7 +110,10 @@ export const UNDEPLOYED_ACCOUNT_MS = 10 * 60_000
  */
 export const UNDEPLOYED_RESERVATIONS = 3
 const ACCOUNT_WAIT = 'Your account is still being set up.'
-import { passkeySessionCredential } from './lib/passkey/sessionCredential'
+import {
+  passkeyConsent,
+  passkeySessionCredential,
+} from './lib/passkey/sessionCredential'
 
 /**
  * Whether a passkey that controls the reader's account was last used at most
@@ -299,8 +302,11 @@ export async function practiceHistory(
   }
 }
 
-/** A press is for one account, gift size and eligible key, after one
- * particular reservation. Spending again cannot restore an old offer.
+type RefillTarget = { key: Doc<'tabSessionKeys'> | null; refillFor: string }
+
+/** A press is for one account, gift size and key, after one particular
+ * reservation. Spending again cannot restore an old offer. The key is the
+ * newest live granted key, or a new one the press brings (`key: null`).
  * None while a new key is on its way: the Tab caps that key at the gift it
  * finds, so a raise of the older key landing after it would leave money
  * the newer key cannot spend. */
@@ -309,22 +315,32 @@ async function refillTarget(
   account: Doc<'tabAccounts'>,
   history: Awaited<ReturnType<typeof practiceHistory>>,
   cents: number,
-  now: number
-) {
+  now: number,
+  to: 'live key' | 'new key'
+): Promise<RefillTarget | null> {
   if (
     account.status !== 'OPEN' ||
     !history.started ||
     !history.latestId ||
     history.grantWaiting ||
-    history.keyWaiting ||
-    history.keyCapped
+    history.keyWaiting
   )
     return null
-  const key = await liveGrantedKey(ctx, account, now)
-  if (!key) return null
+  let key: Doc<'tabSessionKeys'> | null = null
+  if (to === 'live key') {
+    // The Tab refused to raise that key today. A new key starts afresh.
+    if (history.keyCapped) return null
+    key = await liveGrantedKey(ctx, account, now)
+    if (!key) return null
+  }
   return {
     key,
-    refillFor: [account._id, history.latestId, key.keyId, cents].join('.'),
+    refillFor: [
+      account._id,
+      history.latestId,
+      key ? key.keyId : 'new',
+      cents,
+    ].join('.'),
   }
 }
 
@@ -481,38 +497,44 @@ async function lastCheck(ctx: QueryCtx) {
 }
 
 /**
- * Why the Tab itself would refuse this raise, by the limits its admin set on
- * chain, or null. The reader's own limits come first, so a reader who can
+ * Why the Tab itself would refuse this refill, by the limits its admin set
+ * on chain, or null. The reader's own limits come first, so a reader who can
  * have no more never reads the day's rows.
  */
 async function tabRefusal(
   ctx: QueryCtx,
   a: {
-    key: Doc<'tabSessionKeys'>
+    account: Doc<'tabAccounts'>
+    /** The key it raises; null for a new one, capped at the whole gift. */
+    key: Doc<'tabSessionKeys'> | null
     counted: Doc<'practiceGrants'>[]
     amount: bigint
     day: string
   }
 ): Promise<Refusal | null> {
-  // Nothing to send: the Tab is not asked.
-  if (a.amount === BigInt(0)) return null
+  const gives = a.amount > BigInt(0)
+  // Nothing to send to a key that is there: the Tab is not asked.
+  if (!gives && a.key) return null
   const { limits } = await lastCheck(ctx)
   if (!limits)
     return {
       code: 'PRACTICE_NOT_READY',
       message: 'The practice treasury is not ready.',
     }
-  if (sumOf(a.counted) + a.amount > limits.readerCap)
+  if (gives && sumOf(a.counted) + a.amount > limits.readerCap)
     return {
       code: 'PRACTICE_CAP_REACHED',
       message: 'You have had all the practice money there is for now.',
     }
-  if (BigInt(a.key.spendLimit) + a.amount > limits.keyCap)
+  const held = a.key
+    ? BigInt(a.key.spendLimit)
+    : (await potsOf(ctx, a.account)).gift
+  if (held + a.amount > limits.keyCap)
     return {
       code: 'PRACTICE_KEY_NEEDED',
       message: 'Practice money needs a new device key on this phone.',
     }
-  const given = await dayRow(ctx, a.day)
+  const given = gives ? await dayRow(ctx, a.day) : null
   if (BigInt(given?.givenStroops ?? '0') + a.amount > limits.dailyCap)
     return {
       code: 'PRACTICE_BUSY',
@@ -521,12 +543,27 @@ async function tabRefusal(
   return null
 }
 
+/** Practice money again, in `balance.session`'s `practice`. */
+export type RefillOffer = {
+  /** For the phone that holds the live key `refillKeyId`. */
+  refillKeyId?: number
+  refillFor?: string
+  /** For a phone that does not: the press brings a new device key. */
+  refillNew?: {
+    refillFor: string
+    /** Until when (ms) this session may bring that key. Null: it may not,
+     * and the reader signs in with the passkey first. */
+    signedInUntil: number | null
+  }
+}
+
 /**
  * Practice money again, as the balance offers it: only when `reserve` would
  * give it now, by the same rules, the Tab's own limits included. A setting
  * or a limit too small for one more gift means no offer, never a press that
  * can only be refused. Not covered, since they change with the press: this
- * reader's request windows.
+ * reader's request windows. The server does not know which phone asks, so
+ * it gives the offer for the live key and the one for a new key together.
  */
 export async function refillOffer(
   ctx: QueryCtx,
@@ -538,16 +575,21 @@ export async function refillOffer(
     /** Practice money left, in cents. */
     left: number
     cfg: ReturnType<typeof practiceConfig>
+    /** The reader's session and network, for the new key's consent. */
+    sessionId: Id<'authSessions'> | null
+    passphrase: string
     now: number
   }
-): Promise<{ refillKeyId: number; refillFor: string } | null> {
+): Promise<RefillOffer> {
   const { account, cfg, now } = a
-  if (a.left >= cfg.giftCents) return null
-  const target = await refillTarget(ctx, account, a.history, cfg.giftCents, now)
-  if (!target) return null
-  if (!(await lastCheck(ctx)).ready) return null
+  if (a.left >= cfg.giftCents) return {}
+  const targetOf = (to: 'live key' | 'new key') =>
+    refillTarget(ctx, account, a.history, cfg.giftCents, now, to)
+  const fresh = await targetOf('new key')
+  if (!fresh) return {}
+  if (!(await lastCheck(ctx)).ready) return {}
   const price = await cachedXlmPrice(ctx)
-  if (!price) return null
+  if (!price) return {}
   const day = utcDay(now)
   const amount = await grantTokens(ctx, {
     kind: 'gift',
@@ -564,26 +606,58 @@ export async function refillOffer(
     reader: account.readerAddress,
     mine: a.grants,
   })
-  const refusal =
-    (await tabRefusal(ctx, { key: target.key, counted, amount, day })) ??
-    (await amountRefusal(ctx, {
+  const allowed = async (target: RefillTarget | null) =>
+    target &&
+    !(await tabRefusal(ctx, {
+      account,
+      key: target.key,
+      counted,
+      amount,
+      day,
+    })) &&
+    !(await amountRefusal(ctx, {
       kind: 'gift',
       counted,
       amount,
       day,
       budgets: cfg,
-    })) ??
-    (await feeRefusal(ctx, {
+    })) &&
+    !(await feeRefusal(ctx, {
       first: false,
       mine: a.grants,
-      fee: amount > BigInt(0) ? GRANT_FEE_COMMIT : BigInt(0),
+      // A key that is there and needs no tokens: nothing is sent.
+      fee: target.key && amount === BigInt(0) ? BigInt(0) : GRANT_FEE_COMMIT,
       day,
       budget: cfg.dailyFeeBudgetStroops,
     }))
-  if (refusal) return null
+      ? target
+      : null
+  const raise = await allowed(await targetOf('live key'))
+  const bring = await allowed(fresh)
+  if (!raise && !bring) return {}
   const alerts = await openAlerts(ctx, now)
-  if (alerts.unexplained.length > 0 || alerts.unindexed.length > 0) return null
-  return { refillKeyId: target.key.keyId, refillFor: target.refillFor }
+  if (alerts.unexplained.length > 0 || alerts.unindexed.length > 0) return {}
+  const consent = await passkeyConsent(ctx, {
+    userId: account.userId,
+    reader: account.readerAddress,
+    passphrase: a.passphrase,
+    sessionId: a.sessionId,
+    now,
+  })
+  return {
+    ...(raise?.key
+      ? { refillKeyId: raise.key.keyId, refillFor: raise.refillFor }
+      : {}),
+    // Never for an account whose new key `reserve` refuses for good.
+    ...(bring && consent !== 'PRACTICE_NOT_PASSKEY'
+      ? {
+          refillNew: {
+            refillFor: bring.refillFor,
+            signedInUntil: typeof consent === 'string' ? null : consent.until,
+          },
+        }
+      : {}),
+  }
 }
 
 /**
@@ -908,6 +982,7 @@ export const reserve = internalMutation({
           devicePublicKey: args.devicePublicKey,
           kind: args.kind,
           day: utcDay(args.now),
+          refillFor: args.refillFor,
           passphrase: args.passphrase,
         })
       : null
@@ -1157,24 +1232,28 @@ export const reserve = internalMutation({
             chainEpoch: args.chainEpoch,
           })
         : null
-      let refillKey: Doc<'tabSessionKeys'> | null = null
+      let refillTo: RefillTarget | null = null
       if (history) {
         if (refill) {
           const target =
             account && account.userId === args.userId && left !== null
-              ? await refillTarget(ctx, account, history, args.cents, args.now)
+              ? await refillTarget(
+                  ctx,
+                  account,
+                  history,
+                  args.cents,
+                  args.now,
+                  args.devicePublicKey === undefined ? 'live key' : 'new key'
+                )
               : null
-          if (
-            !target ||
-            target.refillFor !== args.refillFor ||
-            args.devicePublicKey !== undefined
-          )
+          if (!target || target.refillFor !== args.refillFor)
             practiceError(
               'PRACTICE_REFILL_CHANGED',
               'Your practice money or device changed. Check your balance again.'
             )
-          refillKey = target.key
-          raiseKeyId = refillKey.keyId
+          refillTo = target
+          if (target.key) raiseKeyId = target.key.keyId
+          else newKey = true
         } else {
           // The original device setup flow may register a new key when
           // there is none to raise or the Tab refused a raise today.
@@ -1209,8 +1288,15 @@ export const reserve = internalMutation({
       // `refillOffer` makes the same checks, so a press it offered is
       // refused here only when something changed since.
       const refusal =
-        (refillKey &&
-          (await tabRefusal(ctx, { key: refillKey, counted, amount, day }))) ??
+        (refillTo && account
+          ? await tabRefusal(ctx, {
+              account,
+              key: refillTo.key,
+              counted,
+              amount,
+              day,
+            })
+          : null) ??
         (await amountRefusal(ctx, {
           kind: args.kind,
           counted,
@@ -1686,6 +1772,10 @@ export const lastGoodGrant = internalQuery({
  * The user's grant made for this same device key, so asking again from the
  * same browser answers with that grant (or "still pending") instead of
  * making another. `session` looks only at the first grant. Null otherwise.
+ *
+ * A refill answers only the press that made it, on any day: its offer named
+ * the reader's last grant, which is the one before it. A key that already
+ * has practice money and comes with a later offer is no retry.
  */
 async function readDeviceReplay(
   ctx: QueryCtx,
@@ -1695,6 +1785,8 @@ async function readDeviceReplay(
     kind: 'session' | 'gift' | 'key'
     /** `YYYY-MM-DD` (UTC): a daily grant replays only today's. */
     day: string
+    /** The offer the press was for (`refillTarget`). */
+    refillFor?: string
     passphrase: string
   }
 ) {
@@ -1702,14 +1794,22 @@ async function readDeviceReplay(
     .query('practiceGrants')
     .withIndex('by_user', (q) => q.eq('userId', args.userId))
     .collect()
-  // Only the same call again: the same kind, and for a daily grant the
-  // same day. Another use of the key is refused by `reserve`.
+  // Only the same call again: the same kind, and for a gift the same press,
+  // or the same day from a caller that names none. Another use of the key is
+  // refused by `reserve`.
+  const samePress = (g: Doc<'practiceGrants'>) => {
+    if (args.refillFor === undefined) return g.day === args.day
+    const before = rows
+      .filter((other) => other._creationTime < g._creationTime)
+      .sort((a, b) => b._creationTime - a._creationTime)[0]
+    return !!before && args.refillFor.split('.')[1] === before._id
+  }
   const row = rows.find(
     (g) =>
       g.status !== 'failed' &&
       g.kind === args.kind &&
-      (args.kind !== 'gift' || g.day === args.day) &&
-      g.devicePublicKey === args.devicePublicKey
+      g.devicePublicKey === args.devicePublicKey &&
+      (args.kind !== 'gift' || samePress(g))
   )
   if (!row) return null
   const account = await passkeyAccountOf(ctx, args.userId, args.passphrase)

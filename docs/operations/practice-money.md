@@ -36,8 +36,9 @@ gives `PRACTICE_BUSY`.
 ### Practice money again
 
 A reader whose practice money is below one whole gift can ask again on the
-same UTC day, until the reader's daily cap. No approval is needed: the gift
-raises the newest live granted key.
+same UTC day, until the reader's daily cap. On the phone that holds the newest
+live granted key no approval is needed: the gift raises that key. On any other
+phone the gift comes with a new key.
 
 - **The offer.** `balance.session` gives `practice.refillKeyId` and
   `refillFor` only when a press would be given now. It makes the checks the
@@ -52,6 +53,23 @@ raises the newest live granted key.
   landing after it on the older key could not be spent. The page sends
   `refillFor` back with the press (`practice.grantDaily`), and sends the same
   value on a retry.
+- **On a phone without that key.** After a sign-out, after 7 days away, on a
+  new phone, or where the key is at the Tab's `key_cap`, the page uses
+  `practice.refillNew`. It holds its own `refillFor`, and the press sends it
+  with a new device key. The checks are the same, and the new key can spend
+  all the practice money the reader has. The Tab caps that key at the whole
+  gift, so `key_cap` must hold what is left and the new gift. The server does
+  not know which phone asks, so both offers can be there. The new key needs a
+  passkey sign-in of the last ten minutes
+  ([below](#a-new-device-key-the-passkeys-session)): `signedInUntil` is the
+  end of that time for this session, or null. After it the answer is
+  `SIGN_IN_AGAIN`, with nothing counted. An account with another way to sign
+  in gets no `refillNew`.
+- **A lost answer.** The page asks again with the same device key and the
+  same `refillFor`, on any day, and gets the first answer. A key that already
+  has practice money gets `PRACTICE_KEY_USED` with any later offer. An ask
+  that failed can go again with the same key and the offer the balance then
+  shows.
 - **One press, one gift.** `refillFor` names the account, the reader's last
   grant, the key and the gift's size. The reservation compares it in the
   same write that reserves the gift. A press whose reply was lost, a second
@@ -215,7 +233,8 @@ Two answers, two meanings:
 A grant that registers a new device key lets that key spend the gift
 without the reader's own signature. That is the first grant
 (`practice.grantFirst`), a gift that comes with a new key
-(`practice.grantDaily` with no live key), and a new key for the unspent gift
+(`practice.grantDaily` with `refillNew`, or from an older page with no live
+key), and a new key for the unspent gift
 (`practice.grantKey`) that is not a proven renewal. The server takes such a
 key only from a session the reader's passkey has just made:
 
