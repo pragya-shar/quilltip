@@ -264,6 +264,10 @@ async function holdSteps(page: Page) {
   return { held, release }
 }
 
+/** The end of a case that held the steps: the page may still ask for other
+ * files, and a request open when the test ends would fail it. */
+const letGo = (page: Page) => page.unrouteAll({ behavior: 'ignoreErrors' })
+
 type Watched = {
   __pops: number
   __ran: string[]
@@ -429,6 +433,7 @@ test('two Backs while the history steps load, past a closed sheet: the reader st
     w.__testBack = false
   })
   await expect(page).toHaveURL(first)
+  await letGo(page)
 })
 
 test('Back onto a closed sheet, then a link, while the history steps load: the reader stays on the link’s page', async ({
@@ -444,4 +449,5 @@ test('Back onto a closed sheet, then a link, while the history steps load: the r
   expect(await pageBacks(page)).toBe(0)
   expect(await where(page)).toEqual(reached)
   expect(await pops(page)).toBe(1)
+  await letGo(page)
 })
