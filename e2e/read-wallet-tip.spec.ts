@@ -739,6 +739,18 @@ for (const { width, height, text } of [
       // Where the bar is after the press: in the page's flow or pinned.
       const after = (await dock(page).boundingBox())!
       const inFlow = (await dock(page).getAttribute('data-in-flow')) !== null
+      // The chosen line stays whole above a taller bar: the page may move it
+      // up by as much as the bar grew, never more.
+      const chosenStopped = line ? await stillBox(page, chosen) : null
+      if (chosenAt && chosenStopped) {
+        expect(chosenStopped.height).toBe(chosenAt.height)
+        expect(chosenStopped.y + chosenStopped.height).toBeLessThanOrEqual(
+          after.y + 0.5
+        )
+        expect(chosenAt.y - chosenStopped.y).toBeLessThanOrEqual(
+          Math.max(0, pressed.y - after.y) + 0.5
+        )
+      }
       info.annotations.push({
         type: 'bar',
         description: JSON.stringify({
@@ -750,6 +762,8 @@ for (const { width, height, text } of [
           before: pressed,
           after,
           reason: { top: shown.top, bottom: shown.bottom },
+          lineBefore: chosenAt,
+          lineStopped: chosenStopped,
         }),
       })
       await page.screenshot({
@@ -763,8 +777,9 @@ for (const { width, height, text } of [
       await stands(page, 'idle')
       await expect(action(page)).toHaveText(label)
       await expect(reason(page)).toHaveCount(0)
-      // The same line stays chosen; none is chosen for the article.
-      if (line) expect(await stillBox(page, chosen)).toEqual(chosenAt)
+      // The same line stays chosen and Keep reading does not move the page;
+      // none is chosen for the article.
+      if (line) expect(await stillBox(page, chosen)).toEqual(chosenStopped)
       else await expect(chosen).toHaveCount(0)
       expect(
         await page.evaluate(() =>
