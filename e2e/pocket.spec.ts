@@ -1644,7 +1644,9 @@ for (const view of [
       const pinch = (factor: number) =>
         cdp.send('Input.synthesizePinchGesture', {
           x: Math.round(view.width / 2),
-          y: Math.round(view.height / 2),
+          // Lower down: at 201 by 357 a pinch at the middle of the view
+          // does not zoom the page in Chromium.
+          y: Math.round(view.height * 0.75),
           scaleFactor: factor,
           relativeSpeed: 800,
           gestureSourceType: 'touch',
