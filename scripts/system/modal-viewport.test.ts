@@ -584,10 +584,10 @@ describe('the scroll when a sheet starts or stops scrolling as one', () => {
 })
 
 describe("the reader's place when the phone turns", () => {
-  // Ten blocks of text in a body that shows 200 px from 100 px down. Each
-  // block is 100 px tall at 300 px wide (upright) and 50 px at 600 px (on
-  // its side): the text wraps anew, so the same scroll is another place.
-  // As in a browser, a scroll past the new end is cut to it.
+  // Ten blocks of text in a body that shows 200 px. Upright (300 px wide)
+  // the text is `tall` px; on its side (600 px wide) it wraps to half of
+  // that, so the same scroll is another place. As in a browser, a scroll
+  // past the new end is cut to it.
   let stop = () => {}
   let width = 300
   let view: EventTarget & { offsetTop: number; height: number; scale: number }
@@ -613,7 +613,7 @@ describe("the reader's place when the phone turns", () => {
     Reflect.deleteProperty(document.documentElement, 'clientWidth')
   })
 
-  const sheet = () => {
+  const sheet = (tall = 1000) => {
     const blocks = Array.from(
       { length: 10 },
       (_, i) => `<p${i === 0 ? ' tabindex="-1"' : ''}>Block ${i}</p>`
@@ -621,8 +621,8 @@ describe("the reader's place when the phone turns", () => {
     document.body.innerHTML = `<dialog class="qt-modal" open><div class="qt-modal__panel"><div class="qt-modal__head"><h2 class="qt-modal__title" data-modal-title tabindex="-1">Withdraw your balance</h2></div><div class="qt-modal__body">${blocks}</div></div></dialog>`
     const dialog = document.querySelector('dialog')!
     const body = dialog.querySelector<HTMLElement>('.qt-modal__body')!
-    const block = () => 30000 / width
-    const max = () => 10 * block() - 200
+    const content = () => (tall * 300) / width
+    const max = () => Math.max(0, content() - 200)
     let top = 0
     const scrollTop = () => {
       top = Math.max(0, Math.min(top, max()))
@@ -637,13 +637,13 @@ describe("the reader's place when the phone turns", () => {
           scrollTop()
         },
       },
-      scrollHeight: { configurable: true, get: () => 10 * block() },
+      scrollHeight: { configurable: true, get: () => Math.max(200, content()) },
       clientHeight: { configurable: true, get: () => 200 },
     })
     body.getBoundingClientRect = () => new DOMRect(0, 100, width, 200)
     ;[...body.children].forEach((p, i) => {
       p.getBoundingClientRect = () =>
-        new DOMRect(0, 100 + i * block() - scrollTop(), width, block())
+        new DOMRect(0, 100 + (i * content()) / 10 - scrollTop(), width, 0)
     })
     ;(body.firstElementChild as HTMLElement).focus()
     stop = fitToViewport(dialog)
@@ -662,7 +662,15 @@ describe("the reader's place when the phone turns", () => {
     }
   }
 
-  it('stays at the end on its side and upright again', () => {
+  it('keeps the top at the top', () => {
+    const { body, turn } = sheet()
+    turn(600)
+    expect(body.scrollTop).toBe(0)
+    turn(300)
+    expect(body.scrollTop).toBe(0)
+  })
+
+  it('keeps the end at the end, on its side and upright again', () => {
     const { body, scrollTo, turn } = sheet()
     scrollTo(1e5)
     expect(body.scrollTop).toBe(800)
@@ -672,20 +680,47 @@ describe("the reader's place when the phone turns", () => {
     expect(body.scrollTop).toBe(800)
   })
 
-  it('keeps the block at the top, as far into it, on its side and upright again', () => {
+  it("keeps the reader's share of the scroll in between, both ways", () => {
     const { body, scrollTo, turn } = sheet()
-    // Halfway into block 4 at the top.
-    scrollTo(450)
+    scrollTo(400)
     turn(600)
-    expect(body.scrollTop).toBe(225)
+    expect(body.scrollTop).toBe(150)
     turn(300)
-    expect(body.scrollTop).toBe(450)
+    expect(body.scrollTop).toBe(400)
   })
 
-  it('keeps the top at the top', () => {
-    const { body, turn } = sheet()
+  it('comes back to the place upright when the sheet does not scroll on its side', () => {
+    // 350 px upright, 175 px on its side: all of it shows there.
+    const { body, scrollTo, turn } = sheet(350)
+    scrollTo(75)
     turn(600)
-    turn(300)
     expect(body.scrollTop).toBe(0)
+    turn(300)
+    expect(body.scrollTop).toBe(75)
+  })
+
+  it('takes no scroll for the place that the turn cut before the view reported it', () => {
+    const { body, scrollTo, turn } = sheet()
+    scrollTo(400)
+    // Safari: the layout is on its side, the scroll is cut to its new end
+    // and the scroll event comes, all before the resize of the view.
+    width = 600
+    expect(body.scrollTop).toBe(300)
+    body.dispatchEvent(new Event('scroll'))
+    turn(600)
+    expect(body.scrollTop).toBe(150)
+    turn(300)
+    expect(body.scrollTop).toBe(400)
+  })
+
+  it('comes back to the end when the turn cut the scroll there first', () => {
+    const { body, scrollTo, turn } = sheet()
+    scrollTo(1e5)
+    width = 600
+    body.dispatchEvent(new Event('scroll'))
+    turn(600)
+    expect(body.scrollTop).toBe(300)
+    turn(300)
+    expect(body.scrollTop).toBe(800)
   })
 })

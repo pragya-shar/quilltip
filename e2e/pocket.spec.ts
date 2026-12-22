@@ -1675,47 +1675,128 @@ for (const view of [
       ).toMatchObject({ end: true })
     })
 
-// The phone turns with the reader at the end of the sheet: the text wraps
-// anew, so the same scroll is another place. The reader stays at the end
-// on its side and upright again. Safari's Page Zoom at 200% on an iPhone
-// 17; on its side with its insets at that zoom (62 and 20 px, halved).
-test('at 201 by 357, a reader at the end of Withdraw your balance stays at its end when the phone turns on its side and back', async ({
-  page,
-}) => {
-  test.skip(
-    !test.info().project.name.endsWith('-390'),
-    'one project per browser'
-  )
-  await page.setViewportSize({ width: 201, height: 357 })
-  await openWithdrawYourBalance(page)
-  await toSheetEnd(page)
-  await page.waitForTimeout(100)
-  expect(await sheetScroll(page), 'at the end, upright').toMatchObject({
-    end: true,
+/** The words of the open sheet's body that show whole now. With `mark`,
+ * they are kept on the page and their count is returned; else the count of
+ * those that showed whole when they were kept. */
+const shownWords = (page: Page, mark: boolean) =>
+  page.evaluate((mark) => {
+    const kept = window as unknown as { shownWords?: Range[] }
+    const body = document.querySelector('dialog[open] .qt-modal__body')!
+    const view = window.visualViewport!
+    const shown: Range[] = []
+    const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    for (let text = walk.nextNode(); text; text = walk.nextNode()) {
+      const edges = [
+        { top: view.offsetTop, bottom: view.offsetTop + view.height },
+      ]
+      for (let up = text.parentElement; up; up = up.parentElement)
+        if (getComputedStyle(up).overflowY !== 'visible')
+          edges.push(up.getBoundingClientRect())
+      for (const word of text.textContent!.matchAll(/\S+/g)) {
+        const range = document.createRange()
+        range.setStart(text, word.index!)
+        range.setEnd(text, word.index! + word[0].length)
+        const box = range.getBoundingClientRect()
+        if (
+          box.height > 0 &&
+          edges.every(
+            (edge) =>
+              box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5
+          )
+        )
+          shown.push(range)
+      }
+    }
+    if (mark) {
+      kept.shownWords = shown
+      return shown.length
+    }
+    return shown.filter((range) =>
+      (kept.shownWords ?? []).some(
+        (was) =>
+          was.startContainer === range.startContainer &&
+          was.startOffset === range.startOffset
+      )
+    ).length
+  }, mark)
+
+// The phone turns: the text wraps anew, so the same scroll is another
+// place. A reader at the end stays at the end on its side and upright
+// again; a reader in the middle still sees some of the same text on its
+// side, and upright again is back where they were. Safari's Page Zoom at
+// 200% on an iPhone 17; on its side with its insets at that zoom (62 and
+// 20 px, halved).
+for (const where of ['end', 'middle'] as const)
+  test(`at 201 by 357, a reader at the ${where} of Withdraw your balance keeps the place when the phone turns on its side and back`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.setViewportSize({ width: 201, height: 357 })
+    await openWithdrawYourBalance(page)
+    if (where === 'end') await toSheetEnd(page)
+    else
+      await page.evaluate(() => {
+        const dialog = document.querySelector('dialog[open]')!
+        const part = dialog.querySelector<HTMLElement>(
+          dialog.hasAttribute('data-whole')
+            ? '.qt-modal__panel'
+            : '.qt-modal__body'
+        )!
+        part.scrollTop = Math.round((part.scrollHeight - part.clientHeight) / 2)
+      })
+    await page.waitForTimeout(100)
+    const upright = await sheetScroll(page)
+    if (where === 'end')
+      expect(upright, 'at the end, upright').toMatchObject({ end: true })
+    else {
+      expect(upright.top, 'in the middle, upright').toBeGreaterThan(0)
+      expect(upright.end, 'in the middle, upright').toBe(false)
+      expect(
+        await shownWords(page, true),
+        'words shown upright'
+      ).toBeGreaterThan(0)
+    }
+    for (const [width, height, side] of [
+      [406, 146, true],
+      [201, 357, false],
+    ] as const) {
+      await page.evaluate((side) => {
+        const root = document.documentElement.style
+        for (const [name, px] of [
+          ['--qt-safe-left', 31],
+          ['--qt-safe-right', 31],
+          ['--qt-safe-bottom', 10],
+        ] as const)
+          if (side) root.setProperty(name, `${px}px`)
+          else root.removeProperty(name)
+      }, side)
+      await page.setViewportSize({ width, height })
+      await settled(page)
+      await page.waitForTimeout(300)
+      const now = await sheetScroll(page)
+      if (where === 'end')
+        expect(now, `at the end, at ${width} by ${height}`).toMatchObject({
+          end: true,
+        })
+      else if (side)
+        expect(
+          await shownWords(page, false),
+          'words shown upright that still show on its side'
+        ).toBeGreaterThan(0)
+      else {
+        expect(now.whole, 'the part that scrolls, upright again').toBe(
+          upright.whole
+        )
+        expect(
+          Math.abs(now.top - upright.top),
+          `the scroll upright again (${now.top} against ${upright.top})`
+        ).toBeLessThanOrEqual(2)
+      }
+    }
   })
-  for (const [width, height, side] of [
-    [406, 146, true],
-    [201, 357, false],
-  ] as const) {
-    await page.evaluate((side) => {
-      const root = document.documentElement.style
-      for (const [name, px] of [
-        ['--qt-safe-left', 31],
-        ['--qt-safe-right', 31],
-        ['--qt-safe-bottom', 10],
-      ] as const)
-        if (side) root.setProperty(name, `${px}px`)
-        else root.removeProperty(name)
-    }, side)
-    await page.setViewportSize({ width, height })
-    await settled(page)
-    await page.waitForTimeout(300)
-    expect(
-      await sheetScroll(page),
-      `at the end, at ${width} by ${height}`
-    ).toMatchObject({ end: true })
-  }
-})
 
 // A screen reader moves focus with no key and no press in the page. A plain
 // focus() scrolls the button into view by itself in Chromium; one that

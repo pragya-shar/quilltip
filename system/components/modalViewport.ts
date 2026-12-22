@@ -219,83 +219,12 @@ function revealFocused(dialog: HTMLDialogElement) {
   )
 }
 
-/** Where the reader is in a sheet: the part that scrolls and its scroll,
- * whether it is at its end, and the innermost block of the body at the top
- * of what shows, with how far into it that top is (`into`, negative while
- * the block starts lower down). */
-type Mark = {
-  scroller: HTMLElement
-  top: number
-  end: boolean
-  block: HTMLElement | null
-  into: number
-  height: number
-}
-
+/** The part of the sheet that scrolls: its panel in `data-whole`, else its
+ * body. */
 function scrollerOf(dialog: HTMLDialogElement): HTMLElement | null {
   return dialog.querySelector<HTMLElement>(
     dialog.hasAttribute('data-whole') ? '.qt-modal__panel' : '.qt-modal__body'
   )
-}
-
-function readMark(dialog: HTMLDialogElement): Mark | null {
-  const scroller = scrollerOf(dialog)
-  const body = dialog.querySelector<HTMLElement>('.qt-modal__body')
-  if (!scroller || !body) return null
-  const line = scroller.getBoundingClientRect().top
-  let block: HTMLElement | null = null
-  for (let parent: Element = body; ; ) {
-    const next = [...parent.children].find(
-      (child) => child.getBoundingClientRect().bottom > line
-    )
-    if (
-      !(next instanceof HTMLElement) ||
-      getComputedStyle(next).display.startsWith('inline')
-    )
-      break
-    block = next
-    parent = next
-  }
-  const box = block?.getBoundingClientRect()
-  return {
-    scroller,
-    top: scroller.scrollTop,
-    end:
-      scroller.scrollTop > 0 &&
-      scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1,
-    block,
-    into: box ? line - box.top : 0,
-    height: box?.height ?? 0,
-  }
-}
-
-/** After a turn the text wraps anew, so the same scroll shows another part
- * of it. The sheet goes back to the reader's place: to its end if it was
- * there, else with the marked block at the top as far into it as before,
- * in proportion to its new height. Only when the sheet is where the mark
- * left it (the browser may have cut the scroll to the new end) or the part
- * that scrolls changed: a scroll the reader made since then stays. */
-function goBack(dialog: HTMLDialogElement, mark: Mark) {
-  const scroller = scrollerOf(dialog)
-  if (!scroller) return
-  const end = scroller.scrollHeight - scroller.clientHeight
-  if (
-    scroller === mark.scroller &&
-    Math.abs(scroller.scrollTop - mark.top) > 1 &&
-    Math.abs(scroller.scrollTop - end) > 1
-  )
-    return
-  if (mark.end) {
-    scroller.scrollTop = end
-    return
-  }
-  if (!mark.block?.isConnected) return
-  const box = mark.block.getBoundingClientRect()
-  const into =
-    mark.into > 0 && mark.height > 0
-      ? (mark.into * box.height) / mark.height
-      : mark.into
-  scroller.scrollTop += box.top + into - scroller.getBoundingClientRect().top
 }
 
 /**
@@ -330,13 +259,21 @@ export function fitToViewport(
   // opens (placeOwnFocus); a control that takes text, which the keyboard
   // covers; and another control when the phone turned (the layout's width
   // changed, which no pinch, pan or keyboard does). A place (a step's
-  // message) never: the reader's place stays, also after a turn (goBack).
+  // message) never: the reader's place stays, also after a turn.
   let layoutWidth = document.documentElement.clientWidth
-  // The reader's place, kept as it changes (a scroll, each fit), so a turn
-  // can go back to it.
-  let mark: Mark | null = null
-  const keepMark = () => {
-    mark = readMark(dialog)
+  // A turn wraps the text anew, so the same scroll is another place. The
+  // reader's share of the scroll (0 at the top, 1 at the end) is kept as it
+  // changes and comes back after a turn: the top stays the top, the end the
+  // end, and in between the text is close to where it was. A part that
+  // does not scroll keeps the share it had. Safari may cut the scroll for a
+  // turn before the view reports it: a scroll with the layout's width
+  // already changed is not the reader's.
+  let share: number | null = null
+  const keepShare = () => {
+    if (document.documentElement.clientWidth !== layoutWidth) return
+    const part = scrollerOf(dialog)
+    const room = part ? part.scrollHeight - part.clientHeight : 0
+    if (part && room > 0) share = part.scrollTop / room
   }
   const placeAgain = (turned: boolean) => {
     if (!readerActed && placeOwnFocus(dialog)) return
@@ -377,10 +314,12 @@ export function fitToViewport(
     layoutWidth = width
     if (opening) place()
     else {
-      if (turned && mark) goBack(dialog, mark)
+      const part = turned && share !== null ? scrollerOf(dialog) : null
+      if (part && share !== null)
+        part.scrollTop = share * (part.scrollHeight - part.clientHeight)
       placeAgain(turned)
     }
-    keepMark()
+    keepShare()
   }
   const onViewChange = () => fit(false)
   const onFocusIn = (event: FocusEvent) => {
@@ -389,7 +328,7 @@ export function fitToViewport(
       readerActed = true
     fitWhole(dialog, dialog.hasAttribute('data-keyboard'))
     place()
-    keepMark()
+    keepShare()
   }
   const onClose = () => exiting.delete(dialog)
   fit(true)
@@ -398,7 +337,7 @@ export function fitToViewport(
   dialog.addEventListener('focusin', onFocusIn)
   // In the capture phase: the scroll of the body or the panel does not
   // bubble.
-  dialog.addEventListener('scroll', keepMark, true)
+  dialog.addEventListener('scroll', keepShare, true)
   // In the capture phase, so a Tab counts before the modal moves focus.
   dialog.addEventListener('keydown', acted, true)
   dialog.addEventListener('pointerdown', acted, true)
@@ -406,7 +345,7 @@ export function fitToViewport(
     viewport?.removeEventListener('resize', onViewChange)
     viewport?.removeEventListener('scroll', onViewChange)
     dialog.removeEventListener('focusin', onFocusIn)
-    dialog.removeEventListener('scroll', keepMark, true)
+    dialog.removeEventListener('scroll', keepShare, true)
     dialog.removeEventListener('keydown', acted, true)
     dialog.removeEventListener('pointerdown', acted, true)
     if (dialog.open) {
