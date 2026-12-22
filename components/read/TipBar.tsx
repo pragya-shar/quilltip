@@ -1535,6 +1535,9 @@ export function TipBar({
     reading.auth === 'signed-in' &&
     reading.status === 'ready' &&
     !newcomerHeld
+  // The balance figure says "ready to tip": drawn only where a balance can
+  // tip this article (not with a wallet tip alone). Its line keeps its room.
+  const balanceShown = showsMoney && !notTippable
   // While a tip is not known (being checked, or sending past a few
   // seconds), Balance is one tap away.
   // Why tipping is off here for now, in the first row: a refusal no retry
@@ -1547,7 +1550,7 @@ export function TipBar({
         stopShown,
         pauseMet,
         paused && shut,
-        paused && showsMoney,
+        paused && balanceShown,
         pauseWords
       )) ||
     null
@@ -1773,7 +1776,7 @@ export function TipBar({
                 >
                   {(earlier > 0 && live?.earlier?.(earlier)) || 'In Balance'}
                 </button>
-              ) : showsMoney ? (
+              ) : balanceShown ? (
                 <BalanceCaption available={available} />
               ) : null}
             </div>
