@@ -45,6 +45,16 @@
  * (`sponsorStore.logDetail`), because a development deployment returns a
  * function's log lines to its caller.
  */
+import { fundingAppliedOf } from './lib/chain/fundingApplied'
+import { createBackendRpcClient, withinMs } from './lib/chain/rpc'
+import { FUNDING_CHECK, heldForReview } from './lib/sponsor/fundingQueue'
+import {
+  claimed,
+  reviewPlan,
+  reviewResult,
+} from './lib/sponsor/fundingCheckArgs'
+import { asAdd, type Add } from './lib/sponsor/fundingStore'
+import { readAdd } from './lib/sponsor/fundingRun'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import {
   Keypair,
@@ -58,7 +68,7 @@ import {
 } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import { createHash, randomBytes } from 'node:crypto'
-import { ConvexError, v } from 'convex/values'
+import { ConvexError, v, type Infer } from 'convex/values'
 import { internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
@@ -1034,5 +1044,180 @@ export const reconcile = internalAction({
       }
     }
     return { checked: open.pending.length + open.abandoned.length }
+  },
+})
+
+// The operator and scheduled checks have the same read budget and use
+// only the server's testnet endpoint. No signer is loaded here.
+async function fundingRead(
+  row: Add,
+  deadline: number,
+  window: Parameters<typeof readAdd>[1]['window'],
+  review?: { checkRetention: boolean }
+) {
+  const { rpcTimeout, reads } = FUNDING_CHECK
+  let left = reads
+  const bounded = <T>(call: () => Promise<T>) => {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0 || left-- <= 0) throw new Error('Funding check ended')
+    return withinMs(call(), Math.min(rpcTimeout, remaining), 'funding')
+  }
+  const chain = readChainEnv()
+  if (
+    chain.network !== row.funding.network ||
+    chain.chainEpoch !== row.funding.chainEpoch
+  )
+    return null
+  const net = server(chain.rpcUrl, rpcTimeout)
+  // Do not even ask for evidence before confirming this endpoint.
+  if ((await bounded(() => net.getNetwork()))?.passphrase !== chain.passphrase)
+    return null
+  const events = createBackendRpcClient()
+  const lostRange = (range: { oldestLedger: number; latestLedger: number }) =>
+    Number.isSafeInteger(range.oldestLedger) &&
+    Number.isSafeInteger(range.latestLedger) &&
+    range.latestLedger >= range.oldestLedger &&
+    range.oldestLedger > row.funding.firstLedger
+  let historyLost = false
+  let eventDigest: string | null = null
+  const evidence = await withinMs(
+    readAdd(row, {
+      events: {
+        getEvents: async (params) => {
+          const page = await bounded(() => events.getEvents(params))
+          historyLost = lostRange(page)
+          // A contradiction keeps only the event IDs and transaction
+          // hashes. Bind the preview to the observed contents as well.
+          if (review && page.events.length && page.events.length <= 2) {
+            const observations = page.events.map((e) => [
+              e.id,
+              e.txHash,
+              e.ledger,
+              e.contractId,
+              e.topic,
+              e.value,
+            ])
+            eventDigest = createHash('sha256')
+              .update(JSON.stringify(observations))
+              .digest('hex')
+          }
+          return page
+        },
+      },
+      server: {
+        getTransaction: (hash) => bounded(() => net.getTransaction(hash)),
+      },
+      decode: fundingAppliedOf,
+      window,
+    }),
+    Math.max(0, deadline - Date.now()),
+    'funding'
+  )
+  // Some nodes refuse an old start ledger outright. A timeout alone
+  // cannot prove lost history. Ask the same node for its retained range.
+  const kind = evidence.execution.kind
+  if (
+    review?.checkRetention &&
+    (kind === 'unavailable' ||
+      (!row.fundingOpen && evidence.fee.kind === 'unknown'))
+  ) {
+    const health = await bounded(() => events.getHealth())
+    historyLost = health.status === 'healthy' && lostRange(health)
+  }
+  return { evidence, historyLost, eventDigest }
+}
+
+// Omit approve for a read-only preview. On approval re-read both the
+// network and the local effects. Never accept evidence from the operator.
+export const reviewFunding = internalAction({
+  args: { requestId: v.string(), approve: v.optional(reviewPlan) },
+  returns: reviewResult,
+  handler: async (
+    ctx,
+    { requestId, approve }
+  ): Promise<Infer<typeof reviewResult>> => {
+    const store = internal.sponsorStore
+    const unproven = { status: 'unproven' } as const
+    let applying = false
+    if (approve && requestId !== approve.requestId) return { status: 'changed' }
+    try {
+      const input = await ctx.runQuery(store.fundingReviewInput, { requestId })
+      if (!input) return approve ? { status: 'changed' } : unproven
+      const deadline = Date.now() + FUNDING_CHECK.duration
+      let observed = null
+      if (input.row) {
+        const row = asAdd(input.row)
+        // Force a fresh read even with a stored candidate. The mutation
+        // compares the original record again, including the park reason.
+        observed = await fundingRead(
+          {
+            ...row,
+            fundingParked: undefined,
+            funding: { ...row.funding, execution: undefined },
+          },
+          deadline,
+          async () => input.deposits,
+          { checkRetention: !row.fundingParked }
+        )
+        if (!observed || Date.now() >= deadline) return unproven
+      }
+      const args = {
+        requestId,
+        version: input.version,
+        evidence: observed?.evidence ?? null,
+        historyLost: observed?.historyLost ?? false,
+        eventDigest: observed?.eventDigest ?? null,
+      }
+      if (!approve) {
+        const plan = await ctx.runQuery(store.previewFundingReview, args)
+        if (!plan)
+          return input.row &&
+            !input.row.fundingParked &&
+            !heldForReview(input.row)
+            ? { status: 'checking' }
+            : unproven
+        return plan.decision === 'acknowledged'
+          ? { status: 'unproven', plan }
+          : { status: 'preview', plan }
+      }
+      applying = true
+      const applied = await ctx.runMutation(store.applyFundingReview, {
+        ...args,
+        approve,
+      })
+      return { status: applied ? 'applied' : 'changed' }
+    } catch {
+      // A lost reply may follow a committed write. Inspect the same request.
+      return applying ? { status: 'check-history' } : unproven
+    }
+  },
+})
+
+// A cancelled or killed action leaves only the two-minute claim. Even a
+// late RPC answer cannot submit evidence once the claim's read time ends.
+export const checkFunding = internalAction({
+  args: { id: v.id('sponsoredCalls') },
+  handler: async (ctx, { id }): Promise<void> => {
+    const row = await ctx.runMutation(internal.sponsorStore.claimFunding, {
+      id,
+    })
+    if (!row) return
+    const key = claimed(row)
+    const deadline = key.next - FUNDING_CHECK.claim + FUNDING_CHECK.duration
+    let evidence: Awaited<ReturnType<typeof readAdd>> | null = null
+    try {
+      const observed = await fundingRead(row, deadline, () =>
+        ctx.runQuery(internal.sponsorStore.checkFundingWindow, { key })
+      )
+      if (!observed) return
+      evidence = observed.evidence
+    } catch {
+      // Keep the request and its full fee reservation. Retry at the same
+      // interval as a valid answer that could not decide either outcome.
+    }
+    await ctx.runMutation(internal.sponsorStore.finishFunding, {
+      key,
+      evidence,
+    })
   },
 })
