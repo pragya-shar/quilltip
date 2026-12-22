@@ -1736,18 +1736,31 @@ test('a sheet opened before the sheet layer has loaded opens, takes focus and gi
 test('a sheet layer that does not load answers the press with Try again', async ({
   page,
 }) => {
-  // The sheet layer's file never arrives; every retry fails too.
-  await holdLazyPart(page, 'SheetLayer', 'drop')
+  // The sheet layer's file arrives only after a press on Try again: every
+  // load the page asks for by itself fails, before the press or after it.
+  const pressed = () =>
+    page.evaluate(() => '__triedAgain' in window).catch(() => false)
+  await holdLazyPart(page, 'SheetLayer', { dropUntil: pressed })
   await page.goto('/sheets')
+  await page.evaluate(() =>
+    document.addEventListener(
+      'click',
+      (event) => {
+        if ((event.target as Element).closest('.qt-sheet-unloaded button'))
+          Object.assign(window, { __triedAgain: true })
+      },
+      true
+    )
+  )
   await page.getByRole('button', { name: 'Open the lazy sheet' }).click()
-  const notice = page
+  const again = page
     .getByRole('alert')
     .filter({ hasText: 'This did not load.' })
-  await expect(notice).toBeVisible({ timeout: 12000 })
-  await expect(notice.getByRole('button', { name: 'Try again' })).toBeFocused()
-  await page.unrouteAll({ behavior: 'ignoreErrors' })
-  await notice.getByRole('button', { name: 'Try again' }).click()
-  await expect(
-    page.getByRole('dialog', { name: 'Add money to tip $3' })
-  ).toBeVisible({ timeout: 6000 })
+    .getByRole('button', { name: 'Try again' })
+  await expect(again).toBeVisible({ timeout: 12000 })
+  await expect(again).toBeFocused()
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet).toHaveCount(0)
+  await again.click()
+  await expect(sheet).toBeVisible({ timeout: 6000 })
 })

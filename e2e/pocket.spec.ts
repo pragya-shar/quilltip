@@ -15,7 +15,7 @@ import {
   showSheetHeadView,
   unreadableWords,
 } from './helpers/wideFont'
-import { PRESS_HOLD_MS } from '../system/pressGuard'
+import { PRESS_HOLD_MS, SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { SETTLE_MS } from '../hooks/addMoney/useSettlingPresses'
 import {
   EARNINGS_PAID_IN_XLM,
@@ -996,6 +996,202 @@ test.describe('every money scenario', () => {
       }
     }
   })
+
+  // Quick tips off on the reader's other devices (`OtherDevices`), where the
+  // balance holds practice money: one press, no approval, and one true
+  // sentence for each answer.
+  const OTHERS = '/pocket?scenario=practice&role=reader&passkey'
+  const otherDevices = (root: Locator) =>
+    root.getByRole('region', { name: 'Other devices' })
+  const stopButton = (root: Locator) =>
+    otherDevices(root).getByRole('button', {
+      name: 'Stop tips from other devices',
+    })
+  const stopSaid = (root: Locator) => otherDevices(root).getByRole('status')
+  const OTHERS_OFF =
+    'Other devices can no longer tip from this balance. They stay signed in, and tips already sent still go through.'
+  /** The keys each press named. */
+  const stopAsks = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { stopAsks: number[][] }).stopAsks
+    )
+  /** The other devices the balance lists; null: this browser's own keys are
+   * being read. */
+  const setOthers = (page: Page, keyIds: number[] | null) =>
+    page.evaluate(
+      (keyIds) =>
+        (
+          window as unknown as { setOthers(keyIds: number[] | null): void }
+        ).setOthers(keyIds),
+      keyIds
+    )
+  /** The button comes by itself, so it takes no press for a second. */
+  const pressStop = async (root: Locator) => {
+    await expect(stopButton(root)).toBeVisible()
+    await root.page().waitForTimeout(SELF_CLOSE_HOLD_MS)
+    await press(stopButton(root))
+  }
+
+  test('a passkey reader turns quick tips off on the other devices with one press', async ({
+    page,
+  }) => {
+    await page.goto(`${OTHERS}&others=ok`)
+    const root = page.locator('.qt-pocket:visible')
+    await expect(otherDevices(root)).toContainText(
+      'Another device may still be able to tip from this balance. Lost a phone? This stops it from tipping. To tip there again, sign in on it with your passkey.'
+    )
+    await expect(otherDevices(root)).not.toContainText(/wallet|network/i)
+    await pressStop(root)
+    await expect(stopSaid(root)).toHaveText(OTHERS_OFF)
+    await expect(stopButton(root)).toHaveCount(0)
+    await expect(otherDevices(root)).not.toContainText('Another device')
+    expect(await stopAsks(page)).toEqual([[3, 5]])
+    // This device's money is as it was, and nothing opened.
+    await expect(digits(root, 'Ready to tip')).toHaveText('$4.00')
+    await expect(page.getByRole('dialog', { name: /quick tips/i })).toHaveCount(
+      0
+    )
+    // While the keys are read again, and with a new key there later.
+    await setOthers(page, null)
+    await expect(stopSaid(root)).toHaveText(OTHERS_OFF)
+    await setOthers(page, [])
+    await expect(stopSaid(root)).toHaveText(OTHERS_OFF)
+    await setOthers(page, [7])
+    await expect(stopButton(root)).toBeVisible()
+    await expect(stopSaid(root)).toHaveText('')
+    await pressStop(root)
+    await expect(stopSaid(root)).toHaveText(OTHERS_OFF)
+    expect(await stopAsks(page)).toEqual([[3, 5], [7]])
+  })
+
+  test('a second press while the other devices are turned off asks nothing more', async ({
+    page,
+  }) => {
+    await page.goto(`${OTHERS}&others=slow`)
+    const root = page.locator('.qt-pocket:visible')
+    await pressStop(root)
+    const busy = otherDevices(root).getByRole('button', {
+      name: 'Stopping tips from other devices',
+    })
+    await expect(busy).toHaveAttribute('aria-busy', 'true')
+    await busy.dispatchEvent('click')
+    expect(await stopAsks(page)).toHaveLength(1)
+    await expect(stopSaid(root)).toHaveText('')
+    await page.evaluate(() =>
+      (window as unknown as { answerStop(): void }).answerStop()
+    )
+    await expect(stopSaid(root)).toHaveText(OTHERS_OFF)
+    expect(await stopAsks(page)).toHaveLength(1)
+  })
+
+  test('other devices that were not turned off are never said to be off', async ({
+    page,
+  }) => {
+    await page.goto(`${OTHERS}&others=none`)
+    const root = page.locator('.qt-pocket:visible')
+    await pressStop(root)
+    await expect(stopSaid(root)).toHaveText(
+      'No answer came, so other devices may still be able to tip. Try again.'
+    )
+    await expect(stopButton(root)).toBeVisible()
+    // The balance shows later that it was turned off after all.
+    await setOthers(page, [])
+    await expect(stopSaid(root)).toHaveText(OTHERS_OFF)
+
+    // One of two is refused: the next press names that one alone.
+    await page.goto(`${OTHERS}&others=refused`)
+    await pressStop(root)
+    await expect(stopSaid(root)).toHaveText(
+      'Other devices can still tip. Try again.'
+    )
+    await press(stopButton(root))
+    await expect.poll(() => stopAsks(page)).toEqual([[3, 5], [5]])
+  })
+
+  test('a press the moment another device is found turns nothing off', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto(`${OTHERS}&others=ok`)
+    const root = page.locator('.qt-pocket:visible')
+    await expect(stopButton(root)).toBeVisible()
+    await setOthers(page, [])
+    await expect(stopButton(root)).toHaveCount(0)
+    // The page's clock stands, so each press is at its own time.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+    await setOthers(page, [7])
+    await press(stopButton(root))
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
+    await press(stopButton(root))
+    expect(await stopAsks(page)).toEqual([])
+    await page.clock.runFor(100)
+    await press(stopButton(root))
+    expect(await stopAsks(page)).toEqual([[7]])
+  })
+
+  test('where no other device can tip, or nothing is left to tip, nothing on the page names one', async ({
+    page,
+  }) => {
+    for (const url of [
+      OTHERS,
+      '/pocket?scenario=practice-spent&role=reader&passkey&others=ok',
+    ]) {
+      await page.goto(url)
+      const root = page.locator('.qt-pocket:visible')
+      await expect(root).toContainText('Adding your own money comes later.')
+      await expect(otherDevices(root), url).toHaveCount(0)
+      await expect(root, url).not.toContainText(/another device/i)
+    }
+  })
+
+  for (const scale of [100, 200])
+    for (const [font, wideFont] of FONTS)
+      test(`at ${scale}% text in ${font} the press for the other devices and its answers are whole at 320 and 375`, async ({
+        page,
+      }) => {
+        // The widths are set here: one phone project of each browser.
+        test.skip(
+          !test.info().project.name.endsWith('-390'),
+          'one project per browser'
+        )
+        await page.addInitScript((scale) => {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = `${scale}%`
+          })
+        }, scale)
+        for (const width of [320, 375])
+          for (const answer of ['ok', 'none', 'refused']) {
+            const at = `${answer} at ${width}`
+            await page.setViewportSize({ width, height: 844 })
+            await page.goto(`${OTHERS}&others=${answer}`)
+            if (wideFont) await setInAWideFont(page)
+            const root = page.locator('.qt-pocket:visible')
+            await expect(stopButton(root), at).toBeVisible()
+            await settled(page)
+            const whole = async (when: string) => {
+              expect(
+                await brokenOrWide(otherDevices(root)),
+                `${at}, ${when}`
+              ).toEqual([])
+              const overflow = await horizontalOverflow(page)
+              expect(
+                overflow.scrollWidth,
+                `${at}, ${when}: ${overflow.offenders}`
+              ).toBeLessThanOrEqual(overflow.width)
+            }
+            await whole('the press')
+            // By keyboard: the answer takes the focus of a press that goes.
+            await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+            await stopButton(root).focus()
+            await page.keyboard.press('Enter')
+            await expect(stopSaid(root), at).not.toHaveText('')
+            await expect(
+              answer === 'ok' ? stopSaid(root) : stopButton(root),
+              at
+            ).toBeFocused()
+            await whole('its answer')
+          }
+      })
 
   for (const scale of [100, 200])
     for (const [font, wideFont] of FONTS)

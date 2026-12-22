@@ -1201,6 +1201,13 @@ export function TipBar({
       Tipping is not available now.
     </p>
   )
+  /** The line the button read as an earlier tip for; null once the reader
+   * chose an amount since, which is ready at once. */
+  const readFor = useRef<string | null>(null)
+  /** What the usual button last stated, and the amount the reader picked
+   * since, until the button states it. */
+  const stated = useRef<{ line: string; cents: number } | null>(null)
+  const picked = useRef<number | null>(null)
   let held: React.ReactNode
   /** The tip button itself stands in the slot, and tipping is on. */
   let tipDrawn = false
@@ -1304,7 +1311,11 @@ export function TipBar({
         amounts={cold === 'on' ? [] : amounts}
         // Before the layer has loaded they show, and take no press.
         choosing={live !== null}
-        onAmountChange={tip.setAmount}
+        onAmountChange={(cents) => {
+          readFor.current = null
+          picked.current = cents
+          tip.setAmount(cents)
+        }}
         onTip={press}
         // Until the bar is mounted, a press before the page scripts is held
         // by the shell for the amount the first paint states.
@@ -1331,7 +1342,26 @@ export function TipBar({
   // page does. Never on the first draw: a first tap there is a tip.
   // So does each tip button, the wallet's too, when a price pause ends by
   // itself: its sentence goes, and the buttons move to where it was.
+  // And so does the tip button that read as an earlier tip ("Checking this
+  // tip", "Sent"), when that ends by itself. And so does the usual button
+  // when its amount changes by itself (money landed, a tip left less to
+  // spend, or the layer's own amount is not the first paint's): a press
+  // meant for one amount never sends another. An amount the reader picks, or
+  // another line, is their own choice, and its tip is ready at once. (A new
+  // line and what is known of it can come in two commits: `aligned`.)
   const pausing = paused || pauseMet
+  const reads = checking || state.phase === 'checking' || !!live?.heldChoice
+  const line = `${passage?.startOffset} ${passage?.endOffset}`
+  // Where a press sends the present amount (`buttonAmount`): the usual
+  // button, also over a found receipt, and Try again.
+  const sends =
+    !reads &&
+    (state.phase === 'idle' ||
+      state.phase === 'found' ||
+      state.phase === 'failed')
+  const cents = (sends && tip.amount?.cents) || null
+  // The first paint's amount stands for the line it is shown with.
+  const painted = tip === firstTip
   const tipStood = useRef(tipDrawn)
   const pauseStood = useRef(pausing)
   const tipFrom = useRef(0)
@@ -1340,10 +1370,35 @@ export function TipBar({
     const from = performance.now() + SELF_CLOSE_HOLD_MS
     const over = pauseStood.current && !pausing
     if (over) walletFrom.current = from
-    if (over || (tipDrawn && !tipStood.current)) tipFrom.current = from
+    const was = stated.current
+    const states = (aligned || painted) && cents !== null
+    if (
+      over ||
+      (states &&
+        was?.line === line &&
+        was.cents !== cents &&
+        picked.current !== cents) ||
+      (tipDrawn && !tipStood.current) ||
+      (!reads && readFor.current === line)
+    )
+      tipFrom.current = from
     tipStood.current = tipDrawn
     pauseStood.current = pausing
-  }, [tipDrawn, pausing])
+    if (aligned) readFor.current = reads ? line : null
+    if (!states) return
+    stated.current = { line, cents }
+    if (picked.current === cents) picked.current = null
+    // `tip.amount` too: a pick of an amount that is itself being checked.
+  }, [
+    tipDrawn,
+    pausing,
+    reads,
+    line,
+    cents,
+    tip.amount?.cents,
+    aligned,
+    painted,
+  ])
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
   const slotPresses = (from: { current: number }) => {

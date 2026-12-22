@@ -7,7 +7,9 @@
  * address, this device's key and the server.
  */
 import { StrKey } from '@stellar/stellar-sdk'
+import { MAX_KEY_DAYS } from '@/convex/lib/practiceKeyDays'
 import {
+  DAY_LEDGERS,
   commitAcceptedTip,
   createLocalLedger,
   createSessionKeyStore,
@@ -67,6 +69,13 @@ export type DeviceReading = {
   practiceKeyId?: number
   /** First ledger that will refuse a tip from this practice key. */
   practiceCutoffLedger?: number
+  /** The keys of this balance that can still lead to a tip and are not this
+   * browser's: on another device, or here before the browser's storage was
+   * cleared. A granted key counts after its end too, for as long as it
+   * renews with no passkey (`leadsToTips`). Absent when
+   * this browser's own keys, or the ledger, could not be read: then no key
+   * may be called another device's. */
+  otherKeyIds?: number[]
 }
 
 /**
@@ -83,6 +92,38 @@ export function deviceReading(view: DeviceKeyView): DeviceReading {
   if (view.kind === 'unchecked' || view.kind === 'pending')
     return { state: 'checking', keyId: null, view: view.kind }
   return { state: 'needs-setup', keyId: null, view: view.kind }
+}
+
+/**
+ * Whether whoever holds this key can still tip with no passkey. A key of the
+ * reader's own: until Quilltip accepts no tip from it. A granted key renews
+ * by its own signature from a day before its end until `MAX_KEY_DAYS` after
+ * it (`renewable` in convex/practiceStore.ts), so it counts until then. A
+ * stopped key does neither.
+ */
+function leadsToTips(key: ServerDevice, currentLedger: number): boolean {
+  if (key.revoked) return false
+  return key.granted === true
+    ? currentLedger <= key.validUntilLedger + MAX_KEY_DAYS * DAY_LEDGERS
+    : currentLedger < acceptsUntilLedger(key.validUntilLedger)
+}
+
+/** The keys that can still lead to a tip, but for this browser's own: `mine`,
+ * the ids of every key it holds or ever held. */
+function otherLiveKeys(
+  devices: readonly ServerDevice[],
+  mine: ReadonlySet<number>,
+  currentLedger: number | null
+): number[] | undefined {
+  if (currentLedger === null) return undefined
+  return devices
+    .filter(
+      (d) =>
+        d.publicKey !== null &&
+        !mine.has(d.keyId) &&
+        leadsToTips(d, currentLedger)
+    )
+    .map((d) => d.keyId)
 }
 
 export type Signer = {
@@ -164,11 +205,8 @@ export function createSigner(readerAddress: string): Signer {
           sentKeyRequests(scope.tabContractId, scope.readerAddress),
           now
         )
-        const local = {
-          localKeys: counted,
-          currentLedger,
-          seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
-        }
+        const seen = seenKeyIds(scope.tabContractId, scope.readerAddress)
+        const local = { localKeys: counted, currentLedger, seenKeyIds: seen }
         const view = deviceKeyView({ ...local, serverKeys: devices })
         const granted = devices.filter((device) => device.granted === true)
         const practice = deviceKeyView({ ...local, serverKeys: granted })
@@ -182,6 +220,13 @@ export function createSigner(readerAddress: string): Signer {
           practiceKeyId: practiceKey?.keyId,
           practiceCutoffLedger:
             practiceKey && acceptsUntilLedger(practiceKey.validUntilLedger),
+          // Each held key was bound above, by its public key, to the id the
+          // server lists it under.
+          otherKeyIds: otherLiveKeys(
+            devices,
+            new Set([...seen, ...held.flatMap((k) => k.info.keyIds)]),
+            currentLedger
+          ),
         }
       } catch (error) {
         // Storage this browser cannot give (no IndexedDB, or one it refuses

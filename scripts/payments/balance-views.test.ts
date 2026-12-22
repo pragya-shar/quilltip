@@ -98,6 +98,29 @@ const view = (s: SessionRead | undefined, outbox: OutboxEntry[] = []) =>
     now: NOW,
   })
 
+it('the other devices that can tip: of an open balance only, and only once known', () => {
+  const otherKeys = { readerAddress: 'CREADER', keyIds: [2] }
+  const of = (over: Partial<Parameters<typeof balanceViewOf>[0]>) =>
+    balanceViewOf({
+      authLoading: false,
+      signedIn: true,
+      session: session({}),
+      outbox: [],
+      device: 'ready',
+      online: true,
+      now: NOW,
+      otherKeys,
+      ...over,
+    })
+  expect(of({}).otherKeys).toEqual(otherKeys)
+  for (const over of [
+    { otherKeys: undefined },
+    { session: session({ status: 'closing' }) },
+    { session: session({ status: 'none' }) },
+  ])
+    expect(of(over)).not.toHaveProperty('otherKeys')
+})
+
 describe('practice grant information', () => {
   const practice = { started: true, grantsOn: true, grantWaiting: true }
   const input = {
