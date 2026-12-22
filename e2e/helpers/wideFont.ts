@@ -21,6 +21,41 @@ export const setInAWideFont = async (page: Page) => {
   ).toBeGreaterThan(1.15)
 }
 
+const READING_FACES = {
+  Literata: 'Literata For A Test',
+  'its fallback': 'Quilltip Read Fallback',
+} as const
+
+/**
+ * The reading face, which money amounts are set in: Literata, or the fallback
+ * of its own width for a view that starts before Literata arrives
+ * (system/fonts.ts, system/font-fallbacks.css). A fixture page has no
+ * next/font, so without this it draws an amount in whatever serif the system
+ * has: Charter on a Mac, and in WebKit on Linux one far wider than any the
+ * product uses. The page's server must serve /fonts/ (system/fonts).
+ */
+export const setReadingFace = async (
+  page: Page,
+  face: keyof typeof READING_FACES
+) => {
+  const family = READING_FACES[face]
+  await page.addStyleTag({
+    content: `
+      @font-face {
+        font-family: '${READING_FACES.Literata}';
+        src: url('/fonts/literata-latin-normal.woff2') format('woff2');
+        font-weight: 400 700;
+      }
+      :root { --qt-face-read: '${family}' !important; }`,
+  })
+  const loaded = await page.evaluate(
+    async (font) =>
+      (await document.fonts.load(font, '$0.24375')).map((f) => f.status),
+    `600 44px '${family}'`
+  )
+  expect(loaded, `${face} did not load`).toEqual(['loaded'])
+}
+
 /** Both fonts a layout must hold in, with whether it is the wide one. */
 export const FONTS = [
   ['its usual font', false],
