@@ -115,8 +115,8 @@ export async function syncAvatarUploadReference(
  * Call it after `syncAvatarUploadReference`, which takes back this account's
  * own use. The file stays when something else can still show it, and when
  * that cannot be told: another use is recorded, not every use was recorded
- * (`referencesTracked`), the upload is not this account's, or the file was
- * also stored for an article.
+ * (`referencesTracked`), the upload is not this account's, the file was also
+ * stored for an article, or no record says what it was stored for.
  */
 export async function deleteOldPhoto(
   ctx: MutationCtx,
@@ -140,7 +140,11 @@ export async function deleteOldPhoto(
     .query('fileUploads')
     .withIndex('by_storage', (q) => q.eq('storageId', storageId))
     .collect()
-  if (records.some((record) => record.uploadType !== 'avatar')) return
+  // `every` alone is true for no records, which say nothing about the file.
+  const photoOnly =
+    records.length > 0 &&
+    records.every((record) => record.uploadType === 'avatar')
+  if (!photoOnly) return
   for (const record of records) await ctx.db.delete(record._id)
   await ctx.db.delete(owner._id)
   // A file that is already gone must not stop the person's own change.

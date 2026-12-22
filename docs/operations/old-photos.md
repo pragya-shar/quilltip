@@ -8,7 +8,8 @@ something else can still show it, or when that cannot be told:
 - an article, or another account, is recorded as using it;
 - it was uploaded before 23 October 2026, when uses were not recorded;
 - its upload names no owner or another account;
-- it was also stored as a picture for an article.
+- it was also stored as a picture for an article, or no record says what it was
+  stored for.
 
 A copy can remain outside storage: in a browser that showed the photo (up to 30
 days), in another service's link preview, and in a snapshot of the backend.

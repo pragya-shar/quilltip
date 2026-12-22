@@ -174,6 +174,10 @@ test('the file stays when its uses cannot be told', async () => {
         uploadedBy: owner.userId,
         createdAt: 1,
       }),
+    'no record says what it was stored for': async (ctx) => {
+      for (const record of await ctx.db.query('fileUploads').collect())
+        await ctx.db.delete(record._id)
+    },
   }
   for (const [why, doubt] of Object.entries(doubts)) {
     const { t, me, other, left, avatar } = await setup()
