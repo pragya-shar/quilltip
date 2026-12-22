@@ -40,7 +40,6 @@ describe('sendsFromPracticeHere', () => {
 type Balance = Parameters<typeof devicePressOf>[0]
 const balance = (change: Partial<BalanceView> = {}): Balance => ({
   status: 'ready',
-  deviceKind: 'expired',
   holds: 'practice',
   available: money(500),
   practiceLeft: money(500),
@@ -63,13 +62,7 @@ const keyHere = {
 
 describe('devicePressOf: the set-up button for each account', () => {
   it.each([
-    ['passkey, key ended, covered', balance(), true, true],
-    [
-      'passkey, new phone (no key), covered',
-      balance({ deviceKind: 'none' }),
-      true,
-      true,
-    ],
+    ['passkey, no live key here, covered', balance(), true, true],
     [
       'passkey, practice money does not cover the press',
       balance({ practiceLeft: money(50), available: money(50) }),
@@ -91,12 +84,6 @@ describe('devicePressOf: the set-up button for each account', () => {
     [
       'passkey, a live key here (the layer still asks for a set-up)',
       balance(keyHere),
-      true,
-      ADD_MONEY_LATER,
-    ],
-    [
-      'passkey, quick tips turned off here',
-      balance({ deviceKind: 'revoked' }),
       true,
       ADD_MONEY_LATER,
     ],

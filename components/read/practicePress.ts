@@ -49,19 +49,16 @@ export function sendsFromPracticeHere(press: {
  * account. Null for any other account: the set-up, as before. An empty
  * line while the account's kind is not known: no set-up a passkey account
  * may not have, and a press waits; still not known past its limit
- * (`kindLate`), the plain words that tipping is not available now. A key
- * turned off here (`revoked`) is never made again by a press.
+ * (`kindLate`), the plain words that tipping is not available now. With
+ * every key of the balance turned off (`revoked`), the press goes to the
+ * key step too: the server makes a new key only after a passkey sign-in on
+ * this phone.
  */
 export const devicePressOf =
   (
     balance: Pick<
       BalanceView,
-      | 'status'
-      | 'deviceKind'
-      | 'practice'
-      | 'practiceLeft'
-      | 'holds'
-      | 'available'
+      'status' | 'practice' | 'practiceLeft' | 'holds' | 'available'
     >,
     passkey: boolean | null,
     kindLate = false
@@ -71,7 +68,6 @@ export const devicePressOf =
     if (passkey !== true) return null
     if (
       amount &&
-      balance.deviceKind !== 'revoked' &&
       sendsFromPracticeHere({
         signedIn: balance.status !== 'signed-out',
         started: balance.practice?.started === true,
