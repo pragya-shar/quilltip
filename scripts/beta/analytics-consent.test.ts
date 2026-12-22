@@ -187,7 +187,11 @@ test('after "Allow", pageview and web_vital carry only safe public paths and fix
     },
   })
   expect(
-    sentRequests.every((req) => req.init.referrerPolicy === 'no-referrer')
+    sentRequests.every(
+      (req) =>
+        req.init.referrerPolicy === 'no-referrer' &&
+        req.init.credentials === 'omit'
+    )
   ).toBe(true)
   expect(JSON.stringify(sent)).not.toContain('someone@example.com')
   expect(JSON.stringify(sent)).not.toContain('device')
@@ -281,6 +285,7 @@ test('sent payloads carry page kind only: no article link, writer handle, title,
     expect(sentRequests.length).toBeGreaterThanOrEqual(4)
     for (const req of sentRequests) {
       expect(req.url).toBe('/api/analytics')
+      expect(req.init.credentials).toBe('omit')
       expect(req.init.referrerPolicy).toBe('no-referrer')
       expect(req.init.keepalive).toBe(true)
     }
@@ -571,4 +576,26 @@ test('track sends nothing when disabled or without consent, even when called', a
   writeConsent('granted')
   track('web_vital', { metric: 'LCP' })
   expect(sent).toHaveLength(1)
+})
+
+test('track skips analytics without fetch and never falls back to sendBeacon', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.resetModules()
+  const { activateAnalytics, track } = await import('../../lib/analytics/track')
+  const { writeConsent } = await import('../../lib/analytics/consent')
+  activateAnalytics()
+  writeConsent('granted')
+
+  const beaconSpy = vi.fn(() => true)
+  vi.stubGlobal('fetch', undefined)
+  vi.stubGlobal('navigator', {
+    ...navigator,
+    doNotTrack: null,
+    globalPrivacyControl: false,
+    sendBeacon: beaconSpy,
+  })
+
+  expect(() => track('$pageview')).not.toThrow()
+  expect(beaconSpy).not.toHaveBeenCalled()
+  expect(sent).toEqual([])
 })

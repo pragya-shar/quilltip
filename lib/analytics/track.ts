@@ -17,14 +17,22 @@ export function activateAnalytics() {
  * Records one product event when analytics is enabled and the visitor has
  * allowed it. Sends only the event name, the kind of public page (never a
  * private route, article link, writer handle, query string, or fragment), and
- * allowlisted properties, with `referrerPolicy: 'no-referrer'` so no page URL
- * is sent in a `Referer` header. Never throws.
+ * allowlisted properties, using `fetch` with `credentials: 'omit'` and
+ * `referrerPolicy: 'no-referrer'` so no account cookies or `Referer` header
+ * leave the browser. Skips analytics when `fetch` is unavailable. Never throws.
  */
 export function track(
   event: AnalyticsEvent,
   properties: Record<string, string | number | boolean> = {}
 ) {
-  if (!ANALYTICS_ENABLED || !active || typeof window === 'undefined') return
+  if (
+    !ANALYTICS_ENABLED ||
+    !active ||
+    typeof window === 'undefined' ||
+    typeof fetch !== 'function'
+  ) {
+    return
+  }
   const distinctId = analyticsId()
   if (!distinctId) return
   const resolved = resolveAnalyticsEventPath(event, window.location.pathname)
@@ -43,17 +51,14 @@ export function track(
   if (resolved.path !== null) payload.path = resolved.path
   const body = JSON.stringify(payload)
   try {
-    if (typeof fetch === 'function') {
-      void fetch('/api/analytics', {
-        method: 'POST',
-        body,
-        keepalive: true,
-        referrerPolicy: 'no-referrer',
-        headers: { 'content-type': 'application/json' },
-      }).catch(() => undefined)
-      return
-    }
-    navigator.sendBeacon?.('/api/analytics', body)
+    void fetch('/api/analytics', {
+      method: 'POST',
+      body,
+      keepalive: true,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      headers: { 'content-type': 'application/json' },
+    }).catch(() => undefined)
   } catch {
     // Analytics must never break the page.
   }
