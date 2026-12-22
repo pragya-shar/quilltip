@@ -44,8 +44,9 @@ let linked: string | null | undefined = FIRST
 let noWallet = false
 /** The page's own sign-in, with no wallet read. */
 let auth: BalanceReading['auth'] = 'signed-out'
-/** What Quilltip's own withdrawal says; off: the writer's wallet withdraws. */
-let quilltips: WithdrawalStatus = off
+/** What Quilltip's own withdrawal says; off: the writer's wallet withdraws;
+ * undefined while it is not read yet. */
+let quilltips: WithdrawalStatus | undefined = off
 /** The client's own latest answer, when no render has shown it yet. */
 let unseen: string | null | undefined
 const listeners = new Set<() => void>()
@@ -56,6 +57,12 @@ const link = (
   act(async () => {
     linked = address
     auth = address === null ? signIn : 'signed-in'
+    listeners.forEach((changed) => changed())
+  })
+
+const reads = (own: WithdrawalStatus | undefined) =>
+  act(async () => {
+    quilltips = own
     listeners.forEach((changed) => changed())
   })
 
@@ -166,19 +173,21 @@ async function show(over: Partial<ClaimServices> = {}) {
             usePasskeyAccount: () => false,
             useEarnings: () => earnings,
             useWithdraw() {
+              const subscribe = (changed: () => void) => {
+                listeners.add(changed)
+                return () => listeners.delete(changed)
+              }
               const walletAddress = useSyncExternalStore(
-                (changed) => {
-                  listeners.add(changed)
-                  return () => listeners.delete(changed)
-                },
+                subscribe,
                 () => linked
               )
+              const own = useSyncExternalStore(subscribe, () => quilltips)
               return walletAddress === null
                 ? null
                 : {
-                    status: quilltips,
-                    entry: quilltips,
-                    latest: quilltips,
+                    status: own,
+                    entry: own,
+                    latest: own,
                     walletAddress: noWallet ? null : walletAddress,
                     walletNow: () =>
                       unseen !== undefined ? unseen : noWallet ? null : linked,
@@ -423,6 +432,105 @@ it('signed in again with another wallet, or known to have none: nothing of the f
   expect(withdraw()).toBeUndefined()
   expect(log.asked).toEqual([])
 })
+
+/** The first writer's wallet, open until `answer` is called. */
+function heldWallet() {
+  const wallet = { answer: () => {} }
+  const approve: ClaimServices['approve'] = async ({ requestId }) => {
+    log.asked.push(requestId)
+    await new Promise<void>((done) => {
+      wallet.answer = done
+    })
+    return { requestId, kind: 'tx', signedXdr: 'signed' }
+  }
+  return { wallet, approve }
+}
+
+const COMES_ON =
+  'Quilltip can withdraw your earnings for you now. Close this and withdraw from your earnings. No money was sent.'
+
+// Signed in again: the linked wallet and Quilltip's own withdrawal are read
+// one after the other. What is not read yet has not changed.
+for (const unread of ['the wallet', 'the withdrawal', 'both'] as const)
+  it(`the wallet approves before the page has read ${unread} again: it is dropped unsent, and the review comes back for a new press`, async () => {
+    const { wallet, approve } = heldWallet()
+    await open({ approve })
+    await press()
+    expect(log.asked).toEqual(['claim-1'])
+    await link(null, 'loading')
+    if (unread !== 'the wallet') await reads(undefined)
+    await link(unread === 'the withdrawal' ? FIRST : undefined)
+    namesNothing()
+    expect(host.textContent).toContain(CHECKING)
+    await act(async () => wallet.answer())
+    expect(log.dropped).toBe(1)
+    namesNothing()
+    expect(host.textContent).toContain(CHECKING)
+    // One of the two alone is not enough.
+    if (unread === 'both') {
+      await link(FIRST)
+      await run(360)
+      namesNothing()
+      expect(host.textContent).toContain(CHECKING)
+      expect(log.prepared).toEqual([FIRST])
+    }
+    await reads(off)
+    await link(FIRST)
+    await toReview()
+    expect(log.prepared).toEqual([FIRST, FIRST])
+    expect(log.asked).toEqual(['claim-1'])
+    expect(log.sent).toEqual([])
+    await press()
+    expect(log.asked).toHaveLength(2)
+    await act(async () => wallet.answer())
+    await until(() => expect(log.sent).toHaveLength(1))
+    await taken()
+  })
+
+it('the wallet approves before the page has read again, and Quilltip withdraws now: no wallet is asked again', async () => {
+  const { wallet, approve } = heldWallet()
+  await open({ approve })
+  await press()
+  await link(null, 'loading')
+  await reads(undefined)
+  await link(undefined)
+  await act(async () => wallet.answer())
+  expect(log.dropped).toBe(1)
+  await link(FIRST)
+  await reads(ofQuilltip('ready'))
+  await toReview()
+  await press()
+  expect(host.textContent).toContain(COMES_ON)
+  expect(log.asked).toEqual(['claim-1'])
+  expect(log.sent).toEqual([])
+})
+
+it('the withdrawal is not read for a moment at the review: no amount, no wallet and no Withdraw, then the same review', async () => {
+  await open()
+  await reads(undefined)
+  namesNothing()
+  expect(host.textContent).toContain(CHECKING)
+  expect(withdraw()).toBeUndefined()
+  await reads(off)
+  expect(withdraw()).toBeDefined()
+  expect(log.prepared).toEqual([FIRST])
+  expect(log.asked).toEqual([])
+})
+
+for (const asked of [false, true])
+  it(`Quilltip's own withdrawal comes on ${asked ? 'while the wallet is open' : 'before the press'}: nothing was sent, and no word of whether the wallet was asked`, async () => {
+    const { wallet, approve } = heldWallet()
+    await open({ approve })
+    if (asked) await press()
+    await reads(ofQuilltip('ready'))
+    if (asked) await act(async () => wallet.answer())
+    else await press()
+    expect(host.textContent).toContain(COMES_ON)
+    expect(host.textContent!.match(/sent/g)).toHaveLength(1)
+    expect(log.asked).toHaveLength(asked ? 1 : 0)
+    expect(log.dropped).toBe(asked ? 1 : 0)
+    expect(log.sent).toEqual([])
+  })
 
 it('sent, then the linked wallet is not read for a moment: it is followed all the same', async () => {
   await open()

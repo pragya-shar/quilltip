@@ -66,6 +66,8 @@ declare global {
       signIn: (auth: SignIn) => void
       /** Signed in, and the account's linked wallet not read yet. */
       walletUnread: (yes: boolean) => void
+      /** Signed in, and Quilltip's own withdrawal not read yet. */
+      statusUnread: (yes: boolean) => void
     }
   }
 }
@@ -113,6 +115,7 @@ export function claimFixture(input: {
   linkOther?: () => void
   signIn?: (auth: SignIn) => void
   walletUnread?: (yes: boolean) => void
+  statusUnread?: (yes: boolean) => void
 }): ClaimServices {
   const { address, amount } = input
   let connection: WalletConnection | null = params.has('claim-connected')
@@ -136,6 +139,7 @@ export function claimFixture(input: {
     linkOther: () => input.linkOther?.(),
     signIn: (auth) => input.signIn?.(auth),
     walletUnread: (yes) => input.walletUnread?.(yes),
+    statusUnread: (yes) => input.statusUnread?.(yes),
   }
   const take = (): Next => {
     const next = window.__claim.next

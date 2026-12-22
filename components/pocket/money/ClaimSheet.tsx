@@ -21,7 +21,7 @@ export function ClaimSheet({
   who: Here
   linked: () => string | null | undefined
   earnings: EarningsView
-  allowed: () => boolean
+  allowed: () => boolean | undefined
   close: () => void
 }) {
   const loaded = useClaimServices()

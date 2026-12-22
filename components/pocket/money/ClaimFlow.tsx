@@ -148,8 +148,9 @@ export function ClaimFlow({
   linked: () => string | null | undefined
   /** The earnings, live: the read back of a confirmed claim. */
   earnings: EarningsView
-  /** Quilltip's own withdrawal is still off: asked before the wallet. */
-  allowed: () => boolean
+  /** Quilltip's own withdrawal is still off: asked before the wallet, and
+   * before the send. Undefined while that is not read. */
+  allowed: () => boolean | undefined
   close: () => void
   /** The sheet has just said "Checking your earnings." while the services
    * loaded, so this flow does not say it again. */
@@ -292,18 +293,23 @@ export function ClaimFlow({
       )
   }, [step.at, who, address, services, follow, fail, sent])
 
-  // The request is this wallet's only: with another one linked, or with
-  // nobody known to be signed in, the wallet is not asked and nothing is
-  // sent. The sheet reads and reviews again once its writer is here.
+  // The request is this wallet's only: with another one linked, with nobody
+  // known to be signed in, or before Quilltip's own withdrawal is read, the
+  // wallet is not asked and nothing is sent. The sheet reads and reviews
+  // again once its writer is here.
   const again = useCallback(() => {
     attempt.current++
     setStep({ at: 'checking' })
   }, [])
-  const stillLinked = useCallback(() => {
-    if (linked() === address) return true
+  const isTheirs = useCallback(
+    () => linked() === address && allowed() !== undefined,
+    [linked, address, allowed]
+  )
+  const stillTheirs = useCallback(() => {
+    if (isTheirs()) return true
     again()
     return false
-  }, [linked, address, again])
+  }, [isTheirs, again])
   // Signed out before the request is sent: it ends, also with the wallet
   // open. A problem of one that was sent stays for its writer.
   useLayoutEffect(() => {
@@ -313,7 +319,7 @@ export function ClaimFlow({
 
   const sign = useCallback(
     (ready: Ready) => {
-      if (!stillLinked()) return
+      if (!stillTheirs()) return
       // Quilltip's own withdrawal came on: the wallet is not asked.
       if (!allowed()) {
         fail({ kind: 'refused', message: SERVER_WITHDRAWAL_ON, retry: false })
@@ -321,23 +327,18 @@ export function ClaimFlow({
       }
       const n = ++attempt.current
       setStep({ at: 'signing', ...ready })
-      // Cancelled while the wallet was open, or Quilltip's own withdrawal
-      // came on meanwhile: dropped, never sent (lib/pocket/claim.ts).
+      // Cancelled while the wallet was open, no longer known to be this
+      // writer's, or Quilltip's own withdrawal came on meanwhile: dropped,
+      // never sent (lib/pocket/claim.ts).
       approveWhileOff({
         approve: () =>
-          services.approve(
-            ready.prepared,
-            address,
-            undefined,
-            () => linked() === address
-          ),
+          services.approve(ready.prepared, address, undefined, isTheirs),
         drop: (signed) => services.drop(signed),
-        allowed,
-        current: () => isCurrent(n),
+        allowed: () => allowed() === true,
+        current: () => isCurrent(n) && stillTheirs(),
       })
         .then(async (signed) => {
           if (!signed) return
-          if (!stillLinked()) return services.drop(signed)
           const before = collected.current
           const preparedHash =
             ready.prepared.payload.kind === 'tx'
@@ -361,13 +362,7 @@ export function ClaimFlow({
             preparedHash,
             maxTime: ready.prepared.maxTime,
             submit: () =>
-              sending(() =>
-                services.submit(
-                  signed,
-                  ready.prepared,
-                  () => linked() === address
-                )
-              ),
+              sending(() => services.submit(signed, ready.prepared, isTheirs)),
           })
           if (before !== null && hash !== preparedHash)
             rememberCollected(hash, before)
@@ -390,8 +385,8 @@ export function ClaimFlow({
       address,
       services,
       allowed,
-      linked,
-      stillLinked,
+      isTheirs,
+      stillTheirs,
       again,
       fail,
       follow,
@@ -437,7 +432,7 @@ export function ClaimFlow({
     if (step.at !== 'review') return
     if (pressed.current === step) return
     pressed.current = step
-    if (!stillLinked()) return
+    if (!stillTheirs()) return
     const now = services.now()
     const ready: Ready = {
       prepared: step.prepared,
@@ -459,7 +454,7 @@ export function ClaimFlow({
       return
     }
     sign(ready)
-  }, [step, services, address, allowed, stillLinked, fail, sign])
+  }, [step, services, address, allowed, stillTheirs, fail, sign])
 
   const choose = useCallback(
     (row: WalletRow) => {

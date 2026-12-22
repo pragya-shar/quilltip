@@ -4480,6 +4480,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       linkOther: () => void
       signIn: (auth: 'signed-in' | 'loading' | 'signed-out') => void
       walletUnread: (yes: boolean) => void
+      statusUnread: (yes: boolean) => void
     }
   }
 
@@ -4717,7 +4718,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     )
     await withdraw(page)
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
+      'Quilltip can withdraw your earnings for you now. Close this and withdraw from your earnings. No money was sent.'
     )
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
     await press(flowOf(page).getByRole('button', { name: 'Close' }))
@@ -4842,6 +4843,42 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0, prepared: 1 })
   })
 
+  test('signed in again, and the wallet approves before the page has read again: dropped unsent, then a new review', async ({
+    page,
+  }) => {
+    const sheet = await review(page, '&claim-connected')
+    const button = sheet.getByRole('button', { name: 'Withdraw', exact: true })
+    const unread = (what: 'walletUnread' | 'statusUnread', yes: boolean) =>
+      page.evaluate(
+        ([what, yes]) => (window as unknown as ClaimWindow).__claim[what](yes),
+        [what, yes] as const
+      )
+    await next(page, 'slow')
+    await withdraw(page)
+    await expect(flowOf(page)).toContainText('Open your wallet.')
+    await signIn(page, 'loading')
+    await unread('walletUnread', true)
+    await unread('statusUnread', true)
+    await signIn(page, 'signed-in')
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await expect
+      .poll(async () => (await log(page)).signed, { timeout: 8000 })
+      .toBe(1)
+    await page.waitForTimeout(500)
+    // Not read is no change: no refusal, and nothing of the review.
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await namesNothing(page)
+    await unread('walletUnread', false)
+    await page.waitForTimeout(500)
+    await expect(said(page)).toHaveText('Checking your sign-in.')
+    await expect(button).toHaveCount(0)
+    await unread('statusUnread', false)
+    await expect(button).toBeVisible()
+    await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
+    expect(await log(page)).toMatchObject({ signed: 1, sent: 0, prepared: 2 })
+    expect(await note(page)).toBeNull()
+  })
+
   test('confirmed with nothing paid, then signed out: it does not say that nothing was sent', async ({
     page,
   }) => {
@@ -4899,7 +4936,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       (window as unknown as ClaimWindow).__claim.serverOn()
     )
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
+      'Quilltip can withdraw your earnings for you now. Close this and withdraw from your earnings. No money was sent.'
     )
     // Signed, then dropped: never sent, and nothing left to follow.
     expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
