@@ -13,12 +13,13 @@
 // Each article is first loaded twice, so its copy is cached and the proxy has
 // seen it. Then, well inside the cache time, on a full page load and on a
 // client navigation (an RSC request):
-// - unpublished: 404 (the navigation does not answer 200) and no article text;
+// - unpublished: 404, or for the navigation the not-found screen as router
+//   data, whose own status is 200 (proxy.ts), and no article text;
 // - republished: the article again, at once;
 // - deleted and its slug taken by another article: only the new text;
 // - the writer changed handle: the old article and writer addresses
 //   redirect, with no article text;
-// - a draft: 404 and no draft text.
+// - a draft: the same answers, and no draft text.
 // With the backend silent, or only its route check late, the proxy answers
 // the 503 outage state (#609). When the route check answers wrongly (a
 // function that threw), the page reads the article directly and never uses
@@ -58,6 +59,11 @@ const OLD_TEXT = 'The original writer left a blue notebook on the windowsill.'
 const NEW_TEXT = 'A different article now lives at this address.'
 const RENAMED = `${FIXTURE_WRITER}-renamed`
 const FALLBACK_TEXT = 'could not be loaded right now'
+/**
+ * The page called notFound(): a navigation's payload carries this mark. A
+ * published article's page and payload never do.
+ */
+const NOT_FOUND_MARK = 'NEXT_HTTP_ERROR_FALLBACK;404'
 /** Two reads in sequence (the route check, then the article), plus a margin. */
 const TROUBLE_BOUND_MS = 2 * PUBLIC_READ_TIMEOUT_MS + 1000
 /** proxy.ts: how long one instance remembers a declared outage (#609). */
@@ -103,7 +109,6 @@ async function expectLoad(
   kind: Load,
   expect: {
     status?: number
-    notStatus?: number
     has?: string[]
     lacks?: string[]
     location?: string
@@ -118,8 +123,6 @@ async function expectLoad(
   const problems: string[] = []
   if (expect.status !== undefined && status !== expect.status)
     problems.push(`status ${status}, expected ${expect.status}`)
-  if (expect.notStatus !== undefined && status === expect.notStatus)
-    problems.push(`status ${status}`)
   for (const text of expect.has ?? [])
     if (!body.includes(text)) problems.push(`no "${text}"`)
   for (const text of expect.lacks ?? [])
@@ -183,6 +186,7 @@ async function warm(label: string, path: string, expectedText = PROSE) {
     await expectLoad(`${label}, published`, path, 'page', {
       status: 200,
       has: [expectedText],
+      lacks: [NOT_FOUND_MARK],
     })
 }
 
@@ -207,7 +211,7 @@ async function main() {
     setFixtureArticlePublished('fixture-article-4', false)
     for (const kind of ['page', 'navigation'] as const)
       await expectLoad('unpublished', hidden, kind, {
-        ...(kind === 'page' ? { status: 404 } : { notStatus: 200 }),
+        ...(kind === 'page' ? { status: 404 } : { has: [NOT_FOUND_MARK] }),
         lacks: [PROSE],
       })
     // A client cannot hand the page the proxy's answer: not the version the
@@ -219,7 +223,7 @@ async function main() {
     for (const [name, value] of Object.entries(forged))
       for (const kind of ['page', 'navigation'] as const)
         await expectLoad(`unpublished, sent ${name}`, hidden, kind, {
-          ...(kind === 'page' ? { status: 404 } : { notStatus: 200 }),
+          ...(kind === 'page' ? { status: 404 } : { has: [NOT_FOUND_MARK] }),
           lacks: [PROSE],
           headers: { [ARTICLE_ROUTE_HEADER]: value },
         })
@@ -317,7 +321,7 @@ async function main() {
             : { has: [FALLBACK_TEXT] }
           : kind === 'page'
             ? { status: 404 }
-            : { has: ['NEXT_HTTP_ERROR_FALLBACK;404'] }),
+            : { has: [NOT_FOUND_MARK] }),
         lacks: [PROSE],
         maxMs: TROUBLE_BOUND_MS + PUBLIC_READ_TIMEOUT_MS,
       })
@@ -330,6 +334,7 @@ async function main() {
       await expectLoad('republished', hidden, kind, {
         status: 200,
         has: [PROSE],
+        lacks: [NOT_FOUND_MARK],
       })
 
     // Deleted, and the slug taken by another article.
@@ -343,7 +348,7 @@ async function main() {
       await expectLoad('slug taken by another article', replaced, kind, {
         status: 200,
         has: [NEW_TEXT],
-        lacks: [OLD_TEXT],
+        lacks: [OLD_TEXT, NOT_FOUND_MARK],
       })
 
     // The writer changed handle: the old addresses redirect. The proxy
@@ -395,7 +400,7 @@ async function main() {
         {
           ...(kind === 'page'
             ? { status: 404, csp: true }
-            : { notStatus: 200 }),
+            : { has: [NOT_FOUND_MARK] }),
           lacks: [PROSE],
           headers: { [ARTICLE_ROUTE_HEADER]: `found ${apiaryVersion}` },
         }
@@ -418,7 +423,7 @@ async function main() {
     // A draft never appears.
     for (const kind of ['page', 'navigation'] as const)
       await expectLoad('draft', READING.draft.path, kind, {
-        ...(kind === 'page' ? { status: 404 } : { notStatus: 200 }),
+        ...(kind === 'page' ? { status: 404 } : { has: [NOT_FOUND_MARK] }),
         lacks: [FIXTURE_DRAFT.text],
       })
 
