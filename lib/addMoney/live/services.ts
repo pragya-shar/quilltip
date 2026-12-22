@@ -32,6 +32,7 @@ import {
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
+import { atTime } from '@/lib/scheduling/atTime'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Config, type V2ClientConfig } from '@/lib/stellar/v2/config'
 import { buildCall, pollTransaction } from '@/lib/stellar/v2/tx'
@@ -535,11 +536,12 @@ function useDevice(
 function useNowAfter(at: number | null): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    if (at === null) return
-    const wait = at - Date.now()
-    if (wait <= 0) return
-    const timer = setTimeout(() => setNow(Date.now()), wait + 1)
-    return () => clearTimeout(timer)
+    if (at === null || at <= Date.now()) return
+    return atTime(
+      at + 1,
+      () => Date.now(),
+      () => setNow(Date.now())
+    )
   }, [at])
   return now
 }
