@@ -718,7 +718,7 @@ export const NOTICE_COPY = {
   settlementDelayedWriter: {
     title: 'Taking longer than usual',
     detail:
-      'Tips sent to you are recorded. You can settle them yourself with your saved voucher.',
+      'Tips sent to you are recorded, and Quilltip is still trying to pay them out. You do not need to do anything.',
   },
   /** Shared with components/tipping/TipsUnavailableNote. */
   tipsUnavailable: TIPS_UNAVAILABLE_COPY,
@@ -760,7 +760,6 @@ export const NOTICE_ACTION = {
   insufficientTab: 'Top up',
   sessionKey: 'Set up quick tips',
   sessionKeyExpired: 'Renew quick tips',
-  settleOwn: 'Settle it yourself',
   tipFromWallet: 'Tip from wallet',
   withdraw: 'Withdraw',
   openTab: 'Open a tab',

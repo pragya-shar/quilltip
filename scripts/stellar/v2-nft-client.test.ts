@@ -604,6 +604,33 @@ describe('runNftCall', () => {
   })
 })
 
+describe('runNftCall at a network fee far above normal', () => {
+  it('stops before the wallet and closes the record', async () => {
+    const sign = vi.fn(async () => '')
+    const d = deps({
+      prepared: mint(),
+      expected: expectMint,
+      sign,
+      server: fakeServer({
+        simulateTransaction: async () => ({
+          ...simulated,
+          transactionData: new SorobanDataBuilder().setResourceFee(75_199_900),
+        }),
+      }),
+    })
+    const result = await runNftCall(d)
+    expect(result).toEqual({ status: 'fee_too_high', feeStroops: '75200000' })
+    expect(sign).not.toHaveBeenCalled()
+    expect(d.phases).toEqual(['connecting', 'simulating'])
+    expect(d.recorded).toEqual([
+      {
+        kind: 'failed',
+        args: ['sub-mint', 'simulation_failed', 'fee_above_ceiling'],
+      },
+    ])
+  })
+})
+
 describe('recordFor', () => {
   it('matches the payment kit mapping', () => {
     expect(recordFor({ status: 'sent', hash: 'h' })).toBeNull()

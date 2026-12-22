@@ -221,7 +221,10 @@ export function WalletTipAction({
         ? stopped.message
         : null
   const busy = phase !== 'idle' && !failure
-  const way = failure ? wayAfter(failure) : null
+  const way = failure
+    ? ((stopped && 'way' in stopped ? stopped.way : undefined) ??
+      wayAfter(failure))
+    : null
   const words = failure
     ? {
         again: WORDS.tryAgain,

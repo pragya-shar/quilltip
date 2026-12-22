@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { articleId as chainArticleId, articleRef } from '@/lib/stellar/v2/ids'
 import { bytesToHex } from '@/convex/lib/chain/ids'
 import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
-import { FEE_CEILING_STROOPS } from '@/lib/drafts/tipsRegistrar'
+import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import {
   FIXTURE_CORE,
   MOVED,
@@ -207,11 +207,12 @@ describe('turning tips on', () => {
     const signed = vi.spyOn(wallet, 'signTransaction')
     const step = registerTips({ articleId: ARTICLE, convex, onPhase: () => {} })
     await choose()
-    await expect(step).resolves.toMatchObject({
+    await expect(step).resolves.toEqual({
       status: 'failed',
       code: 'FEE_ABOVE_CEILING',
+      title: 'The network fee is far above normal',
       detail:
-        'It asked for 1.00001 XLM; this step allows up to 1 XLM. Nothing was signed.',
+        'The Stellar testnet fee for turning on tips for this article is 1.01 XLM right now. Nothing was sent. Try again later.',
     })
     expect(signed).not.toHaveBeenCalled()
     expect(calls.at(-1)).toMatchObject({
@@ -220,6 +221,28 @@ describe('turning tips on', () => {
     })
     await settle()
     expect(wallet.getConnection()).toBeNull()
+  })
+  it('a fee past the ceiling stops before the step asks for the wallet’s approval', async () => {
+    const { convex, calls } = account()
+    setCookie('qt_fee', '334912245')
+    const phases: string[] = []
+    const signed = vi.spyOn(wallet, 'signTransaction')
+    const step = registerTips({
+      articleId: ARTICLE,
+      convex,
+      onPhase: (phase) => phases.push(phase),
+    })
+    await choose()
+    await expect(step).resolves.toMatchObject({
+      status: 'failed',
+      code: 'FEE_ABOVE_CEILING',
+    })
+    expect(phases).not.toContain('signing')
+    expect(signed).not.toHaveBeenCalled()
+    expect(calls.at(-1)).toMatchObject({
+      name: 'failed',
+      args: { reason: 'simulation_failed', detail: 'fee_above_ceiling' },
+    })
   })
 })
 
@@ -448,6 +471,31 @@ describe('moving a paused article', () => {
     expect(await resultOrPicker(step)).toBe('the picker opened')
     sheets.sheetStack.close('write-wallet')
     await expect(step).resolves.toEqual({ status: 'cancelled' })
+  })
+
+  it('a proposal at a fee past the ceiling names the move; nothing is signed', async () => {
+    setCookie('qt_fee', '334912245')
+    const { convex, calls } = moveAccount()
+    const signed = vi.spyOn(wallet, 'signTransaction')
+    const step = proposeMove({
+      articleId: ARTICLE,
+      convex,
+      onPhase: () => {},
+      to: MOVED.publicKey(),
+    })
+    await choose()
+    await expect(step).resolves.toEqual({
+      status: 'failed',
+      code: 'FEE_ABOVE_CEILING',
+      title: 'The network fee is far above normal',
+      detail:
+        'The Stellar testnet fee for moving this article’s tips is 33.5 XLM right now. Nothing was sent. Try again later.',
+    })
+    expect(signed).not.toHaveBeenCalled()
+    expect(calls.at(-1)).toMatchObject({
+      name: 'failed',
+      args: { reason: 'simulation_failed', detail: 'fee_above_ceiling' },
+    })
   })
 
   it('a wallet for earnings changed on another device: said in the step’s own words, and no wallet is asked', async () => {

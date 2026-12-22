@@ -301,7 +301,7 @@ describe('wallet errors, from the existing mapping', () => {
         { balance: null, verb: 'add' }
       )?.body
     ).toBe(
-      'Stellar testnet asked for a fee of 2 XLM, above the 1 XLM this allows. Nothing was signed.'
+      'The Stellar testnet fee for this request is 2 XLM right now, far above normal. Nothing was sent. Try again later.'
     )
   })
 })

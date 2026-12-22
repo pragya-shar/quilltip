@@ -4060,16 +4060,34 @@ test.describe('turning tips on after publishing', () => {
     await page.keyboard.press('Escape')
     await context.addCookies([{ name: 'qt_fee', value: '20000000', url: BASE }])
     const second = await publishAs(context, page)
+    // Every text the step draws from the press on.
+    await page.evaluate(() => {
+      const seen: string[] = []
+      ;(window as unknown as { __drawn: string[] }).__drawn = seen
+      new MutationObserver(() => seen.push(document.body.innerText)).observe(
+        document.body,
+        { subtree: true, childList: true, characterData: true }
+      )
+    })
     await second.getByRole('button', { name: 'Turn on tips' }).click()
     await chooseFreighter(page)
     await expect(
-      second.getByText('The network asked for too high a fee')
+      second.getByText('The network fee is far above normal')
     ).toBeVisible()
     await expect(
       second.getByText(
-        /It asked for 2\.00001 XLM; this step allows up to 1 XLM\. Nothing was signed\./
+        'The Stellar testnet fee for turning on tips for this article is 2.01 XLM right now. Nothing was sent. Try again later.',
+        { exact: false }
       )
     ).toBeVisible()
+    // Stopped before the step asked for the wallet's approval: never drawn.
+    expect(
+      await page.evaluate(() =>
+        (window as unknown as { __drawn: string[] }).__drawn.some((text) =>
+          text.includes('Approve in your wallet')
+        )
+      )
+    ).toBe(false)
     await expect(
       second.getByRole('button', { name: 'Try again: turn on tips' })
     ).toBeVisible()

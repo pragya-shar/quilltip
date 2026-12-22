@@ -31,6 +31,7 @@ import {
   type NftCopy,
 } from '@/lib/copy/nft-v2'
 import { shortAddress } from '@/lib/payments/format'
+import { HIGH_FEE_TITLE, highFeeDetail } from '@/lib/payments/highFee'
 
 export type NftAction = 'mint' | 'transfer'
 
@@ -627,6 +628,16 @@ function afterResult(
       }
       return tracking({ failure: failureFromContract(result.error) })
     }
+    case 'fee_too_high':
+      return tracking({
+        failure: {
+          title: HIGH_FEE_TITLE,
+          detail: highFeeDetail(
+            action === 'mint' ? 'collecting this article' : 'this request',
+            result.feeStroops
+          ),
+        },
+      })
     case 'not_sent':
       return tracking({
         failure: {

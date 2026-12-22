@@ -650,6 +650,149 @@ test('a declined approval says why, keeps the line and tries again', async ({
   expect((await wallet(page)).approvals).toBe(2)
 })
 
+const HIGH_FEE =
+  'The Stellar testnet fee for this tip is 33.5 XLM right now, far above normal. Nothing was sent. Try again later.'
+
+// A network fee far above normal stops the tip before the wallet is asked.
+// The one way on is Keep reading: the bar is then as before the press, and
+// a press at a normal fee asks the wallet.
+for (const { width, height, text } of [
+  { width: 390, height: 844, text: 100 },
+  { width: 320, height: 568, text: 100 },
+  { width: 320, height: 568, text: 200 },
+])
+  for (const line of [false, true])
+    test(`a network fee far above normal, ${line ? 'a line' : 'the article'}, ${width} wide at ${text}% text: one sentence, the wallet not asked, then Keep reading`, async ({
+      page,
+    }, info) => {
+      // The 390 project runs the same widths; 320 is set here for WebKit.
+      test.skip(
+        info.project.name === 'chromium-320',
+        'chromium-390 sets the same sizes'
+      )
+      await page.setViewportSize({ width, height })
+      await open(page, '&wallet=connected')
+      // The line is chosen first: at 200% its paragraph is taller than the
+      // view, so its middle can sit above the screen.
+      if (line) await tapLine(page, LINES.pesos)
+      await page.evaluate((text) => {
+        document.documentElement.style.fontSize = `${text}%`
+      }, text)
+      const label = line ? 'Tip line $1 from wallet' : 'Tip $1 from wallet'
+      await expect(action(page)).toHaveText(label)
+      const pressed = await stillBox(page, dock(page))
+      const chosen = page.locator('.qt-read__tick[data-kind="chosen"]')
+      const chosenAt = line ? await stillBox(page, chosen) : null
+      await page.evaluate(() => {
+        ;(window as unknown as { __walletTip: Steer }).__walletTip = {
+          next: 'fee',
+          approvals: 0,
+          connects: 0,
+        }
+      })
+      await tap(page, action(page))
+      await stands(page, 'failed')
+      await expect(reason(page)).toHaveText(HIGH_FEE)
+      await expect(reason(page)).toBeFocused()
+      await expect(action(page)).toHaveText('Keep reading')
+      expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+      // Said once: by focus here, so the status says nothing.
+      await expect(
+        dock(page).locator('.qt-read__wallet [role="status"]')
+      ).toHaveText('')
+
+      // The sentence is whole, nothing runs off the screen, and the button
+      // is in reach.
+      const shown = await reason(page).evaluate((el) => {
+        const span = el.querySelector('span')!
+        const words = document.createRange()
+        words.selectNodeContents(span)
+        const text = words.getBoundingClientRect()
+        const bar = el.closest('.qt-read__dock')!.getBoundingClientRect()
+        const button = el
+          .closest('.qt-read__wallet-tip')!
+          .querySelector('[data-wallet-tip-action]')!
+          .getBoundingClientRect()
+        const box = el.getBoundingClientRect()
+        return {
+          // Every word inside the bar, above the button, on the screen.
+          whole:
+            span.scrollWidth <= span.clientWidth + 1 &&
+            text.top >= bar.top - 0.5 &&
+            text.bottom <= button.top + 0.5 &&
+            text.left >= -0.5 &&
+            text.right <= document.documentElement.clientWidth + 0.5,
+          sideways:
+            document.documentElement.scrollWidth >
+            document.documentElement.clientWidth,
+          top: box.top,
+          bottom: box.bottom,
+        }
+      })
+      expect(shown.whole).toBe(true)
+      expect(shown.sideways).toBe(false)
+      await fitsWidth(dock(page))
+      const button = (await action(page).boundingBox())!
+      expect(button.height).toBeGreaterThanOrEqual(44)
+      expect(button.y).toBeGreaterThanOrEqual(0)
+      expect(button.y + button.height).toBeLessThanOrEqual(height + 0.5)
+      // Where the bar is after the press: in the page's flow or pinned.
+      const after = (await dock(page).boundingBox())!
+      const inFlow = (await dock(page).getAttribute('data-in-flow')) !== null
+      // The chosen line stays whole above a taller bar: the page may move it
+      // up by as much as the bar grew, never more.
+      const chosenStopped = line ? await stillBox(page, chosen) : null
+      if (chosenAt && chosenStopped) {
+        expect(chosenStopped.height).toBe(chosenAt.height)
+        expect(chosenStopped.y + chosenStopped.height).toBeLessThanOrEqual(
+          after.y + 0.5
+        )
+        expect(chosenAt.y - chosenStopped.y).toBeLessThanOrEqual(
+          Math.max(0, pressed.y - after.y) + 0.5
+        )
+      }
+      info.annotations.push({
+        type: 'bar',
+        description: JSON.stringify({
+          width,
+          height,
+          text,
+          line,
+          inFlow,
+          before: pressed,
+          after,
+          reason: { top: shown.top, bottom: shown.bottom },
+          lineBefore: chosenAt,
+          lineStopped: chosenStopped,
+        }),
+      })
+      await page.screenshot({
+        path: info.outputPath(
+          `high-fee-${line ? 'line' : 'article'}-${width}-${text}.png`
+        ),
+      })
+
+      // Keep reading: the bar as before the press, nothing kept.
+      await tap(page, action(page))
+      await stands(page, 'idle')
+      await expect(action(page)).toHaveText(label)
+      await expect(reason(page)).toHaveCount(0)
+      // The same line stays chosen and Keep reading does not move the page;
+      // none is chosen for the article.
+      if (line) expect(await stillBox(page, chosen)).toEqual(chosenStopped)
+      else await expect(chosen).toHaveCount(0)
+      expect(
+        await page.evaluate(() =>
+          sessionStorage.getItem('quilltip.walletTip.v1')
+        )
+      ).toBeNull()
+
+      // At a normal fee the same press asks the wallet.
+      await tap(page, action(page))
+      await stands(page, 'sending')
+      expect((await wallet(page)).approvals).toBe(1)
+    })
+
 test('a reload before the check ends keeps the tip and never sends another', async ({
   page,
 }) => {
