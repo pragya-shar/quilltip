@@ -18,7 +18,6 @@ import { targetKey } from '../../../lib/payments/target'
 import type {
   BalanceView,
   Money,
-  OwnTipsView,
   PaymentsRuntime,
   TipController,
   TipPhase,
@@ -432,13 +431,8 @@ let cached: { key: unknown; target: TipTarget; value: TipController } | null =
   null
 let cachedBalance: { key: unknown; value: BalanceView } | null = null
 
-/** The reader's own tips on an article: none here, so a tipped line is
- * marked on the visit it was tipped. */
-const NO_OWN_TIPS: OwnTipsView = { status: 'ready', tips: [], complete: true }
-
 /** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
 export const fakeRuntime: PaymentsRuntime = {
-  useOwnTips: () => NO_OWN_TIPS,
   useActivity: (role) =>
     role === 'reader' ? base.readerActivity : base.writerActivity,
   useEarnings: () => base.earnings,
