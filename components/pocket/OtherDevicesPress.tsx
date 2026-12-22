@@ -29,7 +29,7 @@ export function OtherDevicesPress({
     if (performance.now() >= from.current) onPress()
   }
   return (
-    <Button variant="quiet" loading={busy} onClick={chosen} ref={button}>
+    <Button variant="secondary" loading={busy} onClick={chosen} ref={button}>
       {busy ? STOP_BUSY : STOP_LABEL}
     </Button>
   )
