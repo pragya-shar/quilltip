@@ -135,6 +135,18 @@ describe('forbiddenModules', () => {
       ])
     ).toEqual([])
   })
+
+  it('forbids analytics UI and helpers on reading routes while allowing helpers on /privacy', () => {
+    const ui =
+      '[project]/components/analytics/ShellAnalyticsConsent.tsx [app-client] (ecmascript)'
+    const helper =
+      '[project]/lib/analytics/consent.ts [app-client] (ecmascript)'
+    expect(forbiddenModules([ui, helper], '/[username]/[slug]')).toHaveLength(2)
+    expect(forbiddenModules([ui, helper], '/[username]')).toHaveLength(2)
+    expect(forbiddenModules([ui, helper], '/')).toHaveLength(2)
+    expect(forbiddenModules([ui], '/privacy')).toHaveLength(1)
+    expect(forbiddenModules([helper], '/privacy')).toEqual([])
+  })
 })
 
 describe('forbiddenText', () => {

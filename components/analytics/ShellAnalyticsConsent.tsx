@@ -1,0 +1,141 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
+import { usePathname } from 'next/navigation'
+import { Button } from '@/system/components/Button'
+import { Heading } from '@/system/components/Heading'
+import { TextLink } from '@/system/components/TextLink'
+import {
+  CONSENT_EVENT,
+  readConsent,
+  writeConsent,
+  type AnalyticsConsent as Consent,
+} from '@/lib/analytics/consent'
+import { safeAnalyticsPath } from '@/lib/analytics/paths'
+import { activateAnalytics, track } from '@/lib/analytics/track'
+import './shellAnalytics.css'
+
+// Page-speed reporting loads only after a visitor allows analytics.
+const WebVitalsReporter = dynamic(
+  () => import('./WebVitalsReporter').then((mod) => mod.WebVitalsReporter),
+  { ssr: false }
+)
+
+/**
+ * Quiet in-flow consent block for the main application shell, mounted in
+ * `AppShell`'s `afterMain` slot only after hydration and only when product
+ * analytics is configured on the server. Never fixed or floating, never steals
+ * focus on load, and never renders on `/privacy`, `/contact`, `/signin`, or
+ * private routes.
+ */
+export function ShellAnalyticsConsent() {
+  const pathname = usePathname()
+  const [consent, setConsent] = useState<Consent | null | undefined>(undefined)
+  const [justChose, setJustChose] = useState<Consent | null>(null)
+  const lastTrackedPathname = useRef<string | null>(null)
+  const statusRef = useRef<HTMLParagraphElement | null>(null)
+
+  useEffect(() => {
+    activateAnalytics()
+    setConsent(readConsent())
+    const onChange = () => setConsent(readConsent())
+    window.addEventListener(CONSENT_EVENT, onChange)
+    return () => window.removeEventListener(CONSENT_EVENT, onChange)
+  }, [])
+
+  // Clear the one-time confirmation line when navigating to another page.
+  useEffect(() => {
+    setJustChose(null)
+  }, [pathname])
+
+  // Move focus to the confirmation line immediately after a choice so focus is
+  // never dropped when the buttons leave the DOM.
+  useEffect(() => {
+    if (justChose !== null) {
+      statusRef.current?.focus()
+    }
+  }, [justChose])
+
+  const safeRoutePath = safeAnalyticsPath(pathname)
+  const isPublicPath = safeRoutePath !== null
+  // `/privacy` renders AnalyticsChoice in page flow; do not duplicate it here.
+  const canPromptHere = isPublicPath && safeRoutePath !== '/privacy'
+
+  useEffect(() => {
+    if (!isPublicPath) {
+      lastTrackedPathname.current = null
+      return
+    }
+    if (consent !== 'granted' || lastTrackedPathname.current === pathname) {
+      return
+    }
+    if (safeAnalyticsPath(window.location.pathname) !== safeRoutePath) return
+    lastTrackedPathname.current = pathname
+    track('$pageview')
+  }, [consent, isPublicPath, pathname, safeRoutePath])
+
+  const choose = (choice: Consent) => {
+    writeConsent(choice)
+    setJustChose(readConsent() ?? choice)
+  }
+
+  const vitals =
+    consent === 'granted' && isPublicPath ? <WebVitalsReporter /> : null
+
+  if (justChose !== null && canPromptHere) {
+    return (
+      <>
+        {vitals}
+        <section
+          className="qt-analytics-consent"
+          aria-label="Analytics preference"
+        >
+          <p
+            ref={statusRef}
+            tabIndex={-1}
+            role="status"
+            className="qt-analytics-consent__status"
+          >
+            {justChose === 'granted'
+              ? 'Analytics is on for this browser. Change this anytime in '
+              : 'Analytics stays off for this browser. Change this anytime in '}
+            <TextLink href="/privacy#analytics">Privacy</TextLink>.
+          </p>
+        </section>
+      </>
+    )
+  }
+
+  if (consent === 'granted') return vitals
+  if (consent !== null || !canPromptHere) return null
+
+  return (
+    <section className="qt-analytics-consent" aria-label="Analytics preference">
+      <Heading
+        level={2}
+        variant="section"
+        className="qt-analytics-consent__title"
+      >
+        Allow analytics?
+      </Heading>
+      <p className="qt-analytics-consent__body">
+        With your permission, Quilltip counts visits by kind of public page
+        (such as an article page, a writer page, or Home), records page-speed
+        ratings and ranges for those pages, and counts when you send feedback
+        (and which kind you chose) or join the waitlist. No article link or
+        writer handle is sent. A random ID in this browser links visits; it is
+        not your account.{' '}
+        <TextLink href="/privacy#analytics">What we count</TextLink>
+      </p>
+      <div className="qt-analytics-consent__actions">
+        <Button variant="secondary" onClick={() => choose('granted')}>
+          Allow
+        </Button>
+        <Button variant="secondary" onClick={() => choose('denied')}>
+          No thanks
+        </Button>
+      </div>
+    </section>
+  )
+}

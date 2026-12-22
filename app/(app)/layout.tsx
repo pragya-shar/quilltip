@@ -17,6 +17,7 @@ import { SheetHost } from '@/shell/SheetHost'
 import { PRE_PAINT_SCRIPT } from '@/shell/prePaint'
 import { EARLY_TIP_SCRIPT } from '@/shell/earlyTipScript'
 import { READING_INPUT_SCRIPT } from '@/components/read/readingInput'
+import { analyticsServerKey } from '@/lib/analytics/config'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import { pageOrigin, SITE_NAME } from '@/lib/seo/siteMetadata'
 
@@ -53,6 +54,14 @@ export default async function AppRootLayout({
   // Reading the request renders every page per request, so Next.js adds the
   // CSP nonce from proxy.ts to its own scripts; the theme script gets it too.
   const nonce = (await headers()).get(NONCE_HEADER) ?? undefined
+  // Only load the late analytics consent boundary when analytics is configured
+  // on the server; with collection off, AppShell renders nothing extra.
+  const afterMain =
+    analyticsServerKey() !== null
+      ? await import('@/shell/DeferredAnalyticsShell').then(
+          ({ DeferredAnalyticsShell }) => <DeferredAnalyticsShell />
+        )
+      : undefined
   return (
     <html
       lang="en"
@@ -75,6 +84,7 @@ export default async function AppRootLayout({
       <body>
         <AppProviders>
           <AppShell
+            afterMain={afterMain}
             beside={
               <>
                 <SheetHost />

@@ -59,6 +59,8 @@ const NOT_IN_FIRST_LOAD = [
   'shell/signInHref.ts',
   'lib/auth/safeReturnPath.ts',
   'shell/renameAddress.ts',
+  'shell/DeferredAnalyticsShell.tsx',
+  'components/analytics/ShellAnalyticsConsent.tsx',
 ]
 
 describe('the shell’s first load', () => {

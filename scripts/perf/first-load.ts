@@ -122,6 +122,20 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     allowedOn: ['/[username]/[slug]'],
   },
   {
+    // Analytics consent UI and page-speed reporting load after hydration only
+    // when configured; never in a new-app route's first load.
+    label: 'analytics UI (components/analytics)',
+    pattern: /\[project\]\/components\/analytics\//,
+    allowedOn: LEGACY_ROUTES,
+  },
+  {
+    // Analytics helpers load only after hydration, except on /privacy where
+    // AnalyticsChoice renders the browser's choice.
+    label: 'analytics helpers (lib/analytics)',
+    pattern: /\[project\]\/lib\/analytics\//,
+    allowedOn: ['/privacy', ...LEGACY_ROUTES],
+  },
+  {
     // The pages take their function references from lib/convex/api:
     // `convex/_generated/api` imports `anyApi` from the `convex/server`
     // entry, which brings schemas, validators and server helpers with it.
