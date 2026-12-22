@@ -13,6 +13,7 @@ import {
   ReviewStep,
   type ReviewPress,
 } from '@/components/pocket/money/ReviewStep'
+import { MAX_TIME_MARGIN_MS } from '@/lib/addMoney/freshness'
 import { WITHDRAWAL_UNDER_WAY, withdrawalReadyLine } from '@/lib/addMoney/words'
 import { openSheet, type OpenSheet } from './sheet'
 
@@ -373,6 +374,62 @@ describe('the sheet with its own review, once the withdrawal can be made', () =>
     )
     underWay(sheet)
     expect(consents).toEqual([])
+  })
+
+  /** A sheet whose clock stands 1 ms before the read behind the review is
+   * old, for a moment: its timer has then fired early by that clock. */
+  const earlyClock = (heldMs: number) => {
+    const maxTime = Math.ceil(Date.now() / 1000) + 32
+    const old = maxTime * 1000 - MAX_TIME_MARGIN_MS + 1
+    const early = { read: 0 }
+    const over = (emulated: AddMoneyServices): Partial<AddMoneyServices> => ({
+      ...prepared((p) => ({ ...p, maxTime }))(emulated),
+      now: () => {
+        const now = Date.now()
+        if (now < old || now >= old + heldMs) return now
+        early.read++
+        return old - 1
+      },
+    })
+    return { early, over }
+  }
+
+  it('stops saying it also when its timer fires a moment early', async () => {
+    const { early, over } = earlyClock(50)
+    sheet = await openSheet('closing&connected', over)
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    expect(sheet.button('Withdraw first')).not.toBeNull()
+    await sheet.until(
+      () => sheet!.button('Keep the withdrawal') !== null,
+      'dropped the offer'
+    )
+    expect(early.read).toBeGreaterThan(0)
+    underWay(sheet)
+  })
+
+  it('asks no wallet for a review whose read is old, and shows a new one', async () => {
+    // The request's own time bound is the first one's only, so the second
+    // review is recent.
+    const maxTime = Math.ceil(Date.now() / 1000) + 32
+    let requests = 0
+    sheet = await openSheet(
+      'closing&connected',
+      prepared((p) => (++requests === 1 ? { ...p, maxTime } : p))
+    )
+    await sheet.press('Review $10')
+    await reviewed(sheet)
+    await sheet.until(
+      () => Date.now() > maxTime * 1000 - MAX_TIME_MARGIN_MS,
+      'grew old'
+    )
+    await sheet.press('Add $10 and cancel the withdrawal')
+    await sheet.until(() => requests === 2, 'prepared the request again')
+    await reviewed(sheet)
+    await sheet.run(700)
+    expect(consents).toEqual([])
+    expect(window.__wallet.log.signed).toEqual([])
+    expect(window.__wallet.log.sent).toEqual([])
   })
 
   it('offers no withdrawal to a passkey account, which has no step for one here', async () => {
