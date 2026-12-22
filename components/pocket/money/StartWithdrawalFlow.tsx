@@ -29,6 +29,7 @@ import {
 } from '@/lib/addMoney/words'
 import {
   clearSentWithdrawal,
+  confirmSentStart,
   peekSentWithdrawal,
   sendNotedWithdrawal,
   sentWithdrawal,
@@ -137,6 +138,7 @@ export function StartWithdrawalFlow({
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
   const gate = startWithdrawalState(reading)
   const address = reading?.address ?? null
+  const userId = reading?.userId ?? null
   // A start this tab sent and has not seen end, read only: an expired note
   // is forgotten by the checking step.
   const pending = peekSentWithdrawal(address, services.now(), undefined, START)
@@ -203,6 +205,11 @@ export function StartWithdrawalFlow({
         .poll(hash, maxTime, new AbortController().signal)
         .then((result) => {
           if (result === 'SUCCESS') {
+            // Also with the sheet closed: the balance outside it says the
+            // withdrawal started, until the balance read shows it.
+            confirmSentStart(hash, services.now())
+            // Quilltip is asked to read the network soon. Best effort.
+            services.wake?.()
             if (!left.current)
               setStep((s) =>
                 s.at === 'sending' ? { ...s, polled: 'SUCCESS' } : s
@@ -250,6 +257,7 @@ export function StartWithdrawalFlow({
           const hash = await sendNotedWithdrawal({
             kind: START,
             address,
+            userId,
             preparedHash:
               prepared.payload.kind === 'tx' ? prepared.payload.hash : null,
             maxTime: prepared.maxTime,
@@ -275,7 +283,7 @@ export function StartWithdrawalFlow({
           else fail(failure)
         })
     },
-    [address, services, fail, follow]
+    [address, userId, services, fail, follow]
   )
 
   // Started: this request confirmed by the network, and the balance read

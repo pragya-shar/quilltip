@@ -847,6 +847,17 @@ export default defineSchema({
     fetchedAt: v.number(),
   }),
 
+  // Interest in a single reading study. Never authorizes marketing,
+  // enrolment, or observation. Only the operator can inspect these rows.
+  pilotVolunteers: defineTable({
+    email: v.string(),
+    emailKey: v.string(),
+    role: v.union(v.literal('reader'), v.literal('writer')),
+    device: v.union(v.literal('iphone'), v.literal('android')),
+    consent: v.literal('pilot-contact-v1'),
+    consentAt: v.number(),
+  }).index('by_email_key', ['emailKey']),
+
   // Waitlist table. Status flow: pending -> invited -> joined. A row is
   // marked joined when an account is created with the same email.
   waitlist: defineTable({

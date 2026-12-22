@@ -83,8 +83,9 @@ export const TAB_FUND_FORM = {
     'Opening also sets up quick tips on this device for 7 days, in the same wallet approval.',
   submitOpen: (amount: string) => `Open tab with ${amount}`,
   submitTopUp: (amount: string) => `Add ${amount}`,
-  cancelsWithdrawal:
-    'Adding funds cancels your withdrawal. Your tab opens again.',
+  cancelChoice: 'Cancel my withdrawal and reopen my tab when I add money.',
+  waitUnknown:
+    'Your withdrawal is still updating. Check your balance again in a moment.',
   errors: {
     empty: 'Enter an amount.',
     invalid: 'Enter an amount in XLM, with up to 7 decimals.',

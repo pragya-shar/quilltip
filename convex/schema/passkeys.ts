@@ -1,12 +1,27 @@
 import { defineTable } from 'convex/server'
 import { v } from 'convex/values'
 
+// Authentication material only. The original row owns deployment and birth.
+const credentialFields = {
+  /** base64url, as WebAuthn reports it (`rawId`). */
+  credentialId: v.string(),
+  /** COSE public key, base64url (for assertion checks). */
+  publicKey: v.string(),
+  /** The same key as an uncompressed P-256 point, hex (the account's signer). */
+  publicKeyRaw: v.string(),
+  userHandle: v.string(),
+  rpId: v.string(),
+  counter: v.number(),
+  transports: v.optional(v.array(v.string())),
+  /** WebAuthn backup flags: BE (eligible) and BS (backed up). */
+  backupEligible: v.boolean(),
+  backedUp: v.boolean(),
+  aaguid: v.string(),
+}
+
 /**
- * Passkeys (`convex/passkeys.ts`): one-use WebAuthn challenges, and the
- * verified credentials. A credential is both a way to sign in and the only
- * signer of the person's payment account (a contract address of the
- * sponsor's key and a random salt chosen at registration). Spread into
- * `convex/schema.ts`.
+ * Passkeys, their one-use challenges and the sessions they establish.
+ * Spread into `convex/schema.ts`.
  */
 export const passkeyTables = {
   passkeyChallenges: defineTable({
@@ -57,20 +72,9 @@ export const passkeyTables = {
 
   passkeyCredentials: defineTable({
     userId: v.id('users'),
-    /** base64url, as WebAuthn reports it (`rawId`). */
-    credentialId: v.string(),
-    /** COSE public key, base64url (for assertion checks). */
-    publicKey: v.string(),
-    /** The same key as an uncompressed P-256 point, hex (the account's signer). */
-    publicKeyRaw: v.string(),
-    userHandle: v.string(),
-    rpId: v.string(),
-    counter: v.number(),
-    transports: v.optional(v.array(v.string())),
-    /** WebAuthn backup flags: BE (eligible) and BS (backed up). */
-    backupEligible: v.boolean(),
-    backedUp: v.boolean(),
-    aaguid: v.string(),
+    ...credentialFields,
+    /** Absent on original accounts. Once present, only signer rows are current. */
+    convertedGeneration: v.optional(v.number()),
     /**
      * The payment account this passkey controls, or null when the passkey is
      * for sign-in only (the person already had a verified wallet).
@@ -145,4 +149,39 @@ export const passkeyTables = {
     .index('by_credential', ['credentialId'])
     .index('by_user', ['userId'])
     .index('by_deploy_stage', ['account.stage', 'account.updatedAt']),
+
+  // The parent stays in place even when its original key is retired.
+  passkeySigners: defineTable({
+    parentId: v.id('passkeyCredentials'),
+    ...credentialFields,
+    state: v.union(v.literal('active'), v.literal('retired')),
+    createdAt: v.number(),
+    lastUsedAt: v.number(),
+  })
+    .index('by_parent', ['parentId'])
+    .index('by_credential', ['credentialId']),
+
+  // The original signer has no separate row before conversion. Identify
+  // the key by its exact credential ID in both representations.
+  passkeySessionBindings: defineTable({
+    sessionId: v.id('authSessions'),
+    userId: v.id('users'),
+    parentId: v.id('passkeyCredentials'),
+    credentialId: v.string(),
+    generation: v.number(),
+    verifiedAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index('by_session', ['sessionId'])
+    .index('by_signer', ['parentId', 'credentialId'])
+    .index('by_expires', ['expiresAt']),
+
+  // A short-lived, single-use permit for the initial token mint only.
+  passkeySessionIssuances: defineTable({
+    sessionId: v.id('authSessions'),
+    bindingId: v.id('passkeySessionBindings'),
+    expiresAt: v.number(),
+  })
+    .index('by_session', ['sessionId'])
+    .index('by_expires', ['expiresAt']),
 }

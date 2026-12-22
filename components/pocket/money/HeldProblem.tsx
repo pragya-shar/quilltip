@@ -1,7 +1,7 @@
 'use client'
 
 import { Button } from '@/system/components/Button'
-import { heldElsewhereWords } from '@/lib/addMoney/words'
+import { OTHER_REQUEST_ENDING, heldElsewhereWords } from '@/lib/addMoney/words'
 import { useOpensAt } from './useOpensAt'
 
 /**
@@ -19,7 +19,7 @@ export function HeldProblem(props: {
   return (
     <>
       <p className="qt-add__body" aria-live="polite">
-        {`${heldElsewhereWords(until, open ? until : until - 1)} Nothing was sent.`}
+        {`${heldElsewhereWords(until, open ? until : until - 1)} ${OTHER_REQUEST_ENDING}`}
       </p>
       <Button
         variant="primary"
