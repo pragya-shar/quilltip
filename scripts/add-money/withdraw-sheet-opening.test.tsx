@@ -2,10 +2,12 @@
 /**
  * The withdraw sheet as it opens: from the review of Add money ("Withdraw
  * first") it opens under the finger, and holds pointer clicks for a second;
- * from Pocket, for the usual time.
+ * from Pocket, for the usual time. And as it ends: on the balance read back,
+ * not on a session that ended.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BalanceWithdrawProps } from '@/components/pocket/sheetIds'
+import type { AddMoneyServices } from '@/lib/addMoney/services'
 import { SETTLE_MS } from '@/hooks/addMoney/useSettlingPresses'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 ;(
@@ -36,6 +38,18 @@ const step = () =>
   host.querySelector<HTMLElement>('[data-sheet="balance-withdraw"]')?.dataset
     .step
 
+/** The reader's session: while it is ended, every read answers with none. */
+const session = {
+  ended: false,
+  listeners: new Set<() => void>(),
+  set(ended: boolean) {
+    this.ended = ended
+    this.listeners.forEach((l) => l())
+  },
+  end: () => session.set(true),
+  resume: () => session.set(false),
+}
+
 /** Opens the sheet at `at`, 20 ms after a press, up to its review. The
  * clock stands still while the request is made. Each sheet gets its own copy
  * of the modules: the fixture reads the address as it loads. */
@@ -45,9 +59,26 @@ async function open(props: BalanceWithdrawProps, at: number) {
   const react = await import('react')
   const { createRoot } = await import('react-dom/client')
   act = react.act
-  const { createElement } = react
+  const { createElement, useSyncExternalStore } = react
   const { emulatedServices } =
     await import('../../e2e/fixtures/add-money/emulated')
+  session.ended = false
+  const services: AddMoneyServices = {
+    ...emulatedServices,
+    useReading() {
+      const reading = emulatedServices.useReading()
+      const ended = useSyncExternalStore(
+        (changed) => {
+          session.listeners.add(changed)
+          return () => session.listeners.delete(changed)
+        },
+        () => session.ended
+      )
+      return ended && reading
+        ? { ...reading, userId: null, address: null, status: 'none' }
+        : reading
+    },
+  }
   const { AddMoneyServicesProvider } =
     await import('@/components/pocket/money/services')
   const { default: BalanceWithdrawSheet } =
@@ -64,7 +95,7 @@ async function open(props: BalanceWithdrawProps, at: number) {
   await act(async () => {
     root.render(
       createElement(AddMoneyServicesProvider, {
-        services: emulatedServices,
+        services,
         children: createElement(BalanceWithdrawSheet, {
           props,
           close: () => {},
@@ -110,6 +141,43 @@ describe('the withdraw sheet', () => {
     expect(step()).toBe('review')
     await tap(20_000 + SETTLE_MS)
     expect(step()).toBe('signing')
+  })
+})
+
+describe('a session that ends while a withdrawal is followed', () => {
+  it('is not a balance read back: Withdrawn waits for the same reader', async () => {
+    await open(undefined, 30_000)
+    const until = (test: () => void) =>
+      vi.waitFor(
+        async () => {
+          await act(async () => {
+            await new Promise((done) => setTimeout(done, 20))
+          })
+          test()
+        },
+        { timeout: 4_000, interval: 5 }
+      )
+    window.__chain.withhold = true
+    await tap(30_000 + SETTLE_MS)
+    const confirmed = 'Stellar testnet confirmed it.'
+    await until(() => expect(host.textContent).toContain(confirmed))
+    const note = () => sessionStorage.getItem('quilltip-balance-withdraw-sent')
+    expect(note()).not.toBeNull()
+
+    // As the live services read a balance with no session.
+    await act(async () => session.end())
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 100))
+    })
+    expect(step()).toBe('sending')
+    expect(host.textContent).not.toContain('Withdrawn.')
+    expect(note()).not.toBeNull()
+
+    await act(async () => session.resume())
+    expect(step()).toBe('sending')
+    await act(async () => window.__chain.release())
+    await until(() => expect(host.textContent).toContain('Withdrawn.'))
+    expect(note()).toBeNull()
   })
 })
 
