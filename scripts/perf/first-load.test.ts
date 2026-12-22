@@ -165,6 +165,23 @@ describe("the tip bar's balance caption in a first load", () => {
   })
 })
 
+describe("the modal history's steps in a first load", () => {
+  it('are refused on the article and writer pages, and their fields and listener are not', () => {
+    const steps =
+      '[project]/system/modalHistorySteps.ts [app-client] (ecmascript)'
+    const light = '[project]/system/modalHistory.ts [app-client] (ecmascript)'
+    expect({
+      article: forbiddenModules([steps, light], '/[username]/[slug]'),
+      writer: forbiddenModules([steps, light], '/[username]').length,
+    }).toEqual({
+      article: [
+        `the modal history's steps on the article and writer pages (system/modalHistorySteps): ${steps}`,
+      ],
+      writer: 1,
+    })
+  })
+})
+
 describe('forbiddenModules', () => {
   it('flags wallet, SDK, binding, IndexedDB and editor modules', () => {
     const found = forbiddenModules([

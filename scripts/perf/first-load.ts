@@ -136,6 +136,16 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     ),
   },
   {
+    // The modal history's steps load with useModal (a sheet, a dialog), or
+    // when the page is on a modal's entry (system/modalHistory.ts).
+    label:
+      "the modal history's steps on the article and writer pages (system/modalHistorySteps)",
+    pattern: /\[project\]\/system\/modalHistorySteps\.ts\b/,
+    allowedOn: FIRST_LOAD_ROUTES.filter(
+      (route) => route !== '/[username]/[slug]' && route !== '/[username]'
+    ),
+  },
+  {
     // Only a signed-in reader with a balance draws the tip bar's balance
     // caption: the bar loads it as a part (components/read/TipBar.tsx).
     label: "the tip bar's balance caption (components/read/BalanceCaption)",

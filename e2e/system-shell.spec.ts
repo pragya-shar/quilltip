@@ -1066,6 +1066,64 @@ test('a page back from the cache with a sheet open closes it, and one Back leave
   await expect(page).toHaveURL(/\/shelf$/)
 })
 
+/** The modal depth and closed mark of the entry the browser is on; null
+ * while a page is loading. */
+const entry = (page: Page) =>
+  page
+    .evaluate(() => ({
+      depth: (window.history.state?.qtModal as number | undefined) ?? 0,
+      closed: window.history.state?.qtModalClosed === true,
+    }))
+    .catch(() => null)
+
+test('a page reloaded on a sheet’s entry shows no sheet and marks the entry closed; one Back steps off it', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  expect(await entry(page)).toEqual({ depth: 1, closed: false })
+  await page.reload()
+  await expect(
+    page.getByRole('button', { name: 'Open the lazy sheet' })
+  ).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect.poll(() => entry(page)).toEqual({ depth: 1, closed: true })
+  await page.goBack()
+  // A page's entry: the page under the sheet or the one before it, as the
+  // engine takes the step (no sheet in either).
+  await expect.poll(() => entry(page)).toEqual({ depth: 0, closed: false })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('two fast Backs close a sheet over a sheet, then the one under it, and stay on the page', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const outer = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(outer.getByText('Loaded on demand for $3.')).toBeVisible()
+  await press(outer.getByRole('button', { name: 'Open another sheet' }))
+  const inner = page.getByRole('dialog', { name: 'A sheet over a sheet' })
+  await expect(inner.getByText('Loaded on demand.')).toBeVisible()
+  // The second Back in the next task, before the first has landed.
+  await page.evaluate(() => {
+    window.history.back()
+    setTimeout(() => window.history.back(), 0)
+  })
+  await expect(inner).toBeHidden()
+  await expect(outer).toBeHidden()
+  await expect.poll(() => entry(page)).toEqual({ depth: 0, closed: false })
+  await expect(page).toHaveURL(/\/sheets$/)
+  // Nothing steps on after them.
+  await page.waitForTimeout(500)
+  await expect(page).toHaveURL(/\/sheets$/)
+  expect(await entry(page)).toEqual({ depth: 0, closed: false })
+})
+
 test('Back closes a sheet that changed its own steps, not one step', async ({
   page,
 }) => {

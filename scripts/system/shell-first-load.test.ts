@@ -7,7 +7,8 @@ import { describe, expect, it } from 'vitest'
  * loads once the reader is signed in (shell/balanceFigure.ts), and the
  * sign-in page's address rules load with a surface that builds the link
  * (shell/signInHref.ts), and the page rename loads with the editor
- * (shell/renameAddress.ts); a static import from anything the shell layout
+ * (shell/renameAddress.ts), and the modal history's steps load with useModal
+ * (system/modalHistorySteps.ts); a static import from anything the shell layout
  * reaches would put them back in every page's first load.
  */
 const root = process.cwd()
@@ -59,6 +60,7 @@ const NOT_IN_FIRST_LOAD = [
   'shell/signInHref.ts',
   'lib/auth/safeReturnPath.ts',
   'shell/renameAddress.ts',
+  'system/modalHistorySteps.ts',
   'shell/DeferredAnalyticsShell.tsx',
   'components/analytics/ShellAnalyticsConsent.tsx',
 ]

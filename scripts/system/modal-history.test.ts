@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import {
-  createModalHistory,
-  modalClosed,
-  modalDepth,
-} from '@/system/modalHistory'
+import { modalClosed, modalDepth } from '@/system/modalHistory'
+import { createModalHistory } from '@/system/modalHistorySteps'
 
 type Item = { href: string; state: unknown }
 
