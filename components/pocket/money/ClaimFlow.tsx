@@ -48,6 +48,7 @@ import {
   within,
   type ClaimServices,
 } from '@/lib/pocket/claim'
+import { useSentRequest } from '@/hooks/addMoney/useSentRequest'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { withdrawalMoney } from '@/lib/pocket/withdrawal'
@@ -110,6 +111,15 @@ type Step =
   | { at: 'already' }
   | { at: 'problem'; view: FailureView }
 
+/** Steps of a request that is not sent. */
+const UNSENT = new Set<Step['at']>([
+  'nothing',
+  'review',
+  'wallets',
+  'signing',
+  'elsewhere',
+])
+
 /**
  * A writer withdraws their earnings with their own wallet (`Tab.claim`)
  * while Quilltip's withdrawal is off, in the Withdraw sheet: the contract's
@@ -165,11 +175,9 @@ export function ClaimFlow({
   // only: the checking step follows it.
   const pending = peekSentClaim(address, services.now())
 
-  // Whether the last request left this browser: what became of it is not
-  // said to nobody.
-  const dispatched = useRef(false)
-  if (step.at === 'sending') dispatched.current = true
-  if (step.at === 'review' || step.at === 'nothing') dispatched.current = false
+  // Whether a request left this browser: what became of it is not said to
+  // nobody.
+  const { sent, sending } = useSentRequest()
 
   useStepFocus(shown, message)
   useEffect(() => {
@@ -242,6 +250,7 @@ export function ClaimFlow({
     const earlier = sentClaim(address, services.now())
     if (earlier) {
       const before = collectedAt(earlier.hash)
+      sent.current = true
       setStep({
         at: 'sending',
         amount: null,
@@ -281,7 +290,7 @@ export function ClaimFlow({
             })
           )
       )
-  }, [step.at, who, address, services, follow, fail])
+  }, [step.at, who, address, services, follow, fail, sent])
 
   // The request is this wallet's only: with another one linked, or with
   // nobody known to be signed in, the wallet is not asked and nothing is
@@ -295,12 +304,12 @@ export function ClaimFlow({
     again()
     return false
   }, [linked, address, again])
-  // Signed out before anything was sent: the request ends, also with the
-  // wallet open.
+  // Signed out before the request is sent: it ends, also with the wallet
+  // open. A problem of one that was sent stays for its writer.
   useLayoutEffect(() => {
-    if (who === 'signed-out' && !dispatched.current && step.at !== 'checking')
-      again()
-  }, [who, step.at, again])
+    if (who !== 'signed-out') return
+    if (UNSENT.has(step.at) || (step.at === 'problem' && !sent.current)) again()
+  }, [who, step.at, again, sent])
 
   const sign = useCallback(
     (ready: Ready) => {
@@ -352,10 +361,12 @@ export function ClaimFlow({
             preparedHash,
             maxTime: ready.prepared.maxTime,
             submit: () =>
-              services.submit(
-                signed,
-                ready.prepared,
-                () => linked() === address
+              sending(() =>
+                services.submit(
+                  signed,
+                  ready.prepared,
+                  () => linked() === address
+                )
               ),
           })
           if (before !== null && hash !== preparedHash)
@@ -375,7 +386,17 @@ export function ClaimFlow({
           else fail(failure)
         })
     },
-    [address, services, allowed, linked, stillLinked, again, fail, follow]
+    [
+      address,
+      services,
+      allowed,
+      linked,
+      stillLinked,
+      again,
+      fail,
+      follow,
+      sending,
+    ]
   )
 
   // Withdrawn: this claim confirmed by the network, and the server's paid
@@ -551,7 +572,7 @@ export function ClaimFlow({
     body = (
       <AwayBody
         who={who}
-        sent={dispatched.current || pending !== null}
+        sent={sent.current || pending !== null}
         close={close}
       />
     )

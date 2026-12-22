@@ -83,6 +83,7 @@ export function withdrawalFixture(
   let latest = initial[mode] ?? off
   let earnings = initialEarnings
   let auth: SignIn = 'signed-in'
+  let walletUnread = false
   let walletAddress =
     mode === 'wallet-loading'
       ? undefined
@@ -235,6 +236,10 @@ export function withdrawalFixture(
       auth = next
       notify()
     },
+    walletUnread(yes) {
+      walletUnread = yes
+      notify()
+    },
   })
   const useSignIn = () => {
     const snapshot = () => auth
@@ -249,7 +254,7 @@ export function withdrawalFixture(
       return useSyncExternalStore(subscribe, snapshot, snapshot)
     },
     useWithdraw(earnings) {
-      const snapshot = () => walletAddress
+      const snapshot = () => (walletUnread ? undefined : walletAddress)
       const wallet = useSyncExternalStore(subscribe, snapshot, snapshot)
       // As live: read for a signed-in writer only.
       const here = useSignIn() === 'signed-in'
@@ -258,7 +263,7 @@ export function withdrawalFixture(
         readStatus,
         request,
         walletAddress: wallet,
-        walletNow: () => (auth === 'signed-in' ? walletAddress : undefined),
+        walletNow: () => (auth === 'signed-in' ? snapshot() : undefined),
         earnings,
         formatToken,
       })

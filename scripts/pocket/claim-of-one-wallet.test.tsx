@@ -37,8 +37,11 @@ const off: WithdrawalStatus = {
   canRequest: false,
 }
 
-/** The linked wallet the page reads; null with nobody signed in. */
-let linked: string | null = FIRST
+/** The linked wallet the page reads; null with nobody signed in, undefined
+ * while the signed-in account's own is not read yet. */
+let linked: string | null | undefined = FIRST
+/** The account that is signed in has no linked wallet, and that is known. */
+let noWallet = false
 /** The page's own sign-in, with no wallet read. */
 let auth: BalanceReading['auth'] = 'signed-out'
 /** What Quilltip's own withdrawal says; off: the writer's wallet withdraws. */
@@ -47,7 +50,7 @@ let quilltips: WithdrawalStatus = off
 let unseen: string | null | undefined
 const listeners = new Set<() => void>()
 const link = (
-  address: string | null,
+  address: string | null | undefined,
   signIn: BalanceReading['auth'] = 'signed-out'
 ) =>
   act(async () => {
@@ -68,6 +71,7 @@ let leave = () => {}
 
 beforeEach(() => {
   linked = FIRST
+  noWallet = false
   auth = 'signed-in'
   quilltips = off
   unseen = undefined
@@ -175,8 +179,9 @@ async function show(over: Partial<ClaimServices> = {}) {
                     status: quilltips,
                     entry: quilltips,
                     latest: quilltips,
-                    walletAddress,
-                    walletNow: () => (unseen === undefined ? linked : unseen),
+                    walletAddress: noWallet ? null : walletAddress,
+                    walletNow: () =>
+                      unseen !== undefined ? unseen : noWallet ? null : linked,
                     updating: false,
                     receipt: null,
                     open() {},
@@ -387,6 +392,109 @@ for (const state of ['ready', 'checking', 'received'] as const)
     expect(host.textContent).toBe(before)
     expect(log.closed).toBe(0)
   })
+
+it('signed in again before the linked wallet is read: no amount, no wallet and no Withdraw, then the same review', async () => {
+  await open()
+  await link(null, 'loading')
+  // A withdrawal is read as soon as someone is signed in.
+  await link(undefined)
+  namesNothing()
+  expect(host.textContent).toContain(CHECKING)
+  expect(withdraw()).toBeUndefined()
+  expect(signIn()).toBeUndefined()
+  await link(FIRST)
+  expect(host.textContent).toMatch(/XLM.*GABC/)
+  expect(withdraw()).toBeDefined()
+  expect(log.prepared).toEqual([FIRST])
+})
+
+it('signed in again with another wallet, or known to have none: nothing of the first review', async () => {
+  await open()
+  await link(undefined)
+  await link(OTHER)
+  await toReview()
+  expect(host.textContent).not.toContain('GABC')
+  expect(log.prepared).toEqual([FIRST, OTHER])
+  await link(undefined)
+  noWallet = true
+  await link(FIRST)
+  namesNothing()
+  expect(host.textContent).not.toContain(CHECKING)
+  expect(withdraw()).toBeUndefined()
+  expect(log.asked).toEqual([])
+})
+
+it('sent, then the linked wallet is not read for a moment: it is followed all the same', async () => {
+  await open()
+  await press()
+  await until(() => expect(log.sent).toEqual(['claim-1']))
+  await link(undefined)
+  namesNothing()
+  expect(host.textContent).toContain(CHECKING)
+  await until(() =>
+    expect(sessionStorage.getItem('quilltip-earnings-claim-sent')).toBeNull()
+  )
+  namesNothing()
+  await link(FIRST)
+  await taken()
+  expect(log.prepared).toEqual([FIRST])
+})
+
+// Sent, confirmed and found empty before the sheet is drawn once.
+it('confirmed as it is sent, then signed out: it does not say that nothing was sent', async () => {
+  await open({ poll: async () => 'SUCCESS', paid: async () => '0' })
+  await press()
+  await until(() => expect(host.textContent).toContain('already'))
+  expect(log.sent).toEqual(['claim-1'])
+  expect(sessionStorage.getItem('quilltip-earnings-claim-sent')).toBeNull()
+  await link(null)
+  namesNothing()
+  expect(host.textContent).toContain(SENT)
+  expect(host.textContent).not.toContain('nothing was sent')
+})
+
+const problem = () =>
+  [...host.querySelectorAll('button')].find(
+    (b) => b.textContent?.trim() === 'Try again'
+  )
+
+it('refused before it is sent, then signed out: nothing was sent, and it says so', async () => {
+  await open({
+    submit: async () => {
+      throw new StepError({ kind: 'failed' })
+    },
+  })
+  await press()
+  await until(() => expect(problem()).toBeDefined())
+  await link(null)
+  namesNothing()
+  expect(host.textContent).toContain(NOTHING_SENT)
+  await link(FIRST)
+  await toReview()
+  expect(log.prepared).toEqual([FIRST, FIRST])
+})
+
+it('signed out at a review after a claim that failed: it does not say that nothing was sent, and reviews again', async () => {
+  await open({
+    // Sent, and refused by the network: the earnings are still there.
+    submit: async (_, prepared) => {
+      log.sent.push(prepared.requestId)
+      return 'hash-refused'
+    },
+    poll: async () => 'FAILED',
+  })
+  await press()
+  await until(() => expect(problem()).toBeDefined())
+  await act(async () => problem()!.click())
+  await toReview()
+  await link(null)
+  namesNothing()
+  expect(host.textContent).toContain(SENT)
+  await link(FIRST)
+  await toReview()
+  expect(log.prepared).toEqual([FIRST, FIRST, FIRST])
+  expect(log.sent).toEqual(['claim-1'])
+})
 
 // The first wallet's window is still open when another wallet is linked, and
 // closes unanswered after that.
