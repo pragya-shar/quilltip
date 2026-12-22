@@ -9,6 +9,7 @@ import {
   FONTS,
   notWhole,
   setInAWideFont,
+  setReadingFace,
   unreadableWords,
 } from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
@@ -1248,6 +1249,7 @@ for (const [font, wideFont] of FONTS)
     const whole = async (part: Locator, amount: Locator, what: string) => {
       await expect(amount, what).toBeVisible()
       if (wideFont) await setInAWideFont(page)
+      await setReadingFace(page)
       for (const width of [320, 375, 390]) {
         await page.setViewportSize({ width, height: 844 })
         await settled(page)

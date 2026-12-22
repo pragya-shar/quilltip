@@ -21,6 +21,32 @@ export const setInAWideFont = async (page: Page) => {
   ).toBeGreaterThan(1.15)
 }
 
+/**
+ * Literata, the face the product sets money amounts in (system/fonts.ts). A
+ * fixture page has no next/font, so without this it draws an amount in
+ * whatever serif the system has: Charter on a Mac, and in WebKit on Linux one
+ * about as wide as Verdana. The page's server must serve /fonts/
+ * (system/fonts).
+ */
+export const setReadingFace = async (page: Page) => {
+  const family = 'Literata For A Test'
+  await page.addStyleTag({
+    content: `
+      @font-face {
+        font-family: '${family}';
+        src: url('/fonts/literata-latin-normal.woff2') format('woff2');
+        font-weight: 400 700;
+      }
+      :root { --qt-face-read: '${family}' !important; }`,
+  })
+  const loaded = await page.evaluate(
+    async (font) =>
+      (await document.fonts.load(font, '$0.24375')).map((f) => f.status),
+    `600 44px '${family}'`
+  )
+  expect(loaded, 'Literata did not load').toEqual(['loaded'])
+}
+
 /** Both fonts a layout must hold in, with whether it is the wide one. */
 export const FONTS = [
   ['its usual font', false],
