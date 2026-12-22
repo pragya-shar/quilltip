@@ -1413,10 +1413,13 @@ and results out of public issues and logs.
    `check-history`, inspect the history before doing anything else. The
    eighth entry fills the history. Further reviews require investigation.
 
-An acknowledgement leaves the request open and listed, keeps any dispute
-and fee hold, and blocks a second add while the reader's outcome is open.
-The worker cannot decide that outcome automatically. A new conflict or
-park reason raises the alert again. Review new evidence on the same request.
+An acknowledgement keeps any dispute and blocks a second add while the
+reader's outcome is open. The request stays listed for review. The worker
+keeps the fee reservation until it proves a charge. It then replaces the
+reservation with the actual cost once, on the original day, even for a
+failed transaction. Booking that cost alone does not raise an alert or
+decide the reader's outcome. A new conflict or park reason raises the alert
+again. Review new evidence on the same request.
 
 Before reading network evidence the worker and the review check the node's
 own testnet passphrase. A wrong, missing or failed answer stops that read.
@@ -1425,10 +1428,12 @@ record can be unprovable locally without a network call. Never substitute
 another network or ask for a second wallet approval to resolve uncertainty.
 Mainnet requires independent replay from a second source before any decision.
 
-On rollback keep the schema for stored `funding.history`, `fundingDamageHistory`,
-their decision and reason values and `fundingParked: "evidence"`. Keep the
-worker hold for acknowledged requests. Convex refuses a push that omits
-stored history and can print whole rows on refusal. Use only
+After the first acknowledgement, a plain revert to an earlier version
+without review support is unsafe. Keep the schema for `funding.history`,
+`fundingDamageHistory`, their stored decisions and reasons, and
+`fundingParked: "evidence"`. Preserve the worker's hold on the reader's
+outcome. Convex refuses a push that omits stored history and can print
+whole rows on refusal. Use only
 `scripts/deploy/filtered.sh` for any such push.
 
 ## Testnet reset

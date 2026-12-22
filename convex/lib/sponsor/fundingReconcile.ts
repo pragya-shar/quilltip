@@ -354,9 +354,18 @@ export async function reconcile(
       ? !feeMismatch || (f.conflict && feeOnly())
       : !feeMismatch &&
         (winner ? winner.txHash !== row.txHash : clear && !f.evidence)
-  // Keep watching an acknowledged request for changes. New evidence
-  // brings it back to the operator. Even a complete answer cannot close
-  // the reader's review or release the fee reservation automatically.
+  // The sponsor paid this fee even if the reader's add is still held.
+  // Book it and retire its maximum in the same mutation. Only a pending,
+  // open envelope can reach this point, including on a repeated claim.
+  if (charge?.kind === 'paid' && resolvedCharge) {
+    f.feeState = 'paid'
+    status = charge.success ? 'sent' : 'failed'
+    feeStroops = charge.fee
+    f.sponsorLedger = charge.ledger
+    await addDaySpent(ctx, row.day, BigInt(feeStroops))
+  }
+  // A fee alone neither decides nor reopens the reader's review. Keep
+  // watching for execution evidence. A negative fee read still waits.
   if (heldForReview(row)) {
     const parked =
       row.fundingParked ??
@@ -366,11 +375,15 @@ export async function reconcile(
           ? 'overflow'
           : f.conflict
             ? 'conflict'
-            : found || clear || (charge && resolvedCharge)
+            : found || clear
               ? 'evidence'
               : undefined)
     reportChange(row, parked, f.conflict)
     await ctx.db.patch(row._id, {
+      status,
+      feeStroops,
+      fundingCommitUntil:
+        f.feeState === 'paid' ? undefined : row.fundingCommitUntil,
       funding: f,
       fundingParked: parked,
       fundingNextCheckAt: nextCheck(
@@ -383,18 +396,10 @@ export async function reconcile(
     })
     return
   }
-  if (charge && resolvedCharge) {
-    if (charge.kind === 'paid') {
-      f.feeState = 'paid'
-      status = charge.success ? 'sent' : 'failed'
-      feeStroops = charge.fee
-      f.sponsorLedger = charge.ledger
-      await addDaySpent(ctx, row.day, BigInt(feeStroops))
-    } else {
-      f.feeState = 'absent'
-      status = 'failed'
-      feeStroops = '0'
-    }
+  if (charge?.kind === 'absent' && resolvedCharge) {
+    f.feeState = 'absent'
+    status = 'failed'
+    feeStroops = '0'
   }
   const pendingFee = f.feeState === 'open'
   const executionDispute = (f.evidence || f.conflict) && !feeOnly()

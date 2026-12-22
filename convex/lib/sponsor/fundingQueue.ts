@@ -5,8 +5,8 @@ type Row = Doc<'sponsoredCalls'>
 type Reason = NonNullable<Row['fundingParked']>
 
 // Dispatch wakes one add directly. The sweep is for recovery. Four per
-// minute bounds burst load. A page, two winners, a fee and up to twenty
-// other deposits fit the per-request budget. Leave another minute after
+// minute bounds burst load. The network check, event page and fee leave
+// room for two winners or up to twenty other deposits. Leave a minute after
 // the action's limit before allowing another worker to reclaim a crash.
 const MINUTE = 60_000
 export const FUNDING_CHECK = {

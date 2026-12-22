@@ -4187,9 +4187,135 @@ describe('funding operator', () => {
     })
   })
 
+  it('does not offer a second acknowledgement for the same unresolved review', async () => {
+    const { t, id, review, get } = await parked()
+    expect(await (await acknowledgment(t, id)).apply()).toEqual({
+      status: 'applied',
+    })
+    const held = await get()
+    expect(await review()).toEqual({ status: 'unproven' })
+    expect(await get()).toEqual(held)
+  })
+
+  for (const fact of ['stored execution', 'known fee'])
+    it(
+      'keeps overdue work with a ' + fact + ' out of acknowledgement',
+      async () => {
+        const { t, id, row, tx, get } = await dispatchedAdd()
+        const node = nodeAnswers()
+        vi.setSystemTime(row.createdAt + FUNDING_CHECK.overdue)
+        node.getEvents.mockResolvedValue(page([], row.funding.firstLedger + 1))
+        if (fact === 'stored execution') {
+          const found = await observeTransaction(row, tx)
+          if (found.kind !== 'found') throw new Error('Missing proof')
+          await t.run((ctx) =>
+            ctx.db.patch(row._id, {
+              funding: { ...row.funding, ...found.proof },
+            })
+          )
+        } else node.getTransaction.mockResolvedValue(tx.answer as never)
+        const before = await get()
+        expect(
+          await t.action(internal.sponsor.reviewFunding, { requestId: id })
+        ).toEqual({ status: 'checking' })
+        expect(await get()).toEqual(before)
+      }
+    )
+
+  for (const reason of ['scope', 'overdue'] as const)
+    for (const success of [true, false])
+      it(`books a late fee once without resolving or alerting an acknowledged ${reason} add (success=${success})`, async () => {
+        const { t, id, row, tx, get, start, second } = await dispatchedAdd()
+        const node = nodeAnswers()
+        const days = () => t.run((ctx) => ctx.db.query('sponsorDays').collect())
+        const committed = () => t.run((ctx) => dayCommitted(ctx, row.day))
+        vi.setSystemTime(row.createdAt + FUNDING_CHECK.overdue)
+        node.getEvents.mockResolvedValue(page([], row.funding.firstLedger + 1))
+        if (reason === 'scope')
+          await t.run((ctx) =>
+            ctx.db.patch(row._id, { fundingParked: 'scope' })
+          )
+        expect(await (await acknowledgment(t, id)).apply()).toEqual({
+          status: 'applied',
+        })
+        const held = await get()
+        expect(await days()).toEqual([])
+        expect(await committed()).toBe(BigInt(1000000))
+        const claim = await t.mutation(internal.sponsorStore.claimFunding, {
+          id: row._id,
+        })
+        const answer = { ...tx.answer, status: success ? 'SUCCESS' : 'FAILED' }
+        node.getTransaction.mockResolvedValue(answer as never)
+        const fee = await readFee(held, node, PASSPHRASE)
+        expect(fee.kind).toBe('paid')
+        // The first worker vanished. Give the next one the same fee proof.
+        vi.setSystemTime(claim!.fundingNextCheckAt!)
+        const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+          await t.action(internal.sponsor.checkFunding, { id: row._id })
+          const booked = await get()
+          expect(booked).toMatchObject({
+            fundingOpen: true,
+            status: success ? 'sent' : 'failed',
+            feeStroops: '7654',
+            funding: {
+              feeState: 'paid',
+              sponsorLedger: tx.answer.ledger,
+              history: held.funding.history,
+            },
+          })
+          expect(booked.fundingParked).toBe(held.fundingParked)
+          expect(booked.fundingCommitUntil).toBeUndefined()
+          expect(await committed()).toBe(BigInt(0))
+          expect(await t.run(needsAttention)).toBe(false)
+          expect(await all(t, 'parked')).toMatchObject([
+            { requestId: id, acknowledged: true, needsAttention: false },
+          ])
+          expect(await start(another, second)).toMatchObject({
+            kind: 'current',
+            open: { requestId: id, state: 'under-review' },
+          })
+          await t.mutation(internal.sponsorStore.finishFunding, {
+            key: claimed(claim!),
+            evidence: { execution: { kind: 'gap' }, fee },
+          })
+          expect(await get()).toEqual(booked)
+          await t.run((ctx) =>
+            reconcile(ctx, booked, { kind: 'gap' }, fee, decode)
+          )
+          expect(alert).not.toHaveBeenCalled()
+        } finally {
+          alert.mockRestore()
+        }
+        expect(await days()).toMatchObject([
+          { day: row.day, spentStroops: '7654' },
+        ])
+        await advanceIndex(t)
+        if (success) {
+          node.getEvents.mockResolvedValue(page([tx.events.at(-1)!]))
+          await ingestAnyOrder(t, ...tx.events)
+          await indexCompanion(t, tx.events.at(-1)!.id)
+        } else node.getEvents.mockResolvedValue(page())
+        const review = await t.action(internal.sponsor.reviewFunding, {
+          requestId: id,
+        })
+        if (review.status !== 'preview') throw new Error('No preview')
+        expect(review.plan.decision).toBe(success ? 'added' : 'not-added')
+        expect(
+          await t.action(internal.sponsor.reviewFunding, {
+            requestId: id,
+            approve: review.plan,
+          })
+        ).toEqual({ status: 'applied' })
+        expect((await get()).fundingOpen).toBe(false)
+        expect(await days()).toMatchObject([
+          { day: row.day, spentStroops: '7654' },
+        ])
+      })
+
   for (const outcome of ['added', 'not-added'])
     it(
-      'holds the original add and fee across devices even after new proof of ' +
+      'holds the original add across devices even after new proof of ' +
         outcome,
       async () => {
         const { t, id, get, row, tx, policy, second, start } =
@@ -4274,14 +4400,14 @@ describe('funding operator', () => {
         expect(await get()).toMatchObject({
           fundingOpen: true,
           fundingParked: 'evidence',
-          fundingCommitUntil: Number.MAX_SAFE_INTEGER,
-          status: 'pending',
-          feeStroops: '1000000',
-          funding: { feeState: 'open', history: held.funding.history },
+          status: outcome === 'added' ? 'sent' : 'failed',
+          feeStroops: '7654',
+          funding: { feeState: 'paid', history: held.funding.history },
         })
+        expect((await get()).fundingCommitUntil).toBeUndefined()
         expect(
           await t.run((ctx) => ctx.db.query('sponsorDays').collect())
-        ).toEqual([])
+        ).toMatchObject([{ day: row.day, spentStroops: '7654' }])
         expect(await t.run(needsAttention)).toBe(true)
         expect(await all(t, 'parked')).toMatchObject([
           { requestId: id, acknowledged: false, needsAttention: true },
@@ -4290,7 +4416,7 @@ describe('funding operator', () => {
           await t.action(internal.sponsor.reviewFunding, { requestId: id })
         ).toMatchObject({
           status: 'preview',
-          plan: { decision: outcome === 'added' ? 'added' : 'resume-fee' },
+          plan: { decision: outcome },
         })
       }
     )
