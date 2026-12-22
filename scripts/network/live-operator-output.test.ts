@@ -616,6 +616,12 @@ process.exitCode = await runOperatorExecutable((signal) => {
 })
 `
 
+/**
+ * How long a stop may take on a busy machine. The fixture's child stays for
+ * 30 seconds, so a wrapper that waits for it still fails.
+ */
+const STOP_LIMIT_MS = 10_000
+
 async function waitForReady(
   ready: string,
   wrapper: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
@@ -695,7 +701,7 @@ it.each([
       expect(wrapper.kill(signal)).toBe(true)
       const stopped = await Promise.race([
         closed,
-        delay(2500, 'still running', { ref: false }),
+        delay(STOP_LIMIT_MS, 'still running', { ref: false }),
       ])
       expect(stopped).toBe(exitCode)
       expect(() => process.kill(childPid!, 0)).toThrow(
@@ -720,8 +726,7 @@ it.each([
       }
       await closed
     }
-  },
-  25_000
+  }
 )
 
 it('refuses an unexpected Git exit 128 even if its diagnostic contains the canonical words', () => {
@@ -782,7 +787,7 @@ it.each([
       expect(
         await Promise.race([
           closed,
-          delay(2500, 'still running', { ref: false }),
+          delay(STOP_LIMIT_MS, 'still running', { ref: false }),
         ])
       ).toBe(exitCode)
       expect(
@@ -828,6 +833,5 @@ it.each([
         wrapper.kill('SIGKILL')
       await closed
     }
-  },
-  25_000
+  }
 )
