@@ -1,6 +1,11 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
-import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
+import {
+  FONTS,
+  notWhole,
+  setInAWideFont,
+  unreadableWords,
+} from './helpers/wideFont'
 
 // Add money, quick tips and turn off, on an emulated wallet and network
 // (e2e/fixtures/add-money): the five cases and their defaults, cancelling
@@ -1707,7 +1712,7 @@ for (const { state, quickTips, names } of LONG_BUTTONS)
   })
 
 for (const [font, wideFont] of FONTS)
-  test(`the review at 320 px and 200% text in ${font} breaks no word of a button`, async ({
+  test(`the review at 320 px and 200% text in ${font} cuts and breaks no word`, async ({
     page,
   }) => {
     test.skip(!/-390$/.test(test.info().project.name), 'width set here')
@@ -1721,14 +1726,9 @@ for (const [font, wideFont] of FONTS)
       await open(page, state, '/balance')
       if (wideFont) await setInAWideFont(page)
       const s = await reviewOf(page, quickTips)
-      for (const name of names) {
-        const button = s.getByRole('button', { name, exact: true })
-        await expect(button).toBeVisible()
-        expect(await notWhole(button), `${state}: ${name}`).toEqual([])
-      }
-      expect(await horizontalOverflow(page), state).toMatchObject({
-        offenders: [],
-      })
+      for (const name of names)
+        await expect(s.getByRole('button', { name, exact: true })).toBeVisible()
+      expect(await unreadableWords(s.locator('.qt-add')), state).toEqual([])
     }
   })
 

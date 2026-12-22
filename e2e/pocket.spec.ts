@@ -5,7 +5,12 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
-import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
+import {
+  FONTS,
+  notWhole,
+  setInAWideFont,
+  unreadableWords,
+} from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
 import { SETTLE_MS } from '../hooks/addMoney/useSettlingPresses'
 import {
@@ -1179,6 +1184,50 @@ const brokenOrWide = (root: Locator) =>
         if (lines.length !== 1 || !inside) bad.push(word[0])
       }
     return bad
+  })
+
+for (const [font, wideFont] of FONTS)
+  test(`at 200% text in ${font} every word and amount of the balance page stays whole at 320 and 375`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    for (const scenario of [
+      // No money, some money, and more digits than usual.
+      'none',
+      'empty',
+      'ready',
+      'ready&role=reader',
+      'practice-and-own',
+      'awkward',
+      'lagging',
+      'writer-zero',
+      // A withdrawal under way, and one that can be made now.
+      'closing',
+      'closing-ready',
+      'closing-ready-practice',
+      'closing-ready-empty',
+    ]) {
+      await page.setViewportSize({ width: 320, height: 844 })
+      await page.goto(`/pocket?scenario=${scenario}`)
+      if (wideFont) await setInAWideFont(page)
+      const root = page.locator('.qt-pocket:visible')
+      await expect(root.locator('.qt-pocket__spend')).toBeVisible()
+      for (const width of [320, 375]) {
+        await page.setViewportSize({ width, height: 844 })
+        await settled(page)
+        expect
+          .soft(await unreadableWords(root), `${scenario} at ${width}`)
+          .toEqual([])
+      }
+    }
   })
 
 test.describe('withdrawing an unlocked balance to the wallet', () => {
@@ -3168,12 +3217,7 @@ test.describe('starting the withdrawal of an open balance', () => {
         }, scale)
         const whole = async (part: Locator, what: string) => {
           await settled(page)
-          expect(await brokenOrWide(part), what).toEqual([])
-          const overflow = await horizontalOverflow(page)
-          expect(
-            overflow.scrollWidth,
-            `${what}: ${overflow.offenders}`
-          ).toBeLessThanOrEqual(overflow.width)
+          expect(await unreadableWords(part), what).toEqual([])
         }
         for (const width of [320, 375]) {
           await page.setViewportSize({ width, height: 844 })
