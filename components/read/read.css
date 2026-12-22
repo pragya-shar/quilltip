@@ -495,15 +495,6 @@
     color: var(--qt-ink);
     font-size: min(var(--qt-text-ui), max(20px, (100vw - 17rem) * 9999));
   }
-  /* Its longest reasons took eight lines in a wide font, at twice the text
-     size on a small phone. A little smaller there, they keep the bar under
-     half of the screen and the chosen line whole above it. */
-  .qt-read__wallet-tip .qt-tip__note {
-    font-size: min(
-      var(--qt-text-ui),
-      max(22px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
-    );
-  }
   .qt-read__wallet-tip .qt-tip__button[aria-disabled]:not([aria-busy]) {
     color: var(--qt-ink-3);
     cursor: default;
