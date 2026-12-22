@@ -45,6 +45,7 @@ export default function QuickTipsSheet({
         <TurnOffFlow
           services={loaded.services}
           keyId={props.off.keyId}
+          device={props.off.here ? 'this' : 'that'}
           close={close}
         />
       </>

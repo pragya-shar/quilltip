@@ -373,22 +373,6 @@ export function quickTipsSigningLine(network: string): string {
   return `Approve in your wallet. It asks you to allow this device to tip from your Quilltip balance on ${network}. It sends no money.`
 }
 
-export function turnOffSigningLine(network: string): string {
-  return `Approve in your wallet. It asks you to record on ${network} that quick tips are off for this device. It sends no money.`
-}
-
-export const TURN_OFF_BODY =
-  'Quilltip stops accepting tips from it at once. Then your wallet confirms it on Stellar testnet with one approval; no money moves. Tips already sent still settle.'
-export const TURN_OFF_GAP =
-  'Until your wallet confirms, the approval still exists on Stellar testnet with what is left of its limit, so finish confirming when you can.'
-/** Quilltip could not be told; the wallet alone can turn it off. */
-export const TURN_OFF_NOT_STOPPED =
-  'Quilltip could not turn it off right now. Confirm in your wallet to turn it off on Stellar testnet. ' +
-  TURN_OFF_GAP
-export const TURN_OFF_UNCONFIRMED =
-  'Quick tips are off for this device in Quilltip. Your wallet did not confirm it on Stellar testnet, so it is not recorded there yet. ' +
-  TURN_OFF_GAP
-
 /** The one sentence for a browser that cannot keep quick tips (no Web
  * Locks): Balance, the review, the quick tips sheet and the older screen. */
 export const QUICK_TIPS_NOT_HERE =

@@ -380,6 +380,7 @@ export function asStep(
   return new StepError({
     kind: 'refused',
     message: 'Quilltip could not reach Stellar testnet.',
+    unreached: true,
   })
 }
 
