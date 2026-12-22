@@ -31,8 +31,8 @@ import { openWalletPicker, walletPicker } from '@/lib/stellar/v2/wallet-picker'
 import { WalletError, isWalletError } from '@/lib/stellar/v2/wallet-errors'
 import { forgetRememberedWallet } from '@/lib/wallet/remembered-wallet'
 import { sheetStack } from '@/shell/sheetStack'
+import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import {
-  FEE_CEILING_STROOPS,
   NO_WALLET,
   feeRefusal,
   type RegistrarResult,
@@ -130,10 +130,11 @@ type Prepare = (input: {
 /**
  * One request for one article, as the account prepares it (`prepare`),
  * signed in the wallet on the address it names and sent. `notHere` is
- * the title when this site cannot send it at all.
+ * the title when this site cannot send it at all; `what` names the
+ * request when the network fee is far above normal.
  */
 const articleCall =
-  (prepareCall: Prepare, notHere: string): TipsRegistrar =>
+  (prepareCall: Prepare, notHere: string, what: string): TipsRegistrar =>
   async ({ articleId, convex, onPhase, signal, to }) => {
     if (signal?.aborted) return left()
     setTipsWalletDisconnect(() => wallet.disconnect())
@@ -208,7 +209,7 @@ const articleCall =
           )
           const fee = shown.fee
           onPhase('signing', { feeStroops: fee })
-          if (Number(fee) > FEE_CEILING_STROOPS) {
+          if (BigInt(fee) > FEE_CEILING_STROOPS) {
             feeTooHigh = fee
             throw stopped('The fee is above the ceiling')
           }
@@ -255,8 +256,8 @@ const articleCall =
       // Stopped before the wallet was asked (`sendContractCall`), or here in
       // `sign`: the same refusal.
       if (result.status === 'failed' && result.feeStroops)
-        return feeRefusal(result.feeStroops)
-      if (feeTooHigh) return feeRefusal(feeTooHigh)
+        return feeRefusal(result.feeStroops, what)
+      if (feeTooHigh) return feeRefusal(feeTooHigh, what)
       if (envelopeChanged)
         return {
           status: 'failed',
@@ -311,7 +312,8 @@ const registerTips = articleCall(
       articleId,
       requestId: crypto.randomUUID(),
     }),
-  'Tips cannot be turned on on this site yet'
+  'Tips cannot be turned on on this site yet',
+  'turning on tips for this article'
 )
 
 /** Moving a paused article, step 1: the address it pays proposes the
@@ -336,7 +338,8 @@ export const proposeMove = articleCall(
       throw new Error('The move names another address')
     return prepared
   },
-  'Tips cannot be moved on this site yet'
+  'Tips cannot be moved on this site yet',
+  'moving this article’s tips'
 )
 
 /** Step 2: the writer's confirmed address accepts the move. */
@@ -347,7 +350,8 @@ export const acceptMove = articleCall(
       requestId: crypto.randomUUID(),
       currentLedger: await readLedger(runtime),
     }),
-  'Tips cannot be moved on this site yet'
+  'Tips cannot be moved on this site yet',
+  'moving this article’s tips'
 )
 
 /** The network's latest ledger, read before an acceptance is offered. */

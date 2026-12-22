@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import {
-  FEE_CEILING_STROOPS,
   moveState,
   type LedgerRead,
   type MoveState,
@@ -361,16 +361,35 @@ describe('what the step says and offers', () => {
   })
 
   it('a fee past the ceiling is refused in plain words, and the action is offered again', () => {
-    const refused = feeRefusal(String(FEE_CEILING_STROOPS + 1))
-    expect(refused).toMatchObject({
+    const refused = feeRefusal(
+      (FEE_CEILING_STROOPS + BigInt(1)).toString(),
+      'turning on tips for this article'
+    )
+    expect(refused).toEqual({
       status: 'failed',
       code: 'FEE_ABOVE_CEILING',
+      title: 'The network fee is far above normal',
+      detail:
+        'The Stellar testnet fee for turning on tips for this article is 1.01 XLM right now. Nothing was sent. Try again later.',
     })
     const shown = view({ kind: 'failed' }, refused)
     expect(shown.notice?.text).toBe(
-      'It asked for 1.0000001 XLM; this step allows up to 1 XLM. Nothing was signed. Your article is published; tips are off.'
+      'The Stellar testnet fee for turning on tips for this article is 1.01 XLM right now. Nothing was sent. Try again later. Your article is published; tips are off.'
     )
     expect(shown.action).toBe('try-again')
+  })
+
+  it('a fee past the ceiling names a move as a move, and the site’s own network', () => {
+    const before = process.env.NEXT_PUBLIC_STELLAR_NETWORK
+    process.env.NEXT_PUBLIC_STELLAR_NETWORK = 'LOCAL'
+    try {
+      expect(feeRefusal('334912345', 'moving this article’s tips').detail).toBe(
+        'The Stellar testnet (a local network) fee for moving this article’s tips is 33.5 XLM right now. Nothing was sent. Try again later.'
+      )
+    } finally {
+      if (before === undefined) delete process.env.NEXT_PUBLIC_STELLAR_NETWORK
+      else process.env.NEXT_PUBLIC_STELLAR_NETWORK = before
+    }
   })
 
   it('writes fees as XLM', () => {
