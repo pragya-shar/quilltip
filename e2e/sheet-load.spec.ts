@@ -350,9 +350,29 @@ async function letThrough(
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)))
 }
 
+/** Waits until the page's script has taken over the main navigation, and
+ * two frames after it, so the shell's effects (its history listener) ran. */
+async function hydrated(page: Page) {
+  const nav = page.getByRole('navigation', { name: 'Main' })
+  await expect
+    .poll(() =>
+      nav.evaluate((node) =>
+        Object.keys(node).some((key) => key.startsWith('__reactFiber$'))
+      )
+    )
+    .toBe(true)
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))
+      )
+  )
+}
+
 /** Today, then the Sign in sheet opened and closed by its own control (a
  * closed entry), then Write by a link; the page loads again there, so the
- * steps are not here. Returns Write's first address. */
+ * steps are not here (a part the page loads later that holds them is held
+ * too). Returns Write's first address. */
 async function closedSheetUnderReload(page: Page) {
   await page.goto('/write')
   await page.waitForLoadState('networkidle')
@@ -382,8 +402,7 @@ async function closedSheetUnderReload(page: Page) {
   await watchDocument(page)
   const hold = await holdSteps(page)
   await page.reload()
-  await page.waitForLoadState('networkidle')
-  expect(hold.held).toEqual([])
+  await hydrated(page)
   return { first, hold }
 }
 
