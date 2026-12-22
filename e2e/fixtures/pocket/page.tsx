@@ -76,6 +76,7 @@ import { holdReceipts } from './convex-react'
 //               none of those read on an earlier wallet), partial-old (not
 //               every article read, one of those read on EARLIER_WALLET)
 //   ?writer-converted, ?unwired  see below
+//   ?page=fails the balance's own code does not load (./pageChunk)
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
 //               ?passkey=linked: a passkey account with a classic wallet

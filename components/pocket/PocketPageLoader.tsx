@@ -25,18 +25,22 @@ export function PocketPageLoader() {
   useEffect(() => load(), [load])
   if (Page) return <Page />
   if (failed)
+    // In the balance's own frame, so the notice fits a narrow phone at large
+    // text as the balance's other notices do (pocket.css).
     return (
-      <Notice
-        tone="info"
-        title="The balance did not load"
-        action={
-          <Button variant="quiet" onClick={load}>
-            Try again
-          </Button>
-        }
-      >
-        Your money is safe. Reading works as usual.
-      </Notice>
+      <div className="qt-pocket">
+        <Notice
+          tone="info"
+          title="The balance did not load"
+          action={
+            <Button variant="quiet" onClick={load}>
+              Try again
+            </Button>
+          }
+        >
+          Your money is safe. Reading works as usual.
+        </Notice>
+      </div>
     )
   return <PocketPlaceholder />
 }
