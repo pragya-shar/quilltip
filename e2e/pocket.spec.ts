@@ -241,7 +241,7 @@ const SCENARIOS: Record<string, Expect> = {
       'Money comes from a Stellar testnet wallet.',
       'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.',
       // Quilltip's withdrawal off, a wallet account: its own wallet.
-      'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.',
+      'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.',
       'These are your share. You keep 97.5% of every tip.',
       'Quilltip runs on Stellar testnet. Tips have no cash value.',
     ],
@@ -435,7 +435,7 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       /^Unlocked$/m,
-      'Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. After that you can tip with your practice money again.',
+      'Nothing of your own is left to withdraw, only practice money. Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee. After that you can tip with your practice money again.',
     ],
     // One set of words: none of the practice lines that say otherwise.
     absent: [
@@ -454,7 +454,7 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       /^Unlocked$/m,
-      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. Adding money cancels the withdrawal.',
+      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee. Adding money cancels the withdrawal.',
       'Add testnet money',
     ],
     absent: [/Ready to tip/, /can now be withdrawn/, /comes later/],
@@ -466,7 +466,7 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       /^Unlocked$/m,
-      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a small Stellar testnet network fee. Until it ends, no new practice money can reach your balance.',
+      'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your wallet pays a Stellar testnet network fee. Until it ends, no new practice money can reach your balance.',
     ],
     absent: [
       /Ready to tip/,
@@ -536,7 +536,7 @@ test.describe('a writer with earnings and nothing to tip with', () => {
       )
       await expect(root).toContainText(
         kind === 'wallet'
-          ? 'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.'
+          ? 'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.'
           : 'Withdrawing to a passkey account comes later. Your earnings stay yours here.'
       )
       // A wallet account withdraws with its own wallet; a passkey account
@@ -2613,7 +2613,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     )
     // Before the wallet opens: who pays the fee, and that nothing comes.
     await expect(sheet).toContainText(
-      'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'
+      'Your wallet pays a Stellar testnet network fee for this and receives nothing.'
     )
     const facts = sheet.locator('.qt-add__facts')
     await expect(facts).toContainText('Sent to your wallet')
@@ -2662,7 +2662,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       'Nothing is left in your balance to withdraw. Ending the withdrawal sends nothing to your wallet, and your balance is no longer held for it.'
     )
     await expect(sheet).toContainText(
-      'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'
+      'Your wallet pays a Stellar testnet network fee for this and receives nothing.'
     )
     await expect(sheet).not.toContainText(/practice money|Adding money/)
     await settledPress(
@@ -3125,7 +3125,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(facts).toContainText('GABC')
     await expect(facts).toContainText('paid by your wallet')
     await expect(sheet).toContainText(
-      'Nothing leaves your balance now. Your wallet asks you to approve the start on Stellar testnet and pays a small network fee for it. Quilltip never holds your wallet’s keys.'
+      'Nothing leaves your balance now. Your wallet asks you to approve the start on Stellar testnet and pays a network fee for it. Quilltip never holds your wallet’s keys.'
     )
     await expect(sheet).toContainText(
       'Quilltip runs on Stellar testnet. Tips have no cash value.'
@@ -4842,7 +4842,7 @@ test.describe('receipts and money sheets', () => {
   for (const [mode, message, ownWallet] of [
     [
       'off',
-      'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.',
+      'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.',
       true,
     ],
     [
@@ -4854,7 +4854,7 @@ test.describe('receipts and money sheets', () => {
     ['nothing-ready', 'Nothing is ready to withdraw yet.', false],
     [
       'allowance',
-      'Withdraw what has arrived with your own wallet. Your wallet pays a small Stellar testnet network fee.',
+      'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.',
       true,
     ],
     [
@@ -7148,7 +7148,7 @@ test.describe('the earnings wallet', () => {
       )
       await expect(
         earnings(page).getByText(
-          'Your wallet pays a small Stellar testnet network fee to withdraw.',
+          'Your wallet pays a Stellar testnet network fee to withdraw.',
           { exact: true }
         )
       ).toBeVisible()

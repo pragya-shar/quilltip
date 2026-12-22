@@ -615,8 +615,8 @@ export function BalanceWithdrawFlow({
         </p>
         <p className="qt-add__body">
           {prepared.fee.paidBy === 'quilltip'
-            ? 'Quilltip pays the small Stellar testnet network fee, and your wallet receives nothing.'
-            : 'Your wallet pays a small Stellar testnet network fee for this and receives nothing.'}
+            ? 'Quilltip pays the Stellar testnet network fee, and your wallet receives nothing.'
+            : 'Your wallet pays a Stellar testnet network fee for this and receives nothing.'}
         </p>
         <Rows
           rows={[

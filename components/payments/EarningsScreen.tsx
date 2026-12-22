@@ -91,8 +91,7 @@ export function EarningsScreen({
           data-testid="earnings-lagging"
         >
           <Clock aria-hidden size={16} />
-          Some tips are taking longer than usual. They stay On its way until
-          they arrive.
+          Some tips are taking longer than usual and are not paid out yet.
         </p>
       ) : null}
       {earnings.counts && earnings.counts.onHold > 0 ? (

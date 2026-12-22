@@ -403,7 +403,7 @@ describe('a delayed or checking state promises no outcome', () => {
     ).toEqual([])
   })
 
-  it('every delayed sentence is checked, and the ones still to change are named', () => {
+  it('every delayed sentence is checked', () => {
     const earningsScreen = readFileSync(
       path.resolve(__dirname, '../../components/payments/EarningsScreen.tsx'),
       'utf8'
@@ -412,6 +412,12 @@ describe('a delayed or checking state promises no outcome', () => {
       earningsScreen
     )
     expect(notice, 'the earnings delay notice').not.toBeNull()
+    const earningsSection = readFileSync(
+      path.resolve(__dirname, '../../components/pocket/EarningsSection.tsx'),
+      'utf8'
+    )
+    const line = /earnings\.lagging\s*\?\s*'([^']+)'/.exec(earningsSection)
+    expect(line, 'the earnings delay line on the balance page').not.toBeNull()
     const delayed = {
       'tab notice, reader': NOTICE_COPY.settlementDelayedReader.detail,
       'tab notice, writer': NOTICE_COPY.settlementDelayedWriter.detail,
@@ -422,14 +428,12 @@ describe('a delayed or checking state promises no outcome', () => {
       'pocket row, writer': rowWords(lagging('writer')).long,
       'pocket row short': rowWords(lagging('reader')).short,
       'earnings notice': notice![0].replace(/\s+/g, ' '),
+      'earnings line, balance page': line![1],
     }
     for (const [where, text] of Object.entries(delayed)) {
       expect(text, where).toBeTruthy()
     }
-    // These three presuppose that the tip arrives. Their new words are with
-    // the owner of those screens; when one changes, it leaves this list.
-    expect(promises(delayed).sort()).toEqual(
-      ['earnings notice', 'pocket row, reader', 'pocket row, writer'].sort()
-    )
+    // None presupposes that the tip arrives.
+    expect(promises(delayed)).toEqual([])
   })
 })
