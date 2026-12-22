@@ -269,9 +269,13 @@ export function priceWords(priceUsd: number): string {
   return formatMoney(Math.floor(priceUsd * 10_000 + 1e-6) / 100)
 }
 
-/** "≈ $0.01": a fee in dollars, to the cent. */
+/** "≈ $0.01": a fee in dollars, to the cent; a fee is never "$0.00". The
+ * sign and its amount stay on one line. */
 export function feeDollars(feeCents: number): string {
-  return formatMoney(Math.round(feeCents), { converted: true })
+  const cents = Math.round(feeCents)
+  return cents > 0
+    ? formatMoney(cents, { converted: true }).replace(' ', '\u00a0')
+    : 'less than $0.01'
 }
 
 /** Who pays the network fee, in the reader's words. */
@@ -301,10 +305,11 @@ export function feeSpoken(
   feeCents: number | null = null
 ): string {
   const lumens = formatTokenAmount(feeStroops).replace('XLM', 'lumens')
+  const cents = feeCents === null ? null : Math.round(feeCents)
   const dollars =
-    feeCents === null
+    cents === null
       ? ''
-      : `, ${spokenMoney(Math.round(feeCents), { converted: true })}`
+      : `, ${cents > 0 ? spokenMoney(cents, { converted: true }) : 'less than 1 cent'}`
   return `${lumens}${dollars}, ${paidByWords(paidBy)}`
 }
 
@@ -372,22 +377,6 @@ export function quickTipsSignsLine(until: string, cap: string): string {
 export function quickTipsSigningLine(network: string): string {
   return `Approve in your wallet. It asks you to allow this device to tip from your Quilltip balance on ${network}. It sends no money.`
 }
-
-export function turnOffSigningLine(network: string): string {
-  return `Approve in your wallet. It asks you to record on ${network} that quick tips are off for this device. It sends no money.`
-}
-
-export const TURN_OFF_BODY =
-  'Quilltip stops accepting tips from it at once. Then your wallet confirms it on Stellar testnet with one approval; no money moves. Tips already sent still settle.'
-export const TURN_OFF_GAP =
-  'Until your wallet confirms, the approval still exists on Stellar testnet with what is left of its limit, so finish confirming when you can.'
-/** Quilltip could not be told; the wallet alone can turn it off. */
-export const TURN_OFF_NOT_STOPPED =
-  'Quilltip could not turn it off right now. Confirm in your wallet to turn it off on Stellar testnet. ' +
-  TURN_OFF_GAP
-export const TURN_OFF_UNCONFIRMED =
-  'Quick tips are off for this device in Quilltip. Your wallet did not confirm it on Stellar testnet, so it is not recorded there yet. ' +
-  TURN_OFF_GAP
 
 /** The one sentence for a browser that cannot keep quick tips (no Web
  * Locks): Balance, the review, the quick tips sheet and the older screen. */
