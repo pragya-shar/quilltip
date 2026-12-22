@@ -145,9 +145,9 @@ function readScrolled(dialog: HTMLDialogElement): Scrolled {
  * top of the panel (0 while the head shows). Body to panel: the panel
  * scrolls that line to its top and the head scrolls away, or stays at 0
  * with the head when `into` is 0. Panel to body: the body scrolls to
- * `into`. A panel that stays whole keeps its scroll, so a field already in
- * view does not move. `from` is where the reader was before the fit
- * changed the dialog's size: a panel made taller cuts its own scroll. */
+ * `into`. A part that goes on scrolling keeps its scroll, so a field already
+ * in view does not move. `from` is where the reader was before the fit
+ * changed the dialog's size: a part made taller cuts its own scroll. */
 export function fitWhole(
   dialog: HTMLDialogElement,
   keyboard: boolean,
@@ -175,7 +175,7 @@ export function fitWhole(
   if (was && whole) panel.scrollTop = at
   else if (whole && into > 0)
     panel.scrollTop += body.getBoundingClientRect().top - panelTop(panel) + into
-  else if (was && !whole) body.scrollTop = into
+  else if (!whole) body.scrollTop = into
 }
 
 /** Whether a control takes text, so the on-screen keyboard comes up for it:
@@ -309,6 +309,20 @@ export function fitToViewport(
   }
   // Whether the keyboard is up, as the last fit read it.
   let keyboard = false
+  // Where the reader was before the last fit, and what that fit left of it:
+  // a taller sheet cuts the scroll. iOS lets a pinch out spring back from a
+  // view larger than the phone, so until the reader scrolls, the next fit
+  // goes on from where they were.
+  let last: { from: Scrolled; left: Scrolled } | null = null
+  const readerAt = (): Scrolled => {
+    const now = readScrolled(dialog)
+    return last &&
+      now.was === last.left.was &&
+      now.at === last.left.at &&
+      now.into === last.left.into
+      ? last.from
+      : now
+  }
   const placeAgain = (turned: boolean) => {
     if (!readerActed && placeOwnFocus(dialog)) return
     const field = focusedIn(dialog)
@@ -320,10 +334,18 @@ export function fitToViewport(
     // The page is locked while a modal is open, yet iOS scrolls it to
     // reveal a field that takes focus with the keyboard already up. The
     // visual viewport then sits at the foot of the layout and reports no
-    // keyboard, and the sheet stops short of it. The page goes back.
-    if (window.scrollX !== pageAt.x || window.scrollY !== pageAt.y)
+    // keyboard, and the sheet stops short of it. The page goes back. Not
+    // in a pinch: there iOS reports the place of the visible area as the
+    // page's scroll, and moves it again each time it is put back. It goes
+    // back after the pinch. A pinch is a visible area narrower than the
+    // layout; the scale does not tell, as Safari's Page Zoom of 200% reads 2.
+    const pinched = viewport.width < document.documentElement.clientWidth - 1
+    if (
+      !pinched &&
+      (window.scrollX !== pageAt.x || window.scrollY !== pageAt.y)
+    )
       window.scrollTo(pageAt.x, pageAt.y)
-    const from = readScrolled(dialog)
+    const from = readerAt()
     const top = Math.round(viewport.offsetTop)
     const height = Math.round(viewport.height)
     const layoutHeight = document.documentElement.clientHeight
@@ -346,6 +368,8 @@ export function fitToViewport(
       dialog.removeAttribute('data-below')
     }
     fitWhole(dialog, keyboard, from)
+    const left = readScrolled(dialog)
+    last = left.was === from.was ? { from, left } : null
     const width = document.documentElement.clientWidth
     const turned = width !== layoutWidth
     layoutWidth = width
