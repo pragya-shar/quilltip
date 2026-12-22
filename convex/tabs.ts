@@ -431,11 +431,26 @@ export const prepareRegisterKey = mutation({
  * 3.5, item 5); the `KeyRevoked` event later lowers its expiry.
  */
 export const prepareRevokeKey = mutation({
-  args: { keyId: v.number() },
+  args: {
+    keyId: v.number(),
+    /** The linked wallet whose balance the key belongs to, as the page read
+     * it. Key ids start again for each balance, so the id alone names no
+     * key once the account or its wallet has changed. Optional only for
+     * pages loaded before it was added. */
+    readerAddress: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const now = Date.now()
     // Stopping a key needs no ledger: it works while the indexer is behind.
     const c = await readerContext(ctx, now, { ledger: false })
+    if (
+      args.readerAddress !== undefined &&
+      args.readerAddress !== c.readerAddress
+    )
+      tabError(
+        'TAB_READER_CHANGED',
+        'This key belongs to the balance of another wallet.'
+      )
     const key = c.account ? await tabKey(ctx, c.account._id, args.keyId) : null
     if (!key) tabError('TAB_KEY_UNKNOWN', 'This session key is not registered.')
     await ctx.db.patch(key._id, {

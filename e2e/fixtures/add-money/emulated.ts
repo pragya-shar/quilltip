@@ -636,6 +636,10 @@ export const emulatedServices: AddMoneyServices = {
     } else set({ address })
     return address
   },
+  reader: () =>
+    reading.userId && reading.address
+      ? { userId: reading.userId, address: reading.address }
+      : null,
   async prepare(op: Operation) {
     await pause(200)
     if (window.__wallet.next === 'offline') {

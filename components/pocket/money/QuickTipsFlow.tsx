@@ -20,11 +20,18 @@ import { useSettledReading } from '@/hooks/addMoney/useSettledReading'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import {
+  ReaderChanged,
+  approveFor,
+  prepareFor,
+  submitFor,
+  type ReaderRequest,
+} from '@/lib/addMoney/requestReader'
 import { quickTipsVariant, type QuickTipsVariant } from '@/lib/addMoney/plan'
 import {
   StepError,
   type AddMoneyServices,
-  type PreparedRequest,
+  type Reading,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -43,6 +50,7 @@ import {
   quickTipsSigningLine,
   whyLine,
 } from '@/lib/addMoney/words'
+import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
@@ -53,12 +61,12 @@ const SLOW_MS = 20_000
 
 type Step =
   | { at: 'checking' }
-  | { at: 'review'; prepared: PreparedRequest; preparedAt: number }
+  | { at: 'review'; prepared: ReaderRequest; preparedAt: number }
   | { at: 'wallets'; pendingId: string | null }
-  | { at: 'signing'; prepared: PreparedRequest }
+  | { at: 'signing'; prepared: ReaderRequest }
   | {
       at: 'setting-up'
-      prepared: PreparedRequest
+      prepared: ReaderRequest
       slow: boolean
       /** This request's own confirmation; Done waits for it. */
       polled: 'SUCCESS' | null
@@ -113,9 +121,31 @@ export function QuickTipsFlow({
   // The review to return to after a wallet connects, with the time it was
   // prepared: connecting does not make an old request new.
   const lastReview = useRef<{
-    prepared: PreparedRequest
+    prepared: ReaderRequest
     preparedAt: number
   } | null>(null)
+  // Another account, or another wallet, before anything is sent: the
+  // request was not theirs. It ends as after a Cancel, also with the wallet
+  // open, and this device is checked again for whoever is signed in now.
+  // With nobody signed in, or no wallet linked, the sheet ends, as it does
+  // once the request is sent.
+  const [limit, setLimit] = useState(limitReached)
+  const restart = useCallback(
+    (now: Pick<Reading, 'userId' | 'address'> | null) => {
+      attempt.current++
+      lastReview.current = null
+      if (now && (!now.userId || !now.address)) {
+        left.current = true
+        close()
+        return
+      }
+      setLimit(false)
+      setVariant(null)
+      setStep({ at: 'checking' })
+    },
+    [close]
+  )
+  useReaderChange(reading, step.at !== 'setting-up', restart)
 
   // Focus follows a change of state; on opening it stays on the title.
   useStepFocus(step.at, message)
@@ -159,8 +189,10 @@ export function QuickTipsFlow({
     }
     const n = ++attempt.current
     setStep({ at: 'checking' })
-    services
-      .prepare(quickTipsOperation(reading), reading.address)
+    prepareFor(services, quickTipsOperation(reading), {
+      userId: reading.userId,
+      address: reading.address,
+    })
       .then((prepared) => {
         if (!isCurrent(n)) return
         const preparedAt = services.now()
@@ -188,12 +220,12 @@ export function QuickTipsFlow({
       })
       return
     }
-    const why = quickTipsVariant(reading.device, limitReached)
+    const why = quickTipsVariant(reading.device, limit)
     setVariant(why)
     // Already sent and being confirmed: a second approval is never asked.
     if (why === 'pending') setStep({ at: 'confirming' })
     else prepare()
-  }, [step.at, reading, variant, limitReached, prepare])
+  }, [step.at, reading, variant, limit, prepare])
 
   // Once this request is confirmed, for the reader and wallet that sent
   // it, what the sheet says comes from one place (`addedOutcome`, as Add
@@ -285,12 +317,10 @@ export function QuickTipsFlow({
   }, [step])
 
   const sign = useCallback(
-    (prepared: PreparedRequest) => {
-      if (!reading?.address) return
+    (prepared: ReaderRequest) => {
       const n = ++attempt.current
       setStep({ at: 'signing', prepared })
-      services
-        .approve(prepared, reading.address)
+      approveFor(services, prepared)
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent, and its
           // reservation goes.
@@ -303,10 +333,10 @@ export function QuickTipsFlow({
             prepared,
             slow: false,
             polled: null,
-            sender: { userId: reading.userId, address: reading.address! },
+            sender: prepared.reader,
             late: false,
           })
-          const hash = await services.submit(signed, prepared)
+          const hash = await submitFor(services, signed, prepared)
           const result = await services.poll(
             hash,
             prepared.maxTime,
@@ -320,9 +350,13 @@ export function QuickTipsFlow({
               s.at === 'setting-up' ? { ...s, polled: 'SUCCESS' } : s
             )
         })
-        .catch((error) => isCurrent(n) && fail(asFailure(error)))
+        .catch((error) => {
+          if (!isCurrent(n)) return
+          if (error instanceof ReaderChanged) return restart(null)
+          fail(asFailure(error))
+        })
     },
-    [reading, services, fail]
+    [services, fail, restart]
   )
 
   const onPrimary = () => {
@@ -331,7 +365,7 @@ export function QuickTipsFlow({
     if (needsNewRequest(step.prepared, step.preparedAt, services.now()))
       return prepare()
     const current = services.connection()
-    if (!current || current.address !== reading?.address)
+    if (!current || current.address !== step.prepared.reader.address)
       return setStep({ at: 'wallets', pendingId: null })
     sign(step.prepared)
   }
@@ -345,13 +379,10 @@ export function QuickTipsFlow({
         if (!isCurrent(n)) return
         made.current = true
         setConnection(c)
-        if (reading?.address && c.address !== reading.address)
-          return fail({
-            kind: 'wrong-account',
-            expected: reading.address,
-            actual: c.address,
-          })
         const review = lastReview.current
+        const expected = review?.prepared.reader.address
+        if (expected && c.address !== expected)
+          return fail({ kind: 'wrong-account', expected, actual: c.address })
         if (review) setStep({ at: 'review', ...review })
       })
       .catch((error) => {

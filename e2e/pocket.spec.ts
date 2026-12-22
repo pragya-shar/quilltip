@@ -1206,6 +1206,22 @@ const pastTheirSection = (root: Locator) =>
     })
   )
 
+/** What is on its way, drawn larger than what can be withdrawn now. */
+const largerThanReady = (root: Locator) =>
+  root.evaluate((el) => {
+    const size = (selector: string) => {
+      const amount = el.querySelector(`.qt-pocket__earn ${selector}`)
+      return amount ? parseFloat(getComputedStyle(amount).fontSize) : null
+    }
+    const pending = size('.qt-money[data-size="pending"] .qt-money__digits')
+    const ready =
+      size('.qt-pocket__token-figure') ??
+      size('.qt-money:not([data-size="pending"]) .qt-money__digits')
+    return pending !== null && ready !== null && pending > ready
+      ? `${pending} px over ${ready} px`
+      : null
+  })
+
 for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} every word and amount of the balance page stays whole at 320 and 375`, async ({
     page,
@@ -1239,6 +1255,9 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       'ready&role=writer&withdraw=long&ready=1199484795',
       // Earnings with five places after the point, here and on their way.
       'ready&role=writer&cents=25&on-its-way=24.375',
+      // Before the money layer is connected.
+      'ready&unwired',
+      'no-price&unwired',
     ]) {
       await page.setViewportSize({ width: 320, height: 844 })
       await page.goto(`/pocket?scenario=${scenario}`)
@@ -1251,6 +1270,7 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
         const at = `${scenario} at ${width}`
         expect.soft(await unreadableWords(root), at).toEqual([])
         expect.soft(await pastTheirSection(root), at).toEqual([])
+        expect.soft(await largerThanReady(root), at).toBeNull()
       }
     }
   })

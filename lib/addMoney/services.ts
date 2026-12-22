@@ -15,6 +15,7 @@ import type {
   PreparedBalanceCall,
   SignedBalanceCall,
 } from '@/lib/balance/signer'
+import type { Sender } from './devices'
 import type { DeviceKind } from './plan'
 
 /**
@@ -215,6 +216,10 @@ export type AddMoneyServices = {
   signer: 'wallet' | 'passkey'
   /** The reader's money, reactive; undefined while loading. */
   useReading(): Reading | undefined
+  /** Who is signed in now, with the wallet linked to the account, read at
+   * the call and not from the last render. Null with nobody signed in, with
+   * no wallet linked, and while it is not known. */
+  reader(): Sender | null
   /**
    * This reader's deposit made by `txHash`, reactive: null until the index
    * has applied it to the signed-in reader's balance (never for another
