@@ -117,6 +117,34 @@ describe('when a sheet cannot hold its parts', () => {
   })
 })
 
+describe('a focused place taller than the room (a step message)', () => {
+  // The body shows 100..280; the message is 300 px tall.
+  const box = span(100, 180)
+
+  it('stays at the top when the message starts there', () => {
+    expect(keepInViewDelta(box, span(100, 300), null, 16, true)).toBe(0)
+  })
+
+  it('comes to its first line when the message starts lower down', () => {
+    // 16 px above its first line: 150 - 16 - 100.
+    expect(keepInViewDelta(box, span(150, 300), null, 16, true)).toBe(34)
+  })
+
+  it('comes back to its first line when that is above the view', () => {
+    expect(keepInViewDelta(box, span(-50, 300), null, 16, true)).toBe(-166)
+  })
+
+  it('shows a place that fits whole, as a field', () => {
+    expect(keepInViewDelta(box, span(250, 100), null, 16, true)).toBe(
+      keepInViewDelta(box, span(250, 100), null)
+    )
+  })
+
+  it('still scrolls a field taller than the room to its bottom', () => {
+    expect(keepInViewDelta(box, span(100, 300), null)).toBe(120)
+  })
+})
+
 describe('a sheet that focuses a control by itself', () => {
   let stop = () => {}
   afterEach(() => {

@@ -1434,6 +1434,72 @@ for (const view of [
       expect(await wholeInView(button), 'the button, after Tab').toBe(true)
     })
 
+// A step's message taller than the sheet's body: at 320 with 200% text, and
+// at Safari's Page Zoom at 200% on an iPhone SE.
+for (const view of [
+  { width: 320, height: 568, text: 200 },
+  { width: 188, height: 277, text: 100 },
+])
+  test(`at ${view.width} by ${view.height} with ${view.text}% text, after a press the next step of Withdraw your balance shows from its first line`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.setViewportSize(view)
+    await page.goto('/pocket?start&role=reader&balance=20&connected')
+    await page.evaluate((text) => {
+      document.documentElement.style.fontSize = `${text}%`
+    }, view.text)
+    await press(
+      page
+        .locator('.qt-pocket:visible')
+        .getByRole('button', { name: 'Start a withdrawal' })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Withdraw your balance' })
+    await settledPress(
+      sheet.getByRole('button', { name: 'Start the withdrawal' })
+    )
+    await settled(page)
+    await page.waitForTimeout(700)
+    // The step's message holds the focus; its first line shows whole.
+    const message = sheet.locator('.qt-modal__body [tabindex="-1"]:focus')
+    await expect(message).toHaveCount(1)
+    // The first word of the message, as drawn: its first line.
+    const first = await message.evaluate((el) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+        const text = t.textContent!
+        const start = text.search(/\S/)
+        if (start < 0 || !t.parentElement!.getClientRects().length) continue
+        const word = document.createRange()
+        word.setStart(t, start)
+        word.setEnd(t, start + text.slice(start).search(/\s|$/))
+        const box = word.getBoundingClientRect()
+        const view = window.visualViewport!
+        const edges = [
+          { top: view.offsetTop, bottom: view.offsetTop + view.height },
+        ]
+        for (let up = t.parentElement; up; up = up.parentElement)
+          if (getComputedStyle(up).overflowY !== 'visible')
+            edges.push(up.getBoundingClientRect())
+        return {
+          text: text.trim().slice(0, 40),
+          whole: edges.every(
+            (edge) =>
+              box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5
+          ),
+        }
+      }
+      return { text: '', whole: false }
+    })
+    expect(first.text).not.toBe('')
+    expect(first.whole, `"${first.text}", the first line of the step`).toBe(
+      true
+    )
+  })
+
 // A screen reader moves focus with no key and no press in the page. A plain
 // focus() scrolls the button into view by itself in Chromium; one that
 // does not scroll leaves that to the sheet in both engines.

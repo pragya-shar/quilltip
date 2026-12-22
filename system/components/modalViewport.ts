@@ -20,22 +20,32 @@ import { keyboardInset } from '../keyboardInset'
  * A block taller than the body is shown from the field down, so as much of
  * what acts on the field shows under it as fits. "The field" is the whole
  * field (`fieldOf`: its label, the control, its hint and error), so a label
- * is never cut off above its input. Known limit: a field
- * taller than the body itself (a long textarea) is scrolled to its bottom,
- * so its top leaves the view; no sheet has one today.
+ * is never cut off above its input. A place that holds the
+ * focus and is no control (a step's message, `tabindex="-1"`) and is
+ * taller than the body shows from its first line, so it reads from its
+ * start. Known limit: a field taller than the body itself (a long
+ * textarea) is scrolled to its bottom, so its top leaves the view; no
+ * sheet has one today.
  */
 type Span = { top: number; bottom: number; height: number }
 
 /**
  * How far the body scrolls (positive: down) to bring the field, or its keep
- * block, into view as described above. Pure, on client rectangles.
+ * block, into view as described above; `place` when the focus is on a
+ * place, not a control. Pure, on client rectangles.
  */
 export function keepInViewDelta(
   box: Span,
   own: Span,
   block: Span | null,
-  room = 16
+  room = 16,
+  place = false
 ): number {
+  if (place && own.height > box.height) {
+    // From its first line: already there at the top, else to it.
+    const top = own.top - room
+    return top > box.top || own.top < box.top ? top - box.top : 0
+  }
   let top: number
   let bottom: number
   if (block && block.height <= box.height) {
@@ -171,6 +181,16 @@ function placeOwnFocus(dialog: HTMLDialogElement): boolean {
   return true
 }
 
+/** A place that holds the focus and is no control: a step's message,
+ * focusable only by script (`tabindex="-1"`). */
+function isPlace(el: HTMLElement): boolean {
+  return (
+    el.getAttribute('tabindex') === '-1' &&
+    !el.matches('a[href], button, input, select, textarea, summary') &&
+    !el.isContentEditable
+  )
+}
+
 function revealFocused(dialog: HTMLDialogElement) {
   const field = focusedIn(dialog)
   if (!field) return
@@ -182,7 +202,9 @@ function revealFocused(dialog: HTMLDialogElement) {
   body.scrollTop += keepInViewDelta(
     body.getBoundingClientRect(),
     fieldOf(field).getBoundingClientRect(),
-    keep?.getBoundingClientRect() ?? null
+    keep?.getBoundingClientRect() ?? null,
+    16,
+    isPlace(field)
   )
 }
 
