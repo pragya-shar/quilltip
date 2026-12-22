@@ -12,6 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SETTLED_AFTER_MS, measureDock, restingCap } from '@/shell/dockMeasure'
+import { watchInputModality } from '@/system/inputModality'
 
 type View = {
   /** The viewport's width (the ruler's), CSS px. */
@@ -1156,12 +1157,40 @@ describe('while the receipt or an end stands over a capped bar, only a new view 
     dock().append(part)
     return part
   }
-  /** The reader reads on: the receipt folds to its row over the bar. */
-  const fold = (part: Element) => {
+  /** The reader reads on: the receipt folds to its row over the bar. With
+   * `focused`, focus goes to the row's words (it was in the receipt). */
+  const fold = (part: Element, focused = false) => {
     const row = document.createElement('div')
     row.className = 'qt-tipped'
+    const words = document.createElement('span')
+    words.tabIndex = -1
+    row.append(words)
     part.replaceWith(row)
+    if (focused) words.focus()
   }
+  /** "Use a wallet": the wallet tip's control, idle (no phase). */
+  const walletControl = () => {
+    const control = document.createElement('div')
+    control.className = 'qt-tip qt-read__wallet-tip'
+    dock().append(control)
+  }
+  /** The last input: a key, or a pointer (touch, mouse, pen). */
+  const lastInput = (input: 'keyboard' | 'pointer') => {
+    watchInputModality()
+    document.dispatchEvent(
+      input === 'keyboard'
+        ? new KeyboardEvent('keydown', { key: 'Escape' })
+        : new Event('pointerdown')
+    )
+  }
+  /** Focus goes to a control in the article, out of the bar. */
+  const focusOut = () => {
+    const link = document.createElement('button')
+    document.body.prepend(link)
+    link.focus()
+  }
+  // The last input is kept by the page, not the test: a pointer again.
+  afterEach(() => lastInput('pointer'))
 
   it('the receipt keeps the bar capped and pinned when the session is found under it, and through its own changes', async () => {
     cappedNewcomer()
@@ -1217,6 +1246,93 @@ describe('while the receipt or an end stands over a capped bar, only a new view 
     dock().removeAttribute('data-rests')
     await settle()
     expect(placed()).toBe('flow')
+  })
+
+  it('an idle wallet control is no end: the session found places the bar at once', async () => {
+    cappedNewcomer()
+    walletControl()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('under the receipt, with an idle wallet control: held, then placed when the receipt folds', async () => {
+    cappedNewcomer()
+    walletControl()
+    lastInput('pointer')
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    fold(part)
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('the receipt folded by a key, focus on its row: the bar stays capped until focus leaves it', async () => {
+    cappedNewcomer()
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    lastInput('keyboard')
+    fold(part, true)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    // Focus moves inside the bar: still held.
+    dock().querySelector<HTMLElement>('.qt-tip button')!.focus()
+    await settle()
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    focusOut()
+    await settle()
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('the receipt folded with a pointer as the last input, focus on its row: placed at once', async () => {
+    cappedNewcomer()
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    lastInput('pointer')
+    fold(part, true)
+    await settle()
+    expect(placed()).toBe('flow')
+  })
+
+  it('a new view decides through the keyboard hold', async () => {
+    cappedNewcomer()
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    lastInput('keyboard')
+    fold(part, true)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    plain(377, 201)
+    expect(placed()).toBe('flow')
+  })
+
+  it('during the keyboard hold the drawn check does nothing, though the rows under the row are past the cap', async () => {
+    let head = 110
+    cappedNewcomer(() => head)
+    const moves = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    const part = receipt()
+    await settle()
+    dock().removeAttribute('data-rests')
+    await settle()
+    lastInput('keyboard')
+    head = 200
+    fold(part, true)
+    await settle()
+    expect(placed()).toBe('capped 178, 178px')
+    expect(moves).not.toHaveBeenCalled()
+    moves.mockRestore()
   })
 })
 

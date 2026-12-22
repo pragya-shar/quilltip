@@ -1,3 +1,4 @@
+import { inputModality } from '@/system/inputModality'
 import { firstTipUnderWay, firstTipState } from './firstTipState'
 
 /** Reading comes first: a sticky dock taller than this share of the
@@ -70,12 +71,14 @@ const STANDS =
 /** The receipt, risen over the whole bar from the bar it was sent with
  * (DockReceipt). */
 const RECEIPT = ':scope > .qt-receipt'
-/** What keeps the bar where it is while it stands: an end (a money error,
- * a line that wraps) or the receipt. Only the reader moves it on: closes
- * it, or reads on. Neither the bar's own changes nor its new kind (a
- * session found, `data-rests` gone) move the bar meanwhile; a new view
- * still does. */
+/** What keeps the bar where it is while it stands, against its own
+ * changes: an end (a money error, a line that wraps) or the receipt. Only
+ * the reader moves it on: closes it, or reads on. A new view still does. */
 const HOLDS = `${ENDED}, ${RECEIPT}`
+/** What keeps the bar where it is against its new kind (a session found,
+ * `data-rests` gone): an end as the bar as drawn sees it (STANDS: a wallet
+ * tip's idle control is no end), or the receipt. */
+const KIND_HOLDS = `${STANDS}, ${RECEIPT}`
 /** A field that brings a keyboard up: not a checkbox, a radio, a slider
  * or a button input, nor an element made not editable. */
 const FIELDS =
@@ -136,7 +139,8 @@ const SAYS = `${IN_FLIGHT}, ${ENDED}, [data-said], .qt-read__off, .qt-tip__note,
  * the dock's own changes and its new kind (a session found) in this view,
  * until the reader closes it or reads on: a new width or small viewport
  * decides through it, and a bar the receipt stands over capped is capped
- * for the new view.
+ * for the new view. The new kind also waits while a keyboard reader's
+ * focus is in the bar, until it leaves.
  */
 export function measureDock(
   node: HTMLElement,
@@ -165,6 +169,18 @@ export function measureDock(
   let owed = false
   let decided = false
   let newView = false
+  // A decision owed because the dock became another kind. It also waits
+  // while a keyboard reader's focus is in the bar (`keyHeld`): the bar
+  // never leaves from under it. It is made when focus leaves the bar, or
+  // in a new view; a touch or mouse reader gets the article's room back
+  // at once.
+  let kindOwed = false
+  const keyHeld = () =>
+    inputModality() === 'keyboard' && node.contains(document.activeElement)
+  const holds = () =>
+    kindOwed
+      ? !!node.querySelector(KIND_HOLDS) || keyHeld()
+      : !!node.querySelector(HOLDS)
   // The receipt stands over a bar that was capped when it came, or since:
   // in a new view the bar is capped as it was, whatever kind it has become.
   // Its first rows are under the receipt, so the receipt's heading is what
@@ -200,15 +216,12 @@ export function measureDock(
     !!node.querySelector(IN_FLIGHT)
   const place = () => {
     if (!sticky) return
-    if (
-      !small ||
-      stillHeld() ||
-      (decided && !newView && node.querySelector(HOLDS))
-    ) {
+    if (!small || stillHeld() || (decided && !newView && holds())) {
       owed = true
       return
     }
     owed = false
+    kindOwed = false
     decided = true
     newView = false
     const over = receiptOverCap()
@@ -291,6 +304,7 @@ export function measureDock(
   const keepDrawn = (seen: boolean) => {
     const cap = Number(node.getAttribute('data-capped'))
     if (!cap || stillHeld() || node.querySelector(RECEIPT)) return
+    if (kindOwed && keyHeld()) return
     if (decided && !newView && node.querySelector(STANDS)) return
     if ((firstRows() ?? 0) <= cap) return
     refused = inputs
@@ -430,13 +444,15 @@ export function measureDock(
     receiptOverCap()
     // The dock became another kind (a bar that rests, or no longer: a
     // session found). Its share changed: placed again now, or once what
-    // stands in it (`HOLDS`) has gone.
+    // stands in it (`KIND_HOLDS`) has gone and a keyboard reader's focus
+    // has left it.
     if (
       records.some(
         (record) =>
           record.target === node && record.attributeName === 'data-rests'
       )
     ) {
+      kindOwed = true
       resized()
       return
     }

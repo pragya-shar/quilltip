@@ -1862,16 +1862,46 @@ const barPlace = (page: Page) =>
     view: `${innerWidth} by ${innerHeight}`,
   }))
 
+/** The focused element: whether it is in the bar, in the receipt's row,
+ * and whole in the page's view (and in the bar's own, when in the bar). */
+const focusedPlace = (page: Page) =>
+  page.evaluate(async () => {
+    await new Promise((drawn) =>
+      requestAnimationFrame(() => requestAnimationFrame(drawn))
+    )
+    const focused = document.activeElement as HTMLElement
+    const dock = document.querySelector('.qt-read__dock')!
+    const box = focused.getBoundingClientRect()
+    const inBar = dock.contains(focused)
+    const view = inBar
+      ? dock.getBoundingClientRect()
+      : { top: 0, bottom: innerHeight }
+    return {
+      focus: focused.tagName.toLowerCase(),
+      inBar,
+      inRow: focused.closest('.qt-tipped') !== null,
+      top: Math.round(box.top),
+      bottom: Math.round(box.bottom),
+      whole:
+        box.height > 0 &&
+        box.top >= Math.max(0, view.top) - 0.5 &&
+        box.bottom <= Math.min(innerHeight, view.bottom) + 0.5,
+      page: Math.round(scrollY),
+    }
+  })
+
 // The session found under the receipt is no new view: the bar stays pinned and
-// capped, and nothing in it moves, until the reader puts the receipt away.
-// Then it is placed as for any signed-in reader: the page holds still, and
-// focus, put on the receipt's row, is in view.
+// capped, and nothing in it moves, until the reader puts the receipt away. A
+// keyboard reader who puts it away with Escape has focus on its row: the bar
+// stays where it is until focus leaves it, then it is placed as for any
+// signed-in reader.
 for (const [width, height] of [
   [201, 357],
   [320, 256],
 ] as const)
-  test(`a phone at 200% page zoom, ${width} by ${height}: the session found under the first receipt leaves the capped bar pinned, and once Escape puts the receipt away the page holds still with focus in view`, async ({
+  test(`a phone at 200% page zoom, ${width} by ${height}: the session found under the first receipt leaves the capped bar pinned; Escape puts the receipt away with focus on its row, whole in view, and the bar stays capped until Shift+Tab takes focus out of it`, async ({
     page,
+    browserName,
   }, info) => {
     await page.setViewportSize({ width, height })
     const heading = await firstTipReceipt(page, info.testId)
@@ -1885,34 +1915,88 @@ for (const [width, height] of [
       inFlow: standing.inFlow,
       heading: await wholeInView(heading),
     }).toEqual({ capped: true, inFlow: false, heading: true })
-    const before = await page.evaluate(() => ({
-      focused: document.activeElement?.closest('.qt-receipt') !== null,
-      page: Math.round(scrollY),
-    }))
+    // The receipt's title takes focus when the press was made from the bar
+    // (DockReceipt); a tap does not focus a button in every browser.
+    await heading.focus()
+    const pageAt = await page.evaluate(() => Math.round(scrollY))
     await page.keyboard.press('Escape')
     await expect(bar(page).locator('.qt-tipped')).toBeAttached()
     await heldStill(page)
-    const after = await page.evaluate(() => {
-      const focused = document.activeElement as HTMLElement
-      const box = focused.getBoundingClientRect()
-      return {
-        focus: `${focused.tagName.toLowerCase()}${focused.closest('.qt-tipped') ? ' in the receipt row' : ''}`,
-        top: Math.round(box.top),
-        bottom: Math.round(box.bottom),
-        inView: box.height > 0 && box.top >= 0 && box.bottom <= innerHeight,
-        page: Math.round(scrollY),
-      }
-    })
-    const left = await barPlace(page)
+    const folded = await focusedPlace(page)
+    const foldedBar = await barPlace(page)
+    const steps = []
+    let out = folded
+    for (let step = 0; step < 30 && out.inBar; step++) {
+      await page.keyboard.press(tabTo(browserName, true))
+      out = await focusedPlace(page)
+      steps.push(out.focus)
+    }
+    await heldStill(page)
+    out = await focusedPlace(page)
+    const outBar = await barPlace(page)
     info.annotations.push({
       type: 'receipt leaves',
-      description: JSON.stringify({ before, after, bar: left }),
+      description: JSON.stringify({
+        folded,
+        bar: foldedBar,
+        steps: steps.length,
+        out,
+        outBar,
+      }),
     })
-    expect({ page: after.page, focus: after.inView }).toEqual({
-      page: before.page,
-      focus: true,
+    expect({
+      page: folded.page,
+      row: folded.inRow,
+      whole: folded.whole,
+      capped: foldedBar.capped !== null,
+      inFlow: foldedBar.inFlow,
+    }).toEqual({
+      page: pageAt,
+      row: true,
+      whole: true,
+      capped: true,
+      inFlow: false,
     })
+    expect({
+      inBar: out.inBar,
+      whole: out.whole,
+      inFlow: outBar.inFlow,
+    }).toEqual({ inBar: false, whole: true, inFlow: true })
   })
+
+// A touch reader reads on: a scroll past the fold distance puts the receipt
+// away, and the bar is placed at once, giving the article its room back. The
+// page moves only by the reader's scroll. (The scroll is a wheel after the
+// tap: the last input is still a pointer, and WebKit in Playwright has no
+// touch scroll.)
+test('a phone at 200% page zoom, 201 by 357: a touch reader scrolls on past the first receipt, which goes away, and the bar is placed in the flow at once, the page moved only by the scroll', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 201, height: 357 })
+  await firstTipReceipt(page, info.testId)
+  const standing = await barPlace(page)
+  expect({ capped: standing.capped !== null, inFlow: standing.inFlow }).toEqual(
+    { capped: true, inFlow: false }
+  )
+  const from = await page.evaluate(() => Math.round(scrollY))
+  // Over the article, above the bar.
+  const delta = 240
+  await page.mouse.move(100, 40)
+  await page.mouse.wheel(0, delta)
+  await expect(bar(page).locator('.qt-tipped')).toBeAttached()
+  await heldStill(page)
+  const after = await barPlace(page)
+  const moved = after.page - from
+  info.annotations.push({
+    type: 'receipt read on',
+    description: JSON.stringify({ from, delta, moved, bar: after }),
+  })
+  expect({
+    inFlow: after.inFlow,
+    capped: after.capped,
+    byScroll: moved >= 96 && moved <= delta,
+  }).toEqual({ inFlow: true, capped: null, byScroll: true })
+})
 
 // A rotation is a new view: under the receipt the bar gets the cap of that
 // view, and the receipt's heading is whole in it.
