@@ -20,6 +20,28 @@ export function loadSignOutFlow(): Promise<Flow> {
   return started
 }
 
+// Count from the press, even when idle warming started the import.
+// A late import can only resolve its abandoned promise, never start sign-out.
+export const SIGN_OUT_LOAD_MS = 4_000
+
+export async function loadForSignOut(): Promise<Flow> {
+  const attempt = loadSignOutFlow()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      attempt,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          if (started === attempt) started = null
+          reject(new Error('Sign-out did not load in time'))
+        }, SIGN_OUT_LOAD_MS)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Warms the flow when the browser is idle; a failure here stays quiet. */
 export function warmSignOutFlowWhenIdle(): () => void {
   if (typeof window === 'undefined') return () => {}

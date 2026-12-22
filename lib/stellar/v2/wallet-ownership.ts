@@ -80,8 +80,15 @@ async function attempt(
   try {
     challenge = await deps.createChallenge({ address, origin: deps.origin })
   } catch (error) {
-    // An older session: a refusal with its own words, never a retry.
-    if (isSignInAgain(error)) throw new WalletOwnershipError('SIGN_IN_AGAIN')
+    // Give the same refusal at either step, without another wallet prompt.
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'data' in error &&
+      (error.data === 'SIGN_IN_AGAIN' ||
+        error.data === 'PRACTICE_ACCOUNT_OPENING')
+    )
+      throw new WalletOwnershipError(error.data)
     throw error
   }
   deps.onStep?.('sign', method)
@@ -137,15 +144,6 @@ export async function proveWalletOwnership(
   return { address: result.address, verifiedAt: result.verifiedAt, method }
 }
 
-/** The server's code for a session too old to change the address. */
-function isSignInAgain(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { data?: unknown }).data === 'SIGN_IN_AGAIN'
-  )
-}
-
 /** Copy for a refused proof. */
 export function ownershipErrorMessage(reason: string): {
   title: string
@@ -163,11 +161,20 @@ export function ownershipErrorMessage(reason: string): {
         detail:
           'Each Stellar address can be verified on one Quilltip account. Remove it there first, or use another wallet.',
       }
+    case 'PRACTICE_ACCOUNT_OPENING':
+      return {
+        title: 'Your account is still opening',
+        // Some sheets show the detail alone, so it says what became of the
+        // wallet. Once the account is open, a link is refused for good
+        // (ADDRESS_IS_ACCOUNT); if it never opens, a link works.
+        detail:
+          'Your wallet can’t be linked while Quilltip opens your account. Once it opens, your account uses its own address, so no wallet is linked. If it can’t be opened, you can link your wallet then.',
+      }
     case 'ADDRESS_IS_ACCOUNT':
       return {
         title: 'Your account already has its address',
         detail:
-          'Your passkey made a Stellar address for this account. Send money to that address from your wallet instead.',
+          'Your passkey made a Stellar address for this account, so no wallet is linked. Adding your own money comes later.',
       }
     case 'ORIGIN_NOT_ALLOWED':
     case 'ORIGIN_MISMATCH':

@@ -6,6 +6,7 @@
  * gift is sent and indexed and the account's deploy is recorded. Each test
  * names the rule it proves.
  */
+import { bindFixtureSession } from './fixtures/passkeySession'
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
@@ -155,6 +156,7 @@ async function seedNewcomer(t: T): Promise<Newcomer> {
       userId: readerId,
       expirationTime: now + DAY_MS,
     })
+    await bindFixtureSession(ctx, sessionId)
     const writerId = await db.insert('users', {
       username: 'writer',
       email: 'writer@example.test',
@@ -462,6 +464,23 @@ describe('1. the hold', () => {
     // The life left, as of each answer: the page counts it on its own clock.
     expect(a.lifeMs).toBe(HOLD_LIFE_MS)
     expect(b.lifeMs).toBeLessThanOrEqual(a.lifeMs)
+  })
+
+  it('requires a binding for a new hold but lets an earlier hold finish', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const earlier = await hold(t, n)
+    await t.run(async (ctx) => {
+      const binding = await ctx.db.query('passkeySessionBindings').unique()
+      await ctx.db.delete(binding!._id)
+    })
+    expect(await errorCode(hold(t, n, { requestId: 'next' }))).toBe(
+      'SIGN_IN_AGAIN'
+    )
+    await asReader(t, n).mutation(api.firstTips.sign, {
+      holdId: earlier.holdId,
+      signature: signHeld(earlier),
+    })
   })
 
   it('refuses a session older than 10 minutes', async () => {

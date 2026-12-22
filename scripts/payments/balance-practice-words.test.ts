@@ -22,10 +22,22 @@ vi.mock('next/navigation', () => ({
 }))
 
 import { SpendableSection } from '@/components/pocket/SpendableSection'
-import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
+import { sheetStack } from '@/shell/sheetStack'
+import {
+  PocketSourceContext,
+  unwiredSource,
+  type MoneyAct,
+  type PocketSource,
+} from '@/lib/pocket/source'
 import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
 import type { BalanceView } from '@/lib/payments/types'
 import type { SessionRead } from '@/lib/payments/views'
+import {
+  clearAddedDeposit,
+  noteAddedDeposit,
+  useAddedDeposit,
+} from '@/lib/pocket/addedDeposit'
+import type { DepositReceipt } from '@/lib/addMoney/services'
 import {
   practiceAndOwnSession,
   practiceSession,
@@ -40,9 +52,14 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   document.body.innerHTML = ''
+  sheetStack.closeAll()
 })
 
-async function words(balance: BalanceView): Promise<HTMLElement> {
+async function words(
+  balance: BalanceView,
+  source: Partial<PocketSource> = {},
+  quiet = false
+): Promise<HTMLElement> {
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)
@@ -56,9 +73,10 @@ async function words(balance: BalanceView): Promise<HTMLElement> {
             useWired: () => true,
             format: { money: formatMoney, token: formatTokenAmount },
             useBalance: () => balance,
+            ...source,
           },
         },
-        h(SpendableSection, { balance, compact: false })
+        h(SpendableSection, { balance, compact: quiet, quiet })
       )
     )
   )
@@ -146,6 +164,149 @@ describe('both pots', () => {
     expect(t).not.toMatch(/Practice money from Quilltip/)
     expect(t).not.toMatch(/Adding your own money/)
     expect(el.querySelector('[data-quick-tips]')).not.toBeNull()
+  })
+})
+
+describe('a deposit Stellar testnet confirmed that the balance does not show', () => {
+  const HASH = 'aa'.repeat(32)
+  const OWN = {
+    userId: 'reader',
+    address: 'G'.padEnd(56, 'A'),
+    hash: HASH,
+    amount: '785545955',
+    cents: 1000,
+  }
+  afterEach(() => clearAddedDeposit(HASH))
+  /** The page of this reader, with this tab's real note, and the deposit's
+   * receipt as the server answers it (null: not in the balance yet). */
+  const page = async (
+    balance: BalanceView,
+    quiet = false,
+    receipt: () => DepositReceipt | null | undefined = () => null
+  ) => {
+    const el = await words(
+      balance,
+      { useAddedDeposit: () => useAddedDeposit('reader', receipt) },
+      quiet
+    )
+    const said = [...el.querySelectorAll<HTMLElement>('[role="status"]')].map(
+      text
+    )
+    await act(async () => root?.unmount())
+    root = null
+    return said
+  }
+  const SAID = [
+    '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.',
+  ]
+  /** A person who never held a balance: the server answered none. */
+  const noBalance = () =>
+    practiceView(
+      {
+        ...practiceAndOwnSession(NOW),
+        status: 'none',
+        tokens: [],
+        practice: undefined,
+      } as unknown as NonNullable<SessionRead>,
+      NOW
+    )
+  const withBalance = () => practiceView(practiceAndOwnSession(NOW), NOW)
+
+  it('is said after a first deposit, with no balance yet, as with one', async () => {
+    expect(noBalance().status).toBe('none')
+    noteAddedDeposit({ ...OWN, confirmedAt: Date.now() })
+    for (const quiet of [false, true]) {
+      expect(await page(noBalance(), quiet)).toEqual(SAID)
+      expect(await page(withBalance(), quiet)).toEqual(SAID)
+    }
+  })
+
+  it('with no balance and no confirmed deposit, says nothing', async () => {
+    for (const quiet of [false, true])
+      expect(await page(noBalance(), quiet)).toEqual([])
+  })
+
+  it('never says another reader’s deposit', async () => {
+    noteAddedDeposit({
+      ...OWN,
+      userId: 'another-reader',
+      confirmedAt: Date.now(),
+    })
+    for (const quiet of [false, true]) {
+      expect(await page(noBalance(), quiet)).toEqual([])
+      expect(await page(withBalance(), quiet)).toEqual([])
+    }
+  })
+
+  it('says nothing while the server has not said whether the balance holds it, and ends once it does', async () => {
+    noteAddedDeposit({ ...OWN, confirmedAt: Date.now() })
+    expect(await page(noBalance(), false, () => undefined)).toEqual([])
+    const { address, amount } = OWN
+    expect(
+      await page(noBalance(), false, () => ({
+        txHash: HASH,
+        address,
+        amount,
+      }))
+    ).toEqual([])
+    // The note went with the receipt.
+    expect(await page(noBalance())).toEqual([])
+  })
+
+  it('says nothing beside a balance that is not known', async () => {
+    noteAddedDeposit({ ...OWN, confirmedAt: Date.now() })
+    for (const status of ['loading', 'unavailable', 'signed-out'] as const)
+      expect(
+        await page({ ...noBalance(), status, available: null }),
+        status
+      ).toEqual([])
+  })
+})
+
+/** The sheets the page asked the shell to open. */
+const opened = () =>
+  sheetStack
+    .get()
+    .filter((entry) => entry.open)
+    .map(({ id, props }) => ({ id, props }))
+
+describe('the way to add money', () => {
+  const both = () => practiceView(practiceAndOwnSession(NOW), NOW)
+  const ADDS: MoneyAct = {
+    label: 'Add $10',
+    state: { phase: 'idle' },
+    start: () => {},
+    reset: () => {},
+  }
+  const press = (el: HTMLElement, name: string) =>
+    act(async () => {
+      ;[...el.querySelectorAll<HTMLElement>('a, button')]
+        .find((b) => b.textContent?.trim() === name)!
+        .click()
+    })
+
+  it('tells the sheet the practice money in the dollars the page states', async () => {
+    const el = await words(both())
+    expect(text(el)).toContain('Includes $2.00 of practice money.')
+    await press(el, 'Add testnet money')
+    expect(opened()).toEqual([
+      { id: 'add-money', props: { practice: '$2.00' } },
+    ])
+  })
+
+  it('tells it the same from the button', async () => {
+    const el = await words(both(), { useAddMoney: () => ADDS })
+    await press(el, 'Add money')
+    expect(opened()).toEqual([
+      { id: 'add-money', props: { practice: '$2.00' } },
+    ])
+  })
+
+  it('says nothing of practice money when the page states none', async () => {
+    const el = await words({ ...both(), holds: 'own' })
+    expect(text(el)).not.toMatch(/practice money/i)
+    await press(el, 'Add testnet money')
+    expect(opened()).toEqual([{ id: 'add-money', props: undefined }])
   })
 })
 

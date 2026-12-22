@@ -9,6 +9,23 @@ import { acceptsUntilLedger } from '@/lib/tab-ui/key-plan'
 import type { LedgerClock } from './services'
 import { capWords, formatUntil } from './words'
 
+/**
+ * A quick-tips limit in cents at today's price, or null with no price. An
+ * estimate (it reads "≈"), rounded to the cent: the limit is set from
+ * dollars and floored to the stroop, so flooring again would state $50 as
+ * $49.99. Every line that states a limit in dollars reads it here, so one
+ * limit is one figure in the consent line, the "replaces" line and the
+ * list of devices.
+ */
+export function limitCents(
+  spendLimit: string,
+  priceUsd: number | null
+): number | null {
+  return priceUsd && priceUsd > 0 && Number.isFinite(priceUsd)
+    ? Math.round((Number(spendLimit) * priceUsd * 100) / 10_000_000)
+    : null
+}
+
 export function consentFigures(
   key: { validUntil: number; spendLimit: string },
   clock: LedgerClock,
@@ -19,13 +36,10 @@ export function consentFigures(
     estimateLedgerTime(acceptsUntilLedger(key.validUntil), clock),
     timeZone
   )
-  // An estimate (it reads "≈"), rounded: the cap is set from dollars and
-  // floored to the stroop, so flooring again would state $50 as $49.99.
-  const capCents =
-    priceUsd && priceUsd > 0 && Number.isFinite(priceUsd)
-      ? Math.round((Number(key.spendLimit) * priceUsd * 100) / 10_000_000)
-      : null
-  return { until, cap: capWords(key.spendLimit, capCents) }
+  return {
+    until,
+    cap: capWords(key.spendLimit, limitCents(key.spendLimit, priceUsd)),
+  }
 }
 
 /** When an approval on the balance stops accepting tips. */

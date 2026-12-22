@@ -22,7 +22,7 @@ import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 import { keySupport } from '../keySupport'
 import { RENEW_AHEAD_MS } from '../renewAhead'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
-import { convexHttp, passkeyMutation } from './passkeyHttp'
+import { convexHttp, firstGrant, passkeyMutation } from './passkeyHttp'
 import type { HeldFirstTip, HeldTipDeps } from './heldTip'
 import {
   NewcomerError,
@@ -855,7 +855,7 @@ export function liveServices(): NewcomerServices {
 
     async retryAccount() {
       const { convex } = await deps()
-      await convex.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      return convex.mutation(api.passkeyAccountStore.retryMyAccount, {})
     },
 
     dispose(create) {
@@ -1015,7 +1015,7 @@ export function liveServices(): NewcomerServices {
       // start: the request leaves only for that reader, still signed in,
       // and only while the run that asked has not ended.
       const mine = callGuard(signal, runReader)
-      const { convex, token } = await deps()
+      const { token } = await deps()
       // The session's token, read once: used only if it names the run's
       // reader (the same reader the guard holds), never read again.
       const read = readerTokenNow(token)
@@ -1083,10 +1083,7 @@ export function liveServices(): NewcomerServices {
                 }
               : null
           const grantFirst = (withTip: boolean) =>
-            convexHttp(
-              convex.url,
-              'action',
-              api.practice.grantFirst,
+            firstGrant(
               {
                 devicePublicKey,
                 extractable,
@@ -1181,6 +1178,11 @@ export function liveServices(): NewcomerServices {
           }
           done()
           if (startedHere) return { ok: true }
+          if (code === 'PRACTICE_CONNECTION_LIMIT') {
+            const resetAt = (error as { data: { resetAt?: number } }).data
+              .resetAt
+            return { ok: false, reason: 'connection-limit', resetAt }
+          }
           if (code === 'SPONSOR_FEE_OVER_CAP')
             return { ok: false, reason: 'fee' }
           return { ok: false, reason: REFUSED[code] ?? 'refused' }

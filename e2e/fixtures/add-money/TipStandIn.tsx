@@ -31,6 +31,15 @@ export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
         >
           Open the quick tips sheet
         </Button>
+        {/* As a tip refused for this device's limit opens it. */}
+        <Button
+          variant="quiet"
+          onClick={() =>
+            sheetStack.open('quick-tips', { verb: 'renew', limitReached: true })
+          }
+        >
+          Open for a reached limit
+        </Button>
         <QuickTipsSection />
       </main>
     )

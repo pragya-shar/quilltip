@@ -25,7 +25,7 @@ test.each([
   '/apiary',
   '/apiary/slug',
   '/api_fan/an-article',
-  // Not a route: the proxy's check answers 404.
+  // Not a route: a writer path, whose page answers 404.
   '/api-docs',
   // Routing is case-sensitive: this is a writer page, not an API route.
   '/API/x',

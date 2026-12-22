@@ -7,6 +7,14 @@ export const DEPLOY_GRACE_MS = 30 * 60 * 1000
 
 export type MainHead = { commit: string; committedAt: Date }
 
+/**
+ * Only a bare true from the current build proves the caller gate works.
+ * Do not print the body of a failed or unexpectedly shaped response.
+ */
+export function gateAgrees(status: number, body: unknown): boolean {
+  return status === 200 && body === true
+}
+
 /** Problems with the health answer; empty when production is as expected. */
 export function healthProblems(
   httpStatus: number,

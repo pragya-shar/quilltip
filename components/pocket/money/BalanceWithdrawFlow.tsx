@@ -5,6 +5,7 @@ import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import {
   baseUnitsToCents,
   convertedMoney,
@@ -117,9 +118,18 @@ export function BalanceWithdrawFlow({
   services,
   close,
   loadingSaid = false,
+  inPlace = false,
+  practice = null,
 }: {
   services: AddMoneyServices
   close: () => void
+  /** It opened in another sheet's place: a second tap meant for that sheet
+   * must not reach a button here, however soon this review draws. */
+  inPlace?: boolean
+  /** The practice money left, as the balance page states it ("Includes
+   * $1.00 of practice money."): the sheet names the same dollars beside
+   * the XLM that stays. Null when the page does not know it. */
+  practice?: string | null
   /** The sheet has just said "Checking your balance." while the services
    * loaded, so this flow does not say it again. */
   loadingSaid?: boolean
@@ -135,7 +145,10 @@ export function BalanceWithdrawFlow({
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
-  const settle = useSettlingPresses<HTMLDivElement>(step.at)
+  const settle = useSettlingPresses<HTMLDivElement>(
+    step.at,
+    inPlace ? SELF_CLOSE_HOLD_MS : undefined
+  )
   const gate = balanceWithdrawState(reading, services.now())
   const address = reading?.address ?? null
   // A withdrawal this tab sent and has not seen end (session storage),
@@ -568,7 +581,11 @@ export function BalanceWithdrawFlow({
                 feeCents,
                 prepared.fee.paidBy
               ),
-              spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
+              spoken: feeSpoken(
+                prepared.fee.stroops,
+                prepared.fee.paidBy,
+                feeCents
+              ),
             },
           ]}
         />
@@ -632,7 +649,11 @@ export function BalanceWithdrawFlow({
                 feeCents,
                 prepared.fee.paidBy
               ),
-              spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
+              spoken: feeSpoken(
+                prepared.fee.stroops,
+                prepared.fee.paidBy,
+                feeCents
+              ),
             },
           ]}
         />
@@ -644,8 +665,10 @@ export function BalanceWithdrawFlow({
         ) : null}
         {BigInt(gate.stays) > BigInt(0) ? (
           <p className="qt-add__fine">
-            {tokens(gate.stays)} of practice money stays in your balance. It can
-            only be tipped.
+            {practice
+              ? `${practice} of practice money (${tokens(gate.stays)})`
+              : `${tokens(gate.stays)} of practice money`}{' '}
+            stays in your balance. It can only be tipped.
           </p>
         ) : null}
         <p className="qt-add__body">

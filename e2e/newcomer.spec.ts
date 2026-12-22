@@ -705,6 +705,67 @@ test.describe('when it stops', () => {
     })
   }
 
+  test('a declined account retry keeps the fee explanation and stops the tip', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?gift=account-fee-once&openMs=300&giftMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    const dialog = sheet(page)
+    await dialog.getByRole('button', { name: 'Try again' }).tap()
+    await expect(
+      dialog.locator('.qt-newcomer__actions').getByRole('button')
+    ).toHaveText(['Keep reading'])
+    await expect(
+      dialog.getByRole('heading', {
+        level: 3,
+        name: 'Your account did not open',
+        exact: true,
+      })
+    ).toBeVisible()
+    await expect(dialog).toContainText('Stellar testnet fees are higher')
+    await expect(dialog).toContainText(
+      'the tip was not sent. Your passkey is saved.'
+    )
+    await dialog.getByRole('button', { name: 'Keep reading' }).tap()
+    await expect(dialog).toHaveCount(0)
+    await expect(tipButton(page)).not.toContainText('Sent')
+    await expect(caption(page)).toContainText('132 tips')
+  })
+
+  test('first gift on a connection at its limit shows the local reset and no second prompt', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?gift=connection-limit&openMs=300&giftMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(
+      sheet(page).getByRole('heading', { name: 'Your tip was not sent' })
+    ).toBeVisible()
+    const time = await page.evaluate(() =>
+      new Date(Date.UTC(2026, 11, 22)).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    )
+    await expect(sheet(page)).toContainText('on this connection')
+    await expect(sheet(page)).toContainText(/on December 2[12]\./)
+    await expect(sheet(page)).toContainText(time)
+    await expect(
+      sheet(page).locator('.qt-newcomer__actions').getByRole('button')
+    ).toHaveText(['Keep reading'])
+    await sheet(page).getByRole('button', { name: 'Keep reading' }).tap()
+    await expect(sheet(page)).toHaveCount(0)
+    await expect(caption(page)).toContainText('132 tips')
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
   test('practice money already on another phone: not sent, said plainly, keep reading', async ({
     page,
     context,

@@ -1,7 +1,13 @@
 'use client'
 
 import './signin.css'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react'
 import { api } from '@/lib/convex/api'
 import { EMAIL_MAX_LENGTH, signUpAddress } from '@/convex/lib/email'
 import { useQueryState } from '@/lib/convex/useQueryState'
@@ -13,6 +19,7 @@ import { focusDestination } from '@/system/inputModality'
 import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
 import { showToast } from '@/system/toast'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
+import { PasswordProgress } from './PasswordProgress'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
 import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from './afterSignInSheet'
@@ -22,6 +29,7 @@ import {
   knownPasskeyRegistration,
   rememberPasskeyRegistration,
 } from '@/lib/auth/passkeyRegistration'
+import { signInHref } from '@/shell/signInHref'
 import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
@@ -76,6 +84,7 @@ const ANOTHER_ACCOUNT_HERE =
  * acts on what the person was doing; that stays theirs to press again.
  */
 export function SignInForm({
+  open = true,
   initialMode = 'sign-in',
   idPrefix = 'signin',
   onModeChange,
@@ -84,6 +93,8 @@ export function SignInForm({
   passkeyRegistration,
   createLabel = 'Create account',
 }: {
+  /** A closing sheet stays mounted through its exit animation. */
+  open?: boolean
   initialMode?: AuthMode
   /** The create button's words, when creating does more than make the
    * account (a newcomer's Publish: the draft is published). */
@@ -109,6 +120,14 @@ export function SignInForm({
   const [mode, setMode] = useState<AuthMode>(initialMode)
   const [errors, setErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [fresh, setFresh] = useState<'blocked' | 'uncertain' | null>(null)
+  const [passwordAttempt, setPasswordAttempt] = useState(false)
+  const interrupted = useRef(false)
+  const uncertain = (message: string) => {
+    if (password.current) password.current.value = ''
+    setFormError(message)
+    setFresh('uncertain')
+  }
   const [showPassword, setShowPassword] = useState(false)
   const [waiting, setWaiting] = useState(false)
   // Signing in where passkeys work, the passkey leads only while passkeys
@@ -153,6 +172,8 @@ export function SignInForm({
         blocked={emailPending}
         onPending={setPasskeyPending}
         onSignedIn={() => {
+          if (interrupted.current) return
+          setPasswordAttempt(false)
           // The intent kept in this tab is this sign-in's, as for a password.
           markIntentSignedIn()
           setFormError(null)
@@ -188,14 +209,14 @@ export function SignInForm({
   // (each bounded in time, none able to hold the person), anything they say
   // is shown, and the caller takes over.
   useEffect(() => {
-    if (!waiting || handedOver || phase !== 'signed-in') return
+    if (!open || !waiting || handedOver || phase !== 'signed-in') return
     let live = true
     void runAfterSignIn(undefined, {
       // Only the user read when this sign-in finished: never whoever is
       // signed in by the time the steps run.
       user: signedInAs.current,
     }).then((notices) => {
-      if (!live) return
+      if (!live || interrupted.current) return
       setHandedOver(true)
       done.current()
       // A notice never covers the sign-in sheet: it waits for it to close.
@@ -206,11 +227,33 @@ export function SignInForm({
     return () => {
       live = false
     }
-  }, [waiting, handedOver, phase])
+  }, [open, waiting, handedOver, phase])
+  // A reply to a dismissed form or a superseded sign-in cannot hand
+  // this tab's intent to a different account or start the fallback.
+  useLayoutEffect(() => {
+    interrupted.current = !open
+    return () => {
+      interrupted.current = true
+    }
+  }, [open])
+  useEffect(() => {
+    if (!open || !emailPending) return
+    const changed = (event: StorageEvent) => {
+      if (!isTokenKey(event.key)) return
+      interrupted.current = true
+      if (password.current) password.current.value = ''
+      setFresh('blocked')
+      setFormError(
+        'Your session changed in another tab. Load sign-in again to continue.'
+      )
+    }
+    window.addEventListener('storage', changed)
+    return () => window.removeEventListener('storage', changed)
+  }, [open, emailPending])
   // Another tab signs out, or signs another account in, while this sign-in
   // is confirmed or its steps run: said at once, never after the wait.
   useEffect(() => {
-    if (!waiting || handedOver) return
+    if (!open || !waiting || handedOver) return
     const check = () => {
       const was = signedInAs.current
       const now = signedInUserNow()
@@ -227,19 +270,20 @@ export function SignInForm({
     check()
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [waiting, handedOver])
-  // Not confirmed in time: say so, and let them try again.
+  }, [open, waiting, handedOver])
+  // A timeout cannot tell us whether the password session was accepted.
   useEffect(() => {
-    if (!waiting || handedOver) return
+    if (!open || !waiting || handedOver) return
     const id = window.setTimeout(() => {
       signInSession.settle()
       setWaiting(false)
+      if (passwordAttempt) return uncertain(AUTH_MESSAGES.unconfirmed)
       setFormError(
         'Signing in is taking longer than usual. Check your connection and try again.'
       )
     }, CONFIRM_MS)
     return () => window.clearTimeout(id)
-  }, [waiting, handedOver])
+  }, [open, waiting, handedOver, passwordAttempt])
   useEffect(() => {
     if (formError) focusDestination(notice.current)
   }, [formError])
@@ -249,7 +293,7 @@ export function SignInForm({
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (pending || waiting) return
+    if (!open || pending || waiting) return
     const values = {
       email: email.current?.value ?? '',
       password: password.current?.value ?? '',
@@ -261,8 +305,9 @@ export function SignInForm({
       ;(found.email ? email : password).current?.focus()
       return
     }
+    setPasswordAttempt(true)
     const result = await submit(mode, values)
-    if (!result) return
+    if (!result || interrupted.current) return
     if (result.ok) {
       // The intent kept in this tab is this sign-in's; a create's success
       // says this call made the account. The fallback below and a passkey
@@ -270,6 +315,14 @@ export function SignInForm({
       markIntentSignedIn(undefined, { created: mode === 'create' })
       noteSignedIn()
       setWaiting(true)
+      return
+    }
+    if (result.failure.code === 'lost-reply')
+      return uncertain(result.failure.message)
+    if (result.failure.code === 'fresh-sign-in') {
+      if (password.current) password.current.value = ''
+      setFormError(result.failure.message)
+      setFresh('blocked')
       return
     }
     // Creating an account with an email that has one (EMAIL_IN_USE): the
@@ -280,7 +333,7 @@ export function SignInForm({
       setMode('sign-in')
       onModeChange?.('sign-in')
       const again = await submit('sign-in', values)
-      if (!again) return
+      if (!again || interrupted.current) return
       if (again.ok) {
         markIntentSignedIn()
         noteSignedIn()
@@ -288,6 +341,15 @@ export function SignInForm({
         return
       }
       if (password.current) password.current.value = ''
+      if (again.failure.code === 'lost-reply')
+        return uncertain(again.failure.message)
+      if (again.failure.code === 'fresh-sign-in') {
+        setFormError(
+          'This page is out of date. Load sign-in again to continue.'
+        )
+        setFresh('blocked')
+        return
+      }
       // A sign-in that may not be tried now says so; otherwise the account
       // exists and its password is what is asked for.
       if (again.failure.field === 'password')
@@ -311,12 +373,35 @@ export function SignInForm({
     setFormError(null)
   }
 
+  if (fresh)
+    return (
+      <div className="qt-signin">
+        <div ref={notice} tabIndex={-1} className="qt-signin__notice">
+          <Notice tone="failure">{formError}</Notice>
+        </div>
+        <a
+          className="qt-button"
+          data-variant="primary"
+          data-size="l"
+          data-block
+          href={signInHref(returnTo === '/' ? undefined : returnTo)}
+        >
+          {fresh === 'uncertain' ? 'Reload and check' : 'Load sign-in again'}
+        </a>
+      </div>
+    )
   return (
     <div className="qt-signin">
       {formError ? (
         <div ref={notice} tabIndex={-1} className="qt-signin__notice">
           <Notice tone="failure">{formError}</Notice>
         </div>
+      ) : null}
+      {open && emailPending ? (
+        <PasswordProgress
+          key={mode}
+          initial={mode === 'create' ? 'Creating your account…' : 'Signing in…'}
+        />
       ) : null}
       {waiting ? (
         <p
@@ -327,8 +412,8 @@ export function SignInForm({
         >
           {handedOver
             ? 'Signed in. Taking you back…'
-            : mode === 'create'
-              ? 'Account created. Signing you in…'
+            : passwordAttempt
+              ? 'Checking your sign-in…'
               : 'Signing you in…'}
         </p>
       ) : null}

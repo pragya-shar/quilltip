@@ -16,6 +16,7 @@
  * `windowCounts:otherContracts` is a second read, for the time between a
  * deploy and the first settler run after it.
  * `windowCounts:tabHistory` counts retained rows separately from daily traffic.
+ * `windowCounts:passkeyRows` says if any user has more than one passkey row.
  */
 import { fundingCounts } from './lib/sponsor/fundingQueue'
 import { ConvexError, v } from 'convex/values'
@@ -116,6 +117,29 @@ export const tabHistory = internalQuery({
       await ctx.db.query('tabWithdrawals').take(LIMIT + 1)
     ),
   }),
+})
+
+/**
+ * The passkey rows, and the users with more than one of them. Read it before
+ * a release that expects one row for each user. `usersWithSeveral` is null
+ * when there are more than `LIMIT` rows: a number it returns is never too low.
+ */
+export const passkeyRows = internalQuery({
+  args: {},
+  returns: v.object({
+    rows: countResult,
+    usersWithSeveral: v.union(v.number(), v.null()),
+  }),
+  handler: async (ctx) => {
+    const found = await ctx.db.query('passkeyCredentials').take(LIMIT + 1)
+    const rows = counted(found)
+    const once = new Set<string>()
+    const several = new Set<string>()
+    for (const { userId } of found)
+      if (once.has(userId)) several.add(userId)
+      else once.add(userId)
+    return { rows, usersWithSeveral: rows.capped ? null : several.size }
+  },
 })
 
 async function readiness(ctx: QueryCtx, service: string) {

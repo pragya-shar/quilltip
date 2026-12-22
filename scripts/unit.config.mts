@@ -32,6 +32,9 @@ export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     environment: 'node',
+    // Several jobs share a developer's machine, so a case may wait there for
+    // its turn. On CI a case that hangs or becomes slow still fails at 5 s.
+    testTimeout: process.env.CI ? 5_000 : 30_000,
     include: [
       ...unitTestDirs().map((dir) => `scripts/${dir}/*.test.{ts,tsx}`),
       // The one scripts/chain suite that needs no edge runtime; the others

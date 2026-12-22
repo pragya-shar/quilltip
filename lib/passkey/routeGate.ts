@@ -21,7 +21,19 @@ export async function gateFor(
   const secret = env.PASSKEY_GATE_SECRET?.trim()
   const group = callerGroup(request.headers, env)
   if (!secret || !group) return undefined
-  return signGate(secret, await callerKey(secret, group), Date.now(), purpose)
+  const now = Date.now()
+  // The production check requires a trusted caller header just as a gift
+  // does, but signs only a fixed label and the server's time. No request
+  // data, even the network group, goes into this check.
+  if (purpose === 'practice-check')
+    return signGate(secret, await callerKey(secret, purpose), now, purpose)
+  // A first-grant counter cannot be joined with a registration caller or
+  // with this network's counter on a different UTC day.
+  const input =
+    purpose === 'practice-first'
+      ? [purpose, new Date(now).toISOString().slice(0, 10), group].join('\n')
+      : group
+  return signGate(secret, await callerKey(secret, input), now, purpose)
 }
 
 /** The refusal's code, and nothing else of the error. */

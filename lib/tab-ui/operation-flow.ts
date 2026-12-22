@@ -16,6 +16,9 @@ import type { OperationContext, TabCall, TabCallRequest } from './types'
 /** Every user transaction gets `maxTime = now + 300 s` (spec 6.1, step 1). */
 export const OPERATION_TTL_SECONDS = 300
 
+/** A funding request needs a fresh review. No transaction was signed. */
+export class DepositWithdrawalStop extends Error {}
+
 export type OperationStep = 'preparing' | TxStep
 
 export type OperationResult =

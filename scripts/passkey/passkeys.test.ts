@@ -3,6 +3,10 @@
  * Passkey accounts and sign-in (convex/passkeys.ts, the `passkey` provider in
  * convex/auth.ts), with real Convex Auth and a software authenticator.
  */
+import {
+  bindingIsCurrent,
+  insertSessionBinding,
+} from '../../convex/lib/liveSession'
 import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -40,6 +44,7 @@ import {
   LOOK_MARGIN_MS,
   LOOK_MS,
   MAX_DEPLOY_ATTEMPTS,
+  RETRY_LOST_MS,
   WALLET_LINKED,
   nextLookMs,
 } from '../../convex/passkeyAccountStore'
@@ -2199,6 +2204,319 @@ describe('the deploy record', () => {
     }
   })
 
+  it.each(['pending', 'sent'] as const)(
+    'defers new and outstanding wallet proofs during a retry with a %s first gift',
+    async (status) => {
+      const t = newTest()
+      const { made, row, address } = await fresh(t)
+      const { userId, sessionId } = made
+      const me = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      const wallet = Keypair.random()
+      const challenge = () =>
+        me.mutation(api.walletLink.createWalletChallenge, {
+          address: wallet.publicKey(),
+          origin: ORIGIN,
+        })
+      const fail = () =>
+        finish(t, row._id, address, {
+          kind: 'failed',
+          error: 'SPONSOR_TX_FAILED',
+          retry: true,
+        })
+
+      // A retry without a gift allows a challenge. Its valid signature
+      // arrives only after another attempt and the first gift reservation.
+      await claim(t, row._id)
+      await fail()
+      const ch = await challenge()
+      const proof = {
+        kind: 'message' as const,
+        signature: Buffer.from(wallet.signMessage(ch.message)).toString(
+          'base64'
+        ),
+      }
+      const verify = () =>
+        me.mutation(api.walletLink.verifyWalletChallenge, {
+          challengeId: ch.challengeId,
+          origin: ORIGIN,
+          proof,
+        })
+      await claim(t, row._id)
+      const now = Date.now()
+      await t.run((ctx) =>
+        ctx.db.insert('xlmPriceCache', {
+          priceUsd: 0.1273,
+          source: 'test',
+          fetchedAt: now,
+        })
+      )
+      const request = {
+        userId,
+        sessionId: sessionId as Id<'authSessions'>,
+        kind: 'session' as const,
+        cents: 500,
+        marginPct: 0,
+        minGrantStroops: '10000000',
+        devicePublicKey: 'ab'.repeat(32),
+        passphrase: PASSPHRASE,
+        tabContractId: StrKey.encodeContract(Buffer.alloc(32, 8)),
+        chainEpoch: 'testnet-epoch',
+        dailyBudgetStroops: '50000000000',
+        totalBudgetStroops: '500000000000',
+        readerDailyStroops: '5000000000',
+        readerTotalStroops: '50000000000',
+        dailyFeeBudgetStroops: '50000000000',
+        keyDays: 7,
+        now,
+      }
+      const grant = await t.mutation(internal.practiceStore.reserve, request)
+      if (!('grantId' in grant)) throw Error('missing first gift')
+      const confirm = () =>
+        t.mutation(internal.practiceStore.finish, {
+          grantId: grant.grantId,
+          txHash: 'aa'.repeat(32),
+          keyId: 0,
+          ledger: 1000,
+          now,
+        })
+      if (status === 'sent') await confirm()
+      await fail()
+      const books = () =>
+        t.run(async ({ db }) => ({
+          gifts: await db.query('practiceGrants').collect(),
+          day: await db.query('practiceDays').collect(),
+          totals: await db.query('practiceTotals').collect(),
+          credits: await db.query('practiceCents').collect(),
+        }))
+      const before = await books()
+      expect(before.gifts).toMatchObject([{ reader: address, status }])
+      expect(await t.run((ctx) => hasPasskeyAccount(ctx, userId))).toBe(false)
+      expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+      expect(
+        await t.run((ctx) => ctx.db.query('walletChallenges').collect())
+      ).toHaveLength(1)
+      expect(await verify()).toEqual({
+        ok: false,
+        reason: 'PRACTICE_ACCOUNT_OPENING',
+      })
+      expect(await verify()).toEqual({ ok: false, reason: 'CHALLENGE_USED' })
+      expect(await me.query(api.walletLink.getMyWalletLink, {})).toMatchObject({
+        state: 'none',
+      })
+      expect(await books()).toEqual(before)
+
+      // The same deploy opens the original reader. Replaying confirmation
+      // and asking from the same device cannot award a second gift.
+      expect(await claim(t, row._id)).toMatchObject({ contractId: address })
+      await finish(t, row._id, address, {
+        kind: 'deployed',
+        txHash: 'cc'.repeat(32),
+        ledger: 1001,
+      })
+      await confirm()
+      expect(
+        await t.mutation(internal.practiceStore.reserve, request)
+      ).toMatchObject({
+        replay: { status: 'sent', account: 'open' },
+      })
+      expect(await books()).toMatchObject({
+        gifts: [{ reader: address, status: 'sent' }],
+        day: before.day,
+        totals: before.totals,
+        credits: [{ userId, grantedCents: 500, spentCents: 0 }],
+      })
+      expect(await errorCode(challenge())).toBe('ADDRESS_IS_ACCOUNT')
+    }
+  )
+
+  it('only the retrying reader’s own pending or sent first gift defers a link', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const other = await fresh(t)
+    const me = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    const challenge = () =>
+      me.mutation(api.walletLink.createWalletChallenge, {
+        address: Keypair.random().publicKey(),
+        origin: ORIGIN,
+      })
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_TX_FAILED',
+      retry: true,
+    })
+    const now = Date.now()
+    const gift = {
+      userId: made.userId,
+      reader: address,
+      kind: 'session' as const,
+      amount: '10000000',
+      day: new Date(now).toISOString().slice(0, 10),
+      status: 'sent' as const,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await t.run(async ({ db }) => {
+      await db.insert('practiceGrants', { ...gift, reader: other.address })
+      await db.insert('practiceGrants', { ...gift, userId: other.made.userId })
+      await db.insert('practiceGrants', { ...gift, status: 'failed' })
+      await db.insert('practiceGrants', { ...gift, kind: 'gift' })
+      await db.insert('practiceGrants', { ...gift, kind: 'key' })
+    })
+    expect((await challenge()).challengeId).toBeTruthy()
+    await t.run(async ({ db }) => {
+      await db.insert('practiceGrants', gift)
+      // A later failed row cannot make the earlier first gift disappear.
+      await db.insert('practiceGrants', { ...gift, status: 'failed' })
+    })
+    expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_TX_FAILED',
+      retry: false,
+    })
+    expect((await challenge()).challengeId).toBeTruthy()
+  })
+
+  it('a first gift closed with an unknown outcome defers a link while the account retries, at both steps; a failed one does not', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const me = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    const wallet = Keypair.random()
+    const challenge = () =>
+      me.mutation(api.walletLink.createWalletChallenge, {
+        address: wallet.publicKey(),
+        origin: ORIGIN,
+      })
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_TX_FAILED',
+      retry: true,
+    })
+    const now = Date.now()
+    const gift = await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: made.userId,
+        reader: address,
+        kind: 'session',
+        amount: '10000000',
+        day: new Date(now).toISOString().slice(0, 10),
+        status: 'failed',
+        createdAt: now,
+        updatedAt: now,
+      })
+    )
+    // Refused by the network: no money is at the address.
+    const ch = await challenge()
+    expect(ch.challengeId).toBeTruthy()
+    // As `practiceStore.closeStuckGrant` leaves it: it may have landed.
+    await t.run((ctx) =>
+      ctx.db.patch(gift, {
+        error: 'PRACTICE_CLOSED_UNKNOWN',
+        closedUnknownAt: now,
+      })
+    )
+    expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+    expect(
+      await me.mutation(api.walletLink.verifyWalletChallenge, {
+        challengeId: ch.challengeId,
+        origin: ORIGIN,
+        proof: {
+          kind: 'message',
+          signature: Buffer.from(wallet.signMessage(ch.message)).toString(
+            'base64'
+          ),
+        },
+      })
+    ).toEqual({ ok: false, reason: 'PRACTICE_ACCOUNT_OPENING' })
+  })
+
+  it('a retry that never started stops deferring a link past its limit, at both steps, and not before', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    try {
+      const t = newTest()
+      const { made, row, address } = await fresh(t)
+      const me = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      const wallet = Keypair.random()
+      const challenge = () =>
+        me.mutation(api.walletLink.createWalletChallenge, {
+          address: wallet.publicKey(),
+          origin: ORIGIN,
+        })
+      await claim(t, row._id)
+      await finish(t, row._id, address, {
+        kind: 'failed',
+        error: 'SPONSOR_TX_FAILED',
+        retry: true,
+      })
+      const now = Date.now()
+      await t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId: made.userId,
+          reader: address,
+          kind: 'session',
+          amount: '10000000',
+          day: new Date(now).toISOString().slice(0, 10),
+          status: 'sent',
+          createdAt: now,
+          updatedAt: now,
+        })
+      )
+      // The clock stands still: only the failure's own time moves, as the
+      // sign-in must stay fresh.
+      const failedAt = (at: number) =>
+        t.run(async (ctx) => {
+          const r = await ctx.db.get(row._id)
+          await ctx.db.patch(row._id, {
+            account: { ...r!.account!, updatedAt: at },
+          })
+        })
+      const verify = (ch: {
+        challengeId: Id<'walletChallenges'>
+        message: string
+      }) =>
+        me.mutation(api.walletLink.verifyWalletChallenge, {
+          challengeId: ch.challengeId,
+          origin: ORIGIN,
+          proof: {
+            kind: 'message',
+            signature: Buffer.from(wallet.signMessage(ch.message)).toString(
+              'base64'
+            ),
+          },
+        })
+
+      // A second to each side: the test backend moves its clock by a
+      // millisecond a call.
+      const within = now - RETRY_LOST_MS + 1_000
+      const past = now - RETRY_LOST_MS - 1_000
+      // The longest wait before a retry is over, and it may still start.
+      await failedAt(within)
+      expect(await errorCode(challenge())).toBe('PRACTICE_ACCOUNT_OPENING')
+
+      await failedAt(past)
+      const early = await challenge()
+      const late = await challenge()
+      await failedAt(within)
+      expect(await verify(early)).toEqual({
+        ok: false,
+        reason: 'PRACTICE_ACCOUNT_OPENING',
+      })
+      await failedAt(past)
+      expect(await verify(late)).toMatchObject({
+        ok: true,
+        address: wallet.publicKey(),
+      })
+      // The longest wait before a retry (10 minutes), and 10 for a late
+      // start.
+      expect(RETRY_LOST_MS).toBe(20 * 60_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('an account that ended failed or in conflict blocks no wallet link', async () => {
     const t = newTest()
     for (const stage of ['failed', 'conflict'] as const) {
@@ -3397,4 +3715,294 @@ describe('a passkey account is made signed out only', () => {
     expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
     expect((await rowOf(t, who.userId))?.userId).toBe(who.userId)
   })
+})
+
+describe('sessions established by a verified passkey', () => {
+  const bindingFor = (t: T, id: string) =>
+    t.run((ctx) =>
+      ctx.db
+        .query('passkeySessionBindings')
+        .withIndex('by_session', (q) =>
+          q.eq('sessionId', id as Id<'authSessions'>)
+        )
+        .unique()
+    )
+
+  it('keeps registration consent out of a second fresh session for the same user', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    const second = await t.run((ctx) =>
+      ctx.db.insert('authSessions', {
+        userId: first.userId,
+        expirationTime: original.expiresAt,
+      })
+    )
+    const now = Date.now()
+    const deployRow = (sessionId: Id<'authSessions'>) =>
+      t.query(internal.practiceStore.firstGrantDeployRow, {
+        userId: first.userId,
+        sessionId,
+        passphrase: PASSPHRASE,
+        now,
+      })
+    expect(await deployRow(original.sessionId)).toBe(original.parentId)
+    expect(await bindingFor(t, second)).toBeNull()
+    expect(await deployRow(second)).toBeNull()
+    expect(await deployRow(original.sessionId)).toBe(original.parentId)
+  })
+
+  it('refuses a second binding for the same session', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    const {
+      sessionId,
+      userId,
+      parentId,
+      credentialId,
+      generation,
+      verifiedAt,
+      expiresAt,
+    } = original
+    await expect(
+      t.run((ctx) =>
+        insertSessionBinding(ctx, {
+          sessionId,
+          userId,
+          parentId,
+          credentialId,
+          generation,
+          verifiedAt,
+          expiresAt,
+        })
+      )
+    ).rejects.toThrow('SIGN_IN_AGAIN')
+    expect(await bindingFor(t, first.sessionId)).toEqual(original)
+  })
+
+  it('does not bind an account with two original passkey rows', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const other = await createAccount(t)
+    const row = (await rowOf(t, other.userId))!
+    await t.run((ctx) => ctx.db.patch(row._id, { userId: first.userId }))
+    const { run } = await signInWith(t, first.credential)
+    expect(await errorCode(run())).toBe('PASSKEY_NOT_RECOGNIZED')
+  })
+
+  it('reserves a first grant with the session returned by passkey sign-in', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const { run } = await signInWith(t, first.credential)
+    const result = (await run()) as { tokens: { token: string } }
+    const { userId, sessionId } = subject(result.tokens.token)
+    const now = Date.now()
+    await t.run((ctx) =>
+      ctx.db.insert('xlmPriceCache', {
+        priceUsd: 1,
+        source: 'test',
+        fetchedAt: now,
+      })
+    )
+    const budget = '50000000000'
+    const reservation = await t.mutation(internal.practiceStore.reserve, {
+      userId,
+      sessionId: sessionId as Id<'authSessions'>,
+      kind: 'session',
+      cents: 500,
+      marginPct: 0,
+      minGrantStroops: '10000000',
+      devicePublicKey: 'ab'.repeat(32),
+      passphrase: PASSPHRASE,
+      tabContractId: StrKey.encodeContract(Buffer.alloc(32, 7)),
+      chainEpoch: 'testnet-epoch',
+      dailyBudgetStroops: budget,
+      totalBudgetStroops: budget,
+      readerDailyStroops: budget,
+      readerTotalStroops: budget,
+      dailyFeeBudgetStroops: budget,
+      keyDays: 7,
+      now,
+    })
+    if (!('grantId' in reservation)) throw new Error('Expected a first grant')
+    expect(await t.run((ctx) => ctx.db.get(reservation.grantId))).toMatchObject(
+      {
+        userId: first.userId,
+        sessionId,
+        credentialId: first.credential.id,
+        status: 'pending',
+      }
+    )
+  })
+
+  it('binds at registration and replaces only the calling browser on sign-in', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    expect(original.credentialId).toBe(first.credential.id)
+    expect(original.generation).toBe(0)
+    expect(original.expiresAt).toBe(
+      (await t.run((ctx) => ctx.db.get(original.sessionId)))!.expirationTime
+    )
+    const other = await createAccount(t)
+    const { begun, response } = await signInWith(t, first.credential)
+    const browser = t.withIdentity({
+      subject: `${first.userId}|${first.sessionId}`,
+    })
+    const result = await browser.action(api.auth.signIn, {
+      provider: 'passkey',
+      params: {
+        flow: 'signIn',
+        challengeId: begun.challengeId,
+        response: JSON.stringify(response),
+      },
+    })
+    const { tokens } = result as {
+      tokens: { token: string; refreshToken: string }
+    }
+    const next = subject(tokens.token)
+    expect(next.sessionId).not.toBe(first.sessionId)
+    const binding = (await bindingFor(t, next.sessionId))!
+    expect(binding.credentialId).toBe(first.credential.id)
+    await t.run(async (ctx) => {
+      expect(await ctx.db.get(original.sessionId)).toBeNull()
+      expect(
+        await ctx.db
+          .query('authRefreshTokens')
+          .withIndex('sessionId', (q) => q.eq('sessionId', original.sessionId))
+          .collect()
+      ).toHaveLength(0)
+      expect(
+        await ctx.db.get(other.sessionId as Id<'authSessions'>)
+      ).toBeTruthy()
+      expect(
+        await ctx.db.query('passkeySessionIssuances').collect()
+      ).toHaveLength(0)
+    })
+    const refreshed = await t.action(api.auth.signIn, {
+      refreshToken: tokens.refreshToken,
+    })
+    expect(
+      subject((refreshed as { tokens: { token: string } }).tokens.token)
+    ).toEqual(next)
+    expect(await bindingFor(t, next.sessionId)).toEqual(binding)
+    await t
+      .withIdentity({ subject: `${next.userId}|${next.sessionId}` })
+      .action(api.auth.signOut, {})
+    expect(await t.run((ctx) => bindingIsCurrent(ctx, binding))).toBe(false)
+  })
+
+  it('keeps concurrent browser bindings independent and refuses refresh after generation changes', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const attempts = await Promise.all([
+      signInWith(t, made.credential, { counter: 0 }),
+      signInWith(t, made.credential, { counter: 0 }),
+    ])
+    const sessions = await Promise.all(
+      attempts.map(async ({ run }) => {
+        const { tokens } = (await run()) as {
+          tokens: { token: string; refreshToken: string }
+        }
+        return { ...subject(tokens.token), refreshToken: tokens.refreshToken }
+      })
+    )
+    expect(new Set(sessions.map((s) => s.sessionId)).size).toBe(2)
+    for (const session of sessions) {
+      const binding = await bindingFor(t, session.sessionId)
+      expect(binding?.userId).toBe(made.userId)
+      expect(binding?.credentialId).toBe(made.credential.id)
+    }
+    const row = (await rowOf(t, made.userId))!
+    await t.run((ctx) => ctx.db.patch(row._id, { convertedGeneration: 1 }))
+    await expect(
+      t.action(api.auth.signIn, { refreshToken: sessions[0]!.refreshToken })
+    ).rejects.toThrow(/SIGN_IN_AGAIN/)
+  })
+
+  it('caps issuance at one minute and keeps the minted session through hourly cleanup', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = (await rowOf(t, made.userId))!
+    const now = Date.now() + 1000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const issued = await t.mutation(internal.passkeys.recordSignIn, {
+        rowId: row._id,
+        counter: row.counter + 1,
+        backedUp: true,
+        nonce: 'fresh-assertion',
+        origin: ORIGIN,
+        rpId: RP,
+        expiresAt: now + 120_000,
+      })
+      const binding = (await bindingFor(t, issued.sessionId))!
+      expect(binding.verifiedAt).toBe(now)
+      expect(binding.expiresAt).toBeGreaterThan(now + 3_600_000)
+      const permit = () =>
+        t.run((ctx) => ctx.db.query('passkeySessionIssuances').unique())
+      expect(await permit()).toMatchObject({
+        sessionId: issued.sessionId,
+        bindingId: binding._id,
+        expiresAt: now + 60_000,
+      })
+      const minted = await t.mutation(internal.auth.store, {
+        args: { type: 'signIn', ...issued, generateTokens: true },
+      })
+      expect(minted).toMatchObject({
+        sessionId: issued.sessionId,
+        tokens: { token: expect.any(String), refreshToken: expect.any(String) },
+      })
+      expect(await permit()).toBeNull()
+      clock.mockReturnValue(now + 3_600_000)
+      await t.mutation(internal.passkeys.pruneSessionBindings, {})
+      expect(await bindingFor(t, issued.sessionId)).toEqual(binding)
+      expect(await t.run((ctx) => bindingIsCurrent(ctx, binding))).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it.each(['expired', 'retired', 'deleted', 'consumed'])(
+    'refuses an %s issuance at mint',
+    async (reason) => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = (await rowOf(t, made.userId))!
+      const issued = await t.mutation(internal.passkeys.recordSignIn, {
+        rowId: row._id,
+        counter: row.counter + 1,
+        backedUp: true,
+        nonce: 'new-assertion',
+        origin: ORIGIN,
+        rpId: RP,
+        expiresAt: Date.now() + 60000,
+      })
+      const mint = () =>
+        t.mutation(internal.auth.store, {
+          args: { type: 'signIn', ...issued, generateTokens: true },
+        })
+      if (reason === 'consumed') await mint()
+      else
+        await t.run(async (ctx) => {
+          if (reason === 'deleted') await ctx.db.delete(issued.sessionId)
+          if (reason === 'retired')
+            await ctx.db.patch(row._id, { convertedGeneration: 1 })
+          if (reason === 'expired') {
+            const permit = await ctx.db
+              .query('passkeySessionIssuances')
+              .unique()
+            await ctx.db.patch(permit!._id, { expiresAt: Date.now() - 1 })
+          }
+        })
+      await expect(mint()).rejects.toThrow(/SIGN_IN_AGAIN/)
+      if (reason === 'expired') {
+        await t.mutation(internal.passkeys.pruneSessionBindings, {})
+        expect(await bindingFor(t, issued.sessionId)).toBeNull()
+        expect(await t.run((ctx) => ctx.db.get(issued.sessionId))).toBeNull()
+        await expect(mint()).rejects.toThrow(/SIGN_IN_AGAIN/)
+      }
+    }
+  )
 })

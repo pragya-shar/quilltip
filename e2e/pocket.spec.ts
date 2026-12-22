@@ -6,7 +6,10 @@ import {
   horizontalOverflow,
 } from './helpers/systemAudit'
 import { FONTS, notWhole, setInAWideFont } from './helpers/wideFont'
+import { PRESS_HOLD_MS } from '../system/pressGuard'
+import { SETTLE_MS } from '../hooks/addMoney/useSettlingPresses'
 import {
+  EARNINGS_PAID_IN_XLM,
   EARNINGS_WITHDRAW_LABEL,
   EARNINGS_WITHDRAW_LEAD,
 } from '../components/pocket/copy'
@@ -34,6 +37,19 @@ const tabKey = (browserName: string) =>
 async function press(target: Locator) {
   if (hasTouch()) await target.tap()
   else await target.click()
+}
+
+/**
+ * A press on a money sheet after its last change has settled. A sheet holds
+ * pointer presses for `SETTLE_MS` after its content changes, so a double tap
+ * never presses what took its place. The page does not say when that hold
+ * ends, so this waits for the button first (a step that follows a network
+ * answer draws it later) and then a fixed time longer than the hold.
+ */
+async function settledPress(target: Locator) {
+  await expect(target).toBeVisible()
+  await target.page().waitForTimeout(SETTLE_MS + 50)
+  await press(target)
 }
 
 /** The open Pocket: a sheet on a phone, the right panel on a desktop. */
@@ -286,7 +302,7 @@ const SCENARIOS: Record<string, Expect> = {
     earnings: null,
     texts: [
       'Practice money from Quilltip. On this phone, tips from it need no approval. It can only be tipped.',
-      'Adding your own money comes later.',
+      'Adding your own money comes later. Stellar testnet. No cash value.',
       /\$1\.00[\s\S]* in tips on its way to writers\. It is already taken out of what you can tip\./,
     ],
     absent: [
@@ -301,7 +317,9 @@ const SCENARIOS: Record<string, Expect> = {
   'practice-spent': {
     spend: '$0.00',
     earnings: null,
-    texts: ['Adding your own money comes later.'],
+    texts: [
+      'Adding your own money comes later. Stellar testnet. No cash value.',
+    ],
     absent: [
       /≈/,
       /Lumens/,
@@ -410,6 +428,34 @@ const SCENARIOS: Record<string, Expect> = {
 }
 
 test.describe('a writer with earnings and nothing to tip with', () => {
+  test('a deposit confirmed from this tab that the balance does not show yet is said above the quiet line', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=writer-zero')
+    await page.evaluate(() => {
+      sessionStorage.setItem(
+        'quilltip-balance-deposit-added',
+        JSON.stringify({
+          userId: 'reader',
+          address: 'GREADER',
+          hash: 'tx-deposit',
+          amount: '785373993',
+          cents: 1000,
+          confirmedAt: Date.now(),
+        })
+      )
+    })
+    await page.reload()
+    const root = page.locator('.qt-pocket:visible')
+    await expect(
+      root.getByRole('status').filter({
+        hasText:
+          '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.',
+      })
+    ).toBeVisible()
+    await expect(root.locator('section[aria-label="Add money"]')).toBeVisible()
+  })
+
   for (const kind of ['wallet', 'passkey'] as const)
     test(`sees the earnings first, then one quiet line (${kind} account)`, async ({
       page,
@@ -603,8 +649,9 @@ test.describe('every money scenario', () => {
     for (const scenario of ['ready', 'none', 'empty']) {
       await page.goto(`/pocket?scenario=${scenario}&role=reader&passkey`)
       const root = page.locator('.qt-pocket:visible')
+      // No wallet line names testnet here, so this line does.
       await expect(root, scenario).toContainText(
-        'Adding your own money comes later.'
+        'Adding your own money comes later. Stellar testnet. No cash value.'
       )
       await expect(root, scenario).not.toContainText(/wallet/i)
       await expect(
@@ -613,6 +660,48 @@ test.describe('every money scenario', () => {
       ).toHaveCount(0)
     }
   })
+
+  for (const scale of [100, 200])
+    for (const [font, wideFont] of FONTS)
+      test(`at ${scale}% text in ${font} the line under a passkey reader’s money stays whole at 320 and 375`, async ({
+        page,
+      }) => {
+        // The widths are set here: one phone project of each browser.
+        test.skip(
+          !test.info().project.name.endsWith('-390'),
+          'one project per browser'
+        )
+        await page.addInitScript((scale) => {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = `${scale}%`
+          })
+        }, scale)
+        for (const scenario of [
+          'practice',
+          'practice-spent',
+          'ready&role=reader&passkey',
+        ])
+          for (const width of [320, 375]) {
+            const at = `${scenario} at ${width}`
+            await page.setViewportSize({ width, height: 844 })
+            await page.goto(`/pocket?scenario=${scenario}`)
+            if (wideFont) await setInAWideFont(page)
+            const line = page
+              .locator('.qt-pocket:visible')
+              .getByText(
+                'Adding your own money comes later. Stellar testnet. No cash value.'
+              )
+            await expect(line, at).toBeVisible()
+            await settled(page)
+            // Width alone: a font's tall line box is not a broken word.
+            expect(await brokenOrWide(line), at).toEqual([])
+            const overflow = await horizontalOverflow(page)
+            expect(
+              overflow.scrollWidth,
+              `${at}: ${overflow.offenders}`
+            ).toBeLessThanOrEqual(overflow.width)
+          }
+      })
 
   test('says how money arrives today, at any balance, and promises no practice money', async ({
     page,
@@ -1093,12 +1182,6 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     page.evaluate((n) => {
       ;(window.__wallet as { next: string }).next = n
     }, next)
-  /** A press after the sheet's last change has settled (a press right after
-   * a change is held, so a double tap never presses what took its place). */
-  async function settledPress(target: Locator) {
-    await target.page().waitForTimeout(450)
-    await press(target)
-  }
   const root = (page: Page) => page.locator('.qt-pocket:visible')
   const sheetOf = (page: Page) => page.getByRole('dialog', { name: TITLE })
 
@@ -1323,6 +1406,70 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       )
     ).toBeNull()
   })
+
+  test('practice money that stays is named in the dollars the balance states, beside its XLM', async ({
+    page,
+  }) => {
+    // The page reads the balance the sheet reads (`start`): 17 XLM of the
+    // reader's own and 3 XLM of practice money. The page's button passes
+    // the dollars it states to the sheet.
+    await page.goto(`${READY}&connected&gift=3&start`)
+    const line = root(page).getByText(/Includes \$\d+\.\d\d of practice money/)
+    await expect(line).toBeVisible()
+    const stated = (await line.innerText()).match(/\$\d+\.\d\d/)![0]
+    await press(root(page).getByRole('button', { name: LABEL }))
+    await expect(sheetOf(page)).toContainText(
+      `${stated} of practice money (3 XLM) stays in your balance. It can only be tipped.`
+    )
+    // A page that states no practice money: the sheet says the XLM alone,
+    // never dollars of its own.
+    const sheet = await openSheet(page, '&connected&gift=3')
+    await expect(sheet).toContainText(
+      '3 XLM of practice money stays in your balance. It can only be tipped.'
+    )
+    await expect(sheet).not.toContainText(/\$\d+\.\d\d of practice money/)
+  })
+
+  test('“Withdraw first” in Add money names practice money that stays in the same dollars', async ({
+    page,
+  }) => {
+    await page.goto(`${READY}&connected&gift=3&start`)
+    const line = root(page).getByText(/Includes \$\d+\.\d\d of practice money/)
+    await expect(line).toBeVisible()
+    const stated = (await line.innerText()).match(/\$\d+\.\d\d/)![0]
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    const add = page.getByRole('dialog', { name: 'Add money' })
+    await settledPress(add.getByRole('button', { name: 'Review $10' }))
+    await settledPress(add.getByRole('button', { name: 'Withdraw first' }))
+    await expect(sheetOf(page)).toContainText(
+      `${stated} of practice money (3 XLM) stays in your balance. It can only be tipped.`
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+  })
+
+  for (const [font, wideFont] of FONTS)
+    test(`at 320 in ${font} the line for practice money that stays keeps whole words with its dollars`, async ({
+      page,
+    }) => {
+      test.skip(
+        !test.info().project.name.endsWith('-390'),
+        'one project per browser'
+      )
+      await page.setViewportSize({ width: 320, height: 844 })
+      await page.goto(`${READY}&connected&gift=3&start`)
+      if (wideFont) await setInAWideFont(page)
+      await press(root(page).getByRole('button', { name: LABEL }))
+      const sheet = sheetOf(page)
+      await expect(sheet).toContainText(
+        /\$\d+\.\d\d of practice money \(3 XLM\) stays in your balance\./
+      )
+      await settled(page)
+      expect(await brokenOrWide(sheet.locator('.qt-add'))).toEqual([])
+      const overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `${overflow.offenders}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+    })
 
   test('a withdrawal on its way is followed after a reload, never signed again', async ({
     page,
@@ -1626,7 +1773,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
   for (const [next, words, action] of [
     [
       'paused',
-      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. Nothing was sent.',
+      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. No money was sent.',
       'Try again',
     ],
     [
@@ -1848,15 +1995,12 @@ test.describe('starting the withdrawal of an open balance', () => {
     page.evaluate(() => window.__wallet.log) as Promise<{
       signed: string[]
       sent: string[]
+      woken: number
     }>
   const answer = (page: Page, next: string) =>
     page.evaluate((n) => {
       ;(window.__wallet as { next: string }).next = n
     }, next)
-  async function settledPress(target: Locator) {
-    await target.page().waitForTimeout(450)
-    await press(target)
-  }
   const root = (page: Page) => page.locator('.qt-pocket:visible')
   const spend = (page: Page) => root(page).locator('.qt-pocket__spend')
   const sheetOf = (page: Page) => page.getByRole('dialog', { name: TITLE })
@@ -2063,7 +2207,7 @@ test.describe('starting the withdrawal of an open balance', () => {
   for (const [next, words] of [
     [
       'paused',
-      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. Nothing was sent.',
+      'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later. No money was sent.',
     ],
     [
       'poll-fail',
@@ -2136,6 +2280,34 @@ test.describe('starting the withdrawal of an open balance', () => {
     expect(await note(page)).toBeNull()
   })
 
+  test('started elsewhere and not in the balance yet: the sheet says a withdrawal already started, signs nothing and offers no second try', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    // The balance still reads open; the contract refuses as the start is
+    // built, before the review.
+    await page.evaluate(() => {
+      window.__chain.startedUnseen = true
+    })
+    await press(root(page).getByRole('button', { name: LABEL }))
+    const sheet = sheetOf(page)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('alert')
+    ).toHaveText(
+      'A withdrawal of your balance has already started. Your balance can be withdrawn once it unlocks. No money was sent.'
+    )
+    await expect(startButton(sheet)).toHaveCount(0)
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    expect(await note(page)).toBeNull()
+    await settledPress(
+      sheet.locator('.qt-add__content').getByRole('button', { name: 'Close' })
+    )
+    await expect(sheetOf(page)).toHaveCount(0)
+  })
+
   test('started from another device meanwhile: the review ends, and the balance follows', async ({
     page,
   }) => {
@@ -2170,6 +2342,575 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(root(page).getByText('Comes back to you')).toHaveCount(0)
     await page.evaluate(() => window.__chain.release())
     await expect(status(sheet)).toContainText('Withdrawal started.')
+  })
+
+  // The network answers in seconds; the balance follows once the index has
+  // read it, a minute or more later. In between, the balance outside the
+  // sheet offers no second start.
+  const SENT_NOTE =
+    'You asked to start a withdrawal. If it went through, your balance shows it in a few minutes.'
+  const STARTED_NOTE =
+    'Your withdrawal started on Stellar testnet. Your balance shows it in a few minutes.'
+  const SENT_LABEL = 'Check the withdrawal'
+  const CONFIRMED =
+    'Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
+  const closeSheet = (sheet: Locator) =>
+    settledPress(
+      sheet.locator('.qt-add__content').getByRole('button', { name: 'Close' })
+    )
+
+  test('a start confirmed and not read back yet: the closed sheet leaves no second start, and its control follows the same request', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(CONFIRMED)
+    await closeSheet(sheet)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    const said = spend(page).getByText(STARTED_NOTE)
+    await expect(said).toBeVisible()
+    await expect(said).toHaveAttribute('role', 'status')
+    await expect(root(page).getByText('Comes back to you')).toHaveCount(0)
+    const check = spend(page).getByRole('button', { name: SENT_LABEL })
+    await expect(check).toHaveAttribute('data-variant', 'quiet')
+    await settledPress(check)
+    // The same request, followed: the wallet is not asked again.
+    await expect(sheetOf(page)).toContainText(CONFIRMED)
+    await expect(startButton(sheetOf(page))).toHaveCount(0)
+    await page.evaluate(() => window.__chain.release())
+    await expect(status(sheetOf(page))).toContainText('Withdrawal started.')
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw_start'],
+      sent: ['withdraw_start'],
+    })
+    expect(await note(page)).toBeNull()
+    await settledPress(
+      sheetOf(page)
+        .locator('.qt-add__content')
+        .getByRole('button', { name: 'Done' })
+    )
+    await expect(root(page).getByText('Comes back to you')).toBeVisible()
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+  })
+
+  test('read back while the sheet is closed: the balance changes by itself, and the note says nothing more', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(CONFIRMED)
+    await closeSheet(sheet)
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    const kept = JSON.parse((await note(page))!)
+    expect(kept).toMatchObject({
+      kind: 'start',
+      hash: 'tx-withdraw_start',
+      userId: 'reader',
+    })
+    expect(typeof kept.confirmedAt).toBe('number')
+    await page.evaluate(() => window.__chain.release())
+    await expect(root(page).getByText('Comes back to you')).toBeVisible()
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+    await expect(
+      spend(page).getByRole('button', { name: SENT_LABEL })
+    ).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    // Marked as shown, or taken by the flow that followed it: either way
+    // it says nothing more outside the sheet, also for a later, open
+    // balance.
+    await expect
+      .poll(async () => {
+        const left = await note(page)
+        return left === null || JSON.parse(left).shown === true
+      })
+      .toBe(true)
+    await page.evaluate(() => window.__chain.cancelWithdrawal())
+    await expect(root(page).getByRole('button', { name: LABEL })).toBeVisible()
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+  })
+
+  test('a reload while a sent start is not read back: still no second start', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(CONFIRMED)
+    await closeSheet(sheet)
+    // The emulated chain starts again with the page: an open balance, as a
+    // balance the index has not caught up on reads. The tab's note stays.
+    await page.reload()
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    await expect(
+      spend(page).getByRole('button', { name: SENT_LABEL })
+    ).toBeVisible()
+  })
+
+  test('a start sent and not yet answered by the network says it was asked for, never that it started', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.holdPoll = true
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toContainText('Starting the withdrawal.')
+    await closeSheet(sheet)
+    await expect(spend(page).getByText(SENT_NOTE)).toBeVisible()
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    // The network's answer comes with the sheet closed: the words follow.
+    await page.evaluate(() => window.__chain.answerPoll())
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    await expect(spend(page).getByText(SENT_NOTE)).toHaveCount(0)
+  })
+
+  test('a confirmed start the balance still does not show: the note outlasts the request’s own six minutes and ends 15 minutes after the confirmation', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto(at('&connected'))
+    await page.evaluate((key) => {
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          kind: 'start',
+          address: 'GREADER',
+          userId: 'reader',
+          hash: 'tx-withdraw_start',
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+          nothingSent: true,
+          confirmedAt: Date.now(),
+        })
+      )
+    }, NOTE)
+    await page.reload()
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    // Past the request's time bound and its minute: still said.
+    await page.clock.fastForward(7 * 60_000)
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    // At the bound, with the balance still read as open: the page goes by
+    // the balance read alone again, and both actions are back.
+    await page.clock.fastForward(8 * 60_000 + 1_000)
+    await expect(spend(page).getByText(STARTED_NOTE)).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toBeVisible()
+    await expect(
+      root(page).getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
+  })
+
+  test('the note is this tab’s alone: a second tab on the same open balance still offers the start and adding money', async ({
+    page,
+    context,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(CONFIRMED)
+    await closeSheet(sheet)
+    await expect(spend(page).getByText(STARTED_NOTE)).toBeVisible()
+    const second = await context.newPage()
+    await second.goto(at('&connected'))
+    await expect(
+      root(second).getByRole('button', { name: LABEL })
+    ).toBeVisible()
+    await expect(
+      root(second).getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
+    await expect(spend(second).getByText(STARTED_NOTE)).toHaveCount(0)
+    await second.close()
+  })
+
+  // A deposit the network confirmed while the balance read is behind: the
+  // sheet says Added, and the figure outside it is still the earlier one.
+  const ADDED_NOTE = 'quilltip-balance-deposit-added'
+  const ADDED_LINE =
+    '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.'
+  const addedLine = (page: Page) =>
+    root(page).getByRole('status').filter({ hasText: ADDED_LINE })
+  const addedNote = (page: Page) =>
+    page.evaluate((key) => sessionStorage.getItem(key), ADDED_NOTE)
+  const figure = (page: Page) =>
+    spend(page).locator('.qt-money__digits').first()
+  /** A note as the sheet writes it, then the page loaded again to read it. */
+  async function seedAdded(
+    page: Page,
+    over: { userId?: string; agoMs?: number } = {}
+  ) {
+    await page.evaluate(
+      ([key, userId, agoMs]) => {
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({
+            userId,
+            address: 'GREADER',
+            hash: 'tx-deposit',
+            amount: '785373993',
+            cents: 1000,
+            confirmedAt: Date.now() - agoMs,
+          })
+        )
+      },
+      [ADDED_NOTE, over.userId ?? 'reader', over.agoMs ?? 0] as const
+    )
+    await page.reload()
+  }
+
+  test('a deposit Stellar testnet confirmed that the balance does not show yet: the page says it is added once the sheet is closed, and the line goes when the balance shows it', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const before = (await figure(page).textContent())!
+    await expect(addedLine(page)).toHaveCount(0)
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    const sheet = page.getByRole('dialog', { name: 'Add money' })
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText('Added $10.00.')
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(sheet).toHaveCount(0)
+    // Not applied by the index yet: the earlier figure, and the line.
+    await expect(figure(page)).toHaveText(before)
+    await expect(addedLine(page)).toBeVisible()
+    // What this tab keeps: the account, the wallet, the transaction, the
+    // two amounts and the time. No key.
+    const kept = JSON.parse((await addedNote(page))!)
+    expect(Object.keys(kept).sort()).toEqual([
+      'address',
+      'amount',
+      'cents',
+      'confirmedAt',
+      'hash',
+      'userId',
+    ])
+    expect(kept).toMatchObject({
+      userId: 'reader',
+      hash: 'tx-deposit',
+      cents: 1000,
+    })
+    // The index applies the deposit: the figure holds it, the line goes,
+    // and the note with it.
+    await page.evaluate(() => window.__chain.release())
+    await expect(addedLine(page)).toHaveCount(0)
+    await expect(figure(page)).not.toHaveText(before)
+    await expect.poll(() => addedNote(page)).toBeNull()
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit'],
+      sent: ['deposit'],
+      woken: 1,
+    })
+  })
+
+  test('a first deposit, with no balance yet: the page says it is added until the balance shows it', async ({
+    page,
+  }) => {
+    await page.goto(at('&balance=0&connected'))
+    await expect(figure(page)).toHaveText('$0.00')
+    await expect(addedLine(page)).toHaveCount(0)
+    await page.evaluate(() => {
+      window.__chain.withhold = true
+    })
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    const sheet = page.getByRole('dialog', { name: 'Add money' })
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText('Added $10.00.')
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(sheet).toHaveCount(0)
+    await expect(figure(page)).toHaveText('$0.00')
+    await expect(addedLine(page)).toBeVisible()
+    await page.evaluate(() => window.__chain.release())
+    await expect(addedLine(page)).toHaveCount(0)
+    await expect(figure(page)).not.toHaveText('$0.00')
+  })
+
+  test('a deposit that the balance shows at once leaves no line behind', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const before = (await figure(page).textContent())!
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    const sheet = page.getByRole('dialog', { name: 'Add money' })
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText('Added $10.00.')
+    await settledPress(sheet.getByRole('button', { name: 'Done' }))
+    await expect(figure(page)).not.toHaveText(before)
+    await expect(addedLine(page)).toHaveCount(0)
+    await expect.poll(() => addedNote(page)).toBeNull()
+  })
+
+  test('a reload while a confirmed deposit is not in the balance: the line is still there', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    // The emulated chain starts again with each load: the earlier figure,
+    // as a balance the index has not caught up on reads.
+    await seedAdded(page)
+    await expect(addedLine(page)).toBeVisible()
+    await expect(
+      root(page).getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
+  })
+
+  test('another account’s confirmed deposit, and one confirmed more than 15 minutes ago, say nothing', async ({
+    page,
+  }) => {
+    for (const over of [{ userId: 'another-reader' }, { agoMs: 16 * 60_000 }]) {
+      await page.goto(at('&connected'))
+      await seedAdded(page, over)
+      await expect(
+        root(page).getByRole('button', { name: LABEL })
+      ).toBeVisible()
+      await expect(addedLine(page)).toHaveCount(0)
+    }
+  })
+
+  test('a confirmed deposit the balance still does not show: the line outlasts six minutes and goes 15 minutes after the confirmation', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto(at('&connected'))
+    await seedAdded(page)
+    await expect(addedLine(page)).toBeVisible()
+    await page.clock.fastForward(7 * 60_000)
+    await expect(addedLine(page)).toBeVisible()
+    await page.clock.fastForward(8 * 60_000 + 1_000)
+    await expect(addedLine(page)).toHaveCount(0)
+    // The page is the balance read's alone again.
+    await expect(root(page).getByRole('button', { name: LABEL })).toBeVisible()
+    await expect(
+      root(page).getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
+  })
+
+  // Adding money cancels a withdrawal's wait. The sheet reads the wait
+  // from the network as it builds the request, so a start the balance does
+  // not show yet is on the review, and only the button that names the
+  // withdrawal cancels it.
+  const openAddMoney = async (page: Page) => {
+    await press(root(page).getByRole('link', { name: 'Add testnet money' }))
+    return page.getByRole('dialog', { name: 'Add money' })
+  }
+  const KEEP = 'Keep the withdrawal'
+  const ADD_AND_CANCEL = 'Add $10 and cancel the withdrawal'
+
+  test('a withdrawal started elsewhere that the balance does not show: the review of Add money names it, and Keep the withdrawal signs nothing', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    await page.evaluate(() => {
+      window.__chain.startedUnseen = true
+    })
+    const sheet = await openAddMoney(page)
+    // The balance still reads open: nothing is said before the amount.
+    await expect(
+      sheet.getByRole('button', { name: 'Review $10' })
+    ).toBeVisible()
+    await expect(sheet).not.toContainText('A withdrawal of your balance')
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    const keep = sheet.getByRole('button', { name: KEEP })
+    await expect(keep).toHaveAttribute('data-variant', 'primary')
+    await expect(
+      sheet.getByRole('button', { name: ADD_AND_CANCEL })
+    ).toHaveAttribute('data-variant', 'secondary')
+    await expect(sheet).toContainText(
+      'A withdrawal of your balance is under way. Adding money cancels it, and your balance stays here.'
+    )
+    await expect(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    ).toHaveCount(0)
+    await expect(sheet).not.toContainText('quick tips')
+    await settledPress(keep)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ signed: [], sent: [], woken: 0 })
+  })
+
+  test('the button that names the withdrawal adds the money: one signature, one send, and Quilltip is asked once to read the network', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    await page.evaluate(() => {
+      window.__chain.startedUnseen = true
+    })
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await settledPress(sheet.getByRole('button', { name: ADD_AND_CANCEL }))
+    await expect(sheet).toContainText('Added $10.00.')
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit'],
+      sent: ['deposit'],
+      woken: 1,
+    })
+  })
+
+  test('a withdrawal that starts between the review and the press: nothing is sent, and the next review names the withdrawal', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    const add = sheet.getByRole('button', { name: 'Add $10', exact: true })
+    await expect(add).toBeVisible()
+    await page.evaluate(() => {
+      window.__chain.startAtPress = true
+    })
+    await settledPress(add)
+    // The wallet approved: the sheet says what became of that.
+    await expect(sheet).toContainText(
+      'You approved this in your wallet, but Quilltip did not send it. Check your balance again. Adding money cancels a withdrawal that’s under way.'
+    )
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit'],
+      sent: [],
+      woken: 0,
+    })
+    await expect(addedLine(page)).toHaveCount(0)
+    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await expect(sheet.getByRole('button', { name: KEEP })).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: ADD_AND_CANCEL })
+    ).toBeVisible()
+    expect((await log(page)).sent).toEqual([])
+  })
+
+  test('the withdrawal cannot be checked: no review, nothing signed, and Try again reads it again', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    await page.evaluate(() => {
+      window.__chain.waitUnread = true
+    })
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await expect(sheet).toContainText(
+      'Quilltip couldn’t check for a withdrawal. Check your balance and try again. Nothing was sent.'
+    )
+    await expect(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    ).toHaveCount(0)
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await expect(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    ).toBeVisible()
+  })
+
+  test('the check has no answer after the wallet approved: the sheet says the approval was not sent, and Try again builds a new request', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await page.evaluate(() => {
+      window.__chain.pressUnanswered = true
+    })
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText(
+      'You approved this in your wallet, but Quilltip did not send it. Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
+    )
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit'],
+      sent: [],
+      woken: 0,
+    })
+    await expect(addedLine(page)).toHaveCount(0)
+    // A new request: reviewed again, and signed again.
+    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet).toContainText('Added $10.00.')
+    expect(await log(page)).toMatchObject({
+      signed: ['deposit', 'deposit'],
+      sent: ['deposit'],
+      woken: 1,
+    })
+  })
+
+  test('the reader leaves while an approved request waits for the check: the check then passes, and nothing is sent', async ({
+    page,
+  }) => {
+    await page.goto(at('&connected'))
+    const sheet = await openAddMoney(page)
+    await settledPress(sheet.getByRole('button', { name: 'Review $10' }))
+    await page.evaluate(() => {
+      window.__chain.holdPressCheck = true
+    })
+    await settledPress(
+      sheet.getByRole('button', { name: 'Add $10', exact: true })
+    )
+    // The wallet has approved; the check has not answered.
+    await expect.poll(async () => (await log(page)).signed).toEqual(['deposit'])
+    await settledPress(sheet.getByRole('button', { name: 'Cancel' }))
+    await expect(sheet).toContainText(
+      'Nothing was added, and nothing was sent.'
+    )
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.evaluate(() => window.__chain.releasePressCheck())
+    await page.waitForTimeout(1500)
+    expect(await log(page)).toMatchObject({ sent: [], woken: 0 })
+    await expect(addedLine(page)).toHaveCount(0)
+  })
+
+  test('Quilltip is asked to read the network once after a confirmed start, and not after one that failed', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toContainText('Withdrawal started.')
+    expect((await log(page)).woken).toBe(1)
+    // A new page, and a start the network does not confirm.
+    const again = await openSheet(page, '&connected')
+    await answer(page, 'poll-fail')
+    await settledPress(startButton(again))
+    await expect(
+      again.locator('.qt-add__content').getByRole('alert')
+    ).toContainText('This did not go through.')
+    expect((await log(page)).woken).toBe(0)
+  })
+
+  test('a start that was never sent leaves the button as it was', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await answer(page, 'decline')
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toHaveText(
+      'No withdrawal started, and nothing was sent.'
+    )
+    expect(await note(page)).toBeNull()
+    await settledPress(sheet.getByRole('button', { name: 'Not now' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(root(page).getByRole('button', { name: LABEL })).toBeVisible()
+    await expect(spend(page).getByText(SENT_NOTE)).toHaveCount(0)
   })
 
   test('a read back that stays behind says the reader need not do anything, and Started still waits for it', async ({
@@ -2214,8 +2955,10 @@ test.describe('starting the withdrawal of an open balance', () => {
       sheet.locator('.qt-add__content').getByRole('button', { name: 'Close' })
     )
     await expect(sheet).toHaveCount(0)
-    // Still open in the index: the control is there, and follows the one sent.
-    await settledPress(root(page).getByRole('button', { name: LABEL }))
+    // Still open in the index: no second start is offered, and the control
+    // in its place follows the one sent.
+    await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
+    await settledPress(root(page).getByRole('button', { name: SENT_LABEL }))
     await expect(status(sheetOf(page))).toContainText(
       'Starting the withdrawal.'
     )
@@ -2238,8 +2981,8 @@ test.describe('starting the withdrawal of an open balance', () => {
     })
     await settledPress(startButton(sheet))
     await expect(status(sheet)).toContainText('Starting the withdrawal.')
-    // What this tab keeps: the kind, the address, the hash and the time
-    // bound. No key and no amount.
+    // What this tab keeps: the kind, the address, the account, the hash and
+    // the time bound. No key and no amount.
     const kept = JSON.parse((await note(page))!)
     expect(Object.keys(kept).sort()).toEqual([
       'address',
@@ -2247,6 +2990,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       'kind',
       'maxTime',
       'nothingSent',
+      'userId',
     ])
     expect(kept).toMatchObject({
       kind: 'start',
@@ -2257,7 +3001,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await page.evaluate(() => {
       window.__chain.holdPoll = true
     })
-    await press(root(page).getByRole('button', { name: LABEL }))
+    await press(root(page).getByRole('button', { name: SENT_LABEL }))
     const again = sheetOf(page)
     await expect(status(again)).toContainText('Starting the withdrawal.')
     await expect(startButton(again)).toHaveCount(0)
@@ -2458,6 +3202,111 @@ test.describe('receipts and money sheets', () => {
     await expect(receipt.getByText(/supporter/)).toHaveCount(0)
   })
 
+  test('a tip that arrived with no public record keeps its amount and its words', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&role=reader&no-record')
+    const open = page.getByRole('button', {
+      name: 'Wen Hsu, minus 50 cents, open receipt',
+      exact: true,
+    })
+    // The button holds the name alone; the amount stands beside it in the row.
+    await expect(page.locator('.qt-activity', { has: open })).toContainText(
+      '$0.50'
+    )
+    await press(open)
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt.locator('.qt-money__digits').first()).toHaveText(
+      '$0.50'
+    )
+    const fact = (label: string) =>
+      receipt.locator('.qt-pocket__facts > div').filter({
+        has: page.locator('dt', { hasText: label }),
+      })
+    await expect(fact('Status').locator('dd')).toHaveText('Arrived')
+    await expect(receipt.getByText('It reached the writer.')).toBeVisible()
+    await expect(fact('Writer’s share').locator('dd')).toHaveText(
+      '$0.4875, after Quilltip’s $0.0125'
+    )
+    await expect(fact('Exact amount').locator('dd')).not.toBeEmpty()
+    // No transaction is known, so no record and no link: nothing else goes.
+    await expect(receipt).not.toContainText('Public record')
+    await expect(receipt.getByRole('link', { name: /^View/ })).toHaveCount(0)
+    await expect(receipt.getByRole('button', { name: /^Send/ })).toHaveCount(0)
+    const facts = await receipt
+      .locator('.qt-pocket__facts dd')
+      .evaluateAll((all) => all.map((dd) => dd.textContent?.trim() ?? ''))
+    expect(facts.length).toBeGreaterThanOrEqual(5)
+    expect(facts.filter((text) => text === '')).toEqual([])
+  })
+
+  test('a tip that goes from arrived back to on its way and arrives again stays one row', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=empty&role=reader&live-tip')
+    const rows = page.getByRole('button', { name: /^Wen Hsu, / })
+    // The status stands beside the button, which holds the name alone.
+    const drawn = page.locator('.qt-activity', { has: rows })
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    const move = (status: 'sent' | 'on-chain') =>
+      page.evaluate(
+        (status) =>
+          (
+            window as unknown as {
+              moveLiveTip(status: 'sent' | 'on-chain'): void
+            }
+          ).moveLiveTip(status),
+        status
+      )
+    // Opens the receipt of the one row, checks it, and puts it away.
+    const check = async (arrived: boolean) => {
+      await expect(rows).toHaveCount(1)
+      await press(rows)
+      await expect(receipt).toBeVisible()
+      await expect(receipt.locator('.qt-money__digits').first()).toHaveText(
+        '$0.10'
+      )
+      if (arrived) {
+        await expect(receipt.getByText('Arrived', { exact: true })).toHaveCount(
+          1
+        )
+        await expect(receipt.getByText('It reached the writer.')).toHaveCount(1)
+        await expect(receipt).toContainText('Public record')
+      } else {
+        await expect(
+          receipt.getByText('On its way', { exact: true })
+        ).toHaveCount(1)
+        await expect(receipt).not.toContainText('Arrived')
+        await expect(receipt).not.toContainText('Public record')
+      }
+      await expect(receipt.getByRole('button', { name: /^Send/ })).toHaveCount(
+        0
+      )
+      await page.keyboard.press('Escape')
+      await expect(receipt).toBeHidden()
+      // A pointer press right after a sheet closes does nothing
+      // (system/pressGuard.ts): the reader's next press comes later.
+      await page.waitForTimeout(PRESS_HOLD_MS + 100)
+    }
+    await expect(rows).toHaveAccessibleName(
+      'Wen Hsu, minus 10 cents, open receipt'
+    )
+    await check(true)
+    await move('sent')
+    // The row's status and its name both say the change.
+    await expect(drawn).toContainText('On its way')
+    await expect(rows).toHaveAccessibleName(
+      'Wen Hsu, On its way, minus 10 cents, open receipt'
+    )
+    await check(false)
+    await move('on-chain')
+    await expect(drawn).not.toContainText('On its way')
+    await expect(rows).toHaveAccessibleName(
+      'Wen Hsu, minus 10 cents, open receipt'
+    )
+    await check(true)
+  })
+
   test('a partly paid tip says what arrived and what waits', async ({
     page,
   }) => {
@@ -2574,6 +3423,25 @@ test.describe('receipts and money sheets', () => {
     await press(add)
     await expect(page.getByRole('dialog', { name: 'Add money' })).toBeVisible()
     await stay()
+  })
+
+  test('a tip kept unsent offers Send with the amount as a tip button says it', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=sending&role=reader&waiting-tip')
+    const row = page.locator('.qt-pocket:visible').locator('.qt-activity', {
+      hasText: 'Waiting for you',
+    })
+    await expect(row).toHaveCount(1)
+    await press(row.getByRole('button').first())
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText(
+      'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.'
+    )
+    // "$1", as the tip button names a dollar tip: never "$1.00" on a button.
+    await expect(
+      receipt.getByRole('button', { name: 'Send $1', exact: true })
+    ).toBeVisible()
   })
 
   test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({
@@ -3002,10 +3870,14 @@ test.describe('receipts and money sheets', () => {
     await press(page.getByRole('button', { name: 'Withdraw $0.6825' }))
     const sheet = page.getByRole('dialog', { name: 'Withdraw' })
     await expect(sheet.locator('.qt-money__digits')).toHaveText('$0.6825')
+    // Dollars, as the page states them: nothing to explain yet.
+    await expect(sheet).not.toContainText(EARNINGS_PAID_IN_XLM)
     await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
     await expect(
       sheet.getByText('Received. 1 XLM is in your wallet.', { exact: true })
     ).toBeVisible()
+    // An XLM figure where the page stated dollars: one sentence says why.
+    await expect(sheet).toContainText(EARNINGS_PAID_IN_XLM)
     await expect(sheet.getByText(/Received.*\$0.6825/)).toHaveCount(0)
   })
 
@@ -3021,11 +3893,11 @@ test.describe('receipts and money sheets', () => {
     await expect(label).toHaveCSS('overflow-wrap', 'anywhere')
     await expect(label).toHaveCSS('text-overflow', 'clip')
     await press(button)
-    await expect(
-      page
-        .getByRole('dialog', { name: 'Withdraw' })
-        .getByText(amount, { exact: true })
-    ).toBeVisible()
+    const sheet = page.getByRole('dialog', { name: 'Withdraw' })
+    await expect(sheet.getByText(amount, { exact: true })).toBeVisible()
+    // An XLM amount where "Your earnings" states dollars: the sheet says
+    // why, before the press as after it.
+    await expect(sheet).toContainText(EARNINGS_PAID_IN_XLM)
   })
 
   test('a long check keeps the same status and offers no second send', async ({
@@ -3101,6 +3973,8 @@ test.describe('receipts and money sheets', () => {
 test.describe('withdrawing earnings with the writer’s own wallet', () => {
   // The fixture's earnings, as the contract counts them, and its fee.
   const AMOUNT = '5.3601721 XLM'
+  // With the dollars "Your earnings" states for that same amount.
+  const PAID = `${AMOUNT} ($0.6825)`
   const FEE = '0.0105354 XLM'
   const NOTE_KEY = 'quilltip-earnings-claim-sent'
   type Next =
@@ -3176,6 +4050,8 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
 
   async function review(page: Page, query = '') {
     await page.goto(`/pocket?scenario=ready&role=writer${query}`)
+    const stated = digits(page.locator('.qt-pocket:visible'), 'Arrived')
+    await expect(stated).toHaveText('$0.6825')
     await press(
       earningsOf(page).getByRole('button', {
         name: EARNINGS_WITHDRAW_LABEL,
@@ -3185,8 +4061,9 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await expect(
       sheet.getByRole('button', { name: 'Withdraw', exact: true })
     ).toBeVisible()
-    // The amount as the contract counts it, before any wallet step.
-    await expect(flowOf(page).locator('dd').first()).toHaveText(AMOUNT)
+    // The amount as the contract counts it, before any wallet step, with
+    // the page's own dollars for it: one figure for one amount.
+    await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
     return sheet
   }
 
@@ -3202,6 +4079,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
   }) => {
     const sheet = await review(page)
     await expect(sheet).toContainText(EARNINGS_WITHDRAW_LEAD)
+    await expect(sheet).toContainText(EARNINGS_PAID_IN_XLM)
     await expect(sheet).toContainText('Your Quilltip earnings')
     // A word joiner holds the short address on one line.
     await expect(sheet).toContainText(/GABC…\u2060?WXYZ/)
@@ -3213,7 +4091,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     // No wallet connected yet: choose one. An installed one signs at once.
     await press(sheet.getByRole('button', { name: /Freighter/ }))
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     await expect(sheet).toContainText(
       'It went to your wallet GABC…WXYZ on Stellar testnet.'
@@ -3352,7 +4230,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     )
     await withdraw(page)
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. Nothing was sent.'
+      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
     )
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
     await press(flowOf(page).getByRole('button', { name: 'Close' }))
@@ -3378,7 +4256,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       (window as unknown as ClaimWindow).__claim.serverOn()
     )
     await expect(alertOf(page)).toHaveText(
-      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. Nothing was sent.'
+      'Quilltip can withdraw your earnings for you now, so your wallet was not asked. Close this and withdraw from your earnings. No money was sent.'
     )
     // Signed, then dropped: never sent, and nothing left to follow.
     expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
@@ -3421,7 +4299,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     const sheet = await review(page, '&claim-connected')
     await withdraw(page)
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     await press(sheet.getByRole('button', { name: 'Done' }))
     await expect(sheet).toBeHidden()
@@ -3487,7 +4365,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await withdraw(page)
     await expect(
       sheet.getByText(
-        `Withdrawing ${AMOUNT}. Waiting for Stellar testnet to confirm.`,
+        `Withdrawing ${PAID}. Waiting for Stellar testnet to confirm.`,
         { exact: false }
       )
     ).toBeVisible()
@@ -3531,6 +4409,8 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await page.evaluate(() =>
       (window as unknown as ClaimWindow).__claim.release()
     )
+    // The reopened sheet did not show the review, and the earnings read
+    // back as paid: the XLM alone, never dollars it cannot tie to it.
     await expect(
       sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
     ).toBeVisible()
@@ -3549,7 +4429,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await expect(message).not.toHaveAttribute('tabindex')
     await press(sheet.getByRole('button', { name: 'Withdraw', exact: true }))
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     // The done step's message is read once: it holds the focus, and is
     // focusable for as long as it does.
@@ -3574,7 +4454,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
         button.click()
       })
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     expect(await log(page)).toMatchObject({ signed: 1, sent: 1 })
   })
@@ -3606,7 +4486,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await freighter.focus()
     await page.keyboard.press('Enter')
     await expect(
-      sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+      sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
     await expect(said(page)).toHaveCount(1)
     expect(
@@ -3663,7 +4543,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
               await go.scrollIntoViewIfNeeded()
               await press(go)
               await expect(
-                sheet.getByText(`Withdrawn. ${AMOUNT} is in your wallet.`)
+                sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
               ).toBeVisible()
               await sheet
                 .getByRole('button', { name: 'Done' })
@@ -4651,10 +5531,6 @@ test.describe('the earnings wallet', () => {
     page.evaluate((n) => {
       ;(window.__wallet as { next: string }).next = n
     }, next)
-  async function settledPress(target: Locator) {
-    await target.page().waitForTimeout(450)
-    await press(target)
-  }
   const earnings = (page: Page) =>
     page.getByRole('region', { name: 'Your earnings' })
   const sheetOf = (page: Page) => page.getByRole('dialog', { name: TITLE })

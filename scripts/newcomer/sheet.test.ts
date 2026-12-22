@@ -5,7 +5,7 @@ import { renderToString } from 'react-dom/server'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
-import { firstTip, firstTipWriter } from '@/shell/firstTip'
+import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
 import { words } from '@/components/newcomer/words'
 import { sheetStack } from '@/shell/sheetStack'
@@ -55,6 +55,7 @@ const answer = {
   }),
   support: () => 'yes' as 'yes' | 'in-app' | 'no',
   grantGift: async (): Promise<GiftResult> => ({ ok: true }),
+  retryAccount: async () => false,
   // The account the passkey step signed in, naming the page's reader.
   openAccount: async () => ({ account: 'a', user: 'reader-1' }),
   signIn: async (_passkey?: unknown): Promise<{ account: string }> => ({
@@ -81,6 +82,7 @@ const services: NewcomerServices = {
   nearbyPhone: () => answer.nearby,
   deviceKey: async () => ({ publicKey: 'dev', extractable: false }),
   grantGift: () => answer.grantGift(),
+  retryAccount: () => answer.retryAccount(),
   registerGiftKey: async () => ({ ok: true }),
   giftKey: async () => ({ held: false }) as const,
   account: () => 'a',
@@ -265,6 +267,37 @@ describe('true words on every view', () => {
     })
   })
 
+  it('a first gift refused on this connection shows the local reset and only Keep reading', async () => {
+    const resetAt = Date.UTC(2026, 11, 22)
+    const grant = vi.fn(
+      async (): Promise<GiftResult> => ({
+        ok: false,
+        reason: 'connection-limit',
+        resetAt,
+      })
+    )
+    answer.grantGift = grant
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect(text(el)).toContain('Your tip was not sent')
+    expect(notice(el)).toContain('on this connection')
+    expect(notice(el)).toContain(
+      new Date(resetAt).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    )
+    expect(notice(el)).toContain(
+      new Date(resetAt).toLocaleDateString('en-US', {
+        month: 'long',
+        day: 'numeric',
+      })
+    )
+    expect(buttons(el)).toEqual(['Keep reading'])
+    expect(grant).toHaveBeenCalledTimes(1)
+  })
+
   it('every refusal says "not sent" and never "Sent"', async () => {
     const seen: Record<string, unknown> = {}
     for (const reason of [
@@ -364,6 +397,61 @@ describe('true words on every view', () => {
         notice: notice(el),
         buttons: buttons(el),
       }).toEqual({ title, notice: sentence, buttons: [...ways] })
+    }
+  )
+
+  it.each([false, true])(
+    'asks for the gift again only if the account retry was scheduled (%s)',
+    async (scheduled) => {
+      const retry = vi.fn(async () => scheduled)
+      answer.retryAccount = retry
+      const ask = vi.fn(
+        async (): Promise<GiftResult> => ({
+          ok: false,
+          reason: 'account-failed',
+        })
+      )
+      answer.grantGift = ask
+      const el = await show(100)
+      await act(async () => pageFlow(services).create())
+      await settle()
+      expect(buttons(el)).toEqual(['Try again', 'Keep reading'])
+      await act(async () => el.querySelector('button')!.click())
+      await settle()
+      expect(retry).toHaveBeenCalledOnce()
+      expect(ask).toHaveBeenCalledTimes(scheduled ? 2 : 1)
+      expect(notice(el)).toBe(words.refused['account-failed'])
+      expect(buttons(el)).toEqual(['Keep reading'])
+    }
+  )
+
+  it.each(['closing', 'reopened', 'unmounted'])(
+    'does not resume a first tip on a late retry when the sheet is %s',
+    async (state) => {
+      let resolve!: (scheduled: boolean) => void
+      answer.retryAccount = () => new Promise((done) => (resolve = done))
+      const ask = vi.fn(
+        async (): Promise<GiftResult> => ({ ok: false, reason: 'account-fee' })
+      )
+      answer.grantGift = ask
+      const el = await show(100)
+      const flow = pageFlow(services)
+      await act(async () => flow.create())
+      await settle()
+      expect(sheetStack.isOpen(FIRST_TIP_SHEET)).toBe(true)
+      await act(async () => el.querySelector('button')!.click())
+      // Keep reading closes the entry before its body unmounts. Another
+      // opening of the same tip also cannot inherit the old press.
+      sheetStack.close(FIRST_TIP_SHEET)
+      if (state === 'unmounted') await act(async () => flow.dismiss())
+      if (state === 'reopened') {
+        sheetStack.open(FIRST_TIP_SHEET, { intent: intentOf(100) })
+        await act(async () => flow.open(intentOf(100)))
+      }
+      await act(async () => resolve(true))
+      await settle()
+      expect(ask).toHaveBeenCalledOnce()
+      expect(sheetStack.isOpen(FIRST_TIP_SHEET)).toBe(state === 'reopened')
     }
   )
 
@@ -595,6 +683,9 @@ describe('true words on every view', () => {
     try {
       const { el, tap, ready } = await signedInStartAs('user-a')
       await tap('Get $5 and tip $1')
+      expect(notice(el)).toBe(
+        'Your tip was not sent. Sign in again with your passkey to send it.'
+      )
       const offered = buttons(el)
       const prepared = ready.mock.calls.map((c) => c[0])
       await tap('Sign in and tip $1')
@@ -954,7 +1045,8 @@ describe('a press past the renewal window', () => {
       }).toEqual({
         before: {
           title: words.renewalTitle,
-          notice: words.renewal,
+          notice:
+            'Your tip was not sent. Confirm with your passkey, then send it again.',
           offered: [words.confirmPasskey, 'Keep reading'],
         },
         readied: [['cred-own']],
@@ -1032,7 +1124,7 @@ describe('a press past the renewal window, while it runs and with no passkey nam
       opened: open.mock.calls.map((c) => c[0]),
     }).toEqual({
       before: {
-        notice: words.renewalSignIn,
+        notice: 'Your tip was not sent. Sign in, then send it again.',
         offered: [words.signIn, 'Keep reading'],
       },
       opened: ['sign-in'],

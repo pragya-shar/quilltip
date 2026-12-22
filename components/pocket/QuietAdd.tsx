@@ -1,5 +1,6 @@
 'use client'
 
+import type { ReactNode } from 'react'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import type { BalanceView } from '@/lib/pocket/types'
@@ -14,13 +15,16 @@ import {
  * adding money, true for this account (`addMoneyWay`: a passkey account
  * cannot be funded from a wallet), and no line until that is known. Quick
  * tips stay here, so a device's quick tips can still be turned off.
+ * `lead`: a line said above it (a deposit the balance does not show yet).
  */
 export function QuietAdd({
   balance,
   passkey,
+  lead = null,
 }: {
   balance: BalanceView
   passkey: boolean | null
+  lead?: ReactNode
 }) {
   const practice = balance.holds === 'practice'
   const way = addMoneyWay(balance, passkey)
@@ -34,11 +38,12 @@ export function QuietAdd({
     ) : null
   return (
     <>
-      {line ? (
+      {line || lead ? (
         <section
           className="qt-pocket__spend qt-pocket__quiet"
           aria-label="Add money"
         >
+          {lead}
           {line}
         </section>
       ) : null}
