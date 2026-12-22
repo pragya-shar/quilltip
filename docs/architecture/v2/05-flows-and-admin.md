@@ -112,7 +112,7 @@ Same as 5.2, with these differences:
    5. Stores the `tabReceipts` row and the new `tabVouchers` latest value, including the leaf hashes and the acceptance.
    6. Marks the tip row `ACCEPTED` (`channel: 'tab'`).
 4. **C:** Appends the receipt leaf and the new cumulative to its local ledger. It shows the tip as sent and "settles on Stellar soon".
-5. **Writer:** The receipt shows as pending on the writer's dashboard. The dashboard stores the latest countersigned voucher in the writer's browser and offers a JSON download for `settle_own` ([section 3.7](03-tab-contract.md#37-liveness-and-disputes)).
+5. **Writer:** The receipt shows as pending on the writer's dashboard. No page stores the writer's voucher or offers it for `settle_own` yet ([section 3.7](03-tab-contract.md#37-liveness-and-disputes)).
 
 ## 5.7 Settlement
 

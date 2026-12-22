@@ -6,7 +6,7 @@
  * words and says what did not happen.
  */
 import { shortAddress } from '@/lib/payments/format'
-import { formatTokenAmount } from '@/lib/payments/money'
+import { highFeeWords } from '@/lib/payments/highFee'
 import type { StepFailure } from './services'
 import {
   APPROVED_NOT_SENT,
@@ -74,7 +74,7 @@ export function failureView(
       }
     case 'fee-too-high':
       return {
-        body: `Stellar testnet asked for a fee of ${formatTokenAmount(failure.feeStroops)}, above the ${formatTokenAmount(failure.ceilingStroops)} this allows. Nothing was signed.`,
+        body: highFeeWords('this request', failure.feeStroops),
         action: 'try-again',
       }
     case 'envelope-changed':

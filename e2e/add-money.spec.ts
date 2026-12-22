@@ -1350,6 +1350,44 @@ test.describe('what is not a choice stays in the sheet', () => {
     ).toBeVisible()
   })
 
+  for (const { width, height, text } of [
+    { width: 390, height: 844, text: 100 },
+    { width: 320, height: 568, text: 100 },
+    { width: 320, height: 568, text: 200 },
+  ])
+    test(`a network fee far above normal, ${width} wide at ${text}% text: refused before the fee row, in one sentence, nothing sent`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height })
+      await open(page, 'balance=0&connected')
+      await page.evaluate((text) => {
+        document.documentElement.style.fontSize = `${text}%`
+      }, text)
+      await press(tipButton(page))
+      await answer(page, 'fee')
+      await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+      const words = sheet(page).getByText(
+        'The Stellar testnet fee for this request is 33.5 XLM right now, far above normal. Nothing was sent. Try again later.'
+      )
+      await expect(words).toBeVisible()
+      expect((await log(page)).sent).toEqual([])
+      // Whole, on the screen, with no sideways scroll; its button in reach.
+      const box = (await words.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width + 0.5)
+      expect(
+        await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth <=
+            document.documentElement.clientWidth
+        )
+      ).toBe(true)
+      const again = sheet(page).getByRole('button', { name: 'Try again' })
+      await again.scrollIntoViewIfNeeded()
+      const button = (await again.boundingBox())!
+      expect(button.y + button.height).toBeLessThanOrEqual(height + 0.5)
+    })
+
   test('a signature made for another network is refused, nothing sent', async ({
     page,
   }) => {
@@ -1504,6 +1542,36 @@ test.describe('quick tips on this device', () => {
 })
 
 test.describe('turning quick tips off', () => {
+  const turnOff = (page: Page) =>
+    sheet(page).getByRole('button', { name: 'Turn off quick tips' })
+  /** Its press can ask the wallet once the fee shows. */
+  const pressTurnOff = async (page: Page) => {
+    await expect(sheet(page)).toContainText('paid by your wallet')
+    await press(turnOff(page))
+  }
+  /** Opens the sheet for another device: a lost phone. */
+  const openLost = async (page: Page) => {
+    await press(
+      page
+        .locator('.qt-quick__device')
+        .nth(1)
+        .getByRole('button', { name: 'Turn off' })
+    )
+    await expect(turnOff(page)).toBeVisible()
+  }
+  const OFF = 'Quick tips are off for that device in Quilltip.'
+  /** The next request waits for its answer. */
+  const hold = (page: Page) =>
+    page.evaluate(() => {
+      window.__chain.holdRequest = true
+    })
+  const answerHeld = async (page: Page) => {
+    await expect
+      .poll(() => page.evaluate(() => window.__chain.holdRequest))
+      .toBe(false)
+    await page.evaluate(() => window.__chain.answerRequest())
+  }
+
   test('another device: off in Quilltip at once, then confirmed by the wallet', async ({
     page,
   }) => {
@@ -1524,15 +1592,15 @@ test.describe('turning quick tips off', () => {
     await expect(s).toContainText(
       'Quilltip stops accepting tips from it at once.'
     )
-    await press(s.getByRole('button', { name: 'Turn off quick tips' }))
+    await pressTurnOff(page)
     await expect.poll(async () => (await log(page)).stopped).toEqual([1])
     // No wallet connected: off in Quilltip, and the wallet confirms next.
     await connectAlbedo(page)
     await expect(s).toContainText(
-      'Quick tips are off for this device in Quilltip.'
+      'Quick tips are off for that device in Quilltip.'
     )
     await press(s.getByRole('button', { name: 'Confirm in wallet' }))
-    await expect(s).toContainText('Quick tips are off for this device.')
+    await expect(s).toContainText('Quick tips are off for that device.')
     expect((await log(page)).signed).toEqual(['revoke_key:1'])
   })
 
@@ -1547,9 +1615,7 @@ test.describe('turning quick tips off', () => {
         .getByRole('button', { name: 'Turn off' })
     )
     await answer(page, 'decline')
-    await press(
-      sheet(page).getByRole('button', { name: 'Turn off quick tips' })
-    )
+    await pressTurnOff(page)
     // The stop failed, and the wallet was asked all the same.
     await expect(sheet(page)).toContainText(
       'Quilltip could not turn it off right now. Confirm in your wallet to turn it off on Stellar testnet.'
@@ -1575,9 +1641,7 @@ test.describe('turning quick tips off', () => {
         .first()
         .getByRole('button', { name: 'Turn off' })
     )
-    await press(
-      sheet(page).getByRole('button', { name: 'Turn off quick tips' })
-    )
+    await pressTurnOff(page)
     await expect(sheet(page)).toContainText(
       'This approval is off. Another approval on this device is still on: turn it off in Balance.'
     )
@@ -1597,11 +1661,9 @@ test.describe('turning quick tips off', () => {
         .getByRole('button', { name: 'Turn off' })
     )
     await answer(page, 'decline')
-    await press(
-      sheet(page).getByRole('button', { name: 'Turn off quick tips' })
-    )
+    await pressTurnOff(page)
     await expect(sheet(page)).toContainText(
-      'Quick tips are off for this device in Quilltip. Your wallet did not confirm it'
+      'Quick tips are off for this device in Quilltip. Your wallet has not confirmed it'
     )
     await expect(sheet(page)).not.toContainText('nothing changed')
     await press(sheet(page).getByRole('button', { name: 'Done' }))
@@ -1614,6 +1676,129 @@ test.describe('turning quick tips off', () => {
       })
     ).toBeVisible()
   })
+
+  test('another device, a fee above the limit: off in Quilltip on the press, then recorded once the fee allows it', async ({
+    page,
+  }) => {
+    await open(page, 'device=ready&other-key&connected', '/balance')
+    await answer(page, 'fee-high')
+    await openLost(page)
+    const s = sheet(page)
+    await expect(s).toContainText('Too high right now')
+    await expect(s).toContainText('Stellar testnet cannot record it right now.')
+    expect((await log(page)).stopped).toEqual([])
+    await press(turnOff(page))
+    await expect(s).toContainText(
+      `${OFF} Stellar testnet has not recorded it yet, because the fee is 7.52 XLM right now, far above normal. Try again later.`
+    )
+    expect(await log(page)).toMatchObject({ stopped: [1], signed: [] })
+    await expect(s).not.toContainText(/this device|Nothing was/)
+    expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+    await press(s.getByRole('button', { name: 'Done' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    // Later: its row opens on what is left to do, and stops nothing again.
+    await press(page.getByRole('button', { name: 'Show all' }))
+    await press(page.getByRole('button', { name: 'Confirm in wallet' }))
+    await expect(s).toContainText(OFF)
+    await expect(turnOff(page)).toHaveCount(0)
+    await expect(s).toContainText('paid by your wallet')
+    await press(s.getByRole('button', { name: 'Confirm in wallet' }))
+    await expect(s).toContainText('Quick tips are off for that device.')
+    expect(await log(page)).toMatchObject({
+      stopped: [1],
+      signed: ['revoke_key:1'],
+    })
+  })
+
+  test('another device, a node that does not answer: the press works while the fee is still being checked', async ({
+    page,
+  }) => {
+    await open(page, 'device=ready&other-key&connected', '/balance')
+    await hold(page)
+    await openLost(page)
+    const s = sheet(page)
+    await expect(s).toContainText('Network feeChecking')
+    await press(turnOff(page))
+    await expect(s).toContainText(OFF)
+    expect(await log(page)).toMatchObject({ stopped: [1], signed: [] })
+    // Its answer comes at last: the fee shows before any wallet is asked.
+    await answerHeld(page)
+    await expect(s).toContainText('paid by your wallet')
+    expect((await log(page)).signed).toEqual([])
+    await press(s.getByRole('button', { name: 'Confirm in wallet' }))
+    await expect(s).toContainText('Quick tips are off for that device.')
+  })
+
+  test('another device, neither Quilltip nor Stellar testnet can turn it off: it says it is still on', async ({
+    page,
+  }) => {
+    await open(page, 'device=ready&other-key&connected&stop-fails', '/balance')
+    await answer(page, 'unreached')
+    await openLost(page)
+    const s = sheet(page)
+    await expect(s).toContainText('Not known right now')
+    await press(turnOff(page))
+    await expect(s).toContainText(
+      'Quick tips are still on for that device. Quilltip could not turn them off right now, and Stellar testnet has not recorded it either.'
+    )
+    await expect(s).not.toContainText('are off')
+    await expect(s.getByRole('button', { name: 'Try again' })).toBeVisible()
+    expect(await log(page)).toMatchObject({ stopped: [], signed: [] })
+  })
+
+  test('another device, Quilltip does not answer the stop: never said to be off, no wallet, and the sheet closes', async ({
+    page,
+  }) => {
+    await open(page, 'device=ready&other-key&connected&stop-silent', '/balance')
+    await openLost(page)
+    await pressTurnOff(page)
+    const s = sheet(page)
+    await expect(turnOff(page)).toHaveAttribute('aria-disabled', 'true')
+    await page.waitForTimeout(600)
+    await expect(turnOff(page)).toHaveAttribute('aria-disabled', 'true')
+    await expect(s).not.toContainText('are off')
+    expect((await log(page)).signed).toEqual([])
+    await press(s.getByRole('button', { name: 'Close', exact: true }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
+
+  // The press is there before the fee is. What comes in the fee's place,
+  // and the words that go with it, leave the button under the finger.
+  for (const [font, wideFont] of FONTS)
+    for (const [next, row] of [
+      ['approve', 'paid by your wallet'],
+      ['fee-high', 'Too high right now'],
+      ['unreached', 'Not known right now'],
+    ] as const)
+      test(`at 320 in ${font}, the button stays where it is when the fee row says: ${row}`, async ({
+        page,
+      }) => {
+        test.skip(!/-390$/.test(test.info().project.name), 'width set here')
+        await page.setViewportSize({ width: 320, height: 568 })
+        await open(page, 'device=ready&other-key&connected', '/balance')
+        if (wideFont) await setInAWideFont(page)
+        await hold(page)
+        await openLost(page)
+        const at = async () => {
+          const box = (await turnOff(page).boundingBox())!
+          return [Math.round(box.y), Math.round(box.height)]
+        }
+        // The sheet has come to rest.
+        let last: number[] = []
+        await expect
+          .poll(async () => {
+            const before = last
+            last = await at()
+            return before.join() === last.join()
+          })
+          .toBe(true)
+        await answer(page, next)
+        await answerHeld(page)
+        await expect(sheet(page)).toContainText(row)
+        expect(await at()).toEqual(last)
+        expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+      })
 })
 
 // A request belongs to the reader and the wallet it was made for. Another

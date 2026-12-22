@@ -416,6 +416,11 @@ Log codes: `TAB_SETTLER_LAG` (oldest unsettled receipt over 5 minutes, again
 over 1 hour; about once an hour while settlement is held),
 `TAB_SETTLER_KEY_EXPIRING` (unsettled value within 2 days of a window end),
 `TAB_SETTLER_BALANCE_LOW` (settler account under 50 XLM),
+`TAB_SETTLER_FEE_CEILING` (a settlement would cost more than 0.7 XLM for each
+pair, so those pairs wait for a lower price),
+`TAB_SETTLER_TIP_AT_RISK` (pairs that cannot wait cost more than the last
+limit too: act on it at once, as in the
+[runbook](operations/chain-runbook.md#a-settlement-costs-too-much)),
 `TAB_SETTLER_PAIR_PARKED` (a confirmed settlement skipped a pair for a reason
 the settler does not handle; the fallback puts it back an hour later, at most
 6 times; `tabSettlement:parkedPairs` shows the count and the oldest),

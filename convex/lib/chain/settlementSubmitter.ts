@@ -21,6 +21,7 @@ import {
   CycleWait,
   EXTRA_POLL_MS,
   EXTRA_SETTLE_MS,
+  FeeCeiling,
   extraRequest,
   settleArgs,
   settledContract,
@@ -149,20 +150,25 @@ export function localKeySubmitter(args: {
         if (error instanceof CycleWait) throw error
         return { ok: false, kind: 'transient', message: message(error) }
       }
-      let sim
       try {
-        sim = await server.simulateTransaction(tx)
+        const sim = await server.simulateTransaction(tx)
+        if (rpc.Api.isSimulationError(sim)) {
+          return {
+            ok: false,
+            kind: 'contract',
+            message: sim.error.slice(0, 500),
+          }
+        }
+        // The fee of the envelope `prepare` would build from this answer.
+        const { fee } = rpc.assembleTransaction(tx, sim).build()
+        return { ok: true, fee: BigInt(fee) }
       } catch (error) {
         if (error instanceof CycleWait) throw error
         return { ok: false, kind: 'transient', message: message(error) }
       }
-      if (rpc.Api.isSimulationError(sim)) {
-        return { ok: false, kind: 'contract', message: sim.error.slice(0, 500) }
-      }
-      return { ok: true }
     },
 
-    async prepare(vouchers, maxTime): Promise<PreparedSubmission> {
+    async prepare(vouchers, maxTime, maxFee): Promise<PreparedSubmission> {
       const prepared = await server.prepareTransaction(
         await build(vouchers, maxTime)
       )
@@ -171,6 +177,8 @@ export function localKeySubmitter(args: {
       if (settledContract(prepared.toXDR()) !== tabContractId) {
         throw new Error('Not a settlement on this balance contract')
       }
+      const fee = BigInt(prepared.fee)
+      if (fee > maxFee) throw new FeeCeiling(fee)
       prepared.sign(keypair)
       const txHash = Buffer.from(prepared.hash()).toString('hex')
       return {

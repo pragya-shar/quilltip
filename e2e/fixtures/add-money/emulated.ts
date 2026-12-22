@@ -23,6 +23,7 @@
  *   ?ceiling=<xlm>    the contract's largest balance (default 1000, as deployed)
  *   ?price=<usd>      another price for a Lumen on purpose (`none`: no price)
  *   ?stop-fails       Quilltip cannot be told to stop a key (it is behind)
+ *   ?stop-silent      Quilltip never answers a stop (the connection is lost)
  *   ?two-here         this browser holds a second, older live approval
  *   ?limit=<xlm>      this device's quick-tips limit (default 50)
  *   ?used=<xlm>       how much of it this device has tipped (default 12)
@@ -35,7 +36,12 @@
  * read names it 1.5 s after that), unanswered (the wallet never answers a
  * link; the wait ends after 2 s as the live services end it at their limit),
  * answer-held (the wallet signs a link and the proof goes to Quilltip, whose
- * answer waits for `window.__wallet.answerLink()`, the earliest first).
+ * answer waits for `window.__wallet.answerLink()`, the earliest first),
+ * fee-high (Stellar testnet asks 7.5 XLM for the next request, above the
+ * limit), unreached (it cannot be reached for the next request).
+ *
+ * `window.__chain.holdRequest` keeps the next request from being built (a
+ * node that does not answer) until `answerRequest()`.
  *
  * `window.__chain` steers the index: `withhold` keeps the next confirmed
  * request out of the balance until `release()`; `revokeSent` lists the next
@@ -120,6 +126,9 @@ type Next =
   | 'held'
   /** The server refuses the next prepare: payments are switched off. */
   | 'paused'
+  /** The next prepare meets a network fee far above normal (33.5 XLM):
+   * refused before the fee row, as the live services refuse it. */
+  | 'fee'
   /** The wallet takes 1.5 s to sign a link; the account's read names it
    * 1.5 s after that. */
   | 'late-read'
@@ -132,6 +141,10 @@ type Next =
   /** The next connect stays open (a wallet's window, a code to scan)
    * until `answerConnect()` says how it ends. */
   | 'connect-held'
+  /** Stellar testnet asks a fee above the limit for the next request. */
+  | 'fee-high'
+  /** Stellar testnet cannot be reached for the next request. */
+  | 'unreached'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -205,6 +218,9 @@ declare global {
       /** The check at the press answers only when released. */
       holdPressCheck: boolean
       releasePressCheck: () => void
+      /** The next request is not built until `answerRequest()`. */
+      holdRequest: boolean
+      answerRequest: () => void
       /** The account's wallet is linked from another tab or device: the
        * reading names its address from now on. */
       linkedElsewhere: () => void
@@ -483,6 +499,8 @@ window.__chain = {
   pressUnanswered: false,
   holdPressCheck: false,
   releasePressCheck: () => {},
+  holdRequest: false,
+  answerRequest: () => {},
   linkedElsewhere: () => set({ address: ADDRESS }),
   signedOut(yes) {
     nobody = yes
@@ -671,6 +689,28 @@ export const emulatedServices: AddMoneyServices = {
   },
   async prepare(op: Operation) {
     await pause(200)
+    if (window.__chain.holdRequest) {
+      window.__chain.holdRequest = false
+      await new Promise<void>((answer) => {
+        window.__chain.answerRequest = answer
+      })
+    }
+    if (window.__wallet.next === 'fee-high') {
+      window.__wallet.next = 'approve'
+      throw new StepError({
+        kind: 'fee-too-high',
+        feeStroops: '75123456',
+        ceilingStroops: '10000000',
+      })
+    }
+    if (window.__wallet.next === 'unreached') {
+      window.__wallet.next = 'approve'
+      throw new StepError({
+        kind: 'refused',
+        message: 'Quilltip could not reach Stellar testnet.',
+        unreached: true,
+      })
+    }
     if (window.__wallet.next === 'offline') {
       window.__wallet.next = 'approve'
       throw new StepError({ kind: 'offline' })
@@ -678,6 +718,14 @@ export const emulatedServices: AddMoneyServices = {
     if (window.__wallet.next === 'paused') {
       window.__wallet.next = 'approve'
       throw new StepError({ kind: 'refused', message: WITHDRAW_PAUSED })
+    }
+    if (window.__wallet.next === 'fee') {
+      window.__wallet.next = 'approve'
+      throw new StepError({
+        kind: 'fee-too-high',
+        feeStroops: '334912345',
+        ceilingStroops: '10000000',
+      })
     }
     if (op.kind === 'withdraw-start') {
       // As the live services refuse it, from the server's balance.
@@ -1032,6 +1080,7 @@ export const emulatedServices: AddMoneyServices = {
   },
   async stopKey(keyId) {
     await pause(150)
+    if (params.has('stop-silent')) return new Promise(() => {})
     if (params.has('stop-fails'))
       throw new StepError({
         kind: 'refused',

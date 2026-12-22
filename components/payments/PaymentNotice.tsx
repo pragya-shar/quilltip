@@ -148,9 +148,6 @@ function look(props: PanelNotice): Look {
           props.audience === 'writer'
             ? NOTICE_COPY.settlementDelayedWriter
             : NOTICE_COPY.settlementDelayedReader,
-        // Only writers hold a voucher they can settle themselves.
-        action: props.audience === 'writer' ? props.action : undefined,
-        defaultLabel: NOTICE_ACTION.settleOwn,
       }
     case 'basket-item-unavailable':
       return {

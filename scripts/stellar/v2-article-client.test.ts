@@ -38,6 +38,7 @@ import {
   type PreparedArticleCall,
 } from '../../lib/stellar/v2/article-calls'
 import { articleId, articleRef } from '../../lib/stellar/v2/ids'
+import { runArticleAction } from '../../lib/stellar/v2/article-actions'
 import {
   articleIdHex,
   articleRefHex,
@@ -51,9 +52,11 @@ import {
 import {
   MAX_RESENDS,
   pollTransaction,
+  readFee,
   sendContractCall,
   type RpcLike,
 } from '../../lib/stellar/v2/tx'
+import { FEE_CEILING_STROOPS } from '../../lib/addMoney/fee'
 import { WalletError } from '../../lib/stellar/v2/wallet-errors'
 
 const CORE = 'CC7Q3HDXQHMSI2WUE6C2KC35TRLPL22T3WEGZ67AB7KK5PDDJHQPZMZY'
@@ -412,6 +415,9 @@ describe('transaction lifecycle', () => {
       simulateError?: string
       simulateEvents?: unknown[]
       poll?: string[]
+      /** The simulated resource fee; the whole fee adds 100 stroops. */
+      resourceFee?: number
+      minResourceFee?: string
     } = {}
   ) {
     const sent: string[] = []
@@ -432,8 +438,11 @@ describe('transaction lifecycle', () => {
               latestLedger: 1,
               _parsed: true,
               events: [],
-              transactionData: new SorobanDataBuilder(),
-              minResourceFee: '0',
+              transactionData:
+                opts.resourceFee === undefined
+                  ? new SorobanDataBuilder()
+                  : new SorobanDataBuilder().setResourceFee(opts.resourceFee),
+              minResourceFee: opts.minResourceFee ?? '0',
               result: { auth: [], retval: xdr.ScVal.scvVoid() },
             }) as unknown as rpc.Api.SimulateTransactionResponse,
       sendTransaction: async (tx) => {
@@ -609,5 +618,194 @@ describe('transaction lifecycle', () => {
         10
       )
     ).toBe('TIMEOUT')
+  })
+
+  describe('a network fee far above normal', () => {
+    /** The whole fee the wallet would show: 100 stroops plus resources. */
+    const whole = (fee: number) => ({ resourceFee: fee - 100 })
+
+    function watched() {
+      const seen = {
+        steps: [] as string[],
+        signed: 0,
+        beforeSign: 0,
+        beforeSend: 0,
+      }
+      return {
+        seen,
+        deps: {
+          sign: async (envelope: string) => {
+            seen.signed += 1
+            return sign(envelope)
+          },
+          sleep: noSleep,
+          onStep: (step: string) => seen.steps.push(step),
+          beforeSign: async () => {
+            seen.beforeSign += 1
+          },
+          beforeSend: async () => {
+            seen.beforeSend += 1
+          },
+        },
+      }
+    }
+
+    it('is 1 XLM, the ceiling the money pages use', () => {
+      expect(FEE_CEILING_STROOPS).toBe(BigInt(10_000_000))
+    })
+
+    it.each([9_999_999, 10_000_000])(
+      'goes on to the wallet at %i stroops',
+      async (fee) => {
+        const { server, sent } = fakeServer([{ status: 'PENDING' }], whole(fee))
+        const { seen, deps } = watched()
+        const out = await sendContractCall({ server, ...deps }, call)
+        expect(out.status).toBe('sent')
+        expect(seen.signed).toBe(1)
+        expect(sent).toHaveLength(1)
+        const tx = TransactionBuilder.fromXDR(
+          sent[0]!,
+          Networks.TESTNET
+        ) as Transaction
+        expect(tx.fee).toBe(String(fee))
+      }
+    )
+
+    it('stops at 10,000,001 stroops before anything reaches the wallet', async () => {
+      const { server, sent } = fakeServer(
+        [{ status: 'PENDING' }],
+        whole(10_000_001)
+      )
+      const { seen, deps } = watched()
+      const out = await sendContractCall({ server, ...deps }, call)
+      expect(out).toEqual({ status: 'fee_too_high', feeStroops: '10000001' })
+      expect(seen).toEqual({
+        steps: ['simulating'],
+        signed: 0,
+        beforeSign: 0,
+        beforeSend: 0,
+      })
+      expect(sent).toEqual([])
+    })
+
+    it('reads the whole fee, not the minimum resource fee', async () => {
+      // Resources alone under the ceiling, the whole fee over it.
+      const over = fakeServer([], {
+        resourceFee: 9_999_950,
+        minResourceFee: '9999950',
+      })
+      expect(
+        await sendContractCall({ server: over.server, sign }, call)
+      ).toEqual({ status: 'fee_too_high', feeStroops: '10000050' })
+      // A minimum above the ceiling with a whole fee under it goes on.
+      const under = fakeServer([{ status: 'PENDING' }], {
+        resourceFee: 9_999_899,
+        minResourceFee: '20000000',
+      })
+      expect(
+        (await sendContractCall({ server: under.server, sign }, call)).status
+      ).toBe('sent')
+    })
+
+    it('goes on at any fee for a call that asks for it', async () => {
+      const { server, sent } = fakeServer(
+        [{ status: 'PENDING' }],
+        whole(335_000_000)
+      )
+      const out = await sendContractCall(
+        { server, sign, sleep: noSleep, feeLimit: 'any' },
+        call
+      )
+      expect(out.status).toBe('sent')
+      expect(sent).toHaveLength(1)
+    })
+
+    it('keeps a failed simulation as it is', async () => {
+      const { server, sent } = fakeServer([], {
+        simulateError: 'HostError: Error(Contract, #19)',
+        simulateEvents: [errorEvent(CORE, 19)],
+        ...whole(335_000_000),
+      })
+      const out = await sendContractCall(
+        { server, sign, contracts: CONTRACTS },
+        call
+      )
+      expect(out).toMatchObject({
+        status: 'simulation_failed',
+        error: { name: 'NoPendingAuthor' },
+      })
+      expect(sent).toEqual([])
+    })
+
+    it.each([
+      ['register', 'turning on tips for this article'],
+      ['author_propose', 'moving this article’s tips'],
+      ['author_accept', 'moving this article’s tips'],
+      ['content_update', 'this request'],
+    ] as const)(
+      'a %s stops before the wallet, says so and closes the record',
+      async (kind, what) => {
+        const ref = articleRef(CONVEX_ID)
+        const { server, sent } = fakeServer([], whole(334_912_345))
+        const asked: string[] = []
+        const failed: unknown[][] = []
+        const phases: string[] = []
+        const result = await runArticleAction({
+          convexArticleId: CONVEX_ID,
+          config: { passphrase: Networks.TESTNET, coreContractId: CORE },
+          server,
+          prepare: async () => ({
+            kind,
+            contractId: CORE,
+            networkPassphrase: Networks.TESTNET,
+            maxTime: 2_000_000_000,
+            signer: SIGNER,
+            articleKey: bytesToHex(articleId(SIGNER, ref)),
+            articleRef: kind === 'register' ? bytesToHex(ref) : null,
+            author: kind === 'register' ? SIGNER : null,
+            contentHash: kind === 'author_accept' ? null : 'ab'.repeat(32),
+            arweaveId: null,
+            splits: [],
+            newAuthor: kind === 'author_propose' ? COAUTHOR : null,
+            liveUntilLedger: kind === 'author_propose' ? 123_456 : null,
+            submissionId: 'sub-1',
+            existing: false,
+          }),
+          connect: async () => SIGNER,
+          sign: async (xdr) => {
+            asked.push(xdr)
+            return sign(xdr)
+          },
+          recordSubmitted: async () => {},
+          recordFailed: async (...args) => {
+            failed.push(args)
+          },
+          onPhase: (phase) => phases.push(phase),
+        })
+        expect(result).toEqual({
+          status: 'failed',
+          stage: 'simulation',
+          code: 'FEE_ABOVE_CEILING',
+          feeStroops: '334912345',
+          message: {
+            title: 'The network fee is far above normal',
+            detail: `The Stellar testnet fee for ${what} is 33.5 XLM right now. Nothing was sent. Try again later.`,
+          },
+        })
+        expect(asked).toEqual([])
+        expect(sent).toEqual([])
+        expect(phases).not.toContain('signing')
+        expect(failed).toEqual([
+          ['sub-1', 'simulation_failed', 'fee_above_ceiling'],
+        ])
+      }
+    )
+
+    it('never reads a fee it cannot read as one under the ceiling', () => {
+      for (const fee of ['', 'abc', '1.5', '-1', ' 100', '1e9', undefined, 100])
+        expect(readFee(fee)).toBeNull()
+      expect(readFee('0')).toBe(BigInt(0))
+      expect(readFee('10000001')).toBe(BigInt(10_000_001))
+    })
   })
 })

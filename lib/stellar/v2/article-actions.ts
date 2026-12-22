@@ -9,10 +9,12 @@
  * submission, so the author can try again at once.
  */
 import { ConvexError } from 'convex/values'
+import { HIGH_FEE_TITLE, highFeeDetail } from '@/lib/payments/highFee'
 import {
   ArticleCallError,
   articleContractCall,
   checkPreparedCall,
+  type ArticleCallKind,
   type PreparedArticleCall,
 } from './article-calls'
 import type { V2ClientConfig } from './config'
@@ -36,6 +38,8 @@ export type ArticleActionResult =
       message: ArticleActionMessage
       /** Server code or contract error name, for tests and copy. */
       code: string | null
+      /** The fee in stroops, when it was far above normal. */
+      feeStroops?: string
     }
 
 export type ArticleActionDeps = {
@@ -59,6 +63,14 @@ export type ArticleActionDeps = {
     detail?: string
   ) => Promise<void>
   onPhase?: (phase: ArticleActionPhase) => void
+}
+
+/** What each call is, in the words for a fee far above normal. */
+const FEE_WHAT: Record<ArticleCallKind, string> = {
+  register: 'turning on tips for this article',
+  author_propose: 'moving this article’s tips',
+  author_accept: 'moving this article’s tips',
+  content_update: 'this request',
 }
 
 const SERVER_COPY: Record<string, ArticleActionMessage> = {
@@ -243,6 +255,23 @@ export async function runArticleAction(
         },
         'simulation_failed',
         outcome.error.name ?? undefined
+      )
+    case 'fee_too_high':
+      // Stopped before the wallet; the record closes, so a later try is
+      // allowed.
+      return fail(
+        {
+          status: 'failed',
+          stage: 'simulation',
+          code: 'FEE_ABOVE_CEILING',
+          feeStroops: outcome.feeStroops,
+          message: {
+            title: HIGH_FEE_TITLE,
+            detail: highFeeDetail(FEE_WHAT[prepared.kind], outcome.feeStroops),
+          },
+        },
+        'simulation_failed',
+        'fee_above_ceiling'
       )
     case 'send_error':
       return fail(

@@ -65,6 +65,8 @@ export type TipRunResult =
       kind: 'stopped'
       prepared: PreparedTip
       view: TxOutcomeView
+      /** The fee in stroops, when it was far above normal (`fee_too_high`). */
+      feeStroops?: string
     }
   /** The local checks refused the prepared values; recorded as refused. */
   | { kind: 'check_failed'; prepared: PreparedTip; message: string }
@@ -212,7 +214,9 @@ export async function runTip(deps: TipRunDeps): Promise<TipRunResult> {
     batch: prepared.items.length > 1,
   })
   if (view.record) await recordFailure(view.record.reason, view.record.detail)
-  return { kind: 'stopped', prepared, view }
+  return outcome.status === 'fee_too_high'
+    ? { kind: 'stopped', prepared, view, feeStroops: outcome.feeStroops }
+    : { kind: 'stopped', prepared, view }
 }
 
 async function stopped(

@@ -14,7 +14,9 @@
  *                       (default 50)
  *
  * `window.__walletTip.next`: approve (default) or decline, the wallet's
- * answer to the one approval it is asked for.
+ * answer to the one approval it is asked for; or fee, a network fee far
+ * above normal (33.5 XLM), which stops the tip before the wallet is asked,
+ * as the live services do (lib/walletTip/live.ts).
  *
  * The server's check of a sent tip is held until the spec verifies it:
  * `localStorage['fixture.walletTip.verified'] = '1'` (kept across a
@@ -26,6 +28,7 @@
 import type { ConvexReactClient } from 'convex/react'
 import type { WalletOption } from '../../../lib/stellar/v2/wallet'
 import { walletConnectProjectId } from '../../../lib/stellar/v2/walletconnect-gate'
+import { highFeeWords } from '../../../lib/payments/highFee'
 import { walletRowsOf } from '../../../lib/walletTip/rows'
 import type {
   PayInput,
@@ -38,7 +41,7 @@ import { SUBMISSION, receiptOf } from './walletTipServer'
 declare global {
   interface Window {
     __walletTip: {
-      next: 'approve' | 'decline'
+      next: 'approve' | 'decline' | 'fee'
       /** Every request the wallet was asked to approve. */
       approvals: number
       connects: number
@@ -135,6 +138,16 @@ const services: WalletTipServices = {
       )
     keep(null)
     input.onPrepared(id, Math.floor(Date.now() / 1000) + 300, Date.now())
+    if (window.__walletTip.next === 'fee') {
+      window.__walletTip.next = 'approve'
+      keep(null, true)
+      return {
+        kind: 'not-sent',
+        submissionId: id,
+        message: highFeeWords('this tip', '334912345'),
+        way: 'leave',
+      }
+    }
     input.onSigning()
     window.__walletTip.approvals++
     await pause(400)

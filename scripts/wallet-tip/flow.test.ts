@@ -311,6 +311,30 @@ describe('walletTipRun', () => {
     expect(readPending(h.store)).toBeNull()
   })
 
+  it('a stop with its own way on keeps that way and keeps nothing', async () => {
+    const h = harness({
+      address: 'GREADER',
+      pay: async (input) => {
+        input.onPrepared('sub-1', MAX_TIME, Date.now())
+        return {
+          kind: 'not-sent',
+          submissionId: 'sub-1',
+          message: 'The fee is far above normal.',
+          way: 'leave',
+        }
+      },
+    })
+    await run(h).start()
+    expect(h.phases).toEqual(['loading', 'preparing', 'not-sent'])
+    expect(h.last()).toEqual({
+      phase: 'not-sent',
+      message: 'The fee is far above normal.',
+      way: 'leave',
+    })
+    expect(h.watched).toEqual([])
+    expect(readPending(h.store)).toBeNull()
+  })
+
   it('keeps the tip before the server is asked, so a lost page cannot lose a signed tip', async () => {
     const store = memoryStore()
     let seenBeforePrepare: PendingWalletTip | null = null

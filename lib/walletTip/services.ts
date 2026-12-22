@@ -5,6 +5,7 @@
  */
 import type { WalletRow } from '@/lib/addMoney/services'
 import type { PendingLine } from './pending'
+import type { WalletTipWay } from './words'
 
 export type { WalletRow }
 
@@ -51,8 +52,16 @@ export type PayResult =
   | { kind: 'cancelled'; submissionId: string | null }
   /** The server refused before anything was signed. */
   | { kind: 'refused'; code: string | null; submissionId: string | null }
-  /** It stopped before it was sent; the reason in the reader's words. */
-  | { kind: 'not-sent'; submissionId: string | null; message: string }
+  /**
+   * It stopped before it was sent; the reason in the reader's words. `way`:
+   * the one way on, when the words alone do not say it.
+   */
+  | {
+      kind: 'not-sent'
+      submissionId: string | null
+      message: string
+      way?: WalletTipWay
+    }
 
 export type PayInput = {
   request: WalletTipRequest

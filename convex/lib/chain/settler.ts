@@ -19,6 +19,9 @@
  * - **One bad voucher cannot sink a batch.** Pre-checks verify every
  *   signature with the shared encoder; simulation failures are bisected down
  *   to the failing voucher, which is marked `REJECTED` for review.
+ * - **No settlement at any price.** Nothing is signed over
+ *   `SETTLE_FEE_PER_PAIR` for each pair, or `SETTLE_FEE_LAST` for one pair
+ *   that cannot wait. A pair over its limit stays in the queue.
  * - **One contract per cycle.** A run settles `TAB_CONTRACT_ID` first and
  *   reports that cycle. Each other listed balance contract then gets a short
  *   cycle of its own, under the same lease and from the same account. A
@@ -135,6 +138,22 @@ export const SETTLE_EXPIRY_MARGIN_SECONDS = 30
 export const MAX_SWEEP_CALLS = 5
 /** Upper bound on simulations in one run (bisection of 32 vouchers). */
 export const MAX_SIMULATIONS = 80
+/**
+ * The most a settlement may cost for each pair in it, in stroops of the whole
+ * envelope: 0.7 XLM, about twice the dearest pair (a writer with nothing left
+ * to withdraw) while Stellar's stored data is at its target size. Above that
+ * size the network raises its price for new entries steeply. A pair over the
+ * limit waits in the queue: its tips stay accepted, and each run asks the
+ * price again.
+ */
+export const SETTLE_FEE_PER_PAIR = BigInt(7_000_000)
+/**
+ * The limit for one pair that cannot wait, settled on its own: 100 XLM. Its
+ * balance is closing or its key is near the end of its window, so waiting
+ * can cost the writer the tip (`cannotWait`). Over this limit nothing is
+ * sent and the run says so (`TAB_SETTLER_TIP_AT_RISK`).
+ */
+export const SETTLE_FEE_LAST = BigInt(1_000_000_000)
 
 /**
  * Limits of the cycle of a contract beside `TAB_CONTRACT_ID`, counted from
@@ -181,6 +200,8 @@ export type SettleCandidate = {
   accountStatus: 'OPEN' | 'CLOSING' | 'CLOSED' | null
   /** Last ledger the contract settles this pair (`valid_until + SETTLE_GRACE`). */
   settleBy: number
+  /** While the balance is closing: the reader can take it out from here on. */
+  unlockLedger?: number
   /** The pair was parked before: it takes a place only after every other pair. */
   parked?: boolean
 }
@@ -198,7 +219,8 @@ export type SettleVoucher = {
 }
 
 export type SimulationOutcome =
-  | { ok: true }
+  /** `fee`: what the whole envelope would cost, in stroops. */
+  | { ok: true; fee: bigint }
   | { ok: false; kind: 'contract' | 'transient'; message: string }
 
 export type PreparedSubmission = {
@@ -234,10 +256,14 @@ export interface SettlementSubmitter {
   /** The address that holds the `settler` role (the `settler` argument). */
   readonly settlerAddress: string
   simulate(vouchers: SettleVoucher[]): Promise<SimulationOutcome>
-  /** Builds and signs; sends nothing. */
+  /**
+   * Builds and signs; sends nothing. Signs nothing that costs more than
+   * `maxFee`: it throws `FeeCeiling`, as the price can rise after `simulate`.
+   */
   prepare(
     vouchers: SettleVoucher[],
-    maxTime: number
+    maxTime: number,
+    maxFee: bigint
   ): Promise<PreparedSubmission>
   /** Sends a prepared submission. Safe to repeat with the same one. */
   send(prepared: PreparedSubmission): Promise<SendOutcome>
@@ -382,6 +408,8 @@ export type RunState = {
   included: bigint | null
   /** The last ledger that the cycle of `TAB_CONTRACT_ID` read. */
   latest: { sequence: number; closeTime: number } | null
+  /** The account's balance as that cycle read it, in stroops, if known. */
+  balance: bigint | null
   /** A withdrawal's envelope holds the account. */
   withdrawing: boolean
   /** Contracts beside `TAB_CONTRACT_ID` with an open settlement. */
@@ -392,6 +420,7 @@ export const newRun = (startedAt = 0): RunState => ({
   startedAt,
   included: null,
   latest: null,
+  balance: null,
   withdrawing: false,
   open: new Set(),
 })
@@ -443,6 +472,8 @@ export type CycleResult = {
   remainingDue: number
   /** Pairs a settlement confirmed in this run paid (in full or in part). */
   settled: number
+  /** Due pairs left in the queue for their price; absent when there is none. */
+  held?: { reason: 'fee_ceiling'; count: number }
   /** The cycles of the other contracts; absent when there is none. */
   extras?: ExtraResult[]
 }
@@ -727,6 +758,13 @@ export class TransientSettlementError extends Error {}
  */
 export class SystemicSettlementError extends TransientSettlementError {}
 
+/** The envelope would cost more than its limit, so nothing was signed. */
+export class FeeCeiling extends Error {
+  constructor(readonly fee: bigint) {
+    super('fee_ceiling')
+  }
+}
+
 /**
  * Failures that one voucher causes by itself, so rejecting it for review is
  * right: an invalid signature (the host's ed25519 check traps), a missing
@@ -739,64 +777,102 @@ export function isVoucherFailure(message: string): boolean {
   )
 }
 
+/** A pair that waits for a lower price, with what it would cost on its own. */
+export type HeldPair<T> = { item: T; fee: bigint }
+
+export type SettleableSet<T> = {
+  /** Together within `SETTLE_FEE_PER_PAIR` for each of them. */
+  good: T[]
+  held: HeldPair<T>[]
+  rejected: Array<{ item: T; message: string }>
+}
+
 /**
- * Splits a failing batch until each failure is isolated. Returns the vouchers
- * that simulate together and the ones that fail on their own.
+ * Splits a failing batch until each failure is isolated, and a batch over the
+ * fee limit until each pair that is over it alone is known. Returns the
+ * vouchers that simulate together, the ones that wait for a lower price, and
+ * the ones that fail on their own.
  */
 export async function bisect<T>(
   items: T[],
   simulate: (items: T[]) => Promise<SimulationOutcome>,
   budget = { left: MAX_SIMULATIONS }
-): Promise<{ good: T[]; rejected: Array<{ item: T; message: string }> }> {
-  if (items.length === 0) return { good: [], rejected: [] }
+): Promise<SettleableSet<T>> {
+  if (items.length === 0) return { good: [], held: [], rejected: [] }
   if (budget.left <= 0) {
     throw new TransientSettlementError('Simulation budget exhausted')
   }
   budget.left--
   const r = await simulate(items)
-  if (r.ok) return { good: items, rejected: [] }
-  if (r.kind === 'transient') throw new TransientSettlementError(r.message)
-  if (items.length === 1) {
-    if (!isVoucherFailure(r.message)) {
-      throw new SystemicSettlementError(r.message)
+  if (r.ok) {
+    if (r.fee <= SETTLE_FEE_PER_PAIR * BigInt(items.length)) {
+      return { good: items, held: [], rejected: [] }
     }
-    return { good: [], rejected: [{ item: items[0]!, message: r.message }] }
+    if (items.length === 1) {
+      return {
+        good: [],
+        held: [{ item: items[0]!, fee: r.fee }],
+        rejected: [],
+      }
+    }
+  } else {
+    if (r.kind === 'transient') throw new TransientSettlementError(r.message)
+    if (items.length === 1) {
+      if (!isVoucherFailure(r.message)) {
+        throw new SystemicSettlementError(r.message)
+      }
+      return {
+        good: [],
+        held: [],
+        rejected: [{ item: items[0]!, message: r.message }],
+      }
+    }
   }
   const mid = Math.ceil(items.length / 2)
   const left = await bisect(items.slice(0, mid), simulate, budget)
   const right = await bisect(items.slice(mid), simulate, budget)
   return {
     good: [...left.good, ...right.good],
+    held: [...left.held, ...right.held],
     rejected: [...left.rejected, ...right.rejected],
   }
 }
 
 /**
  * Bisects, then confirms that the remaining vouchers simulate together. A
- * failing batch longer than `limits.bisected` is cut to that many first.
+ * batch that fails or costs too much is cut first to `bisected` vouchers, or
+ * to the fewer that `budget` can take apart one by one; the others are in
+ * `rest`, and nothing is known of them.
  */
 export async function settleableSet<T>(
   items: T[],
   simulate: (items: T[]) => Promise<SimulationOutcome>,
-  limits: Pick<CycleLimits, 'simulations' | 'bisected'> = OWN_LIMITS
-): Promise<{ good: T[]; rejected: Array<{ item: T; message: string }> }> {
-  const budget = { left: limits.simulations }
+  bisected = MAX_SETTLE_BATCH,
+  budget = { left: MAX_SIMULATIONS }
+): Promise<SettleableSet<T> & { rest: T[] }> {
+  const most = Math.min(bisected, Math.floor((budget.left - 1) / 2))
   let current = items
-  if (items.length > limits.bisected) {
+  if (items.length > most) {
     budget.left--
     const whole = await simulate(items)
-    if (whole.ok) return { good: items, rejected: [] }
-    if (whole.kind === 'transient') {
+    if (whole.ok) {
+      if (whole.fee <= SETTLE_FEE_PER_PAIR * BigInt(items.length)) {
+        return { good: items, held: [], rejected: [], rest: [] }
+      }
+    } else if (whole.kind === 'transient') {
       throw new TransientSettlementError(whole.message)
     }
-    current = items.slice(0, limits.bisected)
+    current = items.slice(0, most)
   }
-  const rejected: Array<{ item: T; message: string }> = []
+  const rest = items.slice(current.length)
+  const held: HeldPair<T>[] = []
+  const rejected: SettleableSet<T>['rejected'] = []
   for (;;) {
     const r = await bisect(current, simulate, budget)
+    held.push(...r.held)
     rejected.push(...r.rejected)
     if (r.rejected.length === 0 || r.good.length === 0) {
-      return { good: r.good, rejected }
+      return { good: r.good, held, rejected, rest }
     }
     // Halves that passed apart may still fail together: check the union.
     current = r.good
@@ -1103,6 +1179,7 @@ async function settleOnce(
 
     // 3. Alerts.
     const balance = await deps.submitter.balance().catch(() => null)
+    run.balance = balance
     if (balance !== null && balance < BALANCE_ALERT_STROOPS) {
       deps.log('TAB_SETTLER_BALANCE_LOW', {
         settler: deps.submitter.settlerAddress,
@@ -1240,6 +1317,53 @@ async function readQueue(
   return selection
 }
 
+/** The most the run pays for one pair that cannot wait: never so much that
+ * the account falls under its alert balance and stops paying for the rest. */
+function lastLimit(balance: bigint | null): bigint {
+  if (balance === null) return SETTLE_FEE_LAST
+  const spare = balance - BALANCE_ALERT_STROOPS
+  return spare < SETTLE_FEE_LAST ? spare : SETTLE_FEE_LAST
+}
+
+/**
+ * Says which due pairs stay in the queue for their price. Nothing of them is
+ * changed: the next run asks the price again. One of them that cannot wait
+ * is over the last limit too, so the writer can lose the tip if the price
+ * stays: that has a line of its own.
+ */
+function reportHeld(
+  deps: CycleDeps,
+  held: HeldPair<SettleCandidate>[],
+  cannotWait: (c: SettleCandidate) => boolean,
+  result: CycleResult
+): void {
+  if (held.length === 0) return
+  const reason = 'fee_ceiling' as const
+  const line = (pairs: HeldPair<SettleCandidate>[], limit: bigint) => {
+    const fees = pairs.map((h) => h.fee)
+    return {
+      reason,
+      count: pairs.length,
+      voucherIds: pairs.map((h) => h.item.voucherId),
+      lowestFee: fees.reduce((a, b) => (b < a ? b : a)).toString(),
+      limit: limit.toString(),
+    }
+  }
+  result.held = { reason, count: (result.held?.count ?? 0) + held.length }
+  deps.log('TAB_SETTLER_FEE_CEILING', line(held, SETTLE_FEE_PER_PAIR))
+  const atRisk = held.filter((h) => cannotWait(h.item))
+  const deadline = ({ item }: HeldPair<SettleCandidate>) =>
+    Math.min(item.settleBy, item.unlockLedger ?? item.settleBy)
+  if (atRisk.length === 0) return
+  deps.log('TAB_SETTLER_TIP_AT_RISK', {
+    ...line(atRisk, lastLimit(deps.run.balance)),
+    amount: atRisk
+      .reduce((sum, h) => sum + BigInt(h.item.unsettledAmount), BigInt(0))
+      .toString(),
+    deadlineLedger: Math.min(...atRisk.map(deadline)),
+  })
+}
+
 /**
  * Steps 3 to 7 on one contract: reads the queue, then settles one batch.
  * `nothing_due` when no pair was left to send.
@@ -1255,55 +1379,75 @@ async function settleDuePairs(
   const { run } = deps
   const selection = await readQueue(deps, latest, now)
 
-  // 4. Due pairs, pre-checked with the shared encoder.
-  const ordered = orderDue(
-    selection.candidates,
-    { ledger: latest.sequence, now },
-    deps.due
-  )
-  const rejections: Array<{ voucherId: string; reason: string }> = []
-  const checked: SettleCandidate[] = []
-  let reached = 0
-  for (const c of ordered) {
-    if (checked.length >= MAX_SETTLE_BATCH) break
-    reached++
-    const reason = precheck(c, deps)
-    if (reason === 'stale') continue
-    if (reason)
-      rejections.push({
-        voucherId: c.voucherId,
-        reason: `precheck:${reason}`,
-      })
-    else checked.push(c)
-  }
-  result.remainingDue = ordered.length - reached
+  const at = { ledger: latest.sequence, now }
+  const ordered = orderDue(selection.candidates, at, deps.due)
+  // Due while settlement is held too: waiting can cost the writer the tip.
+  const cannotWait = (c: SettleCandidate) =>
+    dueReasons(c, at, HOLD_DUE_RULE).length > 0
+  const payable = (h: HeldPair<SettleCandidate>) =>
+    h.fee <= lastLimit(run.balance) && cannotWait(h.item)
 
-  // 5. Simulate, bisecting on failure. A failure no single voucher explains
-  // stops the run without rejecting anything.
-  let simulated: Awaited<ReturnType<typeof settleableSet<SettleCandidate>>>
-  try {
-    simulated = await settleableSet(
-      checked,
-      (items) => deps.submitter.simulate(items.map(toSettleVoucher)),
-      limits
-    )
-  } catch (error) {
-    if (error instanceof SystemicSettlementError) {
-      deps.log('TAB_SETTLER_SIMULATION_FAILED', {
-        message: errorText(error),
-        vouchers: checked.length,
-      })
-      return { ...result, status: 'failed' }
+  const rejections: Array<{ voucherId: string; reason: string }> = []
+  const held: HeldPair<SettleCandidate>[] = []
+  const budget = { left: limits.simulations }
+  let checked: SettleCandidate[] = []
+  let good: SettleCandidate[]
+  let reached = 0
+  let again: boolean
+  do {
+    // 4. Due pairs, pre-checked with the shared encoder.
+    while (checked.length < MAX_SETTLE_BATCH && reached < ordered.length) {
+      const c = ordered[reached++]!
+      const reason = precheck(c, deps)
+      if (reason === 'stale') continue
+      if (reason)
+        rejections.push({
+          voucherId: c.voucherId,
+          reason: `precheck:${reason}`,
+        })
+      else checked.push(c)
     }
-    throw error
-  }
-  const { good, rejected } = simulated
-  for (const r of rejected) {
-    rejections.push({
-      voucherId: r.item.voucherId,
-      reason: `simulation:${r.message}`.slice(0, 500),
-    })
-  }
+
+    // 5. Simulate, bisecting on failure and on a price over the limit. A
+    // failure no single voucher explains stops the run without rejecting
+    // anything.
+    let simulated: Awaited<ReturnType<typeof settleableSet<SettleCandidate>>>
+    try {
+      simulated = await settleableSet(
+        checked,
+        (items) => deps.submitter.simulate(items.map(toSettleVoucher)),
+        limits.bisected,
+        budget
+      )
+    } catch (error) {
+      if (error instanceof SystemicSettlementError) {
+        deps.log('TAB_SETTLER_SIMULATION_FAILED', {
+          message: errorText(error),
+          vouchers: checked.length,
+        })
+        return { ...result, status: 'failed' }
+      }
+      throw error
+    }
+    good = simulated.good
+    held.push(...simulated.held)
+    for (const r of simulated.rejected) {
+      rejections.push({
+        voucherId: r.item.voucherId,
+        reason: `simulation:${r.message}`.slice(0, 500),
+      })
+    }
+    // A batch that waits for its price as a whole does not make the pairs
+    // behind it wait.
+    checked = simulated.rest
+    again =
+      good.length === 0 &&
+      simulated.held.length > 0 &&
+      !held.some(payable) &&
+      (checked.length > 0 || reached < ordered.length) &&
+      budget.left > 2
+  } while (again)
+  result.remainingDue = checked.length + ordered.length - reached
   if (rejections.length) {
     await deps.ledger.reject(rejections)
     deps.log('TAB_SETTLER_REJECTED', {
@@ -1311,6 +1455,21 @@ async function settleDuePairs(
       voucherIds: rejections.map((r) => r.voucherId),
     })
     result.rejected = rejections.length
+  }
+  reportHeld(
+    deps,
+    held.filter((h) => !payable(h)),
+    cannotWait,
+    result
+  )
+  // A dear pair that cannot wait goes first and alone; the next run, at once,
+  // takes the others.
+  const last = held.filter(payable)
+  let maxFee = SETTLE_FEE_PER_PAIR * BigInt(good.length)
+  if (last.length > 0) {
+    result.remainingDue += good.length + last.length - 1
+    good = [last[0]!.item]
+    maxFee = lastLimit(run.balance)
   }
   if (good.length === 0) return { ...result, status: 'nothing_due' }
 
@@ -1330,7 +1489,11 @@ async function settleDuePairs(
   let prepared: PreparedSubmission
   let sent: SendOutcome
   try {
-    prepared = await deps.submitter.prepare(good.map(toSettleVoucher), maxTime)
+    prepared = await deps.submitter.prepare(
+      good.map(toSettleVoucher),
+      maxTime,
+      maxFee
+    )
     await deps.ledger.recordPrepared(settlementId, prepared)
     sent = await deps.submitter.send(prepared)
   } catch (error) {
@@ -1340,6 +1503,21 @@ async function settleDuePairs(
         status: 'FAILED',
         reason: 'not_sent',
       })
+    }
+    // The price rose after the simulation: nothing was signed, and they wait.
+    if (error instanceof FeeCeiling) {
+      await deps.ledger.finish(settlementId, {
+        status: 'FAILED',
+        reason: error.message,
+      })
+      const { fee } = error
+      reportHeld(
+        deps,
+        good.map((item) => ({ item, fee })),
+        (c) => last.length > 0 && cannotWait(c),
+        result
+      )
+      return { ...result, status: 'nothing_due' }
     }
     throw error
   }

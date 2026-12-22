@@ -96,6 +96,10 @@ export function recordFor(
       }
     case 'not_sent':
       return { reason: 'send_error', detail: 'TRY_AGAIN_LATER' }
+    // Stopped before the wallet: the record closes, so a later try is
+    // allowed.
+    case 'fee_too_high':
+      return { reason: 'simulation_failed', detail: 'fee_above_ceiling' }
   }
 }
 

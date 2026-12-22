@@ -100,6 +100,8 @@ function harness(
     /** A confirmed transaction's return value; a throw when an Error. */
     returned?: unknown
     refuse?: Record<string, { code: string; message: string }>
+    /** The server or the node that gives no answer at all. */
+    silent?: 'server' | 'node'
     /** `balance.session`'s answer, read again as a start is prepared;
      * an open balance of 20 XLM of the reader's own by default. */
     session?: {
@@ -149,6 +151,7 @@ function harness(
       calls.push({ name, args })
       const refusal = o.refuse?.[name]
       if (refusal) throw Object.assign(new Error('refused'), { data: refusal })
+      if (o.silent === 'server') throw new Error('Connection lost')
       return {
         networkPassphrase: PASSPHRASE,
         tabContractId: TAB,
@@ -182,6 +185,7 @@ function harness(
     }),
     assemble: async () => {
       if (o.simulation !== undefined) throw new SimulationRefused(o.simulation)
+      if (o.silent === 'node') throw new TypeError('Failed to fetch')
       return {
         xdr: 'UNSIGNED',
         hash: envelopeHash,
@@ -1266,6 +1270,33 @@ describe('the live services stop and retire keys', () => {
       message: refusalWords('TAB_CHAIN_STATE_UNKNOWN'),
     })
     expect(await h.store.get(h.scope, 4)).not.toBeNull()
+  })
+
+  // The sheet says why a key is not recorded yet, and whether it is still
+  // on, from these: an answer that refuses is not the same as none.
+  it('tells a refusal of a turn off from no answer', async () => {
+    const failure = async (o: Parameters<typeof harness>[0], stop = false) => {
+      const { services } = harness(o)
+      const error = await (
+        stop
+          ? services.stopKey(4, READER)
+          : services.prepare({ kind: 'turn-off', keyId: 4 }, READER)
+      ).catch((e) => e)
+      return (error as StepError).failure
+    }
+    expect(await failure({ silent: 'node' })).toMatchObject({ unreached: true })
+    expect(await failure({ silent: 'server' }, true)).toMatchObject({
+      unreached: true,
+    })
+    expect(await failure({ simulation: 'refused' })).toEqual({
+      kind: 'refused',
+      message: 'Stellar testnet would refuse this request.',
+    })
+    const high = (FEE_CEILING_STROOPS + BigInt(1)).toString()
+    expect(await failure({ fee: high })).toMatchObject({
+      kind: 'fee-too-high',
+      feeStroops: high,
+    })
   })
 
   it('keeps the key, and says the reader changed, when the server has another wallet', async () => {

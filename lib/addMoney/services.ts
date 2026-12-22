@@ -186,6 +186,8 @@ export type StepFailure =
       /** Another request of the reader's may still go through, and add
        * money: the ending then speaks of this one only. */
       otherRequest?: true
+      /** No answer came: nobody refused it. */
+      unreached?: true
     }
   /** Another tab holds the reader's quick tips setup until `until` (device
    * ms); Try again opens after it. */

@@ -7,6 +7,7 @@
  * the fee rule the Publish sheet shows around it. No React here.
  */
 import { SUPPORT_PATH } from '@/lib/navigation/supportPath'
+import { HIGH_FEE_TITLE, highFeeDetail } from '@/lib/payments/highFee'
 import type { ConvexReactClient } from 'convex/react'
 import { WRITER_SHARE } from './writerShare'
 
@@ -58,15 +59,6 @@ export function stellarNetworkName(
   return 'Stellar testnet'
 }
 
-/**
- * The most this step lets the network ask as a fee, in stroops: 1 XLM. A
- * registration writes the article's record and its rent; on Stellar
- * testnet such a call costs a few hundredths of an XLM. The ceiling leaves
- * room for many times that, and bounds what a misbehaving network server
- * could otherwise ask (up to the whole balance) before the wallet is asked.
- */
-export const FEE_CEILING_STROOPS = 10_000_000
-
 const STROOPS_PER_XLM = 10_000_000
 
 /** A fee in stroops as XLM, as the writer reads it ("0.0123 XLM"). */
@@ -76,13 +68,20 @@ export function formatXlm(stroops: string | number): string {
   return `${fixed} XLM`
 }
 
-/** The refusal when the fee is past the ceiling (nothing was signed). */
-export function feeRefusal(stroops: string): RegistrarResult {
+/**
+ * The refusal when the fee is past the ceiling (`FEE_CEILING_STROOPS` in
+ * lib/addMoney/fee.ts): nothing was signed or sent. `what` is the step:
+ * "turning on tips for this article", "moving this article’s tips".
+ */
+export function feeRefusal(
+  stroops: string,
+  what: string
+): Extract<RegistrarResult, { status: 'failed' }> {
   return {
     status: 'failed',
     code: 'FEE_ABOVE_CEILING',
-    title: 'The network asked for too high a fee',
-    detail: `It asked for ${formatXlm(stroops)}; this step allows up to ${formatXlm(FEE_CEILING_STROOPS)}. Nothing was signed.`,
+    title: HIGH_FEE_TITLE,
+    detail: highFeeDetail(what, stroops, stellarNetworkName()),
   }
 }
 
