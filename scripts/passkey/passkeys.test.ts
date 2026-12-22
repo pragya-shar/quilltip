@@ -3,6 +3,10 @@
  * Passkey accounts and sign-in (convex/passkeys.ts, the `passkey` provider in
  * convex/auth.ts), with real Convex Auth and a software authenticator.
  */
+import {
+  bindingIsCurrent,
+  insertSessionBinding,
+} from '../../convex/lib/liveSession'
 import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -3711,4 +3715,294 @@ describe('a passkey account is made signed out only', () => {
     expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
     expect((await rowOf(t, who.userId))?.userId).toBe(who.userId)
   })
+})
+
+describe('sessions established by a verified passkey', () => {
+  const bindingFor = (t: T, id: string) =>
+    t.run((ctx) =>
+      ctx.db
+        .query('passkeySessionBindings')
+        .withIndex('by_session', (q) =>
+          q.eq('sessionId', id as Id<'authSessions'>)
+        )
+        .unique()
+    )
+
+  it('keeps registration consent out of a second fresh session for the same user', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    const second = await t.run((ctx) =>
+      ctx.db.insert('authSessions', {
+        userId: first.userId,
+        expirationTime: original.expiresAt,
+      })
+    )
+    const now = Date.now()
+    const deployRow = (sessionId: Id<'authSessions'>) =>
+      t.query(internal.practiceStore.firstGrantDeployRow, {
+        userId: first.userId,
+        sessionId,
+        passphrase: PASSPHRASE,
+        now,
+      })
+    expect(await deployRow(original.sessionId)).toBe(original.parentId)
+    expect(await bindingFor(t, second)).toBeNull()
+    expect(await deployRow(second)).toBeNull()
+    expect(await deployRow(original.sessionId)).toBe(original.parentId)
+  })
+
+  it('refuses a second binding for the same session', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    const {
+      sessionId,
+      userId,
+      parentId,
+      credentialId,
+      generation,
+      verifiedAt,
+      expiresAt,
+    } = original
+    await expect(
+      t.run((ctx) =>
+        insertSessionBinding(ctx, {
+          sessionId,
+          userId,
+          parentId,
+          credentialId,
+          generation,
+          verifiedAt,
+          expiresAt,
+        })
+      )
+    ).rejects.toThrow('SIGN_IN_AGAIN')
+    expect(await bindingFor(t, first.sessionId)).toEqual(original)
+  })
+
+  it('does not bind an account with two original passkey rows', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const other = await createAccount(t)
+    const row = (await rowOf(t, other.userId))!
+    await t.run((ctx) => ctx.db.patch(row._id, { userId: first.userId }))
+    const { run } = await signInWith(t, first.credential)
+    expect(await errorCode(run())).toBe('PASSKEY_NOT_RECOGNIZED')
+  })
+
+  it('reserves a first grant with the session returned by passkey sign-in', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const { run } = await signInWith(t, first.credential)
+    const result = (await run()) as { tokens: { token: string } }
+    const { userId, sessionId } = subject(result.tokens.token)
+    const now = Date.now()
+    await t.run((ctx) =>
+      ctx.db.insert('xlmPriceCache', {
+        priceUsd: 1,
+        source: 'test',
+        fetchedAt: now,
+      })
+    )
+    const budget = '50000000000'
+    const reservation = await t.mutation(internal.practiceStore.reserve, {
+      userId,
+      sessionId: sessionId as Id<'authSessions'>,
+      kind: 'session',
+      cents: 500,
+      marginPct: 0,
+      minGrantStroops: '10000000',
+      devicePublicKey: 'ab'.repeat(32),
+      passphrase: PASSPHRASE,
+      tabContractId: StrKey.encodeContract(Buffer.alloc(32, 7)),
+      chainEpoch: 'testnet-epoch',
+      dailyBudgetStroops: budget,
+      totalBudgetStroops: budget,
+      readerDailyStroops: budget,
+      readerTotalStroops: budget,
+      dailyFeeBudgetStroops: budget,
+      keyDays: 7,
+      now,
+    })
+    if (!('grantId' in reservation)) throw new Error('Expected a first grant')
+    expect(await t.run((ctx) => ctx.db.get(reservation.grantId))).toMatchObject(
+      {
+        userId: first.userId,
+        sessionId,
+        credentialId: first.credential.id,
+        status: 'pending',
+      }
+    )
+  })
+
+  it('binds at registration and replaces only the calling browser on sign-in', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const original = (await bindingFor(t, first.sessionId))!
+    expect(original.credentialId).toBe(first.credential.id)
+    expect(original.generation).toBe(0)
+    expect(original.expiresAt).toBe(
+      (await t.run((ctx) => ctx.db.get(original.sessionId)))!.expirationTime
+    )
+    const other = await createAccount(t)
+    const { begun, response } = await signInWith(t, first.credential)
+    const browser = t.withIdentity({
+      subject: `${first.userId}|${first.sessionId}`,
+    })
+    const result = await browser.action(api.auth.signIn, {
+      provider: 'passkey',
+      params: {
+        flow: 'signIn',
+        challengeId: begun.challengeId,
+        response: JSON.stringify(response),
+      },
+    })
+    const { tokens } = result as {
+      tokens: { token: string; refreshToken: string }
+    }
+    const next = subject(tokens.token)
+    expect(next.sessionId).not.toBe(first.sessionId)
+    const binding = (await bindingFor(t, next.sessionId))!
+    expect(binding.credentialId).toBe(first.credential.id)
+    await t.run(async (ctx) => {
+      expect(await ctx.db.get(original.sessionId)).toBeNull()
+      expect(
+        await ctx.db
+          .query('authRefreshTokens')
+          .withIndex('sessionId', (q) => q.eq('sessionId', original.sessionId))
+          .collect()
+      ).toHaveLength(0)
+      expect(
+        await ctx.db.get(other.sessionId as Id<'authSessions'>)
+      ).toBeTruthy()
+      expect(
+        await ctx.db.query('passkeySessionIssuances').collect()
+      ).toHaveLength(0)
+    })
+    const refreshed = await t.action(api.auth.signIn, {
+      refreshToken: tokens.refreshToken,
+    })
+    expect(
+      subject((refreshed as { tokens: { token: string } }).tokens.token)
+    ).toEqual(next)
+    expect(await bindingFor(t, next.sessionId)).toEqual(binding)
+    await t
+      .withIdentity({ subject: `${next.userId}|${next.sessionId}` })
+      .action(api.auth.signOut, {})
+    expect(await t.run((ctx) => bindingIsCurrent(ctx, binding))).toBe(false)
+  })
+
+  it('keeps concurrent browser bindings independent and refuses refresh after generation changes', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const attempts = await Promise.all([
+      signInWith(t, made.credential, { counter: 0 }),
+      signInWith(t, made.credential, { counter: 0 }),
+    ])
+    const sessions = await Promise.all(
+      attempts.map(async ({ run }) => {
+        const { tokens } = (await run()) as {
+          tokens: { token: string; refreshToken: string }
+        }
+        return { ...subject(tokens.token), refreshToken: tokens.refreshToken }
+      })
+    )
+    expect(new Set(sessions.map((s) => s.sessionId)).size).toBe(2)
+    for (const session of sessions) {
+      const binding = await bindingFor(t, session.sessionId)
+      expect(binding?.userId).toBe(made.userId)
+      expect(binding?.credentialId).toBe(made.credential.id)
+    }
+    const row = (await rowOf(t, made.userId))!
+    await t.run((ctx) => ctx.db.patch(row._id, { convertedGeneration: 1 }))
+    await expect(
+      t.action(api.auth.signIn, { refreshToken: sessions[0]!.refreshToken })
+    ).rejects.toThrow(/SIGN_IN_AGAIN/)
+  })
+
+  it('caps issuance at one minute and keeps the minted session through hourly cleanup', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = (await rowOf(t, made.userId))!
+    const now = Date.now() + 1000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const issued = await t.mutation(internal.passkeys.recordSignIn, {
+        rowId: row._id,
+        counter: row.counter + 1,
+        backedUp: true,
+        nonce: 'fresh-assertion',
+        origin: ORIGIN,
+        rpId: RP,
+        expiresAt: now + 120_000,
+      })
+      const binding = (await bindingFor(t, issued.sessionId))!
+      expect(binding.verifiedAt).toBe(now)
+      expect(binding.expiresAt).toBeGreaterThan(now + 3_600_000)
+      const permit = () =>
+        t.run((ctx) => ctx.db.query('passkeySessionIssuances').unique())
+      expect(await permit()).toMatchObject({
+        sessionId: issued.sessionId,
+        bindingId: binding._id,
+        expiresAt: now + 60_000,
+      })
+      const minted = await t.mutation(internal.auth.store, {
+        args: { type: 'signIn', ...issued, generateTokens: true },
+      })
+      expect(minted).toMatchObject({
+        sessionId: issued.sessionId,
+        tokens: { token: expect.any(String), refreshToken: expect.any(String) },
+      })
+      expect(await permit()).toBeNull()
+      clock.mockReturnValue(now + 3_600_000)
+      await t.mutation(internal.passkeys.pruneSessionBindings, {})
+      expect(await bindingFor(t, issued.sessionId)).toEqual(binding)
+      expect(await t.run((ctx) => bindingIsCurrent(ctx, binding))).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it.each(['expired', 'retired', 'deleted', 'consumed'])(
+    'refuses an %s issuance at mint',
+    async (reason) => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = (await rowOf(t, made.userId))!
+      const issued = await t.mutation(internal.passkeys.recordSignIn, {
+        rowId: row._id,
+        counter: row.counter + 1,
+        backedUp: true,
+        nonce: 'new-assertion',
+        origin: ORIGIN,
+        rpId: RP,
+        expiresAt: Date.now() + 60000,
+      })
+      const mint = () =>
+        t.mutation(internal.auth.store, {
+          args: { type: 'signIn', ...issued, generateTokens: true },
+        })
+      if (reason === 'consumed') await mint()
+      else
+        await t.run(async (ctx) => {
+          if (reason === 'deleted') await ctx.db.delete(issued.sessionId)
+          if (reason === 'retired')
+            await ctx.db.patch(row._id, { convertedGeneration: 1 })
+          if (reason === 'expired') {
+            const permit = await ctx.db
+              .query('passkeySessionIssuances')
+              .unique()
+            await ctx.db.patch(permit!._id, { expiresAt: Date.now() - 1 })
+          }
+        })
+      await expect(mint()).rejects.toThrow(/SIGN_IN_AGAIN/)
+      if (reason === 'expired') {
+        await t.mutation(internal.passkeys.pruneSessionBindings, {})
+        expect(await bindingFor(t, issued.sessionId)).toBeNull()
+        expect(await t.run((ctx) => ctx.db.get(issued.sessionId))).toBeNull()
+        await expect(mint()).rejects.toThrow(/SIGN_IN_AGAIN/)
+      }
+    }
+  )
 })
