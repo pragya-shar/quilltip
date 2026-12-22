@@ -114,6 +114,19 @@ describe('held through a sign-in', () => {
     expect(drawn()).toEqual(nothing)
     expect(told).toHaveBeenCalled()
   })
+
+  it('a hold that ends late never ends the next one', () => {
+    const first = hold('reader-a')
+    paymentsStore.setSession(A2)
+    first()
+    // The balance is here and the rest is not: the first one still waits
+    // when the next press holds what it sees.
+    paymentsStore.set({ owner: A2, balance: view('second balance') })
+    hold('reader-a')
+    paymentsStore.setSession('reader-a|session-3')
+    vi.advanceTimersByTime(HOLD_LIMIT_MS)
+    expect(drawn().balance).toEqual(view('second balance'))
+  })
 })
 
 describe('never for anyone else', () => {
