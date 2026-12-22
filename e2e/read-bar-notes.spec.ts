@@ -790,3 +790,134 @@ for (const text of [100, 200])
       await expect(page.locator('dialog[open]')).toHaveCount(1)
       expect(new URL(page.url()).pathname).toBe(ARTICLE_PATH)
     })
+
+for (const text of [100, 200])
+  test(`with no account, at ${text}% text: a second tap in the place of Keep reading, or on a link under it, stays on the article; after a moment the links work`, async ({
+    page,
+  }) => {
+    const { x, y, width, height } = await stoppedWithNoAccount(page, text)
+    const links = [
+      dock(page).getByRole('link', { name: 'I have an account' }),
+      dock(page).getByRole('link', { name: 'Terms' }),
+    ]
+    await standStill(page)
+    await page.touchscreen.tap(x + width / 2, y + height / 2)
+    await expect(note(page)).toHaveCount(0)
+    // Anywhere in that place, then on each link where it is on the screen.
+    for (const across of [0.15, 0.5, 0.85])
+      for (const down of [0.2, 0.5, 0.8])
+        await page.touchscreen.tap(x + width * across, y + height * down)
+    const at = async (link: Locator) => {
+      const box = (await link.boundingBox())!
+      return [box.x + box.width / 2, box.y + box.height / 2] as const
+    }
+    for (const link of links)
+      if ((await at(link))[1] < page.viewportSize()!.height)
+        await page.touchscreen.tap(...(await at(link)))
+    await onTheArticle(page)
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS)
+    await page.clock.resume()
+    await tap(page, links[1]!)
+    await expect(page).toHaveURL(/\/terms$/)
+  })
+
+// At 200% text the end has the bar to itself, with Keep reading (above).
+test('an earlier tip’s end: a press on the button that read “Checking this tip” sends nothing for a moment, then one tip', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await onA(page, { width: 390, height: 664, text: 100 })
+  await open(page, '&recent=pending')
+  const checking = inBar(page, /^Checking this tip/)
+  const { x, y, width, height } = await stillBox(page, checking)
+  await standStill(page)
+  await earlierTipEnds(page, 'failed')
+  await expect(checking).toHaveCount(0)
+  await page.touchscreen.tap(x + width / 2, y + height / 2)
+  await tipButton(page).focus()
+  await page.keyboard.press('Enter')
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS - 300)
+  await page.keyboard.press('Enter')
+  expect(await asked(page)).toBe(0)
+  await page.clock.resume()
+  await page.waitForTimeout(400)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => asked(page)).toBe(1)
+})
+
+test('an earlier tip’s end that leaves less to spend: the amount falls, and the button takes no press for a moment', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await onA(page, { width: 390, height: 664, text: 100 })
+  await open(page, '&recent=pending')
+  const checking = inBar(page, /^Checking this tip/)
+  const { x, y, width, height } = await stillBox(page, checking)
+  await standStill(page)
+  await page.evaluate(() =>
+    (
+      window as unknown as { __leavesToSpend: (cents: number) => void }
+    ).__leavesToSpend(50)
+  )
+  await expect(checking).toHaveCount(0)
+  await expect(tipButton(page)).toHaveAccessibleName(/\$0\.10$/)
+  await page.touchscreen.tap(x + width / 2, y + height / 2)
+  await tipButton(page).focus()
+  await page.keyboard.press('Enter')
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS - 300)
+  await page.keyboard.press('Enter')
+  expect(await asked(page)).toBe(0)
+  await page.clock.resume()
+  await page.waitForTimeout(400)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => asked(page)).toBe(1)
+})
+
+test('money lands and the amount on the button rises by itself: it takes no press for a moment, then one tip', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await onA(page, { width: 390, height: 664, text: 100 })
+  await open(page, '')
+  const leaves = (cents: number) =>
+    page.evaluate(
+      (cents) =>
+        (
+          window as unknown as { __leavesToSpend: (cents: number) => void }
+        ).__leavesToSpend(cents),
+      cents
+    )
+  await leaves(50)
+  await expect(tipButton(page)).toHaveAccessibleName(/\$0\.10$/)
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS)
+  const { x, y, width, height } = await stillBox(page, tipButton(page))
+  await standStill(page)
+  await leaves(150)
+  await expect(tipButton(page)).toHaveAccessibleName(/\$1$/)
+  await page.touchscreen.tap(x + width / 2, y + height / 2)
+  await tipButton(page).focus()
+  await page.keyboard.press('Enter')
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS - 300)
+  await page.keyboard.press('Enter')
+  expect(await asked(page)).toBe(0)
+  await page.clock.resume()
+  await page.waitForTimeout(400)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => asked(page)).toBe(1)
+})
+
+test('an earlier tip being checked: another amount can be tipped at once', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await onA(page, { width: 390, height: 664, text: 100 })
+  await open(page, '&recent=pending')
+  await expect(inBar(page, /^Checking this tip/)).toBeVisible()
+  await standStill(page)
+  await tap(page, dock(page).locator('label').filter({ hasText: '$2' }))
+  await expect(tipButton(page)).toHaveAccessibleName(/\$2$/)
+  await tipButton(page).focus()
+  await page.keyboard.press('Enter')
+  await page.clock.runFor(300)
+  await expect.poll(() => asked(page)).toBe(1)
+})

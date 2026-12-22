@@ -418,6 +418,247 @@ describe('a tip button that turns on', () => {
       expect(back.tip).toHaveBeenCalledTimes(1)
     })
 
+  // A tip for the same choice, made before: the button reads as that tip.
+  const held = (tip: TipController, face: 'checking' | 'sent') => ({
+    ...live(tip),
+    heldChoice: { face, said: null },
+  })
+  for (const face of ['checking', 'sent'] as const)
+    it(`by itself, after it read as an earlier tip (${face}): a press within the hold sends nothing, one press after it sends one tip`, () => {
+      render({ live: held(controller({ target }), face) })
+      expect(tipButton().getAttribute('aria-disabled')).toBe('true')
+      act(() => vi.advanceTimersByTime(2000))
+      const back = controller({ target })
+      render({ live: live(back) })
+      act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+      act(() => tipButton().click())
+      expect(back.tip).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(1))
+      act(() => tipButton().click())
+      expect(back.tip).toHaveBeenCalledTimes(1)
+    })
+
+  it('by itself, after its own tip was being checked: a press within the hold asks nothing', () => {
+    const state = (code: string) => ({ ...ORDINARY, code })
+    render({ live: live(controller({ target, state: state('UNKNOWN') })) })
+    expect(tipButton().textContent).toContain('Checking this tip')
+    const back = controller({ target, state: ORDINARY })
+    render({ live: live(back) })
+    act(() => tipButton().click())
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+    act(() => tipButton().click())
+    expect(back.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
+    act(() => tipButton().click())
+    expect(back.tip).toHaveBeenCalledTimes(1)
+  })
+
+  // The engine's own phase, after a press here got no answer in time.
+  for (const [end, state] of [
+    ['it was refused', ORDINARY],
+    [
+      'it was found',
+      {
+        phase: 'found',
+        receipt: { amount: money(100), writerName: 'Tomás', targetLabel: null },
+      },
+    ],
+  ] as const)
+    it(`by itself, after its own tip had no answer in time and ${end}: a press within the hold sends nothing, one press after it sends one tip`, () => {
+      const late = { phase: 'checking', requestId: 'own', amount: money(100) }
+      render({
+        live: live(controller({ target, state: late as never })),
+      })
+      expect(tipButton().textContent).toContain('Checking this tip')
+      act(() => vi.advanceTimersByTime(2000))
+      const back = controller({ target, state: state as never })
+      render({ live: live(back) })
+      expect(tipButton().getAttribute('aria-disabled')).toBeNull()
+      act(() => tipButton().click())
+      act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+      act(() => tipButton().click())
+      expect(back.tip).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(1))
+      act(() => tipButton().click())
+      expect(back.tip).toHaveBeenCalledTimes(1)
+    })
+
+  it('by the reader’s own choice of another amount: the first press sends a tip', () => {
+    const before = controller({ target })
+    render({ live: held(before, 'checking') })
+    const two = [
+      ...host.querySelectorAll<HTMLInputElement>(
+        '[data-when="held"] input[type="radio"]'
+      ),
+    ].find((radio) => radio.closest('label')?.textContent?.includes('$2'))!
+    act(() => two.click())
+    expect(before.setAmount).toHaveBeenCalledExactlyOnceWith(200)
+    const other = controller({ target, amount: money(200) })
+    render({ live: live(other) })
+    act(() => tipButton().click())
+    expect(other.tip).toHaveBeenCalledTimes(1)
+  })
+
+  // What is left to spend changed: the button states another amount.
+  const holds = (tip: TipController) => {
+    act(() => tipButton().click())
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+    act(() => tipButton().click())
+    expect(tip.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
+    act(() => tipButton().click())
+    expect(tip.tip).toHaveBeenCalledTimes(1)
+  }
+  for (const [how, from, to] of [
+    ['rises, when money lands', 10, 100],
+    ['falls', 100, 10],
+  ] as const)
+    it(`with another amount, which ${how}: a press within the hold sends nothing, one press after it sends one tip`, () => {
+      render({ live: live(controller({ target, amount: money(from) })) })
+      act(() => vi.advanceTimersByTime(2000))
+      const back = controller({ target, amount: money(to) })
+      render({ live: live(back) })
+      holds(back)
+    })
+
+  // A press sends the present amount there too.
+  const FOUND = {
+    phase: 'found',
+    receipt: { amount: money(100), writerName: 'Tomás', targetLabel: null },
+  }
+  for (const [where, state] of [
+    ['on Try again', ORDINARY],
+    ['over a found receipt', FOUND],
+  ] as const) {
+    const show = (cents: number) => {
+      const tip = controller({
+        target,
+        state: state as never,
+        amount: money(cents),
+      })
+      render({ live: live(tip) })
+      return tip
+    }
+    for (const [from, to] of [
+      [10, 100],
+      [100, 10],
+    ] as const)
+      it(`${where}, from ${from} to ${to} cents: the same`, () => {
+        show(from)
+        act(() => vi.advanceTimersByTime(2000))
+        holds(show(to))
+      })
+
+    it(`${where}, with the same amount: the first press sends a tip`, () => {
+      show(100)
+      act(() => vi.advanceTimersByTime(2000))
+      const same = show(100)
+      act(() => tipButton().click())
+      expect(same.tip).toHaveBeenCalledTimes(1)
+    })
+  }
+
+  it('with a smaller amount, after the reader’s own tip left less to spend: the same', () => {
+    render({ live: live(controller({ target })) })
+    for (const phase of ['sending', 'sent'] as const) {
+      const state = { phase, requestId: 'own', amount: money(100) }
+      render({
+        live: live(controller({ target, state, amount: money(10) })),
+      })
+      act(() => vi.advanceTimersByTime(2000))
+    }
+    const next = controller({ target, amount: money(10) })
+    render({ live: live(next) })
+    holds(next)
+  })
+
+  it('with an amount the reader picked before, back by itself: the same', () => {
+    const before = controller({ target, amount: money(100) })
+    render({ live: live(before) })
+    const two = [
+      ...host.querySelectorAll<HTMLInputElement>(
+        '[data-when="held"] input[type="radio"]'
+      ),
+    ].find((radio) => radio.closest('label')?.textContent?.includes('$2'))!
+    act(() => two.click())
+    for (const cents of [200, 100])
+      render({ live: live(controller({ target, amount: money(cents) })) })
+    act(() => vi.advanceTimersByTime(2000))
+    const again = controller({ target, amount: money(200) })
+    render({ live: live(again) })
+    holds(again)
+  })
+
+  /** A page just drawn: the button states the server's $1. */
+  const firstPaint = () => {
+    act(() => root.unmount())
+    root = createRoot(host)
+    render({ live: null })
+    expect(tipButton().textContent).toContain('$1')
+  }
+  it('with the layer’s own amount, not the one of the first paint: the same', () => {
+    firstPaint()
+    const ready = controller({ target, amount: money(200) })
+    render({ live: live(ready) })
+    holds(ready)
+  })
+
+  /** A line chosen before the layer is here: the layer comes with the
+   * article's controller, then the line's. */
+  const lineFirst = (cents: number) => {
+    firstPaint()
+    render({ chosen: LINE })
+    act(() => vi.advanceTimersByTime(2000))
+    render({ live: live(controller({ target, amount: money(cents) })) })
+    const line = controller({
+      target: lineTarget(LINE),
+      amount: money(cents),
+    })
+    render({ live: live(line) })
+    return line
+  }
+  it('with the layer’s own amount, for a line chosen before the layer is here: the same', () => {
+    holds(lineFirst(10))
+  })
+
+  it('with the amount of the first paint, for a line chosen before the layer is here: the first press sends a tip', () => {
+    const line = lineFirst(100)
+    act(() => tipButton().click())
+    expect(line.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('with the amount of the first paint, when the layer is here: the first press sends a tip', () => {
+    firstPaint()
+    const ready = controller({ target })
+    render({ live: live(ready) })
+    act(() => tipButton().click())
+    expect(ready.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('on another line, with another amount: the first press sends a tip', () => {
+    const before = live(controller({ target }))
+    render({ live: before })
+    render({ chosen: LINE, live: before })
+    const line = controller({
+      target: lineTarget(LINE),
+      amount: money(200),
+    })
+    render({ live: live(line) })
+    act(() => tipButton().click())
+    expect(line.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('by the reader’s own choice of a line, known a moment later: the first press sends a tip', () => {
+    const before = held(controller({ target }), 'checking')
+    render({ live: before })
+    // The line is on the bar before the controller follows it.
+    render({ chosen: LINE, live: before })
+    const line = controller({ target: lineTarget(LINE) })
+    render({ live: live(line) })
+    act(() => tipButton().click())
+    expect(line.tip).toHaveBeenCalledTimes(1)
+  })
+
   it('on from the first draw: the first press sends a tip', () => {
     const ready = controller({ target })
     render({ live: live(ready) })

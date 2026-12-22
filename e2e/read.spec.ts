@@ -837,7 +837,7 @@ for (const recent of ['pending', 'refreshable']) {
   })
 }
 
-test('an earlier tip for the same choice that failed: the usual button at once, the bar says it did not complete, and a press is a new tip', async ({
+test('an earlier tip for the same choice that failed: the usual button at once, the bar says it did not complete, and a press a moment later is a new tip', async ({
   page,
 }) => {
   await open(page, '&recent=pending')
@@ -853,6 +853,7 @@ test('an earlier tip for the same choice that failed: the usual button at once, 
   await expect(end).toHaveText('Your earlier tip did not complete.')
   await expect(dock).not.toContainText('Sent')
   await expect(dock).not.toContainText('charged')
+  await tipTakesAPress(page)
   await press(page, tipButton(page))
   await expect(receiptIn(page).getByRole('heading')).toHaveText(
     'Sent $1 to Tomás Reyes'
@@ -3536,8 +3537,13 @@ test('by keyboard: the arrows move between sentences, Enter chooses, Escape lets
   test.skip(touch(page), 'Keyboard on the desktop projects')
   await open(page)
   await page.locator('#read-body').focus()
-  await page.keyboard.press('ArrowDown')
   const cursor = page.locator('mark.qt-read__cursor')
+  // The code that reads the keys comes after the page: a key before it only
+  // scrolls.
+  await expect(async () => {
+    await page.keyboard.press('ArrowDown')
+    await expect(cursor).toBeVisible({ timeout: 1000 })
+  }).toPass()
   await expect(cursor).toHaveText(LINES.opening)
   await page.keyboard.press('ArrowDown')
   await expect(cursor).toHaveText(LINES.green)
@@ -5395,7 +5401,9 @@ test('a press before the money layer sends only the amount its button stated', a
   await expect(page.locator('.qt-read__dock .qt-read__said')).toHaveText(
     'Nothing was sent. Tap to tip again.'
   )
-  await page.waitForTimeout(500)
+  // The second tap of a double tap was for $0.10 too: it sends nothing.
+  await press(page, missed)
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
   expect((await server(page)).requests).toBe(0)
   // A press now states $1 and sends $1.
   await press(page, missed)
