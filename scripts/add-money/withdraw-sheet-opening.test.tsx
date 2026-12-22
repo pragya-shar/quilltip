@@ -38,16 +38,23 @@ const step = () =>
   host.querySelector<HTMLElement>('[data-sheet="balance-withdraw"]')?.dataset
     .step
 
-/** The reader's session: while it is ended, every read answers with none. */
+/** What the balance reads instead of the reader's own: with no session it
+ * reads as none; an account with another wallet has a balance of its own. */
+const INSTEAD = {
+  none: { userId: null, address: null, status: 'none' },
+  other: {
+    userId: 'another-reader',
+    address: 'GOTHER' + 'X'.repeat(46) + 'WXYZ',
+    status: 'open',
+  },
+} as const
 const session = {
-  ended: false,
+  reads: 'own' as 'own' | keyof typeof INSTEAD,
   listeners: new Set<() => void>(),
-  set(ended: boolean) {
-    this.ended = ended
+  set(reads: 'own' | keyof typeof INSTEAD) {
+    this.reads = reads
     this.listeners.forEach((l) => l())
   },
-  end: () => session.set(true),
-  resume: () => session.set(false),
 }
 
 /** Opens the sheet at `at`, 20 ms after a press, up to its review. The
@@ -62,20 +69,20 @@ async function open(props: BalanceWithdrawProps, at: number) {
   const { createElement, useSyncExternalStore } = react
   const { emulatedServices } =
     await import('../../e2e/fixtures/add-money/emulated')
-  session.ended = false
+  session.reads = 'own'
   const services: AddMoneyServices = {
     ...emulatedServices,
     useReading() {
       const reading = emulatedServices.useReading()
-      const ended = useSyncExternalStore(
+      const reads = useSyncExternalStore(
         (changed) => {
           session.listeners.add(changed)
           return () => session.listeners.delete(changed)
         },
-        () => session.ended
+        () => session.reads
       )
-      return ended && reading
-        ? { ...reading, userId: null, address: null, status: 'none' }
+      return reading && reads !== 'own'
+        ? { ...reading, ...INSTEAD[reads] }
         : reading
     },
   }
@@ -145,7 +152,7 @@ describe('the withdraw sheet', () => {
 })
 
 describe('a session that ends while a withdrawal is followed', () => {
-  it('is not a balance read back: Withdrawn waits for the same reader', async () => {
+  it('is not a balance read back, nor is another wallet’s balance: Withdrawn waits for the same one', async () => {
     await open(undefined, 30_000)
     const until = (test: () => void) =>
       vi.waitFor(
@@ -162,19 +169,19 @@ describe('a session that ends while a withdrawal is followed', () => {
     const confirmed = 'Stellar testnet confirmed it.'
     await until(() => expect(host.textContent).toContain(confirmed))
     const note = () => sessionStorage.getItem('quilltip-balance-withdraw-sent')
-    expect(note()).not.toBeNull()
+    const sent = note()
+    expect(sent).not.toBeNull()
 
-    // As the live services read a balance with no session.
-    await act(async () => session.end())
-    await act(async () => {
-      await new Promise((done) => setTimeout(done, 100))
-    })
-    expect(step()).toBe('sending')
-    expect(host.textContent).not.toContain('Withdrawn.')
-    expect(note()).not.toBeNull()
+    for (const reads of ['none', 'other', 'own'] as const) {
+      await act(async () => session.set(reads))
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 100))
+      })
+      expect(step(), reads).toBe('sending')
+      expect(host.textContent, reads).not.toContain('Withdrawn.')
+      expect(note(), reads).toBe(sent)
+    }
 
-    await act(async () => session.resume())
-    expect(step()).toBe('sending')
     await act(async () => window.__chain.release())
     await until(() => expect(host.textContent).toContain('Withdrawn.'))
     expect(note()).toBeNull()
