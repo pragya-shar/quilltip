@@ -30,7 +30,9 @@ import type {
   EarningsView,
   Money,
 } from '../../../lib/pocket/types'
+import type { OtherKeys } from '../../../lib/payments/types'
 import type { RefillAsk } from '../../../lib/pocket/practiceRefill'
+import type { StopKeys } from '../../../lib/pocket/stopOthers'
 import { practiceAgainSession, practiceView } from './practiceSessions'
 import {
   SCENARIOS,
@@ -89,6 +91,12 @@ import { holdReceipts } from './convex-react'
 //               `refillAsks` holds the offer each ask was for; `setOffer()`
 //               is the server's next offer (null: none). Absent: the ask is
 //               there and the server offers none, as for most readers.
+//   ?others=    other devices (keys 3 and 5) can tip from the balance too,
+//               and a press that turns them off is answered so: `ok`,
+//               `slow` (no answer until `answerStop()`), `none` (no answer
+//               came), `refused` (key 5 is not turned off). `stopAsks` holds
+//               the keys each press named; `setOthers()` is the next list
+//               the balance shows (null: not read yet).
 //   ?page=fails the balance's own code does not load (./pageChunk)
 //   ?passkey    the account is a passkey account (no wallet can fund it);
 //               ?passkey=loading: the account kind has not answered yet;
@@ -457,7 +465,61 @@ const balanceAfterRefill = () =>
     }
   )
 let refillBalance = balanceAfterRefill()
-function useFixtureBalance() {
+
+// The reader's other devices (`?others=`): the fixture's server. What it
+// stops leaves the list a moment later, after this browser read its keys
+// again, as in the app.
+const others = params.get('others')
+const otherDevices = (keyIds: number[]): OtherKeys => ({
+  readerAddress: 'CREADER',
+  keyIds,
+})
+let otherKeys: OtherKeys | null = others ? otherDevices([3, 5]) : null
+const othersListeners = new Set<() => void>()
+const setOthers = (keyIds: number[] | null) => {
+  otherKeys = keyIds && otherDevices(keyIds)
+  othersListeners.forEach((listener) => listener())
+}
+const subscribeOthers = (listener: () => void) => {
+  othersListeners.add(listener)
+  return () => void othersListeners.delete(listener)
+}
+let answerHeldStop: (() => void) | null = null
+let readAgain: ReturnType<typeof setTimeout>[] = []
+const stopAsks: (readonly number[])[] = []
+const stopKeys: StopKeys = async ({ keyIds }) => {
+  stopAsks.push(keyIds)
+  if (others === 'slow')
+    await new Promise<void>((resolve) => (answerHeldStop = resolve))
+  else await new Promise((resolve) => setTimeout(resolve, 150))
+  if (others === 'none') return { stopped: [], why: 'no-answer' }
+  const stopped =
+    others === 'refused' ? keyIds.filter((id) => id !== 5) : keyIds
+  const left = (otherKeys?.keyIds ?? []).filter((id) => !stopped.includes(id))
+  readAgain = [
+    setTimeout(() => setOthers(null), 100),
+    setTimeout(() => setOthers(left), 200),
+  ]
+  return { stopped, why: others === 'refused' ? 'refused' : null }
+}
+Object.assign(window, {
+  stopAsks,
+  answerStop: () => answerHeldStop?.(),
+  // From here the test alone says what the balance lists.
+  setOthers: (keyIds: number[] | null) => {
+    readAgain.forEach(clearTimeout)
+    setOthers(keyIds)
+  },
+})
+/** The balance with the other devices the server lists. */
+function useWithOthers(balance: BalanceView): BalanceView {
+  const keys = useSyncExternalStore(subscribeOthers, () => otherKeys)
+  return useMemo(
+    () => (keys ? { ...balance, otherKeys: keys } : balance),
+    [balance, keys]
+  )
+}
+function useFixtureMoney() {
   const chain = useSyncExternalStore(subscribeChain, readingNow)
   const again = useSyncExternalStore(subscribeRefill, () => refillBalance)
   if (startsOpen) return chainView(chain, NOW) ?? afterClosing.none
@@ -465,6 +527,7 @@ function useFixtureBalance() {
   if (!followsChain || chain.status === 'closing') return views.balance
   return afterClosing[chain.status]
 }
+const useFixtureBalance = () => useWithOthers(useFixtureMoney())
 const source: PocketSource = {
   useWired: () => !params.has('unwired'),
   format: { money: exactCents, token: tokenAmount },
@@ -496,6 +559,7 @@ const source: PocketSource = {
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
   usePracticeAsk: () => refillAsk,
+  useStopKeys: () => stopKeys,
   // The emulated reader's own note, as the live source reads the account's.
   useSentStart: (balance) =>
     useSentStart(

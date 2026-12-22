@@ -965,6 +965,23 @@ export function PaymentsEngine() {
   const practiceKeyHere =
     practiceDeadline !== null && Date.now() < practiceDeadline
   const practiceKeyId = practiceKeyHere ? reading?.practiceKeyId : undefined
+  // The other devices' live keys, only from a reading of the keys the server
+  // lists now: beside an older one, a key this browser has just made would
+  // look like another device's.
+  const otherIds =
+    readingState?.devicesKey === devicesKey
+      ? (reading?.otherKeyIds?.join(',') ?? null)
+      : null
+  const otherKeys = useMemo(
+    () =>
+      otherIds === null || !address
+        ? undefined
+        : {
+            readerAddress: address,
+            keyIds: otherIds === '' ? [] : otherIds.split(',').map(Number),
+          },
+    [otherIds, address]
+  )
   const balance = useMemo(
     () =>
       balanceViewOf({
@@ -982,6 +999,7 @@ export function PaymentsEngine() {
         pricePausedUntil: pausedUntil,
         practiceKeyHere,
         practiceKeyId,
+        otherKeys,
       }),
     [
       isLoading,
@@ -992,6 +1010,7 @@ export function PaymentsEngine() {
       reading,
       practiceKeyHere,
       practiceKeyId,
+      otherKeys,
       online,
       now,
       asOf,

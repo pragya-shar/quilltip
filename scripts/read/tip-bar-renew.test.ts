@@ -354,27 +354,33 @@ describe('the set-up button of a passkey account whose practice money covers the
     })
   })
 
-  it('a new phone (no key here at all): the same one press, one key request, one tip', async () => {
-    const tip = controller()
-    render({ live: live(tip, { ...RENEWING, deviceKind: 'none' }) })
-    await flush()
-    await press(/^Tip this line \$1$/)
-    await answerKey({ ok: true })
-    render({
-      live: live(
-        { ...tip, unavailable: null },
-        {
-          ...RENEWING,
-          deviceKind: 'ready',
-        }
-      ),
-    })
-    await flush()
-    expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
-      asks: 1,
-      tips: [[{ pressPriceUsd: PRESS_USD }]],
-    })
-  })
+  it.each([
+    ['a new phone (no key here at all)', 'none'],
+    ['every key of the balance turned off, from any device', 'revoked'],
+  ] as const)(
+    '%s: the same one press, one key request, one tip',
+    async (_, deviceKind) => {
+      const tip = controller()
+      render({ live: live(tip, { ...RENEWING, deviceKind }) })
+      await flush()
+      await press(/^Tip this line \$1$/)
+      await answerKey({ ok: true })
+      render({
+        live: live(
+          { ...tip, unavailable: null },
+          {
+            ...RENEWING,
+            deviceKind: 'ready',
+          }
+        ),
+      })
+      await flush()
+      expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
+        asks: 1,
+        tips: [[{ pressPriceUsd: PRESS_USD }]],
+      })
+    }
+  )
 
   it('a price that moves while the key is asked for: the tip goes with the price of the press, never the new one', async () => {
     // The signer then judges the signature against the press price, and
@@ -509,25 +515,31 @@ describe('the set-up button of a passkey account whose practice money covers the
     }).toEqual({ usable: true, asks: 2, tips: 0, sheets: [] })
   })
 
-  it('past the renewal window: the first-tip sheet asks to confirm it is you, and no tip is sent', async () => {
-    const tip = controller()
-    render({ live: live(tip) })
-    await flush()
-    await press(/^Tip this line/)
-    await answerKey({ ok: false, reason: 'sign-in-again' })
-    expect({
-      sheets: opened.map((o) => ({
-        id: o.id,
-        refused: (o.props as { refused?: string }).refused,
-      })),
-      tips: vi.mocked(tip.tip).mock.calls.length,
-      usable: Boolean(button(/^Tip this line \$1$/)),
-    }).toEqual({
-      sheets: [{ id: FIRST_TIP_SHEET, refused: 'sign-in-again' }],
-      tips: 0,
-      usable: true,
-    })
-  })
+  it.each([
+    ['past the renewal window', 'expired'],
+    ['turned off, and no sign-in here of a moment ago', 'revoked'],
+  ] as const)(
+    '%s: the first-tip sheet asks to confirm it is you, and no tip is sent',
+    async (_, deviceKind) => {
+      const tip = controller()
+      render({ live: live(tip, { ...RENEWING, deviceKind }) })
+      await flush()
+      await press(/^Tip this line/)
+      await answerKey({ ok: false, reason: 'sign-in-again' })
+      expect({
+        sheets: opened.map((o) => ({
+          id: o.id,
+          refused: (o.props as { refused?: string }).refused,
+        })),
+        tips: vi.mocked(tip.tip).mock.calls.length,
+        usable: Boolean(button(/^Tip this line \$1$/)),
+      }).toEqual({
+        sheets: [{ id: FIRST_TIP_SHEET, refused: 'sign-in-again' }],
+        tips: 0,
+        usable: true,
+      })
+    }
+  )
 
   it('a press made before the money layer loaded is taken by the key step, never the set-up', async () => {
     render({ live: null })

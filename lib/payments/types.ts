@@ -165,6 +165,14 @@ export type TipPhase =
   | { phase: 'offline'; amount: Money }
   | { phase: 'needs-funds'; amount: Money; available: Money | null }
 
+/** The keys of a balance that can still tip, or renew with no passkey, and are
+ * not this browser's, with the reader they belong to: key ids start again
+ * for each balance. */
+export type OtherKeys = {
+  readerAddress: string
+  keyIds: readonly number[]
+}
+
 export type BalanceView = {
   /** `unavailable`: payments could not load or answer; reading is unaffected. */
   status:
@@ -196,6 +204,10 @@ export type BalanceView = {
   /** Why this browser cannot hold a key for tipping, when it cannot:
    * no lock across tabs, or no storage. Null otherwise. */
   deviceCause?: 'no-lock' | 'no-storage' | null
+  /** The other devices that can still tip from an open balance (none: an
+   * empty list). Absent while this browser's own keys are not read, so its
+   * own key is never taken for another device's. */
+  otherKeys?: OtherKeys
   /** Set while this device would refuse to sign at the session's price
    * (lib/payments/signBounds.ts `pricePausedUntil`): the Unix ms when the
    * remembered price's day ends, or Infinity when no end is known here (an
