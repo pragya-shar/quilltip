@@ -259,9 +259,17 @@ async function animationsDone(target: Locator) {
     }
   })
 }
-/** The receipt has risen, and the page has made its room. */
+/**
+ * The receipt has risen, and the page has made its room. Its place is read,
+ * not only its animation: on a busy machine WebKit calls the rise finished
+ * a moment before it draws its end, and until then a control in it still
+ * has its place under the screen.
+ */
 async function receiptAtRest(page: Page) {
   await animationsDone(receiptIn(page))
+  await expect
+    .poll(() => receiptOffFoot(page), { intervals: [50] })
+    .toBeLessThan(1)
   await settled(page)
 }
 /** How far the receipt's foot is from the bar's, in px. */
