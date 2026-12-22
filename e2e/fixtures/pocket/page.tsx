@@ -18,6 +18,7 @@ import {
   type MoneyActPhase,
   type PocketSource,
 } from '../../../lib/pocket/source'
+import { useBalance } from '../../../hooks/payments/useBalance'
 import { useSayThanks, useThanks } from '../../../hooks/payments/useThanks'
 import { useSupporterNumber } from '../../../hooks/payments/useSupporterNumber'
 import { money } from '../../../lib/payments/money'
@@ -33,7 +34,12 @@ import type {
 import type { OtherKeys } from '../../../lib/payments/types'
 import type { RefillAsk } from '../../../lib/pocket/practiceRefill'
 import type { StopKeys } from '../../../lib/pocket/stopOthers'
-import { practiceAgainSession, practiceView } from './practiceSessions'
+import { setUpNewKey, withNewKey } from '../newKey'
+import {
+  newPhoneView,
+  practiceAgainSession,
+  practiceView,
+} from './practiceSessions'
 import {
   SCENARIOS,
   elsewhereTip,
@@ -91,6 +97,10 @@ import { holdReceipts } from './convex-react'
 //               `refillAsks` holds the offer each ask was for; `setOffer()`
 //               is the server's next offer (null: none). Absent: the ask is
 //               there and the server offers none, as for most readers.
+//   ?new-key    with ?refill=: this phone holds no practice key, so the
+//               offer comes with a new one and the press may open the
+//               passkey's prompt first (../newKey, with its own switches).
+//               The balance is then the app's own reading of its money store.
 //   ?others=    other devices (keys 3 and 5) can tip from the balance too,
 //               and a press that turns them off is answered so: `ok`,
 //               `slow` (no answer until `answerStop()`), `none` (no answer
@@ -410,6 +420,7 @@ const refillListeners = new Set<() => void>()
 const showRefill = () => {
   refillBalance = balanceAfterRefill()
   refillListeners.forEach((listener) => listener())
+  newKey?.show()
 }
 const setRefilled = (next: typeof refilled) => {
   refilled = next
@@ -454,17 +465,35 @@ const withPractice = (
   balance.practice
     ? { ...balance, practice: { ...balance.practice, ...over } }
     : balance
-const balanceAfterRefill = () =>
+const spent = name === 'practice-spent'
+const balanceAfterRefill = (signedInUntil: number | null = null) =>
   withPractice(
     refilled === 'landed'
-      ? practiceView(practiceAgainSession(NOW, name === 'practice-spent'), NOW)
-      : views.balance,
+      ? practiceView(practiceAgainSession(NOW, spent), NOW)
+      : withNewKey
+        ? newPhoneView(
+            NOW,
+            spent,
+            refillFor ? { refillFor, signedInUntil } : null
+          )
+        : views.balance,
     {
       ...(refilled === 'waiting' ? { grantWaiting: true } : {}),
-      ...(refillFor ? { refillFor } : {}),
+      ...(refillFor && !withNewKey ? { refillFor } : {}),
     }
   )
 let refillBalance = balanceAfterRefill()
+const newKey =
+  refill && withNewKey
+    ? setUpNewKey({
+        reader: 'person1',
+        figures: (signedInUntil) => ({
+          balance: balanceAfterRefill(signedInUntil),
+        }),
+        give: (offer) => refillAsk({ refillFor: offer }),
+      })
+    : null
+const practiceAsk = newKey ? newKey.asking(refillAsk) : refillAsk
 
 // The reader's other devices (`?others=`): the fixture's server. What it
 // stops leaves the list a moment later, after this browser read its keys
@@ -527,7 +556,8 @@ function useFixtureMoney() {
   if (!followsChain || chain.status === 'closing') return views.balance
   return afterClosing[chain.status]
 }
-const useFixtureBalance = () => useWithOthers(useFixtureMoney())
+const useMoney = newKey ? useBalance : useFixtureMoney
+const useFixtureBalance = () => useWithOthers(useMoney())
 const source: PocketSource = {
   useWired: () => !params.has('unwired'),
   format: { money: exactCents, token: tokenAmount },
@@ -558,7 +588,7 @@ const source: PocketSource = {
   claimServices: withdrawals.claimServices,
   usePasskeyAccount: () =>
     params.get('passkey') === 'loading' ? null : params.has('passkey'),
-  usePracticeAsk: () => refillAsk,
+  usePracticeAsk: () => practiceAsk,
   useStopKeys: () => stopKeys,
   // The emulated reader's own note, as the live source reads the account's.
   useSentStart: (balance) =>

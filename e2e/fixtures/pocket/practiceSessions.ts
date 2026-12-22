@@ -159,6 +159,31 @@ export function practiceAndOwnSession(now: number): NonNullable<SessionRead> {
   })
 }
 
+/** One of the first two readers on a phone with no practice key of its own:
+ * what the server offers it (`refillNew`) comes with a new key. */
+export function newPhoneView(
+  now: number,
+  spent: boolean,
+  refillNew: { refillFor: string; signedInUntil: number | null } | null
+): BalanceView {
+  const s = spent ? practiceSpentSession(now) : practiceSession(now)
+  return balanceViewOf({
+    authLoading: false,
+    signedIn: true,
+    session: {
+      ...s,
+      practice: { ...s.practice, ...(refillNew ? { refillNew } : {}) },
+    },
+    outbox: [],
+    device: 'needs-setup',
+    deviceKind: 'none',
+    online: true,
+    now,
+    asOf: now,
+    practiceKeyMissing: true,
+  })
+}
+
 /** The money layer's view of one of these sessions, on this phone. */
 export function practiceView(
   s: NonNullable<SessionRead>,

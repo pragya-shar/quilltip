@@ -17,6 +17,7 @@ import {
 } from './helpers/wideFont'
 import { PRESS_HOLD_MS, SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { SETTLE_MS } from '../hooks/addMoney/useSettlingPresses'
+import type { NewKeyLog } from './fixtures/newKey'
 import {
   EARNINGS_PAID_IN_XLM,
   EARNINGS_WITHDRAW_LABEL,
@@ -996,6 +997,299 @@ test.describe('every money scenario', () => {
       }
     }
   })
+
+  // The same press on a phone with no practice key of its own: it brings a new
+  // key, which the reader's passkey agrees to. The one press opens the
+  // passkey's prompt first where no sign-in of theirs counts, and then asks.
+  // That sign-in gives the page a new session of the same reader.
+  const NEW_KEY = `${REFILL}&new-key`
+  const NO_ANSWER = 'No answer came. Check your connection and try again.'
+  const newKey = (page: Page) =>
+    page.evaluate(() => {
+      const { prompts, asks } = (window as unknown as { newKey: NewKeyLog })
+        .newKey
+      return { prompts, asks }
+    })
+  const answerNewKey = (
+    page: Page,
+    call: 'answerChallenge' | 'answerPrompt' | 'answerFigures'
+  ) =>
+    page.evaluate((call) => {
+      ;(window as unknown as { newKey: NewKeyLog }).newKey[call]('ok')
+    }, call)
+  /** Every state the amount, the press and its line are drawn in from now
+   * on, in order: the page's own record, so none is missed between looks. */
+  const recordDrawn = (page: Page) =>
+    page.evaluate(() => {
+      const drawn: string[] = []
+      const look = () => {
+        const root = [...document.querySelectorAll('.qt-pocket')].find((el) =>
+          el.checkVisibility()
+        )
+        const text = (selector: string, none: string) =>
+          root?.querySelector(selector)?.textContent?.trim() || none
+        const now = [
+          text('.qt-money__digits', 'no amount'),
+          text('.qt-pocket__refill .qt-button__label', 'no button'),
+          text('.qt-pocket__refill [role="status"]', 'no line'),
+        ].join(' | ')
+        if (drawn.at(-1) !== now) drawn.push(now)
+      }
+      look()
+      new MutationObserver(look).observe(document.body, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      })
+      Object.assign(window, { drawnStates: drawn })
+    })
+  const drawnStates = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { drawnStates: string[] }).drawnStates
+    )
+
+  test('on a phone without its key, one press opens the passkey prompt in its tap and brings the money', async ({
+    page,
+  }) => {
+    await page.goto(`${NEW_KEY}&refill=ok`)
+    const root = page.locator('.qt-pocket:visible')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    await expect(root).toContainText(
+      'Testnet practice money from Quilltip. It has no cash value.'
+    )
+    expect(await newKey(page)).toEqual({ prompts: [], asks: [] })
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    await expect(refillButton(root)).toHaveCount(0)
+    expect(await newKey(page)).toEqual({ prompts: [true], asks: ['offer-1'] })
+    expect(await refillAsks(page)).toEqual(['offer-1'])
+  })
+
+  test('the amount and the busy press stay through the new session of a passkey sign-in', async ({
+    page,
+  }) => {
+    await page.goto(`${NEW_KEY}&refill=slow&figures=slow`)
+    const root = page.locator('.qt-pocket:visible')
+    await expect(refillButton(root)).toBeVisible()
+    await recordDrawn(page)
+    await press(refillButton(root))
+    // The new session is here, and its figures are not.
+    await expect.poll(() => refillAsks(page)).toEqual(['offer-1'])
+    await expect(digits(root, 'Ready to tip')).toHaveText('$0.00')
+    expect(await drawnStates(page)).toEqual([
+      '$0.00 | Get practice money | no line',
+      '$0.00 | Getting practice money | no line',
+    ])
+    await answerNewKey(page, 'answerFigures')
+    await page.evaluate(() =>
+      (window as unknown as { answerRefill(): void }).answerRefill()
+    )
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    await expect(refillButton(root)).toHaveCount(0)
+    // Each part as it changed: never a loading state, never a second press.
+    const drawn = (await drawnStates(page)).map((state) => state.split(' | '))
+    const changes = (part: number) =>
+      drawn
+        .map((state) => state[part])
+        .filter((value, i, all) => value !== all[i - 1])
+    expect(changes(0)).toEqual(['$0.00', '$5.00'])
+    expect(changes(1)).toEqual([
+      'Get practice money',
+      'Getting practice money',
+      'no button',
+    ])
+    expect(await newKey(page)).toEqual({ prompts: [true], asks: ['offer-1'] })
+  })
+
+  test('a passkey prompt that was closed asks for nothing and says nothing, and the next press opens it again', async ({
+    page,
+  }) => {
+    await page.goto(`${NEW_KEY}&refill=ok&prompt=closed-once`)
+    const root = page.locator('.qt-pocket:visible')
+    await refillButton(root).focus()
+    await recordDrawn(page)
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await newKey(page)).prompts).toEqual([true])
+    await expect(refillButton(root)).toBeVisible()
+    await expect(refillButton(root)).toBeFocused()
+    expect(await drawnStates(page)).toEqual([
+      '$0.00 | Get practice money | no line',
+      '$0.00 | Getting practice money | no line',
+      '$0.00 | Get practice money | no line',
+    ])
+    expect((await newKey(page)).asks).toEqual([])
+    await page.keyboard.press('Enter')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await newKey(page)).toEqual({
+      prompts: [true, true],
+      asks: ['offer-1'],
+    })
+  })
+
+  test('a doubled press opens one passkey prompt and asks once', async ({
+    page,
+  }) => {
+    await page.goto(`${NEW_KEY}&refill=ok&prompt=slow`)
+    const root = page.locator('.qt-pocket:visible')
+    await refillButton(root).dblclick()
+    const busy = root.getByRole('button', { name: 'Getting practice money' })
+    await expect(busy).toHaveAttribute('aria-busy', 'true')
+    await press(busy)
+    expect(await newKey(page)).toEqual({ prompts: [true], asks: [] })
+    await answerNewKey(page, 'answerPrompt')
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await newKey(page)).toEqual({ prompts: [true], asks: ['offer-1'] })
+  })
+
+  test('a press made before the prompt can open waits for it inside its tap', async ({
+    page,
+  }) => {
+    await page.goto(`${NEW_KEY}&refill=ok&challenge=slow`)
+    const root = page.locator('.qt-pocket:visible')
+    await expect(refillButton(root)).toBeVisible()
+    await page.evaluate(() =>
+      addEventListener(
+        'click',
+        () =>
+          setTimeout(
+            () =>
+              (
+                window as unknown as { newKey: NewKeyLog }
+              ).newKey.answerChallenge(),
+            50
+          ),
+        { capture: true, once: true }
+      )
+    )
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await newKey(page)).toEqual({ prompts: [true], asks: ['offer-1'] })
+  })
+
+  test('a press whose tap ends before the prompt can open asks for nothing, and the next one opens it', async ({
+    page,
+  }) => {
+    await page.goto(`${NEW_KEY}&refill=ok&challenge=slow`)
+    const root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(
+      root.getByRole('button', { name: 'Getting practice money' })
+    ).toBeVisible()
+    // As long as this browser lets a tap count.
+    await expect(refillButton(root)).toBeVisible({ timeout: 15_000 })
+    await expect(refillSaid(root)).toHaveText('')
+    expect(await newKey(page)).toEqual({ prompts: [], asks: [] })
+    // Late, it opens nothing by itself.
+    await answerNewKey(page, 'answerChallenge')
+    await expect(refillButton(root)).toBeVisible()
+    expect(await newKey(page)).toEqual({ prompts: [], asks: [] })
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await newKey(page)).toEqual({ prompts: [true], asks: ['offer-1'] })
+  })
+
+  test('no prompt opens while the passkey sign-in still counts, and a newer one is asked for only by a press', async ({
+    page,
+  }) => {
+    await page.goto(`${NEW_KEY}&refill=ok&signed-in=now`)
+    let root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await newKey(page)).toEqual({ prompts: [], asks: ['offer-1'] })
+
+    // The server does not agree that it still counts.
+    await page.goto(`${NEW_KEY}&refill=ok&signed-in=stale`)
+    root = page.locator('.qt-pocket:visible')
+    await press(refillButton(root))
+    await expect(refillSaid(root)).toHaveText(
+      'Sign in again to get practice money.'
+    )
+    expect(await newKey(page)).toEqual({ prompts: [], asks: ['offer-1'] })
+    expect(await refillAsks(page)).toEqual([])
+    await press(refillButton(root))
+    await expect(digits(root, 'Ready to tip')).toHaveText('$5.00')
+    expect(await newKey(page)).toEqual({
+      prompts: [true],
+      asks: ['offer-1', 'offer-1'],
+    })
+  })
+
+  test('what fails before the ask is said, with the press still there and nothing asked for', async ({
+    page,
+  }) => {
+    for (const [how, said, prompts] of [
+      ['prompt=lost', NO_ANSWER, [true]],
+      ['challenge=none', NO_ANSWER, []],
+      ['challenge=refused', 'Practice money is not available right now.', []],
+    ] as const) {
+      await page.goto(`${NEW_KEY}&refill=ok&${how}`)
+      const root = page.locator('.qt-pocket:visible')
+      await press(refillButton(root))
+      await expect(refillSaid(root), how).toHaveText(said)
+      await expect(refillButton(root), how).toBeVisible()
+      await expect(digits(root, 'Ready to tip'), how).toHaveText('$0.00')
+      expect(await newKey(page), how).toEqual({ prompts, asks: [] })
+      // A new press is a new try.
+      await press(refillButton(root))
+      await expect
+        .poll(async () => (await newKey(page)).prompts.length, how)
+        .toBe(2 * prompts.length)
+      await expect(refillSaid(root), how).toHaveText(said)
+      expect((await newKey(page)).asks, how).toEqual([])
+    }
+  })
+
+  for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
+    test(`at 200% text in ${font} the press with a passkey prompt and each of its lines stay whole at 320 and 375`, async ({
+      page,
+    }) => {
+      test.skip(
+        !test.info().project.name.endsWith('-390'),
+        'one project per browser'
+      )
+      await page.addInitScript(() => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = '200%'
+        })
+      })
+      const root = page.locator('.qt-pocket:visible')
+      const whole = async (at: string) => {
+        for (const width of [320, 375]) {
+          await page.setViewportSize({ width, height: 844 })
+          await settled(page)
+          expect
+            .soft(await unreadableWords(root), `${at}, ${width}`)
+            .toEqual([])
+          const {
+            scrollWidth,
+            width: room,
+            offenders,
+          } = await horizontalOverflow(page)
+          expect
+            .soft(scrollWidth, `${at}, ${width}: ${offenders}`)
+            .toBeLessThanOrEqual(room)
+        }
+      }
+      for (const how of [
+        'prompt=slow',
+        'prompt=lost',
+        'challenge=refused',
+        'signed-in=stale',
+      ]) {
+        await page.goto(`${NEW_KEY}&refill=ok&${how}`)
+        await setFonts(page)
+        await whole(`${how}, before`)
+        await refillButton(root).focus()
+        await page.keyboard.press('Enter')
+        if (how === 'prompt=slow')
+          await expect(
+            root.getByRole('button', { name: 'Getting practice money' })
+          ).toBeVisible()
+        else await expect(refillSaid(root), how).not.toHaveText('')
+        await whole(`${how}, after`)
+      }
+    })
 
   // Quick tips off on the reader's other devices (`OtherDevices`), where the
   // balance holds practice money: one press, no approval, and one true
