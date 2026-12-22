@@ -1084,13 +1084,25 @@ test.describe('Follow on the receipt', () => {
       ).toHaveCount(0)
     })
 
-  /** The receipt's steps a toast lies over, and the toast past an edge. */
-  const toastCovers = async (page: Page) => {
-    const toast = page.locator('.qt-toast')
-    await expect(toast).toBeVisible()
-    await animationsDone(toast)
-    return page.evaluate(() => {
-      const toast = document.querySelector('.qt-toast')!.getBoundingClientRect()
+  /**
+   * The receipt's steps the next toast lies over, and the toast past an edge.
+   * Asked before the press that raises it, and read in the page once it has
+   * come in: from here the calls can take longer on a slow machine than the
+   * toast stays.
+   */
+  const nextToastCovers = (page: Page) =>
+    page.evaluate(async () => {
+      const frame = () => new Promise(requestAnimationFrame)
+      const shown = () => document.querySelector('.qt-toast')
+      while (!shown()) await frame()
+      for (;;) {
+        const moving = shown()!
+          .getAnimations({ subtree: true })
+          .filter((animation) => animation.playState !== 'finished')
+        if (moving.length === 0) break
+        await Promise.allSettled(moving.map((animation) => animation.finished))
+      }
+      const toast = shown()!.getBoundingClientRect()
       const under = [
         ...document.querySelectorAll('.qt-receipt :is(button, h2)'),
       ].flatMap((step) => {
@@ -1103,7 +1115,6 @@ test.describe('Follow on the receipt', () => {
         ? [...under, 'off the screen']
         : under
     })
-  }
 
   for (const [width, height, scale] of [
     [390, 844, 100],
@@ -1117,8 +1128,11 @@ test.describe('Follow on the receipt', () => {
       await page.setViewportSize({ width, height })
       await textSize(page, scale)
       const card = await receipt(page, '&follow=refused')
-      await press(page, follow(card))
-      expect(await toastCovers(page)).toEqual([])
+      const [covered] = await Promise.all([
+        nextToastCovers(page),
+        press(page, follow(card)),
+      ])
+      expect(covered).toEqual([])
     })
 
   for (const state of ['own', 'unread', 'silent'])
