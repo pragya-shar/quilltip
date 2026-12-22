@@ -4270,6 +4270,12 @@ test('a stale or wrong-article token does nothing', async ({ page }) => {
 const balanceOpen = (page: Page) =>
   page.getByRole('dialog').or(page.locator('aside.qt-pocket-panel:visible'))
 
+/** The money the reader was short of arrives (./fixtures/read/payments.ts). */
+const moneyArrives = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+  )
+
 const mineText = (page: Page) =>
   page.evaluate(() =>
     Array.from(document.querySelectorAll('mark.qt-mark[data-state="mine"]'))
@@ -4291,6 +4297,75 @@ test('not enough balance offers Add money with the need, before any press', asyn
   await press(page, add)
   await expect(balanceOpen(page).first()).toBeVisible()
   expect((await server(page)).requests).toBe(0)
+})
+
+// The amounts' row comes with the money, and takes the bar past half of
+// these views (a phone upright at 200% page zoom): it goes to the
+// article's end there for a reader who had money from the start.
+for (const height of [357, 377])
+  for (const by of ['a touch', 'a key'] as const)
+    test(`at 201x${height}, money that arrives after ${by} on the bar's button leaves the bar where the reader is, until they read on`, async ({
+      page,
+    }) => {
+      test.skip(!touch(page), 'Phone sizes on the touch projects')
+      await page.setViewportSize({ width: 201, height })
+      await open(page, '&pay=no-balance')
+      const dock = page.locator('.qt-read__dock')
+      const add = dock.getByRole('button', { name: 'Add money to tip $1' })
+      await expect(add).toBeVisible()
+      await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+      await page.evaluate(() => window.scrollTo(0, 600))
+      await expect(dock).not.toHaveAttribute('data-in-flow')
+      if (by === 'a key') {
+        await add.focus()
+        await page.keyboard.press('Enter')
+      } else await press(page, add)
+      const sheet = page.getByRole('dialog')
+      await expect(sheet).toBeVisible()
+      await moneyArrives(page)
+      if (by === 'a key') await page.keyboard.press('Escape')
+      else await press(page, sheet.getByRole('button', { name: 'Close' }))
+      await expect(sheet).toHaveCount(0)
+      const tip = tipButton(page)
+      await expect(tip).toHaveAccessibleName('Tip Tomás $1')
+      await settled(page)
+      await expect(tip).toBeInViewport({ ratio: 1 })
+      await expect(dock).not.toHaveAttribute('data-in-flow')
+      if (by === 'a key') {
+        // The bar holds the reader's focus: it goes nowhere until that
+        // leaves.
+        await expect(tip).toBeFocused()
+        await page.evaluate(() => window.scrollBy(0, innerHeight * 2))
+        await settled(page)
+        await expect(tip).toBeInViewport({ ratio: 1 })
+        await page.evaluate(() =>
+          (document.activeElement as HTMLElement).blur()
+        )
+      } else {
+        // A little reading on, then more than a screen of it.
+        await page.evaluate(() => window.scrollBy(0, innerHeight / 2))
+        await settled(page)
+        await expect(tip).toBeInViewport({ ratio: 1 })
+        await page.evaluate(() => window.scrollBy(0, innerHeight))
+      }
+      await expect(dock).toHaveAttribute('data-in-flow', '')
+    })
+
+test('at 201x357, money that arrives with no press on the bar places it as for any reader with money', async ({
+  page,
+}) => {
+  test.skip(!touch(page), 'Phone sizes on the touch projects')
+  await page.setViewportSize({ width: 201, height: 357 })
+  await open(page, '&pay=no-balance')
+  const dock = page.locator('.qt-read__dock')
+  await expect(
+    dock.getByRole('button', { name: 'Add money to tip $1' })
+  ).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+  await expect(dock).not.toHaveAttribute('data-in-flow')
+  await moneyArrives(page)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(dock).toHaveAttribute('data-in-flow', '')
 })
 
 test('with no price known, the dock says so plainly and offers no tip', async ({
