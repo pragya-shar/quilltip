@@ -330,6 +330,14 @@
     padding-block: var(--qt-space-3);
     border-block-end: 1px solid var(--qt-line);
   }
+  /* "Confirm in wallet" on two lines where one is too long for the page. */
+  .qt-quick__device > .qt-button {
+    min-width: 0;
+    padding-inline: min(var(--qt-space-5), 20px);
+  }
+  .qt-quick__device > .qt-button > .qt-button__label {
+    white-space: normal;
+  }
   .qt-quick__device-text {
     flex: 1 1 8rem;
     display: flex;

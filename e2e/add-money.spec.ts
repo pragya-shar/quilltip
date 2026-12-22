@@ -2386,7 +2386,12 @@ for (const [font, wideFont] of FONTS)
       await press(page.getByRole('button', { name: 'Show all' }))
       await expect(other).toContainText('Your wallet has not confirmed')
       await whole(other)
-      expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+      // The list alone: this test page has wide buttons of its own.
+      expect(
+        await page
+          .locator('.qt-quick')
+          .evaluate((el) => el.scrollWidth - el.clientWidth)
+      ).toBeLessThanOrEqual(0)
     })
 
 test('Balance lists five devices, this one first, then Show all', async ({
