@@ -4152,6 +4152,154 @@ for (const [width, height] of [
   })
 }
 
+/** The key check does not answer, so a press on the set-up waits for it. */
+async function holdKeyCheck(page: Page) {
+  await page.addInitScript(() => {
+    crypto.subtle.generateKey = (() =>
+      new Promise(() => {})) as typeof crypto.subtle.generateKey
+  })
+}
+
+for (const [view, width, height] of [
+  ['320 by 568 and 200% text', 320, 568],
+  ['200% page zoom, 195 by 422', 195, 422],
+] as const)
+  for (const [name, query] of [
+    ['Get practice money', `${SPENT_PASSKEY}&refill=slow`],
+    ['Set up to tip $1', '&pay=device'],
+  ] as const)
+    test(`at ${view}, "${name}" keeps its words and the bar its height while it waits, beside a round mark`, async ({
+      page,
+    }) => {
+      test.skip(!touch(page), 'Phone sizes on the touch projects')
+      await page.setViewportSize({ width, height })
+      if (width === 320) await textSize(page, 200)
+      else await pageZoom(page, 2)
+      if (name !== 'Get practice money') await holdKeyCheck(page)
+      await open(page, query)
+      const dock = page.locator('.qt-read__dock')
+      const button = dock.getByRole('button', { name })
+      await expect(button).toBeVisible()
+      const tall = () =>
+        dock.evaluate((node) => (node as HTMLElement).offsetHeight)
+      const lines = () =>
+        button.evaluate((node) => {
+          const range = document.createRange()
+          range.selectNodeContents(node.querySelector('.qt-button__label')!)
+          const tops = [...range.getClientRects()].map((r) => Math.round(r.top))
+          return new Set(tops).size
+        })
+      const before = { tall: await tall(), lines: await lines() }
+      await press(page, button)
+      await expect(button).toHaveAttribute('aria-busy', 'true')
+      expect({ tall: await tall(), lines: await lines() }).toEqual(before)
+      // Its own box, not the one it turns in.
+      const mark = await button.evaluate((node) => {
+        const spinner = node.querySelector<HTMLElement>('.qt-spinner')!
+        const box = node.getBoundingClientRect()
+        const end =
+          box.left + node.clientLeft + spinner.offsetLeft + spinner.offsetWidth
+        const range = document.createRange()
+        range.selectNodeContents(node.querySelector('.qt-button__label')!)
+        const words = [...range.getClientRects()].map((r) => r.left)
+        return {
+          round: spinner.offsetWidth === spinner.offsetHeight,
+          inside: spinner.offsetLeft >= 0,
+          clearOfWords: end <= Math.min(...words),
+        }
+      })
+      expect(mark).toEqual({ round: true, inside: true, clearOfWords: true })
+    })
+
+for (const [way, query] of [
+  ['added', '&pay=no-balance'],
+  ['given', `${SPENT_PASSKEY}&refill=slow`],
+] as const)
+  test(`at 320 by 568 and 200% text, money ${way} from the bar leaves the chosen words above it, with the tip button on the screen`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width: 320, height: 568 })
+    await textSize(page, 200)
+    await open(page, query)
+    const dock = page.locator('.qt-read__dock')
+    // A sentence that fits above the taller bar, near the bar: the page has to
+    // move it up as the bar grows. (One taller than that room shows its start.)
+    const { y } = await pointAt(page, 'peso for', { scroll: false })
+    await page.evaluate((by) => window.scrollBy(0, by), y - 300)
+    await settled(page)
+    await tapLine(page, 'peso for', { scroll: false })
+    // A highlight paints the sentence, so no element is it. The move comes a
+    // moment after the bar grows: the two are read together, until it is done.
+    const wordsAbove = async () => {
+      await settled(page)
+      const room = () =>
+        page.evaluate(() => {
+          const line = 'A peso for the bus.'
+          const walker = document.createTreeWalker(
+            document.getElementById('read-body')!,
+            NodeFilter.SHOW_TEXT
+          )
+          while (walker.nextNode()) {
+            const text = walker.currentNode as Text
+            const at = text.data.indexOf(line)
+            if (at < 0) continue
+            const range = document.createRange()
+            range.setStart(text, at)
+            range.setEnd(text, at + line.length)
+            const { top, bottom } = range.getBoundingClientRect()
+            const bar = document.querySelector('.qt-read__dock')!
+            return {
+              onScreen: top >= 0,
+              aboveBar: bottom <= bar.getBoundingClientRect().top,
+            }
+          }
+          throw new Error('The sentence is not in the body')
+        })
+      await expect.poll(room).toEqual({ onScreen: true, aboveBar: true })
+    }
+    await wordsAbove()
+    if (way === 'added') {
+      const add = dock.getByRole('button', { name: 'Add money to tip $1' })
+      await press(page, add)
+      const sheet = page.getByRole('dialog')
+      await expect(sheet).toBeVisible()
+      await moneyArrives(page)
+      await press(page, sheet.getByRole('button', { name: 'Close' }))
+      await expect(sheet).toHaveCount(0)
+    } else {
+      await expect(refillButton(page)).toBeVisible()
+      await press(page, refillButton(page))
+      await expect(refillButton(page)).toHaveAttribute('aria-busy', 'true')
+      await wordsAbove()
+      await page.evaluate(() =>
+        (window as unknown as { answerRefill: () => void }).answerRefill()
+      )
+    }
+    await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+    await expect(tipButton(page)).toBeInViewport({ ratio: 1 })
+    await expect(dock).not.toHaveAttribute('data-in-flow')
+    await wordsAbove()
+  })
+
+test('at 320 by 568 and 200% text, an offer of practice money that ends does not move the bar', async ({
+  page,
+}) => {
+  test.skip(!touch(page), 'Phone sizes on the touch projects')
+  await page.setViewportSize({ width: 320, height: 568 })
+  await textSize(page, 200)
+  await open(page, `${SPENT_PASSKEY}&refill=ok`)
+  const dock = page.locator('.qt-read__dock')
+  const tall = () => dock.evaluate((node) => (node as HTMLElement).offsetHeight)
+  await expect(refillButton(page)).toBeVisible()
+  const before = await tall()
+  await setOffer(page, null)
+  await expect(refillButton(page)).toHaveCount(0)
+  await expect(refillLine(page)).toBeVisible()
+  // Two lines of words in the place of a button on two lines.
+  expect(Math.abs((await tall()) - before)).toBeLessThanOrEqual(4)
+})
+
 test('while the account kind is not known, nothing flashes and the row keeps its height', async ({
   page,
 }) => {

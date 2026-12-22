@@ -201,6 +201,7 @@ function funds({
     if (state === 'offer' || state === 'asking')
       return (
         <Button
+          className="qt-read__refill"
           variant="primary"
           block
           loading={state === 'asking'}
