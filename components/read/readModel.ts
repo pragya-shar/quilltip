@@ -112,6 +112,8 @@ type PublishedArticle = {
     name?: string | null
     username: string
     avatar?: string | null
+    /** The small copy of the photo, where there is one. */
+    avatarSmall?: string | null
     stellarAddress?: string | null
   }
 }
@@ -161,7 +163,9 @@ export function toReadArticle(
       href: `/${username}`,
       // Under the image rule: this deployment's storage or the site's own
       // image paths; anything else shows initials.
-      avatar: safeImageSrc(article.author.avatar, sources),
+      avatar:
+        safeImageSrc(article.author.avatarSmall, sources) ??
+        safeImageSrc(article.author.avatar, sources),
       payTo: article.author.stellarAddress ?? null,
     },
     readTime:

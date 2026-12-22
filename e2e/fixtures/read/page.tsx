@@ -250,6 +250,7 @@ function writerView() {
         firstName: read.writer.firstName,
         bio: 'Writes about money, families and the things people keep.',
         avatar: null,
+        avatarShown: null,
         href: read.writer.href,
         payTo: read.writer.payTo,
       }}

@@ -76,7 +76,12 @@ export function WriterView({
           actions={<WriterShare href={writer.href} name={writer.name} />}
         />
         <header className="qt-writer__head" aria-labelledby={TITLE_ID}>
-          <Avatar name={writer.name} src={writer.avatar} size={56} decorative />
+          <Avatar
+            name={writer.name}
+            src={writer.avatarShown}
+            size={56}
+            decorative
+          />
           <Heading level={1} variant="display" id={TITLE_ID}>
             <bdi>{writer.name}</bdi>
           </Heading>
