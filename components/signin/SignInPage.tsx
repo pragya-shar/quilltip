@@ -68,14 +68,24 @@ export function SignInPage({
   // A client-side return to /signin (for example Back after a password reset
   // or after an earlier session ended) can arrive with a retired or earlier-
   // bound client while storage is already empty. Reload /signin once so the
-  // reader signs in on the first press with a clean client.
+  // reader signs in on the first press with a clean client, and hide the form
+  // only once that reload has actually started.
   const needsReload =
     typeof window !== 'undefined' &&
     Boolean(convex.retired || convex.bound) &&
     storageEmpty()
+  const [reloadingSignIn, setReloadingSignIn] = useState(false)
   useEffect(() => {
     if (!needsReload) return
-    void import('@/shell/signOut/session').then((m) => m.reloadFreshSignIn())
+    let active = true
+    void import('@/shell/signOut/session')
+      .then((m) => {
+        if (active && m.reloadFreshSignIn()) setReloadingSignIn(true)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
   }, [needsReload])
   // Whether the person was already signed in when the page opened; a
   // sign-in made here hands over to the form's own return.
@@ -103,7 +113,7 @@ export function SignInPage({
   useEffect(() => setSignedOutHere(takeSignedOutThisDevice()), [])
   // While a held token is being checked the form is hidden (CSS reads the
   // shell's session marker), so a signed-in arrival sees no flash of it.
-  const leaving = arrivedSignedIn || needsReload
+  const leaving = arrivedSignedIn || reloadingSignIn
   const state = leaving
     ? 'leaving'
     : phase === 'loading' && !waitedLong
