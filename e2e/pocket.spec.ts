@@ -1255,7 +1255,10 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       'ready&role=writer&withdraw=long&ready=1199484795',
       // Earnings with five places after the point, here and on their way.
       'ready&role=writer&cents=25&on-its-way=24.375',
-      // Before the money layer is connected.
+      // Words where an amount goes: payments, or only the earnings, do not
+      // answer, or the money layer is not connected.
+      'unavailable',
+      'ready&earnings=unavailable',
       'ready&unwired',
       'no-price&unwired',
     ]) {

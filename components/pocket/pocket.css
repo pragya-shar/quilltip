@@ -79,6 +79,10 @@
   .qt-pocket__large {
     display: contents;
   }
+  /* Words in the place of an amount wrap: "Not available right now". */
+  .qt-pocket .qt-money__unavailable {
+    white-space: normal;
+  }
   .qt-pocket .qt-money[data-size='xl'] .qt-money__figure {
     font-size: min(var(--qt-money-xl), 17vw, 100cqi / var(--qt-figure-em, 1));
   }
@@ -177,6 +181,15 @@
   .qt-pocket__line > svg {
     flex-shrink: 0;
     margin-block-start: 0.15em;
+  }
+  /* A notice gives its side padding to its words when they need the room. */
+  .qt-pocket .qt-notice {
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-4));
+  }
+  .qt-pocket .qt-notice__action > .qt-button {
+    max-width: 100%;
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-3));
+    white-space: normal;
   }
   .qt-pocket__line .qt-money,
   .qt-pocket__plain .qt-money,
