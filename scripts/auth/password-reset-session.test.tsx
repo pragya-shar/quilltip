@@ -5,7 +5,13 @@
 // sign-out, so the journey ends with signing in with the new password; a
 // reset that retires a page holding another account signs out all the
 // same; a refused code signs nothing out.
-import { act, createElement, StrictMode, useLayoutEffect } from 'react'
+import {
+  act,
+  createElement,
+  StrictMode,
+  useEffect,
+  useLayoutEffect,
+} from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -87,6 +93,35 @@ const details = {
 }
 
 describe('a password reset', () => {
+  it('keeps a fill after the link is read but before the code form commits', () => {
+    const container = document.createElement('div')
+    const formRoot = createRoot(container)
+    const previous = location.href
+    function LateFill() {
+      // Parent effects run after the child's fragment read, before React
+      // commits the queued step change. Autofill need not fire an input event.
+      useEffect(() => {
+        expect(location.hash).toBe('')
+        expect(container.querySelector('#reset-code')).toBeNull()
+        container.querySelector<HTMLInputElement>('#reset-email')!.value =
+          details.email
+      }, [])
+      return createElement(ResetPassword)
+    }
+    try {
+      history.replaceState(null, '', '/signin/reset#code=12345678')
+      act(() => formRoot.render(createElement(LateFill)))
+      expect(container.querySelector('#reset-code')).not.toBeNull()
+      expect(
+        container.querySelector<HTMLInputElement>('#reset-email')?.value ===
+          details.email
+      ).toBe(true)
+    } finally {
+      act(() => formRoot.unmount())
+      history.replaceState(null, '', previous)
+    }
+  })
+
   it('keeps the email already filled when a reset link opens the code step', () => {
     const container = document.createElement('div')
     const formRoot = createRoot(container)
