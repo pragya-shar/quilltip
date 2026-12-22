@@ -95,9 +95,13 @@ export function SpendableSection({
   const added = (source.useAddedDeposit ?? noDepositAdded)()
   // A deposit Stellar testnet confirmed that the figure does not hold yet:
   // said until the balance read shows it, so the earlier figure is never
-  // the only word after "Added".
+  // the only word after "Added". A first deposit has no balance yet
+  // (`none`): the zero there is an answered one too.
   const addedLine =
-    added && (balance.status === 'ready' || balance.status === 'closing') ? (
+    added &&
+    (balance.status === 'ready' ||
+      balance.status === 'closing' ||
+      balance.status === 'none') ? (
       <p className="qt-pocket__line" role="status">
         <Icon icon={PendingIcon} size={16} />
         <span>{addedDepositWords(source.format.money(added.cents))}</span>
