@@ -80,9 +80,7 @@ describe('the keys on another device', () => {
 
   it('its own key where the browser keeps no notes', async () => {
     const here = await heldKey()
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('no', 'SecurityError')
-    })
+    vi.stubGlobal('localStorage', undefined)
     const devices = [device({ keyId: 1, publicKey: here }), device({})]
     expect(await othersOf(devices)).toEqual([9])
     expect(await othersOf(devices)).toEqual([9])
