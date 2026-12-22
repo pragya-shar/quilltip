@@ -1662,12 +1662,14 @@ const shownWords = (page: Page, mark: boolean) =>
 
 // A pinch of the page leaves part of the layout below what is visible, as
 // a keyboard does; it is no keyboard. The sheet fits what is visible and
-// gets shorter, and its first shown line stays the first shown line: text
-// that showed still shows, also where the pinch is deep enough that the
-// sheet scrolls as one (5 at 402 by 680, 3 at 201 by 357). Zoomed out
-// again, the reader is where they were. Chromium only: Playwright drives
-// no pinch of the page in WebKit. The zoom out sets the page's scale, as a
-// synthesized pinch out does not come back to 1 in Chromium.
+// gets shorter, its surface still reaches the foot of the layout (where
+// Safari's bar floats), and its first shown line stays the first shown
+// line: text that showed still shows, also where the pinch is deep enough
+// that the sheet scrolls as one (5 at 402 by 680, 3 at 201 by 357).
+// Zoomed out again, the reader is where they were. Chromium only:
+// Playwright drives no pinch of the page in WebKit. The zoom out sets the
+// page's scale, as a synthesized pinch out does not come back to 1 in
+// Chromium.
 for (const { width, height, scale, where, deep } of [
   { width: 402, height: 680, scale: 1.4, where: 'end', deep: false },
   { width: 402, height: 680, scale: 5, where: 'end', deep: true },
@@ -1675,7 +1677,7 @@ for (const { width, height, scale, where, deep } of [
   { width: 201, height: 357, scale: 3, where: 'end', deep: true },
   { width: 201, height: 357, scale: 3, where: 'middle', deep: true },
 ] as const)
-  test(`at ${width} by ${height}, a pinch to ${scale} is no keyboard, and a reader at the ${where} of Withdraw your balance keeps the place`, async ({
+  test(`at ${width} by ${height}, in a pinch to ${scale} the sheet reaches the foot of the layout, and a reader at the ${where} of Withdraw your balance keeps the place`, async ({
     page,
   }) => {
     test.skip(
@@ -1710,17 +1712,42 @@ for (const { width, height, scale, where, deep } of [
       gestureSourceType: 'touch',
     })
     await page.waitForTimeout(400)
+    // Just above the foot of the visible area and of the layout, the sheet
+    // shows: the panel, or with the sheet whole the dialog's own fill (a
+    // hit there is the dialog, as on the dimmed page, so its fill is
+    // measured).
     const zoomed = await page.evaluate(() => {
+      const view = window.visualViewport!
       const dialog = document.querySelector<HTMLElement>('dialog[open]')!
+      const panel = dialog.querySelector('.qt-modal__panel')!
+      const layout = document.documentElement.clientHeight
+      const x = view.offsetLeft + view.width / 2
+      const sheetAt = (y: number) =>
+        !!document.elementFromPoint(x, y)?.closest('.qt-modal__panel')
+      const fill = getComputedStyle(dialog, '::after')
+      const box = dialog.getBoundingClientRect()
       return {
-        scale: window.visualViewport!.scale,
-        keyboard: dialog.hasAttribute('data-keyboard'),
-        below: dialog.style.getPropertyValue('--qt-modal-below'),
+        scale: view.scale,
+        layout,
+        visibleFoot: sheetAt(view.offsetTop + view.height - 2),
+        layoutFoot: dialog.hasAttribute('data-whole')
+          ? fill.content !== 'none' &&
+            box.bottom >= layout - 1 &&
+            box.bottom - parseFloat(fill.height) <=
+              panel.getBoundingClientRect().bottom + 1
+          : sheetAt(layout - 2),
+        dialogFoot: Math.round(box.bottom),
       }
     })
     expect(zoomed.scale, 'the page is zoomed in').toBeGreaterThan(1.01)
-    expect(zoomed.keyboard, 'a keyboard, in the pinch').toBe(false)
-    expect(zoomed.below, 'room for a keyboard, in the pinch').toBe('')
+    expect(
+      zoomed.visibleFoot,
+      'the sheet at the foot of the visible area'
+    ).toBe(true)
+    expect(
+      zoomed.layoutFoot,
+      `the sheet at the foot of the layout (${zoomed.layout}; the dialog ends at ${zoomed.dialogFoot})`
+    ).toBe(true)
     expect(
       (await sheetScroll(page)).whole,
       'the sheet scrolls as one, in the pinch'

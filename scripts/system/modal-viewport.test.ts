@@ -406,24 +406,38 @@ describe('a sheet in a page the reader pinch-zoomed', () => {
     }
   }
 
-  it('is not taken for a keyboard, and the reader keeps the scroll', () => {
+  it('fills the layout below what is visible, is no keyboard, and keeps the scroll', () => {
     const { dialog, own, scrolled, setScrolled } = sheet(140)
     setScrolled(30)
     viewAt(97, 486, 1.4)
-    expect(dialog.hasAttribute('data-keyboard')).toBe(false)
-    expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('')
+    // The dialog reaches the foot of the layout, and its surface fills the
+    // 97 px under the visible area (overlay.css).
+    expect(dialog.hasAttribute('data-below')).toBe(true)
+    expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('97px')
     expect(dialog.style.top).toBe('97px')
-    expect(dialog.style.height).toBe('486px')
+    expect(dialog.style.height).toBe('583px')
+    expect(dialog.hasAttribute('data-keyboard')).toBe(false)
     expect(dialog.hasAttribute('data-whole')).toBe(false)
     expect(document.activeElement).toBe(own)
     expect(scrolled()).toBe(30)
+  })
+
+  it('fills what is left below in a pinch, however little, and nothing at scale 1', () => {
+    const { dialog } = sheet(140)
+    viewAt(180, 486, 1.4)
+    expect(dialog.hasAttribute('data-below')).toBe(true)
+    expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('14px')
+    viewAt(0, 666, 1)
+    expect(dialog.hasAttribute('data-below')).toBe(false)
+    expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('')
+    expect(dialog.style.height).toBe('666px')
   })
 
   it('takes the room below the visible area for a keyboard at scale 1, as before', () => {
     const { dialog, scrolled, setScrolled } = sheet(140)
     setScrolled(30)
     viewAt(0, 400, 1)
-    expect(dialog.hasAttribute('data-keyboard')).toBe(true)
+    expect(dialog.hasAttribute('data-below')).toBe(true)
     expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('280px')
     expect(dialog.style.height).toBe('680px')
     expect(scrolled()).toBe(30)
@@ -435,17 +449,41 @@ describe('a sheet in a page the reader pinch-zoomed', () => {
       '<input aria-label="Amount">'
     )
     viewAt(0, 400, 1)
-    expect(dialog.hasAttribute('data-keyboard')).toBe(true)
+    expect(dialog.hasAttribute('data-below')).toBe(true)
     expect(scrolled()).toBe(106)
     setScrolled(0)
-    // Zoomed in above the keyboard: the sheet fits what is visible, and
-    // the field comes back into view in it.
+    // Zoomed in above the keyboard: the sheet fits what is visible, its
+    // surface fills the rest of the layout, and the field comes back into
+    // view in it.
     viewAt(50, 286, 1.4)
-    expect(dialog.hasAttribute('data-keyboard')).toBe(false)
     expect(dialog.style.top).toBe('50px')
-    expect(dialog.style.height).toBe('286px')
+    expect(dialog.style.height).toBe('630px')
+    expect(dialog.style.getPropertyValue('--qt-modal-below')).toBe('344px')
     expect(document.activeElement).toBe(own)
     expect(scrolled()).toBe(106)
+  })
+
+  it('does not make a sheet with a focused text field whole for a pinch, only for a keyboard', () => {
+    // An 80 px field does not fit a 100 px body with room: whole, but only
+    // with the keyboard up.
+    const { dialog } = sheet(
+      140,
+      '<input aria-label="Note"><input aria-label="Amount">'
+    )
+    const [note, amount] = dialog.querySelectorAll<HTMLElement>('input')
+    for (const field of [note!, amount!])
+      Object.defineProperty(field, 'offsetHeight', {
+        configurable: true,
+        get: () => 80,
+      })
+    viewAt(97, 486, 1.4)
+    expect(dialog.hasAttribute('data-whole')).toBe(false)
+    note!.focus()
+    expect(dialog.hasAttribute('data-whole')).toBe(false)
+    viewAt(0, 400, 1)
+    expect(dialog.hasAttribute('data-whole')).toBe(true)
+    amount!.focus()
+    expect(dialog.hasAttribute('data-whole')).toBe(true)
   })
 })
 

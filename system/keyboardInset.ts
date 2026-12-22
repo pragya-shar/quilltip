@@ -40,6 +40,11 @@ export function keyboardInset(
   return room >= UP_FROM_PX ? room : 0
 }
 
+/** Whether the page is pinch-zoomed at `scale`. Pure. */
+export function zoomedIn(scale: number): boolean {
+  return scale > ZOOMED_ABOVE
+}
+
 /** The keyboard's room for the visual viewport at `scale`: none while the
  * page is pinch-zoomed, else keyboardInset. Pure. */
 export function keyboardRoom(
@@ -48,7 +53,7 @@ export function keyboardRoom(
   visibleTop: number,
   visibleHeight: number
 ): number {
-  return scale > ZOOMED_ABOVE
+  return zoomedIn(scale)
     ? 0
     : keyboardInset(layoutHeight, visibleTop, visibleHeight)
 }

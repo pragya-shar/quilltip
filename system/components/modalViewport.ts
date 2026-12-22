@@ -1,5 +1,5 @@
 import { focusDestination } from '../inputModality'
-import { keyboardRoom } from '../keyboardInset'
+import { keyboardRoom, zoomedIn } from '../keyboardInset'
 
 /**
  * A modal <dialog> fitted to the visible area, above the on-screen
@@ -159,6 +159,10 @@ export function fitWhole(
   dialog.removeAttribute('data-whole')
   if (!panel || !body) return
   const field = keyboard ? focusedIn(dialog) : null
+  // The surface under the visible area (overlay.css, `data-below`) hangs
+  // below the panel and counts in its scrollHeight, yet it is no part of
+  // what the panel holds: measured at no height.
+  if (!keyboard) panel.style.setProperty('--qt-modal-below', '0px')
   const whole = keyboard
     ? field !== null &&
       needsWholeArea(body.clientHeight, fieldOf(field).offsetHeight)
@@ -166,6 +170,7 @@ export function fitWhole(
         { content: panel.scrollHeight, room: panel.clientHeight },
         { content: body.scrollHeight, room: body.clientHeight }
       )
+  panel.style.removeProperty('--qt-modal-below')
   if (whole) dialog.setAttribute('data-whole', '')
   if (was && whole) panel.scrollTop = at
   else if (whole && into > 0)
@@ -254,12 +259,13 @@ function scrollerOf(dialog: HTMLDialogElement): HTMLElement | null {
 }
 
 /**
- * Fits `dialog` to the visual viewport until the returned stop runs. With
- * the keyboard up, the dialog still reaches the foot of the layout
+ * Fits `dialog` to the visual viewport until the returned stop runs. Where
+ * the layout goes on below the visible area (the keyboard is up, or the
+ * page is pinch-zoomed), the dialog still reaches the foot of the layout
  * viewport: the part under the visible area becomes its bottom padding
- * (`--qt-modal-below`), where a sheet's surface continues
- * (overlay.css), so the bars iOS floats over the keyboard show the sheet
- * through them, not the page. The panel itself ends at the visible bottom.
+ * (`--qt-modal-below`, `data-below`), where a sheet's surface continues
+ * (overlay.css), so the bars iOS floats at the foot show the sheet through
+ * them, not the page. The panel itself ends at the visible bottom.
  */
 export function fitToViewport(
   dialog: HTMLDialogElement,
@@ -301,6 +307,8 @@ export function fitToViewport(
     const room = part ? part.scrollHeight - part.clientHeight : 0
     if (part && room > 0) share = part.scrollTop / room
   }
+  // Whether the keyboard is up, as the last fit read it.
+  let keyboard = false
   const placeAgain = (turned: boolean) => {
     if (!readerActed && placeOwnFocus(dialog)) return
     const field = focusedIn(dialog)
@@ -318,24 +326,26 @@ export function fitToViewport(
     const from = readScrolled(dialog)
     const top = Math.round(viewport.offsetTop)
     const height = Math.round(viewport.height)
+    const layoutHeight = document.documentElement.clientHeight
+    const room = keyboardRoom(viewport.scale, layoutHeight, top, height)
+    keyboard = room > 0
     // A pinch-zoomed page leaves part of the layout below what is visible
-    // too: that is no keyboard, so the sheet just fits what is visible.
-    const below = keyboardRoom(
-      viewport.scale,
-      document.documentElement.clientHeight,
-      top,
-      height
-    )
+    // too, however little: no keyboard, but the sheet's surface fills it.
+    const below = keyboard
+      ? room
+      : zoomedIn(viewport.scale)
+        ? Math.max(0, Math.round(layoutHeight - (top + height)))
+        : 0
     dialog.style.top = `${top}px`
     dialog.style.height = `${height + below}px`
     if (below) {
       dialog.style.setProperty('--qt-modal-below', `${below}px`)
-      dialog.setAttribute('data-keyboard', '')
+      dialog.setAttribute('data-below', '')
     } else {
       dialog.style.removeProperty('--qt-modal-below')
-      dialog.removeAttribute('data-keyboard')
+      dialog.removeAttribute('data-below')
     }
-    fitWhole(dialog, below > 0, from)
+    fitWhole(dialog, keyboard, from)
     const width = document.documentElement.clientWidth
     const turned = width !== layoutWidth
     layoutWidth = width
@@ -353,7 +363,7 @@ export function fitToViewport(
     // The title takes focus from placeOwnFocus; that is not the reader.
     if (!(event.target as Element).matches('[data-modal-title]'))
       readerActed = true
-    fitWhole(dialog, dialog.hasAttribute('data-keyboard'))
+    fitWhole(dialog, keyboard)
     place()
     keepShare()
   }
