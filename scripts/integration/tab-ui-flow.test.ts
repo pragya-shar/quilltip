@@ -43,6 +43,7 @@ import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx, MutationCtx } from '../../convex/_generated/server'
 import { createRpcClient, type RpcFetch } from '../../convex/lib/chain/rpc'
+import { fundingAppliedOf } from '../../convex/lib/chain/fundingApplied'
 import { runSettlementCycle } from '../../convex/lib/chain/settler'
 import { localKeySubmitter } from '../../convex/lib/chain/settlementSubmitter'
 import { convexSettlementLedger } from '../../convex/tabSettler'
@@ -195,6 +196,146 @@ beforeEach(async () => {
     })
   }
 }, 900_000)
+
+// These are generated client calls against the local contract. The reader
+// pays the network fee here. No passkey, sponsor or operator is involved.
+describe('checked funding against the local Tab and indexer', () => {
+  it.each([false, true])(
+    'indexes one receipt per add, session first = %s',
+    async (sessionFirst) => {
+      const firstLedger = await h.latestLedger()
+      convexEnv()
+      const t = convexTest(schema, modules)
+      const address = reader.publicKey()
+      const user = await run(t, (ctx) =>
+        ctx.db.insert('users', {
+          username: 'reader',
+          email: 'reader@example.test',
+          stellarAddress: address,
+          stellarAddressVerifiedAt: Date.now(),
+          stellarAddressVerifiedNetwork: TESTNET,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      )
+      const asReader = t.withIdentity({ subject: `${user}|s` })
+      const wallet = await h.balance(address)
+      const held = await h.balance(tabId)
+      const client = view(reader)
+      let fees = BigInt(0)
+      let expectedUnlock = 0
+      let total = BigInt(0)
+      const publicKey = publicKeyOf(crypto.getRandomValues(new Uint8Array(32)))
+      for (const session of [sessionFirst, !sessionFirst]) {
+        const lastValid = (await h.latestLedger()) + 100
+        const reference = crypto.getRandomValues(new Uint8Array(32))
+        new DataView(reference.buffer).setUint32(0, lastValid, false)
+        const terms = {
+          reader: address,
+          amount: XLM,
+          reference,
+          expected_unlock: expectedUnlock,
+          last_valid: lastValid,
+        }
+        const key = {
+          public_key: publicKey,
+          valid_until: lastValid + 1000,
+          spend_limit: XLM,
+        }
+        const tx = session
+          ? await client.open_session_checked({ ...terms, ...key })
+          : await client.deposit_checked(terms)
+        const sent = await tx.signAndSend()
+        const res = sent.getTransactionResponse
+        if (res?.status !== 'SUCCESS') throw new Error('checked add failed')
+        if (session) expect(sent.result).toBe(0)
+        fees += res.resultXdr.feeCharged
+        total += XLM
+
+        // Recover by the two topics without relying on the submitter's hash.
+        const topics = client.fundingAppliedEventFilter({
+          reader: address,
+          reference,
+        })
+        expect(
+          client.sessionFundingAppliedEventFilter({
+            reader: address,
+            reference,
+          })
+        ).toEqual(topics)
+        const filter = { type: 'contract' as const, contractIds: [tabId] }
+        const page = await localRpc.getEvents({
+          startLedger: firstLedger,
+          filters: [filter],
+          pagination: { limit: 100 },
+        })
+        expect(page.oldestLedger).toBeLessThanOrEqual(firstLedger)
+        expect(page.events.length).toBeLessThan(100)
+        const matches = page.events.filter(
+          (e) =>
+            e.topic.length === topics.length &&
+            e.topic.every((v, i) => v === topics[i])
+        )
+        expect(matches).toHaveLength(1)
+        const match = matches[0]!
+        expect(match.ledger).toBe(res.ledger)
+        const ingest = () =>
+          t.mutation(internal.chain.indexer.ingestBackfill, {
+            inChainOrder: true,
+            events: page.events,
+          })
+        await ingest()
+        await ingest()
+        const rows = await run(t, (ctx) =>
+          ctx.db
+            .query('chainEvents')
+            .withIndex('by_tx', (q) => q.eq('txHash', match.txHash))
+            .take(5)
+        )
+        rows.sort((a, b) => a.eventId.localeCompare(b.eventId))
+        expect(rows.map((row) => row.type)).toEqual([
+          ...(expectedUnlock ? ['withdraw_cancelled'] : []),
+          'deposited',
+          ...(session ? ['key_registered'] : []),
+          'funding_applied',
+        ])
+        for (const row of rows)
+          expect(row).toMatchObject({
+            contractId: tabId,
+            chainEpoch: EPOCH,
+            handled: 'done',
+            ledger: match.ledger,
+          })
+        expect(fundingAppliedOf(rows.at(-1)!)).toStrictEqual({
+          reader: address,
+          reference: bytesToHex(reference),
+          amount: XLM,
+          expectedUnlock,
+          lastValid,
+          ...(session ? { keyId: 0 } : {}),
+        })
+        expect(rows.find((row) => row.type === 'deposited')!.data).toEqual({
+          amount: XLM.toString(),
+          balance_after: total.toString(),
+        })
+        const tab = await asReader.query(api.tabs.getMyTab, {})
+        expect(tab?.confirmedBalance).toBe(total.toString())
+        expect(tab?.status).toBe('OPEN')
+        expect(tab?.withdrawUnlockLedger).toBeNull()
+        expect(tab?.keys.map((k) => [k.keyId, k.publicKey])).toEqual(
+          session || sessionFirst ? [[0, bytesToHex(publicKey)]] : []
+        )
+        expect((await h.balance(tabId)) - held).toBe(total)
+        expect(wallet - (await h.balance(address))).toBe(total + fees)
+        if (!expectedUnlock) {
+          const closing = await call(reader, { method: 'withdraw_start' })
+          expectedUnlock = closing.res!.ledger + WITHDRAW_DELAY_LEDGERS
+          fees += closing.res!.resultXdr.feeCharged
+        }
+      }
+    }
+  )
+})
 
 describe('tab screens on a local network', () => {
   it('opens a tab, tips three times from a key, settles, collects, and closes with the withdrawal locked', () =>

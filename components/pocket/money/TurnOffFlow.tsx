@@ -10,7 +10,9 @@ import { needsNewRequest } from '@/lib/addMoney/freshness'
 import {
   ReaderChanged,
   approveFor,
+  followedAt,
   isForReaderNow,
+  nobodyHere,
   prepareFor,
   submitFor,
   type ReaderRequest,
@@ -37,6 +39,7 @@ import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
+import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 
 type Step =
@@ -61,7 +64,7 @@ type Step =
       stopped: boolean
     }
   | { at: 'signing'; prepared: ReaderRequest }
-  | { at: 'confirming'; prepared: ReaderRequest }
+  | { at: 'confirming'; prepared: ReaderRequest; polled?: null }
   | { at: 'done' }
   | { at: 'problem'; view: FailureView }
 
@@ -103,10 +106,28 @@ export function TurnOffFlow({
     left.current = true
     close()
   }
-  useReaderChange(reading, step.at !== 'confirming' && step.at !== 'done', end)
+  // Nobody: nothing more is asked or sent either, and the sheet says so. It
+  // closes once someone signs in, as its key may not be theirs.
+  const [ended, setEnded] = useState(false)
+  useReaderChange(
+    reading,
+    step.at !== 'confirming' && step.at !== 'done',
+    (now) => {
+      if (now.userId) return end()
+      left.current = true
+      setEnded(true)
+    }
+  )
+  useEffect(() => {
+    if (ended && userId) close()
+  }, [ended, userId, close])
+  // Opened signed out: checked once someone is here. A request that is sent
+  // is followed.
+  const followed = followedAt(step)
+  const signedOut = ended || (nobodyHere(reading) && !followed)
 
   // Focus follows a change of state; on opening it stays on the title.
-  useStepFocus(step.at, message)
+  useStepFocus(signedOut ? 'signed-out' : step.at, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -188,6 +209,7 @@ export function TurnOffFlow({
         if (left.current) return
         setStep({ at: 'confirming', prepared })
         const hash = await submitFor(services, signed, prepared)
+        if (!left.current) setStep({ at: 'confirming', prepared, polled: null })
         const result = await services.poll(
           hash,
           prepared.maxTime,
@@ -324,7 +346,8 @@ export function TurnOffFlow({
   ]
 
   let body: ReactNode = null
-  if (
+  if (signedOut) body = <SignedOutBody close={close} />
+  else if (
     step.at === 'checking' ||
     step.at === 'refreshing' ||
     step.at === 'confirming'
@@ -332,9 +355,11 @@ export function TurnOffFlow({
     body = (
       <p className="qt-add__body qt-add__status" role="status">
         <Spinner />{' '}
-        {step.at === 'confirming'
+        {followed
           ? `Waiting for ${network} to confirm.`
-          : 'Checking.'}
+          : step.at === 'confirming'
+            ? 'Turning off.'
+            : 'Checking.'}
       </p>
     )
   } else if (step.at === 'review') {

@@ -22,9 +22,6 @@ const namesTheWhole = (texts: string[]) =>
   texts.filter((text) => NAMES_THE_WHOLE_BALANCE.some((r) => r.test(text)))
 
 const ALLOWED = [
-  // Signed out: the action's name, with nothing read and no amount.
-  'Sign in to withdraw your balance. It is safe.',
-  'Sign in to withdraw your balance. It is safe.',
   // No wallet is linked: nothing goes anywhere.
   ', so there is nowhere to send your balance. It is safe.',
   // A row's name in a tip's receipt.

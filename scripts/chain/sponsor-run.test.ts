@@ -107,8 +107,8 @@ function entry(
 }
 
 /** The auth a real simulation records for the deposit spec. */
-function goodAuth() {
-  const b = balanceCallArgs(spec)
+function goodAuth(call: typeof spec = spec) {
+  const b = balanceCallArgs(call)
   return entry(
     invocation(contractFn(TAB, b.function, b.args), [
       invocation(
@@ -321,6 +321,68 @@ describe('runPrepare', () => {
     expect(await code(runPrepare(d, spec, Date.now()))).toBe(
       'SPONSOR_CONFIG_INVALID'
     )
+  })
+})
+
+describe('reviewed funding admission', () => {
+  const checked = {
+    ...spec,
+    funding: {
+      expectedUnlock: 0,
+      reference: '00000460' + '01'.repeat(28),
+      lastValid: 1120,
+    },
+  }
+  it('keeps the existing call by default and stops both routes on hold', async () => {
+    const { d, sent } = fake()
+    const p = await runPrepare(d, spec, Date.now())
+    try {
+      await expect(runPrepare(d, checked, Date.now())).rejects.toThrow()
+      for (const mode of ['true', 'hold', 'typo']) {
+        vi.stubEnv('CHECKED_TAB_FUNDING', mode)
+        await expect(runPrepare(d, spec, Date.now())).rejects.toThrow()
+        await expect(
+          runSubmit(d, spec, p.entries, signedOf(p.entries), p.maxExpiration)
+        ).rejects.toThrow()
+        if (mode !== 'true')
+          await expect(runPrepare(d, checked, Date.now())).rejects.toThrow()
+      }
+      expect(sent).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+  it('only signs a checked add after reserving its exact envelope and review', async () => {
+    vi.stubEnv('CHECKED_TAB_FUNDING', 'true')
+    try {
+      const { d, sent } = fake({ auth: [goodAuth(checked)] })
+      const p = await runPrepare(d, checked, Date.now())
+      const signed = signedOf(p.entries)
+      const reserveSignature = vi.fn(async () => {
+        expect(sent).toEqual([])
+      })
+      const run = (call = checked) =>
+        runSubmit(d, call, p.entries, signed, p.maxExpiration, {
+          reserveSignature,
+        })
+      expect(
+        await code(runSubmit(d, checked, p.entries, signed, p.maxExpiration))
+      ).toBe('SPONSOR_INVALID')
+      expect(
+        await code(
+          run({
+            ...checked,
+            funding: { ...checked.funding, expectedUnlock: 900 },
+          })
+        )
+      ).toBe('SPONSOR_AUTH_REFUSED')
+      expect(reserveSignature).not.toHaveBeenCalled()
+      await run()
+      expect(reserveSignature).toHaveBeenCalledOnce()
+      expect(sent).toHaveLength(1)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
 

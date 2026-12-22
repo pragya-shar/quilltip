@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   buildHealthReport,
   checkBackend,
-  checkTabReady,
+  checkChainHealth,
   resolveBuildCommit,
 } from '../../lib/health/buildHealthReport'
 
@@ -77,6 +77,7 @@ describe('buildHealthReport', () => {
       backend: 'ok',
       backendDeployment: 'unset',
       tabReady: null,
+      needsAttention: null,
       checkedAt: '2026-01-01T00:00:00.000Z',
     })
   })
@@ -101,9 +102,47 @@ describe('buildHealthReport', () => {
   })
 })
 
-describe('checkTabReady (#692)', () => {
+describe('checkChainHealth', () => {
+  const checkTabReady = async (...args: Parameters<typeof checkChainHealth>) =>
+    (await checkChainHealth(...args)).tabReady
   const answer = (body: unknown, ok = true) =>
     vi.fn(async () => ({ ok, json: async () => body }) as Response)
+
+  it('exposes just the two booleans and leaves availability alone', async () => {
+    for (const value of [true, false, null, undefined, 'true']) {
+      const fetch = answer({
+        status: 'success',
+        value: {
+          tabReady: true,
+          needsAttention: value,
+          parked: 2,
+          requestId: 'private',
+        },
+      })
+      const signals = await checkChainHealth('https://x.convex.cloud', fetch)
+      const expected = typeof value === 'boolean' ? value : null
+      expect(signals).toEqual({ tabReady: true, needsAttention: expected })
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(
+        buildHealthReport({
+          env: {},
+          network: 'TESTNET',
+          backend: 'ok',
+          ...signals,
+        })
+      ).toMatchObject({ status: 'ok', needsAttention: expected })
+    }
+    expect(await checkChainHealth(undefined)).toEqual({
+      tabReady: null,
+      needsAttention: null,
+    })
+    expect(
+      await checkChainHealth(
+        'https://x.convex.cloud',
+        answer({ status: 'error' })
+      )
+    ).toEqual({ tabReady: null, needsAttention: null })
+  })
 
   it('reads tabReady from the public chain config query', async () => {
     const fetchImpl = answer({ status: 'success', value: { tabReady: false } })
@@ -114,7 +153,7 @@ describe('checkTabReady (#692)', () => {
     expect(String(url)).toBe('https://example.convex.cloud/api/query')
     expect(JSON.parse(String(init.body))).toEqual({
       path: 'chain/config:getChainConfig',
-      args: {},
+      args: { health: true },
       format: 'json',
     })
     expect(
