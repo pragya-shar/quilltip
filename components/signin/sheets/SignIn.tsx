@@ -4,6 +4,7 @@ import '../signin.css'
 import { useEffect, useMemo, useState } from 'react'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { clearIntent, parseIntent, saveIntent } from '@/lib/auth/intent'
+import { withFragment } from '@/lib/auth/returnPath'
 import { lead, publishesOnCreate } from './signInLead'
 import { SignInForm } from '../SignInForm'
 
@@ -24,6 +25,8 @@ export type SignInProps =
 export default function SignInBody({
   props,
   close,
+  open,
+  openingKey,
 }: SheetBodyProps<SignInProps>) {
   const intent = useMemo(() => {
     try {
@@ -63,6 +66,8 @@ export default function SignInBody({
       ) : null}
       {words ? <p className="qt-signin-sheet__lead">{words}</p> : null}
       <SignInForm
+        key={openingKey}
+        open={open}
         idPrefix="signin-sheet"
         // Opened from an act (a tip, a keep, a follow, a publish), the
         // person is most likely new: the sheet starts with creating an
@@ -74,7 +79,10 @@ export default function SignInBody({
           publishesOnCreate(intent) ? 'Create account and publish' : undefined
         }
         onSignedIn={close}
-        returnTo={`${window.location.pathname}${window.location.search}`}
+        returnTo={withFragment(
+          `${window.location.pathname}${window.location.search}`,
+          window.location.hash
+        )}
       />
     </div>
   )
