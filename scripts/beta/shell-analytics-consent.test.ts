@@ -15,6 +15,11 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 let currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
 const reporterMounts = vi.fn()
 const reporterLoads: Promise<unknown>[] = []
+const receivedVitalsCallbacks: ((metric: {
+  name: string
+  value: number
+  rating: string
+}) => void)[] = []
 
 vi.mock('../../components/analytics/shellAnalytics.css', () => ({}))
 vi.mock('next/navigation', () => ({ usePathname: () => currentPathname }))
@@ -34,6 +39,7 @@ vi.mock('next/web-vitals', () => ({
   useReportWebVitals: (
     report: (metric: { name: string; value: number; rating: string }) => void
   ) => {
+    receivedVitalsCallbacks.push(report)
     useEffect(() => {
       reporterMounts()
       report({ name: 'LCP', value: 1873.4, rating: 'good' })
@@ -88,6 +94,15 @@ async function settle() {
   await flush()
 }
 
+async function unmountMounted() {
+  const mountedRoot = root
+  const mountedContainer = container
+  await act(async () => mountedRoot?.unmount())
+  root = null
+  mountedContainer?.remove()
+  container = null
+}
+
 function stubBrowserSignals(
   overrides: {
     doNotTrack?: string | null
@@ -137,6 +152,7 @@ beforeEach(() => {
   sent.length = 0
   sentRequests.length = 0
   reporterLoads.length = 0
+  receivedVitalsCallbacks.length = 0
   reporterMounts.mockClear()
   window.localStorage.clear()
   document.title = 'Notes on the Analytical Engine · ada_lovelace · Quilltip'
@@ -399,13 +415,19 @@ test('DeferredAnalyticsShell loads after mount and fails silently when import re
   vi.doUnmock('../../components/analytics/ShellAnalyticsConsent')
 })
 
-test('storage blocked shows the blocked notice on Allow and No thanks and sends nothing', async () => {
+test('storage blocked shows the blocked notice on Allow and No thanks, sends nothing, and does not re-ask on later pages in this visit', async () => {
   for (const choice of ['Allow', 'No thanks'] as const) {
     sent.length = 0
     sentRequests.length = 0
     reporterLoads.length = 0
     reporterMounts.mockClear()
     window.localStorage.clear()
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.replaceState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine'
+    )
     const originalDescriptor = Object.getOwnPropertyDescriptor(
       window,
       'localStorage'
@@ -425,7 +447,7 @@ test('storage blocked shows the blocked notice on Allow and No thanks and sends 
     })
 
     try {
-      await renderShellConsent()
+      const ShellAnalyticsConsent = await renderShellConsent()
       const { track } = await import('../../lib/analytics/track')
       await act(async () => button(choice).click())
       await settle()
@@ -446,6 +468,14 @@ test('storage blocked shows the blocked notice on Allow and No thanks and sends 
       })
       expect(sent, choice).toEqual([])
       expect(window.localStorage.getItem('quilltip.analytics-id')).toBeNull()
+
+      // Moving to another public page in the same visit must NOT ask again.
+      currentPathname = '/articles'
+      window.history.pushState(null, '', '/articles')
+      await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+      await settle()
+      expect(container!.textContent, `${choice} after navigation`).toBe('')
+      expect(sent, `${choice} after navigation`).toEqual([])
     } finally {
       if (originalDescriptor) {
         Object.defineProperty(window, 'localStorage', originalDescriptor)
@@ -458,25 +488,65 @@ test('storage blocked shows the blocked notice on Allow and No thanks and sends 
   }
 })
 
-test('buffered web_vital from an excluded initial document load is dropped on a later public page', async () => {
-  for (const excludedOriginUrl of [
-    'https://quilltip.test/contact#volunteer',
-    'https://quilltip.test/signin',
-    'https://quilltip.test/write',
+test('WebVitalsReporter passes a stable callback across page changes and does not resend buffered vitals', async () => {
+  const ShellAnalyticsConsent = await renderShellConsent()
+  await act(async () => button('Allow').click())
+  await vi.waitFor(() => expect(reporterMounts).toHaveBeenCalledTimes(1), {
+    timeout: 5000,
+  })
+  await settle()
+
+  const vitalsBeforeNav = sent.filter((e) => e.event === 'web_vital').length
+  expect(vitalsBeforeNav).toBe(1)
+  expect(receivedVitalsCallbacks).toHaveLength(1)
+
+  // Move to a second article (same page kind): ShellAnalyticsConsent re-renders,
+  // but useReportWebVitals receives the exact same function reference so it does
+  // not re-run its effect or duplicate web_vital.
+  currentPathname = '/grace_hopper/compiler-notes'
+  window.history.pushState(null, '', '/grace_hopper/compiler-notes')
+  await act(async () => root!.render(createElement(ShellAnalyticsConsent)))
+  await settle()
+
+  expect(receivedVitalsCallbacks.length).toBeGreaterThanOrEqual(2)
+  expect(
+    Object.is(receivedVitalsCallbacks[0], receivedVitalsCallbacks[1])
+  ).toBe(true)
+  expect(reporterMounts).toHaveBeenCalledTimes(1)
+  expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
+    vitalsBeforeNav
+  )
+  expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(2)
+})
+
+test('buffered web_vital is dropped after an excluded first load OR a cross-kind public navigation, and kept on same-kind loads', async () => {
+  for (const [initialUrl, currentPath, expectVital] of [
+    ['https://quilltip.test/contact#volunteer', '/articles', false],
+    ['https://quilltip.test/signin', '/articles', false],
+    ['https://quilltip.test/write', '/articles', false],
+    // Cross-kind public SPA navigation (article -> writer): intentionally dropped.
+    ['https://quilltip.test/ada_lovelace/first-essay', '/ada_lovelace', false],
+    // Same-kind public load (article -> article): kept.
+    [
+      'https://quilltip.test/ada_lovelace/first-essay',
+      '/ada_lovelace/first-essay',
+      true,
+    ],
   ] as const) {
     sent.length = 0
     sentRequests.length = 0
     reporterLoads.length = 0
+    receivedVitalsCallbacks.length = 0
     reporterMounts.mockClear()
     window.localStorage.clear()
-    currentPathname = '/articles'
-    window.history.replaceState(null, '', '/articles')
+    currentPathname = currentPath
+    window.history.replaceState(null, '', currentPath)
 
     const navSpy = vi
       .spyOn(performance, 'getEntriesByType')
       .mockImplementation((type: string) =>
         type === 'navigation'
-          ? ([{ name: excludedOriginUrl }] as unknown as PerformanceEntryList)
+          ? ([{ name: initialUrl }] as unknown as PerformanceEntryList)
           : []
       )
 
@@ -490,12 +560,12 @@ test('buffered web_vital from an excluded initial document load is dropped on a 
 
       expect(
         sent.filter((e) => e.event === '$pageview'),
-        excludedOriginUrl
+        `${initialUrl} -> ${currentPath}`
       ).toHaveLength(1)
       expect(
         sent.filter((e) => e.event === 'web_vital'),
-        excludedOriginUrl
-      ).toEqual([])
+        `${initialUrl} -> ${currentPath}`
+      ).toHaveLength(expectVital ? 1 : 0)
     } finally {
       navSpy.mockRestore()
       await act(async () => root?.unmount())
@@ -506,12 +576,11 @@ test('buffered web_vital from an excluded initial document load is dropped on a 
   }
 })
 
-test('not-found pages are never counted as writer or article pages and show no consent block', async () => {
-  // Case 1: Next.js next-error not-found metadata marker.
-  const meta = document.createElement('meta')
-  meta.setAttribute('name', 'next-error')
-  meta.setAttribute('content', 'not-found')
-  document.head.append(meta)
+test('not-found pages are never counted via data-not-found marker, late vitals, same-path consent grant, or title fallback', async () => {
+  // Case 1: synchronous data-not-found marker rendered by app/(app)/not-found.tsx.
+  const marker = document.createElement('div')
+  marker.setAttribute('data-not-found', '')
+  document.body.append(marker)
   try {
     currentPathname = '/nosuchwriter/nosucharticle'
     window.history.replaceState(null, '', '/nosuchwriter/nosucharticle')
@@ -522,14 +591,77 @@ test('not-found pages are never counted as writer or article pages and show no c
     expect(reporterMounts).not.toHaveBeenCalled()
     expect(sent).toEqual([])
   } finally {
-    meta.remove()
+    marker.remove()
     await act(async () => root?.unmount())
     root = null
     container?.remove()
     container = null
   }
 
-  // Case 2: site not-found page titles (both site 404 and writer 404).
+  // Case 2 (late web_vital callback guard): if a late metric fires after
+  // data-not-found enters the DOM before unmount, WebVitalsReporter drops it.
+  {
+    sent.length = 0
+    receivedVitalsCallbacks.length = 0
+    reporterLoads.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
+    window.history.replaceState(
+      null,
+      '',
+      '/ada_lovelace/notes-on-the-analytical-engine'
+    )
+    await renderShellConsent()
+    await act(async () => button('Allow').click())
+    await vi.waitFor(() => expect(receivedVitalsCallbacks.length).toBe(1), {
+      timeout: 5000,
+    })
+    await settle()
+    const vitalsBefore = sent.filter((e) => e.event === 'web_vital').length
+
+    const lateMarker = document.createElement('div')
+    lateMarker.setAttribute('data-not-found', '')
+    document.body.append(lateMarker)
+    try {
+      receivedVitalsCallbacks[0]!({ name: 'CLS', value: 0.01, rating: 'good' })
+      expect(sent.filter((e) => e.event === 'web_vital')).toHaveLength(
+        vitalsBefore
+      )
+    } finally {
+      lateMarker.remove()
+      await unmountMounted()
+    }
+  }
+
+  // Case 3 (page-view effect guard): if consent transitions to granted on the
+  // same pathname after data-not-found enters the DOM, no $pageview is sent.
+  {
+    sent.length = 0
+    reporterLoads.length = 0
+    reporterMounts.mockClear()
+    window.localStorage.clear()
+    currentPathname = '/nosuchwriter'
+    window.history.replaceState(null, '', '/nosuchwriter')
+    await renderShellConsent()
+    const { writeConsent } = await import('../../lib/analytics/consent')
+
+    const dynamicMarker = document.createElement('div')
+    dynamicMarker.setAttribute('data-not-found', '')
+    document.body.append(dynamicMarker)
+    try {
+      await act(async () => {
+        writeConsent('granted')
+      })
+      await settle()
+      expect(sent).toEqual([])
+    } finally {
+      dynamicMarker.remove()
+      await unmountMounted()
+    }
+  }
+
+  // Case 4: site not-found page titles fallback (both site 404 and writer 404).
   for (const [title, missingPath] of [
     ['Page not found · Quilltip', '/nosuchwriter/nosucharticle'],
     ['Writer not found · Quilltip', '/nosuchwriter'],
@@ -546,12 +678,7 @@ test('not-found pages are never counted as writer or article pages and show no c
     expect(container!.textContent, title).toBe('')
     expect(reporterMounts, title).not.toHaveBeenCalled()
     expect(sent, title).toEqual([])
-    const mountedRoot = root as Root | null
-    const mountedContainer = container as HTMLElement | null
-    await act(async () => mountedRoot?.unmount())
-    root = null
-    mountedContainer?.remove()
-    container = null
+    await unmountMounted()
   }
 })
 

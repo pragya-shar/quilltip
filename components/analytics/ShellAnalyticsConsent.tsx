@@ -34,6 +34,9 @@ export function ShellAnalyticsConsent() {
   const pathname = usePathname()
   const [consent, setConsent] = useState<Consent | null | undefined>(undefined)
   const [justChose, setJustChose] = useState<Consent | 'blocked' | null>(null)
+  // Remember a storage-blocked choice in memory for this visit only so the
+  // reader is not asked again on every subsequent page change.
+  const [storageBlockedForVisit, setStorageBlockedForVisit] = useState(false)
   const [notFound, setNotFound] = useState(false)
   const lastTrackedPathname = useRef<string | null>(null)
   const statusRef = useRef<HTMLParagraphElement | null>(null)
@@ -86,6 +89,7 @@ export function ShellAnalyticsConsent() {
   const choose = (choice: Consent) => {
     const saved = writeConsent(choice)
     if (!saved) {
+      setStorageBlockedForVisit(true)
       setJustChose('blocked')
       return
     }
@@ -126,7 +130,7 @@ export function ShellAnalyticsConsent() {
   }
 
   if (consent === 'granted') return vitals
-  if (consent !== null || !canPromptHere) return null
+  if (consent !== null || storageBlockedForVisit || !canPromptHere) return null
 
   return (
     <section className="qt-analytics-consent" aria-label="Analytics preference">

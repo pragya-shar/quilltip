@@ -81,10 +81,21 @@ test('layout keeps the literal build-time flag gate before analyticsServerKey', 
   )
 })
 
-test('omits afterMain when NEXT_PUBLIC_ANALYTICS_ENABLED is not "true", even with a server key set', async () => {
+test('omits afterMain when NEXT_PUBLIC_ANALYTICS_ENABLED is unset or not "true", even with a server key set', async () => {
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test_key')
   vi.stubEnv('ANALYTICS_REGION', 'eu')
   vi.stubEnv('ANALYTICS_POSTHOG_HOST', '')
+
+  // Explicitly unset (undefined).
+  const previous = process.env.NEXT_PUBLIC_ANALYTICS_ENABLED
+  delete process.env.NEXT_PUBLIC_ANALYTICS_ENABLED
+  try {
+    expect(await renderLayoutAfterMain(), 'flag=undefined').toBe(undefined)
+  } finally {
+    if (previous !== undefined) {
+      process.env.NEXT_PUBLIC_ANALYTICS_ENABLED = previous
+    }
+  }
 
   for (const flag of ['', 'false', 'TRUE', '1', ' true']) {
     vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', flag)
