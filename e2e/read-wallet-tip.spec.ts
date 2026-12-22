@@ -590,7 +590,8 @@ for (const [name, width, height, size, font] of [
     await expect(save).toContainText('Sign in with your passkey')
     // That press makes no account: it agrees to nothing.
     await expect(terms).toBeHidden()
-    expect(await places()).toEqual(before)
+    // Once let go: a pressed button is drawn a little smaller.
+    await expect.poll(places).toEqual(before)
   })
 }
 
