@@ -654,7 +654,7 @@ export function StartWithdrawalFlow({
           <Spinner />
           {step.polled === 'SUCCESS'
             ? step.slow
-              ? ' Stellar testnet confirmed it, and Quilltip has not read it back yet. You need not do anything, and you can close this: your balance shows the withdrawal in a few minutes.'
+              ? ' Stellar testnet confirmed it. Your balance is updating. You need not do anything, and you can close this.'
               : ' Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your balance shows it, and if it did not, this says so and you can try again.'

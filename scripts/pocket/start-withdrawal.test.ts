@@ -196,7 +196,7 @@ describe('a start that stopped', () => {
       action: 'try-again',
     })
     expect(startFailureView({ kind: 'expired' })?.body).toMatch(
-      /^This timed out\. .*check before you try again\.$/
+      /^This timed out\. .*can take a while\. Check before you try again\.$/
     )
     // Declining is the reader's choice: no message.
     expect(startFailureView({ kind: 'cancelled' })).toBeNull()

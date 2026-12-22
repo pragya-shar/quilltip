@@ -85,7 +85,7 @@ export const TAB_FUND_FORM = {
   submitTopUp: (amount: string) => `Add ${amount}`,
   cancelChoice: 'Cancel my withdrawal and reopen my tab when I add money.',
   waitUnknown:
-    'Your withdrawal is still updating. Check your balance again in a moment.',
+    'Your withdrawal is still updating. Check your balance again later.',
   errors: {
     empty: 'Enter an amount.',
     invalid: 'Enter an amount in XLM, with up to 7 decimals.',

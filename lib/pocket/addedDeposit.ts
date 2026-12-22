@@ -9,7 +9,8 @@ import type { NoteStorage } from './balanceWithdraw'
  * read does not show yet. The network answers in seconds; the balance
  * follows once Quilltip has read the network, a minute or more later. In
  * between the page still shows the earlier figure, so it says the deposit
- * is confirmed and that the figure follows.
+ * is confirmed and that the balance is updating. It names no time: how long
+ * that read takes is not known.
  *
  * The note is this tab's own (session storage), by the account that sent
  * the deposit, so it holds across a reload. Another tab or device has no
@@ -39,7 +40,7 @@ export const ADDED_DEPOSIT_MS = 15 * 60_000
 
 /** The line under the figure, with the amount as the sheet said it. */
 export const addedDepositWords = (amount: string) =>
-  `${amount} added on Stellar testnet. Your balance shows it in a few minutes.`
+  `${amount} added on Stellar testnet. Your balance is updating.`
 
 /** Kept here too, for a browser whose storage is blocked. */
 let inPage: AddedDeposit | null = null

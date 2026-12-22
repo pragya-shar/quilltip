@@ -619,7 +619,7 @@ export function ClaimFlow({
           {confirmed && step.late ? null : <Spinner />}
           {confirmed
             ? step.late
-              ? 'Stellar testnet confirmed it. Nothing more is needed: your earnings show it within a few minutes.'
+              ? 'Stellar testnet confirmed it. Your earnings are updating. You need not do anything, and you can close this.'
               : ' Stellar testnet confirmed it. Your earnings show it as soon as Quilltip reads it back.'
             : step.slow
               ? ' Still checking. Stellar testnet is slow right now. You need not do anything: if it went through, your earnings show it, and if it did not, this says so and you can try again.'

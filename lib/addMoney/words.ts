@@ -133,12 +133,12 @@ export const QUICK_TIPS_OFF_HERE = 'Quick tips are not on for this device.'
 /** A completed read: the new key is off; an earlier approval works here. */
 export const NEW_APPROVAL_NOT_ON = 'The new approval is not on for this device.'
 /** No approval works here; the new key is not this device's yet. */
-export const QUICK_TIPS_SOON = 'Quick tips turn on for this device in a moment.'
+export const QUICK_TIPS_SOON = 'Quick tips are turning on for this device.'
 /** As above, after the wait. */
 export const QUICK_TIPS_LATE = 'Balance shows quick tips once they are on.'
 /** An earlier approval works here; the new one is not this device's yet. */
 export const NEW_APPROVAL_SOON =
-  'The new approval turns on for this device in a moment.'
+  'The new approval is turning on for this device.'
 /** As above, after the wait. */
 export const NEW_APPROVAL_LATE = 'Balance shows when the new approval is on.'
 /** The quick tips sheet from a tip, closing after the wait: the approval

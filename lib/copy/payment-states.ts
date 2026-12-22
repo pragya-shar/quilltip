@@ -416,7 +416,7 @@ export const FAILURE_COPY = {
   quickTipsConfirming: {
     title: 'Not sent',
     detail:
-      'Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.',
+      'Quick tips on this device are still being confirmed. Nothing was sent.',
   },
   /** The wallet's approval came back after the request's time bound. */
   quickTipsTooLate: {

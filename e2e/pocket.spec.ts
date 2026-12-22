@@ -434,8 +434,7 @@ test.describe('a writer with earnings and nothing to tip with', () => {
     const root = page.locator('.qt-pocket:visible')
     await expect(
       root.getByRole('status').filter({
-        hasText:
-          '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.',
+        hasText: '$10.00 added on Stellar testnet. Your balance is updating.',
       })
     ).toBeVisible()
     await expect(root.locator('section[aria-label="Add money"]')).toBeVisible()
@@ -2259,7 +2258,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(
       sheet.locator('.qt-add__content').getByRole('alert')
     ).toHaveText(
-      'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance shows the withdrawal in a few minutes; check before you try again.'
+      'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance will show the withdrawal, but that can take a while. Check before you try again.'
     )
     // Not known yet: the note stays for the request already sent.
     expect(JSON.parse((await note(page))!)).toMatchObject({
@@ -2343,9 +2342,9 @@ test.describe('starting the withdrawal of an open balance', () => {
   // read it, a minute or more later. In between, the balance outside the
   // sheet offers no second start.
   const SENT_NOTE =
-    'You asked to start a withdrawal. If it went through, your balance shows it in a few minutes.'
+    'You asked to start a withdrawal, and this page has no answer from Stellar testnet yet. If it went through, your balance will show it.'
   const STARTED_NOTE =
-    'Your withdrawal started on Stellar testnet. Your balance shows it in a few minutes.'
+    'Your withdrawal started on Stellar testnet. Your balance is updating.'
   const SENT_LABEL = 'Check the withdrawal'
   const CONFIRMED =
     'Stellar testnet confirmed it. Your balance shows it as soon as Quilltip reads it back.'
@@ -2535,7 +2534,7 @@ test.describe('starting the withdrawal of an open balance', () => {
   // sheet says Added, and the figure outside it is still the earlier one.
   const ADDED_NOTE = 'quilltip-balance-deposit-added'
   const ADDED_LINE =
-    '$10.00 added on Stellar testnet. Your balance shows it in a few minutes.'
+    '$10.00 added on Stellar testnet. Your balance is updating.'
   const addedLine = (page: Page) =>
     root(page).getByRole('status').filter({ hasText: ADDED_LINE })
   const addedNote = (page: Page) =>
@@ -2895,7 +2894,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     )
     await page.clock.fastForward(21_000)
     await expect(status(sheet)).toHaveText(
-      'Stellar testnet confirmed it, and Quilltip has not read it back yet. You need not do anything, and you can close this: your balance shows the withdrawal in a few minutes.'
+      'Stellar testnet confirmed it. Your balance is updating. You need not do anything, and you can close this.'
     )
     await expect(sheet).not.toContainText('Withdrawal started.')
     await expect(
@@ -4160,7 +4159,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     ],
     [
       'expire',
-      'This timed out. Stellar testnet did not confirm it in time. If it went through, your earnings show it in a few minutes; check before you try again.',
+      'This timed out. Stellar testnet did not confirm it in time. If it went through, your earnings will show it, but that can take a while. Check before you try again.',
       1,
     ],
   ] as const)

@@ -228,14 +228,14 @@ export const BALANCE_END_WITHDRAWAL_LABEL = 'End the withdrawal'
 export const START_WITHDRAWAL_LABEL = 'Start a withdrawal'
 
 /** In place of that control while a start this tab sent is not in the
- * balance read yet: Stellar testnet answers in seconds, the balance follows
- * a minute or more later. True whatever the network answered. */
+ * balance read yet, and this page knows no answer from the network. No time
+ * is named: how long the balance takes to follow is not known. */
 export const START_SENT_NOTE =
-  'You asked to start a withdrawal. If it went through, your balance shows it in a few minutes.'
+  'You asked to start a withdrawal, and this page has no answer from Stellar testnet yet. If it went through, your balance will show it.'
 
 /** The same, once Stellar testnet confirmed the start. */
 export const START_CONFIRMED_NOTE =
-  'Your withdrawal started on Stellar testnet. Your balance shows it in a few minutes.'
+  'Your withdrawal started on Stellar testnet. Your balance is updating.'
 
 /** Its control: the same sheet, which follows the request already sent and
  * never asks the wallet again. */

@@ -1773,7 +1773,7 @@ describe('one key setup at a time per reader', () => {
     // That earlier request can still land, and add its money: the ending
     // speaks of the new one only.
     expect(await told(t.c.services.approve(pc, READER))).toEqual({
-      body: 'An earlier request for quick tips on this device is still being confirmed. That usually takes a few minutes. This new request sent no money.',
+      body: 'An earlier request for quick tips on this device is still being confirmed. This new request sent no money.',
       action: 'none',
     })
     // Past the time bound and the grace, a new key may be set up.
