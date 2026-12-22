@@ -108,9 +108,14 @@ function anchorTop(block: Element): number {
  * screen; a line already clear stays where the reader's eye is. A line
  * too tall for the room is kept by its start. A bar in the
  * page's flow (large text) covers no line: with it on screen the reader is at
- * the bar, and the page stays there.
+ * the bar, and the page stays there. The page moves to a place, not by a
+ * distance: a second call before the first move has run (the bar's rows
+ * arriving in the same frame) names the same place and is the same move,
+ * where a distance would be added to the move under way (WebKit); a call
+ * for another place takes the move there. A smooth move is asked once, and
+ * checked once (`checkMove`). `now`: the move is instant.
  */
-function keepInView(span: PaintedSpan) {
+export function keepInView(span: PaintedSpan, now = false) {
   const root = body()
   if (!root) return
   const rect = rangeAt(
@@ -152,8 +157,80 @@ function keepInView(span: PaintedSpan) {
         : rect.top < top
           ? rect.top - top
           : 0
-  if (delta)
-    window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
+  // Over a capped bar (large text, page zoom) the move is short and
+  // instant: a focus that comes into the bar as a smooth move starts can
+  // make WebKit drop that move, and the line would stay under the bar. A
+  // bar capped after a smooth move was asked changes its height, and the
+  // call that follows (keepInViewSoon) asks the place again, instant.
+  const instant = now || reduce || !!dock?.hasAttribute('data-capped')
+  if (!delta) return
+  const from = window.scrollY
+  const to = from + delta
+  if (instant) {
+    dropCheck()
+    window.scrollTo({ top: to, behavior: 'instant' })
+    return
+  }
+  // The same place asked again before the page has begun to move is the
+  // move already asked. WebKit can lose a smooth move asked twice before
+  // its first step: the page does not move, and the line stays under the
+  // bar.
+  if (asked && Math.abs(asked.to - to) < 1 && Math.abs(asked.from - from) < 1)
+    return
+  window.scrollTo({ top: to, behavior: 'smooth' })
+  checkMove(span, from, to)
+}
+
+/** The smooth move last asked, until its check. */
+let asked: {
+  span: PaintedSpan
+  from: number
+  to: number
+  timer: ReturnType<typeof setTimeout>
+  off: AbortController
+} | null = null
+
+/** Longer than a short smooth move takes to begin, in every engine. */
+const CHECK_MS = 300
+
+function dropCheck() {
+  if (!asked) return
+  clearTimeout(asked.timer)
+  asked.off.abort()
+  asked = null
+}
+
+/** A line let go is not checked: its move is no longer wanted. */
+function dropCheckFor(span: PaintedSpan) {
+  if (asked?.span === span) dropCheck()
+}
+
+/**
+ * Once, a little after a smooth move was asked: a page that has not moved
+ * from where it was lost that move (WebKit, rarely), and the line comes at
+ * once. A page that moved, or that the reader took over (a wheel, a touch
+ * that moves, a key that scrolls), is left where it is.
+ */
+function checkMove(span: PaintedSpan, from: number, to: number) {
+  dropCheck()
+  const off = new AbortController()
+  const timer = setTimeout(() => {
+    dropCheck()
+    if (Math.abs(window.scrollY - from) < 1) keepInView(span, true)
+  }, CHECK_MS)
+  const passive = { passive: true, signal: off.signal }
+  window.addEventListener('wheel', dropCheck, passive)
+  window.addEventListener('touchmove', dropCheck, passive)
+  // A key the page took for itself (the line cursor's arrows) scrolls
+  // nothing: the cursor's next line is asked through here, as one move.
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (SCROLL_KEYS.has(event.key) && !event.defaultPrevented) dropCheck()
+    },
+    { signal: off.signal }
+  )
+  asked = { span, from, to, timer, off }
 }
 
 let stopFollowing: (() => void) | null = null
@@ -192,6 +269,7 @@ function keepInViewSoon(span: PaintedSpan) {
   watch.observe(dock)
   const moves = new AbortController()
   const stop = () => {
+    dropCheckFor(span)
     cancelAnimationFrame(frame)
     watch.disconnect()
     moves.abort()
@@ -523,7 +601,9 @@ export function LineEngine({
 
   // The keyboard cursor stays in view, and is read once by its words.
   useEffect(() => {
-    if (cursor) keepInView(cursor)
+    if (!cursor) return
+    keepInView(cursor)
+    return () => dropCheckFor(cursor)
   }, [cursor])
 
   // Escape lets the chosen line go, from anywhere on the page, unless a

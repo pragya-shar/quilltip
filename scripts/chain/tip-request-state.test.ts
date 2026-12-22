@@ -16,6 +16,7 @@ import {
 import { pendingForChoice } from '../../components/read/pendingElsewhere'
 import { api, internal } from '../../convex/_generated/api'
 import { writerPairPage } from '../../convex/tabs'
+import { seedAddress } from './fixtures'
 import {
   TAB_PREPARE_TTL_MS,
   applyPairSettlement,
@@ -40,6 +41,8 @@ import {
   EPOCH,
   WRITER,
   READER,
+  OTHER_WRITER,
+  sign,
   SESSION_PUBLIC,
   errorCode,
   LEDGER,
@@ -322,6 +325,88 @@ describe('checkTipRequests, its bound', () => {
 })
 
 describe('reader recovery and writer evidence on another device', () => {
+  it.each(['article', 'line'])(
+    'a stale %s press cannot block the next reader’s identical selection',
+    async (kind) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const reader = as(t, s.readerId)
+      const expectedReader = { userId: s.readerId, readerAddress: READER }
+      const choice = {
+        articleId: s.articleId,
+        amountCents: 10,
+        keyId: 0,
+        highlight: kind === 'line' ? HIGHLIGHT : null,
+      }
+      // The mutation arrives under the new session. Key 0 alone cannot
+      // identify the balance on which the reader pressed.
+      for (const stale of [
+        { ...expectedReader, userId: s.otherAuthorId },
+        { ...expectedReader, readerAddress: OTHER_WRITER },
+      ]) {
+        expect(
+          await errorCode(
+            reader.mutation(api.tabs.prepareTip, {
+              ...choice,
+              requestId: 'stale',
+              expectedReader: stale,
+            })
+          )
+        ).toBe('TAB_READER_CHANGED')
+      }
+      expect(
+        await reader.mutation(api.tabs.checkTipRequests, {
+          requestIds: ['stale'],
+        })
+      ).toMatchObject([{ requestId: 'stale', state: 'none' }])
+
+      const press = { ...choice, requestId: 'current', expectedReader }
+      const prepared = await reader.mutation(api.tabs.prepareTip, press)
+      expect(prepared.readerAddress).toBe(READER)
+      expect(
+        (await reader.mutation(api.tabs.prepareTip, press)).prepareId
+      ).toBe(prepared.prepareId)
+      // A page opened before the change still sees this real pending tip.
+      expect(
+        await errorCode(
+          reader.mutation(api.tabs.prepareTip, {
+            ...choice,
+            requestId: 'again',
+          })
+        )
+      ).toBe('TAB_TIP_PENDING')
+      const signature = sign(prepared)
+      const accepted = await submit(t, s, prepared, { signature })
+      const replay = await submit(t, s, prepared, { signature })
+      expect(replay.receiptId).toBe(accepted.receiptId)
+      expect((await voucherRow(t)).seq).toBe(1)
+    }
+  )
+
+  it('checks both the linked and the stored wallet on replay after relinking', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const requestId = 'original'
+    await prepare(t, s, { requestId })
+    const linked = seedAddress(87)
+    await t.run(({ db }) => db.patch(s.readerId, { stellarAddress: linked }))
+    // The old address matches the row only. The new one matches the user only.
+    for (const readerAddress of [READER, linked]) {
+      expect(
+        await errorCode(
+          reader.mutation(api.tabs.prepareTip, {
+            requestId,
+            articleId: s.articleId,
+            amountCents: 10,
+            keyId: 0,
+            expectedReader: { userId: s.readerId, readerAddress },
+          })
+        )
+      ).toBe('TAB_READER_CHANGED')
+    }
+  })
+
   it.each(['article', 'line'])(
     'the %s bar sees the accepted refresh even when the subscription skips its prepare',
     async (kind) => {

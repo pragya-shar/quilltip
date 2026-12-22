@@ -3,7 +3,13 @@
 import { PasswordProgress } from './PasswordProgress'
 import { signInHref } from '@/shell/signIn'
 import './signin.css'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
@@ -36,6 +42,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const [uncertain, setUncertain] = useState(false)
   const { requestCode, setNewPassword, pending, saving } = usePasswordReset()
   const email = useRef<HTMLInputElement>(null)
+  const linkEmail = useRef<HTMLInputElement>(null)
   const code = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
   const notice = useRef<HTMLDivElement>(null)
@@ -45,7 +52,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const earlyRequest = useEarlySubmit('reset-request')
   const earlyVerify = useEarlySubmit('reset-verify')
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const fragment = new URLSearchParams(location.hash.slice(1))
     const fromLink = (fragment.get('code') ?? '').replace(/\D/g, '').slice(0, 8)
     // The code leaves the address as soon as it is read, so it is not kept
@@ -61,10 +68,21 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     const address = email.current?.value || recallResetEmail()
     // Strict Mode can repeat the effect after the fragment has gone.
     setPrefill((old) => ({ email: address, code: fromLink || old.code }))
-    if (fromLink) setStep('verify')
+    if (fromLink) {
+      linkEmail.current = email.current
+      setStep('verify')
+    }
     // A kept intent the sheet did not hand to this page is not its own.
     keepHandedIntent({ consume: false })
   }, [])
+  useLayoutEffect(() => {
+    if (step !== 'verify' || !linkEmail.current) return
+    // Autofill can write without an event after the fragment read. Take the
+    // outgoing field's final value before the replacement form paints.
+    const latest = linkEmail.current.value
+    linkEmail.current = null
+    if (latest && email.current) email.current.value = latest
+  }, [step])
   useEffect(() => {
     if (formError) focusDestination(notice.current)
   }, [formError])

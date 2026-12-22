@@ -12,7 +12,13 @@ import {
   PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '../lib/payments/pricePause'
-import { FONTS, setInAWideFont } from './helpers/wideFont'
+import {
+  FONTS,
+  setInAWideFont,
+  SHEET_HEAD_VIEWS,
+  sheetHeadFaults,
+  showSheetHeadView,
+} from './helpers/wideFont'
 import {
   UNAVAILABLE_DETAIL,
   unavailableHeading,
@@ -1325,6 +1331,39 @@ test('signed out, the tip opens sign-in with the intent and sends nothing', asyn
   ).toBeVisible()
   expect((await server(page)).requests).toBe(0)
 })
+
+for (const [font, wideFont] of FONTS)
+  test(`in ${font} the sign-in sheet over an article keeps each word of its title whole beside the close button, at 200% text from 320 to 390 and at 200% Page Zoom (201 and 188)`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await textSize(page, 200)
+    await open(page, '&pay=signed-out&offer=low&signin=sheet')
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('link', { name: 'Tip Tomás $0.10', exact: true })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+    await expect(sheet).toBeVisible()
+    if (wideFont) await setInAWideFont(page)
+    for (const view of SHEET_HEAD_VIEWS) {
+      await showSheetHeadView(page, view)
+      await sheet.evaluate((el) =>
+        Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
+      )
+      expect
+        .soft(
+          await sheetHeadFaults(sheet),
+          `at ${view.width}, ${view.text}% text`
+        )
+        .toEqual([])
+    }
+  })
 
 test('Keep is a toggle that saves the chosen line privately, never a tip', async ({
   page,
