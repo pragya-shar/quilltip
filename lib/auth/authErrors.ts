@@ -29,7 +29,7 @@ export const AUTH_MESSAGES = {
   unconfirmed:
     'We couldn’t confirm whether you signed in. Check your connection, then reload to see your account.',
   networkCreate:
-    'We couldn’t confirm whether your account was created. Check your connection, then reload to see.',
+    'We couldn’t confirm whether your account was created. Reload, then create it again with the same email and password. If it was made, you’ll be signed in.',
   wrongPassword:
     'Check your email and password. After several wrong tries, wait a few minutes before trying again.',
   emailInUse:

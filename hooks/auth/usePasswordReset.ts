@@ -79,7 +79,11 @@ export function usePasswordReset() {
           // Older backends can still send this code during a rollout.
           if (codeOf(error) !== 'PASSWORD_RESET_RATE_LIMITED') {
             if (isNetwork(error))
-              return { field: null, message: AUTH_MESSAGES.network }
+              return {
+                field: null,
+                message:
+                  'We couldn’t confirm whether a code was sent. Check your email before you ask for another.',
+              }
             return {
               field: null,
               message: resetRequestErrorCopy(codeOf(error)),

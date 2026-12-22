@@ -320,6 +320,10 @@ it.each(['dismiss', 'change', 'refusal'])(
     try {
       draw('sign-in')
       await fillAndSend()
+      const originalField = host.querySelector<HTMLInputElement>(
+        'input[name=password]'
+      )!
+      expect(originalField.value).not.toBe('')
       if (reason === 'dismiss') act(() => root.render(null))
       if (reason === 'change')
         act(() => {
@@ -332,8 +336,10 @@ it.each(['dismiss', 'change', 'refusal'])(
       expect(host.textContent).not.toMatch(
         /Still waiting|Checking your sign-in|Reload and check/
       )
-      if (reason === 'change')
+      if (reason === 'change') {
         expect(host.textContent).toContain('Your session changed')
+        expect(originalField.value).toBe('')
+      }
       if (reason === 'refusal')
         expect(host.querySelector('form')).not.toBeNull()
       expect(auth.submits).toEqual(['sign-in'])

@@ -54,7 +54,6 @@ const { usePasswordReset } = await import('@/hooks/auth/usePasswordReset')
 const { SIGN_OUT_SERVER_LIMIT_MS } = await import('@/shell/signOut/thisDevice')
 const { ResetPassword } = await import('@/components/signin/ResetPassword')
 const { resetVerifyErrorCopy } = await import('@/lib/auth/passwordReset')
-const { AUTH_MESSAGES } = await import('@/lib/auth/authErrors')
 
 let reset: ReturnType<typeof usePasswordReset>
 function Screen() {
@@ -216,7 +215,8 @@ describe('a password reset', () => {
       h.fail = new Error('x')
       expect(await reset.requestCode(details.email)).toEqual({
         field: null,
-        message: AUTH_MESSAGES.network,
+        message:
+          'We couldn’t confirm whether a code was sent. Check your email before you ask for another.',
       })
     } finally {
       // The page's own answer again (Navigator's).
@@ -268,6 +268,66 @@ it('a slow password save announces the wait and a lost answer never replays the 
     expect(code.value).toBe('')
     expect(password.value).toBe('')
     expect(container.querySelector('form')).toBeNull()
+    expect(h.steps).toEqual(['signIn reset-verification'])
+  } finally {
+    h.delay = null
+    vi.useRealTimers()
+    act(() => formRoot.unmount())
+    history.replaceState(null, '', previous)
+  }
+})
+
+it('a lost code request never says that no mail went out', async () => {
+  h.fail = new Error('connection lost')
+  expect(await reset.requestCode(details.email)).toEqual({
+    field: null,
+    message:
+      'We couldn’t confirm whether a code was sent. Check your email before you ask for another.',
+  })
+  expect(h.steps).toEqual(['signIn reset'])
+})
+
+it('a refused code ends saving and both progress timers while the form stays open', async () => {
+  const container = document.createElement('div')
+  const formRoot = createRoot(container)
+  const previous = location.href
+  let finish!: () => void
+  h.delay = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  h.fail = { data: 'PASSWORD_RESET_INVALID_CODE' }
+  vi.useFakeTimers()
+  try {
+    history.replaceState(null, '', '/signin/reset#code=12345678')
+    act(() => formRoot.render(createElement(ResetPassword)))
+    container.querySelector<HTMLInputElement>('#reset-email')!.value =
+      details.email
+    container.querySelector<HTMLInputElement>('#reset-password')!.value =
+      details.password
+    await act(async () => {
+      container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await vi.dynamicImportSettled()
+    })
+    expect(container.textContent).toContain('Saving your password…')
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button.qt-signin__text-button'
+      )?.disabled
+    ).toBe(true)
+    await act(async () => finish())
+    expect(container.textContent).toContain(
+      resetVerifyErrorCopy('PASSWORD_RESET_INVALID_CODE')
+    )
+    expect(container.querySelector('form')).not.toBeNull()
+    expect(container.textContent).not.toContain('Saving your password…')
+    await act(async () => {
+      vi.advanceTimersByTime(25001)
+    })
+    expect(container.textContent).not.toMatch(
+      /Still waiting|taking a little longer/
+    )
     expect(h.steps).toEqual(['signIn reset-verification'])
   } finally {
     h.delay = null
