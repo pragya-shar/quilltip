@@ -8,7 +8,8 @@ import {
   watchInputModality,
 } from '../inputModality'
 import { focusSlotOf, slotControl } from '../focusSlot'
-import { modalHistory } from '../modalHistory'
+// Static, so a modal never opens without its history entry.
+import { modalHistory } from '../modalHistorySteps'
 import { modalStack } from '../modalStack'
 import { holdPresses, noteModalOpened } from '../pressGuard'
 

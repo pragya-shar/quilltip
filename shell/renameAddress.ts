@@ -1,4 +1,4 @@
-import { modalFields, modalHistory } from '@/system/modalHistory'
+import { loadedModalHistory, modalFields } from '@/system/modalHistory'
 import { isLeaving, markInView, whenStayed } from './address'
 
 // Only the editor renames its page, so only it loads this file; the shell's
@@ -36,6 +36,9 @@ export function replaceAddressInView(url: string) {
   const from = window.location.href
   markInView(next.pathname)
   window.history.replaceState(modalFields(window.history.state), '', next.href)
-  // The same page view at a new address, for the sheets' Back steps.
-  modalHistory()?.renamed(from, window.location.href)
+  // The same page view at a new address, for the sheets' Back steps. Not
+  // here yet: no modal has opened in this document, so none of its entries
+  // has an older address for a Back to land on (an entry before the load
+  // it started on is another document's).
+  loadedModalHistory()?.renamed(from, window.location.href)
 }
