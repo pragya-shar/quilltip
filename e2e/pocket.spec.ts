@@ -1230,6 +1230,122 @@ for (const [font, wideFont] of FONTS)
     }
   })
 
+for (const [font, wideFont] of FONTS)
+  test(`at 200% text in ${font} a receipt and the earnings Withdraw sheet keep every amount whole at 320, 375 and 390`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    /** Every word of the open sheet, and its amount clear of the border
+     * around it. */
+    const whole = async (part: Locator, amount: Locator, what: string) => {
+      await expect(amount, what).toBeVisible()
+      if (wideFont) await setInAWideFont(page)
+      for (const width of [320, 375, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        await settled(page)
+        const at = `${what} at ${width}`
+        expect.soft(await unreadableWords(part), at).toEqual([])
+        const room = await amount.evaluate((el) => {
+          const box = el.closest('.qt-pocket__slip, .qt-pocket__sheet')!
+          const { paddingRight, borderRightWidth } = getComputedStyle(box)
+          return (
+            box.getBoundingClientRect().right -
+            parseFloat(paddingRight) -
+            parseFloat(borderRightWidth) -
+            el.getBoundingClientRect().right
+          )
+        })
+        expect
+          .soft(room, `${at}: the amount in its box`)
+          .toBeGreaterThanOrEqual(-0.5)
+      }
+    }
+    const root = page.locator('.qt-pocket:visible')
+    // Shares of four, five and three places after the point, and a larger tip.
+    for (const [cents, tip, share] of [
+      [70, '$0.70', '$0.6825'],
+      [25, '$0.25', '$0.24375'],
+      [100, '$1.00', '$0.975'],
+      [1250, '$12.50', '$12.1875'],
+    ] as const) {
+      for (const role of ['writer', 'reader'] as const) {
+        const amount = role === 'writer' ? share : tip
+        await page.goto(`/pocket?scenario=ready&role=${role}&cents=${cents}`)
+        await press(root.locator('.qt-activity__link'))
+        const receipt = page.locator('.qt-pocket__receipt')
+        const figure = receipt.locator('.qt-money__digits').first()
+        await expect(figure).toHaveText(amount)
+        await whole(receipt, figure, `the ${role}’s receipt of ${amount}`)
+      }
+      await page.goto(
+        `/pocket?scenario=ready&role=writer&cents=${cents}&withdraw=ready`
+      )
+      await press(root.getByRole('button', { name: `Withdraw ${share}` }))
+      const sheet = page.locator('.qt-pocket__sheet')
+      await whole(
+        sheet,
+        sheet.locator('.qt-money__digits'),
+        `the Withdraw sheet for ${share}`
+      )
+    }
+    // An amount that "Your earnings" has no dollars for is stated in lumens.
+    await page.goto(
+      '/pocket?scenario=ready&role=writer&withdraw=long&ready=1199484795'
+    )
+    await press(root.getByRole('button', { name: 'Withdraw 119.9484795 XLM' }))
+    const sheet = page.locator('.qt-pocket__sheet')
+    await whole(
+      sheet,
+      sheet.locator('.qt-pocket__token-figure'),
+      'the Withdraw sheet for 119.9484795 XLM'
+    )
+  })
+
+for (const [font, wideFont] of FONTS)
+  test(`the icon of the earnings Withdraw button stays beside a long amount at 320 in ${font}, and over it only at 200% text`, async ({
+    page,
+  }) => {
+    test.skip(
+      !test.info().project.name.endsWith('-390'),
+      'one project per browser'
+    )
+    await page.setViewportSize({ width: 320, height: 844 })
+    for (const [units, amount] of [
+      ['1199484795', '119.9484795 XLM'],
+      ['12345678901', '1234.5678901 XLM'],
+    ] as const) {
+      await page.goto(
+        `/pocket?scenario=ready&role=writer&withdraw=long&ready=${units}`
+      )
+      if (wideFont) await setInAWideFont(page)
+      const button = page.getByRole('button', { name: `Withdraw ${amount}` })
+      const boxes = async () => ({
+        icon: (await button.locator('svg').boundingBox())!,
+        words: (await button.locator('.qt-button__label').boundingBox())!,
+      })
+      await expect(button).toBeVisible()
+      const beside = await boxes()
+      expect(beside.icon.x + beside.icon.width, amount).toBeLessThanOrEqual(
+        beside.words.x
+      )
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%'
+      })
+      const over = await boxes()
+      expect(over.icon.y + over.icon.height, amount).toBeLessThanOrEqual(
+        over.words.y
+      )
+    }
+  })
+
 test.describe('withdrawing an unlocked balance to the wallet', () => {
   // The balance (20 XLM, unlocked) and the emulated wallet and network
   // (e2e/fixtures/add-money/emulated.ts, `?closing`) start alike; the
