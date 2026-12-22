@@ -22,7 +22,6 @@ import type {
   ActivityView,
   BalanceView,
   EarningsView,
-  OwnTipsView,
   TipController,
   TipMeta,
   TipTarget,
@@ -107,8 +106,6 @@ export type PaymentsState = {
   readerActivity: ActivityView | null
   writerActivity: ActivityView | null
   earnings: EarningsView | null
-  /** The reader's own tips, by article id, for articles with a control. */
-  ownTips: Record<string, OwnTipsView>
   /**
    * Per article id, the signed-in reader's tips with no outcome yet, one
    * entry per tip holding its request ids (first, past, current;
@@ -147,7 +144,6 @@ const CLEARED = {
   readerActivity: null,
   writerActivity: null,
   earnings: null,
-  ownTips: {},
   pending: {},
   tips: {},
   queuedTaps: {},

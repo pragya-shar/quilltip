@@ -65,7 +65,10 @@ import {
   localKeysWithinLimit,
 } from '@/lib/tab-ui/key-step'
 import { addUnits } from '@/lib/tab-ui/amounts'
-import { runTabOperation } from '@/lib/tab-ui/operation-flow'
+import {
+  DepositWithdrawalStop,
+  runTabOperation,
+} from '@/lib/tab-ui/operation-flow'
 import type {
   MyTab,
   MyTabEarnings,
@@ -78,7 +81,7 @@ export type TabFlow = PendingOperation['flow']
 
 export type OperationRequest =
   | { flow: 'tab-open'; amount: string }
-  | { flow: 'tab-top-up'; amount: string }
+  | { flow: 'tab-top-up'; amount: string; cancelUnlockLedger?: number | null }
   | { flow: 'tab-new-key' }
   | { flow: 'tab-revoke-key'; keyId: number }
   | { flow: 'tab-close' }
@@ -178,7 +181,11 @@ function kitOperation(
   tab: MyTab | null | undefined,
   earnings: MyTabEarnings | null | undefined
 ): { operation: TabOperation; snapshot: TabSnapshot } {
-  const snapshot = snapshotOf(tab)
+  // Before we send, an opening or a higher balance belongs to another
+  // request. It cannot confirm this device's refused or pending deposit.
+  const deposit =
+    running.request.flow === 'tab-open' || running.request.flow === 'tab-top-up'
+  const snapshot = deposit && !running.sent ? null : snapshotOf(tab)
   switch (running.request.flow) {
     case 'tab-open':
       return { operation: { flow: 'tab-open' }, snapshot }
@@ -384,7 +391,8 @@ export function useTabOperation(ctx: TabOperationContext) {
       declined: false,
       failure: null,
       resumed: false,
-      wasClosing: tab?.status === 'CLOSING',
+      wasClosing:
+        request.flow === 'tab-top-up' && request.cancelUnlockLedger != null,
     }
     setRunning(base)
     try {
@@ -490,7 +498,11 @@ export function useTabOperation(ctx: TabOperationContext) {
           note.before = tab?.confirmedBalance ?? '0'
           note.amount = request.amount
           base.before = note.before
-          call = { method: 'deposit', amount: request.amount }
+          call = {
+            method: 'deposit',
+            amount: request.amount,
+            cancelUnlockLedger: request.cancelUnlockLedger,
+          }
           prepare = () => services.prepareDeposit({ amount: request.amount })
           break
         case 'tab-revoke-key':
@@ -681,6 +693,18 @@ export function useTabOperation(ctx: TabOperationContext) {
         }
       }
     } catch (error) {
+      if (error instanceof DepositWithdrawalStop) {
+        // Done returns to the balance. Retrying the old request would repeat
+        // the earlier choice without showing the new withdrawal.
+        setRunning({
+          ...base,
+          step: null,
+          poll: 'FAILED',
+          failure: { title: 'No money was added', detail: error.message },
+          final: true,
+        })
+        return
+      }
       // The key was not reserved: nothing was asked of the wallet or sent.
       if (error instanceof KeyReservationRefused) {
         if (error.result === 'in-progress' && error.until !== null) {

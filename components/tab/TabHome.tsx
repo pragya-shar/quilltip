@@ -275,11 +275,29 @@ export function TabHome() {
           ? gate(
               form === 'top-up' ? (
                 <TabFundForm
+                  key={JSON.stringify([
+                    access.address,
+                    tab.status,
+                    tab.withdrawUnlockLedger,
+                  ])}
                   mode="top-up"
                   address={access.address}
                   tabBalance={tab.confirmedBalance}
-                  closing={tab.status === 'CLOSING'}
-                  onSubmit={(amount) => start({ flow: 'tab-top-up', amount })}
+                  withdrawal={
+                    tab.status === 'CLOSING'
+                      ? { unlockLedger: tab.withdrawUnlockLedger }
+                      : null
+                  }
+                  onSubmit={(amount) =>
+                    start({
+                      flow: 'tab-top-up',
+                      amount,
+                      cancelUnlockLedger:
+                        tab.status === 'CLOSING'
+                          ? tab.withdrawUnlockLedger
+                          : null,
+                    })
+                  }
                   onCancel={cancelForm}
                 />
               ) : (

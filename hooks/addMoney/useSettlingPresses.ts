@@ -39,21 +39,30 @@ export function watchPointer() {
  * pointer click, `isPointerClick`), and so does every click after
  * `SETTLE_MS`. A held key's repeats never press anything in the sheet.
  *
+ * A sheet that opens in another one's place may ask for a longer hold as it
+ * opens (`openingMs`). No later change ends a hold early.
+ *
  * Presses after a sheet closes are the shell's: it holds every pointer
  * click for 400 ms after any modal closes, for any reason
  * (system/pressGuard.ts).
  */
 export function useSettlingPresses<T extends HTMLElement>(
-  step: string
+  step: string,
+  openingMs: number = SETTLE_MS
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
+  /** How long the next change holds: the opening's own time, then the
+   * usual one. */
+  const hold = useRef(openingMs)
   watchPointer()
 
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
-    if (performance.now() - lastPointerAt <= AFTER_PRESS_MS)
-      until.current = performance.now() + SETTLE_MS
+    const at = performance.now()
+    if (at - lastPointerAt <= AFTER_PRESS_MS)
+      until.current = Math.max(until.current, at + hold.current)
+    hold.current = SETTLE_MS
   }, [step])
 
   useEffect(() => {

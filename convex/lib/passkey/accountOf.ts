@@ -1,7 +1,35 @@
 import type { QueryCtx } from '../../_generated/server'
-import type { Id } from '../../_generated/dataModel'
+import type { Doc, Id } from '../../_generated/dataModel'
 import { isStellarAddressVerified } from '../walletVerification'
 import { NOT_OUR_CREATION, OUR_CREATION_DIFFERS } from './deploy'
+
+type Original = Doc<'passkeyCredentials'>
+
+export function accountGeneration(row: Original): number {
+  return row.convertedGeneration ?? 0
+}
+
+// Deployment and birth always belong to this row. Never pick a winner
+// by insertion order if two originals are present.
+export async function originalCredential(ctx: QueryCtx, userId: Id<'users'>) {
+  const rows = await ctx.db
+    .query('passkeyCredentials')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .take(2)
+  return rows.length === 1 ? rows[0]! : null
+}
+
+// An untouched credential is its own signer. Once converted there is
+// no fallback to the birth key, even if all signer rows are missing.
+export async function soleSigner(ctx: QueryCtx, row: Original) {
+  if (row.convertedGeneration === undefined) return row
+  const active = await ctx.db
+    .query('passkeySigners')
+    .withIndex('by_parent', (q) => q.eq('parentId', row._id))
+    .filter((q) => q.eq(q.field('state'), 'active'))
+    .take(2)
+  return active.length === 1 ? active[0]! : null
+}
 
 /**
  * True while the user's address is, or is becoming, their passkey account:
@@ -21,7 +49,9 @@ export async function hasPasskeyAccount(
   const rows = await ctx.db
     .query('passkeyCredentials')
     .withIndex('by_user', (q) => q.eq('userId', userId))
-    .take(10)
+    .take(2)
+  // Ambiguous ownership must never make a wallet replaceable.
+  if (rows.length > 1) return true
   return rows.some((row) => {
     const a = row.account
     if (!a) return false
@@ -97,31 +127,25 @@ export async function passkeyAccountOf(
   userId: Id<'users'>,
   network: string
 ): Promise<PasskeyAccount | null> {
-  const rows = await ctx.db
-    .query('passkeyCredentials')
-    .withIndex('by_user', (q) => q.eq('userId', userId))
-    .take(10)
-  for (const row of rows) {
-    const a = row.account
-    if (!a || a.network !== network || a.stage === 'conflict') continue
-    // A contract the sponsor's records do not explain is not the person's.
-    if (a.error === NOT_OUR_CREATION || a.error === OUR_CREATION_DIFFERS) {
-      continue
-    }
-    return {
-      contractId: a.contractId,
-      network: a.network,
-      deployed: a.stage === 'deployed',
-      stage: a.stage,
-      willRetry: a.stage === 'failed' && a.retrying === true,
-      ...(a.stage === 'failed' && a.retrying === true
-        ? { retrySince: a.updatedAt }
-        : {}),
-      ...(a.stage === 'failed' && a.error === 'SPONSOR_FEE_OVER_CAP'
-        ? { feeOverCap: true as const }
-        : {}),
-      createdAt: row.createdAt,
-    }
+  const row = await originalCredential(ctx, userId)
+  const a = row?.account
+  if (!row || !a || a.network !== network || a.stage === 'conflict') return null
+  // A contract the sponsor's records do not explain is not the person's.
+  if (a.error === NOT_OUR_CREATION || a.error === OUR_CREATION_DIFFERS) {
+    return null
   }
-  return null
+  return {
+    contractId: a.contractId,
+    network: a.network,
+    deployed: a.stage === 'deployed',
+    stage: a.stage,
+    willRetry: a.stage === 'failed' && a.retrying === true,
+    ...(a.stage === 'failed' && a.retrying === true
+      ? { retrySince: a.updatedAt }
+      : {}),
+    ...(a.stage === 'failed' && a.error === 'SPONSOR_FEE_OVER_CAP'
+      ? { feeOverCap: true as const }
+      : {}),
+    createdAt: row.createdAt,
+  }
 }

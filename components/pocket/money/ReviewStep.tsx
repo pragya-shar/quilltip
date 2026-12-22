@@ -2,15 +2,26 @@
 
 import { Button } from '@/system/components/Button'
 import { Switch } from '@/system/components/Switch'
+import { warmSheet } from '@/shell/sheets/preload'
 import {
   LEDGER_FINE_PRINT,
   MONEY_ONLY_LINE,
   QUICK_TIPS_DEFINITION,
   TURN_OFF_LATER,
   consentLine,
+  withdrawalReadyLine,
 } from '@/lib/addMoney/words'
 import type { QuickTipsChoice } from '@/lib/addMoney/plan'
+import { UNLOCK_DAYS } from '@/lib/pocket/startWithdrawal'
+import { BALANCE_WITHDRAW_SHEET } from '../sheetIds'
 import { Rows } from './Rows'
+
+/**
+ * What the pressed button said. Only the button that reads "… and cancel
+ * the withdrawal" agrees to cancel one: the sheet takes the reader's
+ * consent from this press, never from what the page knows of a withdrawal.
+ */
+export type ReviewPress = { cancelsWithdrawal: boolean }
 
 /**
  * State 9: what the request does, with its fee, before the wallet is
@@ -29,6 +40,8 @@ export function ReviewStep({
   unavailableLine = null,
   timeNote = true,
   cancelsWithdrawal,
+  onWithdrawFirst = null,
+  practiceStays = false,
   primary,
   againLabel,
   busy,
@@ -52,11 +65,17 @@ export function ReviewStep({
   /** With no choice: why quick tips are not offered here. */
   unavailableLine?: string | null
   cancelsWithdrawal: boolean
+  /** With `cancelsWithdrawal`, when that withdrawal can be made now: goes
+   * to it, and leaves this request. Null: nothing is said of that. */
+  onWithdrawFirst?: (() => void) | null
+  /** With `onWithdrawFirst`: practice money stays in the balance. */
+  practiceStays?: boolean
   primary: string
   /** "Also set up quick tips" / "Also renew quick tips". */
   againLabel: string
   busy: boolean
-  onPrimary: () => void
+  /** The press that asks the wallet, with what its button said. */
+  onPrimary: (press: ReviewPress) => void
   onChoice: (withQuickTips: boolean) => void
   onNotNow: () => void
 }) {
@@ -78,8 +97,9 @@ export function ReviewStep({
       <Rows rows={rows} />
       {cancelsWithdrawal ? (
         <p className="qt-add__body">
-          A withdrawal of your balance is under way. Adding money cancels it,
-          and your balance stays here.
+          {onWithdrawFirst
+            ? withdrawalReadyLine(UNLOCK_DAYS, practiceStays)
+            : 'A withdrawal of your balance is under way. Adding money cancels it, and your balance stays here.'}
         </p>
       ) : null}
       {choice === 'switch' ? (
@@ -110,14 +130,26 @@ export function ReviewStep({
           // Adding money here cancels the withdrawal: never the primary
           // action, and its button says so before the press.
           <>
-            <Button variant="primary" size="l" block onClick={onNotNow}>
-              Keep the withdrawal
-            </Button>
+            {onWithdrawFirst ? (
+              <Button
+                variant="primary"
+                size="l"
+                block
+                {...warmSheet(BALANCE_WITHDRAW_SHEET)}
+                onClick={onWithdrawFirst}
+              >
+                Withdraw first
+              </Button>
+            ) : (
+              <Button variant="primary" size="l" block onClick={onNotNow}>
+                Keep the withdrawal
+              </Button>
+            )}
             <Button
               variant="secondary"
               block
               loading={busy}
-              onClick={onPrimary}
+              onClick={() => onPrimary({ cancelsWithdrawal: true })}
             >
               {`${primary} and cancel the withdrawal`}
             </Button>
@@ -129,7 +161,7 @@ export function ReviewStep({
               size="l"
               block
               loading={busy}
-              onClick={onPrimary}
+              onClick={() => onPrimary({ cancelsWithdrawal: false })}
             >
               {primary}
             </Button>

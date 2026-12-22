@@ -711,6 +711,31 @@ test('the collect notes count no readers, and an unpaid tip is unpaid only in pa
 
 // --- Fund form bounds ---------------------------------------------------------
 
+test('adding money while waiting requires a separate cancellation choice', async ({
+  page,
+}) => {
+  await open(page, 'home-closing')
+  const topUp = page.getByRole('button', { name: 'Top up', exact: true })
+  await topUp.click()
+  const consent = page.getByRole('checkbox', { name: /Cancel my withdrawal/ })
+  const add = page.getByRole('button', { name: /^Add .*XLM/ })
+  await expect(consent).not.toBeChecked()
+  await expect(add).toBeDisabled()
+  await page.getByLabel('Amount in XLM').press('Enter')
+  await expect(add).toBeDisabled()
+  await consent.check()
+  await expect(add).toBeEnabled()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await topUp.click()
+  await expect(consent).not.toBeChecked()
+  await expect(add).toBeDisabled()
+  await consent.check()
+  await add.click()
+  await expect(
+    visibleText(page, 'Your withdrawal was cancelled because you added funds.')
+  ).toBeVisible()
+})
+
 test('a wallet below the minimum deposit is told so, with no inverted range', async ({
   page,
 }) => {

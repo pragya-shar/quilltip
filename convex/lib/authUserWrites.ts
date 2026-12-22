@@ -1,6 +1,7 @@
 import type { RegisteredMutation } from 'convex/server'
 import { ConvexError } from 'convex/values'
-import type { Doc } from '../_generated/dataModel'
+import { bindingIsCurrent, sessionBinding } from './liveSession'
+import type { Doc, Id } from '../_generated/dataModel'
 import { internalMutation, type MutationCtx } from '../_generated/server'
 import { isStorableHandle } from '../../lib/profile/handleRules'
 import {
@@ -158,6 +159,58 @@ function checkedWriter(
   }
 }
 
+// The password reset provider also supplies a session ID. Only sessions
+// created by the passkey ceremony have a binding and a one-use permit.
+async function checkIssuance(
+  ctx: MutationCtx,
+  sessionId: Id<'authSessions'>,
+  userId: string | undefined
+) {
+  const session = await ctx.db.get(sessionId)
+  if (
+    !session ||
+    session.userId !== userId ||
+    session.expirationTime <= Date.now()
+  )
+    throw new ConvexError('SIGN_IN_AGAIN')
+  const binding = await sessionBinding(ctx, sessionId)
+  const permit = await ctx.db
+    .query('passkeySessionIssuances')
+    .withIndex('by_session', (q) => q.eq('sessionId', sessionId))
+    .unique()
+  if (!binding && !permit) return
+  if (
+    !binding ||
+    !permit ||
+    permit.bindingId !== binding._id ||
+    permit.expiresAt <= Date.now() ||
+    !(await bindingIsCurrent(ctx, binding))
+  )
+    throw new ConvexError('SIGN_IN_AGAIN')
+  await ctx.db.delete(permit._id)
+}
+
+// Inspect only the SDK's successful result. Its validation and invalidation
+// run first. Throwing here rolls the refresh transaction back.
+async function checkRefreshedSession(ctx: MutationCtx, result: unknown) {
+  if (result === null) return
+  if (
+    !result ||
+    typeof result !== 'object' ||
+    !('refreshToken' in result) ||
+    typeof result.refreshToken !== 'string'
+  )
+    throw new ConvexError('SIGN_IN_AGAIN')
+  const sessionId = ctx.db.normalizeId(
+    'authSessions',
+    result.refreshToken.split('|')[1] ?? ''
+  )
+  if (!sessionId) throw new ConvexError('SIGN_IN_AGAIN')
+  const binding = await sessionBinding(ctx, sessionId)
+  if (binding && !(await bindingIsCurrent(ctx, binding)))
+    throw new ConvexError('SIGN_IN_AGAIN')
+}
+
 /**
  * Re-register the SDK mutation with its original validators and a checked
  * database writer for the arms that can change profiles. Credential
@@ -165,18 +218,24 @@ function checkedWriter(
  */
 export function guardAuthStore<
   Args extends {
-    args: { type: string; provider?: string; account?: { id: string } }
+    args: {
+      type: string
+      provider?: string
+      account?: { id: string }
+      sessionId?: Id<'authSessions'>
+      userId?: string
+    }
   },
   Result,
 >(
-  sdk: RegisteredMutation<'internal', Args, Result>,
+  sdk: RegisteredMutation<'internal', Args, Promise<Result>>,
   prepare?: (input: Args) => { store: typeof sdk; input: Args }
-): RegisteredMutation<'internal', Args, Result> {
+): RegisteredMutation<'internal', Args, Promise<Result>> {
   // Convex's registered-function protocol supplies these to the runtime and
   // to convex-test. Reuse them so the SDK's internal argument and return
   // validators continue to declare the entire store union.
   const runtime = sdk as typeof sdk & {
-    _handler: (ctx: MutationCtx, input: Args) => Result
+    _handler: (ctx: MutationCtx, input: Args) => Promise<Result>
     exportArgs: () => string
     exportReturns: () => string
   }
@@ -187,11 +246,19 @@ export function guardAuthStore<
   ) {
     throw new Error('The authentication store runtime is incompatible.')
   }
-  const store = internalMutation((ctx, original: Args) => {
+  const store = internalMutation(async (ctx, original: Args) => {
     const prepared = prepare?.(original)
     const input = prepared?.input ?? original
     const handler = ((prepared?.store ?? runtime) as typeof runtime)._handler
     const { type, provider } = input.args
+    if (type === 'signIn' && input.args.sessionId) {
+      await checkIssuance(ctx, input.args.sessionId, input.args.userId)
+    }
+    if (type === 'refreshSession') {
+      const result = await handler(ctx, input)
+      await checkRefreshedSession(ctx, result)
+      return result
+    }
     if (
       type !== 'createAccountFromCredentials' &&
       type !== 'createVerificationCode' &&
