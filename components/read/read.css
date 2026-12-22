@@ -600,6 +600,18 @@
   .qt-read__when > .qt-tip__bar {
     flex: 1;
   }
+  /* "Add money to tip $1", "Set up to tip $1": every word, on two lines
+   * where one is too short (a narrow phone, 200% page zoom, large text).
+   * At the usual text size two lines fit in the control's height, so the
+   * bar does not grow. */
+  .qt-read__when > .qt-button[data-block] {
+    padding: 2px min(var(--qt-space-3), 14px);
+  }
+  .qt-read__when > .qt-button[data-block] > .qt-button__label {
+    overflow: visible;
+    white-space: normal;
+    text-wrap: balance;
+  }
   /* Signed out: the same button, as a link to sign in. */
   .qt-read__signin {
     text-decoration: none;

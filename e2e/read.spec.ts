@@ -4368,6 +4368,48 @@ test('at 201x357, money that arrives with no press on the bar places it as for a
   await expect(dock).toHaveAttribute('data-in-flow', '')
 })
 
+for (const [view, width, height, scale] of [
+  ['a 390-point phone at 200% page zoom', 195, 422, 100],
+  ['a 402-point phone at 200% page zoom', 201, 357, 100],
+  ['a 320-point phone', 320, 568, 100],
+  ['a 320-point phone at 200% text', 320, 568, 200],
+  ['a 390-point phone at 200% text', 390, 664, 200],
+] as const)
+  test(`${view}: "Add money to tip $1" stands in the bar in full, and the bar keeps to half of the screen`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    await textSize(page, scale)
+    await open(page, '&pay=no-balance')
+    const add = page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Add money to tip $1' })
+    await expect(add).toBeVisible()
+    await expect(page.locator('html')).toHaveAttribute('data-docked', '')
+    const { dock } = await dockBoxes(page, add)
+    // Every word is drawn inside the button, none cut and none broken.
+    const words = await add.evaluate((button) => {
+      const label = button.querySelector('.qt-button__label')!
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      const drawn = range.getBoundingClientRect()
+      const box = button.getBoundingClientRect()
+      return {
+        cut:
+          getComputedStyle(label).textOverflow === 'ellipsis' &&
+          label.scrollWidth > label.clientWidth,
+        inside:
+          drawn.left >= box.left &&
+          drawn.right <= box.right &&
+          drawn.top >= box.top &&
+          drawn.bottom <= box.bottom,
+      }
+    })
+    expect(words).toEqual({ cut: false, inside: true })
+    expect(dock.height).toBeLessThanOrEqual(height / 2)
+  })
+
 test('with no price known, the dock says so plainly and offers no tip', async ({
   page,
 }) => {
