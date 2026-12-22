@@ -71,20 +71,29 @@ describe('a step that waits for a time', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('waits past the longest time a timer keeps, and for no end without running', () => {
+  it('waits past the longest time a timer keeps', () => {
     const month = 40 * 24 * 60 * 60_000
     const later = vi.fn()
-    const never = vi.fn()
     const set = vi.spyOn(globalThis, 'setTimeout')
     atTime(AT + month, () => Date.now(), later)
-    atTime(Infinity, () => Date.now(), never)
     for (const [, ms] of set.mock.calls)
       expect(ms).toBeLessThanOrEqual(2 ** 31 - 1)
     vi.advanceTimersByTime(month + 999)
     expect(later).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
     expect(later).toHaveBeenCalledTimes(1)
-    expect(never).not.toHaveBeenCalled()
     set.mockRestore()
   })
+
+  it.each([Infinity, -Infinity, NaN])(
+    'sets no timer for a time that never comes (%d)',
+    (at) => {
+      const run = vi.fn()
+      const end = atTime(at, () => Date.now(), run)
+      expect(vi.getTimerCount()).toBe(0)
+      end()
+      vi.advanceTimersByTime(60_000)
+      expect(run).not.toHaveBeenCalled()
+    }
+  )
 })
