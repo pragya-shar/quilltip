@@ -70,6 +70,36 @@ for (const scripts of [true, false])
         })
     })
 
+// The first load of an article: in the browser, React makes the image without
+// an address (components/read/CoverFile.tsx) and takes over the server's.
+test('React takes over the page the server sent: the image stays, with its address, and is asked for once', async ({
+  browser,
+}) => {
+  for (const [width, file, key] of [
+    [390, 'small.png', `${run}-390`],
+    // The full cover is still on its way when React comes.
+    [1280, 'full.png', `${run}-late`],
+  ] as const)
+    await test.step(`${width} px`, async () => {
+      const page = await reader(browser, { width })
+      await page.goto(`/cover?run=${key}&react=yes`, { waitUntil: 'commit' })
+      await page.waitForFunction(() => window.takeover?.done)
+      await expect.poll(() => drawn(page)).toEqual({ file, whole: true })
+      const image = await cover(page).evaluate((img) => ({
+        address: img.getAttribute('src'),
+        servers: img === window.takeover.image,
+        errors: window.takeover.errors,
+      }))
+      expect(image).toEqual({
+        address: `/images/cover/${key}/full.png`,
+        servers: true,
+        errors: [],
+      })
+      expect(await asked(page, key)).toEqual([{ name: file, referer: null }])
+      await page.context().close()
+    })
+})
+
 test('a cover without a copy is drawn on every screen, as before', async ({
   browser,
 }) => {
