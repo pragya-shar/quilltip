@@ -785,18 +785,10 @@ test.describe('a page left for the back-forward cache', () => {
     )
   })
 
-  test('a store another page still holds: a draft that must be read says why, and a new draft opens', async ({
-    context,
-    page,
-  }) => {
-    await startDraft(page)
-    await title(page).fill('Kept')
-    await typeInBody(page, 'Stored a while ago.')
-    await expect(status(page)).toHaveText('On this device')
-    const kept = new URL(page.url()).pathname
-    // A write the page had begun when it was frozen: it stays open until
-    // the page runs again.
-    await page.evaluate(async () => {
+  /** A write the page had begun when it was frozen: it stays open, and every
+   * other page's store waits, until the page runs again (`thaw`). */
+  const holdStore = (page: Page) =>
+    page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((done) => {
         const open = indexedDB.open('quilltip-drafts')
         open.onsuccess = () => done(open.result)
@@ -811,6 +803,25 @@ test.describe('a page left for the back-forward cache', () => {
         frozen = false
       }
     })
+
+  /** Waits until this browser's store holds a draft with these words. */
+  const expectStored = (page: Page, text: string) =>
+    expect
+      .poll(async () =>
+        (await storedDrafts(page)).some((d) => words(d.doc) === text)
+      )
+      .toBe(true)
+
+  test('a store another page still holds: a draft that must be read says why, and a new draft opens', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Kept')
+    await typeInBody(page, 'Stored a while ago.')
+    await expectStored(page, 'Stored a while ago.')
+    const kept = new URL(page.url()).pathname
+    await holdStore(page)
 
     const other = await context.newPage()
     await other.goto(kept)
@@ -829,14 +840,69 @@ test.describe('a page left for the back-forward cache', () => {
     await thaw(page)
     await other.goto(kept)
     await expect(body(other)).toHaveText('Stored a while ago.')
-    await expect
-      .poll(async () =>
-        (await storedDrafts(other)).some(
-          (d) => words(d.doc) === 'Written while it waited.'
-        )
-      )
-      .toBe(true)
+    await expectStored(other, 'Written while it waited.')
   })
+
+  // A draft's last words while the store does not answer. The first place
+  // for them holds one draft: here none, or the held page's own.
+  for (const { how, taken } of [
+    { how: 'loads another page', taken: true },
+    { how: 'closes the editor and loads', taken: false },
+    { how: 'closes the editor and loads', taken: true },
+  ] as const)
+    test(`a store another page still holds: a new draft whose page ${how}${taken ? ', beside another draft’s unsaved words' : ''}, is kept without a question`, async ({
+      context,
+      page,
+    }) => {
+      await startDraft(page)
+      await typeInBody(page, 'Stored a while ago.')
+      await expectStored(page, 'Stored a while ago.')
+      await holdStore(page)
+      if (taken) {
+        await page.keyboard.type(' And more.')
+        await expect
+          .poll(() =>
+            page.evaluate(() => JSON.stringify(Object.values(localStorage)))
+          )
+          .toContain('And more.')
+      }
+
+      const other = await context.newPage()
+      let asked = 0
+      other.on('dialog', (dialog) => {
+        asked++
+        void dialog.accept()
+      })
+      await other.goto('/write/new')
+      await expect(body(other)).toBeVisible({ timeout: 10_000 })
+      await typeInBody(other, 'Written while it waited.')
+      if (how === 'loads another page') await other.goto('/shelf')
+      else {
+        // A move inside the app; the new route loads itself as soon as the
+        // editor is gone, long before the store answers.
+        const loaded = other.waitForEvent('load')
+        await other.evaluate(() => {
+          history.pushState(null, '', '/shelf')
+          dispatchEvent(new PopStateEvent('popstate'))
+          const look = () => {
+            if (document.querySelector('[aria-label="Article"]'))
+              setTimeout(look, 0)
+            else location.reload()
+          }
+          look()
+        })
+        await loaded
+      }
+
+      await thaw(page)
+      await other.goto('/write')
+      await expectStored(other, 'Written while it waited.')
+      await expectStored(
+        other,
+        taken ? 'Stored a while ago. And more.' : 'Stored a while ago.'
+      )
+      expect(asked).toBe(0)
+    })
 
   test('the desk under a held store says why its drafts have not come, and offers a new draft', async ({
     context,

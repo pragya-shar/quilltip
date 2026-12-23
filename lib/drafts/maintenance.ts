@@ -5,7 +5,11 @@
  * only here (an original the editor could not open, a chosen share line,
  * fields of the earlier editor's backup).
  */
-import { clearEmergency, readEmergency, type DeviceStore } from './deviceStore'
+import {
+  clearEmergency,
+  emergencyCopies,
+  type DeviceStore,
+} from './deviceStore'
 import {
   hasUnsyncedWords,
   holdsDeviceOnly,
@@ -113,21 +117,20 @@ export async function clearSyncedRecords(
     if (holdsDeviceOnly(record)) continue
     if (await store.remove(record.localId, record.rev)) removed++
   }
-  const held = readEmergency(storage)
-  if (
-    held &&
-    held.ownerId !== null &&
-    !hasUnsyncedWords(held) &&
-    !holdsDeviceOnly(held)
-  )
-    clearEmergency(held.localId, storage)
+  for (const held of emergencyCopies(storage))
+    if (
+      held.ownerId !== null &&
+      !hasUnsyncedWords(held) &&
+      !holdsDeviceOnly(held)
+    )
+      clearEmergency(held.localId, storage)
   return removed
 }
 
 /**
- * The drafts on this device: the store's, and the emergency slot's copy
- * when the store lacks it or holds an earlier revision (IndexedDB refused
- * that write).
+ * The drafts on this device: the store's, and each emergency copy the
+ * store lacks or holds an earlier revision of (IndexedDB refused that
+ * write).
  */
 export async function deviceRecords(
   store: DeviceStore,
@@ -135,11 +138,11 @@ export async function deviceRecords(
 ): Promise<DraftRecord[]> {
   const records = await store.list()
   if (store.kind !== 'indexeddb') return records
-  const slot = readEmergency(storage)
-  if (!slot) return records
-  const at = records.findIndex((r) => r.localId === slot.localId)
-  if (at === -1) return [...records, slot]
-  if (records[at]!.rev < slot.rev) records[at] = slot
+  for (const slot of emergencyCopies(storage)) {
+    const at = records.findIndex((r) => r.localId === slot.localId)
+    if (at === -1) records.push(slot)
+    else if (records[at]!.rev < slot.rev) records[at] = slot
+  }
   return records
 }
 

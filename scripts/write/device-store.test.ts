@@ -214,19 +214,15 @@ describe('keeping a copy', () => {
     expect(await store.list()).toHaveLength(2)
   })
 
-  it('without IndexedDB, the one slot is never written over', async () => {
+  it('without IndexedDB, a copy is kept beside another draft, once', async () => {
     const storage = new MemoryStorage()
     const store = await openDeviceStore({ indexedDB: null, storage })
     const other = record({ doc: doc('Another draft.') })
     await store.write(other, null)
-    expect(await store.keep(record())).toBeNull()
-    expect(readEmergency(storage)?.localId).toBe(other.localId)
-    const empty = await openDeviceStore({
-      indexedDB: null,
-      storage: new MemoryStorage(),
-    })
     const copy = record()
-    expect(await empty.keep(copy)).toEqual(copy)
+    expect(await store.keep(copy)).toEqual(copy)
+    expect(await store.keep({ ...copy, localId: newLocalId() })).toEqual(copy)
+    expect(await store.list()).toEqual([other, copy])
   })
 })
 
@@ -241,14 +237,26 @@ describe('without IndexedDB', () => {
     expect((await store.get(r.localId))?.title).toBe('A small thing')
   })
 
-  it('never replaces another draft with unsaved words in the one slot', async () => {
+  it('holds two drafts with unsaved words, each listed, opened, changed and removed on its own', async () => {
     const storage = new MemoryStorage()
     const store = await openDeviceStore({ indexedDB: null, storage })
-    const first = record()
-    await store.write(first, null)
-    const second = await store.write(record(), null)
-    expect(second.ok).toBe(false)
-    expect(readEmergency(storage)?.localId).toBe(first.localId)
+    const first = record({ title: 'First' })
+    const second = record({ title: 'Second', serverId: 'a00002' })
+    expect((await store.write(first, null)).ok).toBe(true)
+    expect((await store.write(second, null)).ok).toBe(true)
+    expect(await store.list()).toEqual([first, second])
+    expect(await store.get(second.localId)).toEqual(second)
+    expect(await store.findByServerId('a00002')).toEqual(second)
+    const next = { ...second, rev: 2, title: 'Second, longer' }
+    next.lineage = [revEntry(second)]
+    expect((await store.write(next, 1)).ok).toBe(true)
+    await store.update(second.localId, (r) => ({ ...r, syncedRev: 2 }))
+    expect(await store.get(second.localId)).toMatchObject({
+      title: 'Second, longer',
+      syncedRev: 2,
+    })
+    expect(await store.remove(second.localId)).toBe(true)
+    expect(await store.list()).toEqual([first])
   })
 
   it('uses the slot when IndexedDB never opens', async () => {

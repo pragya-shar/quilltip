@@ -77,6 +77,9 @@ export const DRAFTS_DB_VERSION = 1
 /** The open draft, written synchronously when the page hides: an
  * IndexedDB transaction started then may not finish on iOS. */
 export const EMERGENCY_KEY = 'quilltip:draft-emergency:v1'
+/** Before a draft's id: a place of that draft's own, for when the first one
+ * holds another draft's unsaved words. */
+export const OWN_EMERGENCY_KEY = `${EMERGENCY_KEY}:`
 /** The single backup slot of the editor this one replaced. */
 export const LEGACY_BACKUP_KEY = 'quilltip_draft_backup'
 

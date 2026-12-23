@@ -14,6 +14,7 @@ import {
 } from '../../lib/drafts/session'
 import { documentWords } from '../../lib/drafts/documentText'
 import {
+  emergencyCopies,
   openDeviceStore,
   readEmergency,
   type DeviceStore,
@@ -143,7 +144,7 @@ describe('the emergency slot', () => {
     expect(documentWords(reopened.editorDoc)).toBe('first draft words')
   })
 
-  it('when IndexedDB refuses writes, a second draft never replaces the first in the slot, and the writer is told', async () => {
+  it('when IndexedDB refuses writes, a second draft is kept beside the first', async () => {
     const s = await setup()
     s.store.write = async () => ({
       ok: false,
@@ -159,21 +160,48 @@ describe('the emergency slot', () => {
     const y = await newDraft(s, out)
     y.change({ title: 'Y', doc: doc('second') })
     await tick(300)
-    expect(readEmergency(s.storage)?.title).toBe('X')
-    expect(y.status).toEqual({ kind: 'not-saved', oneSlot: true })
-    expect(statusWords(y.status)).toBe('Not saved')
-    // The one-slot notice says the whole of it.
-    expect(statusSentence(y.status)).toBeNull()
-    expect(y.needsLeaveGuard).toBe(true)
-    // The first draft is still listed and opens with its words.
+    expect(y.status.kind).toBe('device')
+    expect(y.needsLeaveGuard).toBe(false)
+    // Both are listed, and each opens with its words.
     expect(
       (await deviceRecords(s.store, s.storage)).map((r) => r.title)
-    ).toEqual(['X'])
-    const reopened = await DraftSession.open(s.options(out), {
-      kind: 'local',
-      localId: x.localId,
+    ).toEqual(['X', 'Y'])
+    for (const [draft, words] of [
+      [x, 'first draft words'],
+      [y, 'second'],
+    ] as const) {
+      const reopened = await DraftSession.open(s.options(out), {
+        kind: 'local',
+        localId: draft.localId,
+      })
+      expect(documentWords(reopened.editorDoc)).toBe(words)
+    }
+  })
+
+  it('when neither storage takes the words, the writer is told, and leaving asks', async () => {
+    const s = await setup()
+    s.store.write = async () => ({
+      ok: false,
+      reason: 'failed',
+      error: new Error('quota'),
     })
-    expect(documentWords(reopened.editorDoc)).toBe('first draft words')
+    const out = { account: null, userId: null }
+    const x = await newDraft(s, out)
+    x.change({ title: 'X', doc: doc('kept') })
+    await tick(300)
+    // Full from here on: the first draft's place stays as it is.
+    s.storage.refuse = true
+    const y = await newDraft(s, out)
+    y.change({ title: 'Y', doc: doc('typed') })
+    await tick(300)
+    expect(y.status).toEqual({ kind: 'not-saved' })
+    expect(statusWords(y.status)).toBe('Not saved')
+    expect(statusSentence(y.status)).toBe(
+      'Not saved. Keep this page open and try again.'
+    )
+    expect(y.pageHidden()).toBe(false)
+    expect(y.needsLeaveGuard).toBe(true)
+    expect(emergencyCopies(s.storage).map((r) => r.title)).toEqual(['X'])
   })
 
   it('a hidden page never writes over another draft in the slot', async () => {
@@ -189,8 +217,8 @@ describe('the emergency slot', () => {
     expect(x.pageHidden()).toBe(true)
     const y = await newDraft(s, out)
     y.change({ title: 'Y', doc: doc('typed') })
-    expect(y.pageHidden()).toBe(false)
-    expect(readEmergency(s.storage)?.title).toBe('X')
+    expect(y.pageHidden()).toBe(true)
+    expect(emergencyCopies(s.storage).map((r) => r.title)).toEqual(['X', 'Y'])
   })
 
   it('stays until IndexedDB holds the revision it holds', async () => {

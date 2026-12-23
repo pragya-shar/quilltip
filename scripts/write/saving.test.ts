@@ -13,6 +13,7 @@ import {
 } from '../../lib/drafts/session'
 import { documentWords } from '../../lib/drafts/documentText'
 import {
+  emergencyCopies,
   emergencyWrite,
   keptCopy,
   readEmergency,
@@ -817,7 +818,48 @@ describe('a page that leaves holds no store', () => {
     expect(session.needsLeaveGuard).toBe(false)
   })
 
-  it('a stalled device write never puts its words over another draft’s in the slot', async () => {
+  it('words typed after a write that does not answer began, and then a pause: the slot holds them all', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    s.store.write = () => new Promise(() => {})
+    session.change({ title: 'Held', doc: doc('one') })
+    await tick(0)
+    // Typed on in the first 2 seconds; then nothing more.
+    session.change({ doc: doc('one two') })
+    await tick(DEVICE_SLOW_MS)
+    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    expect(session.status.kind).toBe('unsent')
+    expect(session.needsLeaveGuard).toBe(false)
+  })
+
+  it('words typed after a write that does not answer began, and storage refuses: Not saved', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    s.storage.refuse = true
+    let answer!: () => void
+    const write = s.store.write.bind(s.store)
+    s.store.write = (record, expected) =>
+      new Promise((done) => {
+        answer = () => done(write(record, expected))
+      })
+    session.change({ title: 'Held', doc: doc('one') })
+    await tick(0)
+    session.change({ doc: doc('one two') })
+    await tick(DEVICE_SLOW_MS)
+    expect(session.status).toEqual({ kind: 'not-saved' })
+    // The first write lands: the newest words are still not stored.
+    answer()
+    await tick(0)
+    expect(session.status).toEqual({ kind: 'not-saved' })
+    answer()
+    await tick(0)
+    expect(session.status.kind).toBe('saved')
+    expect(documentWords((await s.store.get(session.localId))!.doc)).toBe(
+      'one two'
+    )
+  })
+
+  it('a stalled device write puts its words beside another draft’s, never over them', async () => {
     const s = await setup()
     const other = draftRecord(newLocalId(), 'other words', 1)
     emergencyWrite(other, s.storage)
@@ -827,8 +869,14 @@ describe('a page that leaves holds no store', () => {
     await tick(DEVICE_SLOW_MS)
     session.change({ doc: doc('one two') })
     await tick(0)
-    expect(readEmergency(s.storage)!.localId).toBe(other.localId)
-    expect(session.status).toEqual({ kind: 'not-saved', oneSlot: true })
+    expect(
+      emergencyCopies(s.storage).map((r) => [r.localId, documentWords(r.doc)])
+    ).toEqual([
+      [other.localId, 'other words'],
+      [session.localId, 'one two'],
+    ])
+    expect(session.status.kind).toBe('unsent')
+    expect(session.needsLeaveGuard).toBe(false)
   })
 
   it('a device write that does not answer: the words go to the slot', async () => {
@@ -841,33 +889,17 @@ describe('a page that leaves holds no store', () => {
     expect(session.status.kind).toBe('unsent')
   })
 
-  it('a device write that does not answer, and the slot holds another draft: Not saved', async () => {
+  it('a device write that does not answer, and storage refuses: Not saved', async () => {
     const s = await setup()
     const session = await newDraft(s)
-    const other = newLocalId()
-    emergencyWrite(
-      {
-        localId: other,
-        serverId: null,
-        ownerId: 'u1',
-        title: 'Other',
-        doc: doc('other words'),
-        rev: 1,
-        baseUpdatedAt: null,
-        baseFingerprint: null,
-        shareLine: null,
-        savedAt: 1,
-        syncedRev: null,
-      },
-      s.storage
-    )
+    s.storage.refuse = true
     s.store.write = () => new Promise(() => {})
     session.change({ title: 'Held', doc: doc('held store') })
     await tick(DEVICE_SLOW_MS - 100)
     expect(session.status.kind).toBe('unsent')
     await tick(200)
-    expect(session.status).toEqual({ kind: 'not-saved', oneSlot: true })
-    expect(readEmergency(s.storage)!.localId).toBe(other)
+    expect(session.status).toEqual({ kind: 'not-saved' })
+    expect(session.needsLeaveGuard).toBe(true)
   })
 
   it('the same revision with other words in the slot: both are kept', async () => {
@@ -1063,7 +1095,7 @@ describe('a page that leaves holds no store', () => {
 
   it('a stalled store that answers, slower than the typing: no "Not saved" while it answers', async () => {
     const s = await setup()
-    emergencyWrite(draftRecord(newLocalId(), 'other words', 1), s.storage)
+    s.storage.refuse = true
     const session = await newDraft(s)
     const write = s.store.write.bind(s.store)
     let answer!: () => void
@@ -1081,8 +1113,8 @@ describe('a page that leaves holds no store', () => {
     }
     session.change({ title: 'Held', doc: doc('one') })
     await tick(DEVICE_SLOW_MS)
-    // Unanswered, and the slot holds another draft: not saved, truly.
-    expect(session.status).toEqual({ kind: 'not-saved', oneSlot: true })
+    // Unanswered, and the slot refuses: not saved, truly.
+    expect(session.status).toEqual({ kind: 'not-saved' })
     session.change({ doc: doc('one two') })
     answer()
     await tick(0)

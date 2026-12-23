@@ -10,6 +10,7 @@ import {
   DRAFTS_STORE,
   EMERGENCY_KEY,
   LEGACY_BACKUP_KEY,
+  OWN_EMERGENCY_KEY,
   forkTitle,
   newLocalId,
   type DraftRecord,
@@ -70,6 +71,10 @@ describe('the desk before its first paint', () => {
     ['a session', { [`${AUTH_TOKEN_PREFIX}_x`]: 'token' }],
     ['a draft', { [DRAFTS_HERE_KEY]: '1' }],
     ['the emergency copy of a draft', { [EMERGENCY_KEY]: '{}' }],
+    [
+      'only a second draft’s own emergency copy',
+      { theme: 'dark', [`${OWN_EMERGENCY_KEY}l-1`]: '{}' },
+    ],
     ['the earlier editor’s backup', { [LEGACY_BACKUP_KEY]: '{}' }],
   ])('says it is loading in a browser that holds %s', (_, items) => {
     expect(drawnEmpty(items as Record<string, string>)).toBe(false)

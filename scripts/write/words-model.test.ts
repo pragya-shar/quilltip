@@ -12,7 +12,10 @@
  *      there (it needs the leave guard, or does not say it is saved);
  *  (b) no two records of one writer hold the same title and words;
  *  (d) no page says its words are safe, as the leave check reads it, while
- *      they are in no record and not in the slot.
+ *      they are in no record and not in the slot;
+ *  (i) a page that is left has put its words in a safe place, unless this
+ *      browser's storage refuses them or holds another page's version of
+ *      the same draft.
  * At the end, with every page settled, left and loaded again:
  *  (c) the emergency slot is empty, and (a) and (b) hold for every set;
  *  (e) a copy the writer deleted has not come back;
@@ -47,6 +50,7 @@ import {
 import { documentWords } from '../../lib/drafts/documentText'
 import {
   clearEmergency,
+  emergencyCopies,
   openDeviceStore,
   readEmergency,
   recoverEmergency,
@@ -457,17 +461,29 @@ class World {
     )
   }
 
+  /** (i): asked as a page is left. */
+  leave(page: Page): boolean {
+    const session = page.session!
+    const safe = session.pageHidden()
+    if (
+      !safe &&
+      !this.storage.refuse &&
+      !readEmergency(this.storage, session.localId)
+    )
+      this.fail(`page ${page.name} is left, and its words are not safe`)
+    return safe
+  }
+
   /** MODEL_TRACE=1: what each step left, for a replayed seed. */
   async trace(label: string) {
     if (!process.env.MODEL_TRACE) return
     const records = await this.records()
-    const slot = readEmergency(this.storage)
     const lines = [`-- ${label}`]
     for (const r of records)
       lines.push(
         `   record ${this.name(r.localId)} rev ${r.rev} "${r.title}" (${wordsOf(r.doc)}) server ${r.serverId} synced ${r.syncedRev}`
       )
-    if (slot)
+    for (const slot of emergencyCopies(this.storage))
       lines.push(
         `   slot ${this.name(slot.localId)} rev ${slot.rev} (${wordsOf(slot.doc)})`
       )
@@ -486,11 +502,11 @@ class World {
 
   async check(atRest: boolean) {
     const records = await this.records()
-    const slot = readEmergency(this.storage)
+    const slots = emergencyCopies(this.storage)
     const rows = this.signedIn ? [...this.account.rows.values()] : []
     const has = (words: string) =>
       records.some((r) => wordsOf(r.doc) === words) ||
-      (slot !== null && wordsOf(slot.doc) === words) ||
+      slots.some((slot) => wordsOf(slot.doc) === words) ||
       rows.some((row) => wordsOf(row.content) === words)
     // (b)
     const seen = new Set<string>()
@@ -537,8 +553,9 @@ class World {
     }
     if (!atRest) return
     // (c)
-    if (slot !== null || this.storage.getItem(EMERGENCY_KEY) !== null)
-      this.fail('the emergency slot is not empty at rest')
+    for (let i = 0; i < this.storage.length; i++)
+      if (this.storage.key(i)!.startsWith(EMERGENCY_KEY))
+        this.fail('the emergency slot is not empty at rest')
     // (e)
     for (const words of this.deleted)
       if (
@@ -718,7 +735,7 @@ const STEPS: Step[] = [
       const pages = w.editors.filter((p) => p.session && live(p) && !p.closing)
       if (!pages.length) return null
       const page = w.pick(pages)
-      page.leftSafe = page.session!.pageHidden()
+      page.leftSafe = w.leave(page)
       await tick(0)
       return `${page.name} is left (${page.leftSafe ? 'safe' : 'not safe'})`
     },
@@ -747,7 +764,7 @@ const STEPS: Step[] = [
       // The writer goes to another page of the site: the editor hides and
       // is gone. Work its store already took is done; it hears no answer.
       // Not safe to leave: the leave guard keeps the writer here.
-      if (!page.session!.pageHidden()) {
+      if (!w.leave(page)) {
         page.leftSafe = false
         await tick(0)
         return `${page.name} is left (not safe), the writer stays`
@@ -952,6 +969,32 @@ const STEPS: Step[] = [
   },
 ]
 
+/** Drawn in a series of its own only (MODEL_GONE=1 with MODEL_SEED), so the
+ * seeds of the first one, and the fixed cases, draw what they always drew. */
+const GONE_AT_ONCE: Step[] = [
+  {
+    name: 'close and load',
+    weight: 4,
+    run: async (w) => {
+      const pages = w.editors.filter((p) => p.session && live(p) && !p.closing)
+      if (!pages.length || w.storage.refuse) return null
+      const page = w.pick(pages)
+      const session = page.session!
+      const words = wordsOf(session.record.doc)
+      // Not where the slot holds another page's version of this very draft:
+      // these words have no place then, and the page says so.
+      const held = readEmergency(w.storage, session.localId)
+      if (held && !words.startsWith(wordsOf(held.doc))) return null
+      // The editor closes inside the app, and the next route loads the page
+      // anew at once: nothing the close began is ever heard of again.
+      void session.close()
+      w.evict(page)
+      await tick(0)
+      return `${page.name} closes the editor and loads anew at once (${words})`
+    },
+  },
+]
+
 /** Each run starts from the same clock, after the previous run's work has
  * drained, so a seed replays the same alone and in a batch. */
 const START = new Date('2026-01-01T00:00:00Z')
@@ -959,13 +1002,18 @@ const START = new Date('2026-01-01T00:00:00Z')
 /** Runs one seeded sequence. With `script` (step names, in order) the steps
  * are not drawn: the seed picks only pages and branches, for a fixed case
  * whose order is too rare to be drawn. */
-async function runOne(mode: Mode, seed: number, script?: readonly string[]) {
+async function runOne(
+  mode: Mode,
+  seed: number,
+  script?: readonly string[],
+  more: Step[] = []
+) {
   vi.clearAllTimers()
   for (let i = 0; i < 10; i++) await settle()
   vi.setSystemTime(START)
   const w = new World(mode, seed)
   await w.start()
-  const steps = STEPS.filter((s) => !s.signedInOnly || w.signedIn)
+  const steps = [...STEPS, ...more].filter((s) => !s.signedInOnly || w.signedIn)
   const total = steps.reduce((sum, s) => sum + s.weight, 0)
   const count = script ? script.length : 3 + Math.floor(w.rng() * 10)
   try {
@@ -1001,7 +1049,12 @@ describe('the writer’s words, against a model of them', () => {
   if (process.env.MODEL_SEED) {
     const mode = (process.env.MODEL_MODE ?? 'signed-out') as Mode
     const seed = Number(process.env.MODEL_SEED)
-    it(`${mode}, seed ${seed}`, () => runOne(mode, seed), 60_000)
+    const more = process.env.MODEL_GONE ? GONE_AT_ONCE : []
+    it(
+      `${mode}, seed ${seed}`,
+      () => runOne(mode, seed, undefined, more),
+      60_000
+    )
     return
   }
   for (const mode of ['signed-out', 'signed-in'] as const)
@@ -1009,6 +1062,10 @@ describe('the writer’s words, against a model of them', () => {
       const to = Math.min(RUNS, from + BATCH)
       it(`${mode}: seeds ${from} to ${to - 1}`, async () => {
         for (let seed = from; seed < to; seed++) await runOne(mode, seed)
+      }, 600_000)
+      it(`${mode}, pages gone at once: seeds ${from} to ${to - 1}`, async () => {
+        for (let seed = from; seed < to; seed++)
+          await runOne(mode, seed, undefined, GONE_AT_ONCE)
       }, 600_000)
     }
 })
