@@ -565,6 +565,28 @@ export function safeLocalStorage(): Storage | null {
 
 /** The store when IndexedDB cannot be used: the emergency slot alone. */
 function emergencyStore(storage: Storage | null): DeviceStore {
+  /** Whether draft `localId` stands at `ifRev`: its latest copy does, and
+   * no other tab's version has that revision too. */
+  const standsAt = (localId: string, ifRev: number) => {
+    const latest = readEmergency(storage, localId)
+    return (
+      latest?.rev === ifRev &&
+      emergencyCopies(storage).every(
+        (held) =>
+          held.localId !== localId ||
+          held.rev < ifRev ||
+          sameVersion(held, latest)
+      )
+    )
+  }
+  /** Takes the draft away: at a revision, that version and those it was
+   * built on (another tab's version of it stays), else all of it. */
+  const drop = (held: DraftRecord, ifRev?: number) =>
+    clearEmergency(
+      held.localId,
+      storage,
+      (slot) => ifRev === undefined || holdsVersion(held, slot)
+    )
   return {
     kind: 'emergency',
     async get(localId) {
@@ -609,24 +631,27 @@ function emergencyStore(storage: Storage | null): DeviceStore {
       return next
     },
     async commit({ put = [], remove = [] }) {
-      for (const r of remove) {
-        const held = readEmergency(storage, r.localId)
-        if (held && r.ifRev !== undefined && held.rev !== r.ifRev) return false
+      const going: [DraftRecord, number | undefined][] = []
+      for (const { localId, ifRev } of remove) {
+        const held = readEmergency(storage, localId)
+        if (!held) continue
+        if (ifRev !== undefined && !standsAt(localId, ifRev)) return false
+        if (localId !== put[0]?.localId) going.push([held, ifRev])
       }
       // Each record is written on its own here: more than one would not be
       // all or none.
       if (put.length > 1) return false
-      // Written first: a refused write removes nothing.
+      // Written first: a refused write removes nothing. What goes was read
+      // before it: the write may have taken that version's place.
       if (put[0] && !writeEmergency(put[0], storage)) return false
-      for (const r of remove)
-        if (r.localId !== put[0]?.localId) clearEmergency(r.localId, storage)
+      for (const [held, ifRev] of going) drop(held, ifRev)
       return true
     },
     async remove(localId, ifRev) {
       const held = readEmergency(storage, localId)
       if (!held) return false
-      if (ifRev !== undefined && held.rev !== ifRev) return false
-      clearEmergency(localId, storage)
+      if (ifRev !== undefined && !standsAt(localId, ifRev)) return false
+      drop(held, ifRev)
       return true
     },
     async keep(copy, from, how) {
@@ -711,7 +736,9 @@ function settleSlot(storage: Storage | null): void {
         const moved = asDeviceDraft(held)
         const to =
           key === EMERGENCY_KEY ? key : `${OWN_EMERGENCY_KEY}${moved.localId}`
-        storage.setItem(to, JSON.stringify(moved))
+        // Moved already by another page: its words there may be newer.
+        if (to === key || !storage.getItem(to))
+          storage.setItem(to, JSON.stringify(moved))
         if (to === key) continue
       }
       storage.removeItem(key)

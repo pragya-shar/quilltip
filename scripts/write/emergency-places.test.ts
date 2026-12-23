@@ -17,6 +17,7 @@ import { documentWords } from '../../lib/drafts/documentText'
 import {
   clearSyncedRecords,
   deviceRecords,
+  removeDeleted,
   unsyncedRecordsOf,
   visibleRecords,
 } from '../../lib/drafts/maintenance'
@@ -295,6 +296,100 @@ describe('a browser without IndexedDB', () => {
   })
 })
 
+/** One draft with two versions, each in a place of the slot: `held`, all of
+ * it in the account, and `unsaved`, words that are in no store. */
+const VERSIONS = [
+  ['built on the version the account holds', 3],
+  ['another tab’s, of the same revision', 2],
+  ['another tab’s, of an earlier revision', 1],
+] as const
+const PLACES = ['the first place', 'its own place'] as const
+const twoVersions = VERSIONS.flatMap(([words, rev]) =>
+  PLACES.map((place) => [words, place, rev] as const)
+)
+function heldAndUnsaved(rev: number, heldIn: (typeof PLACES)[number]) {
+  const storage = new MemoryStorage()
+  const held = record({
+    title: 'Held',
+    ownerId: 'u1',
+    serverId: 'a00001',
+    rev: 2,
+    syncedRev: 2,
+  })
+  const unsaved = {
+    ...held,
+    title: 'Unsaved',
+    doc: doc('Words that are in no store.'),
+    rev,
+    syncedRev: rev === 3 ? 2 : null,
+    lineage: rev === 3 ? [revEntry(held)] : [],
+  }
+  const [first, own] =
+    heldIn === 'the first place' ? [held, unsaved] : [unsaved, held]
+  storage.setItem(EMERGENCY_KEY, JSON.stringify(first))
+  storage.setItem(ownPlace(own), JSON.stringify(own))
+  return { storage, held, unsaved }
+}
+
+describe('a version the account holds goes, and unsaved words of the same draft stay', () => {
+  it.each(twoVersions)(
+    'at sign-out: words %s, the held version in %s',
+    async (_, heldIn, rev) => {
+      const { storage } = heldAndUnsaved(rev, heldIn)
+      const { store, idb } = await freshStore(new MemoryStorage())
+      await clearSyncedRecords(store, storage)
+      expect(titles(emergencyCopies(storage))).toEqual(['Unsaved'])
+      // Their writer has them, and the next person does not see them.
+      const next = await openDeviceStore({ indexedDB: idb, storage })
+      const seenBy = async (userId: string | null) =>
+        titles(visibleRecords(await deviceRecords(next, storage), userId))
+      expect(await seenBy('u1')).toEqual(['Unsaved'])
+      expect(await seenBy('u2')).toEqual([])
+      expect(await seenBy(null)).toEqual([])
+    }
+  )
+
+  it.each(twoVersions)(
+    'at sign-out without IndexedDB: words %s, the held version in %s',
+    async (_, heldIn, rev) => {
+      const { storage } = heldAndUnsaved(rev, heldIn)
+      const store = await openDeviceStore({ indexedDB: null, storage })
+      await clearSyncedRecords(store, storage)
+      expect(titles(await store.list())).toEqual(['Unsaved'])
+    }
+  )
+
+  it.each(twoVersions.filter(([, , rev]) => rev < 3))(
+    'when a store without IndexedDB removes or replaces the held version: words %s, the held version in %s',
+    async (_, heldIn, rev) => {
+      for (const change of ['remove', 'replace'] as const) {
+        const { storage, held } = heldAndUnsaved(rev, heldIn)
+        const store = await openDeviceStore({ indexedDB: null, storage })
+        const done =
+          change === 'remove'
+            ? await store.remove(held.localId, held.rev)
+            : await store.commit({
+                put: [record({ title: 'Copy' })],
+                remove: [{ localId: held.localId, ifRev: held.rev }],
+              })
+        expect(titles(await store.list())).toContain('Unsaved')
+        // Which of two versions of one revision is meant is not known:
+        // nothing goes.
+        expect(done).toBe(rev !== held.rev)
+        expect(titles(await store.list()).includes('Held')).toBe(!done)
+      }
+    }
+  )
+
+  it('a store without IndexedDB removes nothing at a revision the draft is not at', async () => {
+    const { storage, held } = heldAndUnsaved(1, 'the first place')
+    const store = await openDeviceStore({ indexedDB: null, storage })
+    expect(await store.remove(held.localId, 3)).toBe(false)
+    expect(await store.remove(held.localId, 1)).toBe(false)
+    expect(titles(await store.list())).toEqual(['Held', 'Unsaved'])
+  })
+})
+
 describe('sign-out and the next person', () => {
   it('takes away a draft the account holds, from any place', async () => {
     const w = await world({ ownerId: 'u1' })
@@ -338,6 +433,26 @@ describe('sign-out and the next person', () => {
     expect(places(w.storage)).toEqual([])
   })
 
+  it('is moved once: words written since in its new place stay', async () => {
+    const storage = new MemoryStorage()
+    const stray = record({
+      title: 'Stray',
+      serverId: 'a00001',
+      localId: 's-a00001',
+    })
+    // A page stopped after it wrote the new place, before it cleared the
+    // old one.
+    storage.setItem(ownPlace(stray), JSON.stringify(stray))
+    await openDeviceStore({ indexedDB: null, storage })
+    const [moved] = emergencyCopies(storage)
+    const since = { ...moved!, title: 'Written since', rev: moved!.rev + 1 }
+    storage.setItem(ownPlace(moved!), JSON.stringify(since))
+    storage.setItem(ownPlace(stray), JSON.stringify(stray))
+    const store = await openDeviceStore({ indexedDB: null, storage })
+    expect(titles(await store.list())).toEqual(['Written since'])
+    expect(places(storage)).toEqual([ownPlace(moved!)])
+  })
+
   it('such a draft and the account’s own copy of that article are both kept', async () => {
     const storage = new MemoryStorage()
     const stray = record({
@@ -362,6 +477,26 @@ describe('sign-out and the next person', () => {
 })
 
 describe('a draft in a place of its own that is deleted or published', () => {
+  it.each([
+    [
+      'its id here',
+      (r: DraftRecord) => ({ localId: r.localId, serverId: null }),
+    ],
+    ['its article', () => ({ localId: null, serverId: 'a00001' })],
+  ])(
+    'a delete on the desk, by %s, takes every version from every place',
+    async (_, by) => {
+      const { storage, held } = heldAndUnsaved(1, 'the first place')
+      const other = record({ title: 'Other', ownerId: 'u1' })
+      storage.setItem(ownPlace(other), JSON.stringify(other))
+      const { store, idb } = await freshStore(new MemoryStorage())
+      await removeDeleted(store, storage, by(held))
+      expect(titles(emergencyCopies(storage))).toEqual(['Other'])
+      const next = await openDeviceStore({ indexedDB: idb, storage })
+      expect(titles(await next.list())).toEqual(['Other'])
+    }
+  )
+
   it('does not come back after a delete', async () => {
     const w = await world()
     const mine = record({ title: 'Second' })

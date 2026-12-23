@@ -7,6 +7,7 @@
  */
 import {
   clearEmergency,
+  clearEmergencyIf,
   emergencyCopies,
   type DeviceStore,
 } from './deviceStore'
@@ -123,8 +124,29 @@ export async function clearSyncedRecords(
       !hasUnsyncedWords(held) &&
       !holdsDeviceOnly(held)
     )
-      clearEmergency(held.localId, storage)
+      // This version only: another place may hold words of the same draft
+      // that the account lacks.
+      clearEmergencyIf(held, storage)
   return removed
+}
+
+/**
+ * A draft the writer deleted for good leaves this device: its record, and
+ * every place of the emergency slot that holds it, whatever the version,
+ * by its id here or by its article's. A copy left would come back.
+ */
+export async function removeDeleted(
+  store: DeviceStore,
+  storage: Storage | null,
+  draft: { localId: string | null; serverId: string | null }
+): Promise<void> {
+  const its = (record: DraftRecord) =>
+    record.localId === draft.localId ||
+    (draft.serverId !== null && record.serverId === draft.serverId)
+  for (const record of (await store.list()).filter(its))
+    await store.remove(record.localId)
+  for (const held of emergencyCopies(storage).filter(its))
+    clearEmergency(held.localId, storage)
 }
 
 /**
