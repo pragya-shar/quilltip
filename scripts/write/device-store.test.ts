@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
-import {
-  openDeviceStore,
-  readEmergency,
-  writeEmergency,
-} from '../../lib/drafts/deviceStore'
+import { openDeviceStore, writeEmergency } from '../../lib/drafts/deviceStore'
 import {
   EMERGENCY_KEY,
   LEGACY_BACKUP_KEY,
@@ -28,7 +24,7 @@ import {
 } from '../../lib/drafts/maintenance'
 import { deskDrafts } from '../../lib/drafts/desk'
 import { draftsOnDeviceSentence } from '../../lib/drafts/afterSignIn'
-import { MemoryStorage, doc, freshStore } from './helpers'
+import { MemoryStorage, doc, freshStore, inSlot } from './helpers'
 
 const record = (over: Partial<DraftRecord> = {}): DraftRecord => ({
   localId: newLocalId(),
@@ -144,36 +140,13 @@ describe('the device store', () => {
     put.mockRestore()
   })
 
-  it('removes a record only at the revision asked for', async () => {
+  it('removes only the version asked for', async () => {
     const { store } = await freshStore()
     const r = record({ rev: 2 })
     await store.write(r, null)
-    expect(await store.remove(r.localId, 1)).toBe(false)
-    expect(await store.remove(r.localId, 2)).toBe(true)
+    expect(await store.remove(r.localId, (held) => held.rev === 1)).toBe(false)
+    expect(await store.remove(r.localId, (held) => held.rev === 2)).toBe(true)
     expect(await store.get(r.localId)).toBeNull()
-  })
-
-  it('puts and removes in one step, or not at all', async () => {
-    const { store } = await freshStore()
-    const a = record({ rev: 2 })
-    const b = record()
-    await store.write(a, null)
-    expect(
-      await store.commit({
-        put: [b],
-        remove: [{ localId: a.localId, ifRev: 1 }],
-      })
-    ).toBe(false)
-    expect(await store.get(b.localId)).toBeNull()
-    expect(await store.get(a.localId)).not.toBeNull()
-    expect(
-      await store.commit({
-        put: [b],
-        remove: [{ localId: a.localId, ifRev: 2 }],
-      })
-    ).toBe(true)
-    expect(await store.get(a.localId)).toBeNull()
-    expect(await store.get(b.localId)).not.toBeNull()
   })
 })
 
@@ -233,7 +206,7 @@ describe('without IndexedDB', () => {
     expect(store.kind).toBe('emergency')
     const r = record()
     expect((await store.write(r, null)).ok).toBe(true)
-    expect(readEmergency(storage)?.localId).toBe(r.localId)
+    expect(inSlot(storage)?.localId).toBe(r.localId)
     expect((await store.get(r.localId))?.title).toBe('A small thing')
   })
 

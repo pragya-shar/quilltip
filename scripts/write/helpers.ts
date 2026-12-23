@@ -5,7 +5,11 @@
  */
 import { IDBFactory } from 'fake-indexeddb'
 import type { JSONContent } from '@tiptap/core'
-import { openDeviceStore, type DeviceStore } from '../../lib/drafts/deviceStore'
+import {
+  emergencyCopies,
+  openDeviceStore,
+  type DeviceStore,
+} from '../../lib/drafts/deviceStore'
 import {
   DraftChangedError,
   DraftGoneError,
@@ -16,7 +20,13 @@ import {
   type SaveRequest,
   type SaveResult,
 } from '../../lib/drafts/session'
-import type { KeptFields } from '../../lib/drafts/record'
+import {
+  DRAFTS_DB,
+  DRAFTS_DB_VERSION,
+  DRAFTS_STORE,
+  type DraftRecord,
+  type KeptFields,
+} from '../../lib/drafts/record'
 import { ConvexError } from 'convex/values'
 import { documentShapeProblem } from '../../convex/lib/write/document'
 
@@ -55,6 +65,27 @@ export async function freshStore(
   const idb = new IDBFactory()
   const store = await openDeviceStore({ indexedDB: idb, storage })
   return { store, storage, idb }
+}
+
+/** The first draft in the emergency slot. */
+export const inSlot = (storage: Storage | null): DraftRecord | null =>
+  emergencyCopies(storage)[0] ?? null
+
+/** Puts records straight into IndexedDB, as an earlier version left them. */
+export function putStored(
+  idb: IDBFactory,
+  ...records: DraftRecord[]
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const open = idb.open(DRAFTS_DB, DRAFTS_DB_VERSION)
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const tx = open.result.transaction(DRAFTS_STORE, 'readwrite')
+      for (const record of records) tx.objectStore(DRAFTS_STORE).put(record)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+    }
+  })
 }
 
 export const doc = (...paragraphs: string[]): JSONContent => ({

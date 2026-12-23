@@ -143,10 +143,9 @@ describe('the mark of drafts in this browser', () => {
     expect(local?.getItem(DRAFTS_HERE_KEY)).toBe('1')
   })
 
-  it('is set by a draft put with others and by a copy kept beside one, not by a removal', async () => {
+  it('is set by a copy kept beside a draft, not by a removal', async () => {
     const { store, storage: local } = await freshStore()
-    expect(await store.commit({ put: [draft()] })).toBe(true)
-    expect(local?.getItem(DRAFTS_HERE_KEY)).toBe('1')
+    expect((await store.write(draft(), null)).ok).toBe(true)
     markDraftsHere(local, false)
     expect(
       await store.keep(
@@ -156,7 +155,7 @@ describe('the mark of drafts in this browser', () => {
     ).not.toBeNull()
     expect(local?.getItem(DRAFTS_HERE_KEY)).toBe('1')
     markDraftsHere(local, false)
-    expect(await store.commit({ remove: [{ localId: id }] })).toBe(true)
+    expect(await store.remove(id)).toBe(true)
     expect(local?.getItem(DRAFTS_HERE_KEY)).toBeNull()
   })
 

@@ -16,7 +16,6 @@ import {
   emergencyCopies,
   emergencyWrite,
   keptCopy,
-  readEmergency,
   recoverEmergency,
   type DeviceStore,
 } from '../../lib/drafts/deviceStore'
@@ -28,7 +27,7 @@ import {
   newLocalId,
   revEntry,
 } from '../../lib/drafts/record'
-import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
+import { FakeAccount, MemoryStorage, doc, freshStore, inSlot } from './helpers'
 
 /** Lets IndexedDB (which runs on real macrotasks) finish its work. */
 async function settle() {
@@ -172,7 +171,7 @@ describe('the order of the layers', () => {
     const session = await newDraft(s)
     session.change({ title: 'Kettle', doc: doc('typed just now') })
     expect(session.pageHidden()).toBe(true)
-    expect(readEmergency(s.storage)?.doc).toEqual(doc('typed just now'))
+    expect(inSlot(s.storage)?.doc).toEqual(doc('typed just now'))
   })
 
   it('guards leaving only while the device lacks the latest words', async () => {
@@ -612,7 +611,7 @@ describe('the device refuses', () => {
     const session = await newDraft(s, { account: null, userId: null })
     session.change({ title: 'Q', doc: doc('in the slot') })
     await tick(300)
-    expect(readEmergency(s.storage)?.doc).toEqual(doc('in the slot'))
+    expect(inSlot(s.storage)?.doc).toEqual(doc('in the slot'))
     expect(session.status.kind).toBe('device')
     expect(session.needsLeaveGuard).toBe(false)
   })
@@ -751,7 +750,7 @@ describe('a page that leaves holds no store', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(started).toBe(0)
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('one two')
     await tick(0)
     expect(started).toBeGreaterThan(0)
     expect(documentWords((await s.store.get(session.localId))!.doc)).toBe(
@@ -801,19 +800,19 @@ describe('a page that leaves holds no store', () => {
     s.store.write = () => new Promise(() => {})
     session.change({ title: 'Held', doc: doc('one') })
     await tick(DEVICE_SLOW_MS)
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('one')
     // Typed on while the store is still held: each change reaches the
     // slot on the device write's own debounce, not when the page hides.
     session.change({ doc: doc('one two') })
     await tick(0)
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('one two')
     session.change({ doc: doc('one two three') })
     await tick(0)
-    expect(readEmergency(s.storage)).toMatchObject({
+    expect(inSlot(s.storage)).toMatchObject({
       localId: session.localId,
       rev: 3,
     })
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two three')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('one two three')
     expect(session.status.kind).toBe('unsent')
     expect(session.needsLeaveGuard).toBe(false)
   })
@@ -827,7 +826,7 @@ describe('a page that leaves holds no store', () => {
     // Typed on in the first 2 seconds; then nothing more.
     session.change({ doc: doc('one two') })
     await tick(DEVICE_SLOW_MS)
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('one two')
     expect(session.status.kind).toBe('unsent')
     expect(session.needsLeaveGuard).toBe(false)
   })
@@ -885,7 +884,7 @@ describe('a page that leaves holds no store', () => {
     s.store.write = () => new Promise(() => {})
     session.change({ title: 'Held', doc: doc('held store') })
     await tick(DEVICE_SLOW_MS)
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('held store')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('held store')
     expect(session.status.kind).toBe('unsent')
   })
 
@@ -919,7 +918,7 @@ describe('a page that leaves holds no store', () => {
     const kept = all.find((r) => documentWords(r.doc) === 'tab A words')!
     expect(kept.localId).not.toBe(id)
     expect(kept.title).toBe('Two tabs (this device)')
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('the same revision with the same words in the slot: one copy', async () => {
@@ -930,7 +929,7 @@ describe('a page that leaves holds no store', () => {
     emergencyWrite(draftRecord(id, 'same words', 2), s.storage)
     await recoverEmergency(s.store, s.storage)
     expect(await s.store.list()).toHaveLength(1)
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('the left tab comes back after its words were kept as a copy: still one copy', async () => {
@@ -980,7 +979,7 @@ describe('a page that leaves holds no store', () => {
       'tab A words',
       'tab B words',
     ])
-    expect(readEmergency(s.storage)?.localId).not.toBe(stored.localId)
+    expect(inSlot(s.storage)?.localId).not.toBe(stored.localId)
   })
 
   it('two pages recover the same forked words at once: one copy', async () => {
@@ -998,7 +997,7 @@ describe('a page that leaves holds no store', () => {
       'tab A words',
       'tab B words',
     ])
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('another account’s copy of the same words is never taken for this tab’s', async () => {
@@ -1046,14 +1045,14 @@ describe('a page that leaves holds no store', () => {
     await tick(DEVICE_SLOW_MS)
     session.change({ doc: doc('one two') })
     await tick(0)
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('one two')
     // The first write lands (revision 1); revision 2 is still only in the
     // slot, and the store is held again.
     answer()
     await tick(0)
     session.change({ doc: doc('one two three') })
     await tick(0)
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two three')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('one two three')
   })
 
   it('the writer edits the kept copy, then the left tab comes back: the edit stays, and the tab’s words are kept beside it', async () => {
@@ -1090,7 +1089,7 @@ describe('a page that leaves holds no store', () => {
     await recoverEmergency(s.store, s.storage)
     const all = (await s.store.list()).map((r) => documentWords(r.doc)).sort()
     expect(all).toEqual(['edited copy', 'tab A words', 'tab B words'])
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('a stalled store that answers, slower than the typing: no "Not saved" while it answers', async () => {
@@ -1221,7 +1220,7 @@ describe('a forked draft’s words, kept in every order of what can happen', () 
       expect(new Set(words).size).toBe(words.length)
       // The slot is drained once its words are kept.
       if (order.some((step) => step !== 'edit' && step !== 'delete'))
-        expect(readEmergency(s.storage)).toBeNull()
+        expect(inSlot(s.storage)).toBeNull()
     })
 })
 
@@ -1302,7 +1301,7 @@ describe('another tab’s version in the slot, and a kept copy the account has',
       .map((r) => `${r.title}|${wordsOf(r)}`)
       .sort()
     expect(all).toEqual([`${COPY}|tab A words`, 'Two tabs|tab B words more'])
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('recovery clears the slot only while it holds the version read: a newer one written meanwhile stays', async () => {
@@ -1329,7 +1328,7 @@ describe('another tab’s version in the slot, and a kept copy the account has',
       return kept
     }
     await recoverEmergency(s.store, s.storage)
-    const slot = readEmergency(s.storage)!
+    const slot = inSlot(s.storage)!
     expect([wordsOf(slot), slot.rev]).toEqual(['tab A newer', 3])
   })
 
@@ -1363,7 +1362,7 @@ describe('another tab’s version in the slot, and a kept copy the account has',
     await tick(DEVICE_SLOW_MS)
     b.change({ doc: doc('B one') })
     await tick(DEVICE_SLOW_MS)
-    expect(wordsOf(readEmergency(s.storage)!)).toBe('A one')
+    expect(wordsOf(inSlot(s.storage)!)).toBe('A one')
     // The place is held by this draft from the other tab, not another draft.
     expect(b.status).toEqual({
       kind: 'not-saved',
@@ -1374,7 +1373,7 @@ describe('another tab’s version in the slot, and a kept copy the account has',
     // Tab A's next words are built on its own: they replace them.
     a.change({ doc: doc('A one two') })
     await tick(DEVICE_SLOW_MS)
-    expect(wordsOf(readEmergency(s.storage)!)).toBe('A one two')
+    expect(wordsOf(inSlot(s.storage)!)).toBe('A one two')
   })
 
   it('two tabs of one draft, the place cleared by the first before the second writes again: the second names no holder', async () => {
@@ -1411,7 +1410,7 @@ describe('another tab’s version in the slot, and a kept copy the account has',
     // Its next words take the empty place.
     b.change({ doc: doc('B one two') })
     await tick(DEVICE_SLOW_MS)
-    expect(wordsOf(readEmergency(s.storage)!)).toBe('B one two')
+    expect(wordsOf(inSlot(s.storage)!)).toBe('B one two')
   })
 
   it('the not-saved notice names this draft from another tab only when the read showed it, and never says the storage is full', () => {
@@ -1464,7 +1463,7 @@ describe('a device write sent but not answered when the page leaves', () => {
     const records = await s.store.list()
     expect(records.map(wordsOf)).toEqual(['one two three'])
     expect(records[0]!.rev).toBe(3)
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('the write never lands, or lands after recovery: the slot’s words go in the draft, nothing is dropped', async () => {
@@ -1480,7 +1479,7 @@ describe('a device write sent but not answered when the page leaves', () => {
     })
     await recoverEmergency({ ...s.store, write: base }, s.storage)
     expect((await s.store.list()).map(wordsOf)).toEqual(['one two three'])
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
     // The left page's write lands now: it meets the newer revision.
     release()
     await tick(0)
@@ -1500,7 +1499,7 @@ describe('a device write sent but not answered when the page leaves', () => {
     }))
     await recoverEmergency({ ...s.store, write: base }, s.storage)
     expect((await s.store.list()).map(wordsOf)).toEqual(['one two three'])
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('another tab stores other words at the sent revision: the versions differ, so both are kept', async () => {
@@ -1526,7 +1525,7 @@ describe('a device write sent but not answered when the page leaves', () => {
     expect(records.map(wordsOf).sort()).toEqual(['one other', 'one two three'])
     const draft = records.find((r) => r.localId === session.localId)!
     expect(wordsOf(draft)).toBe('one other')
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('the stored version has fallen off the slot’s names: no proof, so a copy is kept and nothing is dropped', async () => {
@@ -1549,7 +1548,7 @@ describe('a device write sent but not answered when the page leaves', () => {
     await recoverEmergency(s.store, s.storage)
     const records = await s.store.list()
     expect(records.map(wordsOf).sort()).toEqual(['one', 'one two'])
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   /** A draft an earlier page stored ("one", revision 1, naming nothing),
@@ -1581,7 +1580,7 @@ describe('a device write sent but not answered when the page leaves', () => {
       await tick(DEVICE_SLOW_MS)
       session.change({ doc: doc('one two three') })
       await tick(0)
-      expect(wordsOf(readEmergency(s.storage)!)).toBe('one two three')
+      expect(wordsOf(inSlot(s.storage)!)).toBe('one two three')
       // The page dies (no answer reaches it); the next page recovers.
       await recoverEmergency({ ...s.store, write: base }, s.storage)
       release()
@@ -1593,7 +1592,7 @@ describe('a device write sent but not answered when the page leaves', () => {
             `${r.localId === stored.localId ? 'draft' : 'copy'}|${wordsOf(r)}`
         )
       ).toEqual(['draft|one two three'])
-      expect(readEmergency(s.storage)).toBeNull()
+      expect(inSlot(s.storage)).toBeNull()
     })
 
   it('a later slot version not built on the stored one is not opened over it: both are kept', async () => {
@@ -1617,14 +1616,14 @@ describe('a device write sent but not answered when the page leaves', () => {
       localId,
     })
     expect(wordsOf(session.record)).toBe('one other')
-    expect(wordsOf(readEmergency(s.storage)!)).toBe('one two three')
+    expect(wordsOf(inSlot(s.storage)!)).toBe('one two three')
     await session.close()
     await recoverEmergency(s.store, s.storage)
     expect((await s.store.list()).map(wordsOf).sort()).toEqual([
       'one other',
       'one two three',
     ])
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   for (const n of [MAX_LINEAGE, MAX_LINEAGE + 1, 200])
@@ -1642,7 +1641,7 @@ describe('a device write sent but not answered when the page leaves', () => {
         session.change({ doc: doc(words) })
         await tick(0)
       }
-      const slot = readEmergency(s.storage)!
+      const slot = inSlot(s.storage)!
       expect(slot.rev).toBe(n + 1)
       expect(wordsOf(slot)).toBe(words)
       expect(slot.lineage!.length).toBeLessThanOrEqual(MAX_LINEAGE)
@@ -1653,7 +1652,7 @@ describe('a device write sent but not answered when the page leaves', () => {
       expect(
         records.map((r) => `${r.localId === stored.localId}|${wordsOf(r)}`)
       ).toEqual([`true|${words}`])
-      expect(readEmergency(s.storage)).toBeNull()
+      expect(inSlot(s.storage)).toBeNull()
     })
 
   it('200 refused device writes keep the stored version named: one record, no copy', async () => {
@@ -1671,7 +1670,7 @@ describe('a device write sent but not answered when the page leaves', () => {
       session.change({ doc: doc(words) })
       await tick(0)
     }
-    const slot = readEmergency(s.storage)!
+    const slot = inSlot(s.storage)!
     expect(wordsOf(slot)).toBe(words)
     expect(slot.lineage).toContain(revEntry(stored))
     expect(session.pageHidden()).toBe(true)
@@ -1680,6 +1679,6 @@ describe('a device write sent but not answered when the page leaves', () => {
     expect(
       records.map((r) => `${r.localId === stored.localId}|${wordsOf(r)}`)
     ).toEqual([`true|${words}`])
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 })

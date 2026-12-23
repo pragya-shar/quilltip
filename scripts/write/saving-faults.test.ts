@@ -16,7 +16,6 @@ import { documentWords } from '../../lib/drafts/documentText'
 import {
   emergencyCopies,
   openDeviceStore,
-  readEmergency,
   type DeviceStore,
 } from '../../lib/drafts/deviceStore'
 import { LEGACY_BACKUP_KEY, newLocalId } from '../../lib/drafts/record'
@@ -36,7 +35,7 @@ import {
 import { publishWhenSaved, retryBase } from '../../lib/drafts/publishWhenSaved'
 import { documentShapeProblem } from '../../convex/lib/write/document'
 import { checkLimits, measureDocument } from '../../lib/drafts/limits'
-import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
+import { FakeAccount, MemoryStorage, doc, freshStore, inSlot } from './helpers'
 
 async function settle() {
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r))
@@ -242,12 +241,12 @@ describe('the emergency slot', () => {
     session.change({ doc: doc('one two') })
     // Hidden: the slot takes revision 2 at once.
     expect(session.pageHidden()).toBe(true)
-    expect(readEmergency(s.storage)?.rev).toBe(2)
+    expect(inSlot(s.storage)?.rev).toBe(2)
     open()
     await tick(0)
     // Revision 1 reached IndexedDB; the slot keeps revision 2.
     expect((await s.store.get(session.localId))?.rev).toBe(1)
-    expect(documentWords(readEmergency(s.storage)!.doc)).toBe('one two')
+    expect(documentWords(inSlot(s.storage)!.doc)).toBe('one two')
   })
 })
 
@@ -596,7 +595,7 @@ describe('the earlier editor’s backup', () => {
     expect(s.account.calls).toEqual([])
     expect(a.calls).toHaveLength(1)
     expect(await s.store.list()).toEqual(before)
-    expect(readEmergency(s.storage)).toBeNull()
+    expect(inSlot(s.storage)).toBeNull()
   })
 
   it('writer A sees their backup once their account copy arrives', async () => {

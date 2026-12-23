@@ -24,6 +24,7 @@ import {
 import {
   EMERGENCY_KEY,
   OWN_EMERGENCY_KEY,
+  holdsVersion,
   newLocalId,
   revEntry,
   type DraftRecord,
@@ -276,26 +277,6 @@ describe('two tabs of one draft, beside another draft’s words in the first pla
   })
 })
 
-describe('a browser without IndexedDB', () => {
-  it('a copy that storage refuses takes no draft away', async () => {
-    const storage = new MemoryStorage()
-    const store = await openDeviceStore({ indexedDB: null, storage })
-    const [one, two] = [record({ title: 'One' }), record({ title: 'Two' })]
-    await store.write(one, null)
-    await store.write(two, null)
-    const change = {
-      put: [record({ title: 'Two again' })],
-      remove: [{ localId: two.localId }],
-    }
-    storage.refuse = true
-    expect(await store.commit(change)).toBe(false)
-    expect(titles(await store.list())).toEqual(['One', 'Two'])
-    storage.refuse = false
-    expect(await store.commit(change)).toBe(true)
-    expect(titles(await store.list())).toEqual(['One', 'Two again'])
-  })
-})
-
 /** One draft with two versions, each in a place of the slot: `held`, all of
  * it in the account, and `unsaved`, words that are in no store. */
 const VERSIONS = [
@@ -307,8 +288,11 @@ const PLACES = ['the first place', 'its own place'] as const
 const twoVersions = VERSIONS.flatMap(([words, rev]) =>
   PLACES.map((place) => [words, place, rev] as const)
 )
-function heldAndUnsaved(rev: number, heldIn: (typeof PLACES)[number]) {
-  const storage = new MemoryStorage()
+function heldAndUnsaved(
+  rev: number,
+  heldIn: (typeof PLACES)[number],
+  storage = new MemoryStorage()
+) {
   const held = record({
     title: 'Held',
     ownerId: 'u1',
@@ -352,41 +336,35 @@ describe('a version the account holds goes, and unsaved words of the same draft 
   it.each(twoVersions)(
     'at sign-out without IndexedDB: words %s, the held version in %s',
     async (_, heldIn, rev) => {
-      const { storage } = heldAndUnsaved(rev, heldIn)
+      // Both written after this page opened its store.
+      const storage = new MemoryStorage()
       const store = await openDeviceStore({ indexedDB: null, storage })
+      heldAndUnsaved(rev, heldIn, storage)
       await clearSyncedRecords(store, storage)
       expect(titles(await store.list())).toEqual(['Unsaved'])
     }
   )
 
-  it.each(twoVersions.filter(([, , rev]) => rev < 3))(
-    'when a store without IndexedDB removes or replaces the held version: words %s, the held version in %s',
+  it.each(twoVersions)(
+    'when a store without IndexedDB removes the held version: words %s, the held version in %s',
     async (_, heldIn, rev) => {
-      for (const change of ['remove', 'replace'] as const) {
-        const { storage, held } = heldAndUnsaved(rev, heldIn)
-        const store = await openDeviceStore({ indexedDB: null, storage })
-        const done =
-          change === 'remove'
-            ? await store.remove(held.localId, held.rev)
-            : await store.commit({
-                put: [record({ title: 'Copy' })],
-                remove: [{ localId: held.localId, ifRev: held.rev }],
-              })
-        expect(titles(await store.list())).toContain('Unsaved')
-        // Which of two versions of one revision is meant is not known:
-        // nothing goes.
-        expect(done).toBe(rev !== held.rev)
-        expect(titles(await store.list()).includes('Held')).toBe(!done)
-      }
+      // Both written after this page opened its store.
+      const storage = new MemoryStorage()
+      const store = await openDeviceStore({ indexedDB: null, storage })
+      const { held } = heldAndUnsaved(rev, heldIn, storage)
+      expect(
+        await store.remove(held.localId, (stored) => holdsVersion(held, stored))
+      ).toBe(true)
+      expect(titles(emergencyCopies(storage))).toEqual(['Unsaved'])
     }
   )
 
-  it('a store without IndexedDB removes nothing at a revision the draft is not at', async () => {
-    const { storage, held } = heldAndUnsaved(1, 'the first place')
+  it('a store without IndexedDB removes nothing when neither version is meant', async () => {
+    const storage = new MemoryStorage()
     const store = await openDeviceStore({ indexedDB: null, storage })
-    expect(await store.remove(held.localId, 3)).toBe(false)
-    expect(await store.remove(held.localId, 1)).toBe(false)
-    expect(titles(await store.list())).toEqual(['Held', 'Unsaved'])
+    const { held } = heldAndUnsaved(1, 'the first place', storage)
+    expect(await store.remove(held.localId, () => false)).toBe(false)
+    expect(titles(emergencyCopies(storage))).toEqual(['Held', 'Unsaved'])
   })
 })
 
