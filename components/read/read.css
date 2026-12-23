@@ -561,6 +561,16 @@
     ) {
       display: none;
     }
+    /* Its button keeps room for two rows of words from the press to the
+       receipt ("Approve in your wallet"), so the bar keeps its height. */
+    .qt-read__wallet-tip
+      .qt-tip__button[data-wallet-tip-action]:not(
+        [data-wallet-tip-action='idle'],
+        [data-wallet-tip-action='failed'],
+        [data-quiet]
+      ) {
+      min-height: max(var(--qt-control-h), 2.4em + 2px);
+    }
   }
   /* A plain line where no control can help (no price known). */
   .qt-read__dock-line {

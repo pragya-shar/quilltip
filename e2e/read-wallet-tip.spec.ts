@@ -859,6 +859,58 @@ for (const [font, wide] of FONTS)
       }
     })
 
+for (const [font, wide] of FONTS)
+  test(`a line tipped by wallet at 125% to 200% text, 320 by 568 (${font}): the bar keeps one height from the press to the receipt`, async ({
+    page,
+  }, info) => {
+    test.skip(
+      info.project.name === 'chromium-320',
+      'chromium-390 sets the same size'
+    )
+    await page.setViewportSize({ width: 320, height: 568 })
+    if (wide) await wideFromTheStart(page)
+    for (const text of [125, 150, 175, 200])
+      await test.step(`${text}%`, async () => {
+        run = `${info.project.name}-${info.testId}-${text}`
+        await open(page, '&wallet=connected')
+        if (wide) await setInAWideFont(page)
+        await page.evaluate((size) => {
+          document.documentElement.style.fontSize = `${size}%`
+        }, text)
+        await tapLine(page, LINES.pesos)
+        await stillBox(page, action(page))
+        // The bar's height in every frame of the tip, by what its button
+        // says.
+        await page.evaluate(() => {
+          const seen: [string, number][] = []
+          Object.assign(window, { __bar: seen })
+          const look = () => {
+            const bar = document.querySelector<HTMLElement>('.qt-read__dock')!
+            const phase = bar
+              .querySelector('[data-wallet-tip-action]')!
+              .getAttribute('data-wallet-tip-action')!
+            if (bar.querySelector('.qt-receipt')) return
+            if (phase !== 'idle') seen.push([phase, bar.offsetHeight])
+            requestAnimationFrame(look)
+          }
+          look()
+        })
+        await tap(page, action(page))
+        await stands(page, 'sending')
+        await verify(page)
+        await expect(receipt(page)).toBeVisible()
+        const seen = await page.evaluate(
+          () => (window as unknown as { __bar: [string, number][] }).__bar
+        )
+        expect(seen.map(([phase]) => phase)).toContain('approve')
+        const heights = [...new Set(seen.map(([, height]) => height))]
+        expect(heights, JSON.stringify(heights)).toHaveLength(1)
+        await page.evaluate(() =>
+          localStorage.removeItem('fixture.walletTip.verified')
+        )
+      })
+  })
+
 test('a reload before the check ends keeps the tip and never sends another', async ({
   page,
 }) => {
