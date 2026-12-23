@@ -1,8 +1,9 @@
-/* eslint-disable no-restricted-syntax, @next/next/no-img-element -- the article's cover, under the reading image rule below; next/image adds a proxy route the rule would have to cover too */
+/* eslint-disable no-restricted-syntax -- the article's cover, under the reading image rule below */
 import {
   deploymentSources,
   safeImageSrc,
 } from '@/lib/tiptap/sanitizeReadingDoc'
+import { CoverFile } from './CoverFile'
 
 /** A phone held upright, whatever its pixel density. */
 const PHONE = '(max-width: 480px)'
@@ -28,15 +29,7 @@ export function CoverImage({
   const image = safeImageSrc(src, sources)
   if (!image) return null
   const copy = safeImageSrc(small, sources)
-  const cover = (
-    <img
-      src={image}
-      alt=""
-      fetchPriority="high"
-      // The image host learns nothing about the page it is shown on.
-      referrerPolicy="no-referrer"
-    />
-  )
+  const cover = <CoverFile src={image} />
   if (!copy || copy === image)
     return <figure className="qt-read__cover">{cover}</figure>
   return (

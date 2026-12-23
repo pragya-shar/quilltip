@@ -99,10 +99,11 @@ test('the article takes the smaller cover on a phone, edge to edge, and the full
     const page = await reader(browser, { width, density: 3 })
     await page.route(/youtube/, (route) => route.abort())
     await page.goto(`${ARTICLE_PATH}?run=${key}&cover=yes`)
-    // WebKit asks for the full cover too where scripts make the page, as
-    // here: they make the image before the picture around it. The page the
-    // server sends asks for one (above).
     await expect.poll(() => drawn(page)).toEqual({ file, whole: true })
+    // Once, also where scripts make the page, as here and in an article
+    // opened inside the app: they make the image before the picture around
+    // it, and WebKit asked for the full cover then too.
+    expect(await asked(page, key)).toEqual([{ name: file, referer: null }])
     // The picture is no taller than what is drawn in it.
     const boxes = await page.evaluate(() => {
       const figure = document.querySelector('.qt-read__cover')!
