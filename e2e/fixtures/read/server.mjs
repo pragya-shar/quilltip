@@ -8,6 +8,10 @@
 // parallel do not see each other. No backend, no secrets.
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { createElement as h } from 'react'
+import { renderToReadableStream } from 'react-dom/server'
+import sharp from 'sharp'
+import { CoverImage } from '../../../components/read/CoverImage.tsx'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
 import { READING_INPUT_SCRIPT } from '../../../components/read/readingInput.ts'
 import { EARLY_TIP_SCRIPT } from '../../../shell/earlyTipScript.ts'
@@ -167,6 +171,53 @@ const vectorPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><
 
 const LEDGER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 533"><rect width="800" height="533" fill="#d9cfbf"/><rect x="120" y="90" width="560" height="360" fill="#f4efe6"/><path d="M400 90v360" stroke="#b9ad99" stroke-width="4"/></svg>`
 
+// A cover and its smaller copy, each in one colour, so a picture of the page
+// says which one is drawn. `/cover`: the article's cover as the server sends
+// it, with what React puts in the head, and no script of ours.
+const COVERS = {
+  'full.png': { width: 1600, height: 900, background: '#1d4ed8' },
+  'small.png': { width: 1100, height: 619, background: '#b91c1c' },
+}
+const coverFiles = new Map(
+  await Promise.all(
+    Object.entries(COVERS).map(async ([name, create]) => [
+      name,
+      await sharp({ create: { ...create, channels: 3 } })
+        .png()
+        .toBuffer(),
+    ])
+  )
+)
+const coverPage = async (key, small) => {
+  const file = (name) => `/images/cover/${key}/${name}`
+  const page = await renderToReadableStream(
+    h(
+      'html',
+      { lang: 'en' },
+      h(
+        'head',
+        null,
+        h('meta', {
+          name: 'viewport',
+          content: 'width=device-width, initial-scale=1',
+        }),
+        h('link', { rel: 'stylesheet', href: `/${cssName}` })
+      ),
+      h(
+        'body',
+        null,
+        h(CoverImage, {
+          src: file('full.png'),
+          small: small ? file('small.png') : null,
+        }),
+        h('p', null, 'The first words.')
+      )
+    )
+  )
+  await page.allReady
+  return page
+}
+
 /** Per run: tip requests seen, accepted request ids, saved mutations. */
 const runs = new Map()
 const stateOf = (url) => {
@@ -176,6 +227,7 @@ const stateOf = (url) => {
       requests: 0,
       accepted: new Map(),
       mutations: [],
+      covers: [],
       hold: null,
     })
   return runs.get(run)
@@ -239,6 +291,33 @@ Bun.serve({
       return json({ id: `h${state.mutations.length}` })
     }
     if (url.pathname === '/api/mutations') return json(state.mutations)
+    // Which cover was asked for, and what its host was told. A run ending in
+    // `-late` waits for the full one.
+    const [, coverRun, coverName] =
+      /^\/images\/cover\/([\w-]+)\/([\w.]+)$/.exec(url.pathname) ?? []
+    if (coverFiles.has(coverName)) {
+      stateOf(new URL(`/?run=${coverRun}`, url)).covers.push({
+        name: coverName,
+        referer: request.headers.get('referer'),
+      })
+      if (coverName === 'full.png' && coverRun.endsWith('-late'))
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+      return new Response(coverFiles.get(coverName), {
+        headers: {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'private, max-age=2592000',
+        },
+      })
+    }
+    if (url.pathname === '/api/covers') return json(state.covers)
+    if (url.pathname === '/cover')
+      return new Response(
+        await coverPage(
+          url.searchParams.get('run'),
+          url.searchParams.get('small') !== 'no'
+        ),
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      )
     if (url.pathname === '/images/ledger.svg')
       return new Response(LEDGER_SVG, {
         headers: { 'Content-Type': 'image/svg+xml' },

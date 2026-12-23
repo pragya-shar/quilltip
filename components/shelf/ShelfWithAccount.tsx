@@ -36,7 +36,8 @@ export function ShelfWithAccount({
   reading,
   onRetry,
 }: {
-  places: ReadingPlace[]
+  /** Undefined on the server and until this browser's places are read. */
+  places: ReadingPlace[] | undefined
   now: number
   reading: ReactNode
   onRetry: () => void
@@ -104,17 +105,26 @@ export function ShelfWithAccount({
   const hasKept =
     signedIn && keptShown.status === 'ready' && keptShown.items.length > 0
   const empty =
-    !loading && !failed && places.length === 0 && !hasTips && !hasKept
+    !loading && !failed && places?.length === 0 && !hasTips && !hasKept
+
+  // On the server and before the first effect: the empty Shelf a first
+  // visitor sees, so it is in the server HTML. The page's pre-paint script
+  // hides it before the first paint when this browser has a reading place
+  // or holds a session, and it is hidden with no script (shelf.css). A
+  // first visitor keeps its elements when the page starts: a link they are
+  // pressing, or have the focus on, stays theirs.
+  const first = places === undefined
 
   // Signed out, the Shelf is this browser's reading places and one
   // sentence, below them so it never moves them.
-  const signedOutNote = auth === 'signed-out' ? <SignedOutNote /> : null
+  const signedOutNote =
+    first || auth === 'signed-out' ? <SignedOutNote /> : null
 
   const you = <ShelfYouLink signedIn={signedIn} />
 
-  if (empty)
+  if (first || empty)
     return (
-      <div className="qt-shelf__body">
+      <div className="qt-shelf__body" data-first-paint={first ? '' : undefined}>
         {you}
         <ShelfEmpty />
         {signedOutNote}

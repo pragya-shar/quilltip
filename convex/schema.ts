@@ -818,6 +818,16 @@ export default defineSchema({
     storageId: v.id('_storage'),
   }).index('by_user', ['userId']),
 
+  // The smaller copy of a published article's cover, for phones
+  // (lib/coverCopy.ts). One row an article, at most.
+  coverCopies: defineTable({
+    articleId: v.id('articles'),
+    /** The cover it was made from (`articles.coverImage`): shown only while
+     * the article still has that cover. */
+    cover: v.string(),
+    storageId: v.id('_storage'),
+  }).index('by_article', ['articleId']),
+
   fileUploads: defineTable({
     // Storage reference
     storageId: v.id('_storage'),

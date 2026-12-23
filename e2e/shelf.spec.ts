@@ -100,6 +100,38 @@ test.describe('with script', () => {
     await expect(page.getByText(/needs JavaScript/)).toBeHidden()
   })
 
+  for (const [what, hold] of [
+    ['the focus', false],
+    ['a press', true],
+  ] as const)
+    test(`a first visit: ${what} on the link while the page starts stays on it`, async ({
+      page,
+    }) => {
+      let start!: () => void
+      const started = new Promise<void>((resolve) => (start = resolve))
+      await page.route(/\.js(\?.*)?$/, async (route) => {
+        await started
+        await route.continue()
+      })
+      await page.goto('/shelf', { waitUntil: 'commit' })
+      // The server's page is drawn, and none of its script has run.
+      const body = page.locator('.qt-shelf__body')
+      const link = page.getByRole('link', { name: 'Find something to read' })
+      await expect(link).toBeVisible()
+      await expect(body).toHaveAttribute('data-first-paint', '')
+      const { x, y, width, height } = (await link.boundingBox())!
+      if (hold) {
+        await page.mouse.move(x + width / 2, y + height / 2)
+        await page.mouse.down()
+      } else await link.focus()
+      start()
+      await expect(body).not.toHaveAttribute('data-first-paint')
+      if (hold) {
+        await page.mouse.up()
+        await expect(page).toHaveURL((url) => url.pathname === '/')
+      } else await expect(link).toBeFocused()
+    })
+
   test('signed out: the Shelf is this browser’s reading places and one sentence', async ({
     page,
   }) => {
