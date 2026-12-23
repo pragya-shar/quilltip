@@ -4,8 +4,6 @@ import { useEffect, useState } from 'react'
 import { AccountBoundary } from './AccountBoundary'
 import { FailedNotice } from './FailedNotice'
 import { ReadingSection } from './ReadingSection'
-import { ShelfEmpty } from './ShelfEmpty'
-import { SignedOutNote } from './SignedOutNote'
 import { ShelfWithAccount } from './ShelfWithAccount'
 import { offerUndo, undoFromKey } from './undo'
 import {
@@ -52,18 +50,6 @@ export function ShelfView() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // On the server and before the first effect: the empty Shelf a first
-  // visitor sees, so it is in the server HTML. The page's pre-paint script
-  // hides it before the first paint when this browser has a reading place
-  // or holds a session, and it is hidden with no script (shelf.css).
-  if (places === undefined)
-    return (
-      <div className="qt-shelf__body" data-first-paint="">
-        <ShelfEmpty />
-        <SignedOutNote />
-      </div>
-    )
-
   const removeReading = (place: ReadingPlace) => {
     const removed = removePlace(place.articleId)
     window.dispatchEvent(new Event('storage'))
@@ -77,9 +63,9 @@ export function ShelfView() {
       },
     })
   }
-  const reading = (
+  const reading = places ? (
     <ReadingSection places={places} now={now} onRemove={removeReading} />
-  )
+  ) : null
 
   if (threw)
     return (
