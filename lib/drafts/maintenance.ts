@@ -12,8 +12,10 @@ import {
   type DeviceStore,
 } from './deviceStore'
 import {
+  fingerprint,
   hasUnsyncedWords,
   holdsDeviceOnly,
+  holdsVersion,
   visibleTo,
   type DraftRecord,
 } from './record'
@@ -87,6 +89,16 @@ export function removable(
   )
 }
 
+/** Whether a version goes with `record`, a draft's latest, which the account
+ * fully holds: the version itself, one its words were built on, or another
+ * tab's the account holds too. */
+function goesWith(record: DraftRecord): (stored: DraftRecord) => boolean {
+  return (stored) =>
+    stored.ownerId === record.ownerId &&
+    !holdsDeviceOnly(stored) &&
+    (!hasUnsyncedWords(stored) || holdsVersion(record, stored))
+}
+
 /** Removes the signed-in writer's records the account fully holds. */
 export async function pruneRecords(
   store: DeviceStore,
@@ -96,7 +108,7 @@ export async function pruneRecords(
   let removed = 0
   for (const record of await store.list()) {
     if (!removable(record, userId, open)) continue
-    if (await store.remove(record.localId, record.rev)) removed++
+    if (await store.remove(record.localId, goesWith(record))) removed++
   }
   return removed
 }
@@ -116,7 +128,11 @@ export async function clearSyncedRecords(
   for (const record of await store.list()) {
     if (record.ownerId === null || hasUnsyncedWords(record)) continue
     if (holdsDeviceOnly(record)) continue
-    if (await store.remove(record.localId, record.rev)) removed++
+    if (!(await store.remove(record.localId, goesWith(record)))) continue
+    removed++
+    // With it gone, nothing tells an earlier version of it in the slot from
+    // words the account lacks.
+    clearEmergency(record.localId, storage, goesWith(record))
   }
   for (const held of emergencyCopies(storage))
     if (
@@ -150,9 +166,11 @@ export async function removeDeleted(
 }
 
 /**
- * The drafts on this device: the store's, and each emergency copy the
- * store lacks or holds an earlier revision of (IndexedDB refused that
- * write).
+ * The drafts on this device, each once: the store's, and each emergency copy
+ * of a draft the store lacks, or of a later version built on the stored one
+ * (IndexedDB refused that write). Another tab's version of a stored draft is
+ * not shown in its place: the editor opens the stored one, and the next page
+ * keeps the other as a copy.
  */
 export async function deviceRecords(
   store: DeviceStore,
@@ -163,21 +181,34 @@ export async function deviceRecords(
   for (const slot of emergencyCopies(storage)) {
     const at = records.findIndex((r) => r.localId === slot.localId)
     if (at === -1) records.push(slot)
-    else if (records[at]!.rev < slot.rev) records[at] = slot
+    else if (records[at]!.rev < slot.rev && holdsVersion(slot, records[at]!))
+      records[at] = slot
   }
   return records
 }
 
-/** Records with words the given writer's account lacks (for the sign-out
- * warning and the desk). */
+/** Records with words the given writer's account lacks, each draft once (for
+ * the sign-out warning). Another tab's words of a draft count also where the
+ * account has every word of the version above them. */
 export async function unsyncedRecordsOf(
   store: DeviceStore,
   userId: string,
   storage: Storage | null = null
 ): Promise<DraftRecord[]> {
-  return (await deviceRecords(store, storage)).filter(
-    (r) => r.ownerId === userId && hasUnsyncedWords(r)
-  )
+  const waits = (r: DraftRecord) => r.ownerId === userId && hasUnsyncedWords(r)
+  const records = await deviceRecords(store, storage)
+  const waiting = records.filter(waits)
+  for (const held of emergencyCopies(storage).filter(waits)) {
+    if (waiting.some((r) => r.localId === held.localId)) continue
+    const listed = records.find((r) => r.localId === held.localId)
+    const inIt =
+      listed &&
+      (holdsVersion(listed, held) ||
+        fingerprint(listed.title, listed.doc) ===
+          fingerprint(held.title, held.doc))
+    if (!inIt) waiting.push(held)
+  }
+  return waiting
 }
 
 /**

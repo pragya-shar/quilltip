@@ -18,7 +18,6 @@ import {
   asDeviceDraft,
   emergencyWrite,
   openDeviceStore,
-  readEmergency,
   type DeviceStore,
 } from '../../lib/drafts/deviceStore'
 import { deskDrafts, type AccountDraft } from '../../lib/drafts/desk'
@@ -33,7 +32,14 @@ import {
   type DraftRecord,
 } from '../../lib/drafts/record'
 import { toAccountRow } from '../../hooks/write/accountPort'
-import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
+import {
+  FakeAccount,
+  MemoryStorage,
+  doc,
+  freshStore,
+  inSlot,
+  putStored,
+} from './helpers'
 
 async function settle() {
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r))
@@ -127,7 +133,7 @@ describe('an account draft opened signed out', () => {
     const s = await openedSignedOut(d, serverId)
     expect(write).not.toHaveBeenCalled()
     expect(await d.store.list()).toEqual([])
-    expect(readEmergency(d.storage)).toBeNull()
+    expect(inSlot(d.storage)).toBeNull()
     await s.close()
     expect(await d.store.list()).toEqual([])
   })
@@ -180,7 +186,7 @@ describe('an account draft opened signed out', () => {
   it('a fresh load as its writer opens their words, past a copy an earlier version left', async () => {
     const { x, serverId } = await accountDraft()
     const d = await device()
-    expect(await d.store.commit({ put: [stray(serverId)] })).toBe(true)
+    await putStored(d.idb, stray(serverId))
     const s = await DraftSession.open(opts(d, 'uX', x), {
       kind: 'account',
       serverId,
@@ -220,7 +226,7 @@ describe('a device record never holds an account draft no account made', () => {
     expect(emergencyWrite(stray('a00001', { rev: 1 }), d.storage)).toBe(
       'refused'
     )
-    expect(readEmergency(d.storage)).toBeNull()
+    expect(inSlot(d.storage)).toBeNull()
   })
 
   it('one left by an earlier version is seen by no one and offered to no account', async () => {
@@ -230,7 +236,7 @@ describe('a device record never holds an account draft no account made', () => {
     expect(visibleTo(left, 'uX')).toBe(false)
     expect(draftsOnDeviceSentence([left])).toBeNull()
     const d = await device()
-    expect(await d.store.commit({ put: [left] })).toBe(true)
+    await putStored(d.idb, left)
     expect(await d.store.findByServerId('a00001')).toBeNull()
   })
 
@@ -292,7 +298,7 @@ describe('a copy an earlier version stored', () => {
       doc: doc('Written on the copy.'),
       savedAt: 7,
     })
-    expect(await d.store.commit({ put: [left] })).toBe(true)
+    await putStored(d.idb, left)
     d = await reopened(d)
     const records = await d.store.list()
     expect(records).toHaveLength(1)
@@ -348,9 +354,7 @@ describe('a copy an earlier version stored', () => {
   it('with no words: removed, and its writer opens their draft with no conflict and no second copy', async () => {
     const { x, serverId } = await accountDraft()
     let d = await device()
-    expect(await d.store.commit({ put: [stray(serverId, { rev: 2 })] })).toBe(
-      true
-    )
+    await putStored(d.idb, stray(serverId, { rev: 2 }))
     d = await reopened(d)
     expect(await d.store.list()).toEqual([])
     const s = await DraftSession.open(opts(d, 'uX', x), {
@@ -395,7 +399,7 @@ describe('a copy an earlier version stored', () => {
       const blank = new MemoryStorage()
       blank.setItem(EMERGENCY_KEY, JSON.stringify(stray('a00002', { rev: 1 })))
       const empty = await openDeviceStore({ indexedDB: idb, storage: blank })
-      expect(readEmergency(blank)).toBeNull()
+      expect(inSlot(blank)).toBeNull()
       expect(
         (await empty.list()).filter((r) => r.title === '' && r.rev === 1)
       ).toEqual([])
@@ -409,7 +413,7 @@ describe('a copy an earlier version stored', () => {
       title: 'Twice',
       doc: doc('Once only.'),
     })
-    expect(await d.store.commit({ put: [left] })).toBe(true)
+    await putStored(d.idb, left)
     d.storage.setItem(EMERGENCY_KEY, JSON.stringify(left))
     const [a, b] = await Promise.all([
       openDeviceStore({ indexedDB: d.idb, storage: d.storage }),
@@ -422,7 +426,7 @@ describe('a copy an earlier version stored', () => {
         [null, 'Twice', 3],
       ])
     }
-    expect(readEmergency(d.storage)).toBeNull()
+    expect(inSlot(d.storage)).toBeNull()
   })
 
   it('met again once its draft of this device has newer words: the newer words stay', async () => {
@@ -437,7 +441,7 @@ describe('a copy an earlier version stored', () => {
       rev: 5,
       doc: doc('Written since the move.'),
     }
-    expect(await d.store.commit({ put: [left, since] })).toBe(true)
+    await putStored(d.idb, left, since)
     d = await reopened(d)
     const records = await d.store.list()
     expect(records.map((r) => [r.localId, r.serverId, r.rev])).toEqual([
