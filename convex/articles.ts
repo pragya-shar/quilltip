@@ -42,6 +42,7 @@ import { syncArticleUploadReferences } from './lib/uploadReferences'
 import { storedArticleContent } from './lib/articleContent'
 import { withShownCover } from './lib/articleImages'
 import { smallPhoto } from './lib/photoCopy'
+import { smallCover } from './lib/coverCopy'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { storageForViewer } from './permanentStorage'
 import {
@@ -747,9 +748,12 @@ export const getArticleBySlug = query({
       .collect()
 
     const tipStats = { count: tips.length }
+    const shown = withShownCover(withoutPrivateFields(article))
 
     return {
-      ...withShownCover(withoutPrivateFields(article)),
+      ...shown,
+      // The smaller copy of the cover readers get, where there is one.
+      coverSmall: shown.coverImage ? await smallCover(ctx, article) : null,
       ...storageForViewer(article, isOwner),
       author: {
         id: author._id,

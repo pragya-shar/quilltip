@@ -60,6 +60,17 @@ const articleFixture = {
   ...(writerName ? { author: { ...ARTICLE.author, name: writerName } } : {}),
 }
 
+// `?cover=yes`: the article has a cover, and a smaller copy of it for phones
+// (`/images/cover/`, server.mjs). Set on the model: the site's cover rule
+// takes a stored file only, and the fixture has no storage.
+const coverFixture =
+  query.get('cover') === 'yes'
+    ? {
+        coverImage: `/images/cover/${query.get('run')}/full.png`,
+        coverSmall: `/images/cover/${query.get('run')}/small.png`,
+      }
+    : {}
+
 // The shell's pre-paint marker, as its script sets it for a browser that
 // holds a session token: every scenario but a signed-out visitor.
 if (query.get('pay') !== 'signed-out')
@@ -197,6 +208,7 @@ const articleView = (
   <ArticleView
     article={{
       ...toReadArticle(articleFixture, Date.UTC(2026, 10, 28)),
+      ...coverFixture,
       // As the server render reads it: `?tippable=no` is an article
       // not registered for tips.
       tippable: query.get('tippable') === 'no' ? false : true,
