@@ -7,9 +7,10 @@ import {
   deviceRecords,
   openDraftIds,
   pruneRecords,
+  removeDeleted,
 } from '@/lib/drafts/maintenance'
 import { DraftSession, sendWaitingDrafts } from '@/lib/drafts/session'
-import { clearEmergency, safeLocalStorage } from '@/lib/drafts/deviceStore'
+import { safeLocalStorage } from '@/lib/drafts/deviceStore'
 import { makeAccountPort, makeRowReader } from './accountPort'
 
 /**
@@ -27,9 +28,9 @@ export const deskDevice = {
   deviceRecords,
   openDraftIds,
   pruneRecords,
+  removeDeleted,
   DraftSession,
   sendWaitingDrafts,
-  clearEmergency,
   safeLocalStorage,
   makeAccountPort,
   makeRowReader,

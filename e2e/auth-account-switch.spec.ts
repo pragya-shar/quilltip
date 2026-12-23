@@ -1589,6 +1589,153 @@ test.describe('session ends by itself and password reset return', () => {
     })
   }
 
+  // A draft's last words, typed while this browser's store waits for another
+  // page, when the session is over and the writer moves to /signin inside
+  // the app: /signin loads itself, and no question is asked first.
+  for (const beside of ['', ', beside another draft’s unsaved words'] as const)
+    test(`a draft’s last words, then to /signin inside the app while the store does not answer${beside}: kept, without a question`, async ({
+      context,
+      page,
+    }) => {
+      test.setTimeout(90_000)
+      const author = await newAccount()
+
+      await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+      await signInWithForm(page, author)
+      await page.waitForURL(
+        (url) =>
+          /^\/write\/[^/]+$/.test(url.pathname) &&
+          !url.pathname.endsWith('/new'),
+        { timeout: 20_000 }
+      )
+      const draftTitle = `Last words ${randomBytes(4).toString('hex')}`
+      const body = page.getByRole('textbox', { name: 'Article' })
+      await page.getByLabel('Title').fill(draftTitle)
+      await body.click()
+      await page.keyboard.type('First words.')
+      await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+        timeout: 15_000,
+      })
+      const draftUrl = new URL(page.url()).pathname
+
+      const PLACE = 'quilltip:draft-emergency:v1'
+      await expect
+        .poll(() => page.evaluate((key) => localStorage.getItem(key), PLACE))
+        .toBeNull()
+      if (beside)
+        await page.evaluate(async (key) => {
+          const rows = await new Promise<Record<string, unknown>[]>((done) => {
+            const open = indexedDB.open('quilltip-drafts')
+            open.onsuccess = () => {
+              const all = open.result
+                .transaction('drafts')
+                .objectStore('drafts')
+                .getAll()
+              all.onsuccess = () => {
+                open.result.close()
+                done(all.result as Record<string, unknown>[])
+              }
+            }
+          })
+          localStorage.setItem(
+            key,
+            JSON.stringify({
+              ...rows[0]!,
+              localId: 'l-00000000-0000-4000-8000-000000000001',
+              serverId: null,
+              syncedRev: null,
+              rev: 1,
+              title: 'Another draft',
+            })
+          )
+        }, PLACE)
+
+      // Another page of this browser holds the store until it is told.
+      const holder = await context.newPage()
+      await holder.goto('/robots.txt')
+      await holder.evaluate(
+        () =>
+          new Promise<void>((held) => {
+            const open = indexedDB.open('quilltip-drafts')
+            open.onsuccess = () => {
+              const store = open.result
+                .transaction('drafts', 'readwrite')
+                .objectStore('drafts')
+              let on = true
+              ;(window as unknown as { __release: () => void }).__release =
+                () => (on = false)
+              const hold = () => {
+                if (on) store.get('none').onsuccess = hold
+                else open.result.close()
+              }
+              store.get('none').onsuccess = () => {
+                hold()
+                held()
+              }
+            }
+          })
+      )
+
+      // The session ends, on the server and in this browser's storage. The
+      // page has not acted on it yet.
+      const jwt = await page.evaluate(
+        (key) => localStorage.getItem(key),
+        tokenKey()
+      )
+      const http = new ConvexHttpClient(CONVEX_URL!)
+      http.setAuth(jwt!)
+      await http.action(api.auth.signOut, {})
+
+      let asked = 0
+      page.on('dialog', (dialog) => {
+        asked += 1
+        void dialog.accept()
+      })
+      await body.click()
+      await page.keyboard.press('ControlOrMeta+End')
+      await markPage(page)
+      await page.keyboard.type(' Every last letter kept.')
+      await page.evaluate(
+        ({ keys, to }) => {
+          for (const key of keys) localStorage.removeItem(key)
+          ;(
+            window as unknown as {
+              next: { router: { push(to: string): void } }
+            }
+          ).next.router.push(to)
+        },
+        {
+          keys: [tokenKey(), refreshKey()],
+          to: `/signin?returnTo=${encodeURIComponent(draftUrl)}`,
+        }
+      )
+      await page.waitForURL((url) => url.pathname === '/signin', {
+        timeout: 15_000,
+      })
+      await expect
+        .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+        .toBe(false)
+      expect(asked).toBe(0)
+
+      await holder.evaluate(() =>
+        (window as unknown as { __release: () => void }).__release()
+      )
+      await expect(page.getByLabel('Email', { exact: true })).toBeVisible({
+        timeout: 15_000,
+      })
+      await signInWithForm(page, author)
+      await page.waitForURL((url) => url.pathname === draftUrl, {
+        timeout: 20_000,
+      })
+      await expect(page.getByLabel('Title')).toHaveValue(draftTitle, {
+        timeout: 15_000,
+      })
+      await expect(body).toHaveText('First words. Every last letter kept.', {
+        timeout: 15_000,
+      })
+      expect(asked).toBe(0)
+    })
+
   test('(d) unsaved draft, session ends, Stay, then client-side to /signin: draft words stay while staying, /signin is not blank, and signs in on the first press', async ({
     page,
   }) => {

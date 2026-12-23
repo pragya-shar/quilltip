@@ -14,8 +14,8 @@ import { SignedOutNotice } from './SignedOutNotice'
 
 /**
  * The not-saved notice. It names a cause only when the read of the one
- * place this browser keeps for unsaved words showed this draft from another
- * tab; an empty, unreadable or other holder is not named.
+ * place this browser keeps for a draft's unsaved words showed this draft
+ * from another tab; an empty or unreadable place is not named.
  */
 export function notSavedText(sameDraft?: boolean): string {
   return `${

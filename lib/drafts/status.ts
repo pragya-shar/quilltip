@@ -35,10 +35,10 @@ export type DraftStatus =
       limit?: LimitName
     }
   /** Neither this device nor the account holds the latest words.
-   * `oneSlot`: this browser keeps one draft when its storage refuses, and
-   * these words could not take that place. `sameDraft`: a read of the place
-   * at that moment showed this draft's own words from another tab; without
-   * it the holder is unknown (empty, unreadable or another draft). */
+   * `oneSlot`: this browser keeps one copy of a draft while its store does
+   * not answer, and these words could not take that place. `sameDraft`: a
+   * read of the place at that moment showed this draft's own words from
+   * another tab; without it the holder is unknown. */
   | { kind: 'not-saved'; oneSlot?: boolean; sameDraft?: boolean }
   /** Published: not edited here. */
   | { kind: 'locked' }

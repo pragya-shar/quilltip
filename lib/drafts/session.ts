@@ -31,11 +31,19 @@ import {
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import {
+  basedIn,
+  createdIn,
+  savedIn,
+  sentIn,
+  type Version,
+} from './accountSaid'
+import {
   clearEmergency,
-  clearEmergencyIf,
   clearEmergencyOf,
+  emergencyCopies,
   emergencyWrite,
   hasWords,
+  keptBase,
   readEmergency,
   type DeviceStore,
   type SlotWrite,
@@ -237,27 +245,6 @@ type Pending = {
   since: number
 }
 
-/** Picks a kept copy of `old` whose words are a version `builtFrom` was
- * built on, unchanged since (its title is still the copy's). */
-function keptBase(
-  old: DraftRecord,
-  builtFrom: DraftRecord
-): ((record: DraftRecord) => boolean) | undefined {
-  const names = new Set(
-    (builtFrom.lineage ?? []).map((entry) =>
-      entry.slice(entry.indexOf(':') + 1)
-    )
-  )
-  if (!names.size) return undefined
-  const title = forkTitle(old.title)
-  return (r) =>
-    r.localId !== old.localId &&
-    r.ownerId === old.ownerId &&
-    r.title === title &&
-    r.awaitsOwner === undefined &&
-    names.has(fingerprint(old.title, r.doc))
-}
-
 export class DraftSession {
   private readonly store: DeviceStore
   private readonly storage: Storage | null
@@ -348,7 +335,8 @@ export class DraftSession {
   private typedHere = false
   /** Revisions up to here were stored by another tab, which sends them. */
   private foreignRev = -1
-  /** The emergency slot refused this draft for another draft's words. */
+  /** The emergency slot refused this draft's words for another tab's
+   * version of it. */
   private slotTaken = false
 
   /** Rises whenever something visible changes (see `subscribe`). */
@@ -419,15 +407,10 @@ export class DraftSession {
       target.kind === 'local'
         ? await options.store.get(target.localId)
         : await options.store.findByServerId(target.serverId)
-    const kept =
-      options.store.kind === 'indexeddb'
-        ? readEmergency(options.storage ?? null)
-        : null
-    const slot = kept && !unownedAccountCopy(kept) ? kept : null
     // A later revision in the slot is opened only when it was built on the
     // stored one; another tab's version stays there for recovery to keep.
-    const slotIsLater =
-      slot !== null &&
+    const slotIsLater = (slot: DraftRecord) =>
+      !unownedAccountCopy(slot) &&
       (found
         ? slot.localId === found.localId &&
           slot.rev > found.rev &&
@@ -435,7 +418,13 @@ export class DraftSession {
         : target.kind === 'local'
           ? slot.localId === target.localId
           : slot.serverId === target.serverId)
-    if (slot && slotIsLater) {
+    const slot =
+      options.store.kind === 'indexeddb'
+        ? emergencyCopies(options.storage ?? null)
+            .sort((a, b) => b.rev - a.rev)
+            .find(slotIsLater)
+        : undefined
+    if (slot) {
       const session = new DraftSession(
         options,
         slot,
@@ -570,12 +559,12 @@ export class DraftSession {
     return this.sent.size === 0 || row.updatedAt === this.record.baseUpdatedAt
   }
 
-  /** Writes the sent texts to the record (before a save goes, and when
-   * the account confirms one). */
-  private async keepSent(localId = this.record.localId) {
+  /** Writes the sent texts to the record, before `sending` goes. */
+  private async keepSent(localId: string, sending: Version) {
     const list = [...this.sent]
     this.record.sentFingerprints = list
-    await this.store.update(localId, (r) => ({ ...r, sentFingerprints: list }))
+    const mine = this.snapshot()
+    await this.store.update(localId, (r) => sentIn(r, mine, sending, list))
   }
 
   private holdOpen(localId: string) {
@@ -637,7 +626,7 @@ export class DraftSession {
     if (this.safeRev < latest && this.deviceFailedAt !== null && !accountHas)
       return !this.slotTaken
         ? { kind: 'not-saved' }
-        : readEmergency(this.storage)?.localId === this.record.localId
+        : readEmergency(this.storage, this.record.localId)
           ? { kind: 'not-saved', oneSlot: true, sameDraft: true }
           : { kind: 'not-saved', oneSlot: true }
     if (latest === 0 && !this.record.serverId) return { kind: 'new' }
@@ -738,15 +727,16 @@ export class DraftSession {
     }, CARET_DELAY_MS)
   }
 
-  /** Writes the caret place alone, leaving every other field as stored. */
+  /** Writes the caret place alone, on the revision shown, leaving every
+   * other field as stored. (Opening checks the place against the words.) */
   private async writeCaret(): Promise<void> {
     const caret = this.record.caret
     if (!caret || this.forgotten) return
     if (this.record.awaitsOwner !== undefined) return
-    await this.store.update(this.record.localId, (stored) => ({
-      ...stored,
-      caret,
-    }))
+    const shown = this.record.rev
+    await this.store.update(this.record.localId, (stored) =>
+      stored.rev === shown ? { ...stored, caret } : null
+    )
   }
 
   /** The sentence chosen in Read it (kept on this device). */
@@ -870,7 +860,10 @@ export class DraftSession {
         ? this.timers.setTimeout(() => {
             this.unanswered = true
             this.stalled = true
-            this.deviceSlow(snapshot)
+            // The newest words, not only this write's: the writer may have
+            // typed on since and stopped, and nothing else would put those
+            // in the slot before the page hides.
+            this.deviceSlow(this.snapshot())
           }, DEVICE_SLOW_MS)
         : null
     let result = await this.store.write(snapshot, this.storedRev)
@@ -1024,6 +1017,26 @@ export class DraftSession {
       this.deviceFailedAt = null
   }
 
+  /** Whether this editor may hold words of its own to keep. */
+  private get hasOwnWords(): boolean {
+    if (this.held || this.locked || this.gone || this.loading || this.forgotten)
+      return false
+    if (this.record.awaitsOwner !== undefined) return false
+    return this.record.rev !== 0 || this.record.serverId !== null
+  }
+
+  /** Puts words the device has not confirmed in the emergency slot, now.
+   * Returns whether the latest words are safe on this device. */
+  private keepNow(): boolean {
+    if (this.safeRev >= this.record.rev) return true
+    const snapshot = this.snapshot()
+    const slot = this.toSlot(snapshot)
+    if (slot === 'taken') this.slotTaken = true
+    if (slot !== 'written') return false
+    this.markSafe(snapshot)
+    return true
+  }
+
   /**
    * The page is being hidden or closed: write the open draft to the
    * emergency slot synchronously, and start the device write on the next
@@ -1038,20 +1051,9 @@ export class DraftSession {
    * them in.
    */
   pageHidden(): boolean {
-    if (this.held || this.locked || this.gone || this.loading || this.forgotten)
-      return true
-    if (this.record.awaitsOwner !== undefined) return true
+    if (!this.hasOwnWords) return true
     const latest = this.record.rev
-    if (latest === 0 && !this.record.serverId) return true
-    let safe = this.safeRev >= latest
-    if (!safe) {
-      const snapshot = this.snapshot()
-      const slot = this.toSlot(snapshot)
-      if (slot === 'written') {
-        this.markSafe(snapshot)
-        safe = true
-      } else if (slot === 'taken') this.slotTaken = true
-    }
+    const safe = this.keepNow()
     // The account save too: it notes what it sends in the store first.
     if (this.leaveTimer === null)
       this.leaveTimer = this.timers.setTimeout(() => {
@@ -1211,7 +1213,7 @@ export class DraftSession {
         while (this.sent.size > MAX_SENT)
           this.sent.delete(this.sent.values().next().value!)
         if (this.closed) this.finalPush = false
-        await this.keepSent(localId)
+        await this.keepSent(localId, { rev: snap.rev, words: fp })
         if (this.record.localId !== localId || this.pending) continue
         const account = this.account
         if (!account || !this.syncs || this.locked || this.gone) return
@@ -1280,12 +1282,11 @@ export class DraftSession {
         this.record.baseUpdatedAt = null
         this.record.sentFingerprints = sent
         this.heard = true
-        await this.store.update(this.record.localId, (r) => ({
-          ...r,
-          serverId: id,
-          baseUpdatedAt: null,
-          sentFingerprints: sent,
-        }))
+        const mine = this.snapshot()
+        const sending = { rev: pending.rev, words: pending.fingerprint }
+        await this.store.update(this.record.localId, (r) =>
+          createdIn(r, mine, sending, id, sent)
+        )
         this.onChange()
         continue
       }
@@ -1358,12 +1359,10 @@ export class DraftSession {
     this.record.baseUpdatedAt = updatedAt
     this.sent.clear()
     this.record.sentFingerprints = []
-    await this.store.update(this.record.localId, (r) => ({
-      ...r,
-      baseFingerprint: fp,
-      baseUpdatedAt: updatedAt,
-      sentFingerprints: [],
-    }))
+    const mine = this.snapshot()
+    await this.store.update(this.record.localId, (r) =>
+      basedIn(r, mine, fp, updatedAt, true)
+    )
     return true
   }
 
@@ -1405,16 +1404,19 @@ export class DraftSession {
     this.record.baseFingerprint = fp
     this.record.baseUpdatedAt = updatedAt
     this.record.sentFingerprints = []
-    const synced = this.record.syncedRev
-    await this.store.update(this.record.localId, (r) => ({
-      ...r,
-      serverId: id,
-      syncedRev: Math.min(Math.max(r.syncedRev ?? 0, synced), r.rev),
-      baseFingerprint: fp,
-      baseUpdatedAt: updatedAt,
-      sentFingerprints: [],
-    }))
+    await this.saved({ rev, words: fp }, { id, updatedAt })
     this.onChange()
+  }
+
+  /** The account holds `version` of this draft: told to the record here. */
+  private async saved(
+    version: Version,
+    row: { id: string; updatedAt: number }
+  ): Promise<void> {
+    const mine = this.snapshot()
+    await this.store.update(this.record.localId, (r) =>
+      savedIn(r, mine, version, row)
+    )
   }
 
   /**
@@ -1451,11 +1453,10 @@ export class DraftSession {
         // and these words go again on top of it.
         this.record.baseFingerprint = fp
         this.record.baseUpdatedAt = row.updatedAt
-        await this.store.update(this.record.localId, (r) => ({
-          ...r,
-          baseFingerprint: fp,
-          baseUpdatedAt: row.updatedAt,
-        }))
+        const mine = this.snapshot()
+        await this.store.update(this.record.localId, (r) =>
+          basedIn(r, mine, fp, row.updatedAt, false)
+        )
         this.scheduleAccount(0)
         return
       }
@@ -1630,13 +1631,7 @@ export class DraftSession {
     this.record.syncedRev = this.record.rev
     this.sent.clear()
     this.record.sentFingerprints = []
-    await this.store.update(this.record.localId, (r) => ({
-      ...r,
-      syncedRev: Math.max(r.syncedRev ?? 0, Math.min(this.record.rev, r.rev)),
-      baseFingerprint: fp,
-      baseUpdatedAt: row.updatedAt,
-      sentFingerprints: [],
-    }))
+    await this.saved({ rev: this.record.rev, words: fp }, row)
     this.onChange()
   }
 
@@ -1662,9 +1657,9 @@ export class DraftSession {
    * A page that changed nothing shows a stored version of the draft. Its
    * words may still lack the account's confirmation that this device's
    * record has: the page has nothing of its own the article may lack when
-   * that record is gone (its words were confirmed or kept) or holds no
-   * words the account has not confirmed. Words stored here and never sent
-   * are not in the article, whoever typed them: they are kept.
+   * that record is gone (its words were confirmed or kept), or holds these
+   * words and none the account has not confirmed. Words stored here and
+   * never sent are not in the article, whoever typed them: they are kept.
    */
   private async nothingUnsent(): Promise<boolean> {
     if (this.typedHere || this.storedRev !== this.record.rev) return false
@@ -1675,7 +1670,10 @@ export class DraftSession {
       return false
     }
     if (this.typedHere || this.storedRev !== this.record.rev) return false
-    return stored === null || !hasUnsyncedWords(stored)
+    return (
+      stored === null ||
+      (!hasUnsyncedWords(stored) && holdsVersion(stored, this.record))
+    )
   }
 
   /**
@@ -1792,14 +1790,15 @@ export class DraftSession {
         this.sent.clear()
         this.record.sentFingerprints = []
       }
-      await this.store.update(this.record.localId, (r) => ({
-        ...r,
-        syncedRev: synced ? r.rev : r.syncedRev,
-        baseFingerprint: fpRow,
-        baseUpdatedAt: row.updatedAt,
-        ...(confirms ? { sentFingerprints: [] } : {}),
-      }))
-      if (!synced) this.scheduleAccount(0)
+      if (synced) {
+        await this.saved({ rev: this.record.rev, words: fpRow }, row)
+        return
+      }
+      const mine = this.snapshot()
+      await this.store.update(this.record.localId, (r) =>
+        basedIn(r, mine, fpRow, row.updatedAt, confirms)
+      )
+      this.scheduleAccount(0)
       return
     }
     if (!hasUnsyncedWords(this.record)) {
@@ -1845,7 +1844,9 @@ export class DraftSession {
     record.baseFingerprint = fpRow
     record.baseUpdatedAt = row.updatedAt
     const { ownerId, kept } = record
+    const shown = revEntry(record)
     await this.store.update(record.localId, (r) => {
+      if (revEntry(r) !== shown) return null
       const next: DraftRecord = {
         ...r,
         ownerId,
@@ -1866,13 +1867,10 @@ export class DraftSession {
   private async keptAndDeleted(): Promise<boolean> {
     const entry = revEntry(this.record)
     if (!this.slotted.includes(entry)) return false
-    const slot = readEmergency(this.storage)
-    if (
-      slot &&
-      slot.localId === this.record.localId &&
-      revEntry(slot) === entry
+    const inSlot = emergencyCopies(this.storage).some(
+      (held) => held.localId === this.record.localId && revEntry(held) === entry
     )
-      return false
+    if (inSlot) return false
     const records = await this.store.list().catch(() => null)
     if (!records) return false
     const words = fingerprint(forkTitle(this.record.title), this.record.doc)
@@ -1927,6 +1925,7 @@ export class DraftSession {
     this.record.ownerId = userId
     delete this.record.awaitsOwner
     await this.store.update(this.record.localId, (stored) => {
+      if (stored.awaitsOwner === undefined) return null
       const mine: DraftRecord = { ...stored, ownerId: userId }
       delete mine.awaitsOwner
       return mine
@@ -2031,45 +2030,37 @@ export class DraftSession {
     if (old.kept) copy.kept = old.kept
     if (old.original) copy.original = old.original
     this.holdOpen(copy.localId)
-    let stored: boolean
-    if (kept || this.store.kind === 'indexeddb') {
-      // Kept once: these words kept already (another page moved them in
-      // from the slot, or forked them too) are adopted; a copy the writer
-      // has changed is never written over. A copy kept already of a version
-      // these words were built on, and unchanged since (another tab forked
-      // those words, or recovery kept them from the slot), takes them as
-      // its next version, not a second copy beside it.
-      const held = await this.store
-        .keep(copy, old.localId, { onto: keptBase(old, builtFrom) })
-        .catch(() => null)
-      stored = held !== null
-      if (held && held.localId !== copy.localId) {
-        this.holdOpen(held.localId)
-        this.release(copy.localId)
-      }
-      if (held) copy = held
-      // The slot's copy of these words, under the old id, is kept now:
-      // left there, recovery would keep it again, after a delete too.
-      if (stored) clearEmergencyOf(old.localId, words, this.storage)
-      // So is an earlier version of them there (this page put it there):
-      // the copy holds words built on it.
-      const slot = stored ? readEmergency(this.storage) : null
-      if (slot && slot.localId === old.localId && holdsVersion(builtFrom, slot))
-        clearEmergencyIf(slot, this.storage)
-      // Any other reason: this device's copy of the old draft goes once
-      // its words are kept, at the revision this editor stored (a later
-      // one is another tab's, and stays).
-      if (stored && !kept && this.storedRev !== null)
-        await this.store.remove(old.localId, this.storedRev).catch(() => false)
-    } else {
-      // The slot is the only store: the copy takes the old draft's place.
-      const drop =
-        this.storedRev !== null
-          ? [{ localId: old.localId, ifRev: this.storedRev }]
-          : []
-      stored = await this.store.commit({ put: [copy], remove: drop })
-      if (!stored && drop.length)
-        stored = await this.store.commit({ put: [copy] })
+    // Kept once: these words kept already (another page moved them in from
+    // the slot, or forked them too) are adopted; a copy the writer has
+    // changed is never written over. A copy kept already of a version these
+    // words were built on, and unchanged since (another tab forked those
+    // words, or recovery kept them from the slot), takes them as its next
+    // version, not a second copy beside it.
+    const held = await this.store
+      .keep(copy, old.localId, { onto: keptBase(old, builtFrom) })
+      .catch(() => null)
+    const stored = held !== null
+    if (held && held.localId !== copy.localId) {
+      this.holdOpen(held.localId)
+      this.release(copy.localId)
+    }
+    if (held) copy = held
+    if (stored) {
+      // The slot's copy of these words, under the old id, is kept now: left
+      // there, the next page would keep it again, after a delete too. So is
+      // an earlier version of them there (this page put it there): the copy
+      // holds words built on it.
+      clearEmergencyOf(old.localId, words, this.storage)
+      clearEmergency(old.localId, this.storage, (slot) =>
+        holdsVersion(builtFrom, slot)
+      )
+      // Any other reason: this device's copy of the old draft goes once its
+      // words are kept, if the copy was built on it (another tab's version
+      // stays).
+      if (!kept && this.storedRev !== null)
+        await this.store
+          .remove(old.localId, (stored) => holdsVersion(builtFrom, stored))
+          .catch(() => false)
     }
     this.pending = null
     this.sent.clear()
@@ -2156,7 +2147,10 @@ export class DraftSession {
       this.release()
       return
     }
-    await this.store.remove(this.record.localId, this.record.rev)
+    const mine = this.snapshot()
+    await this.store.remove(this.record.localId, (stored) =>
+      holdsVersion(mine, stored)
+    )
     // Only this editor's own versions: another tab's words of this draft in
     // the slot stay there for recovery to keep.
     clearEmergencyUpTo(this.storage, this.snapshot())
@@ -2167,14 +2161,17 @@ export class DraftSession {
 
   /**
    * The writer left the editor: store everything, ask the account, and
-   * stop. Resolves once the device holds the words (not the account). The
-   * draft stays marked open in this tab until the last save has settled,
-   * so the desk never sends it a second time. Calling it again returns the
-   * same promise.
+   * stop. The words the device has not confirmed go to the emergency slot
+   * first: no editor listens for the page's end any more, and a load or a
+   * closed tab may cut the device write off. Resolves once the device
+   * holds the words (not the account). The draft stays marked open in this
+   * tab until the last save has settled, so the desk never sends it a
+   * second time. Calling it again returns the same promise.
    */
   close(): Promise<void> {
     this.closing ??= (async () => {
       try {
+        if (this.hasOwnWords) this.keepNow()
         await this.flushDevice()
         if (this.caretTimer !== null) {
           this.timers.clearTimeout(this.caretTimer)
@@ -2256,7 +2253,5 @@ export async function sendWaitingDrafts(options: {
  * its own, or an earlier version it names. A later revision, or another
  * tab's version of the draft, stays. */
 function clearEmergencyUpTo(storage: Storage | null, stored: DraftRecord) {
-  const held = readEmergency(storage)
-  if (held && held.localId === stored.localId && holdsVersion(stored, held))
-    clearEmergency(stored.localId, storage)
+  clearEmergency(stored.localId, storage, (held) => holdsVersion(stored, held))
 }

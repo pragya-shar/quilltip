@@ -10,6 +10,7 @@ import {
   DRAFTS_STORE,
   EMERGENCY_KEY,
   LEGACY_BACKUP_KEY,
+  OWN_EMERGENCY_KEY,
   forkTitle,
   newLocalId,
   type DraftRecord,
@@ -70,6 +71,10 @@ describe('the desk before its first paint', () => {
     ['a session', { [`${AUTH_TOKEN_PREFIX}_x`]: 'token' }],
     ['a draft', { [DRAFTS_HERE_KEY]: '1' }],
     ['the emergency copy of a draft', { [EMERGENCY_KEY]: '{}' }],
+    [
+      'only a second draft’s own emergency copy',
+      { theme: 'dark', [`${OWN_EMERGENCY_KEY}l-1`]: '{}' },
+    ],
     ['the earlier editor’s backup', { [LEGACY_BACKUP_KEY]: '{}' }],
   ])('says it is loading in a browser that holds %s', (_, items) => {
     expect(drawnEmpty(items as Record<string, string>)).toBe(false)
@@ -138,10 +143,9 @@ describe('the mark of drafts in this browser', () => {
     expect(local?.getItem(DRAFTS_HERE_KEY)).toBe('1')
   })
 
-  it('is set by a draft put with others and by a copy kept beside one, not by a removal', async () => {
+  it('is set by a copy kept beside a draft, not by a removal', async () => {
     const { store, storage: local } = await freshStore()
-    expect(await store.commit({ put: [draft()] })).toBe(true)
-    expect(local?.getItem(DRAFTS_HERE_KEY)).toBe('1')
+    expect((await store.write(draft(), null)).ok).toBe(true)
     markDraftsHere(local, false)
     expect(
       await store.keep(
@@ -151,7 +155,7 @@ describe('the mark of drafts in this browser', () => {
     ).not.toBeNull()
     expect(local?.getItem(DRAFTS_HERE_KEY)).toBe('1')
     markDraftsHere(local, false)
-    expect(await store.commit({ remove: [{ localId: id }] })).toBe(true)
+    expect(await store.remove(id)).toBe(true)
     expect(local?.getItem(DRAFTS_HERE_KEY)).toBeNull()
   })
 

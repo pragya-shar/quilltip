@@ -186,20 +186,14 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
   const finishDelete = useCallback(
     async (draft: DeskDraft) => {
       if (!device) return
-      const { writeStore, clearEmergency, safeLocalStorage } = device
+      const { writeStore, removeDeleted, safeLocalStorage } = device
       const store = await writeStore()
       try {
         if (draft.serverId)
           await convex.mutation(api.articles.deleteArticle, {
             id: draft.serverId as Id<'articles'>,
           })
-        for (const record of await store.list())
-          if (
-            record.localId === draft.localId ||
-            (draft.serverId && record.serverId === draft.serverId)
-          )
-            await store.remove(record.localId)
-        if (draft.localId) clearEmergency(draft.localId, safeLocalStorage())
+        await removeDeleted(store, safeLocalStorage(), draft)
         setFailed(null)
       } catch {
         setFailed(draft.title || 'Untitled')

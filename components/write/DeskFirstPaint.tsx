@@ -7,12 +7,12 @@ import { SESSION_ATTR } from '@/shell/prePaint'
  * An address with more than the path may be a sign-in on its way. Plain
  * ES5; never throws, and with storage blocked it marks nothing. */
 export const DESK_EMPTY_SCRIPT = [
-  'try{var r=document.documentElement,s=localStorage;',
-  `if(!location.search&&r.getAttribute("${SESSION_ATTR}")!=="held"`,
-  ...[DRAFTS_HERE_KEY, EMERGENCY_KEY, LEGACY_BACKUP_KEY].map(
-    (key) => `&&!s.getItem("${key}")`
-  ),
-  `)r.setAttribute("${DESK_EMPTY_ATTR}","")}catch(e){}`,
+  'try{var r=document.documentElement,s=localStorage,i=0,h=location.search',
+  `||r.getAttribute("${SESSION_ATTR}")==="held"`,
+  ...[DRAFTS_HERE_KEY, LEGACY_BACKUP_KEY].map((key) => `||s.getItem("${key}")`),
+  // Every place an emergency copy can be: the first, and drafts' own.
+  `;for(;!h&&i<s.length;i++)h=(s.key(i)||"").indexOf("${EMERGENCY_KEY}")===0;`,
+  `if(!h)r.setAttribute("${DESK_EMPTY_ATTR}","")}catch(e){}`,
 ].join('')
 
 /**
