@@ -820,6 +820,45 @@ for (const [font, wide] of FONTS) {
   })
 }
 
+// Between 125% and 150% text a chosen line gives the balance tip a second row
+// of words: the bar stays pinned, under half of a small phone's screen.
+for (const [font, wide] of FONTS)
+  for (const [width, height] of [
+    [320, 568],
+    [375, 549],
+  ] as const)
+    test(`a line chosen at 125% to 150% text, ${width} by ${height} (${font}): the bar is pinned and under half of the screen`, async ({
+      page,
+    }, info) => {
+      test.skip(
+        info.project.name === 'chromium-320',
+        'chromium-390 sets the same size'
+      )
+      await page.setViewportSize({ width, height })
+      if (wide) await wideFromTheStart(page)
+      await open(page, '&wallet=connected')
+      if (wide) await setInAWideFont(page)
+      await tapLine(page, LINES.pesos)
+      const chosen = page.locator('.qt-read__tick[data-kind="chosen"]')
+      for (const text of [125, 130, 140, 150]) {
+        await page.evaluate((size) => {
+          document.documentElement.style.fontSize = `${size}%`
+        }, text)
+        await expect(chosen, `${text}%`).toBeVisible()
+        const bar = await stillBox(page, dock(page))
+        expect(bar.height, `the bar at ${text}%`).toBeLessThan(height / 2)
+        await expect(dock(page), `${text}%`).not.toHaveAttribute('data-in-flow')
+        expect(bar.y + bar.height, `${text}%`).toBeCloseTo(height, 0)
+        // Each tip button stays as tall as a finger needs.
+        for (const button of await dock(page).locator('.qt-tip__button').all())
+          if (await button.isVisible())
+            expect(
+              (await button.boundingBox())!.height,
+              `a tip button at ${text}%`
+            ).toBeGreaterThanOrEqual(43.9)
+      }
+    })
+
 test('a reload before the check ends keeps the tip and never sends another', async ({
   page,
 }) => {
