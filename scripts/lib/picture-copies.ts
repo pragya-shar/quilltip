@@ -9,13 +9,11 @@
  * It prints counts and sizes only: no name, address or id, also when a step
  * fails.
  */
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import sharp, { type Sharp } from 'sharp'
 
-import {
-  convexRunEnv,
-  runConvex,
-  type ConvexCli,
-} from '../chain/backfill-events'
+import { convexRunEnv, type ConvexCli } from '../chain/backfill-events'
 import { convexCaller } from '../profile/convexCaller'
 import { NetworkGuardError, assertScriptTestnetOnly } from './network-guard'
 
@@ -61,6 +59,24 @@ const fetchPicture: FetchPicture = async (address) => {
   return Buffer.from(await answer.arrayBuffer())
 }
 
+const FROM_INPUT = fileURLToPath(
+  new URL('./convex-from-input.mjs', import.meta.url)
+)
+/** `runConvex` with the last argument off the command line: it holds a
+ * picture, and Linux allows one argument 128 KiB. */
+const convexFromInput: ConvexCli = (args, env) => {
+  const result = spawnSync('node', [FROM_INPUT, ...args.slice(0, -1)], {
+    env: env as unknown as NodeJS.ProcessEnv,
+    encoding: 'utf8',
+    input: args.at(-1),
+  })
+  return {
+    status: result.status,
+    stdout: (result.stdout ?? '').trim(),
+    stderr: (result.stderr ?? '').trim(),
+  }
+}
+
 type Page<Kind extends string, Todo> = Record<Kind, number> & {
   copied: number
   elsewhere: number
@@ -97,7 +113,7 @@ export function copyScript<Kind extends string, Todo extends object>({
   return async function main(
     argv: string[],
     env: EnvLike = process.env,
-    convex: ConvexCli = runConvex,
+    convex: ConvexCli = convexFromInput,
     read: FetchPicture = fetchPicture,
     print: (line: string) => void = console.log
   ): Promise<number> {

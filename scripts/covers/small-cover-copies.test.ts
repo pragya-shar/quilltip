@@ -2,6 +2,8 @@
 // what it leaves alone, and that its words hold no address, title or id. The
 // steps it shares with the photo script are tested there
 // (scripts/profile/small-photo-copies.test.ts).
+import { once } from 'node:events'
+import { Worker } from 'node:worker_threads'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
@@ -9,12 +11,12 @@ import type { ConvexCli } from '../chain/backfill-events'
 import { main, smallCopyOf } from './small-cover-copies'
 
 /** A picture that does not compress to nothing: a wash of noise. */
-async function picture(width: number, height: number, alpha = 255) {
+async function picture(width: number, height: number, alpha = 255, noise = 90) {
   const pixels = Buffer.alloc(width * height * 4)
   let seed = 7
   for (let i = 0; i < pixels.length; i += 4) {
     seed = (seed * 1103515245 + 12345) % 2147483648
-    pixels[i] = 60 + (seed % 90)
+    pixels[i] = 60 + (seed % noise)
     pixels[i + 1] = 40 + ((i / 4) % width) / 8
     pixels[i + 2] = 120
     pixels[i + 3] = 255
@@ -76,6 +78,35 @@ describe('the script', () => {
     CONVEX_SELF_HOSTED_ADMIN_KEY: 'local-key',
   }
   const address = 'http://127.0.0.1:4631/api/storage/file-0'
+  /** A deployment with one cover, on this machine. It has its own thread:
+   * the script waits for each command it starts. */
+  const deployment = async () => {
+    const thread = new Worker(
+      `
+      const { parentPort, workerData } = require('node:worker_threads')
+      let copied = 0
+      const server = require('node:http').createServer(async (request, response) => {
+        let body = ''
+        for await (const part of request.setEncoding('utf8')) body += part
+        const { path, args } = JSON.parse(body)
+        parentPort.postMessage({ path, args })
+        if (path === 'coverCopies:store') copied = 1
+        const value = path === 'coverCopies:store' ? 'saved' : {
+          covers: 1, copied, elsewhere: 0, cursor: '', done: true,
+          todo: copied ? [] : [{ articleId: 'article-0', cover: workerData }],
+        }
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ status: 'success', value, logLines: [] }))
+      })
+      server.listen(0, '127.0.0.1', () => parentPort.postMessage(server.address().port))
+      `,
+      { eval: true, workerData: address }
+    )
+    const [port] = (await once(thread, 'message')) as [number]
+    const asked: { path: string; args: Record<string, string> }[] = []
+    thread.on('message', (call) => asked.push(call))
+    return { port, asked, close: () => thread.terminate() }
+  }
   const run = async (argv: string[]) => {
     const calls: { name: string; input: Record<string, string> }[] = []
     const cli: ConvexCli = ([, name, json]) => {
@@ -139,4 +170,37 @@ describe('the script', () => {
     expect(words).toContain('Copies made: 1 ')
     expect(words).toContain('Now: 1 covers, 1 with a copy, 0 without.')
   })
+
+  it('hands over a copy too long for a command line, through the real Convex command', async () => {
+    const { port, asked, close } = await deployment()
+    const cover = await picture(1600, 900, 255, 190)
+    const lines: string[] = []
+    try {
+      const code = await main(
+        ['--apply'],
+        {
+          ...env,
+          PATH: process.env.PATH,
+          CONVEX_SELF_HOSTED_URL: `http://127.0.0.1:${port}`,
+        },
+        undefined,
+        async () => cover,
+        (line) => lines.push(line)
+      )
+      expect(code).toBe(0)
+    } finally {
+      await close()
+    }
+    expect(asked.map(({ path }) => path)).toEqual([
+      'coverCopies:page',
+      'coverCopies:store',
+      'coverCopies:page',
+    ])
+    const { jpeg, ...rest } = asked[1]!.args
+    expect(rest).toEqual({ articleId: 'article-0', cover: address })
+    // Linux stops at 128 KiB for one argument.
+    expect(jpeg!.length).toBeGreaterThan(128 * 1024)
+    expect(Buffer.from(jpeg!, 'base64')).toEqual(await smallCopyOf(cover))
+    expect(lines.at(-1)).toBe('Now: 1 covers, 1 with a copy, 0 without.')
+  }, 60_000)
 })
