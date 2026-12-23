@@ -263,7 +263,8 @@ for (const phase of phases)
           )
         }
         // The first word and the amount are whole, inside the button and
-        // apart; the words between them end in an ellipsis if cut.
+        // apart, on one line or on two; the words between them end in an
+        // ellipsis if cut.
         const { button, first, amount, ends } = await layout(page)
         for (const part of [first, amount])
           if (part) {
@@ -272,7 +273,7 @@ for (const phase of phases)
             expect(part.top).toBeGreaterThanOrEqual(button.top)
             expect(part.bottom).toBeLessThanOrEqual(button.bottom)
           }
-        if (amount && amount.top < first.bottom - 1)
+        if (amount && amount.top < (first.top + first.bottom) / 2)
           expect(first.right).toBeLessThanOrEqual(amount.left)
         expect(ends).toBe(true)
       })
