@@ -38,6 +38,8 @@ export type ReadArticle = {
   published: string | null
   publishedIso: string | null
   coverImage: string | null
+  /** The smaller copy of the cover, for phones, where there is one. */
+  coverSmall: string | null
   /**
    * Whether the article can take a tip at all, read on the server
    * (`articleTippable`): false shows no tip control for anyone; null when
@@ -103,6 +105,8 @@ type PublishedArticle = {
   slug: string
   title: string
   coverImage?: string | null
+  /** The smaller copy of the cover, for phones, where there is one. */
+  coverSmall?: string | null
   publishedAt?: number | null
   readTime?: number | null
   updatedAt?: number
@@ -180,6 +184,7 @@ export function toReadArticle(
       : null,
     // Under the same rule as body images: this deployment's storage only.
     coverImage: readCover(article.coverImage, sources),
+    coverSmall: safeImageSrc(article.coverSmall, sources),
     tippable: null,
     version: {
       updatedAt: article.updatedAt,

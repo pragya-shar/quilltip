@@ -127,7 +127,7 @@ export function ArticleView({
               </p>
             </noscript>
           ) : null}
-          <CoverImage src={article.coverImage} />
+          <CoverImage src={article.coverImage} small={article.coverSmall} />
           {/* Said only once the keys work: the line engine shows it and
               points the body at it. Hidden with no script. */}
           <p id={READ_KEYS_ID} className="qt-visually-hidden" hidden>
