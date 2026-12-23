@@ -528,16 +528,24 @@
     cursor: default;
   }
   /* A third control on a small phone at large text: each no taller than a
-     finger needs, so the bar stays under half of the screen. */
+     finger needs, so the bar stays under half of the screen. With the text
+     made larger from a height of 28.5rem: with a line chosen, the bar of a
+     320 by 568 screen passes half of it from about 125% text. At page zoom
+     from 20rem: above it the bar stands in the page. */
   .qt-read__dock:has(> .qt-read__wallet) {
-    --qt-read-tight: max(44px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999);
+    --qt-read-low: max(20rem, min(28.5rem, (1rem - 17px) * 9999));
+    --qt-read-tight: max(
+      44px,
+      (100vw - 17rem) * 9999,
+      (100svh - var(--qt-read-low)) * 9999
+    );
     --qt-control-h: min(3rem, 52px, var(--qt-read-tight));
     --qt-control-h-l: min(3.25rem, 56px, var(--qt-read-tight));
     --qt-hit: min(2.75rem, 48px, var(--qt-read-tight));
     --qt-dock-gap: min(
       var(--qt-space-2),
       10px,
-      max(4px, (100vw - 17rem) * 9999, (100svh - 20rem) * 9999)
+      max(4px, (100vw - 17rem) * 9999, (100svh - var(--qt-read-low)) * 9999)
     );
     padding-block-end: calc(
       min(var(--qt-space-3), 14px, 1.5 * var(--qt-dock-gap)) +
@@ -555,6 +563,16 @@
         )
     ) {
       display: none;
+    }
+    /* Its button keeps room for two rows of words from the press to the
+       receipt ("Approve in your wallet"), so the bar keeps its height. */
+    .qt-read__wallet-tip
+      .qt-tip__button[data-wallet-tip-action]:not(
+        [data-wallet-tip-action='idle'],
+        [data-wallet-tip-action='failed'],
+        [data-quiet]
+      ) {
+      min-height: max(var(--qt-control-h), 2.4em + 2px);
     }
   }
   /* A plain line where no control can help (no price known). */

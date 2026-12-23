@@ -1588,9 +1588,16 @@ test('the phone bar sits above the content, never over the last line', async ({
 }) => {
   test.skip(wide(), 'Phone and tablet')
   await page.goto('/')
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  // The page draws itself after its load: before that it has no end to
+  // scroll to.
+  const section = page.locator('.qt-gallery__section').last()
+  await expect(section).toBeVisible()
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    window.scrollTo(0, document.body.scrollHeight)
+  })
   const bar = await page.locator('.qt-navbar .qt-navbar__list').boundingBox()
-  const last = await page.locator('.qt-gallery__section').last().boundingBox()
+  const last = await section.boundingBox()
   expect(last!.y + last!.height).toBeLessThanOrEqual(bar!.y)
 })
 
