@@ -132,8 +132,10 @@ describe('sign-out warnings', () => {
   })
 
   it('has a warnings list in every package file', () => {
+    // Newcomer: a first tip saved here and not sent, which it drops.
     // Write: words saved on this device and not yet in the account.
     expect(SIGN_OUT_WARNINGS.map((warning) => warning.name)).toEqual([
+      'saved first tip',
       'words saved only on this device',
     ])
   })

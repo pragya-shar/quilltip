@@ -12,6 +12,7 @@ import {
   intendWalletProof,
   useWalletOwnership,
 } from '@/hooks/useWalletOwnership'
+import { SavedTipWarning } from '@/components/stellar/SavedTipWarning'
 
 const STEP_COPY = {
   challenge: 'Preparing the request…',
@@ -136,6 +137,7 @@ export function ReceivingWalletVerification({
         {showAction &&
           'Signing proves the wallet is yours. It does not move funds.'}
       </p>
+      {showAction && <SavedTipWarning />}
       {showAction && (
         <button
           type="button"

@@ -6,6 +6,7 @@ import {
   type Prepared,
 } from '../../../components/newcomer/services'
 import { firstTip } from '../../../shell/firstTip'
+import { hearSavedTip } from '../../../shell/savedTip'
 
 // `?firstTip=fixture` (a build with the first-tip path on, the wallet tip
 // suite): the services under a newcomer's first tip, enough for its start
@@ -21,6 +22,11 @@ import { firstTip } from '../../../shell/firstTip'
 // back unused). `window.__firstTipNow()` reads the first tip the bar
 // carries (shell/firstTip.ts): its phase and the line it sends.
 //
+// `&firstTipMode=save`: the network costs too much for a first gift, so the
+// start offers to save the tip, up to $1, for 7 days.
+// `window.__hearSavedTip(answer)`: the server's word of the reader's saved
+// tip (convex `savedTips.mine`), as a signed-in page hears it.
+//
 // `&firstTipCreate=signed-in`: the press is refused as signed in before
 // the prompt, as the live passkey step refuses a page that holds a session.
 
@@ -28,8 +34,10 @@ declare global {
   interface Window {
     __firstTip?: { prepares: number; creates: number; disposes: number }
     __firstTipNow?: () => ReturnType<typeof firstTip.get>
+    __hearSavedTip?: typeof hearSavedTip
   }
 }
+window.__hearSavedTip = hearSavedTip
 
 const params = new URLSearchParams(location.search)
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
@@ -50,19 +58,26 @@ if (params.get('firstTip') === 'fixture') {
   const counts = (window.__firstTip = { prepares: 0, creates: 0, disposes: 0 })
   window.__firstTipNow = () => firstTip.get()
   const gift = { cents: 500, display: '$5.00', short: '$5' }
+  const offer =
+    params.get('firstTipMode') === 'save'
+      ? {
+          mode: 'save' as const,
+          gift,
+          perTip: { cents: 100, display: '$1.00', short: '$1' },
+          days: 7,
+        }
+      : { mode: 'grant' as const, gift, perTip: gift }
   const services: NewcomerServices = {
     support: () => detectSupport(),
     async prepare(onOffer): Promise<Prepared> {
       counts.prepares++
       await wait(40)
-      onOffer?.({ mode: 'grant', gift, perTip: gift })
+      onOffer?.(offer)
       await wait(Number(params.get('prepareMs') ?? 120))
       return {
         create: { challenge: random(32), handle: 'reader-7f3k' },
-        mode: 'grant',
         keys: 'yes',
-        gift,
-        perTip: gift,
+        ...offer,
       }
     },
     dispose: () => {

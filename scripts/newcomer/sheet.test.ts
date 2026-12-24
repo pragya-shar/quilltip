@@ -210,6 +210,96 @@ describe('true words on every view', () => {
     })
   })
 
+  it('at a high network price: saved, not sent, is said before the passkey, and the wallet stays in view', async () => {
+    const offer = {
+      create: 'c',
+      mode: 'save' as const,
+      gift: money(500),
+      perTip: money(100),
+      days: 7,
+    }
+    answer.prepare = async () => offer
+    const el = await show(100)
+    const at = (words: string) => text(el).indexOf(words)
+    expect(notice(el)).toBe(
+      'This $1 will be saved, not sent. The network is too expensive for a first tip right now. When it is cheaper, Quilltip gives you $5 of practice money and sends this tip from it. If that does not happen within 7 days, or if you sign out here or link a wallet, the tip is dropped.'
+    )
+    expect(el.querySelector('.qt-newcomer__notice strong')?.textContent).toBe(
+      'saved, not sent'
+    )
+    expect(buttons(el)[0]).toBe('Save this $1 with a passkey')
+    expect(
+      at('To tip now, create an account and link a Stellar wallet')
+    ).toBeGreaterThan(at('Save this $1 with a passkey'))
+    expect(testnet(el)).toBe(1)
+    expect(createPasskey).not.toHaveBeenCalled()
+    await act(async () => root?.unmount())
+
+    const over = await show(200)
+    expect(notice(over)).not.toContain('$2')
+    expect(text(over)).toContain('A saved tip can be up to $1.')
+  })
+
+  it('a save that was refused: "not saved" and why, "may be saved" with no answer, and never "sent" or "open"', async () => {
+    const offer = {
+      create: 'c',
+      mode: 'save' as const,
+      gift: money(500),
+      perTip: money(100),
+      days: 7,
+    }
+    answer.prepare = async () => offer
+    const seen: Record<string, unknown> = {}
+    for (const reason of [
+      'save-limit',
+      'already-saved',
+      'not-first',
+      'article',
+      'price',
+      'network',
+      'fee',
+      'account-fee',
+    ] as const) {
+      const el = await show(100)
+      const flow = pageFlow(services)
+      const retry = vi.spyOn(flow, 'retry').mockImplementation(() => {})
+      vi.spyOn(flow, 'get').mockReturnValue({ name: 'refused', reason })
+      await act(async () => root?.render(null))
+      await act(async () =>
+        root!.render(
+          h(
+            Suspense,
+            { fallback: null },
+            h(FirstTip, { props: { intent: intentOf(100) }, close: vi.fn() })
+          )
+        )
+      )
+      await settle()
+      expect(text(el).replace('Nothing was sent.', ''), reason).not.toMatch(
+        /was sent|account is (open|ready)/
+      )
+      seen[reason] = [el.querySelector('h3')?.textContent, ...buttons(el)]
+      if (reason === 'network' || reason.endsWith('fee')) {
+        await act(async () => el.querySelector('button')!.click())
+        expect(retry, reason).toHaveBeenCalledTimes(1)
+      }
+      vi.restoreAllMocks()
+      await act(async () => root?.unmount())
+    }
+    const stop = ['Your tip was not saved', 'Keep reading']
+    const saveNow = ['Your tip was not sent', 'Save this $1', 'Not now']
+    expect(seen).toEqual({
+      'save-limit': stop,
+      'already-saved': stop,
+      'not-first': stop,
+      article: stop,
+      price: stop,
+      network: ['Your tip may be saved', 'Try again', 'Keep reading'],
+      fee: saveNow,
+      'account-fee': saveNow,
+    })
+  })
+
   it('while the sheet prepares, the notice states no empty sum', async () => {
     answer.prepare = () => new Promise<Prepared>(() => {})
     const el = await show(100)

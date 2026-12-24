@@ -1,0 +1,436 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getFunctionName } from 'convex/server'
+import type { SavedTipAnswer } from '@/shell/savedTip'
+import { writeToken } from '../payments/sessionToken'
+
+/**
+ * A first tip saved while the network costs too much for a first gift, on
+ * the reader's pages (shell/savedTip.ts, and its record in
+ * shell/firstTip.ts): shown at once on every later page, sent and ended said
+ * once and only on the server's word, and shown to its own reader only.
+ */
+
+const calls = vi.hoisted(() => ({
+  made: [] as { name: string; args: unknown }[],
+  answers: {} as Record<string, unknown>,
+}))
+vi.mock('@/components/newcomer/live/passkeyHttp', () => ({
+  convexHttp: async (_url: string, _kind: string, fn: never, args: unknown) => {
+    const name = getFunctionName(fn)
+    calls.made.push({ name, args })
+    const answer = calls.answers[name]
+    if (answer instanceof Error) throw answer
+    return answer
+  },
+}))
+const toasts = vi.hoisted(() => [] as { title: string; description?: string }[])
+vi.mock('@/system/toast', () => ({
+  showToast: (toast: { title: string; description?: string }) =>
+    void toasts.push(toast),
+}))
+
+const DAY = 24 * 3600_000
+const NOW = Date.UTC(2027, 0, 11, 12)
+
+type Tip = NonNullable<SavedTipAnswer>
+const answer = (more: Partial<Tip> = {}): Tip => ({
+  requestId: 'press-1',
+  state: 'saved',
+  articleId: 'a1',
+  path: '/tomas/ledger',
+  title: 'The ledger',
+  writer: 'Tomás Reyes',
+  highlight: null,
+  amountCents: 100,
+  endsAt: NOW + 7 * DAY,
+  reader: 'reader-1',
+  here: true,
+  ...more,
+})
+
+const ABOUT = { amount: '$1', writer: 'Tomás Reyes', title: 'The ledger' }
+
+const settle = async () => {
+  for (let i = 0; i < 8; i++) await Promise.resolve()
+}
+/** A page load: every module fresh, the browser's storage kept. */
+async function page(user: string | null = 'reader-1') {
+  vi.resetModules()
+  toasts.length = 0
+  for (const name of document.documentElement.getAttributeNames())
+    if (name.startsWith('data-')) document.documentElement.removeAttribute(name)
+  writeToken(user ? `${user}|s1` : null)
+  const { firstTip, firstTipWriter } = await import('@/shell/firstTip')
+  const saved = await import('@/shell/savedTip')
+  await settle()
+  return { store: firstTip, writer: firstTipWriter, ...saved }
+}
+const marked = () => document.documentElement.hasAttribute('data-tip-saved')
+const record = () =>
+  JSON.parse(localStorage.getItem('qt:first-tip:started') ?? 'null')
+const names = () => calls.made.map(({ name }) => name)
+const sight = (state: 'visible' | 'hidden') => {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(NOW)
+  localStorage.clear()
+  calls.made.length = 0
+  calls.answers = {}
+})
+afterEach(() => {
+  delete (document as { visibilityState?: unknown }).visibilityState
+  vi.unstubAllEnvs()
+  vi.useRealTimers()
+  localStorage.clear()
+})
+
+describe('a saved first tip on a later page', { timeout: 30_000 }, () => {
+  it('is shown before the server answers, from this browser’s record, and stays when the server says the same', async () => {
+    const before = await page()
+    before.hearSavedTip(answer())
+    expect(marked()).toBe(true)
+    vi.setSystemTime(NOW + 2 * DAY)
+    const after = await page()
+    const atOnce = after.store.get()
+    expect(atOnce).toMatchObject({
+      phase: 'saved',
+      id: 'press-1',
+      articleId: 'a1',
+      path: '/tomas/ledger',
+      endsAt: NOW + 7 * DAY,
+      amount: { cents: 100, short: '$1' },
+      about: { amount: '$1', writer: 'Tomás Reyes', title: 'The ledger' },
+    })
+    expect(marked()).toBe(true)
+    after.hearSavedTip(answer())
+    expect(after.store.get()).toBe(atOnce)
+    expect(toasts).toEqual([])
+    expect(names()).toEqual([])
+  })
+
+  it('is never shown to another reader, and their page forgets it', async () => {
+    const before = await page()
+    before.hearSavedTip(answer())
+    const after = await page('reader-2')
+    expect(after.store.get().phase).toBe('idle')
+    after.hearSavedTip(answer())
+    expect(after.store.get().phase).toBe('idle')
+    expect(marked()).toBe(false)
+    expect(record()).toBeNull()
+  })
+
+  it('goes from an open page when another reader signs in, or this one signs out', async () => {
+    for (const next of ['reader-2', null]) {
+      localStorage.clear()
+      const open = await page()
+      open.hearSavedTip(answer())
+      writeToken(next ? `${next}|s2` : null)
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.readSession()
+      expect(open.store.get().phase).toBe('idle')
+      expect(marked()).toBe(false)
+      expect(record()).toBeNull()
+    }
+  })
+
+  it('a sign-out’s clean-up lets it go for good, while the session is still there', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    open.store.setEnabled(true)
+    const { clearNewcomer } = await import('@/shell/signOut/newcomerClear')
+    await clearNewcomer()
+    await settle()
+    expect(open.store.get().phase).toBe('idle')
+    expect(record()).toBeNull()
+  })
+
+  it('a record past its end says nothing: only the server knows what became of it', async () => {
+    const before = await page()
+    before.hearSavedTip(answer())
+    vi.setSystemTime(NOW + 7 * DAY)
+    const after = await page()
+    expect(after.store.get().phase).toBe('idle')
+    expect(record()).toBeNull()
+  })
+})
+
+describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
+  it('sent: said once, with the day, and the server is told it was said', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    vi.setSystemTime(NOW + 3 * DAY)
+    const sent = answer({ state: 'sent', sentAt: NOW + DAY })
+    open.hearSavedTip(sent)
+    open.hearSavedTip(sent)
+    await settle()
+    expect(toasts.map(({ title }) => title.replace(/\s/g, ' '))).toEqual([
+      'Your saved $1 tip to Tomás Reyes was sent on January 12.',
+    ])
+    expect(calls.made).toEqual([
+      { name: 'savedTips:seen', args: { requestId: 'press-1' } },
+    ])
+    expect(open.store.get().phase).toBe('idle')
+    expect(record()).toBeNull()
+  })
+
+  it('an end waits until the page is in sight', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    sight('hidden')
+    open.hearSavedTip(answer({ state: 'sent', sentAt: NOW }))
+    await settle()
+    expect(toasts).toEqual([])
+    expect(names()).toEqual([])
+    expect(open.store.get().phase).toBe('saved')
+    sight('visible')
+    await settle()
+    expect(toasts.map(({ title }) => title)).toEqual([
+      'Your saved $1 tip to Tomás Reyes was sent.',
+    ])
+    expect(names()).toEqual(['savedTips:seen'])
+  })
+
+  it('ended: said once with why, and never as sent', async () => {
+    const why = {
+      expired: 'Its 7 days ended before Quilltip could send it.',
+      'signed-out': 'Signing out dropped it.',
+      stopped: 'Quick tips were turned off for this device.',
+      'article-gone': 'The article was taken down.',
+      'text-changed': 'The article changed after you saved it.',
+      'payout-changed': 'The writer changed where tips are paid.',
+      price: 'The price of Lumens changed too much.',
+      reset: 'Quilltip’s test contracts were replaced.',
+      account: 'Your account changed after you saved it.',
+      other: 'It could not go through.',
+      'a reason of a later server': 'It could not go through.',
+    }
+    for (const [reason, words] of Object.entries(why)) {
+      calls.made.length = 0
+      const open = await page()
+      open.hearSavedTip(answer())
+      open.hearSavedTip(answer({ state: 'ended', reason }))
+      open.hearSavedTip(answer({ state: 'ended', reason }))
+      await settle()
+      expect(toasts, reason).toEqual([
+        {
+          title: 'Your saved $1 tip to Tomás Reyes was not sent.',
+          description: words,
+          tone: 'info',
+        },
+      ])
+      expect(open.store.get(), reason).toMatchObject({
+        phase: 'refused',
+        notSent: true,
+        articleId: 'a1',
+        why: words,
+      })
+      expect(names(), reason).toEqual(['savedTips:seen'])
+      expect(record(), reason).toBeNull()
+    }
+  })
+
+  it('none any more: an earlier tip goes, and one just saved here stays until the server has spoken of it', async () => {
+    const open = await page()
+    open.hearSavedTip(null)
+    open.writer.set({
+      phase: 'saved',
+      id: 'press-2',
+      reader: 'reader-1',
+      articleId: 'a1',
+      path: '/tomas/ledger',
+      passage: null,
+      amount: { cents: 100, display: '$1.00', short: '$1' },
+      about: { amount: '$1', writer: 'Tomás Reyes', title: null },
+      endsAt: NOW + 7 * DAY,
+    })
+    open.hearSavedTip(null)
+    expect(open.store.get().phase).toBe('saved')
+    open.hearSavedTip(answer({ requestId: 'press-2' }))
+    open.hearSavedTip(null)
+    expect(open.store.get().phase).toBe('idle')
+    expect(toasts).toEqual([])
+  })
+
+  it('ended while an article’s bar is there: the bar says it, and no notice does too', async () => {
+    const heard = vi.fn()
+    addEventListener('qt:gift-on-way', heard)
+    const open = await page()
+    const bar = document.body.appendChild(document.createElement('div'))
+    bar.className = 'qt-read__dock'
+    bar.getClientRects = () => [{}] as unknown as DOMRectList
+    open.hearSavedTip(answer({ state: 'ended', reason: 'expired' }))
+    await settle()
+    expect(toasts).toEqual([])
+    expect(open.store.get()).toMatchObject({ phase: 'refused', notSent: true })
+    expect(document.documentElement.hasAttribute('data-first-tip-end')).toBe(
+      true
+    )
+    expect(heard).toHaveBeenCalled()
+    // A page of the reader's that is kept out of sight says nothing.
+    const next = await page()
+    bar.getClientRects = () => [] as unknown as DOMRectList
+    next.hearSavedTip(answer({ state: 'ended', reason: 'expired' }))
+    expect(toasts).toHaveLength(1)
+    removeEventListener('qt:gift-on-way', heard)
+    bar.remove()
+  })
+
+  it('saved as another reader signs in: never shown to them, nor kept as theirs', async () => {
+    const open = await page('reader-2')
+    open.writer.set({
+      phase: 'saved',
+      id: 'press-4',
+      reader: 'reader-1',
+      articleId: 'a1',
+      path: '/tomas/ledger',
+      passage: null,
+      amount: { cents: 100, display: '$1.00', short: '$1' },
+      about: { amount: '$1', writer: 'Tomás Reyes', title: null },
+      endsAt: NOW + 7 * DAY,
+    })
+    expect(open.store.get().phase).toBe('idle')
+    expect(marked()).toBe(false)
+    expect(record()).toBeNull()
+  })
+
+  it('a word from before its reader left is not used again when they are back', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    const { paymentsStore } = await import('@/lib/payments/store')
+    for (const user of [null, 'reader-1']) {
+      writeToken(user ? `${user}|s2` : null)
+      paymentsStore.readSession()
+    }
+    sight('visible')
+    expect(open.store.get().phase).toBe('idle')
+    open.hearSavedTip(answer())
+    expect(open.store.get().phase).toBe('saved')
+  })
+
+  it('an article that is not there to open: kept over a reload, with no address', async () => {
+    const before = await page()
+    before.hearSavedTip(answer({ path: null }))
+    const after = await page()
+    expect(after.store.get()).toMatchObject({ phase: 'saved', path: null })
+  })
+
+  it('while a press is under way, nothing changes under it', async () => {
+    const open = await page()
+    open.writer.set({
+      phase: 'opening',
+      id: 'press-3',
+      articleId: 'a1',
+      passage: null,
+      amount: { cents: 100, display: '$1.00', short: '$1' },
+      detail: '',
+    })
+    open.hearSavedTip(answer({ requestId: 'press-3' }))
+    expect(open.store.get().phase).toBe('opening')
+    open.writer.set({ phase: 'idle' })
+    expect(open.store.get()).toMatchObject({ phase: 'saved', id: 'press-3' })
+  })
+})
+
+describe('dropping a saved tip', { timeout: 30_000 }, () => {
+  it('is said on the server’s answer only, and its end is not said twice', async () => {
+    calls.answers['savedTips:drop'] = { state: 'ended' }
+    const open = await page()
+    open.hearSavedTip(answer())
+    await expect(open.dropSavedTip('press-1', ABOUT)).resolves.toBe('dropped')
+    expect(open.store.get().phase).toBe('idle')
+    // A word of it from before the drop does not bring it back.
+    open.hearSavedTip(answer())
+    expect(open.store.get().phase).toBe('idle')
+    // The server is told at once, not at its next word: a reload now does
+    // not hear of the drop as news.
+    expect(names()).toEqual(['savedTips:drop', 'savedTips:seen'])
+    open.hearSavedTip(answer({ state: 'ended', reason: 'dropped' }))
+    await settle()
+    expect(toasts.map(({ title }) => title)).toEqual(['Your tip was dropped.'])
+    expect(names()).toEqual(['savedTips:drop', 'savedTips:seen'])
+  })
+
+  it('too late: it is said to be sent, at once and once, and never to be dropped', async () => {
+    calls.answers['savedTips:drop'] = { state: 'sent' }
+    const open = await page()
+    open.hearSavedTip(answer())
+    await expect(open.dropSavedTip('press-1', ABOUT)).resolves.toBe('sent')
+    expect(open.store.get().phase).toBe('idle')
+    open.hearSavedTip(answer())
+    open.hearSavedTip(answer({ state: 'sent', sentAt: NOW }))
+    await settle()
+    expect(open.store.get().phase).toBe('idle')
+    expect(toasts.map(({ title }) => title)).toEqual([
+      'Your saved $1 tip to Tomás Reyes was sent.',
+    ])
+    expect(names()).toEqual(['savedTips:drop', 'savedTips:seen'])
+  })
+
+  it('with no answer: it is not said to be dropped, and stays until the server’s word', async () => {
+    for (const given of [new Error('offline'), null, {}]) {
+      calls.answers['savedTips:drop'] = given
+      const open = await page()
+      open.hearSavedTip(answer())
+      await expect(open.dropSavedTip('press-1', ABOUT)).resolves.toBe('failed')
+      expect(toasts).toEqual([])
+      expect(open.store.get().phase).toBe('saved')
+    }
+  })
+})
+
+describe('signing out with a saved tip', { timeout: 30_000 }, () => {
+  const asked = async (user: string | null) => {
+    const { warnings } = await import('@/shell/signOut/newcomer')
+    return Promise.all(warnings.map(({ check }) => check({ userId: user })))
+  }
+
+  it('asks first, where the tip was saved, and for its own reader', async () => {
+    const open = await page()
+    await expect(asked('reader-1')).resolves.toEqual([null])
+    open.hearSavedTip(answer())
+    await expect(asked('reader-1')).resolves.toEqual([
+      'Your $1 tip to Tomás Reyes is saved, not sent. Signing out drops it.',
+    ])
+    await expect(asked('reader-2')).resolves.toEqual([null])
+    await expect(asked(null)).resolves.toEqual([null])
+  })
+
+  it('says nothing in another browser, where signing out keeps the tip', async () => {
+    const open = await page()
+    open.hearSavedTip(answer({ here: false }))
+    expect(open.store.get()).toMatchObject({ phase: 'saved', elsewhere: true })
+    await expect(asked('reader-1')).resolves.toEqual([null])
+  })
+})
+
+describe('what a saved tip says of time', () => {
+  it('names the moment it ends in the reader’s own time zone, and today by the hour', async () => {
+    vi.stubEnv('TZ', 'Asia/Calcutta')
+    const { savedWords } = await import('@/shell/savedTipWords')
+    const plain = (words: string) => words.replace(/\s/g, ' ')
+    const ends = Date.UTC(2027, 0, 11, 20)
+    expect(plain(savedWords.kept(ends, false))).toBe(
+      'Quilltip sends it when the network is cheaper, by January 12 at 1:30 AM. After that, or if you sign out here or link a wallet, it is dropped.'
+    )
+    expect(plain(savedWords.kept(ends, true))).toContain(
+      'if you sign out where you saved it or link a wallet'
+    )
+    expect(plain(savedWords.barUntil(ends, ends - 2 * DAY))).toBe(
+      'Kept until January 12'
+    )
+    expect(plain(savedWords.barUntil(ends, ends - 3600_000))).toBe(
+      'Kept until 1:30 AM today'
+    )
+    expect(plain(savedWords.barUntil(ends, ends - 3 * 3600_000))).toBe(
+      'Kept until January 12'
+    )
+  })
+})

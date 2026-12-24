@@ -21,6 +21,8 @@ import { signInHere } from './payments'
 //   passkey.stop(reason)   it stops: 'cancelled', 'exists', 'failed', ...
 //
 //   ?gift=none             no practice money now
+//   ?gift=save             the network costs too much for a first gift: a tip
+//                          of up to $1 can be saved, for 7 days
 //   ?prepareMs=  ?openMs=  ?giftMs=   waits, in ms
 //   ?laterMs=              the same wait, for every offer after the first
 //   ?nextMs=               how long the next challenge takes once a prompt,
@@ -58,17 +60,20 @@ if (params.get('cold')) {
   }
   Object.assign(window, { passkey })
   const five = { cents: 500, display: '$5.00', short: '$5' }
+  const one = { cents: 100, display: '$1.00', short: '$1' }
   const services: Partial<NewcomerServices> = {
     support: () => 'yes',
     async prepare(): Promise<Prepared> {
       passkey.prepared += 1
       const later = passkey.prepared > 1 && params.has('laterMs')
       await wait(later ? 'laterMs' : 'prepareMs', 60)
+      const gift = params.get('gift')
       return {
         create: 'fixture-challenge',
-        mode: params.get('gift') === 'none' ? 'none' : 'grant',
+        mode: gift === 'none' || gift === 'save' ? gift : 'grant',
         gift: five,
-        perTip: five,
+        perTip: gift === 'save' ? one : five,
+        ...(gift === 'save' ? { days: 7 } : {}),
         keys: 'yes',
       }
     },
