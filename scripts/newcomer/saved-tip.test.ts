@@ -193,6 +193,10 @@ describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
       expect(localStorage.getItem(KEY)).toBeNull()
       open.hearSavedTip(answer({ here, state: 'sent', sentAt: NOW }))
       expect(localStorage.getItem(KEY)).toBe(here ? 'reader-1' : null)
+      // Said now, so this page has nothing left to say in a later case.
+      sight('visible')
+      await settle()
+      expect(toasts).toHaveLength(1)
     }
   })
 
