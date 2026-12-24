@@ -85,10 +85,13 @@ import {
 } from './lib/practiceDeployWait'
 import { noteStage, type FirstTipStage } from './lib/firstTipStages'
 import { acceptHold, type AcceptAnswer } from './firstTips'
+import { endsSavedTip } from './savedTips'
 import { freshProcess, processMark, takeFirstWork } from './lib/nodeProcess'
 import { deployAccount } from './passkeyDeploy'
 import type { AskBounds } from './sponsor'
+import { savedTipsEnabled } from './lib/chain/savedTip'
 import { settlementOff } from './lib/chain/tabReadiness'
+import { calmFee } from './lib/feeWait'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import {
   GRANT_FEE_CAP,
@@ -107,6 +110,7 @@ import {
   sendAsSource,
   sendsOn,
   stoppable,
+  type FeeProbe,
   type SendHooks,
 } from './lib/sponsor/run'
 
@@ -136,6 +140,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_ACCOUNT_IN_USE',
   'PRACTICE_RETRY_LATER',
   'PRACTICE_INDEX_WAITING',
+  'PRACTICE_TIP_SAVED',
   'SIGN_IN_AGAIN',
 ] as const
 
@@ -176,6 +181,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_ACCOUNT_IN_USE',
   'PRACTICE_RETRY_LATER',
   'PRACTICE_INDEX_WAITING',
+  'PRACTICE_TIP_SAVED',
   'SIGN_IN_AGAIN',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
@@ -280,6 +286,9 @@ type Readiness = {
   fingerprint: string
   /** The Tab's own limits, for the refill offer (`practiceStore.refillOffer`). */
   grantLimits?: { dailyCap: string; readerCap: string; keyCap: string }
+  /** What the treasury can pay above its floor, only with saved first tips
+   * on: at most half of it may be promised to them (`lib/savedShare.ts`). */
+  spendable?: string
 }
 
 /**
@@ -432,6 +441,7 @@ async function checkTreasury(
   if (alerts.unindexed > 0) failed.push('grant_not_indexed')
   const net = rpcServer(chain.rpcUrl)
   let latestLedger = 0
+  let spendable: string | undefined
   const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
   if (!price) failed.push('price_unavailable')
   try {
@@ -443,6 +453,10 @@ async function checkTreasury(
       ? tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
       : BigInt(0)
     if (balance < cfg.minTreasury + gift) failed.push('below_floor_plus_gift')
+    if (savedTipsEnabled()) {
+      const above = balance - cfg.minTreasury
+      spendable = (above > BigInt(0) ? above : BigInt(0)).toString()
+    }
     // Anyone can pay XLM into the treasury, so a balance above the ceiling
     // is an operator alert (send the excess back), not a stop.
     if (balance > cfg.maxTreasury) warnings.push('above_ceiling')
@@ -597,9 +611,11 @@ async function checkTreasury(
         devicePublicKey: randomBytes(32).toString('hex'),
         validUntil: latestLedger + cfg.keyDays * DAY_LEDGERS,
       }),
-      GRANT_FEE_CAP
+      GRANT_FEE_CAP,
+      calmFee(GRANT_FEE_CAP)
     )
     if (fee === 'over_cap') warnings.push('grant_fee_over_cap')
+    if (fee === 'near_cap') warnings.push('grant_fee_near_cap')
     if (fee === 'not_simulated') warnings.push('grant_not_simulated')
   }
   const last = await ctx.runQuery(internal.practiceStore.lastGoodGrant, {})
@@ -610,6 +626,7 @@ async function checkTreasury(
     warnings,
     fingerprint: fp,
     ...(grantLimits ? { grantLimits } : {}),
+    ...(spendable !== undefined ? { spendable } : {}),
   }
 }
 
@@ -714,6 +731,9 @@ type GrantArgs =
       requestId?: string
       /** Only the hold's scheduled retry can continue without a page. */
       retryHoldId?: Id<'firstTipHolds'>
+      /** The gift of a saved first tip (`sendSaved`): `reserve` asks for that
+       * tip's own checks in place of a page and a passkey used just now. */
+      savedTipId?: Id<'savedTips'>
       devicePublicKey: string
       /** The caller's session: `reserve` checks the passkey made it. */
       sessionId: Id<'authSessions'> | null
@@ -1202,7 +1222,8 @@ async function grantSteps(
   // A first grant starts its account's first deploy now, beside the reads
   // and the reservation below: the deploy is then on its way before the
   // gift is ready to sign.
-  if (g.kind === 'session' && !first.deploy) {
+  // Not for a saved first tip: its account is there before its gift.
+  if (g.kind === 'session' && !g.savedTipId && !first.deploy) {
     first.deploy = startFirstDeploy(ctx, userId, g.sessionId)
   }
   // A new account's first ask, once per account: its gift's reads start
@@ -1226,6 +1247,9 @@ async function grantSteps(
     ...(g.kind === 'session' && g.requestId ? { requestId: g.requestId } : {}),
     ...(g.kind === 'session' && g.retryHoldId
       ? { retryHoldId: g.retryHoldId }
+      : {}),
+    ...(g.kind === 'session' && g.savedTipId
+      ? { savedTipId: g.savedTipId }
       : {}),
     ...(g.kind === 'gift' && g.refillFor !== undefined
       ? { refillFor: g.refillFor }
@@ -1977,6 +2001,17 @@ async function sendGrant(
       }
       throw error
     }
+    // A first gift refused for its fee, nothing signed: first tips wait for
+    // everyone until the checks find it well under its cap again.
+    if (
+      code === 'SPONSOR_FEE_OVER_CAP' &&
+      r.kind === 'session' &&
+      savedTipsEnabled()
+    ) {
+      await ctx
+        .runMutation(internal.sponsorStore.noteGiftFee, {})
+        .catch(() => {})
+    }
     const tab = tabRefusal(error)
     // A raise the Tab refused at its key cap: the reservation closes with a
     // code that makes the next gift today come with a new key.
@@ -2283,6 +2318,135 @@ export const askGiftAgain = internalAction({
       return
     }
     if (granted.ready) await acceptHold(ctx, args)
+  },
+})
+
+/** The most one run for a saved first tip takes: well inside an action's ten
+ * minutes, which its row allows for (`RUN_MS`). */
+const SAVED_RUN_LIMIT_MS = 7 * 60_000
+/** Between two looks at something of the tip that is on its way, and how
+ * many looks one run makes. */
+const SAVED_LOOK_MS = 2_000
+const SAVED_LOOKS = 45
+
+/**
+ * Whether a first gift to this reader fits its fee cap now, by simulation:
+ * nothing is signed, sent or counted.
+ */
+async function probeFirstGift(
+  ctx: ActionCtx,
+  cfg: Config,
+  to: { reader: string; devicePublicKey: string }
+): Promise<FeeProbe> {
+  const chain = readChainEnv()
+  const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
+  const secret = process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''
+  if (!price || !StrKey.isValidEd25519SecretSeed(secret)) return 'not_simulated'
+  try {
+    const net = rpcServer(chain.rpcUrl, CHECK_RPC_TIMEOUT_MS)
+    const ledger = await latestLedger(net)
+    return await probeFee(
+      net,
+      chain.passphrase,
+      Keypair.fromSecret(secret),
+      firstGrantOp(cfg, {
+        reader: to.reader,
+        amount: tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct),
+        devicePublicKey: to.devicePublicKey,
+        validUntil: ledger + cfg.keyDays * DAY_LEDGERS,
+      }),
+      GRANT_FEE_CAP
+    )
+  } catch {
+    return 'not_simulated'
+  }
+}
+
+/**
+ * Sends one saved first tip (internal, started by `savedTips.startNext`, one
+ * run at a time): makes the account if it is not there, gives the first gift
+ * and accepts the tip, each only when `savedTips.step` says so after all of
+ * the tip's checks. The gift's fee is simulated for this reader before the
+ * account is made and again before the gift is reserved, so nothing is spent
+ * on a tip whose next step costs too much. What does not succeed now waits
+ * for a later run; only a refusal that can never change ends the tip.
+ */
+export const sendSaved = internalAction({
+  args: { tipId: v.id('savedTips') },
+  handler: async (ctx, { tipId }): Promise<void> => {
+    const until = Date.now() + SAVED_RUN_LIMIT_MS
+    const wait = async (why: string): Promise<void> => {
+      await ctx.runMutation(internal.savedTips.waitMore, { tipId, why })
+    }
+    const tried = new Set<string>()
+    let looks = 0
+    try {
+      while (Date.now() < until) {
+        const next = await ctx.runMutation(internal.savedTips.step, { tipId })
+        if (next.do === 'stop') return
+        if (next.do === 'wait') return await wait(next.why)
+        if (next.do === 'look') {
+          if (looks >= SAVED_LOOKS) return await wait(next.why)
+          // The index is asked for the gift once, whenever that comes.
+          if (next.why === 'index' && !tried.has('index')) {
+            tried.add('index')
+            await ctx.scheduler.runAfter(
+              0,
+              internal.chain.indexer.pollEvents,
+              {}
+            )
+          }
+          looks += 1
+          await new Promise((r) => setTimeout(r, SAVED_LOOK_MS))
+          continue
+        }
+        // Each step once in a run: one that changed nothing is not repeated.
+        if (tried.has(next.do)) return await wait(next.do)
+        tried.add(next.do)
+        if (next.do === 'accept') {
+          const answer = await ctx.runMutation(internal.savedTips.accept, {
+            tipId,
+          })
+          if (answer.status === 'wait') await wait(answer.why)
+          return
+        }
+        const cfg = practiceConfig()
+        await requireReady(ctx, cfg)
+        const fee = await probeFirstGift(ctx, cfg, next)
+        if (fee === 'over_cap') {
+          await ctx.runMutation(internal.sponsorStore.noteGiftFee, {})
+          return await wait('fee')
+        }
+        if (fee === 'not_simulated') return await wait('network')
+        if (next.do === 'deploy') {
+          await deployAccount(ctx, next.credential)
+          continue
+        }
+        try {
+          await grant(ctx, next.userId, {
+            kind: 'session',
+            savedTipId: tipId,
+            devicePublicKey: next.devicePublicKey,
+            sessionId: next.sessionId,
+          })
+        } catch (error) {
+          // Signed and not confirmed yet: the next steps look for it.
+          if (!GIFT_WAIT_CODES.has(codeOf(error) ?? '')) throw error
+        }
+      }
+      await wait('time')
+    } catch (error) {
+      const code = codeOf(error)
+      if (endsSavedTip(code)) {
+        await ctx.runMutation(internal.savedTips.endOne, {
+          tipId,
+          reason: code!,
+        })
+        return
+      }
+      await wait(code ?? 'error')
+      if (code === null) await report(ctx, error, false)
+    }
   },
 })
 

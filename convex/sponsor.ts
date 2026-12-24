@@ -74,6 +74,7 @@ import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv, requireChainV2Enabled } from './lib/chain/env'
 import { requireProtectedKey } from './lib/chain/keyProtection'
+import { calmFee } from './lib/feeWait'
 import { noteStage } from './lib/firstTipStages'
 import {
   ARTICLE_STORE_CODES,
@@ -354,9 +355,11 @@ async function checkSigner(
       s.passphrase,
       key,
       probeDeploy(s),
-      DEPLOY_RESOURCE_FEE_CAP
+      DEPLOY_RESOURCE_FEE_CAP,
+      calmFee(DEPLOY_RESOURCE_FEE_CAP)
     )
     if (fee === 'over_cap') warnings.push('deploy_fee_over_cap')
+    if (fee === 'near_cap') warnings.push('deploy_fee_near_cap')
     if (fee === 'not_simulated') warnings.push('deploy_not_simulated')
   }
   const last = await ctx.runQuery(internal.sponsorStore.lastGoodSubmit, {})

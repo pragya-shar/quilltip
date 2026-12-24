@@ -136,6 +136,8 @@ export const practiceTables = {
      * counts as started (`practiceStore.recordStartProven`).
      */
     startProvenAt: v.optional(v.number()),
+    /** The saved first tip this first gift is for (`convex/savedTips.ts`). */
+    savedTipId: v.optional(v.id('savedTips')),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -226,5 +228,8 @@ export const practiceTables = {
     feeStroops: v.optional(v.string()),
     /** The part of `feeStroops` committed by later grants (`gift` and `key`). */
     laterFeeStroops: v.optional(v.string()),
+    /** The parts of `givenStroops` and `feeStroops` for saved first tips. */
+    savedStroops: v.optional(v.string()),
+    savedFeeStroops: v.optional(v.string()),
   }).index('by_day', ['day']),
 }

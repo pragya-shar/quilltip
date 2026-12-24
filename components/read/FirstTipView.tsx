@@ -6,6 +6,7 @@ import { TipControl } from '@/system/components/TipControl'
 import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import { firstTipNotSentElsewhere, firstTipTitle } from '@/shell/firstTipWords'
 import { firstTip } from '@/shell/firstTip'
+import { savedWords } from '@/shell/savedTipWords'
 import { KeepReading } from './KeepReading'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
@@ -81,15 +82,17 @@ export default function FirstTipView({
   const endId = ended && (here || ended.about) ? ended.id : null
   const words = !ended
     ? FIRST_TIP_NOT_SENT
-    : here
-      ? ended.atKey
-        ? FIRST_TIP_KEY_NOT_SENT
-        : ended.unconfirmed
-          ? FIRST_TIP_NOT_CHARGED
+    : ended.why && ended.about
+      ? `${savedWords.notSent(ended.about, !here)} ${ended.why}`
+      : here
+        ? ended.atKey
+          ? FIRST_TIP_KEY_NOT_SENT
+          : ended.unconfirmed
+            ? FIRST_TIP_NOT_CHARGED
+            : FIRST_TIP_NOT_SENT
+        : ended.about
+          ? firstTipNotSentElsewhere(ended.about, !!ended.unconfirmed)
           : FIRST_TIP_NOT_SENT
-      : ended.about
-        ? firstTipNotSentElsewhere(ended.about, !!ended.unconfirmed)
-        : FIRST_TIP_NOT_SENT
   const [seen, setSeen] = useState<{
     id: string
     line: number | null
@@ -111,6 +114,13 @@ export default function FirstTipView({
     // `onSaid` sets the bar's sentence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [part, endId, phase, lineAt, current])
+  // The server has the tip saved after all: what the note said goes from the
+  // bar's sentence too, which a screen reader can still reach.
+  const savedAfterAll = part === 'note' && !!seen && store.phase === 'saved'
+  useEffect(() => {
+    if (savedAfterAll) onSaid('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedAfterAll])
 
   if (part === 'note') {
     if (!current || current.over) return null
@@ -137,6 +147,11 @@ export default function FirstTipView({
   }
 
   if (newcomer.phase !== 'opening' && newcomer.phase !== 'ready') return null
+  // "Saving your tip": the whole sentence, with no amount after it.
+  const amount =
+    newcomer.phase === 'opening' && newcomer.words === savedWords.saving
+      ? { cents: 0, display: '' }
+      : newcomer.amount
   return (
     <div ref={box} style={{ display: 'contents' }}>
       <TipControl
@@ -146,11 +161,11 @@ export default function FirstTipView({
             newcomer.phase === 'opening' && newcomer.words
               ? newcomer.words
               : 'Sending',
-          amount: newcomer.amount,
+          amount,
           busy: true,
           detail: newcomer.detail,
         }}
-        amount={newcomer.amount}
+        amount={amount}
         amounts={[]}
         onAmountChange={() => {}}
         onTip={() => {}}

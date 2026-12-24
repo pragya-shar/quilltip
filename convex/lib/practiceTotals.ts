@@ -135,14 +135,23 @@ export async function ensureTotal(ctx: MutationCtx): Promise<bigint> {
  * Adds `delta` to the day's and the total's commitment. Call it before a
  * grant row changes status, so a first seeding counts the row as it was.
  */
-export async function addGiven(ctx: MutationCtx, day: string, delta: bigint) {
+export async function addGiven(
+  ctx: MutationCtx,
+  day: string,
+  delta: bigint,
+  /** For a saved first tip: also its part of the day (`savedStroops`). */
+  forSaved = false
+) {
   const clamp = (n: bigint) => (n < BigInt(0) ? BigInt(0) : n).toString()
   const row = await dayRow(ctx, day)
-  const givenStroops = clamp(
-    (row ? BigInt(row.givenStroops) : BigInt(0)) + delta
-  )
-  if (row) await ctx.db.patch(row._id, { givenStroops })
-  else await ctx.db.insert('practiceDays', { day, givenStroops })
+  const given = {
+    givenStroops: clamp((row ? BigInt(row.givenStroops) : BigInt(0)) + delta),
+    ...(forSaved
+      ? { savedStroops: clamp(BigInt(row?.savedStroops ?? '0') + delta) }
+      : {}),
+  }
+  if (row) await ctx.db.patch(row._id, given)
+  else await ctx.db.insert('practiceDays', { day, ...given })
   const all = clamp((await ensureTotal(ctx)) + delta)
   const total = (await totalRow(ctx))!
   await ctx.db.patch(total._id, { givenStroops: all })
@@ -172,7 +181,9 @@ export async function addDayFees(
   ctx: MutationCtx,
   day: string,
   delta: bigint,
-  kind: string
+  kind: string,
+  /** For a saved first tip: also its part of the day (`savedFeeStroops`). */
+  forSaved = false
 ) {
   const row = await dayRow(ctx, day)
   const add = (was: string | undefined) => {
@@ -184,6 +195,7 @@ export async function addDayFees(
     ...(kind !== 'session'
       ? { laterFeeStroops: add(row?.laterFeeStroops) }
       : {}),
+    ...(forSaved ? { savedFeeStroops: add(row?.savedFeeStroops) } : {}),
   }
   if (row) await ctx.db.patch(row._id, fees)
   else await ctx.db.insert('practiceDays', { day, givenStroops: '0', ...fees })

@@ -912,7 +912,9 @@ describe('the waits and their races', () => {
       await flush()
       const state = firstTip.get()
       expect(order.slice(0, 2)).toEqual([
-        ['id' in state ? state.id : '', 'reader-1', 'cred-1'],
+        // The last: only a press that saves its tip leaves the account to be
+        // opened later.
+        ['id' in state ? state.id : '', 'reader-1', 'cred-1', undefined],
         'grant',
       ])
     } finally {

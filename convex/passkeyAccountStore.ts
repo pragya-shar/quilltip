@@ -25,7 +25,9 @@ import {
   mutation,
   type MutationCtx,
 } from './_generated/server'
+import { savedTipsEnabled } from './lib/chain/savedTip'
 import { isStellarAddressVerified } from './lib/walletVerification'
+import { noteFeeRefused } from './lib/feeWait'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
 import { originalCredential } from './lib/passkey/accountOf'
@@ -504,6 +506,9 @@ async function recordFailed(
   f: { stage: 'failed' | 'conflict'; error: string; retry: boolean }
 ): Promise<void> {
   const a = row.account!
+  // A real one was refused for its fee: a first tip waits, for everyone,
+  // until the checks find the fee well under its cap again.
+  if (f.error === 'SPONSOR_FEE_OVER_CAP') await noteFeeRefused(ctx, 'sponsor')
   const retrying =
     f.stage === 'failed' && f.retry && a.attempts < MAX_DEPLOY_ATTEMPTS
   await ctx.db.patch(row._id, {
@@ -692,6 +697,18 @@ export const retryMyAccount = mutation({
       60 * 60_000
     )
     if (!limit.ok) return false
+    // The network can be cheap again, and the gift is asked for right after
+    // this: it waits for the new attempt, and is not refused for the fee that
+    // stopped the last one.
+    if (savedTipsEnabled() && row.account.error === 'SPONSOR_FEE_OVER_CAP')
+      await ctx.db.patch(row._id, {
+        account: {
+          ...row.account,
+          error: undefined,
+          retrying: true,
+          updatedAt: Date.now(),
+        },
+      })
     await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
       rowId: row._id,
     })

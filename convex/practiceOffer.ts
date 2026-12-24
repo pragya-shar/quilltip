@@ -23,6 +23,12 @@
  * Anything else is `none`, with `giftCents` null. The answers it can still
  * get wrong are listed in docs/operations/practice-money.md.
  *
+ * With saved first tips on (`savedTips.ts`), and only while the fee for a new
+ * account or a first gift is too high, it is `save` when a first tip can be
+ * saved for later (`lib/savedOffer.ts`). A reader whose tip is saved is
+ * offered nothing until it is sent or ended, and every grant offered leaves
+ * the day's share kept for the tips that wait (`lib/savedShare.ts`).
+ *
  * Of the Tab's readiness it reads `settlement_off` only, from the setting
  * on every call; the Tab's other causes (its cached state, the settler,
  * the acceptor) are checked by the tip itself, not here.
@@ -31,7 +37,11 @@ import { getAuthUserId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
+import { HELD_TIP_CENTS } from './lib/chain/firstTipHold'
+import { liveSavedTip } from './lib/chain/savedReader'
+import { SAVED_DAYS, savedTipsEnabled } from './lib/chain/savedTip'
 import { settlementOff } from './lib/chain/tabReadiness'
+import { firstTipWay } from './lib/feeWait'
 import { tokensFor } from './lib/practiceTokens'
 import {
   GRANT_FEE_COMMIT,
@@ -40,6 +50,8 @@ import {
   type EnvLike,
 } from './lib/practiceConfig'
 import { currentTotal, dayFees, dayRow } from './lib/practiceTotals'
+import { savedOffer } from './lib/savedOffer'
+import { feesKeptForSaved, moneyKeptForSaved } from './lib/savedShare'
 import { isRegistrationOpen } from './passkeys'
 import { openAlerts, utcDay } from './practiceStore'
 import { signerReadinessRows } from './sponsorStore'
@@ -47,12 +59,22 @@ import { cachedXlmPrice } from './xlmPrice'
 
 export type PracticeOffer =
   | { mode: 'grant'; giftCents: number }
+  | {
+      mode: 'save'
+      giftCents: number
+      /** The most a saved tip can be, and the days it waits at most. */
+      maxCents: number
+      days: number
+    }
   | { mode: 'none'; giftCents: null }
 
-const NONE: PracticeOffer = { mode: 'none', giftCents: null }
+/** What the settings alone can say: never that a tip is saved for later. */
+type SettingsOffer = Exclude<PracticeOffer, { mode: 'save' }>
+
+const NONE: SettingsOffer = { mode: 'none', giftCents: null }
 
 /** The settings alone: `grant` only when every switch is on and they hold. */
-export function practiceOffer(env: EnvLike): PracticeOffer {
+export function practiceOffer(env: EnvLike): SettingsOffer {
   let giftCents: number
   try {
     giftCents = practiceConfig(env).giftCents
@@ -91,20 +113,34 @@ async function stateAllows(
   const dayKey = utcDay(now)
   const day = await dayRow(ctx, dayKey)
   const today = day ? BigInt(day.givenStroops) : BigInt(0)
-  if (today + gift > cfg.dailyBudgetStroops) return false
+  const kept = await moneyKeptForSaved(ctx, {
+    daily: cfg.dailyBudgetStroops,
+    gift,
+    day: dayKey,
+    now,
+  })
+  if (today + gift + kept > cfg.dailyBudgetStroops) return false
   if ((await currentTotal(ctx)) + gift > cfg.totalBudgetStroops) return false
   // The first grant signs, so it commits its fee: a spent fee budget would
   // refuse it with `PRACTICE_BUSY` after the account was made.
+  const feesKept = await feesKeptForSaved(ctx, {
+    feeBudget: cfg.dailyFeeBudgetStroops,
+    day: dayKey,
+    now,
+  })
   return feeBudgetAllows({
     first: true,
     ...(await dayFees(ctx, dayKey)),
-    fee: GRANT_FEE_COMMIT,
+    fee: GRANT_FEE_COMMIT + feesKept,
     budget: cfg.dailyFeeBudgetStroops,
   })
 }
 
 /** True when the signed-in reader already has a first grant that did not fail. */
-async function started(ctx: QueryCtx, userId: Id<'users'>): Promise<boolean> {
+export async function started(
+  ctx: QueryCtx,
+  userId: Id<'users'>
+): Promise<boolean> {
   const first = await ctx.db
     .query('practiceGrants')
     .withIndex('by_user', (q) => q.eq('userId', userId))
@@ -118,20 +154,45 @@ async function started(ctx: QueryCtx, userId: Id<'users'>): Promise<boolean> {
   return first !== null
 }
 
+/** The offer as `userId` meets it, or a signed-out reader (null). */
+export async function offerFor(
+  ctx: QueryCtx,
+  userId: Id<'users'> | null,
+  now: number
+): Promise<PracticeOffer> {
+  const env = process.env
+  const settings = practiceOffer(env)
+  if (settings.mode === 'none') return NONE
+  if (userId && (await started(ctx, userId))) return NONE
+  if (savedTipsEnabled(env)) {
+    if (userId && (await liveSavedTip(ctx, userId, now))) return NONE
+    const save = await savedOffer(ctx, { now })
+    if (save)
+      return {
+        mode: 'save',
+        giftCents: save.giftCents,
+        maxCents: HELD_TIP_CENTS,
+        days: SAVED_DAYS,
+      }
+    if ((await firstTipWay(ctx)).way !== 'now') return NONE
+  }
+  return (await stateAllows(ctx, env, settings.giftCents, now))
+    ? settings
+    : NONE
+}
+
 export const offer = query({
   args: {},
   returns: v.union(
     v.object({ mode: v.literal('grant'), giftCents: v.number() }),
+    v.object({
+      mode: v.literal('save'),
+      giftCents: v.number(),
+      maxCents: v.number(),
+      days: v.number(),
+    }),
     v.object({ mode: v.literal('none'), giftCents: v.null() })
   ),
-  handler: async (ctx): Promise<PracticeOffer> => {
-    const env = process.env
-    const settings = practiceOffer(env)
-    if (settings.mode === 'none') return NONE
-    const userId = await getAuthUserId(ctx)
-    if (userId && (await started(ctx, userId))) return NONE
-    return (await stateAllows(ctx, env, settings.giftCents, Date.now()))
-      ? settings
-      : NONE
-  },
+  handler: async (ctx): Promise<PracticeOffer> =>
+    offerFor(ctx, await getAuthUserId(ctx), Date.now()),
 })

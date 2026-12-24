@@ -275,6 +275,19 @@ export const sponsorTables = {
         keyCap: v.string(),
       })
     ),
+    /**
+     * Only with saved first tips on (`lib/feeWait.ts`). Present while the
+     * fee this service pays for a first gift is too high: how many checks in
+     * a row found it well under its cap (0 or 1). Absent otherwise.
+     */
+    feeCalm: v.optional(v.number()),
+    /** When that last ended. */
+    feeHighUntil: v.optional(v.number()),
+    /**
+     * `practice` only, with saved first tips on: what the treasury could pay
+     * above its floor at this check, in base units.
+     */
+    spendable: v.optional(v.string()),
   }).index('by_service', ['service']),
 
   /** Fees the sponsor paid per UTC day, for the global budget. */

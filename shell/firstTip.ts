@@ -1,5 +1,6 @@
 import {
   IDLE,
+  firstTipSaved,
   firstTipState,
   firstTipUnderWay,
   type FirstTipAbout,
@@ -9,6 +10,7 @@ import { figureHold } from './figureHold'
 import { paymentsStore } from '@/lib/payments/store'
 import { showToast } from '@/system/toast'
 import { firstTipEndNotice } from './firstTipWords'
+import { savedWords } from './savedTipWords'
 import { declareSheets } from './declareLater'
 import { sheets as newcomerSheets } from './sheets/newcomer'
 import { LOCK_KEY, LOCK_STALE_MS } from '@/components/newcomer/tabLock'
@@ -38,7 +40,12 @@ export const FIRST_TIP_END_ATTR = 'data-first-tip-end'
 function endedUnsaid(state: FirstTipState) {
   if (listening > 0 || state.phase !== 'refused' || !state.about) return
   showToast({
-    ...firstTipEndNotice(state.about, !!state.unconfirmed),
+    ...(state.why
+      ? {
+          title: savedWords.notSent(state.about, false),
+          description: state.why,
+        }
+      : firstTipEndNotice(state.about, !!state.unconfirmed)),
     tone: 'info',
   })
   if (typeof document !== 'undefined')
@@ -155,6 +162,10 @@ export const GIFT_ON_WAY_EVENT = 'qt:gift-on-way'
  * never asked: the bar's press then starts the first tip signed in (the
  * grant, then the tip; no passkey), while the server still takes it. */
 export const GIFT_UNASKED_ATTR = 'data-gift-unasked'
+/** On the root while a first tip is saved, not sent, told of by the same
+ * event: the balance item and the sign-out question read it, and carry none
+ * of this. */
+export const SAVED_ATTR = 'data-tip-saved'
 
 type Started = {
   id: string
@@ -167,6 +178,9 @@ type Started = {
   /** The passkey that made the account, once it opened: a signed-in start
    * from a reloaded page signs in with this passkey only. */
   credentialId?: string
+  /** The press only saved its tip: the network cost too much to open the
+   * account, so a start from a reloaded page asks for that first. */
+  unopened?: true
   about?: FirstTipAbout
   /** The tip as pressed, for a reloaded page that shows it on its way. */
   amount?: IntentAmount
@@ -174,6 +188,10 @@ type Started = {
   /** The first tip Quilltip holds for this press: its request id, and the
    * hold's end on this browser's own clock (never a server time). */
   held?: { requestId: string; until: number }
+  /** This press's tip is saved, not sent: Quilltip keeps it for days, so a
+   * reloaded page shows it at once, until the server's word of it comes
+   * (shell/savedTip.ts). */
+  saved?: { endsAt: number; path: string | null; elsewhere?: true }
 }
 
 const localStore = (): Storage | null => {
@@ -206,6 +224,7 @@ function readStarted(): Started | null {
       ...(typeof parsed.credentialId === 'string'
         ? { credentialId: parsed.credentialId }
         : {}),
+      ...(parsed.unopened ? { unopened: true as const } : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
       ...(parsed.amount && typeof parsed.amount.cents === 'number'
         ? { amount: parsed.amount }
@@ -220,6 +239,17 @@ function readStarted(): Started | null {
             held: {
               requestId: parsed.held.requestId,
               until: parsed.held.until,
+            },
+          }
+        : {}),
+      ...(parsed.saved &&
+      typeof parsed.saved.endsAt === 'number' &&
+      (parsed.saved.path === null || typeof parsed.saved.path === 'string')
+        ? {
+            saved: {
+              endsAt: parsed.saved.endsAt,
+              path: parsed.saved.path,
+              ...(parsed.saved.elsewhere ? { elsewhere: true as const } : {}),
             },
           }
         : {}),
@@ -251,11 +281,17 @@ function forgetStarted(id?: string) {
  * first opening, so one dropped for another reader is never made again. */
 let recordedId: string | null = null
 
-/** A reloaded page's account whose grant was never asked: the time of the
- * press that made it. A signed-in start from it keeps that time, so the
- * server's window is never extended by a second reload. */
-let unaskedFrom: { at: number; user: string; credentialId?: string } | null =
-  null
+/** The account the mark `GIFT_UNASKED_ATTR` speaks of. A reloaded page's,
+ * whose grant was never asked: the time of the press that made it. A
+ * signed-in start from it keeps that time, so the server's window is never
+ * extended by a second reload. Null for one the server says may start again
+ * (`startAgain`): its press starts afresh. */
+let unaskedFrom: {
+  at: number | null
+  user: string
+  credentialId?: string
+  unopened?: true
+} | null = null
 
 /** The record, if it is still this reader's: a record whose known reader is
  * not the one signed in now (a sign-out and another sign-in, in this tab or
@@ -272,8 +308,26 @@ function stillReaders(started: Started): Started | null {
 }
 
 /** The record follows the flow's writes: made at a tip's first opening,
- * kept while it opens, gone at any other state. */
+ * kept while it opens, and as a saved tip's own while it is saved; gone at
+ * any other state. */
 function noteStarted(next: FirstTipState) {
+  if (next.phase === 'saved') {
+    writeStarted({
+      id: next.id,
+      articleId: next.articleId,
+      at: Date.now(),
+      user: next.reader,
+      amount: next.amount,
+      passage: next.passage,
+      about: next.about,
+      saved: {
+        endsAt: next.endsAt,
+        path: next.path,
+        ...(next.elsewhere ? { elsewhere: true } : {}),
+      },
+    })
+    return
+  }
   if (next.phase !== 'opening') {
     forgetStarted()
     return
@@ -305,7 +359,12 @@ function noteStarted(next: FirstTipState) {
 }
 
 /** The account of this tip signed in here: the record is that reader's. */
-function noteReader(id: string, user: string, credentialId?: string) {
+function noteReader(
+  id: string,
+  user: string,
+  credentialId?: string,
+  unopened?: true
+) {
   const started = readStarted()
   if (!started || started.id !== id) return
   const kept = stillReaders(started)
@@ -316,7 +375,12 @@ function noteReader(id: string, user: string, credentialId?: string) {
   paymentsStore.readSession()
   if (reader() !== user) return
   if (kept.user !== null && kept.user !== user) return
-  writeStarted({ ...kept, user, ...(credentialId ? { credentialId } : {}) })
+  writeStarted({
+    ...kept,
+    user,
+    ...(credentialId ? { credentialId } : {}),
+    ...(unopened ? { unopened } : {}),
+  })
 }
 
 /** Quilltip holds this tip's first tip: a reload from now reads it from
@@ -355,7 +419,8 @@ let giftFor: string | null = null
  * or an account whose grant was never asked (`GIFT_UNASKED_ATTR`). */
 function giftOnWay(
   on: boolean,
-  forMs = 0,
+  /** Null: until it is taken off. */
+  forMs: number | null = 0,
   user: string | null = null,
   id = '',
   attr: string = GIFT_ON_WAY_ATTR
@@ -363,25 +428,64 @@ function giftOnWay(
   if (giftTimer) clearTimeout(giftTimer)
   giftTimer = null
   giftFor = on ? user : null
-  // The unasked account's press time goes with its mark.
-  if (!on) unaskedFrom = null
+  // The unasked account goes with its mark.
+  if (!on || attr !== GIFT_UNASKED_ATTR) unaskedFrom = null
   if (typeof document === 'undefined') return
   const root = document.documentElement
   root.removeAttribute(GIFT_ON_WAY_ATTR)
   root.removeAttribute(GIFT_UNASKED_ATTR)
   if (on) {
     root.setAttribute(attr, '')
-    giftTimer = setTimeout(() => {
-      forgetStarted(id)
-      giftOnWay(false)
-    }, forMs)
+    if (forMs !== null)
+      giftTimer = setTimeout(() => {
+        forgetStarted(id)
+        giftOnWay(false)
+        offerAgain()
+      }, forMs)
   }
+  tellPage()
+}
+
+/** The reader whose saved first tip ended unsent and who may start another
+ * now, on the server's word (`firstTipWriter.startAgain`). */
+let againFor: { user: string; credentialId: string } | null = null
+
+/** Their bar offers the first tip signed in, on every page and visit, for
+ * as long as the server says so: never beside a tip under way or saved, nor
+ * over practice money that may still land. */
+function offerAgain() {
+  if (
+    !againFor ||
+    giftTimer ||
+    unaskedFrom ||
+    firstTipUnderWay() ||
+    firstTipSaved() ||
+    reader() !== againFor.user
+  )
+    return
+  const { user, credentialId } = againFor
+  unaskedFrom = { at: null, user, credentialId, unopened: true }
+  giftOnWay(true, null, user, '', GIFT_UNASKED_ATTR)
+}
+
+/** The root's marks changed. */
+function tellPage() {
   try {
     window.dispatchEvent(new Event(GIFT_ON_WAY_EVENT))
   } catch {
     // No window: nothing listens.
   }
 }
+
+let savedMarked = false
+firstTipState.subscribe(() => {
+  if (savedMarked === firstTipSaved() || typeof document === 'undefined') return
+  savedMarked = firstTipSaved()
+  document.documentElement.toggleAttribute(SAVED_ATTR, savedMarked)
+  tellPage()
+})
+// A press that ended: the reader may start again, if the server says so.
+firstTipState.subscribe(offerAgain)
 
 /** The hold and the record end (sign-out, another reader). */
 export function endGiftWait() {
@@ -392,7 +496,7 @@ export function endGiftWait() {
 // Another reader on this page (a sign-out, a sign-in): the hold and the
 // record were the last reader's.
 paymentsStore.subscribe(() => {
-  if (giftTimer && reader() !== giftFor) {
+  if ((giftTimer || unaskedFrom) && reader() !== giftFor) {
     // A hold for another tab's tip ends here; that tab's record is its own.
     if (elsewhereFor) giftOnWay(false)
     else endGiftWait()
@@ -405,7 +509,43 @@ paymentsStore.subscribe(() => {
     const started = readStarted()
     if (started?.id === state.id) stillReaders(started)
   }
+  // A saved tip is shown to the reader who saved it only.
+  if (state.phase === 'saved' && reader() !== state.reader) {
+    const started = readStarted()
+    if (started?.saved) stillReaders(started)
+    set(IDLE)
+  }
+  offerAgain()
 })
+
+/** A page opened while a first tip is saved: it is shown at once, to its
+ * own reader, from this browser's record. The server's word of it follows
+ * (shell/savedTip.ts) and may end it. Past its end the record says nothing:
+ * only the server knows what became of it. */
+function restoreSaved(started: Started, saved: NonNullable<Started['saved']>) {
+  if (!stillReaders(started)) return
+  if (
+    !started.user ||
+    !started.about ||
+    !started.amount ||
+    Date.now() >= saved.endsAt
+  ) {
+    forgetStarted(started.id)
+    return
+  }
+  set({
+    phase: 'saved',
+    id: started.id,
+    reader: started.user,
+    articleId: started.articleId,
+    path: saved.path,
+    passage: started.passage ?? null,
+    amount: started.amount,
+    about: started.about,
+    endsAt: saved.endsAt,
+    ...(saved.elsewhere ? { elsewhere: true } : {}),
+  })
+}
 
 /** Whether another tab of this browser is working on a first tip now: it
  * holds the first tip's lock (components/newcomer/tabLock.ts), or, with no
@@ -469,6 +609,7 @@ function watchElsewhere(started: Started, user: string) {
     if (!now || now.id !== started.id || reader() !== user) {
       elsewhereFor = null
       if (giftFor === user) giftOnWay(false)
+      offerAgain()
       return
     }
     void firstTipElsewhere().then((busy) => {
@@ -479,6 +620,7 @@ function watchElsewhere(started: Started, user: string) {
       }
       elsewhereFor = null
       giftOnWay(false)
+      offerAgain()
       void restoreStarted()
     })
   }, ELSEWHERE_LOOK_MS)
@@ -495,6 +637,7 @@ function watchElsewhere(started: Started, user: string) {
 async function restoreStarted() {
   const started = readStarted()
   if (!started || firstTipState.get().phase !== 'idle') return
+  if (started.saved) return restoreSaved(started, started.saved)
   // Another tab still works on it: nothing is said, and nothing of its
   // record is touched.
   if (await firstTipElsewhere()) {
@@ -566,6 +709,7 @@ function sayNotSent(started: Started, now: string | null) {
       at: started.at,
       user: now,
       ...(started.credentialId ? { credentialId: started.credentialId } : {}),
+      ...(started.unopened ? { unopened: true } : {}),
     }
     giftOnWay(
       true,
@@ -875,6 +1019,8 @@ export const firstTip = {
   /** The bar sent a tip: an earlier first tip's "not sent" end for this
    * reader is over, so no bar says it again. */
   tipSent() {
+    // Another tip (from a wallet): the saved one is as it was.
+    if (firstTipSaved()) return
     // A tip went: the money is here, and a reload says nothing more.
     if (giftTimer || readStarted()) endGiftWait()
     const state = firstTipState.get()
@@ -953,6 +1099,32 @@ export const firstTipWriter = {
     writeStarted(started)
     void restoreHeld(started, started.held, user, !readStarted())
   },
+  /** A saved tip ended unsent: said to its reader only, on this article's
+   * bar, whose code may still have to load; away from an article by the
+   * shell's notice now, and by the next article's bar once, since a notice
+   * goes by itself. */
+  savedEnded({
+    reader: whose,
+    ...end
+  }: {
+    id: string
+    reader: string | null
+    articleId: string
+    about: FirstTipAbout
+    why: string
+  }) {
+    if (reader() !== whose) {
+      const now = firstTipState.get()
+      if ('id' in now && now.id === end.id) firstTipWriter.set(IDLE)
+      return
+    }
+    firstTipWriter.set({ phase: 'refused', notSent: true, ...end })
+    if (listening > 0) return
+    const bar = document.querySelector('.qt-read__dock')
+    if (!bar?.getClientRects().length) return endedUnsaid(firstTipState.get())
+    document.documentElement.setAttribute(FIRST_TIP_END_ATTR, '')
+    tellPage()
+  },
   /** The flow still works on this opening: its backstop starts again. */
   alive(id: string) {
     const state = firstTipState.get()
@@ -971,22 +1143,57 @@ export const firstTipWriter = {
     noteGrantAsked(id)
   },
   /** The run's account signed in here (its own passkey step or sign-in):
-   * the record is its reader's, with the passkey that made it. */
-  accountOpened(id: string, user: string, credentialId?: string) {
-    noteReader(id, user, credentialId)
+   * the record is its reader's, with the passkey that made it. `unopened`:
+   * the press only saves its tip, so the account may not be open yet. */
+  accountOpened(
+    id: string,
+    user: string,
+    credentialId?: string,
+    unopened?: true
+  ) {
+    noteReader(id, user, credentialId, unopened)
   },
-  /** The passkey of a reloaded page's account whose grant was never asked:
-   * its signed-in start signs in with this one only. */
-  unaskedCredential(): { credentialId: string; user: string } | null {
-    return unaskedFrom?.credentialId
-      ? { credentialId: unaskedFrom.credentialId, user: unaskedFrom.user }
-      : null
+  /** The passkey of the account the bar's signed-in start is for: it signs
+   * in with this one only. `afterSaved`: the account came with a tip that
+   * was only to be saved, so it may not be open yet. */
+  unaskedCredential(): {
+    credentialId: string
+    user: string
+    afterSaved?: true
+  } | null {
+    if (!unaskedFrom?.credentialId) return null
+    const { user, credentialId, unopened } = unaskedFrom
+    return {
+      credentialId,
+      user,
+      ...(unopened ? { afterSaved: true as const } : {}),
+    }
+  },
+  /** The server's word: this reader's saved first tip ended unsent, and
+   * they may start another now, signed in with this passkey. Null: not, or
+   * not any more. */
+  startAgain(from: { user: string; credentialId: string } | null) {
+    againFor = from
+    // The reload's own mark (its press's time) is not this one.
+    if (!from && unaskedFrom?.at === null) giftOnWay(false)
+    offerAgain()
   },
   set(next: FirstTipState) {
+    if (next.phase === 'saved') {
+      paymentsStore.readSession()
+      // Another reader signed in before it was saved: never shown to them,
+      // nor kept as theirs. Its own reader hears of it from the server.
+      if (next.reader !== reader()) {
+        forgetStarted(next.id)
+        set(IDLE)
+        return
+      }
+    }
     const before = firstTipState.get()
     noteStarted(next)
     // A new press, or this reader's own end: no older wait holds the bar.
-    if (next.phase === 'opening') giftOnWay(false)
+    // A saved tip: the article bar hears of it too (its event).
+    if (next.phase === 'opening' || next.phase === 'saved') giftOnWay(false)
     set(next)
     // The same tip in the same phase (its words changed): the clock runs on.
     if (

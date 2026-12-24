@@ -9,6 +9,19 @@
     overflow-wrap: anywhere;
     text-wrap: pretty;
   }
+  /* Words with no amount over their second line ("Saving your tip", "Saved,
+     not sent"): one column. */
+  .qt-read__control
+    .qt-tip__button:has(.qt-tip__detail):has(.qt-tip__nib:empty) {
+    grid-template-columns: minmax(0, max-content);
+    justify-content: center;
+  }
+  /* A saved tip asks for nothing: as quiet as the wallet's button. */
+  .qt-read__control [data-saved-tip] .qt-tip__button {
+    border-color: var(--qt-line);
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+  }
   /* A note with the bar to itself (read.css): a title is whole or not said. */
   .qt-read__dock[data-tight] .qt-read__peek-title {
     display: none;

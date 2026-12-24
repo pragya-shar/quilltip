@@ -1275,6 +1275,39 @@ test('"Create a passkey and tip $1" in the help: one press makes the passkey, an
   expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
 })
 
+// The network costs too much for a first gift: the same press saves the tip.
+const SAVE = `${NO_WALLET}&firstTipMode=save`
+const SAVE_NOTICE =
+  'This $1 will be saved, not sent. The network is too expensive for a first tip right now. When it is cheaper, Quilltip gives you $5 of practice money and sends this tip from it. If that does not happen within 7 days, or if you sign out here or link a wallet, the tip is dropped.'
+
+test('at a high network price the help says the tip is saved, not sent, before the passkey', async ({
+  page,
+}) => {
+  await systemSheet(page, 'cancel')
+  await openHelp(page, SAVE)
+  await expect(passkeyButton(page)).toHaveText('Save this $1 with a passkey')
+  await expect(passkeyButton(page)).toBeEnabled()
+  await expect(help(page)).toContainText(SAVE_NOTICE)
+  await expect(help(page)).toContainText(FINE)
+  await expect(help(page)).not.toContainText('comes out of it')
+  await passkeyButton(page).scrollIntoViewIfNeeded()
+  for (const part of [
+    help(page).getByText(SAVE_NOTICE),
+    passkeyButton(page),
+    help(page).getByRole('link', { name: 'Terms' }),
+  ])
+    await expect(part).toBeInViewport({ ratio: 1 })
+  // Closed at the prompt: no account, and nothing kept.
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).asked).toEqual([true])
+  await expect(
+    help(page).getByText('No account was made. Nothing was saved.')
+  ).toBeVisible()
+  await expect(passkeyButton(page)).toHaveText('Save this $1 with a passkey')
+  await expect(page.locator('.qt-read__dock')).not.toContainText('Saving')
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+})
+
 test('a closed passkey sheet comes back to the help: no passkey was made, nothing was sent', async ({
   page,
 }) => {
@@ -1635,12 +1668,16 @@ test('refused as signed in at the press: the help says so, offers no passkey aga
   await expect(help(page).locator('[data-wallet-help-note]')).toHaveCount(0)
 })
 
-for (const after of ['before a press', 'after a closed prompt'] as const)
+for (const [after, query] of [
+  ['before a press', NO_WALLET],
+  ['after a closed prompt', NO_WALLET],
+  ['at a high network price', SAVE],
+] as const)
   test(`"No wallet yet" at 200% text, ${after}: the Terms are in view with the button`, async ({
     page,
   }) => {
     await heldSystemSheet(page, true)
-    await openHelp(page, NO_WALLET, LONG_LINE, async () => {
+    await openHelp(page, query, LONG_LINE, async () => {
       const width = page.viewportSize()!.width
       await page.setViewportSize({ width, height: 844 })
     })

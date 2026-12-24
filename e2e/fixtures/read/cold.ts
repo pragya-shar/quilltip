@@ -21,7 +21,11 @@ import { signInHere } from './payments'
 //   passkey.stop(reason)   it stops: 'cancelled', 'exists', 'failed', ...
 //
 //   ?gift=none             no practice money now
-//   ?prepareMs=  ?openMs=  ?giftMs=   waits, in ms
+//   ?gift=save             the network costs too much for a first gift: a tip
+//                          of up to $1 can be saved, for 7 days
+//     &save=closed         and then it is not saved (`passkey.saved` holds
+//                          each tip asked for)
+//   ?prepareMs=  ?openMs=  ?giftMs=  ?saveMs=   waits, in ms
 //   ?laterMs=              the same wait, for every offer after the first
 //   ?nextMs=               how long the next challenge takes once a prompt,
 //                          which uses its own, has ended (else none is waited
@@ -52,23 +56,27 @@ if (params.get('cold')) {
     asked: 0,
     inTap: [] as boolean[],
     active: [] as boolean[],
+    saved: [] as unknown[],
     make: () => answer?.made({ passkey: 'fixture-passkey' }),
     stop: (reason: NewcomerFailure) =>
       answer?.stopped(new NewcomerError(reason)),
   }
   Object.assign(window, { passkey })
   const five = { cents: 500, display: '$5.00', short: '$5' }
+  const one = { cents: 100, display: '$1.00', short: '$1' }
   const services: Partial<NewcomerServices> = {
     support: () => 'yes',
     async prepare(): Promise<Prepared> {
       passkey.prepared += 1
       const later = passkey.prepared > 1 && params.has('laterMs')
       await wait(later ? 'laterMs' : 'prepareMs', 60)
+      const gift = params.get('gift')
       return {
         create: 'fixture-challenge',
-        mode: params.get('gift') === 'none' ? 'none' : 'grant',
+        mode: gift === 'none' || gift === 'save' ? gift : 'grant',
         gift: five,
-        perTip: five,
+        perTip: gift === 'save' ? one : five,
+        ...(gift === 'save' ? { days: 7 } : {}),
         keys: 'yes',
       }
     },
@@ -103,6 +111,15 @@ if (params.get('cold')) {
       await wait('giftMs', 300)
       signInHere(500)
       return { ok: true }
+    },
+    async saveFirstTip({ tip }) {
+      passkey.saved.push(tip)
+      // The account is there and signed in, with no money in it.
+      signInHere(0)
+      await wait('saveMs', 400)
+      return params.get('save') === 'closed'
+        ? { ok: false, reason: 'save-closed' }
+        : { ok: true, endsAt: Date.now() + 7 * 24 * 3600_000 }
     },
     giftKey: async () => ({ held: false }),
     registerGiftKey: async () => ({ ok: true }),

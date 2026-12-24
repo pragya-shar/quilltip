@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic'
 import type { SignInIntent } from '@/lib/auth/intent'
-import type { FirstTipState } from '@/shell/firstTipState'
+import { firstTipSaved, type FirstTipState } from '@/shell/firstTipState'
 import { servicesInstalled } from '@/components/newcomer/services'
 import { firstTip, firstTipUnderWay } from '@/shell/firstTip'
 import { paymentsStore } from '@/lib/payments/store'
@@ -17,11 +17,13 @@ import {
   practiceKeyLock,
   renewalHeldHere,
 } from '@/shell/firstTipBar'
+import { openSavedTip } from '@/shell/savedTip'
 import { showToast } from '@/system/toast'
 import type { ChosenLine } from './LineEngine'
 import type { Asking, FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
 import FirstTipView from './FirstTipView'
+import { SavedTipBar } from './SavedTipBar'
 import { prepareReadSignIn } from './signInPress'
 import { api } from '@/convex/_generated/api'
 import { convexHttp } from '@/components/newcomer/live/passkeyHttp'
@@ -534,6 +536,10 @@ export function openPress(
   toSignIn: () => void,
   signedIn: Parameters<FirstTipBar['open']>[5]
 ): boolean {
+  // One is saved already (this press came before the bar said so): it is
+  // shown, and nothing is asked for this press.
+  if (firstTipSaved())
+    return openSavedTip(intent.kind === 'tip' ? intent.articleId : null)
   pressedOn(passage)
   if (!signedIn) warmServer(true)
   // `pair`: taken, whatever the step answers (`pressHere`), and started only
@@ -682,7 +688,8 @@ export function barParts(
         : null,
     // And while the ready tip waits for this bar's balance (up to the
     // store's READY_WAIT_MS): never a still button, no words.
-    opening: (article) =>
+    // A saved tip is no tip under way: an article that takes no tips says so.
+    opening: (article, noTips) =>
       newcomer.phase === 'opening' || newcomer.phase === 'ready' ? (
         <FirstTipView
           part="opening"
@@ -692,6 +699,8 @@ export function barParts(
           phase="idle"
           onSaid={() => {}}
         />
+      ) : newcomer.phase === 'saved' && !noTips ? (
+        <SavedTipBar saved={newcomer} article={article} />
       ) : null,
     handoff: (
       article,

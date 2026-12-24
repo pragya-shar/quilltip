@@ -1,7 +1,10 @@
 /**
  * Checks the public practice offer (`practiceOffer:offer`), the query the
- * signed-out first-tip sheet calls. It answers `grant` with the gift, or
- * `none`. It carries no figure about the treasury, so neither does this.
+ * signed-out first-tip sheet calls. It answers `grant` with the gift, `save`
+ * while a first gift costs too much and a first tip can only be saved for
+ * later, or `none`. Only `grant` is fine: at `save` newcomers get no practice
+ * money now either. It carries no figure about the treasury, so neither does
+ * this.
  */
 
 import { SITE_CONVEX_DEPLOYMENT } from '../../convex/lib/networkGuard'
@@ -32,6 +35,13 @@ export function offerResult(body: unknown): OfferResult {
       problem:
         'practice offer answers none: newcomers get no practice money ' +
         '(docs/operations/practice-money.md, The signed-out offer)',
+    }
+  } else if (answer?.status === 'success' && value?.mode === 'save') {
+    return {
+      problem:
+        'practice offer answers save: the network fee is too high for a first ' +
+        'gift, so first tips are saved, not sent ' +
+        '(docs/operations/practice-money.md, A first tip saved for later)',
     }
   }
   return {

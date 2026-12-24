@@ -90,6 +90,19 @@ import {
 } from './lib/chain/tabLedger'
 import { tipFieldsValidator } from './lib/chain/tipArgs'
 import { failHoldsOfGift, signedHoldOfGift } from './lib/chain/firstTipHold'
+import {
+  endSavedTip,
+  giftFailedForTip,
+  isWaiting,
+  savedTipsEnabled,
+  type SavedRow,
+} from './lib/chain/savedTip'
+import { settledSavedTip } from './lib/chain/savedReader'
+import {
+  feesKeptForSaved,
+  moneyKeptForSaved,
+  savedShareAllows,
+} from './lib/savedShare'
 import { noteStage } from './lib/firstTipStages'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
@@ -394,12 +407,17 @@ async function amountRefusal(
     amount: bigint
     day: string
     budgets: GrantBudgets
+    /** Kept of the day for saved first tips (`moneyKeptForSaved`). */
+    kept: bigint
   }
 ): Promise<Refusal | null> {
   const { amount, day, budgets } = a
+  // A credit that sends nothing takes nothing of the day.
+  const kept = amount > BigInt(0) ? a.kept : BigInt(0)
   const given = await dayRow(ctx, day)
   if (
-    BigInt(given?.givenStroops ?? '0') + amount > budgets.dailyBudgetStroops ||
+    BigInt(given?.givenStroops ?? '0') + amount + kept >
+      budgets.dailyBudgetStroops ||
     (a.kind === 'gift' &&
       !(await refillBudgetAllows(ctx, day, amount, budgets.dailyBudgetStroops)))
   )
@@ -440,6 +458,8 @@ async function feeRefusal(
     fee: bigint
     day: string
     budget: bigint
+    /** Kept of the day for saved first tips (`feesKeptForSaved`). */
+    kept: bigint
   }
 ): Promise<Refusal | null> {
   if (a.fee <= BigInt(0)) return null
@@ -460,10 +480,12 @@ async function feeRefusal(
       code: 'PRACTICE_TODAY_USED',
       message: "You have had today's practice money. Come back tomorrow.",
     }
+  const fees = await dayFees(ctx, a.day)
   if (
+    fees.committed + a.fee + a.kept > a.budget ||
     !feeBudgetAllows({
       first: a.first,
-      ...(await dayFees(ctx, a.day)),
+      ...fees,
       fee: a.fee,
       budget: a.budget,
     })
@@ -511,6 +533,8 @@ async function tabRefusal(
     counted: Doc<'practiceGrants'>[]
     amount: bigint
     day: string
+    /** Kept of the day for saved first tips (`moneyKeptForSaved`). */
+    kept: bigint
   }
 ): Promise<Refusal | null> {
   const gives = a.amount > BigInt(0)
@@ -536,7 +560,8 @@ async function tabRefusal(
       message: 'Practice money needs a new device key on this phone.',
     }
   const given = gives ? await dayRow(ctx, a.day) : null
-  if (BigInt(given?.givenStroops ?? '0') + a.amount > limits.dailyCap)
+  const kept = gives ? a.kept : BigInt(0)
+  if (BigInt(given?.givenStroops ?? '0') + a.amount + kept > limits.dailyCap)
     return {
       code: 'PRACTICE_BUSY',
       message: "Today's practice money is given out. Come back tomorrow.",
@@ -607,6 +632,17 @@ export async function refillOffer(
     reader: account.readerAddress,
     mine: a.grants,
   })
+  const kept = await moneyKeptForSaved(ctx, {
+    daily: cfg.dailyBudgetStroops,
+    gift: tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct),
+    day,
+    now,
+  })
+  const feesKept = await feesKeptForSaved(ctx, {
+    feeBudget: cfg.dailyFeeBudgetStroops,
+    day,
+    now,
+  })
   const allowed = async (target: RefillTarget | null) =>
     target &&
     !(await tabRefusal(ctx, {
@@ -615,12 +651,14 @@ export async function refillOffer(
       counted,
       amount,
       day,
+      kept,
     })) &&
     !(await amountRefusal(ctx, {
       kind: 'gift',
       counted,
       amount,
       day,
+      kept,
       budgets: cfg,
     })) &&
     !(await feeRefusal(ctx, {
@@ -630,6 +668,7 @@ export async function refillOffer(
       fee: target.key && amount === BigInt(0) ? BigInt(0) : GRANT_FEE_COMMIT,
       day,
       budget: cfg.dailyFeeBudgetStroops,
+      kept: feesKept,
     }))
       ? target
       : null
@@ -899,6 +938,60 @@ export const renewalChallenge = mutation({
   },
 })
 
+/**
+ * The saved first tip this first gift is for (`practice.sendSaved`), checked
+ * again in the mutation that reserves it; null for any other grant. The tip
+ * must still wait, for this reader, device key and session, with no gift
+ * asked for it yet. Another first gift is refused while the reader's tip
+ * waits: one press, one tip, and the gift comes with that one.
+ */
+async function savedTipFor(
+  ctx: MutationCtx,
+  a: {
+    savedTipId?: Id<'savedTips'>
+    kind: 'session' | 'gift' | 'key'
+    userId: Id<'users'>
+    reader: string
+    deployed: boolean
+    devicePublicKey?: string
+    sessionId?: Id<'authSessions'>
+    now: number
+  }
+): Promise<SavedRow | null> {
+  if (a.kind !== 'session') return null
+  if (!savedTipsEnabled()) {
+    if (a.savedTipId)
+      practiceError('PRACTICE_TIP_ENDED', 'The saved tip has ended.')
+    return null
+  }
+  const tip = await settledSavedTip(ctx, a.userId, a.now)
+  if (!a.savedTipId) {
+    if (tip) practiceError('PRACTICE_TIP_SAVED', 'Your first tip is saved.')
+    return null
+  }
+  if (
+    tip?._id !== a.savedTipId ||
+    tip.grantId ||
+    !a.deployed ||
+    tip.reader !== a.reader ||
+    tip.devicePublicKey !== a.devicePublicKey ||
+    tip.sessionId !== a.sessionId
+  )
+    practiceError('PRACTICE_TIP_ENDED', 'The saved tip has ended.')
+  return tip
+}
+
+/** Whether a first gift is for a saved tip that no longer waits for it. */
+async function savedTipOver(
+  ctx: QueryCtx,
+  grant: Doc<'practiceGrants'>,
+  now: number
+): Promise<boolean> {
+  if (!grant.savedTipId) return false
+  const tip = await ctx.db.get(grant.savedTipId)
+  return !tip || !isWaiting(tip, now) || tip.grantId !== grant._id
+}
+
 /** Public read, with no account, local bypass, challenge or counter. */
 export const firstGateAgrees = query({
   args: { gate: firstGate },
@@ -913,6 +1006,12 @@ export const reserve = internalMutation({
     refillFor: v.optional(v.string()),
     retryHoldId: v.optional(v.id('firstTipHolds')),
     requestId: v.optional(v.string()),
+    /**
+     * Only a saved first tip's gift (`practice.sendSaved`): the passkey
+     * approved it when the tip was saved, and the tip's own checks stand in
+     * for the ten-minute session and the connection's proof.
+     */
+    savedTipId: v.optional(v.id('savedTips')),
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** Practice money this grant gives, in US cents (0 for `key`). */
@@ -1021,6 +1120,9 @@ export const reserve = internalMutation({
         'Practice money goes to a passkey account.'
       )
     }
+    // First, whatever became of the account: a reader whose tip is saved is
+    // told so.
+    const saved = await savedTipFor(ctx, { ...args, reader, deployed })
     // Before the deploy, only for an account whose deploy is under way and
     // was written minutes ago, and only while few such grants are held.
     if (!deployed) {
@@ -1075,8 +1177,9 @@ export const reserve = internalMutation({
         'Your practice money was already given.'
       )
     }
-    const credentialId =
-      args.kind === 'session'
+    const credentialId = saved
+      ? saved.credentialId
+      : args.kind === 'session'
         ? await passkeySessionCredential(ctx, {
             userId: args.userId,
             reader,
@@ -1087,7 +1190,7 @@ export const reserve = internalMutation({
         : null
     const today = utcDay(args.now)
     const connection =
-      args.kind === 'session'
+      args.kind === 'session' && !saved
         ? await firstConnection(ctx, {
             gate: args.gate,
             requestId: args.requestId,
@@ -1286,6 +1389,35 @@ export const reserve = internalMutation({
         reader,
         mine,
       })
+      const daily = BigInt(args.dailyBudgetStroops)
+      if (saved) {
+        // The gift backs exactly the amount that was signed, or nothing.
+        if (amount < BigInt(saved.amount))
+          practiceError(
+            'PRACTICE_GIFT_TOO_SMALL',
+            'The gift no longer covers the saved tip.'
+          )
+        if (
+          !(await savedShareAllows(ctx, {
+            daily,
+            feeBudget: BigInt(args.dailyFeeBudgetStroops),
+            gift: amount,
+            day,
+          }))
+        )
+          practiceError(
+            'PRACTICE_BUSY',
+            "Today's share for saved tips is given out."
+          )
+      }
+      const kept = saved
+        ? BigInt(0)
+        : await moneyKeptForSaved(ctx, {
+            daily,
+            gift: tokensFor(args.cents, priceUsd, args.marginPct),
+            day,
+            now: args.now,
+          })
       // `refillOffer` makes the same checks, so a press it offered is
       // refused here only when something changed since.
       const refusal =
@@ -1296,6 +1428,7 @@ export const reserve = internalMutation({
               counted,
               amount,
               day,
+              kept,
             })
           : null) ??
         (await amountRefusal(ctx, {
@@ -1303,8 +1436,9 @@ export const reserve = internalMutation({
           counted,
           amount,
           day,
+          kept,
           budgets: {
-            dailyBudgetStroops: BigInt(args.dailyBudgetStroops),
+            dailyBudgetStroops: daily,
             totalBudgetStroops: BigInt(args.totalBudgetStroops),
             readerDailyStroops: BigInt(args.readerDailyStroops),
             readerTotalStroops: BigInt(args.readerTotalStroops),
@@ -1342,6 +1476,13 @@ export const reserve = internalMutation({
       fee,
       day,
       budget: BigInt(args.dailyFeeBudgetStroops),
+      kept: saved
+        ? BigInt(0)
+        : await feesKeptForSaved(ctx, {
+            feeBudget: BigInt(args.dailyFeeBudgetStroops),
+            day,
+            now: args.now,
+          }),
     })
     if (feeRefused) practiceError(feeRefused.code, feeRefused.message)
     // Only calls that passed every rule above reach the network.
@@ -1357,8 +1498,9 @@ export const reserve = internalMutation({
         )
       }
     }
-    if (amount > BigInt(0)) await addGiven(ctx, day, amount)
-    if (fee > BigInt(0)) await addDayFees(ctx, day, fee, args.kind)
+    if (amount > BigInt(0)) await addGiven(ctx, day, amount, saved !== null)
+    if (fee > BigInt(0))
+      await addDayFees(ctx, day, fee, args.kind, saved !== null)
     // The cents are counted from the first grant, before it is confirmed:
     // a tip taken before its confirmation is recorded is counted as spent
     // against zero cents, so it is refused and the figure never reads more
@@ -1383,6 +1525,7 @@ export const reserve = internalMutation({
         ? { sessionId: args.sessionId }
         : {}),
       ...(keyCredentialId !== null ? { credentialId: keyCredentialId } : {}),
+      ...(saved ? { savedTipId: saved._id } : {}),
       expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
       // With no transaction there is no later event to recover from.
@@ -1392,6 +1535,7 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
+    if (saved) await ctx.db.patch(saved._id, { grantId, updatedAt: args.now })
     if (!sends) await addGrantedCents(ctx, args.userId, args.cents, args.now)
     // Existing requests returned before any budget check. A refusal
     // rolls back this entire reservation, including its fees and windows.
@@ -1452,7 +1596,7 @@ export const claimToSign = internalMutation({
     | {
         ok: false
         why: 'refused'
-        code: 'PRACTICE_NOT_READY' | 'SIGN_IN_AGAIN'
+        code: 'PRACTICE_NOT_READY' | 'SIGN_IN_AGAIN' | 'PRACTICE_TIP_ENDED'
       }
   > => {
     const now = Date.now()
@@ -1478,6 +1622,9 @@ export const claimToSign = internalMutation({
     }
     if (await keyConsentEnded(ctx, row)) {
       return { ok: false, why: 'refused', code: 'SIGN_IN_AGAIN' }
+    }
+    if (await savedTipOver(ctx, row, now)) {
+      return { ok: false, why: 'refused', code: 'PRACTICE_TIP_ENDED' }
     }
     await ctx.db.patch(args.grantId, {
       signClaim: args.claim,
@@ -1552,6 +1699,10 @@ export const markSigned = internalMutation({
     // A stop from another device since the claim: nothing is signed yet.
     if (args.beforeSign && (await keyConsentEnded(ctx, row))) {
       practiceError('SIGN_IN_AGAIN', 'Sign in again with your passkey.')
+    }
+    // The reader took the saved tip back since the claim.
+    if (args.beforeSign && (await savedTipOver(ctx, row, now))) {
+      practiceError('PRACTICE_TIP_ENDED', 'The saved tip has ended.')
     }
     // A send with no upper time bound is a fault: it could land at any
     // time, so its outcome could never be proved. Refused here, before the
@@ -1708,7 +1859,8 @@ async function failGrant(
     return
   }
   // Before the status changes, so a first seeding of the total counts it.
-  await addGiven(ctx, row.day, -BigInt(row.amount))
+  const forSaved = row.savedTipId !== undefined
+  await addGiven(ctx, row.day, -BigInt(row.amount), forSaved)
   // Nothing signed, or not queued by the node (`NotQueued`): no fee can be
   // charged, so the commitment goes back. Any other signed grant closed by
   // force keeps it (a failed transaction pays).
@@ -1719,7 +1871,7 @@ async function failGrant(
     args.noFee ? 'not-queued' : feeBack ? 'unsent' : 'keep'
   )
   if (feeBack && row.feeStroops) {
-    await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind)
+    await addDayFees(ctx, row.day, -BigInt(row.feeStroops), row.kind, forSaved)
   }
   await ctx.db.patch(row._id, {
     // With a hash, the row itself says whether it still holds a fee
@@ -1729,6 +1881,8 @@ async function failGrant(
     error: args.error.slice(0, 200),
     updatedAt: args.now,
   })
+  // Its saved tip still waits: another gift may be asked for it.
+  await giftFailedForTip(ctx, row, args.now)
   // A first gift refused for good can never back the first tip held for
   // its device key: that hold fails now, so the reader is not kept
   // waiting. One the node did not queue may still be asked again, so its
@@ -2196,6 +2350,10 @@ export const closeStuckGrant = internalMutation({
         now,
       })
     }
+    // Whether its gift landed is not known: a saved tip never asks for a
+    // second one, and ends unsent.
+    const savedTip = row.savedTipId ? await ctx.db.get(row.savedTipId) : null
+    if (savedTip) await endSavedTip(ctx, savedTip, 'other', now)
     console.log(
       JSON.stringify({
         code: 'PRACTICE_GRANT_CLOSED_UNKNOWN',
