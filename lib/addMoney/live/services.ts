@@ -100,6 +100,7 @@ import type { LockManagerLike } from '@/lib/browser/crossTabLock'
 import { refusalWords } from '../refusals'
 import {
   NOT_UNLOCKED,
+  NOT_WAITING_ANY_MORE,
   withdrawRefusalWords,
 } from '@/lib/pocket/balanceWithdraw'
 import { within } from '@/lib/pocket/claim'
@@ -121,6 +122,12 @@ type SiteConfig = V2ClientConfig & { tabContractId: string }
  * withdrawal's wait is under way.
  */
 export const WITHDRAW_PENDING = 40
+
+/**
+ * `TabError::NoWithdrawPending`: the Tab contract's refusal of a withdrawal
+ * when none is waiting, as it was finished or a deposit cancelled it.
+ */
+export const NO_WITHDRAW_PENDING = 42
 
 /**
  * A simulation the network would refuse, with the contract's error code when
@@ -1163,6 +1170,20 @@ export function createLiveServices(
             kind: 'refused',
             message: ALREADY_STARTED,
             retry: false,
+          })
+        // A withdrawal that is not waiting any more, and the server's
+        // balance does not show it yet: the same, for its end. `withdraw`
+        // calls only the token, whose own codes all end below this one.
+        if (
+          op.kind === 'withdraw' &&
+          error instanceof SimulationRefused &&
+          error.contractCode === NO_WITHDRAW_PENDING
+        )
+          throw new StepError({
+            kind: 'refused',
+            message: NOT_WAITING_ANY_MORE,
+            retry: false,
+            otherRequest: true,
           })
         throw asStep(
           error,
