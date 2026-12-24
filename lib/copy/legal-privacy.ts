@@ -2,7 +2,7 @@ import { LEGAL_CONTACT_EMAIL, type LegalSection } from '@/lib/copy/legal-shared'
 import { TESTNET_PRACTICE_NOTE } from '@/lib/copy/network-status'
 
 /** The day the text below last changed on the site. */
-export const privacyLastUpdated = 'December 22, 2026'
+export const privacyLastUpdated = 'December 24, 2026'
 
 export const privacySections: LegalSection[] = [
   {
@@ -50,6 +50,7 @@ export const privacySections: LegalSection[] = [
     title: '5. Cookies and session data',
     paragraphs: [
       'We use cookies and similar technologies to keep you signed in, remember preferences, secure the Service and, only if you allow optional product analytics, store a random analytics identifier in your browser. You can control cookies through your browser settings, but disabling them may limit functionality.',
+      'Drafts you write before you sign in are kept in this browser, on this device.',
     ],
   },
   {
@@ -57,6 +58,7 @@ export const privacySections: LegalSection[] = [
     title: '6. Data retention',
     paragraphs: [
       'We retain account and content data for as long as your account is active or as needed to provide the Service. We may retain certain records after account closure where required for legal, security, or backup purposes.',
+      "When you change or remove your profile photo, we delete the old file. A copy can stay for a while in a browser that showed it, in another service's link preview, or in a backup.",
       'Blockchain and decentralized storage data may persist indefinitely outside our control even after we delete copies from our systems.',
     ],
   },
