@@ -2387,7 +2387,9 @@ export const sendSaved = internalAction({
         if (next.do === 'wait') return await wait(next.why)
         if (next.do === 'look') {
           if (looks >= SAVED_LOOKS) return await wait(next.why)
-          if (next.why === 'index' && looks === 0) {
+          // The index is asked for the gift once, whenever that comes.
+          if (next.why === 'index' && !tried.has('index')) {
+            tried.add('index')
             await ctx.scheduler.runAfter(
               0,
               internal.chain.indexer.pollEvents,
