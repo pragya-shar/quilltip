@@ -3853,6 +3853,13 @@ for (const { sheet: which, url, label, confirm } of [
         page.locator('.qt-pocket:visible').getByRole('button', { name: label })
       )
 
+    /** Until the request is with the node that holds it: before that, the
+     * clock would move under a wait the sheet has not begun to time. */
+    const held = (page: Page) =>
+      expect
+        .poll(() => page.evaluate(() => window.__chain.holdRequest))
+        .toBe(false)
+
     /** The sheet, 21 seconds into a request with no answer. */
     async function waitLong(page: Page) {
       await page.clock.install()
@@ -3861,6 +3868,7 @@ for (const { sheet: which, url, label, confirm } of [
       await openIt(page)
       await expect(content(page).getByRole('status')).toHaveText(WAITS)
       await expect(content(page).getByRole('button')).toHaveCount(0)
+      await held(page)
       await page.clock.fastForward(21_000)
       await expect(content(page).getByRole('status')).toHaveText(LONG)
     }
@@ -3871,24 +3879,29 @@ for (const { sheet: which, url, label, confirm } of [
       await waitLong(page)
       const out = content(page).getByRole('button', { name: 'Close' })
       await expect(out).toBeVisible()
-      const at = (await out.boundingBox())!
+      await settled(page)
+      const was = (await out.boundingBox())!
       await page.evaluate(() => window.__chain.answerRequest())
-      await expect(
-        content(page).getByRole('button', { name: confirm })
-      ).toBeVisible()
+      const asks = content(page).getByRole('button', { name: confirm })
+      await expect(asks).toBeVisible()
       await expect(content(page)).not.toContainText(LONG)
-      if (!wide()) {
-        // A press on Close that comes as the review arrives lands on its
-        // own way out, never on the button that asks the wallet.
-        const { x, y } = { x: at.x + at.width / 2, y: at.y + at.height / 2 }
+      // A press on Close that comes as the review arrives never lands on
+      // the button that asks the wallet: they share no point.
+      await settled(page)
+      const now = (await asks.boundingBox())!
+      expect(
+        now.y + now.height <= was.y || was.y + was.height <= now.y,
+        `Close was at ${was.y} to ${was.y + was.height}, ${confirm} is at ${now.y} to ${now.y + now.height}`
+      ).toBe(true)
+      // From the foot of a phone, the review's own way out is there.
+      if (page.viewportSize()!.width < 640)
         expect(
           await page.evaluate(
             ([x, y]) =>
               document.elementFromPoint(x, y)?.closest('button')?.textContent,
-            [x, y] as const
+            [was.x + was.width / 2, was.y + was.height / 2] as const
           )
         ).toBe('Not now')
-      }
       expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
         signed: [],
         sent: [],
@@ -3908,6 +3921,7 @@ for (const { sheet: which, url, label, confirm } of [
       await hold(page)
       await openIt(page)
       await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await held(page)
       // The request of the closed sheet is answered: it is not this one.
       await first.evaluate((answered) => answered())
       await page.clock.fastForward(1_000)
