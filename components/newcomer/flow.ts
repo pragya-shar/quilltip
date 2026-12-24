@@ -1138,7 +1138,15 @@ export function createFlow(deps: Deps) {
         : signInCredential?.user === reader
           ? signInCredential?.credentialId
           : undefined
-    if (reader) firstTipWriter.accountOpened?.(tipId(), reader, credential)
+    // A save opens nothing on the network: a start after a reload has to ask
+    // for the account first.
+    if (reader)
+      firstTipWriter.accountOpened?.(
+        tipId(),
+        reader,
+        credential,
+        run?.mode === 'save' ? true : undefined
+      )
     // `reader`: who this whole run is for, taken once. Every key step and
     // ask of the run acts only for this reader, and the run ends as
     // another account's the moment someone else is signed in here.

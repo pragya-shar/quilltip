@@ -258,6 +258,8 @@ describe('a press while a first gift costs too much', () => {
       articleId: 'a1',
       user: 'reader-1',
       credentialId: 'cred-1',
+      // Nothing is opened on the network: a start from here asks for that.
+      unopened: true,
       amount: { cents: 100 },
     })
     // Nothing was asked for that may still land.
@@ -269,6 +271,27 @@ describe('a press while a first gift costs too much', () => {
       user: 'reader-1',
       saved: { endsAt: ENDS },
     })
+  })
+
+  it('a gift instead: its record says nothing of an account still to be opened', async () => {
+    let answer!: (value: GiftResult) => void
+    const s = setup(
+      {
+        grantGift: vi.fn(
+          () => new Promise<GiftResult>((resolve) => (answer = resolve))
+        ),
+      },
+      GRANT
+    )
+    await pressed(s)
+    expect(s.services.grantGift).toHaveBeenCalledTimes(1)
+    const record = JSON.parse(
+      localStorage.getItem('qt:first-tip:started') ?? 'null'
+    )
+    expect(record).toMatchObject({ user: 'reader-1', credentialId: 'cred-1' })
+    expect(record).not.toHaveProperty('unopened')
+    answer({ ok: true })
+    await settle()
   })
 
   it('says that it is being saved, and later that the reader can go on, never that it is sent', async () => {

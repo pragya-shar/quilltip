@@ -178,6 +178,9 @@ type Started = {
   /** The passkey that made the account, once it opened: a signed-in start
    * from a reloaded page signs in with this passkey only. */
   credentialId?: string
+  /** The press only saved its tip: the network cost too much to open the
+   * account, so a start from a reloaded page asks for that first. */
+  unopened?: true
   about?: FirstTipAbout
   /** The tip as pressed, for a reloaded page that shows it on its way. */
   amount?: IntentAmount
@@ -221,6 +224,7 @@ function readStarted(): Started | null {
       ...(typeof parsed.credentialId === 'string'
         ? { credentialId: parsed.credentialId }
         : {}),
+      ...(parsed.unopened ? { unopened: true as const } : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
       ...(parsed.amount && typeof parsed.amount.cents === 'number'
         ? { amount: parsed.amount }
@@ -286,6 +290,7 @@ let unaskedFrom: {
   at: number | null
   user: string
   credentialId?: string
+  unopened?: true
 } | null = null
 
 /** The record, if it is still this reader's: a record whose known reader is
@@ -354,7 +359,12 @@ function noteStarted(next: FirstTipState) {
 }
 
 /** The account of this tip signed in here: the record is that reader's. */
-function noteReader(id: string, user: string, credentialId?: string) {
+function noteReader(
+  id: string,
+  user: string,
+  credentialId?: string,
+  unopened?: true
+) {
   const started = readStarted()
   if (!started || started.id !== id) return
   const kept = stillReaders(started)
@@ -365,7 +375,12 @@ function noteReader(id: string, user: string, credentialId?: string) {
   paymentsStore.readSession()
   if (reader() !== user) return
   if (kept.user !== null && kept.user !== user) return
-  writeStarted({ ...kept, user, ...(credentialId ? { credentialId } : {}) })
+  writeStarted({
+    ...kept,
+    user,
+    ...(credentialId ? { credentialId } : {}),
+    ...(unopened ? { unopened } : {}),
+  })
 }
 
 /** Quilltip holds this tip's first tip: a reload from now reads it from
@@ -449,7 +464,7 @@ function offerAgain() {
   )
     return
   const { user, credentialId } = againFor
-  unaskedFrom = { at: null, user, credentialId }
+  unaskedFrom = { at: null, user, credentialId, unopened: true }
   giftOnWay(true, null, user, '', GIFT_UNASKED_ATTR)
 }
 
@@ -694,6 +709,7 @@ function sayNotSent(started: Started, now: string | null) {
       at: started.at,
       user: now,
       ...(started.credentialId ? { credentialId: started.credentialId } : {}),
+      ...(started.unopened ? { unopened: true } : {}),
     }
     giftOnWay(
       true,
@@ -1127,24 +1143,30 @@ export const firstTipWriter = {
     noteGrantAsked(id)
   },
   /** The run's account signed in here (its own passkey step or sign-in):
-   * the record is its reader's, with the passkey that made it. */
-  accountOpened(id: string, user: string, credentialId?: string) {
-    noteReader(id, user, credentialId)
+   * the record is its reader's, with the passkey that made it. `unopened`:
+   * the press only saves its tip, so the account may not be open yet. */
+  accountOpened(
+    id: string,
+    user: string,
+    credentialId?: string,
+    unopened?: true
+  ) {
+    noteReader(id, user, credentialId, unopened)
   },
   /** The passkey of the account the bar's signed-in start is for: it signs
-   * in with this one only. `afterSaved`: the account's saved tip ended
-   * unsent, so the account may not be open yet. */
+   * in with this one only. `afterSaved`: the account came with a tip that
+   * was only to be saved, so it may not be open yet. */
   unaskedCredential(): {
     credentialId: string
     user: string
     afterSaved?: true
   } | null {
     if (!unaskedFrom?.credentialId) return null
-    const { at, user, credentialId } = unaskedFrom
+    const { user, credentialId, unopened } = unaskedFrom
     return {
       credentialId,
       user,
-      ...(at === null ? { afterSaved: true as const } : {}),
+      ...(unopened ? { afterSaved: true as const } : {}),
     }
   },
   /** The server's word: this reader's saved first tip ended unsent, and

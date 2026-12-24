@@ -114,6 +114,13 @@ export default function FirstTipView({
     // `onSaid` sets the bar's sentence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [part, endId, phase, lineAt, current])
+  // The server has the tip saved after all: what the note said goes from the
+  // bar's sentence too, which a screen reader can still reach.
+  const savedAfterAll = part === 'note' && !!seen && store.phase === 'saved'
+  useEffect(() => {
+    if (savedAfterAll) onSaid('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedAfterAll])
 
   if (part === 'note') {
     if (!current || current.over) return null

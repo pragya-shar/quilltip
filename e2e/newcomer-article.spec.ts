@@ -2850,6 +2850,48 @@ test('after the passkey the tip is not saved: the sheet says so, and that nothin
   await expect(savedButton(page)).toHaveCount(0)
 })
 
+test('the page goes away after the passkey, before the tip is saved: it says that nothing was sent and offers the start signed in, until the server says the tip is saved', async ({
+  page,
+}, info) => {
+  await pressToSave(page, info.testId, '&saveMs=600000')
+  await expect(bar(page)).toContainText('Saving your tip')
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? 'null'),
+        RECORD
+      )
+    )
+    .toMatchObject({
+      articleId: ARTICLE._id,
+      user: 'u1',
+      credentialId: 'fixture-passkey',
+      unopened: true,
+    })
+  // The same browser, signed in to the account that the passkey made.
+  await openSaved(page, info.testId, {
+    more: '&firstTip=fixture&firstTipMode=save',
+  })
+  const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+  await expect(bar(page)).toContainText('The tip was not sent.')
+  await expect(offer).toBeVisible()
+  await expect(savedButton(page)).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('gone-before-saved.png') })
+  // The start is open when the server says that it has the tip after all.
+  await offer.click()
+  await expect(start(page)).toContainText('This $1 will be saved, not sent.')
+  await expect(
+    start(page).getByRole('button', { name: 'Save this $1', exact: true })
+  ).toBeVisible()
+  await hear(page, saved({ requestId: 'another-press' }))
+  await page.keyboard.press('Escape')
+  await expect(start(page)).toBeHidden()
+  await expect(savedButton(page)).toContainText('Saved, not sent')
+  await expect(offer).toHaveCount(0)
+  await expect(bar(page)).not.toContainText('The tip was not sent.')
+  await page.screenshot({ path: info.outputPath('saved-after-all.png') })
+})
+
 for (const [font, wide] of FONTS)
   test(`the start of a saved tip at 320 by 568 and 200% text in ${font}: every word and every way is whole and in reach`, async ({
     page,

@@ -629,6 +629,73 @@ describe(
       expect(offered()).toBe(true)
     })
 
+    describe('the page reloaded after the passkey, before the tip was saved', () => {
+      const end = () =>
+        document.documentElement.hasAttribute('data-first-tip-end')
+      const reloaded = async () => {
+        const before = await page(null)
+        before.writer.set(opening())
+        writeToken('reader-1|s1')
+        before.writer.accountOpened('press-2', 'reader-1', 'pass-2', true)
+        return page()
+      }
+      const notSent = {
+        phase: 'refused',
+        id: 'press-2',
+        notSent: true,
+        unconfirmed: true,
+      }
+
+      it('says that nothing was sent, and offers the start signed in, for an account that may not be open', async () => {
+        const after = await reloaded()
+        expect(after.store.get()).toMatchObject(notSent)
+        expect(end()).toBe(true)
+        expect(offered()).toBe(true)
+        expect(after.writer.unaskedCredential()).toEqual({
+          credentialId: 'pass-2',
+          user: 'reader-1',
+          afterSaved: true,
+        })
+        // The server has no tip of it, or one that was never signed.
+        after.hearSavedTip(null)
+        expect(after.store.get()).toMatchObject(notSent)
+        expect(offered()).toBe(true)
+        expect(record()).toMatchObject({ id: 'press-2', user: 'reader-1' })
+      })
+
+      it('a tip the server did save takes the place of both, on the next page too', async () => {
+        const after = await reloaded()
+        after.hearSavedTip(null)
+        after.hearSavedTip(answer({ requestId: 'request-9' }))
+        const saved = { phase: 'saved', id: 'request-9', reader: 'reader-1' }
+        expect(after.store.get()).toMatchObject(saved)
+        expect({ marked: marked(), offered: offered(), end: end() }).toEqual({
+          marked: true,
+          offered: false,
+          end: false,
+        })
+        expect(after.writer.unaskedCredential()).toBeNull()
+        const next = await page()
+        expect(next.store.get()).toMatchObject(saved)
+        expect({ offered: offered(), end: end() }).toEqual({
+          offered: false,
+          end: false,
+        })
+        expect(toasts).toEqual([])
+      })
+
+      it('is said to nobody else', async () => {
+        await reloaded()
+        const other = await page('reader-2')
+        expect(other.store.get().phase).toBe('idle')
+        expect({ offered: offered(), end: end() }).toEqual({
+          offered: false,
+          end: false,
+        })
+        expect(record()).toBeNull()
+      })
+    })
+
     it('gives way to practice money another tab asks for, and is there again once that tab lets go', async () => {
       const STARTED = 'qt:first-tip:started'
       const LOCK = 'quilltip:first-tip'
