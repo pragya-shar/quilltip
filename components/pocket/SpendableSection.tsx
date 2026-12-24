@@ -1,5 +1,7 @@
 'use client'
 
+import { useSyncExternalStore } from 'react'
+import { firstTipState } from '@/shell/firstTipState'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
@@ -23,6 +25,7 @@ import { LargeMoney } from './LargeMoney'
 import { OtherDevices } from './OtherDevices'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
+import { SavedTipSection } from './SavedTipSection'
 import {
   BALANCE_END_WITHDRAWAL_LABEL,
   BALANCE_WITHDRAW_LABEL,
@@ -85,6 +88,9 @@ import {
  * figure: one line about adding money, only one that is true for this
  * account (a passkey account cannot be funded from a wallet), and quick
  * tips, which hold the control that turns a device's quick tips off.
+ *
+ * A first tip saved, not sent, with nothing else to tip with: that, and no
+ * figure (`SavedTipSection`).
  */
 export function SpendableSection({
   balance,
@@ -116,6 +122,13 @@ export function SpendableSection({
         <span>{addedDepositWords(source.format.money(added.cents))}</span>
       </p>
     ) : null
+  const firstTip = useSyncExternalStore(
+    firstTipState.subscribe,
+    firstTipState.get,
+    firstTipState.get
+  )
+  if (firstTip.phase === 'saved' && !balance.available?.cents)
+    return <SavedTipSection saved={firstTip} />
   if (quiet)
     return <QuietAdd balance={balance} passkey={passkey} lead={addedLine} />
   // How this account can add money (`addMoneyWay`): a passkey account,

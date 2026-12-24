@@ -118,7 +118,7 @@ export type FirstTipBar = {
   ) => boolean
   /** In the control's place while the account opens, and while the ready
    * tip waits for this bar's balance. */
-  opening: (article: IslandArticle) => ReactNode
+  opening: (article: IslandArticle, noTips: boolean) => ReactNode
   /** The hand-off of a ready tip to the bar's controller (it draws
    * nothing), and the unsent note above the usual button, unless a receipt
    * shows (`peek`). */
@@ -262,16 +262,21 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     // Or an end said on no bar (shell/firstTip.ts): said here, once.
     const root = document.documentElement
     // Or a first tip opening when the page was left (a reload): the store
-    // says what became of it.
-    if (
-      root.hasAttribute('data-figure-held') ||
-      root.hasAttribute('data-first-tip-end') ||
-      startedBefore()
-    )
-      load().then(
-        ([, p]) => setParts(() => p),
-        () => {}
+    // says what became of it. Or one saved, not sent: also when the page
+    // learns of it later (the store's event).
+    const look = () => {
+      if (
+        root.hasAttribute('data-figure-held') ||
+        root.hasAttribute('data-first-tip-end') ||
+        startedBefore()
       )
+        load().then(
+          ([, p]) => setParts(() => p),
+          () => {}
+        )
+    }
+    look()
+    return onWayChanges(look)
   }, [])
   return {
     held,

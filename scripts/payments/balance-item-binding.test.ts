@@ -103,6 +103,37 @@ describe('the bar’s balance item under the session binding', () => {
     reads()
   })
 
+  it('says "Balance", not a zero, while a first tip is saved, and states real money', async () => {
+    const zero = { ...BALANCE, status: 'none' as const, available: money(0) }
+    await itemFor(A, zero)
+    const saved = (on: boolean) =>
+      act(async () =>
+        firstTipWriter.set(
+          on
+            ? {
+                phase: 'saved',
+                id: 'press-1',
+                articleId: 'a1',
+                path: '/tomas/ledger',
+                passage: null,
+                amount: { cents: 100, display: '$1.00', short: '$1' },
+                about: { amount: '$1', writer: 'Tomás Reyes', title: null },
+                endsAt: Date.now() + 86_400_000,
+              }
+            : { phase: 'idle' }
+        )
+      )
+    expect(held().textContent).toMatch(/^\$0\.00/)
+    await saved(true)
+    expect(held().textContent).toBe('Balance')
+    expect(held().getAttribute('aria-label')).toBe('Balance. Open balance')
+    await act(async () => paymentsStore.set({ balance: BALANCE }))
+    expect(held().textContent).toContain('2.54')
+    await act(async () => paymentsStore.set({ balance: zero }))
+    await saved(false)
+    expect(held().textContent).toMatch(/^\$0\.00/)
+  })
+
   it('hides the held link’s figure when the token names someone else', async () => {
     await itemFor(A)
     await act(async () => {

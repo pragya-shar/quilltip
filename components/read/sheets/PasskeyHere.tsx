@@ -9,7 +9,9 @@ import type {
   TipIntent,
   View,
 } from '@/components/newcomer/flow'
+import type { Offer } from '@/components/newcomer/services'
 import { words } from '@/components/newcomer/words'
+import { SAVED_TIP_DAYS, savedWords } from '@/shell/savedTipWords'
 import { useBalanceReading } from '@/shell/balance'
 import type { PendingLine } from '@/lib/walletTip/pending'
 import { WORDS } from '@/lib/walletTip/words'
@@ -269,7 +271,9 @@ export function PasskeyHere({
   const ready = here.status === 'ready' ? here : null
   const tip = ready ? short(ready.intent.amount) : withoutWallet.amountDisplay
   const offer = ready?.flow.offer() ?? null
-  const gift = offer && offer.mode === 'grant' ? short(offer.gift) : null
+  const gift = offer && offer.mode !== 'none' ? short(offer.gift) : null
+  // The network costs too much for a first gift now: the press saves the tip.
+  const saves = offer?.mode === 'save'
   const limit = ready?.flow.firstTipLimit() ?? null
   const stopped = pressed.current ? STOPPED[view.name] : undefined
   if (ready && stopped)
@@ -285,7 +289,7 @@ export function PasskeyHere({
   if (
     ready &&
     (!SHOWN.has(view.name) ||
-      (offer && offer.mode !== 'grant') ||
+      offer?.mode === 'none' ||
       (limit && ready.intent.amount.cents > limit.cents))
   )
     return null
@@ -305,18 +309,23 @@ export function PasskeyHere({
   // Until the offer is read, the sentence's place is held with its usual
   // words, unseen, so nothing moves when it comes.
   const notice =
-    gift && ready
-      ? ready.intent.amount.cents === offer?.gift.cents
-        ? words.noticeAll(gift)
-        : words.notice(gift, tip)
-      : words.notice('$5', tip)
-  const said = note
-    ? noteWords(note)
-    : slow === 'device'
-      ? words.passkeyLook
-      : slow === 'server'
-        ? words.passkeyAnswered
-        : ''
+    gift && saves
+      ? savedWords.notice(tip, gift, (offer as Offer).days ?? SAVED_TIP_DAYS)
+      : gift && ready
+        ? ready.intent.amount.cents === offer?.gift.cents
+          ? words.noticeAll(gift)
+          : words.notice(gift, tip)
+        : words.notice('$5', tip)
+  const said =
+    note === 'cancelled' && saves
+      ? savedWords.cancelled
+      : note
+        ? noteWords(note)
+        : slow === 'device'
+          ? (saves ? savedWords : words).passkeyLook
+          : slow === 'server'
+            ? words.passkeyAnswered
+            : ''
 
   // Signed in by the press, this one or the one before it: no passkey is
   // made here, and none is offered again until that session has gone. Once
@@ -385,7 +394,7 @@ export function PasskeyHere({
           ? words.tryAgain
           : view.name === 'prompting'
             ? words.waitingForPasskey
-            : words.create(tip)}
+            : (saves ? savedWords : words).create(tip)}
       </Button>
       {slow === 'device' && ready ? (
         <Button variant="quiet" block onClick={ready.flow.cancelPrompt}>

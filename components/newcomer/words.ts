@@ -1,11 +1,12 @@
 import { firstTipTitle, goToFirstTipArticle } from '@/shell/firstTipWords'
+import { savedWords } from '@/shell/savedTipWords'
 
 /**
  * Every sentence of a newcomer's first tip, in one place. Amounts come in
  * as the money layer wrote them ("$1", "$5"); nothing here formats money.
  * Each view names testnet once at most.
  */
-import type { GiftRefusal } from './services'
+import type { GiftRefusal, SaveRefusal } from './services'
 import { PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
 import { PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 import { TAB_KEY_PROTECTION } from '@/lib/copy/tab'
@@ -19,6 +20,7 @@ const confirmForTip =
  * account is not open yet. */
 export type Refusal =
   | GiftRefusal
+  | SaveRefusal
   | 'device'
   | 'unanswered'
   | 'not-open'
@@ -271,6 +273,8 @@ export const words = {
       'Dollar amounts are not available right now, so the tip was not sent.',
     elsewhere:
       "This account's practice money is ready on another phone, so the tip was not sent.",
+    // A saved tip's own, in its words (shell/savedTipWords.ts).
+    ...savedWords.refused,
   } satisfies Record<Refusal, string>,
   connectionReset: (at: number) => {
     const reset = new Date(at)

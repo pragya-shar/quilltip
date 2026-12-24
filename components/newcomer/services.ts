@@ -22,15 +22,16 @@ import type { HeldEnd, HeldFirstTip } from './live/heldTip'
  * and makes passkeys anyway. */
 export type PasskeySupport = 'yes' | 'in-app' | 'no'
 
-/** 'grant': the gift registers this browser's key; one prompt. 'none':
- * no first tip with a passkey now; no reason is given, and the sheet asks
- * for no passkey. */
-export type GiftMode = 'grant' | 'none'
+/** 'grant': the gift registers this browser's key; one prompt. 'save': the
+ * network costs too much for a first gift now; the tip can be saved, and is
+ * sent when the network is cheaper. 'none': no first tip with a passkey
+ * now; no reason is given, and the sheet asks for no passkey. */
+export type GiftMode = 'grant' | 'save' | 'none'
 
 export type Money = { cents: number; display: string; short?: string }
 
 /** What a first tip with a passkey gives, as the sheet says it. */
-export type Offer = Pick<Prepared, 'mode' | 'gift' | 'perTip'>
+export type Offer = Pick<Prepared, 'mode' | 'gift' | 'perTip' | 'days'>
 
 export type Prepared = {
   /** Opaque to the sheet: what `createPasskey` needs at the tap. */
@@ -41,6 +42,8 @@ export type Prepared = {
   /** The per-tip limit (the money layer's, from the server). A first tip
    * is at most the smaller of this and the gift. */
   perTip: Money
+  /** 'save' only: how many days a saved tip is kept. */
+  days?: number
   /** Whether this browser can hold a device key that script cannot read
    * (the money layer's own check). 'no': this tip needs a wallet, and the
    * sheet says so before any passkey. Absent means 'yes'. */
@@ -113,6 +116,21 @@ export type GiftRefusal =
   | 'account-in-use'
   /** Practice money could not be checked this time: Try again. */
   | 'retry-later'
+
+/** Why a tip was not saved (`mode: 'save'`). The account and its passkey
+ * are there in each. */
+export type SaveRefusal =
+  /** No tip can be saved now: the queue is full, or the network is cheap
+   * again (the offer is read again). */
+  | 'save-closed'
+  /** Too many saved today, by this account or on this connection. */
+  | 'save-limit'
+  /** This account has a saved tip, from another browser. */
+  | 'already-saved'
+  /** This account had practice money or a tip before. */
+  | 'not-first'
+  /** The article is gone, its text changed, or it takes no tips now. */
+  | 'article'
 
 export type GiftResult =
   /** `prepared`: the first tip, prepared with the granted key, when the
