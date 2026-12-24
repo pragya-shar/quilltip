@@ -193,7 +193,7 @@ afterEach(() => {
 
 describe('a press while a first gift costs too much', () => {
   it('makes one passkey and one account, saves the tip, and asks for no gift', async () => {
-    const opened = vi.spyOn(firstTipWriter, 'accountOpened')
+    const granted = vi.spyOn(firstTipWriter, 'grantAsked')
     const s = await pressed(setup())
     expect(s.calls).toEqual(['createPasskey', 'openAccount', 'save'])
     expect(s.asks[0]).toMatchObject({
@@ -225,10 +225,50 @@ describe('a press while a first gift costs too much', () => {
     expect(s.ui.close).toHaveBeenCalled()
     expect(s.ui.open).not.toHaveBeenCalled()
     // No gift is on its way, so no page may wait for one.
-    expect(opened).not.toHaveBeenCalled()
+    expect(granted).not.toHaveBeenCalled()
     // The next press, here or in another tab, is free.
     expect(s.store.has(LOCK_KEY)).toBe(false)
     expect(s.asks[0]!.signal!.aborted).toBe(true)
+  })
+
+  it('keeps for a reload whose account it opened, from the passkey until the tip is saved', async () => {
+    const record = () =>
+      JSON.parse(localStorage.getItem('qt:first-tip:started') ?? 'null')
+    let open!: () => void
+    const opens = new Promise<void>((resolve) => (open = resolve))
+    let answer!: (value: SaveResult) => void
+    const s = setup({
+      saveFirstTip: vi.fn(
+        () => new Promise<SaveResult>((resolve) => (answer = resolve))
+      ),
+    })
+    const { openAccount } = s.services
+    s.services.openAccount = vi.fn(async (...args) => {
+      await opens
+      return openAccount(...args)
+    })
+    await pressed(s)
+    // Not signed in yet: the record is nobody's.
+    expect(record()).toMatchObject({ articleId: 'a1', user: null })
+    expect(record()).not.toHaveProperty('credentialId')
+    open()
+    await settle()
+    expect(s.services.saveFirstTip).toHaveBeenCalledTimes(1)
+    expect(record()).toMatchObject({
+      articleId: 'a1',
+      user: 'reader-1',
+      credentialId: 'cred-1',
+      amount: { cents: 100 },
+    })
+    // Nothing was asked for that may still land.
+    expect(record()).not.toHaveProperty('askedAt')
+    expect(record()).not.toHaveProperty('saved')
+    answer({ ok: true, endsAt: ENDS })
+    await settle()
+    expect(record()).toMatchObject({
+      user: 'reader-1',
+      saved: { endsAt: ENDS },
+    })
   })
 
   it('says that it is being saved, and later that the reader can go on, never that it is sent', async () => {

@@ -1114,8 +1114,6 @@ export function createFlow(deps: Deps) {
     id: number,
     signal: AbortSignal,
     on: {
-      /** The account is open, signed in here for this reader. */
-      opened?: (user: string, credential: string | undefined) => void
       /** Said when the key step had no answer in time. */
       unanswered: () => Refusal
     }
@@ -1140,7 +1138,7 @@ export function createFlow(deps: Deps) {
         : signInCredential?.user === reader
           ? signInCredential?.credentialId
           : undefined
-    if (reader) on.opened?.(reader, credential)
+    if (reader) firstTipWriter.accountOpened?.(tipId(), reader, credential)
     // `reader`: who this whole run is for, taken once. Every key step and
     // ask of the run acts only for this reader, and the run ends as
     // another account's the moment someone else is signed in here.
@@ -1395,8 +1393,6 @@ export function createFlow(deps: Deps) {
     }
     try {
       const began = await beginRun(id, ended.signal, {
-        opened: (user, credential) =>
-          firstTipWriter.accountOpened?.(tipId(), user, credential),
         unanswered: () => 'unanswered',
       })
       if (!began || id !== runId) return
