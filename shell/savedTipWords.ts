@@ -153,7 +153,8 @@ export const savedWords = {
   drop: 'Drop this tip',
   dropped: 'Your tip was dropped.',
   droppedDetail: 'Nothing was sent.',
-  dropFailed: 'Your tip could not be dropped right now. It is still saved.',
+  // No answer came: whether it was dropped is not known.
+  dropUnknown: 'No answer came, so your tip may still be saved. Try again.',
 
   /** Above "Connect wallet" in the settings. */
   walletDrops: ({ amount, writer }: Named) =>

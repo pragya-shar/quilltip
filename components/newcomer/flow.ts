@@ -1314,6 +1314,7 @@ export function createFlow(deps: Deps) {
         else if (answer.ok === 'over' && answer.ended === 'dropped')
           firstTipWriter.savedEnded({
             id: requestId,
+            reader,
             articleId: tip.articleId,
             about,
             why: savedWords.why(answer.ended),

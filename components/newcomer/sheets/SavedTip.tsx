@@ -1,7 +1,7 @@
 'use client'
 
 import '../newcomer.css'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { firstTipState } from '@/shell/firstTipState'
 import { dropSavedTip } from '@/shell/savedTip'
 import { savedWords } from '@/shell/savedTipWords'
@@ -29,11 +29,18 @@ export default function SavedTipSheet({
     firstTipState.get,
     firstTipState.get
   )
-  const [dropping, setDropping] = useState<'no' | 'asked' | 'failed'>('no')
+  const [dropping, setDropping] = useState<'no' | 'asked' | 'no-answer'>('no')
   const over = saved.phase !== 'saved'
   useEffect(() => {
     if (over) close()
   }, [over, close])
+  // The answer to the press, and the button to press again, in view: at large
+  // text the words would push the button out of the sheet's foot.
+  const note = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (dropping === 'no-answer')
+      note.current?.nextElementSibling?.scrollIntoView({ block: 'nearest' })
+  }, [dropping])
   if (over) return null
   // On another article, or none: the way to its own, while that is there.
   const way = props?.on === saved.articleId ? null : saved.path
@@ -50,9 +57,6 @@ export default function SavedTipSheet({
         {savedWords.tipAgain}
       </p>
       <div className="qt-newcomer__actions">
-        <p className="qt-newcomer__note" role="status">
-          {dropping === 'failed' ? savedWords.dropFailed : ''}
-        </p>
         <Button
           variant="primary"
           size="l"
@@ -64,6 +68,9 @@ export default function SavedTipSheet({
         >
           {way ? words.backTo(saved.about.title) : words.keepReading}
         </Button>
+        <p ref={note} className="qt-newcomer__note" role="status">
+          {dropping === 'no-answer' ? savedWords.dropUnknown : ''}
+        </p>
         <Button
           variant="quiet"
           size="l"
@@ -71,8 +78,8 @@ export default function SavedTipSheet({
           loading={dropping === 'asked'}
           onClick={() => {
             setDropping('asked')
-            void dropSavedTip(saved.id, saved.about).then((end) =>
-              setDropping(end === 'failed' ? end : 'no')
+            void dropSavedTip(saved).then((end) =>
+              setDropping(end === 'over' ? 'no' : end)
             )
           }}
         >

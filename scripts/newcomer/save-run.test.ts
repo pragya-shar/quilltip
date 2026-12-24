@@ -369,6 +369,7 @@ describe('an answer to the ask to save', () => {
       [
         {
           id: s.asks[0]!.tip.requestId,
+          reader: 'reader-1',
           articleId: 'a1',
           about: { amount: '$1', writer: 'Tomás Reyes', title: 'The ledger' },
           why: savedWords.why('dropped'),

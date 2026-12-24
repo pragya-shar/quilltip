@@ -1083,15 +1083,25 @@ export const firstTipWriter = {
     writeStarted(started)
     void restoreHeld(started, started.held, user, !readStarted())
   },
-  /** A saved tip ended unsent: said on this article's bar, whose code may
-   * still have to load; away from an article by the shell's notice now, and
-   * by the next article's bar once, since a notice goes by itself. */
-  savedEnded(end: {
+  /** A saved tip ended unsent: said to its reader only, on this article's
+   * bar, whose code may still have to load; away from an article by the
+   * shell's notice now, and by the next article's bar once, since a notice
+   * goes by itself. */
+  savedEnded({
+    reader: whose,
+    ...end
+  }: {
     id: string
+    reader: string | null
     articleId: string
     about: FirstTipAbout
     why: string
   }) {
+    if (reader() !== whose) {
+      const now = firstTipState.get()
+      if ('id' in now && now.id === end.id) firstTipWriter.set(IDLE)
+      return
+    }
     firstTipWriter.set({ phase: 'refused', notSent: true, ...end })
     if (listening > 0) return
     const bar = document.querySelector('.qt-read__dock')

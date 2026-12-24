@@ -121,9 +121,11 @@ function over(requestId: string) {
   void ask(api.savedTips.seen, requestId)
 }
 
-function saySent(about: FirstTipAbout, sentAt: number | null) {
-  letGo()
-  showToast({ title: savedWords.sent(about, sentAt, Date.now()), tone: 'done' })
+/** The server's word of it. Sent: its practice money came to the key of the
+ * browser that saved it. */
+function take(tip: Tip) {
+  latest = tip
+  if (tip.state === 'sent' && tip.here !== false) giftMark.set(tip.reader)
 }
 
 /** The store follows the server's last word, once no press is under way. */
@@ -156,16 +158,32 @@ function settle() {
     })
     return
   }
-  if (!inSight()) return
+  // The reader's own drop answers their press: it waits for nothing.
+  const dropped = tip.state === 'ended' && tip.reason === 'dropped'
+  if (!inSight() && !dropped) return
   over(tip.requestId)
   const about = aboutOf(tip)
-  if (tip.state === 'sent') return saySent(about, tip.sentAt ?? null)
-  firstTipWriter.savedEnded({
-    id: tip.requestId,
-    articleId: tip.articleId,
-    about,
-    why: savedWords.why(tip.reason ?? undefined),
-  })
+  if (tip.state === 'ended' && !dropped)
+    return firstTipWriter.savedEnded({
+      id: tip.requestId,
+      reader: tip.reader,
+      articleId: tip.articleId,
+      about,
+      why: savedWords.why(tip.reason ?? undefined),
+    })
+  letGo()
+  showToast(
+    dropped
+      ? {
+          title: savedWords.dropped,
+          description: savedWords.droppedDetail,
+          tone: 'info',
+        }
+      : {
+          title: savedWords.sent(about, tip.sentAt ?? null, Date.now()),
+          tone: 'done',
+        }
+  )
 }
 
 let following = false
@@ -179,8 +197,8 @@ export function hearSavedTip(answer: SavedTipAnswer) {
   }
   const again = answer?.state === 'again' ? answer : null
   const tip = answer?.state === 'again' ? null : answer
-  latest = tip
-  if (tip?.state === 'sent' && tip.here !== false) giftMark.set(tip.reader)
+  latest = null
+  if (tip) take(tip)
   if (!following) {
     following = true
     // A press that ends, and a page that comes back into sight. No other
@@ -200,9 +218,13 @@ export function hearSavedTip(answer: SavedTipAnswer) {
       document.addEventListener('visibilitychange', settle)
   }
   if (!tip) {
-    // None any more: said on another page or phone.
+    // None any more: said on another page or phone. Or dropped here, and the
+    // answer to that never came: how it ended is asked once more.
     const now = firstTipState.get()
-    if (now.phase === 'saved' && now.id === known) letGo()
+    if (now.phase === 'saved' && now.id === known) {
+      letGo()
+      if (unanswered?.id === now.id) void dropSavedTip(unanswered)
+    }
   }
   firstTipWriter.startAgain(
     again && { user: again.reader, credentialId: again.credentialId }
@@ -215,38 +237,47 @@ export function hearSavedTip(answer: SavedTipAnswer) {
 export const openSavedTip = (articleId: string | null) =>
   sheetStack.open('saved-tip', { on: articleId })
 
-/** What a press on "Drop this tip" came to. `sent`: Quilltip sent it
- * first, and that is said. */
-export type Dropped = 'dropped' | 'sent' | 'failed'
+type Saved = Extract<FirstTipState, { phase: 'saved' }>
 
-/** The reader drops the saved tip. Said as dropped only on the server's
- * answer. */
-export async function dropSavedTip(
-  requestId: string,
-  about: FirstTipAbout
-): Promise<Dropped> {
-  const answer = (await ask(api.savedTips.drop, requestId)) as
+/** The tip whose drop had no answer: it may have reached the server. */
+let unanswered: Saved | null = null
+
+/**
+ * The reader drops the saved tip. How it ended is the server's answer, said
+ * as its own word of it is: dropped, or sent or ended before the press.
+ * `no-answer`: whether it is still saved is not known.
+ */
+export async function dropSavedTip(tip: Saved): Promise<'over' | 'no-answer'> {
+  const answer = (await ask(api.savedTips.drop, tip.id)) as
     | FunctionReturnType<typeof api.savedTips.drop>
     | null
     | undefined
-  if (answer?.state !== 'sent' && answer?.state !== 'ended') return 'failed'
-  // Its end came by the server's own word meanwhile, and was said.
-  const told = said.has(requestId)
-  if (!told) over(requestId)
-  if (answer.state === 'sent') {
+  // Another reader is here by now: it is not theirs to hear.
+  if (tip.reader !== reader()) return 'over'
+  if (answer?.state !== 'sent' && answer?.state !== 'ended') {
     const now = firstTipState.get()
-    if (now.phase === 'saved' && !now.elsewhere) giftMark.set(now.reader)
-    if (!told) saySent(about, answer.sentAt ?? null)
-    return 'sent'
+    const shown = now.phase === 'saved' && now.id === tip.id
+    const asked = unanswered === tip
+    unanswered = tip
+    // The server has it no more, and nothing was said: asked once more.
+    if (!shown && !asked && !said.has(tip.id)) return dropSavedTip(tip)
+    return 'no-answer'
   }
-  if (told) return 'dropped'
-  letGo()
-  showToast({
-    title: savedWords.dropped,
-    description: savedWords.droppedDetail,
-    tone: 'info',
+  unanswered = null
+  take({
+    ...answer,
+    requestId: tip.id,
+    articleId: tip.articleId,
+    path: tip.path,
+    title: tip.about.title,
+    writer: tip.about.writer,
+    amountCents: tip.amount.cents,
+    endsAt: tip.endsAt,
+    reader: tip.reader,
+    here: !tip.elsewhere,
   })
-  return 'dropped'
+  settle()
+  return 'over'
 }
 
 /** Before a sign-out: what it drops, in the browser that saved it. */
