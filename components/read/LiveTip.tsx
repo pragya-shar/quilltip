@@ -35,6 +35,7 @@ import { usePracticeAsk } from '@/hooks/payments/usePracticeAsk'
 import { devicePressOf, KIND_WAIT_MS } from './practicePress'
 import { earlierWords } from './earlierWords'
 import { useDayLimit } from './dayLimit'
+import { useLineTip } from './lineTip'
 import { heldWays } from './heldWays'
 import { setUpOf } from './setUpWords'
 import { sentWords } from './sentWords'
@@ -234,7 +235,10 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   )
   // One control id per target, kept across a remount of this code (after a
   // throw and Try again), so a tip on its way keeps its phase.
-  const tip = useDayLimit(useTip(target, meta, `read:${targetKey(target)}`))
+  const controlId = `read:${targetKey(target)}`
+  const tip = useDayLimit(
+    useLineTip(useTip(target, meta, controlId), controlId, article.id)
+  )
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
   // The reader's tips on this article: an optional read. Not known (not
