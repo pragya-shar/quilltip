@@ -496,7 +496,7 @@ export const sign = mutation({
       if (row.status === 'sent' ? !verifies() : row.signature !== signature)
         savedError('SAVED_TIP_SIGNED', 'This tip is already signed.')
       return row.status === 'sent'
-        ? { status: 'sent', sentAt: row.sentAt ?? row.updatedAt }
+        ? toldOutcome(ctx, row)
         : { status: 'saved', endsAt: row.expiresAt, now }
     }
     requireOn()
@@ -618,13 +618,10 @@ export const mine = query({
       return startsAgain(ctx, userId, rows, now)
     let state: 'saved' | 'sent' | 'ended' = 'saved'
     let reason: SavedEndReason | null = null
-    if (row.status === 'ended') {
-      state = 'ended'
-      reason = row.reason ?? 'other'
-    } else if (row.status === 'sent') {
-      // Sent, and closed unpaid since: not told as sent any more.
-      state = (await holdReceiptState(ctx, row)) === 'failed' ? 'ended' : 'sent'
-      if (state === 'ended') reason = 'other'
+    if (row.status !== 'saved') {
+      const how = await toldOutcome(ctx, row)
+      state = how.status
+      reason = how.status === 'ended' ? how.reason : null
     } else {
       const ended = await readerEnded(ctx, row, now)
       // A changed account is told once the full check has written it.
@@ -672,6 +669,15 @@ function outcomeOf(row: SavedRow): Outcome {
     : { status: 'ended', reason: row.reason ?? 'other' }
 }
 
+/** The same as the reader is told it: a tip that was sent and closed unpaid
+ * since is not told as sent any more. */
+async function toldOutcome(ctx: QueryCtx, row: SavedRow): Promise<Outcome> {
+  return row.status === 'sent' &&
+    (await holdReceiptState(ctx, row)) === 'failed'
+    ? { status: 'ended', reason: 'other' }
+    : outcomeOf(row)
+}
+
 export type Dropped =
   | { state: 'ended'; reason: SavedEndReason }
   | { state: 'sent'; sentAt: number }
@@ -691,7 +697,7 @@ export const drop = mutation({
     const row = (await ctx.db.get(tip._id))!
     if (row.reason === 'dropped' && row.seenAt === undefined)
       await ctx.db.patch(row._id, { seenAt: now })
-    const how = outcomeOf(row)
+    const how = await toldOutcome(ctx, row)
     return how.status === 'sent'
       ? { state: 'sent', sentAt: how.sentAt }
       : { state: 'ended', reason: how.reason }

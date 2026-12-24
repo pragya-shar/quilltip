@@ -177,6 +177,19 @@ async function main(argv: string[]) {
       ],
       { env }
     )
+    // A newcomer's saved first tip: signed at a high price, sent later by the
+    // queue and paid out (convex-test, edge runtime).
+    run(
+      'bun',
+      [
+        'x',
+        'vitest',
+        'run',
+        '--config',
+        'scripts/integration/saved-tip.config.mts',
+      ],
+      { env }
+    )
   } finally {
     if (argv.includes('--stop'))
       spawnSync('docker', ['rm', '-f', CONTAINER], { stdio: 'inherit' })
