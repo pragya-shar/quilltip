@@ -84,9 +84,7 @@ export async function refreshRegistry(
       )
   }
   registry.entries = registry.entries.filter(
-    (e) =>
-      e.kind !== 'code' ||
-      (running[e.owner as ContractName] ?? e.wasmHash) === e.wasmHash
+    (e) => e.kind !== 'code' || running[e.owner as ContractName] === e.wasmHash
   )
   mergeEntries(registry, deploymentEntries(o.state, running))
 
@@ -325,12 +323,11 @@ export async function extendFee(
     )
     .setTimeout(60)
     .build()
-  const { minResourceFee } = await rpc<{ minResourceFee?: string }>(
-    o.net,
-    'simulateTransaction',
-    { transaction: tx.toXDR() }
-  )
-  if (!/^\d+$/.test(minResourceFee ?? ''))
+  const { error, minResourceFee } = await rpc<{
+    error?: string
+    minResourceFee?: string
+  }>(o.net, 'simulateTransaction', { transaction: tx.toXDR() })
+  if (error || !/^\d+$/.test(minResourceFee ?? ''))
     throw new Error(
       `The network did not simulate: extend ${plan.label}. Nothing was sent.`
     )

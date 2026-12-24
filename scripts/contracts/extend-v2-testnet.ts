@@ -159,13 +159,19 @@ export async function main(
   for (const plan of plans) {
     const fee = await extendFee(o, plan, ledgers)
     cost += fee + BigInt(BASE_FEE)
-    // The CLI signs this fee instead of one it simulates later.
-    plan.args.push('--resource-fee', String(fee))
+    // The CLI signs these two fees, not one it simulates later or finds in
+    // its settings, so `cost` is the most the run can be charged.
+    plan.args.push(
+      '--resource-fee',
+      String(fee),
+      '--inclusion-fee',
+      String(BASE_FEE)
+    )
     o.log(`cost now: ${xlm(fee + BigInt(BASE_FEE))} XLM, extend ${plan.label}`)
   }
   o.log(`cost now: ${xlm(cost)} XLM in all`)
   printPlan(o, plans)
-  if (maxXlm !== null && Number(cost) > Math.round(maxXlm * 1e7))
+  if (maxXlm !== null && cost > BigInt(Math.round(maxXlm * 1e7)))
     throw new Error(
       `The run costs ${xlm(cost)} XLM, over --max-xlm ${maxXlm}. Nothing was sent.`
     )

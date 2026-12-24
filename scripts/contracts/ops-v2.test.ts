@@ -562,8 +562,13 @@ describe('dry run and submit', () => {
     expect(hashes()).toEqual(now)
   }, 15_000)
 
-  it('extend: a contract without an instance has no code to extend, and the report says so', async () => {
+  it('extend: a contract without an instance has no code to extend, also after a run that tracked it', async () => {
     const base = network1000(1100)
+    stubRpc(base)
+    await extend.main(argv(), LOCAL_ENV)
+    expect(logged()).toContain(WASM.tab)
+    vi.mocked(console.log).mockClear()
+    // The instance is gone. The code itself is still on the network.
     const tab = instanceEntry('tab', CONTRACT_IDS.tab).ledgerKey
     stubRpc((method, params) => {
       const answer = base(method, params) as { entries?: { key: string }[] }
@@ -624,8 +629,14 @@ describe('dry run and submit', () => {
 
     expect(await extend.main(sending('0.70007'), LOCAL_ENV)).toBe(0)
     expect(submit).toHaveBeenCalledTimes(7)
+    // Both fees are given, so no setting of the CLI can raise what it signs.
     for (const call of submit.mock.calls)
-      expect(call[1].slice(-2)).toEqual(['--resource-fee', FEE])
+      expect(call[1].slice(-4)).toEqual([
+        '--resource-fee',
+        FEE,
+        '--inclusion-fee',
+        '100',
+      ])
   }, 15_000)
 
   it('extend: a dry run shows the cost, and a refused simulation sends nothing', async () => {
@@ -635,14 +646,17 @@ describe('dry run and submit', () => {
     expect(await extend.main(argv(), LOCAL_ENV)).toBe(0)
     expect(logged()).toContain('cost now: 0.7000700 XLM in all')
 
+    let answer: object
     stubRpc((method, params) =>
-      method === 'simulateTransaction'
-        ? { latestLedger: 1000, error: 'refused' }
-        : base(method, params)
+      method === 'simulateTransaction' ? answer : base(method, params)
     )
-    await expect(extend.main(sending(), LOCAL_ENV)).rejects.toThrow(
-      'did not simulate'
-    )
+    for (answer of [
+      { latestLedger: 1000 },
+      { latestLedger: 1000, error: 'refused', minResourceFee: '0' },
+    ])
+      await expect(extend.main(sending(), LOCAL_ENV)).rejects.toThrow(
+        'did not simulate'
+      )
     expect(submit).not.toHaveBeenCalled()
   }, 15_000)
 

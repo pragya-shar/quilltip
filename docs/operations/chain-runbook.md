@@ -88,7 +88,10 @@ extension by hand,** with a cost limit, after reading the report and its cost:
 ```bash
 # Twice a week: report, plan and cost now
 bun run contracts:extend-v2 --set v3 --keys-dir <dir>
-# Before Core's or Tab's code and instance have fewer than 30 days left
+# Before Core's or Tab's code and instance have fewer than 30 days left:
+# first the cost now, then the same with a limit
+bun run contracts:extend-v2 --set v3 --keys-dir <dir> --threshold-days 60 \
+  --only core-code,core-instance,tab-code,tab-instance
 bun run contracts:extend-v2 --set v3 --keys-dir <dir> --threshold-days 60 \
   --only core-code,core-instance,tab-code,tab-instance --max-xlm <n> --submit
 # Within 3 days of a deployment, redeploy or role change: every due entry
@@ -102,6 +105,8 @@ bun run contracts:extend-v2 --set v3 --keys-dir <dir> --max-xlm <n> --submit
 - **The cost follows the rent price**, which rises steeply when the network's
   live contract state passes its target size. The same run can cost more than
   ten times as much a few days later.
+- Without `--all`, a run covers only entries under `--threshold-days`, 30 by
+  default. With more days left it prints `nothing to extend` and no cost.
 - `--max-xlm` is needed with `--submit` and holds for one run, all its
   transactions together. Over it, nothing is sent. Each transaction carries its
   simulated fee as the most it can cost. If the price rises in between, that
@@ -146,8 +151,8 @@ Prepared app transactions restore the entries they read on their own. Use the
 restore tool for entries that nothing touches, or for large footprints:
 
 ```bash
-bun run contracts:restore-v2 --set integration --keys-dir <dir>            # list archived entries
-bun run contracts:restore-v2 --set integration --keys-dir <dir> --submit   # restore and extend them
+bun run contracts:restore-v2 --set v3 --keys-dir <dir>            # list archived entries
+bun run contracts:restore-v2 --set v3 --keys-dir <dir> --submit   # restore and extend them
 ```
 
 It restores only entries the report shows as `archived`, and extends them to
@@ -406,7 +411,7 @@ hash. The call has run by then: read the state before you run it again.
 | Indexer status and flagged tips      | Daily                                                                                | `/ops/chain`: status, tabs under "Waiting for a reconciliation" and records under "Tab activity not accepted here"                                                          |
 | Settler runs, balance and lag alerts | Daily, and on every `TAB_SETTLER_*` log line                                         | `/ops/chain` "Last settler run" under 30 minutes ([settler not running](#settler-not-running)); fund the settler from Friendbot below 50 XLM                                |
 | Tab reconciliation                   | Daily                                                                                | A dry run for each tab listed ([stale settlement reserves](#stale-settlement-reserves))                                                                                     |
-| Roles report                         | Weekly, and after any role change                                                    | `bun run contracts:roles-v2 --set live --keys-dir <dir>`                                                                                                                    |
+| Roles report                         | Weekly, and after any role change                                                    | `bun run contracts:roles-v2 --set v3 --keys-dir <dir>`                                                                                                                      |
 | Live deployment snapshot             | Weekly, and before a risky data change                                               | `convex export --include-file-storage`, or the dashboard export with file storage included ([what it holds, and how to bring it back](../DEPLOYMENT.md#restore-a-snapshot)) |
 | Testnet reset check                  | After every announced testnet reset                                                  | [Testnet reset](#testnet-reset)                                                                                                                                             |
 | Writers' lifetime totals             | After an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row      | `scripts/live-read.ts run earningsTotalsBackfill:progress`                                                                                                                  |
