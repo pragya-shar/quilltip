@@ -404,7 +404,7 @@ still say `grant` when the grant then refuses. The sheet's words for each:
 While the fee for a new account or a first gift is over its cap, no first tip
 can be sent. With `FIRST_TIP_SAVED_ENABLED=true` (off by default) a newcomer
 can save one instead (`convex/savedTips.ts`). They make a passkey and sign one
-tip of $1. Quilltip keeps the signed tip for at most 7 days. When the fee is
+tip of up to $1. Quilltip keeps the signed tip for at most 7 days. When the fee is
 within its cap again, Quilltip makes the account, gives the first gift and
 accepts the tip. A saved tip is not a tip: it is in no count, no total and no
 writer's screen before it is accepted.
@@ -449,6 +449,16 @@ reader is told the reason once:
 
 A passkey used again in the same browser, while still signed in, moves the tip
 to the new session. A sign-in on another device takes nothing away.
+
+**After an end.** A reader whose saved tip was not sent, and who never had
+practice money or a tip, is offered the first tip again on every page, for as
+long as the offer is `grant` or `save` (`savedTips.mine` answers `again`). If
+the account's own deploy was refused for its fee, the page asks for the deploy
+again (`passkeyAccountStore.retryMyAccount`) before it asks for the gift.
+
+**If the price of XLM falls.** A gift is worth the same in dollars, so it takes
+more XLM. A gift that is larger than one reader's daily limit is not started:
+the tip waits, and ends after its 7 days if the limit still does not fit.
 
 **What it may use.** No budget and no cap is raised
 (`convex/lib/savedShare.ts`):

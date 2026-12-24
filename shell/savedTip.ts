@@ -44,6 +44,14 @@ export type SavedTipAnswer = {
   here?: boolean
 } | null
 
+/** No tip is saved any more, none was sent, and this reader can still have a
+ * first tip, started with the account's own passkey. */
+export type StartsAgain = {
+  state: 'again'
+  reader: string
+  credentialId: string
+}
+
 type Tip = NonNullable<SavedTipAnswer>
 
 /** How long a call about a saved tip gets. */
@@ -162,7 +170,8 @@ function settle() {
 let following = false
 
 /** The server's word of this reader's saved tip, each time it changes. */
-export function hearSavedTip(answer: SavedTipAnswer) {
+export function hearSavedTip(word: SavedTipAnswer | StartsAgain) {
+  const answer = word?.state === 'again' ? null : word
   // Never another reader's tip (a sign-in in another tab).
   if (answer && answer.reader !== reader()) {
     latest = null

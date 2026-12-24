@@ -63,40 +63,48 @@ const net = vi.hoisted(() => ({
 vi.mock('../../convex/passkeyDeploy', async (importOriginal) => {
   const m = (await importOriginal()) as Record<string, unknown>
   const { internal } = await import('../../convex/_generated/api')
+  const { internalAction } = await import('../../convex/_generated/server')
+  const { v } = await import('convex/values')
+  const deployAccount = async (
+    ctx: { runMutation: (f: unknown, a: unknown) => Promise<unknown> },
+    rowId: string
+  ) => {
+    net.deployTries += 1
+    const target = (await ctx.runMutation(
+      internal.passkeyAccountStore.claimDeploy,
+      { rowId }
+    )) as { contractId: string; attempts: number } | null
+    if (!target) return
+    const over = net.deployFee > 1_500_000
+    if (!over) {
+      net.accounts.push(target.contractId)
+      net.onDeployed?.()
+    }
+    await ctx.runMutation(internal.passkeyAccountStore.finishDeploy, {
+      rowId,
+      contractId: target.contractId,
+      attempt: target.attempts,
+      outcome: over
+        ? { kind: 'failed', error: 'SPONSOR_FEE_OVER_CAP', retry: true }
+        : {
+            kind: 'deployed',
+            txHash: 'de'.repeat(32),
+            ledger: 7_000_000,
+            birthWasmHash: '22'.repeat(32),
+            birthConstructorArgsHash: '33'.repeat(32),
+          },
+      salt: '11'.repeat(32),
+      deployer: null,
+    })
+  }
   return {
     ...m,
-    deployAccount: async (
-      ctx: { runMutation: (f: unknown, a: unknown) => Promise<unknown> },
-      rowId: string
-    ) => {
-      net.deployTries += 1
-      const target = (await ctx.runMutation(
-        internal.passkeyAccountStore.claimDeploy,
-        { rowId }
-      )) as { contractId: string; attempts: number } | null
-      if (!target) return
-      const over = net.deployFee > 1_500_000
-      if (!over) {
-        net.accounts.push(target.contractId)
-        net.onDeployed?.()
-      }
-      await ctx.runMutation(internal.passkeyAccountStore.finishDeploy, {
-        rowId,
-        contractId: target.contractId,
-        attempt: target.attempts,
-        outcome: over
-          ? { kind: 'failed', error: 'SPONSOR_FEE_OVER_CAP', retry: true }
-          : {
-              kind: 'deployed',
-              txHash: 'de'.repeat(32),
-              ledger: 7_000_000,
-              birthWasmHash: '22'.repeat(32),
-              birthConstructorArgsHash: '33'.repeat(32),
-            },
-        salt: '11'.repeat(32),
-        deployer: null,
-      })
-    },
+    deployAccount,
+    // The scheduled run of it: a retry the reader asked for.
+    deploy: internalAction({
+      args: { rowId: v.id('passkeyCredentials') },
+      handler: async (ctx, { rowId }) => deployAccount(ctx as never, rowId),
+    }),
   }
 })
 
@@ -297,6 +305,17 @@ import {
   voucherPayloadBytes,
 } from '../../convex/lib/chain/voucher'
 import { signEd25519 } from '../../lib/stellar/v2/tab/encoding'
+import {
+  createLocalLedger,
+  createSessionKeyStore,
+  signTabTip,
+} from '../../lib/stellar/v2/tab'
+import { articleId, articleRef } from '../../lib/stellar/v2/ids'
+import {
+  saveFirstTip,
+  type SavedTipDeps,
+} from '../../components/newcomer/live/savedTip'
+import { freshDb } from '../tab/helpers'
 import {
   ACCEPTOR_PUBLIC,
   EPOCH,
@@ -668,6 +687,12 @@ const rowOf = (w: World, requestId: string) =>
 
 const mine = (w: World, r: Reader, sessionId = r.sessionId) =>
   as(w, r, sessionId).query(api.savedTips.mine, {})
+/** What `mine` says once a tip ended unsent and the reader knows. */
+const again = (r: Reader) => ({
+  state: 'again',
+  reader: r.id,
+  credentialId: `cred-${r.seed[0]! - 100}`,
+})
 const offerFor = (w: World, r?: Reader) =>
   (r ? as(w, r) : w.t).query(api.practiceOffer.offer, {})
 
@@ -899,13 +924,17 @@ describe('saving and signing', () => {
       seq: 1,
       cumulativeBefore: '0',
       leafHashes: [],
-      lifeMs: UNSIGNED_LIFE_MS,
+      reason: null,
+      signed: false,
       days: 7,
       existing: false,
       readerAddress: r.address,
       writer: WRITER,
     })
     expect(BigInt(s.amount)).toBe(centsToStroops(100, PRICE))
+    expect(Math.abs(s.endsAt - Date.now() - UNSIGNED_LIFE_MS)).toBeLessThan(
+      1_000
+    )
     const answer = await sign(w, r, s)
     if (answer.status !== 'saved') throw new Error(answer.status)
     expect(answer.endsAt - answer.now).toBe(SAVED_LIFE_MS)
@@ -1028,15 +1057,50 @@ describe('saving and signing', () => {
     expect((await rowOf(w, s.requestId)).status).toBe('unsigned')
   })
 
-  it('only $1, only a protected key, only a passkey account', async () => {
+  it('any whole number of cents up to $1, and exactly that is sent', async () => {
     const { w, r } = await highWorld()
-    expect(await errorCode(save(w, r, { cents: 200 }))).toBe('SAVED_TIP_AMOUNT')
+    for (const cents of [0, -100, 101, 200, 25.5])
+      expect(await errorCode(save(w, r, { cents }))).toBe('SAVED_TIP_AMOUNT')
+    const s = await saved(w, r, { cents: 25 })
+    expect(BigInt(s.amount)).toBe(centsToStroops(25, PRICE))
+    expect(await mine(w, r)).toMatchObject({ state: 'saved', amountCents: 25 })
+    await feesLow(w)
+    await pass(w)
+    const rows = await all(w)
+    expect(rows.receipts).toMatchObject([{ amount: s.amount }])
+    expect(rows.tips).toMatchObject([{ amountCents: 25 }])
+    expect(rows.cents).toMatchObject([{ grantedCents: 500, spentCents: 25 }])
+  })
+
+  it('never less than the least the Tab takes', async () => {
+    const { w, r } = await highWorld()
+    await w.t.run(async (ctx) => {
+      const config = (await ctx.db.query('chainConfig').first())!
+      await ctx.db.patch(config._id, {
+        minTip: (centsToStroops(25, PRICE) + BigInt(1)).toString(),
+      })
+    })
+    expect(await errorCode(save(w, r, { cents: 25 }))).toBe('TAB_BELOW_MINIMUM')
+    expect((await save(w, r, { cents: 26 })).status).toBe('unsigned')
+  })
+
+  it('only a protected key, only a passkey account, and none with a wallet', async () => {
+    const { w, r } = await highWorld()
     expect(await errorCode(save(w, r, { extractable: true }))).toBe(
       'TAB_KEY_UNPROTECTED'
     )
     expect(await errorCode(save(w, r, { device: '00'.repeat(32) }))).toBe(
       'SAVED_TIP_INVALID'
     )
+    const linked = await newcomer(w)
+    await w.t.run((ctx) =>
+      ctx.db.patch(linked.id, {
+        stellarAddress: OTHER_WRITER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    )
+    expect(await errorCode(save(w, linked))).toBe('PRACTICE_NOT_PASSKEY')
     await w.t.run(async (ctx) => {
       await ctx.db.insert('authAccounts', {
         userId: r.id,
@@ -1516,12 +1580,20 @@ describe('what ends a saved tip unsent', () => {
       const reader =
         reason === 'signed-out' ? await otherSession(w, r) : r.sessionId
       // Who dropped it was told by the answer: no page says it again.
-      if (reason === 'dropped') return expect(await mine(w, r)).toBeNull()
-      expect(await mine(w, r, reader)).toMatchObject({ state: 'ended', reason })
-      await as(w, r, reader).mutation(api.savedTips.seen, {
-        requestId: s.requestId,
-      })
-      expect(await mine(w, r, reader)).toBeNull()
+      if (reason !== 'dropped') {
+        expect(await mine(w, r, reader)).toMatchObject({
+          state: 'ended',
+          reason,
+        })
+        await as(w, r, reader).mutation(api.savedTips.seen, {
+          requestId: s.requestId,
+        })
+      }
+      // From then on their first tip can start again, unless the account may
+      // have none, or the switch is off.
+      expect(await mine(w, r, reader)).toEqual(
+        reason === 'account' || reason === 'other' ? null : again(r)
+      )
     }
   )
 
@@ -1775,7 +1847,9 @@ describe('taking it back while it is being sent', () => {
     expect(sentGifts).toHaveLength(1)
     expect([rows.tips, rows.receipts]).toEqual([[], []])
     expect(rows.cents).toMatchObject([{ grantedCents: 500, spentCents: 0 }])
-    // Their next tip is their first one, chosen by them.
+    // The money is there: no start is offered, their next tip is their first
+    // one, chosen by them.
+    expect(await mine(w, r)).toBeNull()
     const prepared = await as(w, r).mutation(api.tabs.prepareTip, {
       requestId: 'own-choice',
       articleId: w.otherArticleId,
@@ -1854,6 +1928,308 @@ describe('taking it back while it is being sent', () => {
       )
     ).toBe('PRACTICE_TIP_SAVED')
     expect(sentGifts).toEqual([])
+  })
+})
+
+describe('the start, offered again after a tip that was not sent', () => {
+  const drop = (w: World, r: Reader, s: TipToSave) =>
+    as(w, r).mutation(api.savedTips.drop, { requestId: s.requestId })
+
+  it('while the offer for this reader is one, whichever it is, and as it changes', async () => {
+    const { w, r } = await highWorld()
+    // Nothing was saved yet: nothing to start again.
+    expect(await mine(w, r)).toBeNull()
+    const s = await saved(w, r)
+    await drop(w, r, s)
+    expect((await offerFor(w, r)).mode).toBe('save')
+    expect(await mine(w, r)).toEqual(again(r))
+    // On another browser of theirs too, and to nobody else.
+    expect(await mine(w, r, await otherSession(w, r))).toEqual(again(r))
+    expect(await mine(w, await newcomer(w))).toBeNull()
+    await feesLow(w)
+    expect((await offerFor(w, r)).mode).toBe('grant')
+    expect(await mine(w, r)).toEqual(again(r))
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', '')
+    expect((await offerFor(w, r)).mode).toBe('none')
+    expect(await mine(w, r)).toBeNull()
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
+    expect(await mine(w, r)).toEqual(again(r))
+    vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+    expect((await offerFor(w, r)).mode).toBe('grant')
+    expect(await mine(w, r)).toBeNull()
+  })
+
+  it('not while another tip is being signed, waits or was sent', async () => {
+    const { w, r } = await highWorld()
+    await drop(w, r, await saved(w, r))
+    const next = await save(w, r)
+    expect(await mine(w, r)).toBeNull()
+    await sign(w, r, next)
+    expect(await mine(w, r)).toMatchObject({
+      state: 'saved',
+      requestId: next.requestId,
+    })
+    await feesLow(w)
+    await pass(w)
+    await as(w, r).mutation(api.savedTips.seen, { requestId: next.requestId })
+    expect(await mine(w, r)).toBeNull()
+  })
+
+  it('for a tip that was never signed, once its minutes are over', async () => {
+    const { w, r } = await highWorld()
+    await save(w, r)
+    expect(await mine(w, r)).toBeNull()
+    vi.advanceTimersByTime(UNSIGNED_LIFE_MS)
+    await checks(w)
+    expect(await mine(w, r)).toEqual(again(r))
+  })
+
+  it('not from the moment a gift is reserved until it is known to have failed', async () => {
+    const { w, r } = await highWorld()
+    await drop(w, r, await saved(w, r))
+    const grant = await w.t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: r.id,
+        reader: r.address,
+        kind: 'session',
+        amount: GIFT.toString(),
+        cents: 500,
+        devicePublicKey: r.device,
+        expectedEvent: 'session_granted',
+        day: '2026-12-01',
+        status: 'pending',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    for (const [status, expected] of [
+      ['pending', null],
+      ['sent', null],
+      ['failed', again(r)],
+    ] as const) {
+      await w.t.run((ctx) => ctx.db.patch(grant, { status }))
+      expect(await mine(w, r)).toEqual(expected)
+    }
+  })
+
+  it('never for an account that has practice money, a tip or a wallet', async () => {
+    const { w, r } = await highWorld()
+    await drop(w, r, await saved(w, r))
+    expect(await mine(w, r)).toEqual(again(r))
+    const row = () =>
+      w.t.run(
+        async (ctx) =>
+          (await ctx.db.query('passkeyCredentials').collect()).find(
+            (x) => x.userId === r.id
+          )!
+      )
+    const { account, _id } = await row()
+    await w.t.run((ctx) =>
+      ctx.db.patch(_id, { account: { ...account!, stage: 'conflict' } })
+    )
+    expect(await mine(w, r)).toBeNull()
+    await w.t.run((ctx) => ctx.db.patch(_id, { account }))
+    expect(await mine(w, r)).toEqual(again(r))
+    // An account the Tab knows already.
+    const tab = await w.t.run((ctx) =>
+      ctx.db.insert('tabAccounts', {
+        userId: r.id,
+        readerAddress: r.address,
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabContractId: TAB,
+        status: 'OPEN',
+        confirmedBalance: '0',
+        outstanding: '0',
+        acceptedToday: '0',
+        acceptedDay: new Date(Date.now()).toISOString().slice(0, 10),
+        settledSinceBalance: [],
+        pendingKeys: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    expect(await mine(w, r)).toBeNull()
+    await w.t.run((ctx) => ctx.db.delete(tab))
+    expect(await mine(w, r)).toEqual(again(r))
+    await w.t.run((ctx) =>
+      ctx.db.patch(r.id, {
+        stellarAddress: OTHER_WRITER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    )
+    expect(await mine(w, r)).toBeNull()
+  })
+})
+
+describe('the page’s own part, against these functions', () => {
+  /** Runs `work` while the test's clock goes on: the browser's store and its
+   * key answer on timers. */
+  async function during<V>(work: Promise<V>): Promise<V> {
+    let over = false
+    const end = work.finally(() => {
+      over = true
+    })
+    end.catch(() => {})
+    while (!over) await moment()
+    return end
+  }
+
+  /** A browser of this reader with its own store and key. */
+  async function browser(w: World, r: Reader) {
+    // The build this browser runs.
+    vi.stubEnv('NEXT_PUBLIC_NETWORK_PASSPHRASE', PASSPHRASE)
+    const db = freshDb()
+    const keys = createSessionKeyStore(db)
+    const ledger = createLocalLedger(db)
+    const scope = { tabContractId: TAB, readerAddress: r.address }
+    const key = await during(keys.generate(scope))
+    await w.t.run(async (ctx) => {
+      const row = (await ctx.db.query('chainArticles').first())!
+      await ctx.db.patch(row._id, {
+        articleKey: bytesToHex(articleId(WRITER, articleRef(w.articleId))),
+      })
+    })
+    const calls: string[] = []
+    const tip = {
+      requestId: nextPress(),
+      articleId: w.articleId as string,
+      amountCents: 100,
+      highlight: HIGHLIGHT,
+    }
+    const deps: SavedTipDeps = {
+      save: ({ tip: asked, ...args }) => {
+        calls.push('save')
+        return as(w, r).mutation(api.savedTips.save, {
+          ...args,
+          ...asked,
+          articleId: asked.articleId as Id<'articles'>,
+        })
+      },
+      sign: (args) => {
+        calls.push('sign')
+        return as(w, r).mutation(api.savedTips.sign, args)
+      },
+      drop: (args) => {
+        calls.push('drop')
+        return as(w, r).mutation(api.savedTips.drop, args)
+      },
+      scope: Promise.resolve(scope),
+      networkPassphrase: PASSPHRASE,
+      keys,
+      ledger,
+    }
+    const press = (over: Partial<Parameters<typeof saveFirstTip>[1]> = {}) =>
+      during(
+        saveFirstTip(deps, {
+          tip,
+          devicePublicKey: key.info.publicKey,
+          extractable: false,
+          priceUsd: PRICE,
+          payTo: WRITER,
+          mine: () => true,
+          ...over,
+        })
+      )
+    return {
+      calls,
+      deps,
+      key: key.info.publicKey,
+      keys,
+      ledger,
+      press,
+      scope,
+      tip,
+    }
+  }
+
+  it('the browser’s signature is taken, and the tip it signed is the one sent', async () => {
+    const { w, r } = await highWorld()
+    const b = await browser(w, r)
+    const answer = await b.press()
+    expect(answer).toMatchObject({ ok: true })
+    const row = await rowOf(w, b.tip.requestId)
+    expect(answer).toEqual({ ok: true, endsAt: row.expiresAt })
+    expect(row).toMatchObject({ status: 'saved', devicePublicKey: b.key })
+    // Asked again, as after a lost answer: the same tip, with no signature.
+    expect(await b.press()).toEqual(answer)
+    expect(b.calls).toEqual(['save', 'sign', 'save'])
+    await feesLow(w)
+    await pass(w)
+    expect(await mine(w, r)).toMatchObject({ state: 'sent' })
+    expect((await all(w)).receipts).toMatchObject([
+      { voucherSignature: row.signature },
+    ])
+    // Days later this browser's own ledger knows the receipt it signed.
+    const pair = await during(b.ledger.read(b.scope, 0, WRITER))
+    expect(pair?.signed).toMatchObject([
+      { seq: 1, prepareId: b.tip.requestId, signature: row.signature },
+    ])
+    expect(await b.press()).toEqual({ ok: 'over' })
+  })
+
+  it('a tip that ended unsent does not stand in the way of the next first tip to the same writer', async () => {
+    const { w, r } = await highWorld()
+    const b = await browser(w, r)
+    expect(await b.press()).toMatchObject({ ok: true })
+    await as(w, r).mutation(api.savedTips.drop, { requestId: b.tip.requestId })
+    expect(await b.press()).toEqual({ ok: 'over', ended: 'dropped' })
+    // The network is cheap: an ordinary first gift and tip, with that key.
+    await feesLow(w)
+    expect((await offerFor(w, r)).mode).toBe('grant')
+    const gift = (session = r.sessionId) =>
+      during(
+        as(w, r, session).action(api.practice.grantFirst, {
+          devicePublicKey: b.key,
+          extractable: false,
+        })
+      )
+    // The account's fee stopped it while the network was expensive. Asked
+    // for again, it is waited for at once, not refused for that fee.
+    expect(await errorCode(gift())).toBe('PRACTICE_ACCOUNT_FEE')
+    expect(
+      await as(w, r).mutation(api.passkeyAccountStore.retryMyAccount, {})
+    ).toBe(true)
+    expect(await errorCode(gift())).toBe('PRACTICE_ACCOUNT_WAITING')
+    await settle(w, 2 * MINUTE)
+    // Open now; the passkey was last used too long ago for a gift.
+    expect(await errorCode(gift())).toBe('SIGN_IN_AGAIN')
+    await w.t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').collect()).find(
+        (x) => x.userId === r.id
+      )!
+      await ctx.db.patch(row._id, { lastUsedAt: Date.now() })
+    })
+    const session = await otherSession(w, r)
+    await gift(session)
+    await settle(w, 2 * MINUTE)
+    await w.t.action(internal.chain.indexer.pollEvents, {})
+    const prepared = await as(w, r, session).mutation(api.tabs.prepareTip, {
+      requestId: nextPress(),
+      articleId: w.articleId,
+      keyId: 0,
+      amountCents: 50,
+      highlight: HIGHLIGHT,
+    })
+    expect(prepared.receipt.seq).toBe(1)
+    await during(b.keys.bindKeyIds(b.scope, [{ keyId: 0, publicKey: b.key }]))
+    const signed = await during(
+      signTabTip(prepared, {
+        keys: b.keys,
+        ledger: b.ledger,
+        networkPassphrase: PASSPHRASE,
+        tabContractId: TAB,
+        readerAddress: r.address,
+      })
+    )
+    if (signed.kind !== 'signed') throw new Error(JSON.stringify(signed))
+    const accepted = await as(w, r, session).mutation(
+      api.tabs.submitTip,
+      signed.submit as never
+    )
+    expect(accepted.status).toBe('ACCEPTED')
+    expect((await all(w)).tips).toMatchObject([{ amountCents: 50 }])
   })
 })
 

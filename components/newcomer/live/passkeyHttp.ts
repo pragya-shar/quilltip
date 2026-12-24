@@ -54,23 +54,34 @@ export async function convexHttp(
 ): Promise<unknown> {
   const path = (fn as Record<symbol, unknown> | null)?.[FUNCTION_NAME]
   if (typeof path !== 'string') throw new Error('Not a Convex function.')
-  const signal =
-    options.timeoutMs !== undefined && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(options.timeoutMs)
-      : undefined
   return post(
     `${deploymentUrl}/api/${kind}`,
     { path, format: 'convex_encoded_json', args: [args] },
     token,
     fetchImpl,
-    signal
+    limit(options.timeoutMs)
   )
 }
+
+const limit = (ms?: number) =>
+  ms !== undefined && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(ms)
+    : undefined
 
 /** Send only this run's bearer and the original grant fields, never cookies
  * or a connection identifier. The server supplies the caller proof. */
 export function firstGrant(args: Record<string, unknown>, token: string) {
   return post('/api/practice/first', args, token, fetch)
+}
+
+/** A first tip to be saved (`savedTips.save`), by the site's own route for
+ * the same reason: the server supplies the caller proof. */
+export function firstSave(
+  args: Record<string, unknown>,
+  token: string,
+  timeoutMs: number
+) {
+  return post('/api/practice/save', args, token, fetch, limit(timeoutMs))
 }
 
 async function post(

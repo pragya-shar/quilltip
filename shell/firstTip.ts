@@ -1087,8 +1087,13 @@ export const firstTipWriter = {
     noteReader(id, user, credentialId)
   },
   /** The passkey of a reloaded page's account whose grant was never asked:
-   * its signed-in start signs in with this one only. */
-  unaskedCredential(): { credentialId: string; user: string } | null {
+   * its signed-in start signs in with this one only. `afterSaved`: the
+   * account's saved tip ended unsent, so the account may not be open yet. */
+  unaskedCredential(): {
+    credentialId: string
+    user: string
+    afterSaved?: true
+  } | null {
     return unaskedFrom?.credentialId
       ? { credentialId: unaskedFrom.credentialId, user: unaskedFrom.user }
       : null

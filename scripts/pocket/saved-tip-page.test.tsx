@@ -84,7 +84,7 @@ const save = () =>
     firstTipWriter.set({
       phase: 'saved',
       id: 'press-1',
-      reader: A.split('|')[0],
+      reader: A.split('|')[0]!,
       articleId: 'a1',
       path: '/tomas/ledger',
       passage: null,

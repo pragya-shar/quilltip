@@ -154,6 +154,33 @@ export async function started(
   return first !== null
 }
 
+/** The offer as `userId` meets it, or a signed-out reader (null). */
+export async function offerFor(
+  ctx: QueryCtx,
+  userId: Id<'users'> | null,
+  now: number
+): Promise<PracticeOffer> {
+  const env = process.env
+  const settings = practiceOffer(env)
+  if (settings.mode === 'none') return NONE
+  if (userId && (await started(ctx, userId))) return NONE
+  if (savedTipsEnabled(env)) {
+    if (userId && (await liveSavedTip(ctx, userId, now))) return NONE
+    const save = await savedOffer(ctx, { now })
+    if (save)
+      return {
+        mode: 'save',
+        giftCents: save.giftCents,
+        maxCents: HELD_TIP_CENTS,
+        days: SAVED_DAYS,
+      }
+    if ((await firstTipWay(ctx)).way !== 'now') return NONE
+  }
+  return (await stateAllows(ctx, env, settings.giftCents, now))
+    ? settings
+    : NONE
+}
+
 export const offer = query({
   args: {},
   returns: v.union(
@@ -166,27 +193,6 @@ export const offer = query({
     }),
     v.object({ mode: v.literal('none'), giftCents: v.null() })
   ),
-  handler: async (ctx): Promise<PracticeOffer> => {
-    const env = process.env
-    const settings = practiceOffer(env)
-    if (settings.mode === 'none') return NONE
-    const userId = await getAuthUserId(ctx)
-    if (userId && (await started(ctx, userId))) return NONE
-    const now = Date.now()
-    if (savedTipsEnabled(env)) {
-      if (userId && (await liveSavedTip(ctx, userId, now))) return NONE
-      const save = await savedOffer(ctx, { now })
-      if (save)
-        return {
-          mode: 'save',
-          giftCents: save.giftCents,
-          maxCents: HELD_TIP_CENTS,
-          days: SAVED_DAYS,
-        }
-      if ((await firstTipWay(ctx)).way !== 'now') return NONE
-    }
-    return (await stateAllows(ctx, env, settings.giftCents, now))
-      ? settings
-      : NONE
-  },
+  handler: async (ctx): Promise<PracticeOffer> =>
+    offerFor(ctx, await getAuthUserId(ctx), Date.now()),
 })

@@ -94,7 +94,10 @@ import { firstGate, localDeployment } from './lib/practiceConnection'
 import { openGate } from './lib/passkey/callerGate'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
-import { passkeySessionCredential } from './lib/passkey/sessionCredential'
+import {
+  passkeyConsent,
+  passkeySessionCredential,
+} from './lib/passkey/sessionCredential'
 import { practiceConfig } from './lib/practiceConfig'
 import { tokensFor } from './lib/practiceTokens'
 import { savedOffer } from './lib/savedOffer'
@@ -102,7 +105,7 @@ import { savedGiftHasRoom, waitingTips } from './lib/savedShare'
 import { SIGN_IN_AGAIN } from './lib/signInAgain'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { DEPLOY_LEASE_MS, RETRY_LOST_MS } from './passkeyAccountStore'
-import { started } from './practiceOffer'
+import { offerFor, started } from './practiceOffer'
 import { openAlerts, utcDay } from './practiceStore'
 import { signerReadinessRows } from './sponsorStore'
 import { cachedXlmPrice } from './xlmPrice'
@@ -149,6 +152,52 @@ async function sessionOf(ctx: QueryCtx): Promise<Id<'authSessions'> | null> {
   return raw ? ctx.db.normalizeId('authSessions', raw) : null
 }
 
+/** The user's passkey account: its verified address once the deploy is
+ * recorded, the account row before that. Null for a user whose verified
+ * address is a wallet's: a first gift never goes there. */
+async function readerOf(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  passphrase: string
+): Promise<string | null> {
+  const verified = verifiedStellarAddress(await ctx.db.get(userId), passphrase)
+  const reader =
+    verified ?? (await passkeyAccountOf(ctx, userId, passphrase))?.contractId
+  return reader && StrKey.isValidContract(reader) ? reader : null
+}
+
+/** Whether this account had practice money or a tip before. */
+async function hadFirstTip(
+  ctx: QueryCtx,
+  o: {
+    userId: Id<'users'>
+    reader: string
+    /** The device key the first gift would register, if one is named. */
+    device: string
+    chain: Pick<
+      ReturnType<typeof requireTabChain>,
+      'tabContractId' | 'chainEpoch'
+    >
+  }
+): Promise<boolean> {
+  const { tabContractId, chainEpoch } = o.chain
+  return (
+    (await tabAccountForReader(ctx, {
+      readerAddress: o.reader,
+      tabContractId,
+      chainEpoch,
+    })) !== null ||
+    (await started(ctx, o.userId)) ||
+    (await notFirstTip(ctx, {
+      userId: o.userId,
+      reader: o.reader,
+      devicePublicKey: o.device,
+      tabContractId,
+      chainEpoch,
+    }))
+  )
+}
+
 /** What the page signs: the receipt and the voucher's fixed parts. */
 export type TipToSave = {
   requestId: string
@@ -163,8 +212,12 @@ export type TipToSave = {
   receipt: ReturnType<typeof heldReceipt>
   /** Leaf hashes of the receipts before this one: none. */
   leafHashes: string[]
-  /** Time left to sign it, or to send it, as of this answer. */
-  lifeMs: number
+  /** When it ends unsent, on the server's clock: unsigned, or saved. */
+  endsAt: number
+  /** Why it ended, once it did. An unsigned one was never saved. */
+  reason: SavedEndReason | null
+  /** Whether its signature was ever here. */
+  signed: boolean
   /** How long a signed tip waits, in days. */
   days: number
   /** True when an earlier call with this request id made it. */
@@ -188,7 +241,14 @@ function tipToSave(row: SavedRow, existing: boolean, now: number): TipToSave {
     amount: row.amount,
     receipt: heldReceipt(row),
     leafHashes: [],
-    lifeMs: Math.max(0, row.expiresAt - now),
+    endsAt: row.expiresAt,
+    reason:
+      row.status === 'ended'
+        ? (row.reason ?? 'other')
+        : over && row.status !== 'sent'
+          ? 'expired'
+          : null,
+    signed: row.signedAt !== undefined,
     days: SAVED_DAYS,
     existing,
   }
@@ -266,21 +326,15 @@ export const save = mutation({
     }
     if (await tipRowByRequest(ctx, args.requestId))
       savedError('SAVED_TIP_INVALID', 'requestId belongs to another request.')
-    if (args.amountCents !== HELD_TIP_CENTS)
-      savedError('SAVED_TIP_AMOUNT', 'Only a $1 first tip is saved.')
-
-    // The reader is the user's passkey account: its verified address once
-    // the deploy is recorded, the account row before that.
-    const verified = verifiedStellarAddress(
-      await ctx.db.get(userId),
-      chain.passphrase
+    if (
+      !Number.isInteger(args.amountCents) ||
+      args.amountCents < 1 ||
+      args.amountCents > HELD_TIP_CENTS
     )
-    const reader =
-      verified && StrKey.isValidContract(verified)
-        ? verified
-        : ((await passkeyAccountOf(ctx, userId, chain.passphrase))
-            ?.contractId ?? null)
-    if (!reader || !StrKey.isValidContract(reader))
+      savedError('SAVED_TIP_AMOUNT', 'A saved first tip is $1 at most.')
+
+    const reader = await readerOf(ctx, userId, chain.passphrase)
+    if (!reader)
       savedError(
         'PRACTICE_NOT_PASSKEY',
         'Practice money goes to a passkey account.'
@@ -325,21 +379,7 @@ export const save = mutation({
       !tabReadyForOperation(process.env, config, now)
     )
       savedError('SAVED_TIP_CLOSED', 'A first tip cannot be saved right now.')
-    if (
-      (await tabAccountForReader(ctx, {
-        readerAddress: reader,
-        tabContractId: chain.tabContractId,
-        chainEpoch: chain.chainEpoch,
-      })) ||
-      (await started(ctx, userId)) ||
-      (await notFirstTip(ctx, {
-        userId,
-        reader,
-        devicePublicKey: device,
-        tabContractId: chain.tabContractId,
-        chainEpoch: chain.chainEpoch,
-      }))
-    )
+    if (await hadFirstTip(ctx, { userId, reader, device, chain }))
       savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
 
     const { article, chainArticle, author, writerAddress } =
@@ -508,9 +548,60 @@ export const sign = mutation({
 // ---------------------------------------------------------------------------
 // The reader's own tip
 
+/** The reader's saved tip is over and was never sent, and this account can
+ * still have its first tip: its start is offered to them again. */
+export type StartsAgain = {
+  state: 'again'
+  reader: Id<'users'>
+  /** The account's passkey, the only one its start signs in with. */
+  credentialId: string
+}
+
+/**
+ * `StartsAgain`, by the first gift's own rules: nothing waits, the offer for
+ * this reader is `save` or `grant` now, and the account is its passkey's
+ * alone and has had no practice money and no tip.
+ */
+async function startsAgain(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  rows: SavedRow[],
+  now: number
+): Promise<StartsAgain | null> {
+  if (
+    !savedTipsEnabled() ||
+    rows.length === 0 ||
+    // One that is being signed, or waits, on any of the reader's pages.
+    rows.some((r) => r.status !== 'ended' && now < r.expiresAt)
+  )
+    return null
+  if ((await offerFor(ctx, userId, now)).mode === 'none') return null
+  const chain = requireTabChain()
+  const reader = await readerOf(ctx, userId, chain.passphrase)
+  const credential = await originalCredential(ctx, userId)
+  if (!reader || !credential || credential.account?.stage === 'conflict')
+    return null
+  const consent = await passkeyConsent(ctx, {
+    userId,
+    reader,
+    passphrase: chain.passphrase,
+    // Whether the account may have it at all: the start asks for the passkey.
+    sessionId: null,
+    now,
+  })
+  if (consent === 'PRACTICE_NOT_PASSKEY') return null
+  if (await hadFirstTip(ctx, { userId, reader, device: '', chain })) return null
+  return {
+    state: 'again',
+    reader: userId,
+    credentialId: credential.credentialId,
+  }
+}
+
 /**
  * The caller's saved first tip: waiting, sent, or ended unsent, until the
- * reader has seen how it ended. Null when there is none. A tip that waits in
+ * reader has seen how it ended. After that, or when a save was never signed,
+ * `again` while the account can still have its first tip, else null. A tip that waits in
  * the row and that the reader or the time ended is told as ended at once; any
  * other end is told once it is written.
  */
@@ -520,11 +611,11 @@ export const mine = query({
     const userId = await getAuthUserId(ctx)
     if (!userId) return null
     // A tip that was never signed is nothing the reader was told of.
-    const row = (await savedTipsOf(ctx, userId)).find(
-      (r) => r.signedAt !== undefined
-    )
-    if (!row || row.seenAt !== undefined) return null
+    const rows = await savedTipsOf(ctx, userId)
+    const row = rows.find((r) => r.signedAt !== undefined)
     const now = Date.now()
+    if (!row || row.seenAt !== undefined)
+      return startsAgain(ctx, userId, rows, now)
     let state: 'saved' | 'sent' | 'ended' = 'saved'
     let reason: SavedEndReason | null = null
     if (row.status === 'ended') {
