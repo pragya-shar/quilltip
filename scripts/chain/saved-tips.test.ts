@@ -74,6 +74,7 @@ vi.mock('../../convex/passkeyDeploy', async (importOriginal) => {
     rowId: string
   ) => {
     net.deployTries += 1
+    if (net.deployTries > 50) throw new Error('An account tried without end')
     const target = (await ctx.runMutation(
       internal.passkeyAccountStore.claimDeploy,
       { rowId }
