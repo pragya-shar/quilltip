@@ -23,7 +23,7 @@ every form.
 
 Every tool:
 
-- takes `--set integration|live` and `--keys-dir <dir>`. The key directory is
+- takes `--set integration|live|v3` and `--keys-dir <dir>`. The key directory is
   outside the repository and holds one folder per set, written by the
   deployment tool: Stellar CLI identities (mode 600) and `deploy-state.json`;
 - runs the network guard before it reads a key, a file or the network;
@@ -80,21 +80,45 @@ Temporary entries (`Session`, `Paid` and tip references) are not tracked. The
 contracts give them a TTL that ends after the last ledger they can be used
 (I-29), and an expired temporary entry is deleted, not archived.
 
-**Run the extension twice a week** (for example Monday and Thursday), and
-within 3 days of every deployment, redeploy or role change. A weekly run has
-no margin on testnet: role entries live 7 days, and the testnet RPC server
-keeps 7 days of transactions (120,960 ledgers), which the entry scan needs.
+**Run the report twice a week** (for example Monday and Thursday). It sends
+nothing. The testnet RPC server keeps 7 days of transactions (120,960
+ledgers), which the entry scan needs, so a weekly run has no margin. **Send an
+extension by hand,** with a cost limit, after reading the report and its cost:
 
 ```bash
-bun run contracts:extend-v2 --set integration --keys-dir <dir>            # report and plan
-bun run contracts:extend-v2 --set integration --keys-dir <dir> --submit   # extend
+# Twice a week: report, plan and cost now
+bun run contracts:extend-v2 --set v3 --keys-dir <dir>
+# Before Core's or Tab's code and instance have fewer than 30 days left
+bun run contracts:extend-v2 --set v3 --keys-dir <dir> --threshold-days 60 \
+  --only core-code,core-instance,tab-code,tab-instance --max-xlm <n> --submit
+# Within 3 days of a deployment, redeploy or role change: every due entry
+bun run contracts:extend-v2 --set v3 --keys-dir <dir> --max-xlm <n> --submit
 ```
+
+- **Renew the code in time.** A call that changes state also extends its
+  contract's instance and code once fewer than 30 days are left, and the caller
+  pays. The code is most of the cost, and it can be over every fee limit of the
+  app. Tips then stop until the code is extended.
+- **The cost follows the rent price**, which rises steeply when the network's
+  live contract state passes its target size. The same run can cost more than
+  ten times as much a few days later.
+- `--max-xlm` is needed with `--submit` and holds for one run, all its
+  transactions together. Over it, nothing is sent. Each transaction carries its
+  simulated fee as the most it can cost. If the price rises in between, that
+  transaction fails: run the command again.
+- `--only` names the entries that may be extended: `core-code`,
+  `core-instance`, `tab-code`, `tab-instance`, `nft-code`, `nft-instance`.
+  Without it, every due entry is extended.
+- The Wasm code comes from the contract's instance on the network.
+  `deploy-state.json` names the code of the first deployment, and an upgrade in
+  place does not change it. The report has a note when the two differ.
 
 - The report lists every tracked entry with its live-until ledger and the days
   left (at 5 seconds per ledger). Status `due` means fewer days left than
   `--threshold-days` (default 30). `--submit` extends the due entries to
   `--extend-days` (default 120), one transaction per Wasm and up to 20 keys per
-  contract transaction, signed by the set's deployer key.
+  contract transaction, signed by the set's deployer key. `cost now` is the
+  simulated cost of each transaction and of the run.
 - Entries are found from transaction footprints: the deployment's transactions
   and every transaction that emitted an event of the set since the last run.
   A run less than 7 days after the previous one stays inside RPC retention.
@@ -106,11 +130,11 @@ bun run contracts:extend-v2 --set integration --keys-dir <dir> --submit   # exte
   claimed balance, for example). It needs nothing.
 - Exit code 3 means an entry is archived. Run the restore below.
 
-To schedule it on the operator machine, put the four variables above in a
+To schedule the report on the operator machine, put the four variables above in a
 file outside the repository and add a crontab line such as:
 
 ```text
-0 9 * * 1,4  cd <repo> && . <env-file> && bun run contracts:extend-v2 --set integration --keys-dir <dir> --submit >> <log-file> 2>&1
+0 9 * * 1,4  cd <repo> && . <env-file> && bun run contracts:extend-v2 --set v3 --keys-dir <dir> >> <log-file> 2>&1
 ```
 
 The job needs the key directory, so it runs where the keys are. CI has no
@@ -375,17 +399,17 @@ hash. The call has run by then: read the state before you run it again.
 
 ## Maintenance schedule
 
-| Task                                 | When                                                                            | Command or place                                                                                                                                                            |
-| ------------------------------------ | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TTL report and extension, `live` set | Twice a week, and within 3 days of any deploy or role change                    | `bun run contracts:extend-v2 --set live --keys-dir <dir> --submit`                                                                                                          |
-| TTL report, `integration` set        | Same                                                                            | `--set integration`                                                                                                                                                         |
-| Indexer status and flagged tips      | Daily                                                                           | `/ops/chain`: status, tabs under "Waiting for a reconciliation" and records under "Tab activity not accepted here"                                                          |
-| Settler runs, balance and lag alerts | Daily, and on every `TAB_SETTLER_*` log line                                    | `/ops/chain` "Last settler run" under 30 minutes ([settler not running](#settler-not-running)); fund the settler from Friendbot below 50 XLM                                |
-| Tab reconciliation                   | Daily                                                                           | A dry run for each tab listed ([stale settlement reserves](#stale-settlement-reserves))                                                                                     |
-| Roles report                         | Weekly, and after any role change                                               | `bun run contracts:roles-v2 --set live --keys-dir <dir>`                                                                                                                    |
-| Live deployment snapshot             | Weekly, and before a risky data change                                          | `convex export --include-file-storage`, or the dashboard export with file storage included ([what it holds, and how to bring it back](../DEPLOYMENT.md#restore-a-snapshot)) |
-| Testnet reset check                  | After every announced testnet reset                                             | [Testnet reset](#testnet-reset)                                                                                                                                             |
-| Writers' lifetime totals             | After an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row | `scripts/live-read.ts run earningsTotalsBackfill:progress`                                                                                                                  |
+| Task                                 | When                                                                                 | Command or place                                                                                                                                                            |
+| ------------------------------------ | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TTL report                           | Twice a week                                                                         | `bun run contracts:extend-v2 --set v3 --keys-dir <dir>`                                                                                                                     |
+| TTL extension                        | By hand, when the report asks for it, and within 3 days of any deploy or role change | [With a cost limit](#scheduled-ttl-extension)                                                                                                                               |
+| Indexer status and flagged tips      | Daily                                                                                | `/ops/chain`: status, tabs under "Waiting for a reconciliation" and records under "Tab activity not accepted here"                                                          |
+| Settler runs, balance and lag alerts | Daily, and on every `TAB_SETTLER_*` log line                                         | `/ops/chain` "Last settler run" under 30 minutes ([settler not running](#settler-not-running)); fund the settler from Friendbot below 50 XLM                                |
+| Tab reconciliation                   | Daily                                                                                | A dry run for each tab listed ([stale settlement reserves](#stale-settlement-reserves))                                                                                     |
+| Roles report                         | Weekly, and after any role change                                                    | `bun run contracts:roles-v2 --set live --keys-dir <dir>`                                                                                                                    |
+| Live deployment snapshot             | Weekly, and before a risky data change                                               | `convex export --include-file-storage`, or the dashboard export with file storage included ([what it holds, and how to bring it back](../DEPLOYMENT.md#restore-a-snapshot)) |
+| Testnet reset check                  | After every announced testnet reset                                                  | [Testnet reset](#testnet-reset)                                                                                                                                             |
+| Writers' lifetime totals             | After an `earningsTotalsBackfill:reset`, and when `progress.failed` lists a row      | `scripts/live-read.ts run earningsTotalsBackfill:progress`                                                                                                                  |
 
 ## Email lookup key step
 

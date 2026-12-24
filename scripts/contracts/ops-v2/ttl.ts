@@ -4,9 +4,18 @@
  */
 import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import {
+  Account,
+  BASE_FEE,
+  Operation,
+  SorobanDataBuilder,
+  StrKey,
+  TransactionBuilder,
+  xdr,
+} from '@stellar/stellar-sdk'
 
 import { CONTRACTS, type ContractName } from '../deploy-v2/config'
-import { cliCommand } from '../deploy-v2/network'
+import { cliCommand, rpc } from '../deploy-v2/network'
 import { contractId, shellLine, table, type OpsContext } from './common'
 import {
   deploymentEntries,
@@ -20,6 +29,7 @@ import {
   mergeEntries,
   readTtls,
   registryPath,
+  runningCode,
   saveRegistry,
   transactionFootprint,
   type EntryRegistry,
@@ -50,7 +60,8 @@ function firstLedger(o: OpsContext): number {
 }
 
 /**
- * Updates `<set>/ledger-entries.json`: deployment entries, then entries from
+ * Updates `<set>/ledger-entries.json`: the contracts and the code they run
+ * now (code that a contract no longer runs leaves the file), then entries from
  * the footprints of transactions found since the last scan, then entries
  * from `--entries-file`. Returns the registry and notes for the report.
  */
@@ -62,7 +73,22 @@ export async function refreshRegistry(
   const registry = loadRegistry(path)
   const notes: string[] = []
   const ids = contractIds(o)
-  mergeEntries(registry, deploymentEntries(o.state))
+  const running = await runningCode(o.net, ids)
+  for (const c of CONTRACTS) {
+    const recorded = o.state.uploads?.[c]?.wasmHash
+    if (!running[c])
+      notes.push(`${c}: no instance on the network, so its code is not known.`)
+    else if (recorded && recorded !== running[c])
+      notes.push(
+        `${c} runs Wasm ${running[c]}. The deployment record names ${recorded}, which is not tracked.`
+      )
+  }
+  registry.entries = registry.entries.filter(
+    (e) =>
+      e.kind !== 'code' ||
+      (running[e.owner as ContractName] ?? e.wasmHash) === e.wasmHash
+  )
+  mergeEntries(registry, deploymentEntries(o.state, running))
 
   if (options.scan) {
     const { latestLedger, oldestLedger } = await health(o.net)
@@ -271,6 +297,44 @@ export function planTransactions(
     }
   }
   return plans
+}
+
+/** An account nobody holds: a simulation needs a source, not a funded one. */
+const NOBODY = StrKey.encodeEd25519PublicKey(Buffer.alloc(32))
+
+/**
+ * The resource fee in stroops that extending these entries needs now. It is
+ * a simulation: no key is read, nothing is signed or sent.
+ */
+export async function extendFee(
+  o: OpsContext,
+  plan: PlannedTx,
+  ledgers: number
+): Promise<bigint> {
+  const tx = new TransactionBuilder(new Account(NOBODY, '0'), {
+    fee: BASE_FEE,
+    networkPassphrase: o.net.passphrase,
+  })
+    .addOperation(Operation.extendFootprintTtl({ extendTo: ledgers }))
+    .setSorobanData(
+      new SorobanDataBuilder()
+        .setReadOnly(
+          plan.entries.map((e) => xdr.LedgerKey.fromXDR(e.ledgerKey, 'base64'))
+        )
+        .build()
+    )
+    .setTimeout(60)
+    .build()
+  const { minResourceFee } = await rpc<{ minResourceFee?: string }>(
+    o.net,
+    'simulateTransaction',
+    { transaction: tx.toXDR() }
+  )
+  if (!/^\d+$/.test(minResourceFee ?? ''))
+    throw new Error(
+      `The network did not simulate: extend ${plan.label}. Nothing was sent.`
+    )
+  return BigInt(minResourceFee!)
 }
 
 /** Prints the guarded CLI command of each planned transaction. */

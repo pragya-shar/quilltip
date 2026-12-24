@@ -3,6 +3,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { LEDGERS_PER_DAY } from '../contracts/ops-v2/common'
+import { instanceWasmHash } from '../contracts/ops-v2/ledger'
 import { codeEntryXdr, instanceEntryXdr } from '../contracts/token-tab/fixtures'
 import {
   DEPLOY_GRACE_MS,
@@ -14,7 +15,6 @@ import {
 import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
 import {
   CONTRACT_RECORD,
-  instanceWasmHash,
   MIN_TTL_DAYS,
   parseContractIds,
   ttlProblem,

@@ -1,6 +1,4 @@
 /** Contract ids and time-to-live rules for the deployed testnet contracts. */
-import { xdr } from '@stellar/stellar-sdk'
-
 import { LEDGERS_PER_DAY } from '../contracts/ops-v2/common'
 
 /**
@@ -37,28 +35,6 @@ export function parseContractIds(
     return rows[0]![1]!
   }
   return { core: read('core'), tab: read('tab'), nft: read('nft') }
-}
-
-/** A union as SDK 17 decodes it; its published types still differ. */
-type Union<T> = { type: string; value: T }
-
-/** The hash of the Wasm code that a contract instance entry runs. */
-export function instanceWasmHash(entryXdr: string): string {
-  const entry = xdr.LedgerEntryData.fromXDR(
-    entryXdr,
-    'base64'
-  ) as unknown as Union<{
-    val: Union<{ executable: Union<{ toXDR(): Uint8Array }> }>
-  }>
-  if (
-    entry.type !== 'contractData' ||
-    entry.value.val.type !== 'scvContractInstance' ||
-    entry.value.val.value.executable.type !== 'contractExecutableWasm'
-  )
-    throw new Error('The entry is not an instance of a Wasm contract.')
-  return Buffer.from(entry.value.val.value.executable.value.toXDR()).toString(
-    'hex'
-  )
 }
 
 export type EntryTtl = {

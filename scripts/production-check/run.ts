@@ -13,14 +13,17 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { rpc, xdr } from '@stellar/stellar-sdk'
 
-import { codeEntry, instanceEntry } from '../contracts/ops-v2/ledger'
+import {
+  codeEntry,
+  instanceEntry,
+  instanceWasmHash,
+} from '../contracts/ops-v2/ledger'
 import { gateAgrees, healthProblems, parseMainHead, readHealth } from './health'
 import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
 import {
   CONTRACT_NAMES,
   CONTRACT_RECORD,
   daysLeft,
-  instanceWasmHash,
   parseContractIds,
   ttlProblem,
   type EntryTtl,
