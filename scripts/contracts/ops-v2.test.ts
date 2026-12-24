@@ -59,6 +59,7 @@ import {
   ledgerOfCursor,
 } from './ops-v2/ledger'
 import { KEYS_PER_TX, extendLedgers, planTransactions } from './ops-v2/ttl'
+import { instanceEntryXdr } from './token-tab/fixtures'
 
 const TESTNET_PASSPHRASE = 'Test SDF Network ; September 2015'
 const MAINNET_PASSPHRASE = 'Public Global Stellar Network ; September 2015'
@@ -447,6 +448,20 @@ describe('dry run and submit', () => {
     rmSync(keysDir, { recursive: true, force: true })
   })
 
+  /** The code each contract runs. A test that upgrades one in place changes it. */
+  let running: Record<keyof typeof WASM, string>
+  beforeEach(() => {
+    running = { ...WASM }
+  })
+  /** The resource fee of every simulated extension: 0.1 XLM. */
+  const FEE = '1000000'
+  const instances = Object.fromEntries(
+    (['core', 'tab', 'nft'] as const).map((c) => [
+      instanceEntry(c, CONTRACT_IDS[c]).ledgerKey,
+      c,
+    ])
+  )
+
   /** Every tracked entry live until `liveUntil`, the Core instance until `coreUntil`. */
   function network1000(liveUntil: number, coreUntil = liveUntil): RpcHandler {
     return (method, params) => {
@@ -466,11 +481,18 @@ describe('dry run and submit', () => {
             latestLedger: 1000,
             entries: keys.map((key) => ({
               key,
-              xdr: '',
+              xdr: instances[key]
+                ? instanceEntryXdr(
+                    running[instances[key]],
+                    CONTRACT_IDS[instances[key]]
+                  )
+                : '',
               liveUntilLedgerSeq: key === coreInstance ? coreUntil : liveUntil,
             })),
           }
         }
+        case 'simulateTransaction':
+          return { latestLedger: 1000, minResourceFee: FEE }
         default:
           throw new Error(`unexpected RPC ${method}`)
       }
@@ -478,6 +500,8 @@ describe('dry run and submit', () => {
   }
 
   const argv = () => ['--set', 'integration', '--keys-dir', keysDir]
+  const sending = (max = '1') => [...argv(), '--submit', '--max-xlm', max]
+  const logged = () => vi.mocked(console.log).mock.calls.flat().join('\n')
   const fakeTx = {
     stdout: '',
     txHash: 'ab'.repeat(32),
@@ -497,7 +521,7 @@ describe('dry run and submit', () => {
       report.rows.every((r: { status: string }) => r.status === 'due')
     ).toBe(true)
 
-    expect(await extend.main([...argv(), '--submit'], LOCAL_ENV)).toBe(0)
+    expect(await extend.main(sending(), LOCAL_ENV)).toBe(0)
     // Three Wasm entries, then one transaction per contract (Core, Tab, NFT, native asset).
     expect(submit).toHaveBeenCalledTimes(7)
     for (const call of submit.mock.calls) {
@@ -512,10 +536,134 @@ describe('dry run and submit', () => {
     expect(log).toHaveLength(7)
   })
 
+  it('extend and restore: use the code the contract runs, not the code the record names', async () => {
+    // An earlier run tracked the first code. The Tab was upgraded in place since.
+    stubRpc(network1000(1100))
+    const submit = vi.spyOn(network, 'submit').mockResolvedValue(fakeTx)
+    await extend.main(argv(), LOCAL_ENV)
+    running.tab = 'ab'.repeat(32)
+    expect(await extend.main(sending(), LOCAL_ENV)).toBe(0)
+    const hashes = () =>
+      submit.mock.calls
+        .map((call) => call[1])
+        .filter((args) => args.includes('--wasm-hash'))
+        .map((args) => args[args.indexOf('--wasm-hash') + 1])
+        .sort()
+    const now = [WASM.core, running.tab, WASM.nft].sort()
+    expect(hashes()).toEqual(now)
+    expect(logged()).toContain(`tab runs Wasm ${running.tab}`)
+    expect(
+      readFileSync(join(keysDir, 'integration', 'ledger-entries.json'), 'utf8')
+    ).not.toContain(WASM.tab)
+
+    submit.mockClear()
+    stubRpc(network1000(0))
+    await restore.main([...argv(), '--submit'], LOCAL_ENV)
+    expect(hashes()).toEqual(now)
+  }, 15_000)
+
+  it('extend: a contract without an instance has no code to extend, also after a run that tracked it', async () => {
+    const base = network1000(1100)
+    stubRpc(base)
+    await extend.main(argv(), LOCAL_ENV)
+    expect(logged()).toContain(WASM.tab)
+    vi.mocked(console.log).mockClear()
+    // The instance is gone. The code itself is still on the network.
+    const tab = instanceEntry('tab', CONTRACT_IDS.tab).ledgerKey
+    stubRpc((method, params) => {
+      const answer = base(method, params) as { entries?: { key: string }[] }
+      return answer.entries
+        ? { ...answer, entries: answer.entries.filter((e) => e.key !== tab) }
+        : answer
+    })
+    expect(await extend.main(argv(), LOCAL_ENV)).toBe(0)
+    expect(logged()).toContain('tab: no instance on the network')
+    expect(logged()).not.toContain(WASM.tab)
+    await expect(
+      extend.main([...argv(), '--only', 'core-code,tab-code'], LOCAL_ENV)
+    ).rejects.toThrow('Not on the network: tab-code')
+  }, 15_000)
+
+  it('extend --only: sends the named entries and no other', async () => {
+    stubRpc(network1000(1100))
+    const submit = vi.spyOn(network, 'submit').mockResolvedValue(fakeTx)
+    const only = (names: string) => [...sending(), '--only', names]
+    expect(await extend.main(only('tab-code, core-instance'), LOCAL_ENV)).toBe(
+      0
+    )
+    expect(submit.mock.calls.map((call) => call[1].slice(2, 4))).toEqual([
+      ['--wasm-hash', WASM.tab],
+      ['--id', CONTRACT_IDS.core],
+    ])
+    expect(
+      submit.mock.calls[1]![1].filter((a) => a === '--key-xdr')
+    ).toHaveLength(1)
+
+    // An archived entry that is not named does not change the exit code.
+    stubRpc(network1000(1100, 0))
+    expect(await extend.main(only('tab-code'), LOCAL_ENV)).toBe(0)
+    expect(await extend.main(only('core-instance'), LOCAL_ENV)).toBe(3)
+
+    submit.mockClear()
+    for (const names of ['tab', 'sac-instance', 'tab-code,', ',']) {
+      await expect(extend.main(only(names), LOCAL_ENV)).rejects.toThrow(
+        '--only takes core-code'
+      )
+    }
+    expect(submit).not.toHaveBeenCalled()
+  }, 15_000)
+
+  it('extend --max-xlm: needed to send, holds for the whole run, and is the fee the CLI signs', async () => {
+    const fetched = stubRpc(network1000(1100))
+    const submit = vi.spyOn(network, 'submit').mockResolvedValue(fakeTx)
+    await expect(
+      extend.main([...argv(), '--submit'], LOCAL_ENV)
+    ).rejects.toThrow('--submit needs --max-xlm')
+    expect(fetched).not.toHaveBeenCalled()
+
+    // Seven transactions of 0.1 XLM, each with an inclusion fee of 100 stroops.
+    await expect(extend.main(sending('0.7000699'), LOCAL_ENV)).rejects.toThrow(
+      'costs 0.7000700 XLM, over --max-xlm 0.7000699'
+    )
+    expect(submit).not.toHaveBeenCalled()
+
+    expect(await extend.main(sending('0.70007'), LOCAL_ENV)).toBe(0)
+    expect(submit).toHaveBeenCalledTimes(7)
+    // Both fees are given, so no setting of the CLI can raise what it signs.
+    for (const call of submit.mock.calls)
+      expect(call[1].slice(-4)).toEqual([
+        '--resource-fee',
+        FEE,
+        '--inclusion-fee',
+        '100',
+      ])
+  }, 15_000)
+
+  it('extend: a dry run shows the cost, and a refused simulation sends nothing', async () => {
+    const base = network1000(1100)
+    stubRpc(base)
+    const submit = vi.spyOn(network, 'submit').mockResolvedValue(fakeTx)
+    expect(await extend.main(argv(), LOCAL_ENV)).toBe(0)
+    expect(logged()).toContain('cost now: 0.7000700 XLM in all')
+
+    let answer: object
+    stubRpc((method, params) =>
+      method === 'simulateTransaction' ? answer : base(method, params)
+    )
+    for (answer of [
+      { latestLedger: 1000 },
+      { latestLedger: 1000, error: 'refused', minResourceFee: '0' },
+    ])
+      await expect(extend.main(sending(), LOCAL_ENV)).rejects.toThrow(
+        'did not simulate'
+      )
+    expect(submit).not.toHaveBeenCalled()
+  }, 15_000)
+
   it('extend: nothing is sent when every entry is above the threshold', async () => {
     stubRpc(network1000(1000 + 40 * 17_280))
     const submit = vi.spyOn(network, 'submit').mockResolvedValue(fakeTx)
-    expect(await extend.main([...argv(), '--submit'], LOCAL_ENV)).toBe(0)
+    expect(await extend.main(sending(), LOCAL_ENV)).toBe(0)
     expect(submit).not.toHaveBeenCalled()
   })
 
@@ -567,7 +715,7 @@ describe('dry run and submit', () => {
         : base(method, params)
     )
     const error = await extend
-      .main([...argv(), '--submit'], LOCAL_ENV)
+      .main(sending(), LOCAL_ENV)
       .catch((e: unknown) => e)
     expect(error).toBeInstanceOf(NetworkGuardError)
     expect(codesOf(error)).toContain('MAINNET_PASSPHRASE')
