@@ -49,6 +49,7 @@ const settle = async () => {
 }
 
 type Asked = Parameters<NonNullable<NewcomerServices['saveFirstTip']>>[0]
+type OpenArgs = Parameters<NewcomerServices['openAccount']>
 
 function setup(over: Partial<NewcomerServices> = {}, offer: Offer = SAVE) {
   const calls: string[] = []
@@ -243,7 +244,7 @@ describe('a press while a first gift costs too much', () => {
       ),
     })
     const { openAccount } = s.services
-    s.services.openAccount = vi.fn(async (...args) => {
+    s.services.openAccount = vi.fn(async (...args: OpenArgs) => {
       await opens
       return openAccount(...args)
     })
