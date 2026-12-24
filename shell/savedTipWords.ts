@@ -108,7 +108,7 @@ export const savedWords = {
   refused: {
     'save-closed': 'Quilltip cannot save a tip right now. Nothing was sent.',
     'save-limit':
-      'Too many tips were saved today. You can save one tomorrow. Nothing was sent.',
+      'Quilltip cannot save more tips today. You can try again tomorrow. Nothing was sent.',
     'already-saved':
       'Your account has a saved tip already, and only one is kept at a time. Nothing more was saved.',
     'not-first':

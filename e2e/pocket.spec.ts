@@ -2026,6 +2026,35 @@ const largerThanReady = (root: Locator) =>
       : null
   })
 
+test('a first tip saved, not sent, stands where the balance would: no $0, and one press shows it', async ({
+  page,
+}, info) => {
+  await page.goto('/pocket?scenario=none&role=reader&passkey&saved-tip')
+  const spend = page.locator('.qt-pocket:visible .qt-pocket__spend')
+  await expect(spend).toContainText('Saved, not sent')
+  await expect(spend).toContainText(
+    'Your first tip: $1 to Wen Hsu for “The ledger my grandmother kept”. Your practice money comes with it.'
+  )
+  await expect(spend).not.toContainText('$0')
+  await page.screenshot({ path: info.outputPath('saved-tip.png') })
+  await press(spend.getByRole('button', { name: 'See your saved tip' }))
+  const shown = page.getByRole('dialog', { name: 'Saved, not sent' })
+  await expect(shown).toContainText('After that, or if you sign out here')
+  await expect(
+    shown.getByRole('button', { name: 'Drop this tip' })
+  ).toBeVisible()
+  await page.screenshot({ path: info.outputPath('saved-tip-sheet.png') })
+  // Sent meanwhile: the sheet closes, and that is said once.
+  await page.evaluate(() =>
+    (window as unknown as { endSavedTip: () => void }).endSavedTip()
+  )
+  await expect(shown).toBeHidden()
+  await expect(
+    page.getByText('Your saved $1 tip to Wen Hsu was sent.').first()
+  ).toBeVisible()
+  await expect(spend).not.toContainText('Saved, not sent')
+})
+
 for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} every word and amount of the balance page stays whole at 320 and 375`, async ({
     page,
@@ -2042,6 +2071,8 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
     for (const scenario of [
       // No money, some money, and more digits than usual.
       'none',
+      // A first tip saved, not sent, and nothing else to tip with.
+      'none&role=reader&passkey&saved-tip',
       'empty',
       'ready',
       'ready&role=reader',

@@ -147,6 +147,8 @@ import { holdReceipts } from './convex-react'
 //   ?no-record  the reader's tips that arrived have no public record yet
 //   ?live-tip   one tip in the server's list that `moveLiveTip()` moves
 //               between arrived and sent while the page is open
+//   ?saved-tip  the reader's first tip is saved, not sent, as the server says
+//               it (shell/savedTip.ts), until `endSavedTip()`
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
 // fixture's server, so they survive a reload the way the server's do.
 
@@ -206,6 +208,28 @@ if (params.has('live-tip')) {
   moveLiveTip('on-chain')
   Object.assign(window, { moveLiveTip })
 }
+
+// `?saved-tip`: said by the server once the page is there, as live.
+if (params.has('saved-tip'))
+  void import('../../../shell/savedTip').then(({ hearSavedTip }) => {
+    const tip = {
+      requestId: 'saved-1',
+      state: 'saved' as const,
+      articleId: 'article-saved',
+      path: '/wen/the-ledger',
+      title: 'The ledger my grandmother kept',
+      writer: 'Wen Hsu',
+      amountCents: 100,
+      endsAt: Date.now() + 6 * 24 * 3600_000,
+      reader: 'person1',
+      here: true,
+    }
+    hearSavedTip(tip)
+    Object.assign(window, {
+      endSavedTip: () =>
+        hearSavedTip({ ...tip, state: 'sent', sentAt: Date.now() }),
+    })
+  })
 
 const NOW = Date.now()
 // `?writer-converted`: the money layer marks the writer's figures as
