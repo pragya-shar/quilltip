@@ -201,7 +201,12 @@ describe('a tip saved by its page', () => {
   })
 
   it.each([
-    ['no token in this build', {}, 'save-closed', () => (bounds.token = '')],
+    [
+      'no token in this build',
+      {},
+      'save-closed',
+      (): void => void (bounds.token = ''),
+    ],
     ['no payout address', { payTo: null }, 'article', () => {}],
     ['no price', { priceUsd: null }, 'price', () => {}],
     ['a price of nothing', { priceUsd: 0 }, 'price', () => {}],
@@ -209,9 +214,14 @@ describe('a tip saved by its page', () => {
       'a price this browser will not sign at',
       {},
       'price',
-      () => (bounds.answer = { refused: 'price-moved' }),
+      (): void => void (bounds.answer = { refused: 'price-moved' }),
     ],
-    ['a writer with no article id', {}, 'article', () => (ids.fail = true)],
+    [
+      'a writer with no article id',
+      {},
+      'article',
+      (): void => void (ids.fail = true),
+    ],
   ] as const)('%s: refused here, and nothing is asked', async (...one) => {
     const [, over, reason, arrange] = one
     arrange()
