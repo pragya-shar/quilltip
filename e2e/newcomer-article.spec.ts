@@ -2365,11 +2365,12 @@ const saved = (more: Partial<Saved> = {}): Saved => ({
 const RECORD = 'qt:first-tip:started'
 
 /** The page, signed in with nothing to tip with, and every call it makes
- * about a saved tip, answered by `drop`. */
+ * about a saved tip, answered by `drop`: it dropped the tip, it sent it
+ * first, or (`lost`) it dropped it and the first answer never came. */
 async function openSaved(
   page: Page,
   run: string,
-  { drop = 'ended', path = ARTICLE_PATH, record = false, more = '' } = {}
+  { drop = 'dropped', path = ARTICLE_PATH, record = false, more = '' } = {}
 ) {
   await page.addInitScript(
     ({ key, record }) => {
@@ -2400,10 +2401,15 @@ async function openSaved(
     const { path: name, args } = route.request().postDataJSON()
     calls.push(name)
     expect(JSON.stringify(args)).toContain(SAVED.requestId)
+    if (drop === 'lost' && calls.length === 1) return route.abort()
+    const end =
+      drop === 'sent'
+        ? { state: 'sent', sentAt: Date.now() }
+        : { state: 'ended', reason: 'dropped' }
     return route.fulfill({
       json: {
         status: 'success',
-        value: name === 'savedTips:drop' ? { state: drop } : null,
+        value: name === 'savedTips:drop' ? end : null,
       },
     })
   })
@@ -2671,6 +2677,45 @@ test('dropped too late: Quilltip sent it first, and the page never says it was d
   await expect(page.locator('body')).not.toContainText('was dropped')
   await expect(sheet(page)).toBeHidden()
 })
+
+for (const [font, wide] of FONTS)
+  test(`dropped, and the answer is lost, at 320 by 568 and 200% text in ${font}: the sheet claims nothing, and the end is said once it is known`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    const calls = await openSaved(page, info.testId, {
+      record: true,
+      drop: 'lost',
+    })
+    if (wide) await setInAWideFont(page)
+    await savedButton(page).click()
+    const drop = sheet(page).getByRole('button', { name: 'Drop this tip' })
+    await drop.click()
+    const note = sheet(page).locator('.qt-newcomer__note[role=status]')
+    await expect(note).toHaveText(
+      'No answer came, so your tip may still be saved. Try again.'
+    )
+    await atRest(sheet(page))
+    // With no scroll since the press.
+    for (const part of [note, drop]) {
+      await expect(part).toBeInViewport({ ratio: 0.99 })
+      expect(await fits(part)).toEqual(WHOLE_ON_SCREEN)
+    }
+    await page.screenshot({ path: info.outputPath('no-answer.png') })
+    await expect(toasts(page)).not.toContainText(/dropped|sent/)
+    // The server has no such tip any more: it was dropped.
+    await hear(page, null)
+    await expect(sheet(page)).toBeHidden()
+    await expect(toasts(page).getByText('Your tip was dropped.')).toBeVisible()
+    await expect
+      .poll(() => calls)
+      .toEqual(['savedTips:drop', 'savedTips:drop', 'savedTips:seen'])
+  })
 
 test('a tap where the saved tip stood does not tip when it goes', async ({
   page,

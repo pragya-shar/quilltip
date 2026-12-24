@@ -359,11 +359,24 @@ describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
 })
 
 describe('dropping a saved tip', { timeout: 30_000 }, () => {
+  const DROPPED = { state: 'ended', reason: 'dropped' }
+  type Page = Awaited<ReturnType<typeof page>>
+  /** The tip as the sheet has it when "Drop this tip" is pressed. */
+  const shown = (open: Page) => {
+    const now = open.store.get()
+    if (now.phase !== 'saved') throw new Error('no saved tip is shown')
+    return now
+  }
+  const said = () =>
+    toasts.map(({ title, description }) =>
+      description ? `${title} ${description}` : title
+    )
+
   it('is said on the server’s answer only, and its end is not said twice', async () => {
-    calls.answers['savedTips:drop'] = { state: 'ended' }
+    calls.answers['savedTips:drop'] = DROPPED
     const open = await page()
     open.hearSavedTip(answer())
-    await expect(open.dropSavedTip('press-1', ABOUT)).resolves.toBe('dropped')
+    await expect(open.dropSavedTip(shown(open))).resolves.toBe('over')
     expect(open.store.get().phase).toBe('idle')
     // A word of it from before the drop does not bring it back.
     open.hearSavedTip(answer())
@@ -373,36 +386,136 @@ describe('dropping a saved tip', { timeout: 30_000 }, () => {
     expect(names()).toEqual(['savedTips:drop', 'savedTips:seen'])
     open.hearSavedTip(answer({ state: 'ended', reason: 'dropped' }))
     await settle()
-    expect(toasts.map(({ title }) => title)).toEqual(['Your tip was dropped.'])
+    expect(said()).toEqual(['Your tip was dropped. Nothing was sent.'])
     expect(names()).toEqual(['savedTips:drop', 'savedTips:seen'])
   })
 
   it('too late: it is said to be sent, at once and once, and never to be dropped', async () => {
-    calls.answers['savedTips:drop'] = { state: 'sent' }
+    calls.answers['savedTips:drop'] = { state: 'sent', sentAt: NOW }
     const open = await page()
     open.hearSavedTip(answer())
-    await expect(open.dropSavedTip('press-1', ABOUT)).resolves.toBe('sent')
+    await expect(open.dropSavedTip(shown(open))).resolves.toBe('over')
     expect(localStorage.getItem('qt:practice-key-here')).toBe('reader-1')
     expect(open.store.get().phase).toBe('idle')
     open.hearSavedTip(answer())
     open.hearSavedTip(answer({ state: 'sent', sentAt: NOW }))
     await settle()
     expect(open.store.get().phase).toBe('idle')
-    expect(toasts.map(({ title }) => title)).toEqual([
-      'Your saved $1 tip to Tomás Reyes was sent.',
+    expect(said()).toEqual(['Your saved $1 tip to Tomás Reyes was sent.'])
+    expect(names()).toEqual(['savedTips:drop', 'savedTips:seen'])
+  })
+
+  it('ended before the press: said with its own reason, once, and never to be dropped', async () => {
+    calls.answers['savedTips:drop'] = { state: 'ended', reason: 'expired' }
+    const open = await page()
+    open.hearSavedTip(answer())
+    await expect(open.dropSavedTip(shown(open))).resolves.toBe('over')
+    open.hearSavedTip(answer({ state: 'ended', reason: 'expired' }))
+    await settle()
+    expect(said()).toEqual([
+      'Your saved $1 tip to Tomás Reyes was not sent. Its 7 days ended before Quilltip could send it.',
     ])
     expect(names()).toEqual(['savedTips:drop', 'savedTips:seen'])
   })
 
-  it('with no answer: it is not said to be dropped, and stays until the server’s word', async () => {
+  it('with no answer: nothing is said of its end, and it stays until the server’s word', async () => {
     for (const given of [new Error('offline'), null, {}]) {
       calls.answers['savedTips:drop'] = given
+      calls.made.length = 0
       const open = await page()
       open.hearSavedTip(answer())
-      await expect(open.dropSavedTip('press-1', ABOUT)).resolves.toBe('failed')
+      await expect(open.dropSavedTip(shown(open))).resolves.toBe('no-answer')
       expect(toasts).toEqual([])
       expect(open.store.get().phase).toBe('saved')
+      expect(names()).toEqual(['savedTips:drop'])
     }
+  })
+
+  it('dropped, and the answer lost: how it ended is asked again when the server has it no more, and said once', async () => {
+    for (const [end, words] of [
+      [DROPPED, 'Your tip was dropped. Nothing was sent.'],
+      [
+        { state: 'sent', sentAt: NOW },
+        'Your saved $1 tip to Tomás Reyes was sent.',
+      ],
+    ] as const) {
+      calls.answers['savedTips:drop'] = new Error('lost')
+      calls.made.length = 0
+      const open = await page()
+      open.hearSavedTip(answer())
+      await expect(open.dropSavedTip(shown(open))).resolves.toBe('no-answer')
+      calls.answers['savedTips:drop'] = end
+      open.hearSavedTip(null)
+      expect(open.store.get().phase).toBe('idle')
+      await settle()
+      expect(said()).toEqual([words])
+      open.hearSavedTip(null)
+      await settle()
+      expect(said()).toEqual([words])
+      expect(names()).toEqual([
+        'savedTips:drop',
+        'savedTips:drop',
+        'savedTips:seen',
+      ])
+    }
+  })
+
+  it('the server’s word comes before the lost answer is given up: asked once more, then left', async () => {
+    let lose = () => {}
+    calls.answers['savedTips:drop'] = new Promise((_, no) => {
+      lose = () => no(new Error('lost'))
+    })
+    const open = await page()
+    open.hearSavedTip(answer())
+    const dropping = open.dropSavedTip(shown(open))
+    open.hearSavedTip(null)
+    expect(open.store.get().phase).toBe('idle')
+    lose()
+    await expect(dropping).resolves.toBe('no-answer')
+    await settle()
+    expect(toasts).toEqual([])
+    expect(names()).toEqual(['savedTips:drop', 'savedTips:drop'])
+  })
+
+  it('an answer that comes when another reader is here, or none, is said to nobody', async () => {
+    for (const next of ['reader-2|s2', null])
+      for (const end of [DROPPED, { state: 'sent', sentAt: NOW }]) {
+        localStorage.clear()
+        calls.made.length = 0
+        let give = () => {}
+        calls.answers['savedTips:drop'] = new Promise((yes) => {
+          give = () => yes(end)
+        })
+        const open = await page()
+        open.hearSavedTip(answer())
+        const dropping = open.dropSavedTip(shown(open))
+        writeToken(next)
+        give()
+        await expect(dropping).resolves.toBe('over')
+        await settle()
+        expect(toasts).toEqual([])
+        expect(names()).toEqual(['savedTips:drop'])
+        expect(localStorage.getItem('qt:practice-key-here')).toBeNull()
+        // An end the press itself found, for its own reader only: its
+        // "Saving your tip" goes with no word.
+        open.writer.set({
+          phase: 'opening',
+          id: 'press-1',
+          articleId: 'a1',
+          passage: null,
+          amount: { cents: 100, display: '$1.00', short: '$1' },
+          detail: '',
+        })
+        open.writer.savedEnded({
+          id: 'press-1',
+          reader: 'reader-1',
+          articleId: 'a1',
+          about: ABOUT,
+          why: 'It was dropped.',
+        })
+        expect(open.store.get().phase).toBe('idle')
+        expect(toasts).toEqual([])
+      }
   })
 })
 
@@ -426,10 +539,12 @@ describe(
     })
 
     it('dropped, and the server takes another: the bar offers it with their passkey, on later visits too, for as long as the server says so', async () => {
-      calls.answers['savedTips:drop'] = { state: 'ended' }
+      calls.answers['savedTips:drop'] = { state: 'ended', reason: 'dropped' }
       const open = await page()
       open.hearSavedTip(answer())
-      await open.dropSavedTip('press-1', ABOUT)
+      const saved = open.store.get()
+      if (saved.phase === 'saved') await open.dropSavedTip(saved)
+      expect(names()).toEqual(['savedTips:drop', 'savedTips:seen'])
       expect(offered()).toBe(false)
       open.hearSavedTip(again())
       expect(offered()).toBe(true)
