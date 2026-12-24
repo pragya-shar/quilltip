@@ -249,6 +249,214 @@ it.each([false, true])(
   }
 )
 
+describe('a first tip that is saved', () => {
+  /** The stand-in deployment and site: each path's answer, every request. */
+  function site(answers: Record<string, unknown>) {
+    const asked: {
+      url: string
+      path: string
+      bearer: string
+      args: unknown
+    }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        const body = JSON.parse(init.body as string)
+        const path = body.path ?? 'page'
+        asked.push({
+          url: String(url),
+          path,
+          bearer: new Headers(init.headers).get('authorization') ?? '',
+          args: body.path ? body.args[0] : body,
+        })
+        const value = answers[path]
+        if (value instanceof Error) throw value
+        return new Response(JSON.stringify({ status: 'success', value }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      })
+    )
+    return asked
+  }
+  const live = async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: vi.fn() })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    return { services: m.liveServices(), convex: c.convex }
+  }
+  const dollars = (cents: number) =>
+    expect.objectContaining({ cents }) as unknown
+
+  describe('the offer', () => {
+    it.each([
+      [
+        { mode: 'grant', giftCents: 500 },
+        { perTipCents: 300 },
+        { mode: 'grant', gift: dollars(500), perTip: dollars(300) },
+      ],
+      [
+        { mode: 'save', giftCents: 500, maxCents: 100, days: 7 },
+        { perTipCents: 500 },
+        { mode: 'save', gift: dollars(500), perTip: dollars(100), days: 7 },
+      ],
+      [
+        { mode: 'save', giftCents: 500, maxCents: 100, days: 7 },
+        { perTipCents: 50 },
+        { mode: 'save', gift: dollars(500), perTip: dollars(50), days: 7 },
+      ],
+      [{ mode: 'none', giftCents: null }, { perTipCents: 500 }, null],
+      [{ mode: 'grant', giftCents: 500 }, null, null],
+    ])(
+      '%j with %j, as read now for this reader',
+      async (offer, terms, expected) => {
+        const asked = site({
+          'practiceOffer:offer': offer,
+          'balance:publicTipTerms': terms,
+        })
+        const { services, convex } = await live()
+        expect(await services.offerNow!('reader-1')).toEqual(expected)
+        expect(asked.map(({ path }) => path).sort()).toEqual([
+          'balance:publicTipTerms',
+          'practiceOffer:offer',
+        ])
+        expect(new Set(asked.map(({ bearer }) => bearer))).toEqual(
+          new Set([`Bearer ${readerToken('reader-1')}`])
+        )
+        expect(convex.query).not.toHaveBeenCalled()
+      }
+    )
+
+    it('is read for no one but the reader signed in here', async () => {
+      const asked = site({})
+      const { services } = await live()
+      expect(await services.offerNow!('reader-2')).toBeNull()
+      expect(await services.offerNow!(null)).toBeNull()
+      expect(asked).toEqual([])
+    })
+
+    it('to save: prepared with its challenge, and named before it', async () => {
+      const m = await load()
+      const c = convexWith({ grantFirst: vi.fn() })
+      const read = c.convex.query.getMockImplementation()!
+      c.convex.query.mockImplementation(async (fn: unknown) =>
+        getFunctionName(fn as never).includes('offer')
+          ? { mode: 'save', giftCents: 500, maxCents: 100, days: 7 }
+          : read(fn)
+      )
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const early = vi.fn()
+      const offer = {
+        mode: 'save',
+        gift: dollars(500),
+        perTip: dollars(100),
+        days: 7,
+      }
+      expect(await m.liveServices().prepare(early)).toMatchObject(offer)
+      expect(early.mock.calls).toEqual([[offer]])
+    })
+  })
+
+  describe('the ask', () => {
+    const save = vi.fn()
+    beforeEach(() => {
+      save.mockReset()
+      vi.doMock('@/components/newcomer/live/savedTip', () => ({
+        saveFirstTip: save,
+      }))
+    })
+    afterEach(() => vi.doUnmock('@/components/newcomer/live/savedTip'))
+    const press = {
+      tip: {
+        requestId: 'req-1',
+        articleId: 'a1',
+        amountCents: 100,
+        highlight: null,
+      },
+      devicePublicKey: KEY,
+      extractable: false,
+      priceUsd: Promise.resolve(0.12),
+      payTo: 'GWRITER',
+    }
+
+    it('goes by the site’s own route for the save, and to the deployment for the rest, as this reader', async () => {
+      const asked = site({ page: 1, 'savedTips:sign': 2, 'savedTips:drop': 3 })
+      const { services } = await live()
+      save.mockImplementation(async (deps, input) => {
+        expect(input).toMatchObject({
+          tip: press.tip,
+          devicePublicKey: KEY,
+          extractable: false,
+          priceUsd: 0.12,
+          payTo: 'GWRITER',
+        })
+        expect(input.mine()).toBe(true)
+        expect([
+          await deps.save({ devicePublicKey: KEY }),
+          await deps.sign({ requestId: 'req-1', signature: 'sig' }),
+          await deps.drop({ requestId: 'req-1' }),
+        ]).toEqual([1, 2, 3])
+        return { ok: true, endsAt: 5 }
+      })
+      expect(
+        await services.saveFirstTip!({ ...press, reader: 'reader-1' })
+      ).toEqual({ ok: true, endsAt: 5 })
+      const own = asked.filter(({ path }) => path !== 'passkeys:myPasskey')
+      expect(own.map(({ url, path }) => [url, path])).toEqual([
+        ['/api/practice/save', 'page'],
+        ['https://example.invalid/api/mutation', 'savedTips:sign'],
+        ['https://example.invalid/api/mutation', 'savedTips:drop'],
+      ])
+      for (const { bearer } of own)
+        expect(bearer).toBe(`Bearer ${readerToken('reader-1')}`)
+    })
+
+    it('for another reader than the one signed in, or a run that is over: nothing is asked', async () => {
+      const asked = site({})
+      const { services } = await live()
+      const over = new AbortController()
+      over.abort()
+      for (const more of [
+        { reader: 'reader-2' },
+        { reader: null },
+        { reader: 'reader-1', signal: over.signal },
+      ])
+        expect(await services.saveFirstTip!({ ...press, ...more })).toEqual({
+          ok: 'unknown',
+        })
+      expect(save).not.toHaveBeenCalled()
+      expect(asked).toEqual([])
+    })
+
+    it('no price at the press is no price here', async () => {
+      site({})
+      const { services } = await live()
+      save.mockResolvedValue({ ok: false, reason: 'price' })
+      await services.saveFirstTip!({
+        ...press,
+        priceUsd: Promise.reject(new Error('offline')),
+        reader: 'reader-1',
+      })
+      expect(save.mock.calls[0]![1].priceUsd).toBeNull()
+    })
+  })
+
+  it('a gift refused because a tip of this account is saved: said as that', async () => {
+    const m = await load()
+    const c = convexWith({
+      grantFirst: async () => {
+        throw refusal('PRACTICE_TIP_SAVED')
+      },
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    expect(
+      await m
+        .liveServices()
+        .grantGift({ extractable: false, devicePublicKey: KEY })
+    ).toEqual({ ok: false, reason: 'already-saved' })
+  })
+})
+
 describe('the grant, when its answer is late', () => {
   it('the deploy succeeds but its reply is lost: waiting, then the same grant, one key', async () => {
     const m = await load()

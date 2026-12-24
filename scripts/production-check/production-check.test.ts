@@ -252,6 +252,19 @@ describe('offerResult', () => {
     })
   })
 
+  it('reports save as a problem too, in its own words', () => {
+    const result = offerResult({
+      status: 'success',
+      value: { mode: 'save', giftCents: 500, maxCents: 100, days: 7 },
+    })
+    expect(result).toEqual({
+      problem: expect.stringMatching(
+        /^practice offer answers save: .*saved, not sent/
+      ),
+    })
+    expect(JSON.stringify(result)).not.toContain('answers none')
+  })
+
   it('reports any other answer in one short line', () => {
     for (const body of [
       null,

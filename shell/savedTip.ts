@@ -5,6 +5,7 @@ import { firstTipWriter } from './firstTip'
 import { savedWords } from './savedTipWords'
 import { paymentsStore } from '@/lib/payments/store'
 import { showToast } from '@/system/toast'
+import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from './sheetStack'
 import { api } from '@/convex/_generated/api'
 import { convexHttp } from '@/components/newcomer/live/passkeyHttp'
@@ -18,7 +19,8 @@ import { sessionToken } from '@/components/newcomer/live/storedToken'
  * it comes here (`hearSavedTip`, from shell/QuietRenewal.tsx, late on every
  * signed-in page) and becomes the store's:
  * - `saved`: the bar, Balance and the Pocket say "Saved, not sent";
- * - `sent`: said once, and only on the server's word;
+ * - `sent`: said once, and only on the server's word; its practice money
+ *   came to the key of the browser that saved it;
  * - `ended`: said once, with why.
  * Then the server is told it was said (`savedTips.seen`), so no later page
  * says it again. From then on, while the reader may still start a first tip,
@@ -49,8 +51,8 @@ type Tip = {
 export type SavedTipAnswer =
   | Tip
   /** Their saved tip ended unsent, was told, and they may start again: with
-   * the passkey their account signs in with. */
-  | { state: 'again'; reader: string; credentialId: string | null }
+   * their account's own passkey. */
+  | { state: 'again'; reader: string; credentialId: string }
   | null
 
 /** How long a call about a saved tip gets. */
@@ -178,6 +180,7 @@ export function hearSavedTip(answer: SavedTipAnswer) {
   const again = answer?.state === 'again' ? answer : null
   const tip = answer?.state === 'again' ? null : answer
   latest = tip
+  if (tip?.state === 'sent' && tip.here !== false) giftMark.set(tip.reader)
   if (!following) {
     following = true
     // A press that ends, and a page that comes back into sight. No other
@@ -231,6 +234,8 @@ export async function dropSavedTip(
   const told = said.has(requestId)
   if (!told) over(requestId)
   if (answer.state === 'sent') {
+    const now = firstTipState.get()
+    if (now.phase === 'saved' && !now.elsewhere) giftMark.set(now.reader)
     if (!told) saySent(about, answer.sentAt ?? null)
     return 'sent'
   }

@@ -433,7 +433,7 @@ function giftOnWay(
 
 /** The reader whose saved first tip ended unsent and who may start another
  * now, on the server's word (`firstTipWriter.startAgain`). */
-let againFor: { user: string; credentialId: string | null } | null = null
+let againFor: { user: string; credentialId: string } | null = null
 
 /** Their bar offers the first tip signed in, on every page and visit, for
  * as long as the server says so: never beside a tip under way or saved, nor
@@ -449,7 +449,7 @@ function offerAgain() {
   )
     return
   const { user, credentialId } = againFor
-  unaskedFrom = { at: null, user, ...(credentialId ? { credentialId } : {}) }
+  unaskedFrom = { at: null, user, credentialId }
   giftOnWay(true, null, user, '', GIFT_UNASKED_ATTR)
 }
 
@@ -1121,17 +1121,26 @@ export const firstTipWriter = {
   accountOpened(id: string, user: string, credentialId?: string) {
     noteReader(id, user, credentialId)
   },
-  /** The passkey of a reloaded page's account whose grant was never asked:
-   * its signed-in start signs in with this one only. */
-  unaskedCredential(): { credentialId: string; user: string } | null {
-    return unaskedFrom?.credentialId
-      ? { credentialId: unaskedFrom.credentialId, user: unaskedFrom.user }
-      : null
+  /** The passkey of the account the bar's signed-in start is for: it signs
+   * in with this one only. `afterSaved`: the account's saved tip ended
+   * unsent, so the account may not be open yet. */
+  unaskedCredential(): {
+    credentialId: string
+    user: string
+    afterSaved?: true
+  } | null {
+    if (!unaskedFrom?.credentialId) return null
+    const { at, user, credentialId } = unaskedFrom
+    return {
+      credentialId,
+      user,
+      ...(at === null ? { afterSaved: true as const } : {}),
+    }
   },
   /** The server's word: this reader's saved first tip ended unsent, and
    * they may start another now, signed in with this passkey. Null: not, or
    * not any more. */
-  startAgain(from: { user: string; credentialId: string | null } | null) {
+  startAgain(from: { user: string; credentialId: string } | null) {
     againFor = from
     // The reload's own mark (its press's time) is not this one.
     if (!from && unaskedFrom?.at === null) giftOnWay(false)

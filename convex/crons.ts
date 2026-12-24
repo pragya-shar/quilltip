@@ -46,6 +46,15 @@ crons.interval(
   {}
 )
 
+// Saved first tips: ends those that may no longer be sent and sends the next
+// one. With none saved it reads two empty index ranges.
+crons.interval(
+  'send saved first tips',
+  { minutes: 5 },
+  internal.savedTips.pass,
+  {}
+)
+
 // Refresh the XLM/USD price cache. The browser reads the cached value via
 // xlmPrice.getCachedXlmPrice rather than calling Coingecko/Coincap/Binance/
 // Kraken directly, which collapses the CSP allowlist and amortises oracle

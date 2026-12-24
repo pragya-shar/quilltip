@@ -116,6 +116,8 @@ export type GiftRefusal =
   | 'account-in-use'
   /** Practice money could not be checked this time: Try again. */
   | 'retry-later'
+  /** A saved first tip of this account waits for its gift. */
+  | 'already-saved'
 
 /** Why a tip was not saved (`mode: 'save'`). The account and its passkey
  * are there in each. */
@@ -131,6 +133,29 @@ export type SaveRefusal =
   | 'not-first'
   /** The article is gone, its text changed, or it takes no tips now. */
   | 'article'
+
+/** Every reason a tip was not saved: its own, and those a first gift has
+ * too. `device`: this browser keeps no key for it. */
+export type SaveNo =
+  | SaveRefusal
+  | 'device'
+  | 'key-unprotected'
+  | 'not-passkey'
+  | 'price'
+  | 'sign-in-again'
+
+export type SaveResult =
+  /** Signed, and kept by Quilltip until `endsAt` (the server's clock). */
+  | { ok: true; endsAt: number }
+  /** Definitely not saved. */
+  | { ok: false; reason: SaveNo }
+  /** Saved by an earlier ask of this press, and over since: sent, or ended
+   * for the reason named (`savedTips.mine` tells the reader). */
+  | { ok: 'over'; ended?: string }
+  /** Never signed in its minutes: a new request starts afresh. */
+  | { ok: 'lapsed' }
+  /** No answer: it may be saved. The same request finds out. */
+  | { ok: 'unknown' }
 
 export type GiftResult =
   /** `prepared`: the first tip, prepared with the granted key, when the
@@ -291,6 +316,10 @@ export interface NewcomerServices extends PracticeKeyServices {
   restSignIn?(credentialId: string): void
   /** True only if the server scheduled another attempt to open the account. */
   retryAccount?(): Promise<boolean>
+  /** The offer as it is for `reader` now, with no challenge: read after a
+   * refusal that a change of the network's price may have made. Null when it
+   * cannot be read. */
+  offerNow?(reader: string | null): Promise<Offer | null>
   /** The prepared challenge is no longer needed (the sheet closed). */
   dispose?(prepared: Prepared['create']): void
   /** This browser's key, from the store the money layer signs with: the
@@ -344,6 +373,27 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** Lets the held tip go, so it is never accepted: 'accepted' when it
    * already was, 'unknown' with no answer. */
   releaseHeld?(held: HeldFirstTip): Promise<'accepted' | 'released' | 'unknown'>
+  /**
+   * `mode: 'save'`: the press's tip, signed here with the device key under
+   * this browser's signing bounds and kept by Quilltip until the network is
+   * cheaper. The same `requestId` is the same tip: asked again after a lost
+   * answer, never a second one.
+   */
+  saveFirstTip?(input: {
+    tip: Pick<
+      FirstTipRequest,
+      'requestId' | 'articleId' | 'amountCents' | 'highlight'
+    >
+    devicePublicKey: string
+    extractable: boolean
+    /** The press's price: the signing bound. */
+    priceUsd: Promise<number | null>
+    /** The payout address the article page was rendered with. */
+    payTo: string | null
+    /** Aborted when the run that asked ends: nothing is sent after it. */
+    signal?: AbortSignal
+    reader?: string | null
+  }): Promise<SaveResult>
 }
 
 /**

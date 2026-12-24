@@ -47,6 +47,8 @@ import {
   newClientRefHex,
 } from './ids'
 import { firstTipHoldsEnabled, liveHoldOf } from './firstTipHold'
+import { liveSavedTip } from './savedReader'
+import { savedTipsEnabled } from './savedTip'
 import {
   canonicalPassage,
   highlightSource,
@@ -377,7 +379,10 @@ export function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
 }
 
-type TabChain = ChainEnv & { tabContractId: string; tokenContractId: string }
+export type TabChain = ChainEnv & {
+  tabContractId: string
+  tokenContractId: string
+}
 
 export function requireTabChain(env?: EnvLike): TabChain {
   const chain = requireChainV2Enabled(env)
@@ -1124,6 +1129,9 @@ export type HeldQuote = {
   fetchedAt: number
 }
 
+/** A saved first tip's quote and reference (`prepareTabTip`'s `saved`). */
+export type SavedQuote = Omit<HeldQuote, 'holdId'> & { tipId: Id<'savedTips'> }
+
 /**
  * The passage a tip names, in its canonical form, and its highlight key:
  * the same for a prepare and for a held first tip's receipt.
@@ -1216,6 +1224,12 @@ export async function prepareTabTip(
      * price must still be fresh; every other rule applies as for any tip.
      */
     held?: HeldQuote
+    /**
+     * Only a saved first tip's acceptance (`savedTips.accept`): the same,
+     * except that its price is the one of the day the reader signed it. The
+     * amount stays exactly that; every limit still applies to it.
+     */
+    saved?: SavedQuote
     now: number
     env?: EnvLike
   }
@@ -1247,6 +1261,24 @@ export async function prepareTabTip(
     })
   } else if (hold?.status === 'held') {
     tabError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
+  }
+  // A saved first tip, once its gift is on its way, is the account's next
+  // tip: nothing else takes its place. Before that it blocks no tip here.
+  if (savedTipsEnabled(args.env ?? process.env)) {
+    const saved = await liveSavedTip(ctx, args.userId, args.now)
+    if (args.saved) {
+      if (
+        !saved?.grantId ||
+        saved._id !== args.saved.tipId ||
+        saved.requestId !== args.requestId ||
+        !isHexOfLength(args.saved.clientRef, CLIENT_REF_BYTES)
+      )
+        tabError('HOLD_NOT_LIVE', 'The saved tip can no longer be sent.')
+    } else if (saved?.grantId) {
+      tabError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
+    }
+  } else if (args.saved) {
+    tabError('HOLD_NOT_LIVE', 'The saved tip can no longer be sent.')
   }
   if (!validRequestId(args.requestId)) {
     tabError(
@@ -1283,16 +1315,17 @@ export async function prepareTabTip(
     return prepareResponse(ctx, existing, true)
   }
 
-  const price = args.held
+  const signed = args.held ?? args.saved
+  const price = signed
     ? {
-        priceUsd: args.held.priceUsd,
-        source: args.held.source,
-        fetchedAt: args.held.fetchedAt,
+        priceUsd: signed.priceUsd,
+        source: signed.source,
+        fetchedAt: signed.fetchedAt,
       }
     : await ctx.db.query('xlmPriceCache').first()
   if (
     !price ||
-    args.now - price.fetchedAt > TAB_PRICE_MAX_AGE_MS ||
+    (!args.saved && args.now - price.fetchedAt > TAB_PRICE_MAX_AGE_MS) ||
     (args.held && !tabPriceIsFresh(price, args.now))
   ) {
     tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
@@ -1386,7 +1419,7 @@ export async function prepareTabTip(
     }
   }
 
-  const clientRef = args.held?.clientRef ?? newClientRefHex()
+  const clientRef = signed?.clientRef ?? newClientRefHex()
   const tabPrepare = {
     tabAccountId: check.account._id,
     keyId: args.keyId,

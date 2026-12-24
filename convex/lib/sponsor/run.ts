@@ -580,7 +580,7 @@ export async function runPrepare(
   }
 }
 
-export type FeeProbe = 'within' | 'over_cap' | 'not_simulated'
+export type FeeProbe = 'within' | 'near_cap' | 'over_cap' | 'not_simulated'
 
 /**
  * Whether one operation's simulated fee fits its cap now, by the same two
@@ -588,13 +588,15 @@ export type FeeProbe = 'within' | 'over_cap' | 'not_simulated'
  * envelope's). For readiness: nothing is signed or sent, and it never
  * throws. A fee that no transaction can carry is over every cap.
  * `not_simulated` when the network refused the call or gave no answer.
+ * `near_cap`, only when `calm` is given: the fee fits, and is above `calm`.
  */
 export async function probeFee(
   server: SponsorServer,
   passphrase: string,
   source: Keypair,
   op: xdr.Operation,
-  resourceCap: bigint
+  resourceCap: bigint,
+  calm?: bigint
 ): Promise<FeeProbe> {
   const d = { server, passphrase, sponsor: source } as SponsorDeps
   try {
@@ -605,10 +607,11 @@ export async function probeFee(
     )
     const sim = await simulate(d, tx)
     const envelopeFee = BigInt(assembleEnvelope(tx, sim).fee)
-    return BigInt(sim.minResourceFee) > resourceCap ||
-      envelopeFee > resourceCap + BigInt(BASE_FEE)
-      ? 'over_cap'
-      : 'within'
+    const over = (limit: bigint) =>
+      BigInt(sim.minResourceFee) > limit ||
+      envelopeFee > limit + BigInt(BASE_FEE)
+    if (over(resourceCap)) return 'over_cap'
+    return calm !== undefined && over(calm) ? 'near_cap' : 'within'
   } catch (error) {
     return error instanceof FeeOverMaximum ? 'over_cap' : 'not_simulated'
   }

@@ -183,6 +183,19 @@ describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
     expect(record()).toBeNull()
   })
 
+  it('sent: this browser holds its practice money’s key only where the tip was saved', async () => {
+    const KEY = 'qt:practice-key-here'
+    for (const here of [true, false]) {
+      localStorage.clear()
+      const open = await page()
+      sight('hidden')
+      open.hearSavedTip(answer({ here }))
+      expect(localStorage.getItem(KEY)).toBeNull()
+      open.hearSavedTip(answer({ here, state: 'sent', sentAt: NOW }))
+      expect(localStorage.getItem(KEY)).toBe(here ? 'reader-1' : null)
+    }
+  })
+
   it('an end waits until the page is in sight', async () => {
     const open = await page()
     open.hearSavedTip(answer())
@@ -365,6 +378,7 @@ describe('dropping a saved tip', { timeout: 30_000 }, () => {
     const open = await page()
     open.hearSavedTip(answer())
     await expect(open.dropSavedTip('press-1', ABOUT)).resolves.toBe('sent')
+    expect(localStorage.getItem('qt:practice-key-here')).toBe('reader-1')
     expect(open.store.get().phase).toBe('idle')
     open.hearSavedTip(answer())
     open.hearSavedTip(answer({ state: 'sent', sentAt: NOW }))
@@ -392,10 +406,8 @@ describe(
   'starting again after one that ended unsent',
   { timeout: 30_000 },
   () => {
-    const again = (
-      reader = 'reader-1',
-      credentialId: string | null = 'pass-1'
-    ) => ({ state: 'again', reader, credentialId }) as const
+    const again = (reader = 'reader-1') =>
+      ({ state: 'again', reader, credentialId: 'pass-1' }) as const
     const offered = () =>
       document.documentElement.hasAttribute('data-gift-unasked')
     const onWay = () =>
@@ -420,6 +432,7 @@ describe(
       expect(open.writer.unaskedCredential()).toEqual({
         credentialId: 'pass-1',
         user: 'reader-1',
+        afterSaved: true,
       })
       vi.advanceTimersByTime(DAY)
       expect(offered()).toBe(true)
@@ -472,14 +485,29 @@ describe(
       open.hearSavedTip(again('reader-1'))
       expect(offered()).toBe(false)
       const own = await page()
-      own.hearSavedTip(again('reader-1', null))
+      own.hearSavedTip(again())
       expect(offered()).toBe(true)
-      // An account whose passkey the server does not name: none is asked for.
-      expect(own.writer.unaskedCredential()).toBeNull()
       writeToken('reader-2|s2')
       const { paymentsStore } = await import('@/lib/payments/store')
       paymentsStore.readSession()
       expect(offered()).toBe(false)
+      expect(own.writer.unaskedCredential()).toBeNull()
+    })
+
+    it('a reloaded page’s own start is told apart: its account made no saved tip', async () => {
+      const before = await page(null)
+      before.writer.set(opening())
+      writeToken('reader-1|s1')
+      before.writer.accountOpened('press-2', 'reader-1', 'pass-2')
+      const after = await page()
+      expect(offered()).toBe(true)
+      expect(after.writer.unaskedCredential()).toEqual({
+        credentialId: 'pass-2',
+        user: 'reader-1',
+      })
+      // With no answer of another start, the server's word takes nothing off.
+      after.hearSavedTip(null)
+      expect(offered()).toBe(true)
     })
 
     it('gives way to practice money another tab asks for, and is there again once that tab lets go', async () => {

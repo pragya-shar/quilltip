@@ -2415,7 +2415,11 @@ async function openSaved(
 }
 /** The server's word once a saved tip ended unsent and was told: this reader
  * may start a first tip again. */
-const AGAIN = { state: 'again' as const, reader: 'u1', credentialId: null }
+const AGAIN = {
+  state: 'again' as const,
+  reader: 'u1',
+  credentialId: 'fixture-passkey',
+}
 const hear = (page: Page, answer: Saved | typeof AGAIN | null) =>
   page.evaluate((answer) => window.__hearSavedTip!(answer), answer)
 const savedButton = (page: Page) =>
@@ -2748,6 +2752,57 @@ test('a signed-out press at a high network price: the sheet says saved, not sent
   await start(page).getByRole('button', { name: SAVE }).tap()
   await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
   await expect(page.locator('body')).not.toContainText('Sending')
+})
+
+/** The passkey is made: the account opens, and the tip is saved or not. */
+async function pressToSave(page: Page, run: string, query = '') {
+  await cold(page, run, `&gift=save${query}`)
+  await tip(page).tap()
+  await start(page).getByRole('button', { name: SAVE }).tap()
+  await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+  await answer(page, 'make')
+}
+
+test('after the passkey the tip is saved: the bar says so, and nothing says it was sent', async ({
+  page,
+}, info) => {
+  await pressToSave(page, info.testId)
+  await expect(bar(page)).toContainText('Saving your tip')
+  await expect(start(page)).toBeHidden()
+  await page.screenshot({ path: info.outputPath('saving.png') })
+  await expect(savedButton(page)).toHaveText(
+    `Saved, not sent Kept until ${dayOf(Date.now() + 7 * DAY)}`,
+    { useInnerText: true }
+  )
+  await page.screenshot({ path: info.outputPath('saved.png') })
+  // The account is there: nothing on the bar speaks to a signed-out reader.
+  await expect(bar(page)).not.toContainText(
+    /A passkey makes your account|I have an account|Use a wallet/,
+    { useInnerText: true }
+  )
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { passkey: { saved: unknown } }).passkey.saved
+    )
+  ).toMatchObject([{ articleId: ARTICLE._id, amountCents: 100 }])
+  await expect(page.locator('body')).not.toContainText(/Sending|Sent \$1/)
+  await savedButton(page).click()
+  await expect(sheet(page)).toContainText(
+    'Quilltip sends it when the network is cheaper, by '
+  )
+})
+
+test('after the passkey the tip is not saved: the sheet says so, and that nothing was sent', async ({
+  page,
+}, info) => {
+  await pressToSave(page, info.testId, '&save=closed')
+  await expect(start(page)).toContainText('Your tip was not saved')
+  await expect(start(page)).toContainText(
+    'Quilltip cannot save a tip right now. Nothing was sent.'
+  )
+  await atRest(start(page))
+  await page.screenshot({ path: info.outputPath('not-saved.png') })
+  await expect(savedButton(page)).toHaveCount(0)
 })
 
 for (const [font, wide] of FONTS)
