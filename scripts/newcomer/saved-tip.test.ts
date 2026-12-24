@@ -31,9 +31,11 @@ vi.mock('@/system/toast', () => ({
 }))
 
 const DAY = 24 * 3600_000
+/** How often a page looks whether another tab let go (shell/firstTip.ts). */
+const ELSEWHERE_LOOK_MS = 2_000
 const NOW = Date.UTC(2027, 0, 11, 12)
 
-type Tip = NonNullable<SavedTipAnswer>
+type Tip = Exclude<NonNullable<SavedTipAnswer>, { state: 'again' }>
 const answer = (more: Partial<Tip> = {}): Tip => ({
   requestId: 'press-1',
   state: 'saved',
@@ -385,6 +387,162 @@ describe('dropping a saved tip', { timeout: 30_000 }, () => {
     }
   })
 })
+
+describe(
+  'starting again after one that ended unsent',
+  { timeout: 30_000 },
+  () => {
+    const again = (
+      reader = 'reader-1',
+      credentialId: string | null = 'pass-1'
+    ) => ({ state: 'again', reader, credentialId }) as const
+    const offered = () =>
+      document.documentElement.hasAttribute('data-gift-unasked')
+    const onWay = () =>
+      document.documentElement.hasAttribute('data-gift-on-way')
+    const opening = (id = 'press-2') => ({
+      phase: 'opening' as const,
+      id,
+      articleId: 'a1',
+      passage: null,
+      amount: { cents: 100, display: '$1.00', short: '$1' },
+      detail: '',
+    })
+
+    it('dropped, and the server takes another: the bar offers it with their passkey, on later visits too, for as long as the server says so', async () => {
+      calls.answers['savedTips:drop'] = { state: 'ended' }
+      const open = await page()
+      open.hearSavedTip(answer())
+      await open.dropSavedTip('press-1', ABOUT)
+      expect(offered()).toBe(false)
+      open.hearSavedTip(again())
+      expect(offered()).toBe(true)
+      expect(open.writer.unaskedCredential()).toEqual({
+        credentialId: 'pass-1',
+        user: 'reader-1',
+      })
+      vi.advanceTimersByTime(DAY)
+      expect(offered()).toBe(true)
+      const later = await page()
+      expect(offered()).toBe(false)
+      later.hearSavedTip(again())
+      expect(offered()).toBe(true)
+      later.hearSavedTip(null)
+      expect(offered()).toBe(false)
+      expect(later.writer.unaskedCredential()).toBeNull()
+    })
+
+    it('a word of it while a saved tip is still shown lets that one go first', async () => {
+      const open = await page()
+      open.hearSavedTip(answer())
+      open.hearSavedTip(again())
+      expect(open.store.get().phase).toBe('idle')
+      expect({ marked: marked(), offered: offered() }).toEqual({
+        marked: false,
+        offered: true,
+      })
+    })
+
+    it('is not offered while a press is under way or a tip is saved, and is there again after a press that sent nothing', async () => {
+      const open = await page()
+      open.hearSavedTip(again())
+      vi.setSystemTime(NOW + DAY)
+      open.writer.set(opening())
+      expect(offered()).toBe(false)
+      // The press's own time, not the offer's.
+      expect(record()).toMatchObject({ id: 'press-2', at: NOW + DAY })
+      open.hearSavedTip(again())
+      expect(offered()).toBe(false)
+      open.writer.set({
+        phase: 'refused',
+        id: 'press-2',
+        articleId: 'a1',
+        notSent: true,
+      })
+      expect(offered()).toBe(true)
+      open.writer.set(opening('press-3'))
+      open.hearSavedTip(answer({ requestId: 'press-3' }))
+      open.writer.set({ phase: 'idle' })
+      expect(open.store.get().phase).toBe('saved')
+      expect(offered()).toBe(false)
+    })
+
+    it('speaks to its own reader only, and goes when they leave', async () => {
+      const open = await page('reader-2')
+      open.hearSavedTip(again('reader-1'))
+      expect(offered()).toBe(false)
+      const own = await page()
+      own.hearSavedTip(again('reader-1', null))
+      expect(offered()).toBe(true)
+      // An account whose passkey the server does not name: none is asked for.
+      expect(own.writer.unaskedCredential()).toBeNull()
+      writeToken('reader-2|s2')
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.readSession()
+      expect(offered()).toBe(false)
+    })
+
+    it('gives way to practice money another tab asks for, and is there again once that tab lets go', async () => {
+      const STARTED = 'qt:first-tip:started'
+      const LOCK = 'quilltip:first-tip'
+      const other = {
+        id: 'other-tab',
+        articleId: 'a1',
+        at: NOW,
+        user: 'reader-1',
+        amount: { cents: 100, display: '$1.00', short: '$1' },
+        passage: null,
+      }
+      const works = () =>
+        localStorage.setItem(
+          LOCK,
+          JSON.stringify({ tab: 'other', at: Date.now() })
+        )
+      const look = async () => {
+        await vi.advanceTimersByTimeAsync(ELSEWHERE_LOOK_MS + 1)
+        await settle()
+      }
+      const marks = () => ({ onWay: onWay(), offered: offered() })
+      localStorage.setItem(STARTED, JSON.stringify(other))
+      works()
+      const open = await page()
+      open.hearSavedTip(again())
+      expect(marks()).toEqual({ onWay: false, offered: true })
+      localStorage.setItem(STARTED, JSON.stringify({ ...other, askedAt: NOW }))
+      works()
+      await look()
+      expect(marks()).toEqual({ onWay: true, offered: false })
+      // The server's word of another start says nothing of that money.
+      open.hearSavedTip(null)
+      expect(marks()).toEqual({ onWay: true, offered: false })
+      open.hearSavedTip(again())
+      localStorage.removeItem(STARTED)
+      localStorage.removeItem(LOCK)
+      await look()
+      expect(marks()).toEqual({ onWay: false, offered: true })
+    })
+
+    it('never stands over practice money that may still land', async () => {
+      const before = await page()
+      before.writer.set(opening())
+      before.writer.accountOpened('press-2', 'reader-1')
+      before.writer.grantAsked('press-2')
+      const after = await page()
+      expect(onWay()).toBe(true)
+      after.hearSavedTip(again())
+      expect({ onWay: onWay(), offered: offered() }).toEqual({
+        onWay: true,
+        offered: false,
+      })
+      // Its time is over, and the server still takes another.
+      vi.advanceTimersByTime(11 * 60_000)
+      expect({ onWay: onWay(), offered: offered() }).toEqual({
+        onWay: false,
+        offered: true,
+      })
+    })
+  }
+)
 
 describe('signing out with a saved tip', { timeout: 30_000 }, () => {
   const asked = async (user: string | null) => {

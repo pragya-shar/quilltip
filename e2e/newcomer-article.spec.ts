@@ -2369,7 +2369,7 @@ const RECORD = 'qt:first-tip:started'
 async function openSaved(
   page: Page,
   run: string,
-  { drop = 'ended', path = ARTICLE_PATH, record = false } = {}
+  { drop = 'ended', path = ARTICLE_PATH, record = false, more = '' } = {}
 ) {
   await page.addInitScript(
     ({ key, record }) => {
@@ -2407,13 +2407,16 @@ async function openSaved(
       },
     })
   })
-  await page.goto(`${path}?run=${run}&pay=no-balance`)
+  await page.goto(`${path}?run=${run}&pay=no-balance${more}`)
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
   return calls
 }
-const hear = (page: Page, answer: Saved | null) =>
+/** The server's word once a saved tip ended unsent and was told: this reader
+ * may start a first tip again. */
+const AGAIN = { state: 'again' as const, reader: 'u1', credentialId: null }
+const hear = (page: Page, answer: Saved | typeof AGAIN | null) =>
   page.evaluate((answer) => window.__hearSavedTip!(answer), answer)
 const savedButton = (page: Page) =>
   bar(page).getByRole('button', { name: /saved/i })
@@ -2589,6 +2592,36 @@ test('dropping it: said on the server’s answer, and nothing was sent', async (
   await expect.poll(() => calls).toEqual(['savedTips:drop', 'savedTips:seen'])
   await hear(page, saved({ state: 'ended', reason: 'dropped' }))
   await expect(bar(page)).not.toContainText('was not sent')
+})
+
+test('after a drop, while the server takes another first tip: the bar offers it signed in, and its press opens the start', async ({
+  page,
+}, info) => {
+  await openSaved(page, info.testId, {
+    record: true,
+    more: '&firstTip=fixture&firstTipMode=save',
+  })
+  const addMoney = bar(page).getByRole('button', { name: /^Add money/ })
+  const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+  await hear(page, AGAIN)
+  await expect(savedButton(page)).toHaveCount(0)
+  await expect(offer).toBeVisible()
+  await expect(addMoney).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('again.png') })
+  await offer.click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText(
+    'This $1 will be saved, not sent.'
+  )
+  await expect(
+    page.getByRole('button', { name: 'Save this $1', exact: true })
+  ).toBeVisible()
+  await page.screenshot({ path: info.outputPath('again-start.png') })
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  // It takes no other: the bar is any reader's.
+  await hear(page, null)
+  await expect(offer).toHaveCount(0)
 })
 
 test('a browser that keeps nothing: the saved tip is on the bar once the server says so', async ({

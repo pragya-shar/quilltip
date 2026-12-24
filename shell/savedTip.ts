@@ -21,11 +21,12 @@ import { sessionToken } from '@/components/newcomer/live/storedToken'
  * - `sent`: said once, and only on the server's word;
  * - `ended`: said once, with why.
  * Then the server is told it was said (`savedTips.seen`), so no later page
- * says it again.
+ * says it again. From then on, while the reader may still start a first tip,
+ * the server says `again`: the article bar offers it, signed in.
  */
 
-/** What `savedTips.mine` answers for the signed-in reader. */
-export type SavedTipAnswer = {
+/** A saved first tip, as `savedTips.mine` tells its reader. */
+type Tip = {
   requestId: string
   state: 'saved' | 'sent' | 'ended'
   articleId: string
@@ -42,9 +43,15 @@ export type SavedTipAnswer = {
   reader: string
   /** This browser's session saved it: signing out here drops it. */
   here?: boolean
-} | null
+}
 
-type Tip = NonNullable<SavedTipAnswer>
+/** What `savedTips.mine` answers for the signed-in reader. */
+export type SavedTipAnswer =
+  | Tip
+  /** Their saved tip ended unsent, was told, and they may start again: with
+   * the passkey their account signs in with. */
+  | { state: 'again'; reader: string; credentialId: string | null }
+  | null
 
 /** How long a call about a saved tip gets. */
 const CALL_LIMIT_MS = 15_000
@@ -57,7 +64,7 @@ let known: string | null = null
  * not bring it back, and nothing is said of it again. */
 const said = new Set<string>()
 /** The server's last word. */
-let latest: SavedTipAnswer = null
+let latest: Tip | null = null
 
 const restored = firstTipState.get()
 if (restored.phase === 'saved') known = restored.id
@@ -168,7 +175,9 @@ export function hearSavedTip(answer: SavedTipAnswer) {
     latest = null
     return
   }
-  latest = answer
+  const again = answer?.state === 'again' ? answer : null
+  const tip = answer?.state === 'again' ? null : answer
+  latest = tip
   if (!following) {
     following = true
     // A press that ends, and a page that comes back into sight. No other
@@ -187,10 +196,15 @@ export function hearSavedTip(answer: SavedTipAnswer) {
     if (typeof document !== 'undefined')
       document.addEventListener('visibilitychange', settle)
   }
-  if (answer) return settle()
-  // None any more: said on another page or phone.
-  const now = firstTipState.get()
-  if (now.phase === 'saved' && now.id === known) letGo()
+  if (!tip) {
+    // None any more: said on another page or phone.
+    const now = firstTipState.get()
+    if (now.phase === 'saved' && now.id === known) letGo()
+  }
+  firstTipWriter.startAgain(
+    again && { user: again.reader, credentialId: again.credentialId }
+  )
+  if (tip) settle()
 }
 
 /** Opens the saved tip: from the tip bar with the article it is on, from

@@ -277,11 +277,16 @@ function forgetStarted(id?: string) {
  * first opening, so one dropped for another reader is never made again. */
 let recordedId: string | null = null
 
-/** A reloaded page's account whose grant was never asked: the time of the
- * press that made it. A signed-in start from it keeps that time, so the
- * server's window is never extended by a second reload. */
-let unaskedFrom: { at: number; user: string; credentialId?: string } | null =
-  null
+/** The account the mark `GIFT_UNASKED_ATTR` speaks of. A reloaded page's,
+ * whose grant was never asked: the time of the press that made it. A
+ * signed-in start from it keeps that time, so the server's window is never
+ * extended by a second reload. Null for one the server says may start again
+ * (`startAgain`): its press starts afresh. */
+let unaskedFrom: {
+  at: number | null
+  user: string
+  credentialId?: string
+} | null = null
 
 /** The record, if it is still this reader's: a record whose known reader is
  * not the one signed in now (a sign-out and another sign-in, in this tab or
@@ -399,7 +404,8 @@ let giftFor: string | null = null
  * or an account whose grant was never asked (`GIFT_UNASKED_ATTR`). */
 function giftOnWay(
   on: boolean,
-  forMs = 0,
+  /** Null: until it is taken off. */
+  forMs: number | null = 0,
   user: string | null = null,
   id = '',
   attr: string = GIFT_ON_WAY_ATTR
@@ -407,20 +413,44 @@ function giftOnWay(
   if (giftTimer) clearTimeout(giftTimer)
   giftTimer = null
   giftFor = on ? user : null
-  // The unasked account's press time goes with its mark.
-  if (!on) unaskedFrom = null
+  // The unasked account goes with its mark.
+  if (!on || attr !== GIFT_UNASKED_ATTR) unaskedFrom = null
   if (typeof document === 'undefined') return
   const root = document.documentElement
   root.removeAttribute(GIFT_ON_WAY_ATTR)
   root.removeAttribute(GIFT_UNASKED_ATTR)
   if (on) {
     root.setAttribute(attr, '')
-    giftTimer = setTimeout(() => {
-      forgetStarted(id)
-      giftOnWay(false)
-    }, forMs)
+    if (forMs !== null)
+      giftTimer = setTimeout(() => {
+        forgetStarted(id)
+        giftOnWay(false)
+        offerAgain()
+      }, forMs)
   }
   tellPage()
+}
+
+/** The reader whose saved first tip ended unsent and who may start another
+ * now, on the server's word (`firstTipWriter.startAgain`). */
+let againFor: { user: string; credentialId: string | null } | null = null
+
+/** Their bar offers the first tip signed in, on every page and visit, for
+ * as long as the server says so: never beside a tip under way or saved, nor
+ * over practice money that may still land. */
+function offerAgain() {
+  if (
+    !againFor ||
+    giftTimer ||
+    unaskedFrom ||
+    firstTipUnderWay() ||
+    firstTipSaved() ||
+    reader() !== againFor.user
+  )
+    return
+  const { user, credentialId } = againFor
+  unaskedFrom = { at: null, user, ...(credentialId ? { credentialId } : {}) }
+  giftOnWay(true, null, user, '', GIFT_UNASKED_ATTR)
 }
 
 /** The root's marks changed. */
@@ -439,6 +469,8 @@ firstTipState.subscribe(() => {
   document.documentElement.toggleAttribute(SAVED_ATTR, savedMarked)
   tellPage()
 })
+// A press that ended: the reader may start again, if the server says so.
+firstTipState.subscribe(offerAgain)
 
 /** The hold and the record end (sign-out, another reader). */
 export function endGiftWait() {
@@ -449,7 +481,7 @@ export function endGiftWait() {
 // Another reader on this page (a sign-out, a sign-in): the hold and the
 // record were the last reader's.
 paymentsStore.subscribe(() => {
-  if (giftTimer && reader() !== giftFor) {
+  if ((giftTimer || unaskedFrom) && reader() !== giftFor) {
     // A hold for another tab's tip ends here; that tab's record is its own.
     if (elsewhereFor) giftOnWay(false)
     else endGiftWait()
@@ -468,6 +500,7 @@ paymentsStore.subscribe(() => {
     if (started?.saved) stillReaders(started)
     set(IDLE)
   }
+  offerAgain()
 })
 
 /** A page opened while a first tip is saved: it is shown at once, to its
@@ -561,6 +594,7 @@ function watchElsewhere(started: Started, user: string) {
     if (!now || now.id !== started.id || reader() !== user) {
       elsewhereFor = null
       if (giftFor === user) giftOnWay(false)
+      offerAgain()
       return
     }
     void firstTipElsewhere().then((busy) => {
@@ -571,6 +605,7 @@ function watchElsewhere(started: Started, user: string) {
       }
       elsewhereFor = null
       giftOnWay(false)
+      offerAgain()
       void restoreStarted()
     })
   }, ELSEWHERE_LOOK_MS)
@@ -1092,6 +1127,15 @@ export const firstTipWriter = {
     return unaskedFrom?.credentialId
       ? { credentialId: unaskedFrom.credentialId, user: unaskedFrom.user }
       : null
+  },
+  /** The server's word: this reader's saved first tip ended unsent, and
+   * they may start another now, signed in with this passkey. Null: not, or
+   * not any more. */
+  startAgain(from: { user: string; credentialId: string | null } | null) {
+    againFor = from
+    // The reload's own mark (its press's time) is not this one.
+    if (!from && unaskedFrom?.at === null) giftOnWay(false)
+    offerAgain()
   },
   set(next: FirstTipState) {
     if (next.phase === 'saved') {
