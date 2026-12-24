@@ -113,6 +113,7 @@ describe('the bar’s balance item under the session binding', () => {
             ? {
                 phase: 'saved',
                 id: 'press-1',
+                reader: A.split('|')[0],
                 articleId: 'a1',
                 path: '/tomas/ledger',
                 passage: null,

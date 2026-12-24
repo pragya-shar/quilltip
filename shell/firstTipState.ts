@@ -72,9 +72,12 @@ export type FirstTipState =
       phase: 'saved'
       /** The request it was saved under. */
       id: string
+      /** Whose tip it is: no other reader ever sees it. */
+      reader: string
       articleId: string
-      /** The article's address, for the way back to it. */
-      path: string
+      /** The article's address, for the way back to it; null when it is not
+       * there to open. */
+      path: string | null
       passage: IntentPassage | null
       amount: IntentAmount
       about: FirstTipAbout

@@ -268,6 +268,7 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
       if (
         root.hasAttribute('data-figure-held') ||
         root.hasAttribute('data-first-tip-end') ||
+        root.hasAttribute('data-tip-saved') ||
         startedBefore()
       )
         load().then(

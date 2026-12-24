@@ -30,6 +30,7 @@ import {
 } from '@/lib/pocket/source'
 import { firstTipWriter } from '@/shell/firstTip'
 import { sheetStack } from '@/shell/sheetStack'
+import { A, tokenNames } from '../payments/sessionToken'
 
 const balance = (cents: number): BalanceView => ({
   status: cents ? 'ready' : 'none',
@@ -48,12 +49,14 @@ const balance = (cents: number): BalanceView => ({
 let root: Root
 let el: HTMLElement
 beforeEach(() => {
+  tokenNames(A)
   el = document.body.appendChild(document.createElement('div'))
   root = createRoot(el)
 })
 afterEach(async () => {
   await act(async () => root.unmount())
   firstTipWriter.set({ phase: 'idle' })
+  tokenNames(null)
   document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
@@ -81,6 +84,7 @@ const save = () =>
     firstTipWriter.set({
       phase: 'saved',
       id: 'press-1',
+      reader: A.split('|')[0],
       articleId: 'a1',
       path: '/tomas/ledger',
       passage: null,

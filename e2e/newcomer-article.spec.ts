@@ -2584,11 +2584,41 @@ test('dropping it: said on the server’s answer, and nothing was sent', async (
   await expect(toasts(page).getByText('Your tip was dropped.')).toBeVisible()
   await expect(sheet(page)).toBeHidden()
   await expect(savedButton(page)).toHaveCount(0)
-  expect(calls).toEqual(['savedTips:drop'])
-  // The server's word of the same end is not said a second time.
-  await hear(page, saved({ state: 'ended', reason: 'dropped' }))
+  // The server is told at once that it was said, so a reload does not say
+  // it again; nor does its word of the same end here.
   await expect.poll(() => calls).toEqual(['savedTips:drop', 'savedTips:seen'])
+  await hear(page, saved({ state: 'ended', reason: 'dropped' }))
   await expect(bar(page)).not.toContainText('was not sent')
+})
+
+test('a browser that keeps nothing: the saved tip is on the bar once the server says so', async ({
+  page,
+}, info) => {
+  await page.addInitScript((key) => {
+    const { setItem } = Storage.prototype
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) throw new DOMException('Full.', 'QuotaExceededError')
+      setItem.call(this, name, value)
+    }
+  }, RECORD)
+  await openSaved(page, info.testId)
+  await hear(page, saved({ here: false }))
+  await expect(savedButton(page)).toContainText('Saved, not sent')
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), RECORD)
+  ).toBeNull()
+})
+
+test('ended before this visit: the article’s bar says so, and no notice does too', async ({
+  page,
+}, info) => {
+  const calls = await openSaved(page, info.testId)
+  await hear(page, saved({ state: 'ended', reason: 'expired' }))
+  await expect(bar(page)).toContainText(
+    'Your saved $1 tip to Tomás Reyes was not sent. Its 7 days ended before Quilltip could send it.'
+  )
+  await expect(toasts(page).getByText('was not sent')).toHaveCount(0)
+  await expect.poll(() => calls).toEqual(['savedTips:seen'])
 })
 
 test('dropped too late: Quilltip sent it first, and the page never says it was dropped', async ({

@@ -35,7 +35,8 @@ export default function SavedTipSheet({
     if (over) close()
   }, [over, close])
   if (over) return null
-  const here = props?.on === saved.articleId
+  // On another article, or none: the way to its own, while that is there.
+  const way = props?.on === saved.articleId ? null : saved.path
   return (
     <div className="qt-newcomer" data-view="saved">
       <p className="qt-newcomer__named">{savedWords.tip(saved.about)}</p>
@@ -58,10 +59,10 @@ export default function SavedTipSheet({
           block
           data-autofocus
           aria-describedby="qt-newcomer-saved"
-          href={here ? undefined : saved.path}
+          href={way ?? undefined}
           onClick={close}
         >
-          {here ? words.keepReading : words.backTo(saved.about.title)}
+          {way ? words.backTo(saved.about.title) : words.keepReading}
         </Button>
         <Button
           variant="quiet"
@@ -70,7 +71,7 @@ export default function SavedTipSheet({
           loading={dropping === 'asked'}
           onClick={() => {
             setDropping('asked')
-            void dropSavedTip(saved.id).then((end) =>
+            void dropSavedTip(saved.id, saved.about).then((end) =>
               setDropping(end === 'failed' ? end : 'no')
             )
           }}

@@ -167,10 +167,8 @@ export const savedWords = {
     `Your saved ${amount} tip to ${writer} was sent${
       sentAt === null || sameDay(sentAt, now) ? '' : ` on ${day(sentAt)}`
     }.`,
-  /** On an article's bar, with the article's title (`named`) or without. */
+  /** With the article's title (`named`), on another article's bar. */
   notSent: ({ amount, writer, title }: FirstTipAbout, named: boolean) =>
     `Your saved ${amount} tip to ${writer}${named ? forTitle(title) : ''} was not sent.`,
-  notSentTitle: ({ amount }: Pick<FirstTipAbout, 'amount'>) =>
-    `Your saved ${amount} tip was not sent.`,
   why: (reason: string | undefined) => WHY[reason as SavedTipEnd] ?? WHY.other,
 } as const

@@ -42,7 +42,7 @@ function endedUnsaid(state: FirstTipState) {
   showToast({
     ...(state.why
       ? {
-          title: savedWords.notSentTitle(state.about),
+          title: savedWords.notSent(state.about, false),
           description: state.why,
         }
       : firstTipEndNotice(state.about, !!state.unconfirmed)),
@@ -188,7 +188,7 @@ type Started = {
   /** This press's tip is saved, not sent: Quilltip keeps it for days, so a
    * reloaded page shows it at once, until the server's word of it comes
    * (shell/savedTip.ts). */
-  saved?: { endsAt: number; path: string; elsewhere?: true }
+  saved?: { endsAt: number; path: string | null; elsewhere?: true }
 }
 
 const localStore = (): Storage | null => {
@@ -240,7 +240,7 @@ function readStarted(): Started | null {
         : {}),
       ...(parsed.saved &&
       typeof parsed.saved.endsAt === 'number' &&
-      typeof parsed.saved.path === 'string'
+      (parsed.saved.path === null || typeof parsed.saved.path === 'string')
         ? {
             saved: {
               endsAt: parsed.saved.endsAt,
@@ -302,12 +302,11 @@ function stillReaders(started: Started): Started | null {
  * any other state. */
 function noteStarted(next: FirstTipState) {
   if (next.phase === 'saved') {
-    paymentsStore.readSession()
     writeStarted({
       id: next.id,
       articleId: next.articleId,
       at: Date.now(),
-      user: reader(),
+      user: next.reader,
       amount: next.amount,
       passage: next.passage,
       about: next.about,
@@ -464,38 +463,32 @@ paymentsStore.subscribe(() => {
     if (started?.id === state.id) stillReaders(started)
   }
   // A saved tip is shown to the reader who saved it only.
-  if (state.phase === 'saved' && reader() !== savedFor) {
+  if (state.phase === 'saved' && reader() !== state.reader) {
     const started = readStarted()
     if (started?.saved) stillReaders(started)
     set(IDLE)
   }
 })
 
-/** The reader of the saved tip the store shows. */
-let savedFor: string | null = null
-
-/** A record this long past its tip's end says nothing: the server has ended
- * the tip, and its word was not heard here. */
-const SAVED_PAST_MS = 24 * 60 * 60_000
-
 /** A page opened while a first tip is saved: it is shown at once, to its
  * own reader, from this browser's record. The server's word of it follows
- * (shell/savedTip.ts) and may end it. */
+ * (shell/savedTip.ts) and may end it. Past its end the record says nothing:
+ * only the server knows what became of it. */
 function restoreSaved(started: Started, saved: NonNullable<Started['saved']>) {
   if (!stillReaders(started)) return
   if (
     !started.user ||
     !started.about ||
     !started.amount ||
-    Date.now() - saved.endsAt > SAVED_PAST_MS
+    Date.now() >= saved.endsAt
   ) {
     forgetStarted(started.id)
     return
   }
-  savedFor = started.user
   set({
     phase: 'saved',
     id: started.id,
+    reader: started.user,
     articleId: started.articleId,
     path: saved.path,
     passage: started.passage ?? null,
@@ -1055,8 +1048,9 @@ export const firstTipWriter = {
     writeStarted(started)
     void restoreHeld(started, started.held, user, !readStarted())
   },
-  /** A saved tip ended unsent: said on an article's bar that listens, else
-   * by the shell's notice now and the next article bar once. */
+  /** A saved tip ended unsent: said on this article's bar, whose code may
+   * still have to load; away from an article by the shell's notice now, and
+   * by the next article's bar once, since a notice goes by itself. */
   savedEnded(end: {
     id: string
     articleId: string
@@ -1064,7 +1058,11 @@ export const firstTipWriter = {
     why: string
   }) {
     firstTipWriter.set({ phase: 'refused', notSent: true, ...end })
-    endedUnsaid(firstTipState.get())
+    if (listening > 0) return
+    const bar = document.querySelector('.qt-read__dock')
+    if (!bar?.getClientRects().length) return endedUnsaid(firstTipState.get())
+    document.documentElement.setAttribute(FIRST_TIP_END_ATTR, '')
+    tellPage()
   },
   /** The flow still works on this opening: its backstop starts again. */
   alive(id: string) {
@@ -1096,9 +1094,18 @@ export const firstTipWriter = {
       : null
   },
   set(next: FirstTipState) {
+    if (next.phase === 'saved') {
+      paymentsStore.readSession()
+      // Another reader signed in before it was saved: never shown to them,
+      // nor kept as theirs. Its own reader hears of it from the server.
+      if (next.reader !== reader()) {
+        forgetStarted(next.id)
+        set(IDLE)
+        return
+      }
+    }
     const before = firstTipState.get()
     noteStarted(next)
-    if (next.phase === 'saved') savedFor = reader()
     // A new press, or this reader's own end: no older wait holds the bar.
     // A saved tip: the article bar hears of it too (its event).
     if (next.phase === 'opening' || next.phase === 'saved') giftOnWay(false)

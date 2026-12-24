@@ -1,3 +1,4 @@
+import type { FunctionReturnType } from 'convex/server'
 import type { FirstTipAbout, FirstTipState } from './firstTipState'
 import { IDLE, firstTipState, firstTipUnderWay } from './firstTipState'
 import { firstTipWriter } from './firstTip'
@@ -28,7 +29,8 @@ export type SavedTipAnswer = {
   requestId: string
   state: 'saved' | 'sent' | 'ended'
   articleId: string
-  path: string
+  /** Null when the article is not there to open. */
+  path: string | null
   title: string | null
   writer: string
   highlight?: { text: string; startOffset: number; endOffset: number } | null
@@ -37,7 +39,7 @@ export type SavedTipAnswer = {
   sentAt?: number | null
   reason?: string | null
   /** The reader it belongs to. */
-  reader?: string
+  reader: string
   /** This browser's session saved it: signing out here drops it. */
   here?: boolean
 } | null
@@ -51,9 +53,8 @@ const CALL_LIMIT_MS = 15_000
  * of an earlier one: "none" from the server ends only that one, never a tip
  * this page has just saved and the server's word is still to come for. */
 let known: string | null = null
-/** Dropped here: its end was said at the press. */
-let droppedId: string | null = null
-/** Said on this page already. */
+/** Tips whose end this page has said: an older word of one ("saved") does
+ * not bring it back, and nothing is said of it again. */
 const said = new Set<string>()
 /** The server's last word. */
 let latest: SavedTipAnswer = null
@@ -104,19 +105,32 @@ const letGo = () => {
   if (firstTipState.get().phase === 'saved') firstTipWriter.set(IDLE)
 }
 
+/** Its end is said here: the server is told, so no later page says it. */
+function over(requestId: string) {
+  said.add(requestId)
+  known = null
+  void ask(api.savedTips.seen, requestId)
+}
+
+function saySent(about: FirstTipAbout, sentAt: number | null) {
+  letGo()
+  showToast({ title: savedWords.sent(about, sentAt, Date.now()), tone: 'done' })
+}
+
 /** The store follows the server's last word, once no press is under way. */
 function settle() {
   const tip = latest
-  if (!tip || firstTipUnderWay()) return
   // Another reader is here now: the last one's tip is not theirs to see.
-  if (tip.reader && tip.reader !== reader()) return
+  if (tip && tip.reader !== reader()) latest = null
+  if (!tip || !latest || firstTipUnderWay() || said.has(tip.requestId)) return
   if (tip.state === 'saved') {
     known = tip.requestId
-    if (tip.requestId === droppedId || shows(tip, firstTipState.get())) return
+    if (shows(tip, firstTipState.get())) return
     const { highlight } = tip
     firstTipWriter.set({
       phase: 'saved',
       id: tip.requestId,
+      reader: tip.reader,
       articleId: tip.articleId,
       path: tip.path,
       passage: highlight
@@ -133,25 +147,16 @@ function settle() {
     })
     return
   }
-  if (said.has(tip.requestId) || !inSight()) return
-  said.add(tip.requestId)
-  known = null
+  if (!inSight()) return
+  over(tip.requestId)
   const about = aboutOf(tip)
-  if (tip.state === 'sent') {
-    letGo()
-    showToast({
-      title: savedWords.sent(about, tip.sentAt ?? null, Date.now()),
-      tone: 'done',
-    })
-  } else if (tip.requestId === droppedId) letGo()
-  else
-    firstTipWriter.savedEnded({
-      id: tip.requestId,
-      articleId: tip.articleId,
-      about,
-      why: savedWords.why(tip.reason ?? undefined),
-    })
-  void ask(api.savedTips.seen, tip.requestId)
+  if (tip.state === 'sent') return saySent(about, tip.sentAt ?? null)
+  firstTipWriter.savedEnded({
+    id: tip.requestId,
+    articleId: tip.articleId,
+    about,
+    why: savedWords.why(tip.reason ?? undefined),
+  })
 }
 
 let following = false
@@ -159,7 +164,10 @@ let following = false
 /** The server's word of this reader's saved tip, each time it changes. */
 export function hearSavedTip(answer: SavedTipAnswer) {
   // Never another reader's tip (a sign-in in another tab).
-  if (answer?.reader && answer.reader !== reader()) return
+  if (answer && answer.reader !== reader()) {
+    latest = null
+    return
+  }
   latest = answer
   if (!following) {
     following = true
@@ -170,6 +178,11 @@ export function hearSavedTip(answer: SavedTipAnswer) {
       const was = busy
       busy = firstTipUnderWay()
       if (was && !busy) settle()
+    })
+    // Its reader leaves: a word from before that is not used again.
+    paymentsStore.subscribe(() => {
+      const now = paymentsStore.get().session?.split('|')[0]
+      if (latest && latest.reader !== now) latest = null
     })
     if (typeof document !== 'undefined')
       document.addEventListener('visibilitychange', settle)
@@ -186,19 +199,28 @@ export const openSavedTip = (articleId: string | null) =>
   sheetStack.open('saved-tip', { on: articleId })
 
 /** What a press on "Drop this tip" came to. `sent`: Quilltip sent it
- * first, and the server's word says so. */
+ * first, and that is said. */
 export type Dropped = 'dropped' | 'sent' | 'failed'
 
 /** The reader drops the saved tip. Said as dropped only on the server's
  * answer. */
-export async function dropSavedTip(requestId: string): Promise<Dropped> {
+export async function dropSavedTip(
+  requestId: string,
+  about: FirstTipAbout
+): Promise<Dropped> {
   const answer = (await ask(api.savedTips.drop, requestId)) as
-    | { state?: unknown }
+    | FunctionReturnType<typeof api.savedTips.drop>
     | null
     | undefined
-  if (answer?.state === 'sent') return 'sent'
-  if (answer?.state !== 'ended') return 'failed'
-  droppedId = requestId
+  if (answer?.state !== 'sent' && answer?.state !== 'ended') return 'failed'
+  // Its end came by the server's own word meanwhile, and was said.
+  const told = said.has(requestId)
+  if (!told) over(requestId)
+  if (answer.state === 'sent') {
+    if (!told) saySent(about, answer.sentAt ?? null)
+    return 'sent'
+  }
+  if (told) return 'dropped'
   letGo()
   showToast({
     title: savedWords.dropped,
