@@ -10,7 +10,7 @@
 import { bindFixtureSession } from './fixtures/passkeySession'
 import { convexTest } from 'convex-test'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Id } from '../../convex/_generated/dataModel'
+import type { Doc, Id, TableNames } from '../../convex/_generated/dataModel'
 
 type Args = import('@stellar/stellar-sdk').xdr.ScVal[]
 
@@ -23,6 +23,8 @@ const net = vi.hoisted(() => ({
   balance: '',
   /** The Tab's own daily limit. */
   dailyCap: '',
+  readerCap: '',
+  keyCap: '',
   /** `success`, `failed`, or no answer yet. */
   result: 'success' as 'success' | 'failed' | 'not_found',
   /** The next sent gift is refused by the node, or the send gets no answer. */
@@ -46,6 +48,8 @@ const net = vi.hoisted(() => ({
     this.deployFee = 900_000
     this.balance = '30000000000'
     this.dailyCap = '26400000000'
+    this.readerCap = '3300000000'
+    this.keyCap = '3300000000'
     this.result = 'success'
     this.send = 'pending'
     this.indexes = true
@@ -196,13 +200,12 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
               })
           )
         )
-      const cap = BigInt('3300000000')
       const retval =
         name === 'grant_limits'
           ? map({
               daily_cap: BigInt(net.dailyCap),
-              key_cap: cap,
-              reader_cap: cap,
+              key_cap: BigInt(net.keyCap),
+              reader_cap: BigInt(net.readerCap),
             })
           : name === 'config'
             ? map({ min_deposit: BigInt(10_000_000) })
@@ -275,6 +278,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { TipToSave } from '../../convex/savedTips'
 import {
+  LAST_START_MS,
   RETRY_MAX_MS,
   RETRY_MS,
   RUN_MS,
@@ -283,19 +287,33 @@ import {
   UNSIGNED_LIFE_MS,
   retryDelayMs,
 } from '../../convex/lib/chain/savedTip'
-import { CHECK_APART_MS, nextFeeWait } from '../../convex/lib/feeWait'
-import { WAY_GRACE_MS } from '../../convex/lib/savedOffer'
+import { readerEnded, savedTipToMove } from '../../convex/lib/chain/savedReader'
+import { SETTLE_REQUEST_LEASE } from '../../convex/lib/chain/settleSchedule'
+import {
+  CHECK_APART_MS,
+  firstTipWay,
+  nextFeeWait,
+} from '../../convex/lib/feeWait'
+import { WAY_GRACE_MS, savedOffer } from '../../convex/lib/savedOffer'
 import {
   moneyKeptForSaved,
   feesKeptForSaved,
   queueLimit,
+  saveRoom,
+  savedGiftHasRoom,
+  savedShareAllows,
 } from '../../convex/lib/savedShare'
 import {
   GRANT_FEE_CAP,
   GRANT_FEE_COMMIT,
+  practiceConfig,
 } from '../../convex/lib/practiceConfig'
 import { tokensFor } from '../../convex/lib/practiceTokens'
-import { centsToStroops } from '../../convex/lib/chain/tabLedger'
+import { centsToStroops, prepareTabTip } from '../../convex/lib/chain/tabLedger'
+import {
+  DEPLOY_LEASE_MS,
+  RETRY_LOST_MS,
+} from '../../convex/passkeyAccountStore'
 import { signGate, callerKey } from '../../convex/lib/passkey/callerGate'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import {
@@ -346,6 +364,8 @@ const NEAR = 13_000_000
 const PRICE = 0.116215
 /** What a first gift is at `PRICE`: $5 and the margin. */
 const GIFT = tokensFor(500, PRICE, 20)
+/** 66 XLM: a first gift is over it once XLM is 22 percent cheaper. */
+const LIMIT = '660000000'
 const HANDLE = 'handle-of-the-newcomer'
 
 type Reader = {
@@ -704,6 +724,18 @@ const realTimeout = globalThis.setTimeout
 async function moment() {
   await vi.advanceTimersByTimeAsync(500)
   await new Promise((done) => realTimeout(done, 0))
+}
+
+/** Runs `work` while the test's clock goes on: the browser's store and its
+ * key answer on timers. */
+async function during<V>(work: Promise<V>): Promise<V> {
+  let over = false
+  const end = work.finally(() => {
+    over = true
+  })
+  end.catch(() => {})
+  while (!over) await moment()
+  return end
 }
 
 /** Time passes and every scheduled function runs at its own time. */
@@ -2064,18 +2096,6 @@ describe('the start, offered again after a tip that was not sent', () => {
 })
 
 describe('the page’s own part, against these functions', () => {
-  /** Runs `work` while the test's clock goes on: the browser's store and its
-   * key answer on timers. */
-  async function during<V>(work: Promise<V>): Promise<V> {
-    let over = false
-    const end = work.finally(() => {
-      over = true
-    })
-    end.catch(() => {})
-    while (!over) await moment()
-    return end
-  }
-
   /** A browser of this reader with its own store and key. */
   async function browser(w: World, r: Reader) {
     // The build this browser runs.
@@ -2253,12 +2273,10 @@ describe('the price of XLM over seven days', () => {
   })
 
   it('so little that a first gift is over one reader’s limit: it waits, and ends after its days', async () => {
-    const { w, r } = await highWorld({
-      PRACTICE_READER_DAILY_STROOPS: '1000000000',
-    })
+    const { w, r } = await highWorld({ PRACTICE_READER_DAILY_STROOPS: LIMIT })
     const s = await saved(w, r)
     vi.advanceTimersByTime(6 * DAY)
-    await checks(w, { price: PRICE / 2 })
+    await checks(w, { price: PRICE * 0.77 })
     await feesLow(w)
     await pass(w)
     expect((await rowOf(w, s.requestId)).status).toBe('saved')
@@ -2274,6 +2292,39 @@ describe('the price of XLM over seven days', () => {
     })
     await nothingSent(w)
   })
+
+  it.each([
+    [
+      'the setting, for a reader',
+      () => vi.stubEnv('PRACTICE_READER_DAILY_STROOPS', LIMIT),
+    ],
+    [
+      'the setting, for a day',
+      () => vi.stubEnv('PRACTICE_DAILY_BUDGET_STROOPS', LIMIT),
+    ],
+    ['the Tab, for a reader', (): void => void (net.readerCap = LIMIT)],
+    ['the Tab, for a key', (): void => void (net.keyCap = LIMIT)],
+    ['the Tab, for a day', (): void => void (net.dailyCap = LIMIT)],
+  ])(
+    'a first gift over a limit (%s): no new tip is saved, before the next check too',
+    async (_, limit) => {
+      const { w, r } = await highWorld()
+      limit()
+      await checks(w)
+      const fall = (by: number) =>
+        w.t.run(async (ctx) => {
+          const price = (await ctx.db.query('xlmPriceCache').first())!
+          await ctx.db.patch(price._id, { priceUsd: PRICE * by })
+        })
+      await fall(0.79)
+      expect((await offerFor(w)).mode).toBe('save')
+      await fall(0.77)
+      expect((await offerFor(w)).mode).toBe('none')
+      expect(await errorCode(save(w, r))).toBe('SAVED_TIP_CLOSED')
+      await checks(w)
+      expect((await offerFor(w)).mode).toBe('none')
+    }
+  )
 
   it('so much more that the gift no longer covers the tip: it ends, nothing is spent', async () => {
     const { w, r } = await highWorld()
@@ -2464,5 +2515,1425 @@ describe('the money kept for saved tips and for everyone else', () => {
 
   it('no cap moved: a first gift may still cost what it could before', () => {
     expect(GRANT_FEE_CAP).toBe(BigInt(15_000_000))
+  })
+})
+
+/**
+ * The tests above go through the whole of a tip's life, where one rule often
+ * stands in front of another. Here each step is asked by itself, with one fact
+ * changed at a time, and each one goes on once that fact is right again.
+ */
+describe('each step asked by itself', () => {
+  type Fields = Record<string, unknown>
+  type Part = { w: World; r: Reader; s: TipToSave; tipId: Id<'savedTips'> }
+  const day = () => new Date(Date.now()).toISOString().slice(0, 10)
+  const set = (w: World, id: string, fields: Fields) =>
+    w.t.run((ctx) => ctx.db.patch(id as never, fields as never))
+  const one = <N extends TableNames>(w: World, table: N) =>
+    w.t.run(async (ctx) => (await ctx.db.query(table).first()) as Doc<N>)
+  const passkeyOf = (w: World, r: Reader) =>
+    w.t.run(
+      async (ctx) =>
+        (await ctx.db.query('passkeyCredentials').collect()).find(
+          (x) => x.userId === r.id
+        )!
+    )
+  const setAccount = async (w: World, r: Reader, fields: Fields) => {
+    const row = await passkeyOf(w, r)
+    await set(w, row._id, { account: { ...row.account!, ...fields } })
+  }
+  const service = (w: World, name: 'sponsor' | 'practice') =>
+    w.t.run(
+      async (ctx) =>
+        (await ctx.db.query('signerReadiness').collect()).find(
+          (x) => x.service === name
+        )!
+    )
+  const today = (w: World, fields: Record<string, string>) =>
+    w.t.run(async (ctx) => {
+      const row = (await ctx.db.query('practiceDays').collect()).find(
+        (x) => x.day === day()
+      )
+      if (row) await ctx.db.patch(row._id, fields)
+      else
+        await ctx.db.insert('practiceDays', {
+          day: day(),
+          givenStroops: '0',
+          ...fields,
+        })
+    })
+  const plus = (a: bigint | string, n: number) =>
+    (BigInt(a) + BigInt(n)).toString()
+  /** A practice gift nobody has a record of: an open alert. */
+  const alert = (w: World) =>
+    w.t.run((ctx) =>
+      ctx.db.insert('practiceUnexplained', {
+        eventId: 'an-event',
+        txHash: 'ab'.repeat(32),
+        event: 'gift_granted',
+        funder: OTHER_WRITER,
+        reader: OTHER_WRITER,
+        amount: '1',
+        ledger: 1,
+        reason: 'no_record',
+        seenAt: Date.now(),
+      })
+    )
+  /** The clock of a function may be some moments ahead of the test's. */
+  const SECOND = 1_000
+  const elsewhere = StrKey.encodeContract(Buffer.alloc(32, 98))
+
+  /** A signed tip whose gift could be given now. */
+  async function ready(over: Record<string, string> = {}): Promise<Part> {
+    const { w, r } = await highWorld(over)
+    const s = await saved(w, r)
+    await feesLow(w)
+    return { w, r, s, tipId: (await rowOf(w, s.requestId))._id }
+  }
+  /** The same, its account made and its gift there: only not accepted yet. */
+  async function funded(over: Record<string, string> = {}) {
+    const x = await ready(over)
+    net.indexes = false
+    await pass(x.w, 3 * MINUTE)
+    net.indexes = true
+    await x.w.t.action(internal.chain.indexer.pollEvents, {})
+    await checks(x.w)
+    return { ...x, gift: (await all(x.w)).grants[0]! }
+  }
+  /** The same, sent. */
+  async function sent(over: Record<string, string> = {}) {
+    const x = await ready(over)
+    await pass(x.w)
+    const row = await rowOf(x.w, x.s.requestId)
+    expect(row.status).toBe('sent')
+    return { ...x, row }
+  }
+  const drop = (x: Part) =>
+    as(x.w, x.r).mutation(api.savedTips.drop, { requestId: x.s.requestId })
+  const row = (x: Part) => rowOf(x.w, x.s.requestId)
+
+  describe('the save', () => {
+    it('a request id is one press: another reader, key, amount or passage is refused', async () => {
+      const { w, r } = await highWorld()
+      const other = await newcomer(w)
+      const requestId = 'one-press'
+      await save(w, r, { requestId, highlight: HIGHLIGHT })
+      const same = { requestId, highlight: HIGHLIGHT }
+      const others: [Reader, SaveOptions][] = [
+        [other, { ...same, device: r.device }],
+        [r, { ...same, device: other.device }],
+        [r, { ...same, cents: 50 }],
+        [r, { requestId }],
+        [r, { requestId, highlight: { ...HIGHLIGHT, text: 'Other words' } }],
+      ]
+      for (const [by, o] of others)
+        expect(await errorCode(save(w, by, o))).toBe('SAVED_TIP_INVALID')
+      expect(await save(w, r, same)).toMatchObject({ existing: true })
+      expect((await all(w)).saved).toHaveLength(1)
+    })
+
+    it.each(['', 'two words', 'x'.repeat(101)])(
+      'a request id has a form (%j)',
+      async (requestId) => {
+        const { w, r } = await highWorld()
+        expect(await errorCode(save(w, r, { requestId }))).toBe(
+          'SAVED_TIP_INVALID'
+        )
+      }
+    )
+
+    it('the passkey used again before the signature: the tip stands for that session, and a signed one does not', async () => {
+      const { w, r } = await highWorld()
+      const s = await save(w, r)
+      const next = await otherSession(w, r)
+      const { requestId } = s
+      await save(w, r, { requestId, sessionId: next })
+      expect((await rowOf(w, requestId)).sessionId).toBe(next)
+      expect((await sign(w, r, s, { sessionId: next })).status).toBe('saved')
+      const third = await otherSession(w, r)
+      expect(await save(w, r, { requestId, sessionId: third })).toMatchObject({
+        status: 'saved',
+        existing: true,
+      })
+      expect((await rowOf(w, requestId)).sessionId).toBe(next)
+    })
+
+    it('never with the request id of a tip that was sent, at the save and at the signature', async () => {
+      const { w, s, row: old } = await sent()
+      await feesHigh(w)
+      const r = await newcomer(w)
+      const own = await save(w, r)
+      await w.t.run((ctx) => ctx.db.delete(old._id))
+      expect(
+        await errorCode(save(w, await newcomer(w), { requestId: s.requestId }))
+      ).toBe('SAVED_TIP_INVALID')
+      await set(w, old.tipRowId!, { requestId: own.requestId })
+      expect(await errorCode(sign(w, r, own))).toBe('SAVED_TIP_NOT_FIRST')
+    })
+
+    it('not while a first tip is held for its gift', async () => {
+      const { w, r } = await highWorld()
+      const now = Date.now()
+      const hold = await w.t.run((ctx) =>
+        ctx.db.insert('firstTipHolds', {
+          userId: r.id,
+          requestId: 'a-hold',
+          status: 'held',
+          devicePublicKey: r.device,
+          reader: r.address,
+          network: 'TESTNET',
+          chainEpoch: EPOCH,
+          tabContractId: TAB,
+          articleId: w.articleId,
+          writerAddress: WRITER,
+          amountCents: 100,
+          amount: '1',
+          priceUsd: PRICE,
+          priceSource: 'test',
+          priceFetchedAt: now,
+          clientRef: 'ab'.repeat(16),
+          contentHash: 'ab'.repeat(32),
+          articleKey: 'ab'.repeat(32),
+          highlightId: null,
+          day: day(),
+          expiresAt: now + MINUTE,
+          createdAt: now,
+          updatedAt: now,
+        })
+      )
+      expect(await errorCode(save(w, r))).toBe('TAB_FIRST_TIP_HELD')
+      await set(w, hold, { status: 'failed' })
+      expect((await save(w, r)).status).toBe('unsigned')
+    })
+
+    it('not while the state of the Tab was not read for long', async () => {
+      const { w, r } = await highWorld()
+      const config = await one(w, 'chainConfig')
+      await set(w, config._id, { tabStateReadAt: 0 })
+      expect(await errorCode(save(w, r))).toBe('SAVED_TIP_CLOSED')
+      await checks(w)
+      expect((await save(w, r)).status).toBe('unsigned')
+    })
+
+    it('never more than the most one tip may be', async () => {
+      const { w, r } = await highWorld()
+      vi.stubEnv('TAB_TIP_MAX', '1000000')
+      expect(await errorCode(save(w, r))).toBe('TAB_ABOVE_TIP_MAX')
+      vi.stubEnv('TAB_TIP_MAX', '')
+      expect((await save(w, r)).status).toBe('unsigned')
+    })
+
+    it('never by a reader who tipped before from another address', async () => {
+      const { w } = await sent()
+      await feesHigh(w)
+      const r = await newcomer(w)
+      const tab = await one(w, 'tabAccounts')
+      await set(w, tab._id, { userId: r.id })
+      expect(await errorCode(save(w, r))).toBe('SAVED_TIP_NOT_FIRST')
+      await set(w, tab._id, { userId: tab.userId })
+      expect((await save(w, r)).status).toBe('unsigned')
+    })
+  })
+
+  describe('the signature', () => {
+    const answer = (x: Part, signature: string) =>
+      as(x.w, x.r).mutation(api.savedTips.sign, {
+        requestId: x.s.requestId,
+        signature,
+      })
+
+    it('has a form, whatever became of the tip', async () => {
+      const x = await ready()
+      const good = signatureOf(x.s, x.r)
+      await drop(x)
+      expect(await errorCode(answer(x, 'no-signature'))).toBe(
+        'TAB_INVALID_SIGNATURE'
+      )
+      expect(await answer(x, good)).toEqual({
+        status: 'ended',
+        reason: 'dropped',
+      })
+    })
+
+    it('of a tip that was sent is answered to its own key only', async () => {
+      const x = await sent()
+      const sentAt = x.row.sentAt
+      expect(await answer(x, signatureOf(x.s, x.r))).toEqual({
+        status: 'sent',
+        sentAt,
+      })
+      expect(await errorCode(answer(x, signatureOf(x.s, seedOf(9))))).toBe(
+        'SAVED_TIP_SIGNED'
+      )
+    })
+
+    it('sent again after the seven days: the tip has ended', async () => {
+      const x = await ready()
+      vi.advanceTimersByTime(SAVED_LIFE_MS)
+      expect(await answer(x, signatureOf(x.s, x.r))).toEqual({
+        status: 'ended',
+        reason: 'expired',
+      })
+      expect((await row(x)).signature).toBeUndefined()
+    })
+
+    it('is not taken while the switch is off, nor for an article that is gone', async () => {
+      const { w, r } = await highWorld()
+      const s = await save(w, r)
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+      expect(await errorCode(sign(w, r, s))).toBe('FIRST_TIP_SAVED_OFF')
+      expect((await rowOf(w, s.requestId)).status).toBe('unsigned')
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
+      await set(w, w.articleId, { published: false })
+      expect(await sign(w, r, s)).toEqual({
+        status: 'ended',
+        reason: 'article-gone',
+      })
+      expect(await rowOf(w, s.requestId)).toMatchObject({
+        status: 'ended',
+        reason: 'article-gone',
+      })
+      expect((await rowOf(w, s.requestId)).signedAt).toBeUndefined()
+    })
+  })
+
+  describe('what the reader is told', () => {
+    it('that the seven days are over, before any pass has written it', async () => {
+      const x = await ready()
+      vi.advanceTimersByTime(SAVED_LIFE_MS)
+      expect(await mine(x.w, x.r)).toMatchObject({
+        state: 'ended',
+        reason: 'expired',
+      })
+      expect((await row(x)).status).toBe('saved')
+    })
+
+    it('of a changed account once the full check has written it', async () => {
+      const x = await ready()
+      await setAccount(x.w, x.r, { stage: 'conflict' })
+      expect((await mine(x.w, x.r))?.state).toBe('saved')
+      await x.w.t.mutation(internal.savedTips.checkOne, { tipId: x.tipId })
+      expect(await mine(x.w, x.r)).toMatchObject({
+        state: 'ended',
+        reason: 'account',
+      })
+    })
+
+    it('never as sent once it was closed unpaid', async () => {
+      const x = await sent()
+      expect((await mine(x.w, x.r))?.state).toBe('sent')
+      const receipt = await one(x.w, 'tabReceipts')
+      const pair = await one(x.w, 'tabVouchers')
+      await set(x.w, receipt._id, { status: 'UNPAID' })
+      await set(x.w, receipt.tipRowId, { status: 'UNPAID' })
+      await set(x.w, pair._id, { state: 'UNPAID' })
+      const told = { state: 'ended', reason: 'other' }
+      expect(await mine(x.w, x.r)).toMatchObject(told)
+      // The same to who presses in that moment, and to a repeated signature.
+      expect(await drop(x)).toEqual(told)
+      expect(await sign(x.w, x.r, x.s)).toEqual({
+        status: 'ended',
+        reason: 'other',
+      })
+    })
+
+    it('a tip taken back twice is told the same twice', async () => {
+      const x = await ready()
+      const told = { state: 'ended', reason: 'dropped' }
+      expect(await drop(x)).toEqual(told)
+      const before = await row(x)
+      vi.advanceTimersByTime(MINUTE)
+      expect(await drop(x)).toEqual(told)
+      expect(await row(x)).toEqual(before)
+    })
+
+    it('an article taken down has no link, and keeps the title it was saved with', async () => {
+      const x = await ready()
+      expect((await mine(x.w, x.r)) as { path?: string }).toMatchObject({
+        path: '/writer/on-writing-well',
+      })
+      await set(x.w, x.w.articleId, { published: false, title: 'Changed' })
+      expect(await mine(x.w, x.r)).toMatchObject({
+        path: null,
+        title: 'The title of on-writing-well',
+        writer: 'A Writer',
+      })
+    })
+
+    it('what was read is written as ended, and a tip that waits was not read', async () => {
+      const x = await ready()
+      const next = await otherSession(x.w, x.r)
+      const seen = () =>
+        as(x.w, x.r, next).mutation(api.savedTips.seen, {
+          requestId: x.s.requestId,
+        })
+      await seen()
+      expect(await row(x)).toMatchObject({ status: 'saved' })
+      expect((await row(x)).seenAt).toBeUndefined()
+      await x.w.t.run((ctx) => ctx.db.delete(x.r.sessionId))
+      await seen()
+      expect(await row(x)).toMatchObject({
+        status: 'ended',
+        reason: 'signed-out',
+        seenAt: expect.any(Number),
+      })
+      expect((await row(x)).signature).toBeUndefined()
+    })
+
+    it('no new start for an account in conflict, its address recorded or not', async () => {
+      const x = await ready()
+      await accountMade(x.w, x.r)
+      await drop(x)
+      expect(await mine(x.w, x.r)).toEqual(again(x.r))
+      await setAccount(x.w, x.r, { stage: 'conflict' })
+      expect(await mine(x.w, x.r)).toBeNull()
+    })
+
+    it('a tip the reader ended does not close the offer, before any pass', async () => {
+      const x = await ready()
+      await feesHigh(x.w)
+      expect((await offerFor(x.w, x.r)).mode).toBe('none')
+      await x.w.t.run((ctx) => ctx.db.delete(x.r.sessionId))
+      expect((await offerFor(x.w, x.r)).mode).toBe('save')
+    })
+  })
+
+  describe('whether it may still be sent', () => {
+    const chainArticle = (w: World) => one(w, 'chainArticles')
+    type Change = (x: Part) => Promise<unknown>
+    const rows: [string, string, Change][] = [
+      [
+        'its days are over, and the switch is off',
+        'expired',
+        async () => {
+          vi.advanceTimersByTime(SAVED_LIFE_MS)
+          vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+        },
+      ],
+      [
+        'it was saved on another network',
+        'reset',
+        (x) => set(x.w, x.tipId, { network: 'MAINNET' }),
+      ],
+      [
+        'it was saved before the contracts were reset',
+        'reset',
+        (x) => set(x.w, x.tipId, { chainEpoch: 'an-earlier-epoch' }),
+      ],
+      [
+        'the article is not registered any more',
+        'reset',
+        async (x) => {
+          const { _id } = await chainArticle(x.w)
+          await x.w.t.run((ctx) => ctx.db.delete(_id))
+        },
+      ],
+      [
+        'the article is registered under another key',
+        'text-changed',
+        async (x) =>
+          set(x.w, (await chainArticle(x.w))._id, {
+            articleKey: 'cd'.repeat(32),
+          }),
+      ],
+      [
+        'the payout has two parts, both of this writer',
+        'payout-changed',
+        async (x) =>
+          set(x.w, (await chainArticle(x.w))._id, {
+            splits: [
+              { recipient: WRITER, bps: 5_000 },
+              { recipient: WRITER, bps: 5_000 },
+            ],
+          }),
+      ],
+      [
+        'the whole payout goes to someone else',
+        'payout-changed',
+        async (x) =>
+          set(x.w, (await chainArticle(x.w))._id, {
+            splits: [{ recipient: OTHER_WRITER, bps: 10_000 }],
+          }),
+      ],
+      [
+        'the contract at the address is not the one Quilltip made',
+        'account',
+        (x) => setAccount(x.w, x.r, { error: 'NOT_OUR_CREATION' }),
+      ],
+      [
+        'another first gift was asked for the same key',
+        'account',
+        (x) =>
+          x.w.t.run(async (ctx) => {
+            const now = Date.now()
+            await ctx.db.insert('practiceGrants', {
+              userId: x.r.id,
+              reader: x.r.address,
+              kind: 'session',
+              amount: '1',
+              cents: 500,
+              devicePublicKey: x.r.device,
+              expectedEvent: 'session_granted',
+              day: day(),
+              status: 'pending',
+              createdAt: now,
+              updatedAt: now,
+            })
+          }),
+      ],
+      [
+        'the account has a balance its gift did not open',
+        'account',
+        (x) =>
+          x.w.t.run(async (ctx) => {
+            const now = Date.now()
+            await ctx.db.insert('tabAccounts', {
+              userId: x.r.id,
+              readerAddress: x.r.address,
+              network: 'TESTNET',
+              chainEpoch: EPOCH,
+              tabContractId: TAB,
+              status: 'OPEN',
+              confirmedBalance: '0',
+              outstanding: '0',
+              acceptedToday: '0',
+              acceptedDay: day(),
+              settledSinceBalance: [],
+              pendingKeys: [],
+              createdAt: now,
+              updatedAt: now,
+            })
+          }),
+      ],
+    ]
+
+    it.each(rows)('no more when %s (%s)', async (_, reason, change) => {
+      const { w, r } = await highWorld()
+      const s = await saved(w, r)
+      const x = { w, r, s, tipId: (await rowOf(w, s.requestId))._id }
+      const check = () =>
+        w.t.mutation(internal.savedTips.checkOne, { tipId: x.tipId })
+      expect(await check()).toBeNull()
+      await change(x)
+      expect(await check()).toBe(reason)
+      expect(await row(x)).toMatchObject({ status: 'ended', reason })
+      expect((await row(x)).signature).toBeUndefined()
+    })
+
+    it('no more when the reader has a tip under another address', async () => {
+      const first = await sent()
+      const { w } = first
+      await feesHigh(w)
+      const r = await newcomer(w)
+      const s = await saved(w, r)
+      const { _id: tipId } = await rowOf(w, s.requestId)
+      const check = () => w.t.mutation(internal.savedTips.checkOne, { tipId })
+      expect(await check()).toBeNull()
+      const tab = await one(w, 'tabAccounts')
+      await set(w, tab._id, { userId: r.id })
+      expect(await check()).toBe('account')
+    })
+
+    it('the reader’s part: each thing that was there at the signature', async () => {
+      const x = await ready()
+      const { w, r, tipId } = x
+      const asked = async (now = Date.now()) =>
+        w.t.run(async (ctx) =>
+          readerEnded(ctx, (await ctx.db.get(tipId))!, now)
+        )
+      const other = await newcomer(w)
+      const passkey = await passkeyOf(w, r)
+      const session = await w.t.run((ctx) => ctx.db.get(r.sessionId))
+      const binding = await w.t.run(
+        async (ctx) =>
+          (await ctx.db.query('passkeySessionBindings').collect()).find(
+            (b) => b.sessionId === r.sessionId
+          )!
+      )
+      const login = await w.t.run(
+        async (ctx) =>
+          (await ctx.db.query('authAccounts').collect()).find(
+            (a) => a.userId === r.id
+          )!
+      )
+      expect(await asked()).toBeNull()
+      const end = (await row(x)).expiresAt
+      expect([await asked(end - 1), await asked(end)]).toEqual([
+        null,
+        'expired',
+      ])
+      const { account } = passkey
+      const facts: [string, string, Fields, Fields][] = [
+        [r.sessionId, 'signed-out', { userId: other.id }, { userId: r.id }],
+        [
+          r.sessionId,
+          'signed-out',
+          { expirationTime: Date.now() },
+          { expirationTime: session!.expirationTime },
+        ],
+        [
+          passkey._id,
+          'account',
+          { account: { ...account!, contractId: elsewhere } },
+          { account },
+        ],
+        [
+          passkey._id,
+          'account',
+          { account: { ...account!, stage: 'conflict' } },
+          { account },
+        ],
+        [
+          tipId,
+          'account',
+          { credentialId: 'another-passkey' },
+          { credentialId: passkey.credentialId },
+        ],
+        [binding._id, 'account', { generation: 1 }, { generation: 0 }],
+        [login._id, 'account', { userId: other.id }, { userId: r.id }],
+      ]
+      for (const [id, reason, change, back] of facts) {
+        await set(w, id, change)
+        expect([change, await asked()]).toEqual([change, reason])
+        await set(w, id, back)
+        expect(await asked()).toBeNull()
+      }
+      await w.t.run((ctx) => ctx.db.delete(r.id))
+      expect(await asked()).toBe('account')
+    })
+
+    it('it moves to a new session of the same passkey only', async () => {
+      const { w, r, tipId } = await ready()
+      const move = (credentialId: string, previous: string | null) =>
+        w.t.run(async (ctx) => {
+          const now = Date.now()
+          const o = { userId: r.id, previous, credentialId, now }
+          return (await savedTipToMove(ctx, o))?._id ?? null
+        })
+      const { credentialId } = await passkeyOf(w, r)
+      expect(await move(credentialId, r.sessionId)).toBe(tipId)
+      expect(await move('another-passkey', r.sessionId)).toBeNull()
+      expect(await move(credentialId, null)).toBeNull()
+    })
+  })
+
+  describe('the queue', () => {
+    it('ends a tip that was never signed when its minutes are over, and no other', async () => {
+      const { w, r } = await highWorld()
+      const old = await save(w, r)
+      vi.advanceTimersByTime(MINUTE)
+      const late = await save(w, await newcomer(w))
+      vi.advanceTimersByTime(UNSIGNED_LIFE_MS - MINUTE + SECOND)
+      await w.t.mutation(internal.savedTips.pass, {})
+      expect(await rowOf(w, old.requestId)).toMatchObject({
+        status: 'ended',
+        reason: 'expired',
+      })
+      expect((await rowOf(w, late.requestId)).status).toBe('unsigned')
+    })
+
+    it('a refusal ends a signed tip only', async () => {
+      const { w, r } = await highWorld()
+      const s = await save(w, r)
+      const { _id: tipId } = await rowOf(w, s.requestId)
+      const end = () =>
+        w.t.mutation(internal.savedTips.endOne, {
+          tipId,
+          reason: 'PRACTICE_GIFT_TOO_SMALL',
+        })
+      await end()
+      expect((await rowOf(w, s.requestId)).status).toBe('unsigned')
+      await sign(w, r, s)
+      await end()
+      expect(await rowOf(w, s.requestId)).toMatchObject({
+        status: 'ended',
+        reason: 'price',
+      })
+    })
+
+    it('starts nothing with the switch off, near the end of a tip, or with an open alert', async () => {
+      const x = await ready()
+      const start = () => x.w.t.mutation(internal.savedTips.startNext, {})
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+      expect(await start()).toBeNull()
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
+      const { expiresAt } = await row(x)
+      await set(x.w, x.tipId, { expiresAt: Date.now() + LAST_START_MS })
+      expect(await start()).toBeNull()
+      await set(x.w, x.tipId, { expiresAt })
+      const open = await alert(x.w)
+      expect(await start()).toBeNull()
+      expect((await row(x)).runningUntil).toBeUndefined()
+      await set(x.w, open, { acknowledgedAt: Date.now() })
+      await set(x.w, x.tipId, {
+        expiresAt: Date.now() + LAST_START_MS + SECOND,
+      })
+      expect(await start()).toBe(x.tipId)
+    })
+  })
+
+  describe('the next step', () => {
+    const step = (x: Part) =>
+      x.w.t.mutation(internal.savedTips.step, { tipId: x.tipId })
+
+    it('none when a check ends the tip, and its end is written', async () => {
+      const x = await ready()
+      expect((await step(x)).do).toBe('deploy')
+      await set(x.w, x.w.articleId, { published: false })
+      expect(await step(x)).toEqual({ do: 'stop' })
+      expect(await row(x)).toMatchObject({
+        status: 'ended',
+        reason: 'article-gone',
+      })
+    })
+
+    it.each([
+      ['about to be made', { stage: 'pending' }, DEPLOY_LEASE_MS, 'look'],
+      ['being made', { stage: 'deploying' }, DEPLOY_LEASE_MS, 'look'],
+      [
+        'tried again soon',
+        { stage: 'failed', retrying: true },
+        RETRY_LOST_MS,
+        'wait',
+      ],
+    ])(
+      'an account that is %s is left alone for its time',
+      async (_, change, ms, answer) => {
+        const x = await ready()
+        await setAccount(x.w, x.r, {
+          ...change,
+          updatedAt: Date.now() - ms + SECOND,
+        })
+        expect(await step(x)).toEqual({ do: answer, why: 'account' })
+        await setAccount(x.w, x.r, {
+          updatedAt: Date.now() - ms - SECOND,
+        })
+        expect((await step(x)).do).toBe('deploy')
+      }
+    )
+
+    it('no account and no gift is started near the end of the tip', async () => {
+      const x = await ready()
+      await set(x.w, x.tipId, { expiresAt: Date.now() + LAST_START_MS })
+      expect(await step(x)).toEqual({ do: 'wait', why: 'late' })
+      await set(x.w, x.tipId, {
+        expiresAt: Date.now() + LAST_START_MS + SECOND,
+      })
+      expect((await step(x)).do).toBe('deploy')
+    })
+
+    it('the gift only once the account’s address is recorded for the reader', async () => {
+      const x = await ready()
+      await setAccount(x.w, x.r, { stage: 'deployed' })
+      expect(await step(x)).toEqual({ do: 'wait', why: 'account' })
+      await accountMade(x.w, x.r)
+      expect((await step(x)).do).toBe('gift')
+    })
+
+    it('a gift on its way is looked for, and accepted only once it is there', async () => {
+      const x = await funded()
+      const { status, indexedAt } = x.gift
+      await set(x.w, x.gift._id, { status: 'pending' })
+      expect(await step(x)).toEqual({ do: 'look', why: 'gift' })
+      await set(x.w, x.gift._id, { status, indexedAt: undefined })
+      expect(await step(x)).toEqual({ do: 'look', why: 'index' })
+      await set(x.w, x.gift._id, { indexedAt })
+      expect(await step(x)).toEqual({ do: 'accept' })
+    })
+
+    const amountOf = async (x: Part) => (await row(x)).amount
+    const misfits: [string, (x: Part, by: number) => Promise<unknown>][] = [
+      [
+        'the Tab takes no tip so small',
+        async (x, by) =>
+          set(x.w, (await one(x.w, 'chainConfig'))._id, {
+            minTip: plus(await amountOf(x), by),
+          }),
+      ],
+      [
+        'the Tab takes no tip so large',
+        async (x, by) =>
+          vi.stubEnv('TAB_TIP_MAX', plus(await amountOf(x), -by)),
+      ],
+    ]
+    it.each(misfits)(
+      'ends for the price when %s, and goes on at its very amount',
+      async (_, make) => {
+        const x = await ready()
+        await make(x, 0)
+        expect((await step(x)).do).toBe('deploy')
+        await make(x, 1)
+        expect(await step(x)).toEqual({ do: 'stop' })
+        expect(await row(x)).toMatchObject({
+          status: 'ended',
+          reason: 'price',
+        })
+      }
+    )
+
+    it('ends for the price when a gift is less than the tip in cents, whatever XLM costs', async () => {
+      const x = await ready()
+      const price = await one(x.w, 'xlmPriceCache')
+      await set(x.w, price._id, { priceUsd: PRICE * 0.4 })
+      vi.stubEnv('PRACTICE_GIFT_CENTS', '100')
+      expect((await step(x)).do).toBe('deploy')
+      vi.stubEnv('PRACTICE_GIFT_CENTS', '99')
+      expect(await step(x)).toEqual({ do: 'stop' })
+      expect((await row(x)).reason).toBe('price')
+    })
+  })
+
+  describe('the acceptance', () => {
+    const accept = (x: Part) =>
+      x.w.t.mutation(internal.savedTips.accept, { tipId: x.tipId })
+
+    it.each<[string, Fields]>([
+      ['not sent yet', { status: 'pending' }],
+      ['not seen on the network yet', { indexedAt: undefined }],
+      ['for another account', { reader: elsewhere }],
+      ['for no saved tip', { savedTipId: undefined }],
+    ])('waits while its gift is %s', async (_, change) => {
+      const x = await funded()
+      const was = Object.fromEntries(
+        Object.keys(change).map((k) => [k, (x.gift as Fields)[k]])
+      )
+      await set(x.w, x.gift._id, change)
+      expect(await accept(x)).toEqual({ status: 'wait', why: 'gift' })
+      expect((await all(x.w)).receipts).toEqual([])
+      await set(x.w, x.gift._id, was)
+      expect((await accept(x)).status).toBe('sent')
+    })
+
+    it('waits while the account’s address is not recorded for the reader', async () => {
+      const x = await funded()
+      const { stellarAddressVerifiedAt } = (await x.w.t.run((ctx) =>
+        ctx.db.get(x.r.id)
+      ))!
+      await set(x.w, x.r.id, { stellarAddressVerifiedAt: undefined })
+      expect(await accept(x)).toEqual({ status: 'wait', why: 'account' })
+      await set(x.w, x.r.id, { stellarAddressVerifiedAt })
+      expect((await accept(x)).status).toBe('sent')
+    })
+
+    it('ends a tip that a check ends, with its reason', async () => {
+      const x = await funded()
+      await set(x.w, x.w.articleId, { published: false })
+      expect(await accept(x)).toEqual({
+        status: 'ended',
+        reason: 'article-gone',
+      })
+      expect((await row(x)).signature).toBeUndefined()
+      expect((await all(x.w)).receipts).toEqual([])
+    })
+
+    it('once: asked again, it says what became of the tip', async () => {
+      const x = await funded()
+      const first = await accept(x)
+      vi.advanceTimersByTime(MINUTE)
+      expect(await accept(x)).toEqual(first)
+      expect((await all(x.w)).receipts).toHaveLength(1)
+      const y = await funded()
+      await drop(y)
+      expect(await accept(y)).toEqual({ status: 'ended', reason: 'dropped' })
+      expect((await all(y.w)).receipts).toEqual([])
+    })
+
+    it('asks for the payment to the writer, as every accepted tip does', async () => {
+      const x = await funded({ TAB_SETTLE_AFTER_ACCEPT_MS: '' })
+      const asked = () =>
+        x.w.t.run(async (ctx) =>
+          (await ctx.db.query('chainLeases').collect()).some(
+            (l) => l.name === SETTLE_REQUEST_LEASE
+          )
+        )
+      expect(await asked()).toBe(false)
+      await accept(x)
+      expect(await asked()).toBe(true)
+    })
+
+    const prepare = async (
+      x: Part,
+      o: { tipId?: Id<'savedTips'>; requestId?: string } = {}
+    ) => {
+      const tip = await row(x)
+      return x.w.t.run((ctx) =>
+        prepareTabTip(ctx, {
+          userId: x.r.id,
+          requestId: o.requestId ?? tip.requestId,
+          articleId: tip.articleId,
+          keyId: 0,
+          amountCents: tip.amountCents,
+          saved: {
+            tipId: o.tipId ?? tip._id,
+            clientRef: tip.clientRef,
+            priceUsd: tip.priceUsd,
+            source: tip.priceSource,
+            fetchedAt: tip.priceFetchedAt,
+          },
+          now: Date.now(),
+        })
+      )
+    }
+
+    it('its price is taken for this tip and this request only, with its gift on its way', async () => {
+      const x = await funded()
+      await feesHigh(x.w)
+      const other = await newcomer(x.w)
+      const { requestId } = await saved(x.w, other)
+      const { _id: otherTip } = await rowOf(x.w, requestId)
+      const refused = async (o?: Parameters<typeof prepare>[1]) =>
+        expect(await errorCode(prepare(x, o))).toBe('HOLD_NOT_LIVE')
+      await refused({ tipId: otherTip })
+      await refused({ requestId: 'another-request' })
+      await set(x.w, x.tipId, { grantId: undefined })
+      await refused()
+      await set(x.w, x.tipId, { grantId: x.gift._id })
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+      await refused()
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
+      expect((await prepare(x)).receipt.seq).toBe(1)
+    })
+
+    it('a tip with no gift yet stands in the way of no other tip', async () => {
+      const x = await ready()
+      await accountMade(x.w, x.r)
+      const own = () =>
+        errorCode(
+          as(x.w, x.r).mutation(api.tabs.prepareTip, {
+            requestId: 'another',
+            articleId: x.w.otherArticleId,
+            keyId: 0,
+            amountCents: 50,
+          })
+        )
+      const before = await own()
+      expect(before).not.toBe('TAB_FIRST_TIP_HELD')
+      await drop(x)
+      expect(await own()).toBe(before)
+    })
+  })
+
+  describe('the offer', () => {
+    it('no tip is saved with an open alert, a gift under the Tab’s least, or a gift under $1', async () => {
+      const { w, r } = await highWorld()
+      const closed = async () => {
+        expect((await offerFor(w)).mode).toBe('none')
+        expect(await errorCode(save(w, r))).toBe('SAVED_TIP_CLOSED')
+      }
+      const open = await alert(w)
+      await closed()
+      await set(w, open, { acknowledgedAt: Date.now() })
+      const { _id, warnings } = await service(w, 'practice')
+      await set(w, _id, { warnings: [...warnings, 'gift_below_min_deposit'] })
+      await closed()
+      await set(w, _id, { warnings })
+      vi.stubEnv('PRACTICE_GIFT_CENTS', '99')
+      await closed()
+      vi.stubEnv('PRACTICE_GIFT_CENTS', '100')
+      expect((await offerFor(w)).mode).toBe('save')
+      expect((await save(w, r)).status).toBe('unsigned')
+    })
+
+    it('none with the switch off, whoever asks', async () => {
+      const { w } = await highWorld()
+      const asked = () =>
+        w.t.run(async (ctx) => {
+          const found = await savedOffer(ctx, {
+            now: Date.now(),
+            pressed: true,
+          })
+          return found?.giftCents ?? null
+        })
+      expect(await asked()).toBe(500)
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+      expect(await asked()).toBeNull()
+    })
+
+    it('nothing is offered while the fee was not read, and a fee over its cap is one that waits', async () => {
+      const { w } = await highWorld()
+      const way = async () =>
+        w.t.run(async (ctx) => (await firstTipWay(ctx)).way)
+      const { _id, warnings } = await service(w, 'practice')
+      await set(w, _id, { warnings: ['grant_not_simulated'] })
+      expect(await way()).toBe('none')
+      expect((await offerFor(w)).mode).toBe('none')
+      // By what the last check found alone, before it is written as waiting.
+      for (const name of ['sponsor', 'practice'] as const)
+        await set(w, (await service(w, name))._id, {
+          warnings: [],
+          feeCalm: undefined,
+        })
+      expect(await way()).toBe('now')
+      await set(w, _id, { warnings })
+      expect(await way()).toBe('later')
+    })
+
+    it('a fee that comes down once is no offer of a gift yet', async () => {
+      const { w } = await highWorld()
+      net.giftFee = 1_300_000
+      net.deployFee = 900_000
+      vi.advanceTimersByTime(10 * MINUTE)
+      await checks(w)
+      expect((await offerFor(w)).mode).toBe('save')
+      // No room for another saved tip: still nothing, not a gift.
+      await set(w, (await service(w, 'practice'))._id, { spendable: '0' })
+      expect((await offerFor(w)).mode).toBe('none')
+      vi.advanceTimersByTime(10 * MINUTE)
+      await checks(w)
+      expect((await offerFor(w)).mode).toBe('grant')
+    })
+
+    it('a refused fee is noted only with the switch on', async () => {
+      const w = await world({ FIRST_TIP_SAVED_ENABLED: '' })
+      await checks(w)
+      const noted = async () => {
+        await w.t.mutation(internal.sponsorStore.noteGiftFee, {})
+        return (await service(w, 'practice')).feeCalm
+      }
+      expect(await noted()).toBeUndefined()
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
+      expect(await noted()).toBe(0)
+    })
+
+    it('none for who had a first gift, and the ordinary one to all once the switch is off', async () => {
+      const done = await sent()
+      expect((await offerFor(done.w)).mode).toBe('grant')
+      expect((await offerFor(done.w, done.r)).mode).toBe('none')
+      const x = await ready()
+      expect((await offerFor(x.w, x.r)).mode).toBe('none')
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+      expect((await offerFor(x.w, x.r)).mode).toBe('grant')
+    })
+
+    it('the passkey used again moves no tip while the switch is off', async () => {
+      const x = await ready()
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+      vi.advanceTimersByTime(1_000)
+      const next = await as(x.w, x.r).mutation(internal.passkeys.recordSignIn, {
+        rowId: (await passkeyOf(x.w, x.r))._id,
+        counter: 0,
+        backedUp: true,
+        nonce: 'switched-off',
+        origin: 'http://localhost',
+        rpId: 'localhost',
+        expiresAt: Date.now() + MINUTE,
+      })
+      expect(next.sessionId).not.toBe(x.r.sessionId)
+      expect((await row(x)).sessionId).toBe(x.r.sessionId)
+    })
+  })
+
+  describe('the money', () => {
+    const DAILY = '26400000000'
+    const room = (w: World, over: Fields = {}) =>
+      w.t.run((ctx) =>
+        savedGiftHasRoom(ctx, {
+          cfg: { ...practiceConfig(), ...over },
+          gift: GIFT,
+          day: day(),
+        })
+      )
+    const roomToSave = (w: World, over: Fields = {}) =>
+      w.t.run(async (ctx) =>
+        saveRoom(ctx, {
+          cfg: { ...practiceConfig(), ...over },
+          gift: GIFT,
+          practice: (await ctx.db.query('signerReadiness').collect()).find(
+            (x) => x.service === 'practice'
+          )!,
+          now: Date.now(),
+        })
+      )
+    const kept = (w: World, o: { daily?: bigint; feeBudget?: bigint } = {}) =>
+      w.t.run(async (ctx) => {
+        const asked = {
+          daily: o.daily ?? BigInt(DAILY),
+          feeBudget: o.feeBudget ?? practiceConfig().dailyFeeBudgetStroops,
+          gift: GIFT,
+          day: day(),
+          now: Date.now(),
+        }
+        return {
+          money: await moneyKeptForSaved(ctx, asked),
+          fees: await feesKeptForSaved(ctx, asked),
+        }
+      })
+    const half = BigInt(DAILY) / BigInt(2)
+
+    it('a gift has room to the last unit of each limit, and not one more', async () => {
+      const w = await world()
+      await checks(w)
+      const fees = practiceConfig().dailyFeeBudgetStroops
+      const limits: [string, (by: number) => Promise<boolean>][] = [
+        [
+          'the day',
+          async (by) => {
+            await today(w, { givenStroops: plus(DAILY, by - Number(GIFT)) })
+            return room(w)
+          },
+        ],
+        [
+          'the day’s fees',
+          async (by) => {
+            const feeStroops = (fees - GRANT_FEE_COMMIT + BigInt(by)).toString()
+            await today(w, { feeStroops })
+            return room(w)
+          },
+        ],
+        [
+          'the saved tips’ part of the day',
+          async (by) => {
+            await today(w, { savedStroops: plus(half - GIFT, by) })
+            return room(w)
+          },
+        ],
+        [
+          'the total',
+          (by) => room(w, { totalBudgetStroops: GIFT - BigInt(by) }),
+        ],
+      ]
+      for (const [name, has] of limits) {
+        await today(w, {
+          givenStroops: '0',
+          feeStroops: '0',
+          savedStroops: '0',
+        })
+        expect([name, await has(0)]).toEqual([name, true])
+        expect([name, await has(1)]).toEqual([name, false])
+      }
+    })
+
+    it('no room while the Tab’s own limits were not read', async () => {
+      const w = await world()
+      await checks(w)
+      expect([await room(w), (await roomToSave(w)).ok]).toEqual([true, true])
+      await set(w, (await service(w, 'practice'))._id, {
+        grantLimits: undefined,
+      })
+      expect([await room(w), (await roomToSave(w)).ok]).toEqual([false, false])
+    })
+
+    it('a day of fees for one gift has that one, and no second', async () => {
+      const w = await world()
+      await checks(w)
+      const allows = () =>
+        w.t.run((ctx) =>
+          savedShareAllows(ctx, {
+            daily: BigInt(DAILY),
+            feeBudget: GRANT_FEE_COMMIT,
+            gift: GIFT,
+            day: day(),
+          })
+        )
+      expect(await allows()).toBe(true)
+      await today(w, { savedFeeStroops: '1' })
+      expect(await allows()).toBe(false)
+    })
+
+    it('one more may wait only while the total has a gift for all of them', async () => {
+      const { w, r } = await highWorld()
+      const ok = async (total: bigint) =>
+        (await roomToSave(w, { totalBudgetStroops: total })).ok
+      const ONE = BigInt(1)
+      const TWO = BigInt(2)
+      expect([await ok(GIFT), await ok(GIFT - ONE)]).toEqual([true, false])
+      await saved(w, r)
+      expect([await ok(GIFT * TWO), await ok(GIFT * TWO - ONE)]).toEqual([
+        true,
+        false,
+      ])
+    })
+
+    it('one connection may always save one, however short the queue is', async () => {
+      const w = await world()
+      await checks(w)
+      const spendable = ((GIFT + GRANT_FEE_COMMIT) * BigInt(2)).toString()
+      await set(w, (await service(w, 'practice'))._id, { spendable })
+      expect(await roomToSave(w)).toEqual({ ok: true, perConnection: 1 })
+    })
+
+    it('nothing is kept with the switch off, nor for a tip that has its gift', async () => {
+      const x = await ready()
+      const one = { money: GIFT, fees: GRANT_FEE_COMMIT }
+      const none = { money: BigInt(0), fees: BigInt(0) }
+      expect(await kept(x.w)).toEqual(one)
+      vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+      expect(await kept(x.w)).toEqual(none)
+      const y = await funded()
+      expect((await row(y)).status).toBe('saved')
+      expect(await kept(y.w)).toEqual(none)
+    })
+
+    it('what saved tips used of their half is not kept again, and never less than nothing', async () => {
+      const { w } = await highWorld()
+      for (let i = 0; i < 3; i++) await saved(w, await newcomer(w))
+      const FOUR = BigInt(4)
+      const small = { daily: GIFT * FOUR, feeBudget: GRANT_FEE_COMMIT * FOUR }
+      const used = (gifts: number) =>
+        today(w, {
+          savedStroops: (GIFT * BigInt(gifts)).toString(),
+          savedFeeStroops: (GRANT_FEE_COMMIT * BigInt(gifts)).toString(),
+        })
+      for (const [gifts, left] of [
+        [0, 2],
+        [1, 1],
+        [2, 0],
+        [3, 0],
+      ] as const) {
+        await used(gifts)
+        expect(await kept(w, small)).toEqual({
+          money: GIFT * BigInt(left),
+          fees: GRANT_FEE_COMMIT * BigInt(left),
+        })
+      }
+    })
+
+    it('the last gift the day’s fees have is kept: the offer is closed, and so is the gift itself', async () => {
+      const x = await ready({
+        PRACTICE_DAILY_FEE_BUDGET_STROOPS: (
+          GRANT_FEE_COMMIT * BigInt(2)
+        ).toString(),
+      })
+      await today(x.w, { feeStroops: GRANT_FEE_COMMIT.toString() })
+      const other = await newcomer(x.w)
+      await accountMade(x.w, other)
+      expect((await offerFor(x.w)).mode).toBe('none')
+      expect(await errorCode(reserve(x.w, other))).toBe('PRACTICE_BUSY')
+      await drop(x)
+      expect((await offerFor(x.w)).mode).toBe('grant')
+      expect(await reserve(x.w, other)).toMatchObject({ reader: other.address })
+    })
+
+    it('a reader’s next practice money leaves the kept gift, and takes nothing when it sends nothing', async () => {
+      const done = await sent()
+      const { w, r } = done
+      await feesHigh(w)
+      const other = { w, r: await newcomer(w), s: done.s, tipId: done.tipId }
+      other.s = await saved(w, other.r)
+      await feesLow(w)
+      vi.advanceTimersByTime(DAY)
+      await checks(w)
+      const refill = async () =>
+        (await as(w, r).query(api.balance.session, {}))?.practice.refillFor
+      // The Tab's own day has four gifts; three are given, one is kept.
+      net.dailyCap = (GIFT * BigInt(4)).toString()
+      await checks(w)
+      const refillFor = await refill()
+      expect(refillFor).toEqual(expect.any(String))
+      await today(w, { givenStroops: (GIFT * BigInt(3)).toString() })
+      expect(await refill()).toBeUndefined()
+      const next = (o: Fields) => reserve(w, r, { kind: 'gift', ...o })
+      const more = { refillFor, devicePublicKey: undefined }
+      expect(await errorCode(next(more))).toBe('PRACTICE_BUSY')
+      // XLM is worth three times as much: the tokens are there already.
+      await checks(w, { price: PRICE * 3 })
+      await today(w, { givenStroops: DAILY })
+      expect(await next({ devicePublicKey: undefined })).toMatchObject({
+        amount: '0',
+      })
+      await drop(other)
+    })
+  })
+
+  /** The reservation `practice.sendSaved` makes, or any other first gift. */
+  const reserve = (w: World, r: Reader, over: Fields = {}) => {
+    const cfg = practiceConfig()
+    return w.t.mutation(internal.practiceStore.reserve, {
+      userId: r.id,
+      kind: 'session',
+      cents: cfg.giftCents,
+      marginPct: cfg.marginPct,
+      minGrantStroops: cfg.minGrantStroops.toString(),
+      devicePublicKey: r.device,
+      sessionId: r.sessionId,
+      passphrase: PASSPHRASE,
+      tabContractId: TAB,
+      chainEpoch: EPOCH,
+      dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
+      totalBudgetStroops: cfg.totalBudgetStroops.toString(),
+      readerDailyStroops: cfg.readerDailyStroops.toString(),
+      readerTotalStroops: cfg.readerTotalStroops.toString(),
+      dailyFeeBudgetStroops: cfg.dailyFeeBudgetStroops.toString(),
+      keyDays: cfg.keyDays,
+      now: Date.now(),
+      ...over,
+    } as never) as Promise<{ grantId: Id<'practiceGrants'>; reader: string }>
+  }
+
+  describe('the gift of a saved tip', () => {
+    /** Its account is there, long after the passkey was used. */
+    async function open(over: Record<string, string> = {}) {
+      const x = await ready(over)
+      await accountMade(x.w, x.r)
+      const give = (o: Fields = {}) =>
+        reserve(x.w, x.r, { savedTipId: x.tipId, ...o })
+      return { ...x, give }
+    }
+
+    it('is counted as the saved tips’ part of the day, its fee too', async () => {
+      const x = await open()
+      const { grantId } = await x.give()
+      expect((await row(x)).grantId).toBe(grantId)
+      expect(await one(x.w, 'practiceDays')).toMatchObject({
+        givenStroops: GIFT.toString(),
+        savedStroops: GIFT.toString(),
+        feeStroops: GRANT_FEE_COMMIT.toString(),
+        savedFeeStroops: GRANT_FEE_COMMIT.toString(),
+      })
+    })
+
+    type Open = Awaited<ReturnType<typeof open>>
+    const refusals: [string, string, (x: Open) => Promise<Fields | void>][] = [
+      [
+        'the switch is off',
+        'PRACTICE_TIP_ENDED',
+        async () => void vi.stubEnv('FIRST_TIP_SAVED_ENABLED', ''),
+      ],
+      [
+        'it is named for the tip of someone else',
+        'PRACTICE_TIP_ENDED',
+        async (x) => {
+          await feesHigh(x.w)
+          const { requestId } = await saved(x.w, await newcomer(x.w))
+          return { savedTipId: (await rowOf(x.w, requestId))._id }
+        },
+      ],
+      [
+        'the tip names an earlier one',
+        'PRACTICE_TIP_ENDED',
+        async (x) => set(x.w, (await x.give()).grantId, { status: 'failed' }),
+      ],
+      [
+        'the account is not there',
+        'PRACTICE_TIP_ENDED',
+        async (x) => {
+          await setAccount(x.w, x.r, { stage: 'failed' })
+          await set(x.w, x.r.id, { stellarAddressVerifiedAt: undefined })
+        },
+      ],
+      [
+        'the reader’s address is another one',
+        'PRACTICE_TIP_ENDED',
+        async (x) => set(x.w, x.r.id, { stellarAddress: elsewhere }),
+      ],
+      [
+        'it is for another device key',
+        'PRACTICE_TIP_ENDED',
+        async () => ({ devicePublicKey: seedOf(9).device }),
+      ],
+      [
+        'it is asked from another session',
+        'PRACTICE_TIP_ENDED',
+        async (x) => ({ sessionId: await otherSession(x.w, x.r) }),
+      ],
+      [
+        'it covers the tip no more',
+        'PRACTICE_GIFT_TOO_SMALL',
+        async (x) => void (await checks(x.w, { price: PRICE * 6.5 })),
+      ],
+      [
+        'the saved tips’ part of the day is given out',
+        'PRACTICE_BUSY',
+        async (x) => today(x.w, { savedStroops: '13200000000' }),
+      ],
+    ]
+    it.each(refusals)('is refused when %s (%s)', async (_, code, change) => {
+      const x = await open()
+      const over = (await change(x)) ?? {}
+      const before = (await all(x.w)).grants.length
+      expect(await errorCode(x.give(over))).toBe(code)
+      expect((await all(x.w)).grants).toHaveLength(before)
+    })
+
+    it('is given when none of that is so', async () => {
+      const x = await open()
+      expect(await x.give()).toMatchObject({ reader: x.r.address })
+    })
+
+    it('is signed only while its own tip waits for it', async () => {
+      const x = await open()
+      const { grantId } = await x.give()
+      const claim = (name: string) =>
+        x.w.t.mutation(internal.practiceStore.claimToSign, {
+          grantId,
+          claim: name,
+          now: Date.now(),
+        })
+      const over = { ok: false, why: 'refused', code: 'PRACTICE_TIP_ENDED' }
+      await set(x.w, x.tipId, { grantId: undefined })
+      expect(await claim('one')).toEqual(over)
+      await set(x.w, x.tipId, { grantId, status: 'ended' })
+      expect(await claim('two')).toEqual(over)
+      await set(x.w, x.tipId, { status: 'saved' })
+      expect(await claim('three')).toEqual({ ok: true })
+    })
+  })
+
+  describe('one run', () => {
+    const run = (x: Part) =>
+      during(x.w.t.action(internal.practice.sendSaved, { tipId: x.tipId }))
+
+    it('makes no account while a service is not ready', async () => {
+      const x = await ready()
+      await set(x.w, (await service(x.w, 'practice'))._id, { ready: false })
+      await run(x)
+      expect(net.deployTries).toBe(0)
+      expect(await row(x)).toMatchObject({ status: 'saved', tries: 1 })
+    })
+
+    it('makes no account while the gift’s fee cannot be read', async () => {
+      const x = await ready()
+      net.onSimulated = async () => {
+        throw new Error('no answer')
+      }
+      await run(x)
+      expect(net.deployTries).toBe(0)
+      expect(await row(x)).toMatchObject({
+        status: 'saved',
+        tries: 1,
+        lastWait: 'network',
+      })
+    })
+
+    it('tries to make the account once, and leaves the rest to a later run', async () => {
+      const x = await ready()
+      net.deployFee = HIGH
+      await run(x)
+      expect(net.deployTries).toBe(1)
+      expect(await row(x)).toMatchObject({
+        status: 'saved',
+        tries: 1,
+        lastWait: 'deploy',
+      })
+    })
+
+    it('a gift that covers the tip no more, found at the last moment, ends it', async () => {
+      const x = await ready()
+      await accountMade(x.w, x.r)
+      net.onSimulated = async () => {
+        net.onSimulated = null
+        const price = await one(x.w, 'xlmPriceCache')
+        await set(x.w, price._id, { priceUsd: PRICE * 6.5 })
+      }
+      await run(x)
+      expect(await row(x)).toMatchObject({ status: 'ended', reason: 'price' })
+      await nothingSent(x.w)
+    })
+
+    it('a gift the network confirms late is found in the same run', async () => {
+      const x = await ready()
+      net.result = 'not_found'
+      const work = x.w.t.action(internal.practice.sendSaved, {
+        tipId: x.tipId,
+      })
+      // The send stopped waiting for it, and the run looks for it.
+      await settle(x.w)
+      expect(await row(x)).toMatchObject({ status: 'saved', tries: 0 })
+      net.result = 'success'
+      await x.w.t.action(internal.practice.reconcile, {})
+      await during(work)
+      expect(sentGifts).toHaveLength(1)
+      expect(await row(x)).toMatchObject({ status: 'sent', tries: 0 })
+    })
   })
 })
