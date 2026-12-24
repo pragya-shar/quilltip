@@ -7,6 +7,7 @@ import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
 import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
 import { firstTipTables } from './schema/firstTips'
+import { savedTipTables } from './schema/savedTips'
 import { loopTables } from './schema/loop'
 import { nftAutoMintTables } from './schema/nftAutoMints'
 import { passagesTables } from './schema/passages'
@@ -938,6 +939,7 @@ export default defineSchema({
   ...sponsorTables,
   ...practiceTables,
   ...firstTipTables,
+  ...savedTipTables,
   ...tokensTables,
   ...writeTables,
 })

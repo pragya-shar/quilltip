@@ -277,7 +277,8 @@ needs no secret. It fails when:
   caller header and agreement on the passkey gate secret without a grant,
   challenge or account lookup. It cannot verify available funds.
 - the public practice offer (`practiceOffer:offer`, the query the signed-out
-  first-tip sheet calls) answers `none`: newcomers get no practice money.
+  first-tip sheet calls) answers `none` or `save`: newcomers get no practice
+  money now. `save` means that the network's fee is too high for a first gift.
   [Practice money](operations/practice-money.md#the-signed-out-offer) lists
   what makes it `none`, a used-up budget among them. The check prints only
   what the offer answers, so no figure about the treasury; or

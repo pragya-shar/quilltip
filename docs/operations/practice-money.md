@@ -356,9 +356,11 @@ first grant would pass the checks that do not depend on the reader:
   total budget and one reader's daily cap;
 - signed in, the reader has not had a first grant (one that did not fail).
 
-Otherwise it answers `{ mode: 'none', giftCents: null }`. The
+With saved first tips on, it can also answer `save`
+([below](#a-first-tip-saved-for-later)). Otherwise it answers
+`{ mode: 'none', giftCents: null }`. The
 [hourly production check](../DEPLOYMENT.md#hourly-production-check) fails
-while the site's offer answers `none`. Of the Tab's
+while the site's offer answers `none` or `save`. Of the Tab's
 readiness, the offer and the first grant read only `settlement_off`, from
 the setting on every call. The Tab's other readiness causes (its cached
 state, the settler, the acceptor) are checked by the tip itself.
@@ -396,6 +398,72 @@ still say `grant` when the grant then refuses. The sheet's words for each:
 | The Tab's own daily grant cap is used up                                                                                | The offer does not read the contract                                                                   | `PRACTICE_BUSY` (the Tab's refusal 54)                                       |
 | The passkey account's deploy takes more than 10 minutes                                                                 | The session window starts at the passkey step                                                          | `SIGN_IN_AGAIN`: a second passkey prompt                                     |
 | A time-based condition changes while nothing is written: the price becomes stale, or a sent grant passes the index wait | A query is rerun when its data or settings change, not by the clock, so a cached `grant` can stay      | `PRACTICE_PRICE_UNAVAILABLE` or `PRACTICE_NOT_READY`                         |
+
+## A first tip saved for later
+
+While the fee for a new account or a first gift is over its cap, no first tip
+can be sent. With `FIRST_TIP_SAVED_ENABLED=true` (off by default) a newcomer
+can save one instead (`convex/savedTips.ts`). They make a passkey and sign one
+tip of $1. Quilltip keeps the signed tip for at most 7 days. When the fee is
+within its cap again, Quilltip makes the account, gives the first gift and
+accepts the tip. A saved tip is not a tip: it is in no count, no total and no
+writer's screen before it is accepted.
+
+**When it is offered.** `practiceOffer.offer` answers
+`{ mode: 'save', giftCents, maxCents, days }`. It begins at the first readiness
+check, or the first real deploy or gift, that finds a fee over its cap. It ends
+after two checks in a row, at least 5 minutes apart, with both fees at 80
+percent of the cap or less (`convex/lib/feeWait.ts`). It needs everything else
+a first gift needs, a gift that covers the tip, and room in the queue. A press
+made while it was offered is still saved for 10 minutes after it ended.
+
+**How it is sent.** Every 5 minutes `savedTips.pass` looks at every waiting tip
+and starts at most one run; the end of a run starts the next. A run
+(`practice.sendSaved`) prices the account and the gift again and signs nothing
+over a cap. It then makes the account, gives the gift, and accepts the tip with
+the stored signature, exactly for the amount that was signed. One device key,
+one receipt and one request id make a second tip impossible.
+
+**What each step checks again**, before the account, before the gift and at the
+acceptance (`convex/lib/chain/savedChecks.ts`): the browser session that signed
+is still signed in, the passkey is still the account's one sign-in, and quick
+tips were not turned off since. This stands in for the 10 minutes a passkey
+use allows otherwise.
+
+**What ends it unsent.** Its signature is deleted in the same write, and the
+reader is told the reason once:
+
+| Reason           | When                                                                                   |
+| ---------------- | -------------------------------------------------------------------------------------- |
+| `expired`        | 7 days are over                                                                        |
+| `signed-out`     | The session that signed it is gone: a sign-out, another sign-in there, or its own end  |
+| `dropped`        | The reader dropped it, or signed another one before this one was signed                |
+| `stopped`        | Quick tips were turned off on this device or from another one                          |
+| `account`        | A wallet was linked, the passkey or the sign-in changed, or another first tip was made |
+| `article-gone`   | The article was taken down                                                             |
+| `text-changed`   | The article's title or text changed                                                    |
+| `payout-changed` | The writer's payout address or split changed                                           |
+| `price`          | A gift at today's price no longer covers the signed amount                             |
+| `reset`          | The network, the epoch or the Tab changed                                              |
+| `other`          | The switch was turned off, or the tip was refused for another lasting reason           |
+
+A passkey used again in the same browser, while still signed in, moves the tip
+to the new session. A sign-in on another device takes nothing away.
+
+**What it may use.** No budget and no cap is raised
+(`convex/lib/savedShare.ts`):
+
+- a day: at most half of the day's practice money and half of its fees, and at
+  least one gift. While tips wait, what they can still use of that half is kept
+  for them, and every other grant has the rest;
+- the queue: at most two such days, and at most half of what the treasury can
+  pay above its floor, counted again at every save;
+- a connection: a quarter of the queue a day, counted at the save. The tip
+  itself keeps nothing of the connection;
+- a reader: one waiting tip, and 5 saves a day.
+
+**Turning it off** ends every waiting tip unsent at the next run of the queue.
+A gift that was already sent stays with its reader.
 
 ## Practice money in cents
 

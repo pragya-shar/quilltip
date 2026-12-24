@@ -26,6 +26,7 @@ import {
   type MutationCtx,
 } from './_generated/server'
 import { isStellarAddressVerified } from './lib/walletVerification'
+import { noteFeeRefused } from './lib/feeWait'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
 import { originalCredential } from './lib/passkey/accountOf'
@@ -504,6 +505,9 @@ async function recordFailed(
   f: { stage: 'failed' | 'conflict'; error: string; retry: boolean }
 ): Promise<void> {
   const a = row.account!
+  // A real one was refused for its fee: a first tip waits, for everyone,
+  // until the checks find the fee well under its cap again.
+  if (f.error === 'SPONSOR_FEE_OVER_CAP') await noteFeeRefused(ctx, 'sponsor')
   const retrying =
     f.stage === 'failed' && f.retry && a.attempts < MAX_DEPLOY_ATTEMPTS
   await ctx.db.patch(row._id, {

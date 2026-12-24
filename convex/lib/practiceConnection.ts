@@ -18,7 +18,7 @@ export const firstGate = v.optional(
   v.object({ caller: v.string(), at: v.number(), mac: v.string() })
 )
 
-function localDeployment(): boolean {
+export function localDeployment(): boolean {
   try {
     return isLocalDeployment(passkeyConfig(), process.env)
   } catch {
