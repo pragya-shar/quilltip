@@ -549,8 +549,8 @@ export function StartWithdrawalFlow({
       </>
     )
   } else if (step.at === 'checking' || step.at === 'preparing') {
-    // The button stands where the review's own way out comes: an answer
-    // that arrives under a press never turns it into the wallet's button.
+    // One quiet button at the foot: when the answer arrives under a press,
+    // the button that asks the wallet is never at that place.
     body = (
       <>
         <p className="qt-add__body qt-add__status" role="status">
