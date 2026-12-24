@@ -3853,6 +3853,13 @@ for (const { sheet: which, url, label, confirm } of [
         page.locator('.qt-pocket:visible').getByRole('button', { name: label })
       )
 
+    /** Until the request is with the node that holds it: before that, the
+     * clock would move under a wait the sheet has not begun to time. */
+    const held = (page: Page) =>
+      expect
+        .poll(() => page.evaluate(() => window.__chain.holdRequest))
+        .toBe(false)
+
     /** The sheet, 21 seconds into a request with no answer. */
     async function waitLong(page: Page) {
       await page.clock.install()
@@ -3861,6 +3868,7 @@ for (const { sheet: which, url, label, confirm } of [
       await openIt(page)
       await expect(content(page).getByRole('status')).toHaveText(WAITS)
       await expect(content(page).getByRole('button')).toHaveCount(0)
+      await held(page)
       await page.clock.fastForward(21_000)
       await expect(content(page).getByRole('status')).toHaveText(LONG)
     }
@@ -3913,6 +3921,7 @@ for (const { sheet: which, url, label, confirm } of [
       await hold(page)
       await openIt(page)
       await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await held(page)
       // The request of the closed sheet is answered: it is not this one.
       await first.evaluate((answered) => answered())
       await page.clock.fastForward(1_000)
