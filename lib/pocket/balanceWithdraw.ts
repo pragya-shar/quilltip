@@ -102,6 +102,19 @@ export const NOT_UNLOCKED =
 export const NO_WITHDRAWAL =
   'No withdrawal is waiting on your balance. Adding money cancels one, and a finished one leaves nothing to withdraw.'
 
+/** Stellar testnet has no withdrawal waiting any more, while the balance
+ * here still shows one: it was finished, or a deposit cancelled it (from
+ * another tab or device), and the balance read is behind. */
+export const NOT_WAITING_ANY_MORE =
+  'No withdrawal is waiting on Stellar testnet any more. If you withdrew it, the money is in your wallet. If you added money, that cancelled it. Your balance here can take a while to show it.'
+
+/** While the request is built, before the wallet is asked. */
+export const GETTING_READY = 'Getting the withdrawal ready.'
+
+/** The same, once it takes long. A late answer still opens the review. */
+export const STILL_GETTING_READY =
+  'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+
 /** Quilltip's payments are switched off, or not set up on this site. */
 export const WITHDRAW_PAUSED =
   'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later.'

@@ -11,6 +11,7 @@ vi.mock('@/lib/stellar/v2/wallet-kit', () => ({ wallet: {} }))
 import {
   SimulationRefused,
   WITHDRAWAL_CHECK_WAIT_MS,
+  NO_WITHDRAW_PENDING,
   WITHDRAW_PENDING,
   asStep,
   createLiveServices,
@@ -34,6 +35,7 @@ import {
 import { ADD_MONEY_REFUSAL_CODES, refusalWords } from '@/lib/addMoney/refusals'
 import {
   NOT_UNLOCKED,
+  NOT_WAITING_ANY_MORE,
   NO_WITHDRAWAL,
   WITHDRAW_PAUSED,
 } from '@/lib/pocket/balanceWithdraw'
@@ -589,6 +591,51 @@ describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
         prepared
       )
       expect(h.sent).toEqual(['SIGNED'])
+    }
+  })
+
+  it('says a withdrawal the contract no longer has is not waiting any more, and offers no second try', async () => {
+    // The code this reads is the binding's name for it.
+    expect(TabError[NO_WITHDRAW_PENDING].message).toBe('NoWithdrawPending')
+    // The server's balance still reads as being withdrawn (it was finished
+    // or cancelled elsewhere and is not indexed yet); the simulation refuses.
+    const h = harness({
+      context: unlocked,
+      simulation: `HostError: Error(Contract, #${NO_WITHDRAW_PENDING})\n\nEvent log (newest first):`,
+    })
+    const error = await h.services.prepare(withdraw, READER).catch((e) => e)
+    expect((error as StepError).failure).toEqual({
+      kind: 'refused',
+      message: NOT_WAITING_ANY_MORE,
+      retry: false,
+      otherRequest: true,
+    })
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    expect(h.sent).toEqual([])
+  })
+
+  it('keeps the network’s own refusal for any other simulation error of a withdrawal, and for the same code on another call', async () => {
+    const refused = {
+      kind: 'refused',
+      message: 'Stellar testnet would refuse this request.',
+    }
+    for (const simulation of [
+      'HostError: Error(Contract, #41)',
+      'HostError: Error(Contract, #4)',
+      'HostError: Error(Contract, #420)',
+      'HostError: Error(Budget, ExceededLimit)',
+      '',
+    ]) {
+      const h = harness({ context: unlocked, simulation })
+      const error = await h.services.prepare(withdraw, READER).catch((e) => e)
+      expect((error as StepError).failure, simulation).toEqual(refused)
+    }
+    for (const op of [{ kind: 'withdraw-start' as const }, addWithKey]) {
+      const h = harness({
+        simulation: `HostError: Error(Contract, #${NO_WITHDRAW_PENDING})`,
+      })
+      const error = await h.services.prepare(op, READER).catch((e) => e)
+      expect((error as StepError).failure, op.kind).toEqual(refused)
     }
   })
 

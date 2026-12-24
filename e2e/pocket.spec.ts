@@ -3101,6 +3101,55 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await expect(sheet.getByRole('button', { name: /Albedo/ })).toBeVisible()
   })
 
+  test('another account in the wallet signs: nothing is sent, and it never says nothing was signed', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await answer(page, 'signs-other')
+    await settledPress(withdrawButton(sheet))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('alert')
+    ).toHaveText(
+      'Your wallet signed with another account. Switch it to GABC…WXYZ, the one linked to your Quilltip account, then connect again. Nothing was sent.'
+    )
+    expect(await log(page)).toMatchObject({ signed: ['withdraw'], sent: [] })
+    await expect(root(page).getByText('Comes back to you')).toBeVisible()
+    await settledPress(sheet.getByRole('button', { name: 'Connect again' }))
+    await expect(sheet.getByRole('button', { name: /Albedo/ })).toBeVisible()
+  })
+
+  test('a withdrawal that ended elsewhere and still shows here: the sheet says where the money is, signs nothing and offers no second try', async ({
+    page,
+  }) => {
+    await page.goto(`${READY}&connected`)
+    await page.evaluate(() => {
+      window.__chain.finishedUnseen = true
+    })
+    await press(root(page).getByRole('button', { name: LABEL }))
+    const sheet = sheetOf(page)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('alert')
+    ).toHaveText(
+      'No withdrawal is waiting on Stellar testnet any more. If you withdrew it, the money is in your wallet. If you added money, that cancelled it. Your balance here can take a while to show it. This new request sent no money.'
+    )
+    await expect(withdrawButton(sheet)).toHaveCount(0)
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    // The balance catches up while the sheet is open: the read says it now.
+    await page.evaluate(() => window.__chain.withdrawnElsewhere())
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('status')
+    ).toHaveText(
+      'No withdrawal is waiting on your balance. If you withdrew it, the money is in your wallet.'
+    )
+    expect(await log(page)).toMatchObject({ signed: [], sent: [] })
+    await settledPress(
+      sheet.locator('.qt-add__content').getByRole('button', { name: 'Close' })
+    )
+    await expect(sheetOf(page)).toHaveCount(0)
+  })
+
   test('a withdrawal on its way is followed after the sheet is reopened, never signed twice', async ({
     page,
   }) => {
@@ -3773,6 +3822,107 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       })
 })
 
+for (const { sheet: which, url, label, confirm } of [
+  {
+    sheet: 'the withdrawal',
+    url: '/pocket?scenario=closing-ready&closing&balance=20&connected',
+    label: 'Withdraw to your wallet',
+    confirm: 'Withdraw 20 XLM',
+  },
+  {
+    sheet: 'the start of a withdrawal',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    label: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+  },
+])
+  test.describe(`${which}, while its request has no answer`, () => {
+    const WAITS = 'Getting the withdrawal ready.'
+    const LONG =
+      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+    const content = (page: Page) =>
+      page
+        .getByRole('dialog', { name: 'Withdraw your balance' })
+        .locator('.qt-add__content')
+    const hold = (page: Page) =>
+      page.evaluate(() => {
+        window.__chain.holdRequest = true
+      })
+    const openIt = (page: Page) =>
+      press(
+        page.locator('.qt-pocket:visible').getByRole('button', { name: label })
+      )
+
+    /** The sheet, 21 seconds into a request with no answer. */
+    async function waitLong(page: Page) {
+      await page.clock.install()
+      await page.goto(url)
+      await hold(page)
+      await openIt(page)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await expect(content(page).getByRole('button')).toHaveCount(0)
+      await page.clock.fastForward(21_000)
+      await expect(content(page).getByRole('status')).toHaveText(LONG)
+    }
+
+    test('it says so after a while with a way out, and a late answer still opens the review', async ({
+      page,
+    }) => {
+      await waitLong(page)
+      const out = content(page).getByRole('button', { name: 'Close' })
+      await expect(out).toBeVisible()
+      const at = (await out.boundingBox())!
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(
+        content(page).getByRole('button', { name: confirm })
+      ).toBeVisible()
+      await expect(content(page)).not.toContainText(LONG)
+      if (!wide()) {
+        // A press on Close that comes as the review arrives lands on its
+        // own way out, never on the button that asks the wallet.
+        const { x, y } = { x: at.x + at.width / 2, y: at.y + at.height / 2 }
+        expect(
+          await page.evaluate(
+            ([x, y]) =>
+              document.elementFromPoint(x, y)?.closest('button')?.textContent,
+            [x, y] as const
+          )
+        ).toBe('Not now')
+      }
+      expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
+        signed: [],
+        sent: [],
+      })
+    })
+
+    test('closed and opened again it asks again, and the first answer changes nothing', async ({
+      page,
+    }) => {
+      await waitLong(page)
+      const first = await page.evaluateHandle(
+        () => window.__chain.answerRequest
+      )
+      await settledPress(content(page).getByRole('button', { name: 'Close' }))
+      await expect(content(page)).toHaveCount(0)
+      await page.clock.fastForward(1_000)
+      await hold(page)
+      await openIt(page)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      // The request of the closed sheet is answered: it is not this one.
+      await first.evaluate((answered) => answered())
+      await page.clock.fastForward(1_000)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(
+        content(page).getByRole('button', { name: confirm })
+      ).toBeVisible()
+      expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
+        signed: [],
+        sent: [],
+      })
+    })
+  })
+
 test.describe('starting the withdrawal of an open balance', () => {
   // The balance is the emulated chain's own (`?start`, ./fixtures/pocket
   // `chainView`): 20 XLM of the reader's own by default, `gift=` of it
@@ -4136,6 +4286,24 @@ test.describe('starting the withdrawal of an open balance', () => {
     expect(await log(page)).toMatchObject({
       signed: ['withdraw_start'],
       sent: ['withdraw_start'],
+    })
+    expect(await note(page)).toBeNull()
+  })
+
+  test('another account in the wallet signs the start: nothing is sent, and it never says nothing was signed', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await answer(page, 'signs-other')
+    await settledPress(startButton(sheet))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('alert')
+    ).toHaveText(
+      'Your wallet signed with another account. Switch it to GABC…WXYZ, the one linked to your Quilltip account, then connect again. Nothing was sent.'
+    )
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw_start'],
+      sent: [],
     })
     expect(await note(page)).toBeNull()
   })

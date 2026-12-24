@@ -13,6 +13,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   NOT_UNLOCKED,
+  NOT_WAITING_ANY_MORE,
   NO_WITHDRAWAL,
   SENT_WITHDRAWAL_KEY,
   WITHDRAW_PAUSED,
@@ -255,6 +256,32 @@ describe('refusals and failures in the reader’s words', () => {
     })
     expect(view?.action).toBe('connect-again')
     expect(view?.body).toMatch(/Nothing was signed\.$/)
+  })
+
+  it('says nothing was sent when another account signed', () => {
+    const view = withdrawFailureView({
+      kind: 'wrong-account',
+      expected: 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSWXYZ',
+      actual: null,
+    })
+    expect(view?.action).toBe('connect-again')
+    expect(view?.body).toMatch(/^Your wallet signed with another account\./)
+    expect(view?.body).toMatch(/Nothing was sent\.$/)
+    expect(view?.body).not.toMatch(/Nothing was signed/)
+  })
+
+  it('says where the money is when no withdrawal is waiting any more, and only of the new request that it sent none', () => {
+    expect(
+      withdrawFailureView({
+        kind: 'refused',
+        message: NOT_WAITING_ANY_MORE,
+        retry: false,
+        otherRequest: true,
+      })
+    ).toEqual({
+      body: 'No withdrawal is waiting on Stellar testnet any more. If you withdrew it, the money is in your wallet. If you added money, that cancelled it. Your balance here can take a while to show it. This new request sent no money.',
+      action: 'none',
+    })
   })
 
   it('asks for testnet when the wallet is on another network', () => {

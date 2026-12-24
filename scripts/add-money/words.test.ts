@@ -278,6 +278,27 @@ describe('wallet errors, from the existing mapping', () => {
     })
   })
 
+  it('says nothing was sent, and never that nothing was signed, when another account signed', () => {
+    const signed = (expectedAddress?: string) =>
+      failureView(
+        stepFailureFromWallet(
+          new WalletError('wrong-account', 'x', { expectedAddress })
+        ),
+        { balance: null, verb: 'add' }
+      )
+    expect(
+      signed('GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSWXYZ')
+    ).toEqual({
+      body: 'Your wallet signed with another account. Switch it to GABC…WXYZ, the one linked to your Quilltip account, then connect again. Nothing was sent.',
+      action: 'connect-again',
+    })
+    // While a wallet is being linked, there is no linked one to name.
+    expect(signed()).toEqual({
+      body: 'Your wallet signed with another account. Switch it back to the one you connected, then connect again. Nothing was sent.',
+      action: 'connect-again',
+    })
+  })
+
   it('says the balance is unchanged when the network did not confirm', () => {
     expect(
       failureView({ kind: 'failed' }, { balance: '≈ $0.40', verb: 'add' })?.body
