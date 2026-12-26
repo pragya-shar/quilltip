@@ -74,6 +74,9 @@ const CONFIRMED = 'Stellar testnet confirmed it.'
 
 /** A request the wallet approved. */
 type Sent = { hash: string; maxTime: number }
+/** The same, as the sheet follows it: the wallet it goes to, and whether it
+ * only ends the withdrawal. */
+type Request = { address: string; sent: Sent; nothingSent: boolean }
 
 type ReviewStep = {
   at: 'review'
@@ -128,7 +131,7 @@ type Step =
    * withdrawal: the network is asked before the sheet says anything of the
    * money. */
   | ({ at: 'outcome'; address: string; slow: boolean } & (
-      | { end: 'failed' | 'expired'; sent: Sent }
+      | ({ end: 'failed' | 'expired' } & Request)
       | { end: 'cancelled'; review: Omit<ReviewStep, 'note'> }
     ))
   | { at: 'problem'; view: FailureView }
@@ -240,7 +243,7 @@ export function BalanceWithdrawFlow({
     (
       failure: StepFailure,
       /** The request it ended, once the wallet had approved it. */
-      request?: { address: string; sent: Sent }
+      request?: Request
     ) => {
       if (left.current) return
       if (request && (failure.kind === 'failed' || failure.kind === 'expired'))
@@ -287,30 +290,35 @@ export function BalanceWithdrawFlow({
       )
   }, [address, userId, services, fail])
 
+  /** The network confirmed the request being followed. */
+  const confirmed = useCallback(
+    async (hash: string) => {
+      // What it paid, read back from the transaction itself, within a
+      // short time: a read that hangs never holds the done step.
+      const paid = services.withdrawnAmount
+        ? await within(
+            services.withdrawnAmount(hash),
+            AFTER_CONFIRM_READ_MS,
+            null
+          )
+        : null
+      if (!left.current)
+        setStep((s) =>
+          s.at === 'sending' ? { ...s, polled: 'SUCCESS', paid } : s
+        )
+    },
+    [services]
+  )
+
   /** Follows a sent request to its answer: the network's, then the
    * balance read back (the effect below). */
   const follow = useCallback(
-    (address: string, hash: string, maxTime: number) => {
-      const request = { address, sent: { hash, maxTime } }
+    (request: Request) => {
+      const { hash, maxTime } = request.sent
       services
         .poll(hash, maxTime, new AbortController().signal)
-        .then(async (result) => {
-          if (result === 'SUCCESS') {
-            // What it paid, read back from the transaction itself, within
-            // a short time: a read that hangs never holds the done step.
-            const paid = services.withdrawnAmount
-              ? await within(
-                  services.withdrawnAmount(hash),
-                  AFTER_CONFIRM_READ_MS,
-                  null
-                )
-              : null
-            if (!left.current)
-              setStep((s) =>
-                s.at === 'sending' ? { ...s, polled: 'SUCCESS', paid } : s
-              )
-            return
-          }
+        .then((result) => {
+          if (result === 'SUCCESS') return confirmed(hash)
           // Refused or out of time. When the balance is not closing any
           // more (a deposit cancelled it, or another withdrawal finished
           // it), the balance read says which; until then the network is
@@ -320,7 +328,7 @@ export function BalanceWithdrawFlow({
         })
         .catch(() => fail({ kind: 'expired' }, request))
     },
-    [services, fail]
+    [services, fail, confirmed]
   )
 
   // Checking: a withdrawal this tab sent is followed, never sent again,
@@ -330,17 +338,18 @@ export function BalanceWithdrawFlow({
     if (step.at !== 'checking') return
     const earlier = sentWithdrawal(address, services.now())
     if (earlier && address) {
+      const { hash, maxTime, nothingSent } = earlier
       setStep({
         at: 'sending',
         address,
         amount: null,
-        nothingSent: earlier.nothingSent,
-        hash: earlier.hash,
+        nothingSent,
+        hash,
         polled: null,
         paid: null,
         slow: false,
       })
-      follow(address, earlier.hash, earlier.maxTime)
+      follow({ address, sent: { hash, maxTime }, nothingSent })
       return
     }
     if (gate.kind === 'ready') prepare()
@@ -358,36 +367,53 @@ export function BalanceWithdrawFlow({
     let over = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const ask = async () => {
-      const waits = await within(
-        services.withdrawalWaits(askedFor, askedAfter),
+      const now = await within(
+        services.withdrawalNow(askedFor, askedAfter),
         askedAfter ? WAITS_READ_MS : CANCELLED_READ_MS,
         null
       )
       if (over) return
-      if (waits === null && askedAfter) {
+      if (now === null && askedAfter) {
         timer = setTimeout(ask, WAITS_AGAIN_MS)
         return
       }
       setStep((s) => {
         if (s.at !== 'outcome') return s
         if (s.end !== 'cancelled')
-          return { at: 'problem', view: withdrawOutcomeView(s.end, !!waits) }
-        if (waits === false)
+          // Paid by this very request: only its answer was lost here.
+          return now === 'paid'
+            ? {
+                at: 'sending',
+                address: s.address,
+                amount: null,
+                nothingSent: s.nothingSent,
+                hash: s.sent.hash,
+                polled: null,
+                paid: null,
+                slow: false,
+              }
+            : {
+                at: 'problem',
+                view: withdrawOutcomeView(s.end, now === 'waiting'),
+              }
+        if (now === 'none')
           return { at: 'problem', view: CANCELLED_AND_NOT_WAITING }
         return {
           ...s.review,
-          note: waits
-            ? `${REQUEST_CANCELLED} ${NOT_WITHDRAWN_YET}`
-            : REQUEST_CANCELLED,
+          note:
+            now === 'waiting'
+              ? `${REQUEST_CANCELLED} ${NOT_WITHDRAWN_YET}`
+              : REQUEST_CANCELLED,
         }
       })
+      if (now === 'paid' && askedAfter) void confirmed(askedAfter.hash)
     }
     void ask()
     return () => {
       over = true
       clearTimeout(timer)
     }
-  }, [askedFor, askedAfter, services])
+  }, [askedFor, askedAfter, services, confirmed])
 
   /** The reader did not approve the request: it ends, and the sheet goes
    * back to its review. */
@@ -437,7 +463,7 @@ export function BalanceWithdrawFlow({
           setStep((s) =>
             s.at === 'sending' ? { ...s, hash, polled: null } : s
           )
-          follow(address, hash, maxTime)
+          follow({ address, sent: { hash, maxTime }, nothingSent })
         })
         .catch((error) => {
           if (!isCurrent(n)) return
@@ -452,7 +478,11 @@ export function BalanceWithdrawFlow({
               failure,
               preparedHash === null
                 ? undefined
-                : { address, sent: { hash: preparedHash, maxTime } }
+                : {
+                    address,
+                    sent: { hash: preparedHash, maxTime },
+                    nothingSent,
+                  }
             )
         })
     },

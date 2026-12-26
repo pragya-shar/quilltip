@@ -227,7 +227,7 @@ declare global {
       /** A withdrawal ended elsewhere that the balance still shows: the
        * contract refuses the next one as it is built. */
       finishedUnseen: boolean
-      /** Whether a withdrawal still waits has no answer (`withdrawalWaits`):
+      /** Whether a withdrawal still waits has no answer (`withdrawalNow`):
        * the network is out of reach, or a request can still land. */
       waitsUnanswered: boolean
       /** The next withdraw request is not seen in its time bound. */
@@ -1117,10 +1117,13 @@ export const emulatedServices: AddMoneyServices = {
   async withdrawnAmount(hash) {
     return window.__chain.paidUnread ? null : (paidOnChain.get(hash) ?? null)
   },
-  async withdrawalWaits() {
+  async withdrawalNow(_address, sent) {
     await pause(150)
     if (window.__chain.waitsUnanswered) return null
+    if (sent && paidOnChain.has(sent.hash)) return 'paid'
     return reading.status === 'closing' && !window.__chain.finishedUnseen
+      ? 'waiting'
+      : 'none'
   },
   drop() {},
   async retireAfterBind() {

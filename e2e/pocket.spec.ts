@@ -3351,7 +3351,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     const content = sheet.locator('.qt-add__content')
     await expect(withdrawButton(sheet)).toBeVisible()
     // The network shows the withdrawal waiting, and can still take the
-    // request: no answer yet (`withdrawalWaits`).
+    // request: no answer yet (`withdrawalNow`).
     await page.evaluate(() => {
       window.__chain.expireNext = true
       window.__chain.waitsUnanswered = true
@@ -3482,15 +3482,12 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       window.__chain.pollUnanswered = true
     })
     await settledPress(sheet.getByRole('button', { name: 'Withdraw 17 XLM' }))
-    await expect(content.getByRole('alert')).toContainText('This timed out.')
-    await expect(root(page).getByText('Ready to tip')).toBeVisible()
-    await expect(content.getByRole('alert')).toContainText('This timed out.')
-    await expect(sheet).not.toContainText('Money was added')
-    // Try again follows the same request: confirmed, and read back.
-    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    // The network is asked what became of this request: it paid.
     await expect(content.getByRole('status')).toContainText(
       'Withdrawn. The money is in your wallet.'
     )
+    await expect(root(page).getByText('Ready to tip')).toBeVisible()
+    await expect(sheet).not.toContainText('Money was added')
     await expect(sheet).toContainText(
       'The practice money left in your balance stays there and can still be tipped.'
     )

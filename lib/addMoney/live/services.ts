@@ -221,12 +221,13 @@ export type LiveDeps = {
   /** The return value of a confirmed transaction, as a native value, or
    * null when it has none or is not confirmed. */
   returned(hash: string, c: SiteConfig): Promise<unknown>
-  /** Whether a transaction ran, with its ledger; or, when the network has
-   * no such transaction, its newest ledger and when that closed (ms). */
+  /** Whether a transaction ran, and went through (`paid`), with its ledger;
+   * or, when the network has no such transaction, its newest ledger and
+   * when that closed (ms). */
   lookUp(
     hash: string,
     c: SiteConfig
-  ): Promise<{ ran: boolean; ledger: number; closedAt: number }>
+  ): Promise<{ ran: boolean; paid: boolean; ledger: number; closedAt: number }>
   facts(address: string, c: SiteConfig): Promise<ChainFacts>
   /** What `address` holds to pay a network fee from; it never rejects. */
   walletFunds(address: string, c: SiteConfig): Promise<WalletRead>
@@ -353,6 +354,7 @@ export function liveDeps(): LiveDeps {
       const ran = res.status !== rpc.Api.GetTransactionStatus.NOT_FOUND
       return {
         ran,
+        paid: res.status === rpc.Api.GetTransactionStatus.SUCCESS,
         ledger: ran ? res.ledger : res.latestLedger,
         closedAt: Number(res.latestLedgerCloseTime) * 1000,
       }
@@ -1545,24 +1547,36 @@ export function createLiveServices(
         return null
       }
     },
-    async withdrawalWaits(address, sent) {
+    async withdrawalNow(address, sent) {
       try {
         const c = deps.config()
-        const taken = sent !== undefined && !notTaken.has(sent.hash)
-        const seen = taken ? await deps.lookUp(sent.hash, c) : null
+        const own = sent ? await deps.lookUp(sent.hash, c) : null
+        if (own?.paid) return 'paid'
+        const refused = sent !== undefined && notTaken.has(sent.hash)
+        if (refused && notTaken.get(sent.hash) === undefined)
+          notTaken.set(sent.hash, own!.ledger)
         // Read at or after the ledger that answered the request: a node
         // that is behind still shows a withdrawal another request ended.
         const since =
-          seen?.ledger ??
-          (sent && notTaken.get(sent.hash)) ??
+          (refused ? notTaken.get(sent.hash) : own?.ledger) ??
           (await deps.clock(c)).sequence
-        const wait = await deps.withdrawalWait(address, since, c)
+        let wait = await deps.withdrawalWait(address, since, c)
+        // The network refuses by a ledger that this node can have yet to
+        // read: "waiting" counts from the one after.
+        if (refused && wait.ok && wait.unlockLedger !== null)
+          wait = await deps.withdrawalWait(address, since + 1, c)
         if (!wait.ok) return null
-        if (wait.unlockLedger === null) return false
+        if (wait.unlockLedger === null)
+          // Ended meanwhile, and it can be this request that did: two
+          // reviews built within one ledger are the same transaction.
+          return sent && (await deps.lookUp(sent.hash, c)).paid
+            ? 'paid'
+            : 'none'
         // It waits, but a request the network took can still land until a
         // ledger closes after its time bound.
-        const over = !seen || seen.ran || seen.closedAt > sent!.maxTime * 1000
-        return over ? true : null
+        const over =
+          !own || refused || own.ran || own.closedAt > sent!.maxTime * 1000
+        return over ? 'waiting' : null
       } catch {
         return null
       }

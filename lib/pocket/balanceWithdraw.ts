@@ -120,7 +120,7 @@ export const STILL_GETTING_READY =
  * A withdraw request that was refused, that timed out or that the reader
  * did not approve says nothing of the withdrawal itself: another tab or
  * device can have finished it. What the sheet says of the money comes from
- * Stellar testnet (`withdrawalWaits`), and until it answers, the sheet says
+ * Stellar testnet (`withdrawalNow`), and until it answers, the sheet says
  * that it is checking.
  */
 export const CHECKING_WITHDRAWAL =

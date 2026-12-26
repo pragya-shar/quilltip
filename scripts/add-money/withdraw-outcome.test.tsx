@@ -13,6 +13,7 @@ import {
   REQUEST_CANCELLED,
   WAITS_AGAIN_MS,
 } from '@/lib/pocket/balanceWithdraw'
+import type { AddMoneyServices } from '@/lib/addMoney/services'
 import {
   button,
   log,
@@ -47,14 +48,15 @@ const said = () => document.body.textContent!
 /** Sent, and nothing of it reaches the balance. */
 const submit = async () => 'tx-withdraw'
 
-/** What `withdrawalWaits` was asked after, and its answers, one by one. */
-function answers(...waits: (boolean | null)[]) {
+/** What `withdrawalNow` was asked after, and its answers, one by one. */
+type Now = Awaited<ReturnType<AddMoneyServices['withdrawalNow']>>
+function answers(...now: Now[]) {
   const asked: unknown[] = []
   return {
     asked,
-    withdrawalWaits: async (address: string, sent?: unknown) => {
+    withdrawalNow: async (address: string, sent?: unknown) => {
       asked.push([address, sent])
-      return waits.length > 1 ? waits.shift()! : waits[0]!
+      return now.length > 1 ? now.shift()! : now[0]!
     },
   }
 }
@@ -66,14 +68,14 @@ describe('a withdraw request that did not pay', () => {
     ['no result', NOT_WAITING_ANY_MORE],
   ] as const)
     it(`${result}: it is checking until the network answers, and asks again`, async () => {
-      const network = answers(null, false)
+      const network = answers(null, 'none')
       await open(sheet, () => ({
         submit,
         async poll() {
           if (result === 'no result') throw new Error('The poll broke.')
           return result
         },
-        withdrawalWaits: network.withdrawalWaits,
+        withdrawalNow: network.withdrawalNow,
       }))
       await press(CONFIRM)
       await until(() => expect(network.asked).toHaveLength(1))
@@ -96,12 +98,33 @@ describe('a withdraw request that did not pay', () => {
         ])
     })
 
+  for (const result of ['FAILED', 'TIMEOUT', 'no result'] as const)
+    it(`${result}, and the network shows that it paid: Withdrawn, with no second press`, async () => {
+      const network = answers(null, 'paid')
+      await open(sheet, () => ({
+        submit,
+        async poll() {
+          // It reaches the balance; only its answer is lost here.
+          window.__chain.withdrawnElsewhere()
+          if (result === 'no result') throw new Error('The poll broke.')
+          return result
+        },
+        withdrawalNow: network.withdrawalNow,
+      }))
+      await press(CONFIRM)
+      await until(() =>
+        expect(said()).toContain('Withdrawn. The money is in your wallet.')
+      )
+      expect(said()).not.toContain(NOT_WAITING_ANY_MORE)
+      expect(log.asked).toEqual(['request 1'])
+    })
+
   it('another reader while it is checking: the first answer says nothing, not in their own check either', async () => {
-    const answer: ((waits: boolean) => void)[] = []
+    const answer: ((now: Now) => void)[] = []
     await open(sheet, () => ({
       submit,
       poll: async () => 'FAILED',
-      withdrawalWaits: () => new Promise((done) => answer.push(done)),
+      withdrawalNow: () => new Promise((done) => answer.push(done)),
     }))
     await press(CONFIRM)
     await until(() => expect(said()).toContain(CHECKING_WITHDRAWAL))
@@ -113,11 +136,11 @@ describe('a withdraw request that did not pay', () => {
     // Their own request does not pay either, and is asked after.
     await press(CONFIRM)
     await until(() => expect(answer).toHaveLength(2))
-    answer[0]!(false)
+    answer[0]!('none')
     await run(50)
     expect(said()).toContain(CHECKING_WITHDRAWAL)
     expect(said()).not.toContain(NOT_WAITING_ANY_MORE)
-    answer[1]!(true)
+    answer[1]!('waiting')
     await until(() => expect(said()).toContain(NOT_WITHDRAWN_YET))
     expect(button('Try again')).toBeDefined()
     expect(log.asked).toEqual(['request 1', 'request 2'])
@@ -125,21 +148,21 @@ describe('a withdraw request that did not pay', () => {
 })
 
 describe('a withdraw request the reader did not approve', () => {
-  const declined = async (waits: boolean | null) => {
-    const network = answers(waits)
+  const declined = async (now: Now) => {
+    const network = answers(now)
     await open(sheet, () => ({
       async approve() {
         const { StepError } = await import('@/lib/addMoney/services')
         throw new StepError({ kind: 'cancelled' })
       },
-      withdrawalWaits: network.withdrawalWaits,
+      withdrawalNow: network.withdrawalNow,
     }))
     await press(CONFIRM)
     return network
   }
 
   it('the withdrawal still waits: back at the review, which says both', async () => {
-    const network = await declined(true)
+    const network = await declined('waiting')
     await until(() =>
       expect(said()).toContain(`${REQUEST_CANCELLED} ${NOT_WITHDRAWN_YET}`)
     )
@@ -149,7 +172,7 @@ describe('a withdraw request the reader did not approve', () => {
   })
 
   it('another tab finished it: said, and no second request is offered', async () => {
-    await declined(false)
+    await declined('none')
     await until(() =>
       expect(said()).toContain(`${REQUEST_CANCELLED} ${NOT_WAITING_ANY_MORE}`)
     )
