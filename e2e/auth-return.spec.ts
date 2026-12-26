@@ -27,6 +27,7 @@ import {
   expectMenuButtonWorks,
   pageOverflow,
 } from './helpers/accountRow'
+import { setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 import { ConvexHttpClient } from 'convex/browser'
 
@@ -716,6 +717,22 @@ test.describe('Sign out on You never does nothing', () => {
     await expect(page.getByText('Sign-out did not load.')).toBeVisible({
       timeout: 5_000,
     })
+    // On a wide page too, the notice stands under the button and does not
+    // stretch it.
+    const view = page.viewportSize()!
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const signOutButton = await page
+      .getByRole('button', { name: 'Sign out', exact: true })
+      .boundingBox()
+    const notice = await page
+      .getByRole('alert')
+      .filter({ hasText: 'Sign-out did not load.' })
+      .boundingBox()
+    expect(notice!.y).toBeGreaterThanOrEqual(
+      signOutButton!.y + signOutButton!.height
+    )
+    expect(signOutButton!.height).toBeLessThan(60)
+    await page.setViewportSize(view)
     await page.getByRole('button', { name: 'Sign out on this device' }).click()
     await expect(page).toHaveURL('/signin', { timeout: 15_000 })
     await expect(page.getByText('Signed out on this device.')).toBeVisible()
@@ -784,6 +801,111 @@ test.describe('Sign out on You never does nothing', () => {
     await expect(signInButton(page)).toBeVisible()
     expect(await storedSession(page)).toEqual([])
     await staysOn(page, '/signin', 2_000)
+  })
+
+  // A saved first tip noted in this browser, as its press leaves it
+  // (shell/signOut/savedTipNote.ts). This backend never saved it, so its own
+  // answer is "none": the note goes, and nothing is said of a tip.
+  const TIP_NOTE = 'quilltip:saved-tip:1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed'
+  const noteTip = (page: Page) =>
+    page.evaluate(
+      (key) =>
+        localStorage.setItem(
+          key,
+          JSON.stringify({ ends: Date.now() + 7 * 24 * 3600_000 })
+        ),
+      TIP_NOTE
+    )
+  const tipNoted = (page: Page) =>
+    page.evaluate((key) => localStorage.getItem(key), TIP_NOTE)
+
+  test('offline with a saved tip: back online, the sign-in page has the server drop it, signed out', async ({
+    page,
+  }) => {
+    const flow = await watchSignOutFlow(page, () => false)
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect.poll(() => flow.arrived, { timeout: 10_000 }).toBe(true)
+    await noteTip(page)
+    await page.context().setOffline(true)
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await page.waitForTimeout(7_000)
+    await page.context().setOffline(false)
+    const answered = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        Boolean(response.request().postData()?.includes('savedTips:signedOut'))
+    )
+    await page.goto('/signin')
+    const response = await answered
+    expect(response.url()).toBe(`${CONVEX_URL}/api/mutation`)
+    expect(response.request().headers().authorization).toBeUndefined()
+    expect(await response.json()).toMatchObject({
+      status: 'success',
+      value: 'none',
+    })
+    await expect.poll(() => tipNoted(page)).toBeNull()
+    await expect(
+      page.getByText('Signed out on this device.', { exact: true })
+    ).toBeVisible()
+    await expect(page.getByText(/saved tip/)).toHaveCount(0)
+    expect(await storedSession(page)).toEqual([])
+  })
+
+  test('with its code blocked and a saved tip, at 320 px and 200% text: it says when the tip is dropped, and it is', async ({
+    page,
+  }, info) => {
+    const watch = await watchSignOutFlow(page, () => true)
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await noteTip(page)
+    const view = page.viewportSize()!
+    await page.setViewportSize({ width: 320, height: 640 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    const notice = page
+      .getByRole('alert')
+      .filter({ hasText: 'Sign-out did not load.' })
+    await expect(
+      notice.getByText(
+        'Your saved tip is dropped when you next open Quilltip here with a connection.'
+      )
+    ).toBeVisible({ timeout: 5_000 })
+    await notice.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath('notice.png') })
+    expect(await unreadableWords(notice)).toEqual([])
+    await setInAWideFont(page)
+    expect(await unreadableWords(notice), 'in a wide font').toEqual([])
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0)
+    // Under the button, which keeps its shape.
+    const button = await page
+      .getByRole('button', { name: 'Sign out', exact: true })
+      .boundingBox()
+    expect((await notice.boundingBox())!.y).toBeGreaterThanOrEqual(
+      button!.y + button!.height
+    )
+    expect(button!.height).toBeLessThan(120)
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = ''
+    })
+    await page.setViewportSize(view)
+    await page.getByRole('button', { name: 'Sign out on this device' }).click()
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect.poll(() => tipNoted(page)).toBeNull()
+    await expect(
+      page.getByText('Signed out on this device.', { exact: true })
+    ).toBeVisible()
+    expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
   })
 })
 

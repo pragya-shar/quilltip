@@ -11,6 +11,8 @@
  *   ?balance=<cents>[&converted=1]            the balance the shell reads
  *   &holds=practice|own|both                  whose money it is, in the
  *   money layer's store
+ *   window.__you.saveTip(id)                  the reader has a saved first
+ *   tip, made in this browser: its note, and the server's word of it
  *   /                                         a stand-in Today, for sign-out
  */
 import { createRoot } from 'react-dom/client'
@@ -25,8 +27,11 @@ import {
   BalanceSourceContext,
   type BalanceReading,
 } from '../../../shell/balance'
+import { SignOutViewerContext } from '../../../shell/signOut/viewer'
 import { paymentsStore } from '../../../lib/payments/store'
 import type { BalanceView } from '../../../lib/payments/types'
+import { hearSavedTip } from '../../../shell/savedTip'
+import { noteSavedTip } from '../../../shell/signOut/savedTipNote'
 import YouRoute from '../../../app/(app)/(signed-in)/you/page'
 import * as backend from './backend'
 
@@ -38,6 +43,7 @@ declare global {
       failNext: (name: string) => void
       failUpload: () => void
       feedbackSent: (n: number) => void
+      saveTip: (id: string) => void
     }
   }
 }
@@ -78,6 +84,24 @@ window.__you = {
   failNext: (name) => backend.update((s) => void (s.failNext = name)),
   failUpload: () => backend.update((s) => void (s.failUpload = true)),
   feedbackSent: (n) => backend.update((s) => void (s.feedbackThisHour = n)),
+  saveTip: (requestId) => {
+    const payload = btoa(JSON.stringify({ sub: 'user-kim|fixture-session' }))
+    localStorage.setItem('__convexAuthJWT_fixture', `x.${payload}.y`)
+    noteSavedTip(requestId)
+    hearSavedTip({
+      requestId,
+      state: 'saved',
+      articleId: 'a1',
+      path: '/tomas/the-long-way-home',
+      title: 'The long way home',
+      writer: 'Tomás Reyes',
+      highlight: null,
+      amountCents: 100,
+      endsAt: Date.now() + 6 * 24 * 3600_000,
+      reader: 'user-kim',
+      here: true,
+    })
+  },
 }
 
 const useReading = (): BalanceReading =>
@@ -87,24 +111,29 @@ const useReading = (): BalanceReading =>
       : { auth: 'signed-in', available: null, status: 'unavailable' }
     : { auth: 'signed-out', available: null, status: 'unavailable' }
 
+// As shell/signOut/liveViewer.tsx: who is signing out.
+const viewer = async () => (backend.current().user ? 'user-kim' : null)
+
 createRoot(document.getElementById('root')!).render(
-  <BalanceSourceContext.Provider value={useReading}>
-    <AppShell
-      beside={
-        <>
-          <SheetHost />
-          <ToastRegion />
-          <SignOutWatch />
-        </>
-      }
-    >
-      {location.pathname === '/you' ? (
-        <YouRoute />
-      ) : (
-        <main>
-          <h1>Today</h1>
-        </main>
-      )}
-    </AppShell>
-  </BalanceSourceContext.Provider>
+  <SignOutViewerContext.Provider value={viewer}>
+    <BalanceSourceContext.Provider value={useReading}>
+      <AppShell
+        beside={
+          <>
+            <SheetHost />
+            <ToastRegion />
+            <SignOutWatch />
+          </>
+        }
+      >
+        {location.pathname === '/you' ? (
+          <YouRoute />
+        ) : (
+          <main>
+            <h1>Today</h1>
+          </main>
+        )}
+      </AppShell>
+    </BalanceSourceContext.Provider>
+  </SignOutViewerContext.Provider>
 )

@@ -17,6 +17,8 @@
  *    gives the first gift, then `accept`, step by step (`step`), with every
  *    check of `lib/chain/savedChecks.ts` before each one.
  * 5. `drop`: the reader takes it back. `seen`: the reader read how it ended.
+ *    `signedOut`: the browser that saved it signed out, and says so with no
+ *    sign-in, for a sign-out that the server never heard of.
  *
  * What is sent is exactly what the reader signed: the same article, writer
  * and amount, or nothing. A tip ends unsent, with its reason, when any of
@@ -63,7 +65,6 @@ import {
   tabLimits,
   tipPassage,
   tipRowByRequest,
-  validRequestId,
 } from './lib/chain/tabLedger'
 import {
   HELD_KEY_ID,
@@ -81,6 +82,7 @@ import {
   SAVES_PER_DAY,
   UNSIGNED_LIFE_MS,
   endSavedTip,
+  isSavedTipId,
   isWaiting,
   retryDelayMs,
   savedTipsEnabled,
@@ -282,11 +284,8 @@ export const save = mutation({
     const device = args.devicePublicKey.toLowerCase()
     if (!isHexOfLength(device, 32) || /^0+$/.test(device))
       savedError('SAVED_TIP_INVALID', 'Invalid device key.')
-    if (!validRequestId(args.requestId))
-      savedError(
-        'SAVED_TIP_INVALID',
-        'requestId must be 1 to 100 letters, digits, "-" or "_".'
-      )
+    if (!isSavedTipId(args.requestId))
+      savedError('SAVED_TIP_INVALID', 'requestId must be a random UUID.')
     const sessionId = await sessionOf(ctx)
     const chain = requireTabChain()
 
@@ -351,13 +350,8 @@ export const save = mutation({
 
     // One tip waits per account. One the reader ended meanwhile is closed
     // here and does not stand in the way.
-    const live = await settledSavedTip(ctx, userId, now)
-    if (live)
-      throw new ConvexError({
-        code: 'SAVED_TIP_LIVE',
-        message: 'Your first tip is saved already.',
-        requestId: live.requestId,
-      })
+    if (await settledSavedTip(ctx, userId, now))
+      savedError('SAVED_TIP_LIVE', 'Your first tip is saved already.')
     if (await liveHoldOf(ctx, userId, now))
       savedError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
     const recent = await savedTipsOf(ctx, userId)
@@ -516,13 +510,8 @@ export const sign = mutation({
       sessionId,
       now,
     })
-    const live = await settledSavedTip(ctx, row.userId, now)
-    if (live)
-      throw new ConvexError({
-        code: 'SAVED_TIP_LIVE',
-        message: 'Your first tip is saved already.',
-        requestId: live.requestId,
-      })
+    if (await settledSavedTip(ctx, row.userId, now))
+      savedError('SAVED_TIP_LIVE', 'Your first tip is saved already.')
     if (await tipRowByRequest(ctx, row.requestId))
       savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
     const check = await checkSavedTip(ctx, row, now)
@@ -701,6 +690,36 @@ export const drop = mutation({
     return how.status === 'sent'
       ? { state: 'sent', sentAt: how.sentAt }
       : { state: 'ended', reason: how.reason }
+  },
+})
+
+/**
+ * The browser that saved a tip has signed out (`shell/signOut/savedTipNote.ts`).
+ * A sign-out that never reached the server leaves its session alive, and the
+ * tip would still be sent. No sign-in is left to ask with, so the tip's own
+ * random id is the whole proof, and all it can do is end a tip unsent.
+ *
+ * - `ended`: the tip is not sent, and never will be. This write and `accept`
+ *   change the same row, so it is ended or sent, never in between.
+ * - `sent`: it was accepted before this.
+ * - `none`: no tip has this id, or the time of one that is over has passed.
+ *
+ * It works with the switch off, as `drop` does: a tip may still wait then.
+ */
+export const signedOut = mutation({
+  args: { requestId: v.string() },
+  handler: async (ctx, args): Promise<'ended' | 'sent' | 'none'> => {
+    if (!isSavedTipId(args.requestId)) return 'none'
+    const row = await tipOf(ctx, args.requestId)
+    if (!row) return 'none'
+    const now = Date.now()
+    if (row.status === 'unsigned' || row.status === 'saved') {
+      const over = now >= row.expiresAt
+      await endSavedTip(ctx, row, over ? 'expired' : 'signed-out', now)
+      return 'ended'
+    }
+    if (now >= row.expiresAt) return 'none'
+    return (await toldOutcome(ctx, row)).status
   },
 })
 

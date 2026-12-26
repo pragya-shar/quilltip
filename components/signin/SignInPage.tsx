@@ -10,6 +10,7 @@ import { Notice } from '@/system/components/Notice'
 import {
   SIGNED_OUT_THIS_DEVICE,
   takeSignedOutThisDevice,
+  takeTipsLeft,
 } from '@/shell/signOut/note'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
@@ -110,7 +111,28 @@ export function SignInPage({
   // A sign-out the server did not answer in time ended on this device only:
   // said once, here, within a minute (shell/signOut/note.ts).
   const [signedOutHere, setSignedOutHere] = useState(false)
-  useEffect(() => setSignedOutHere(takeSignedOutThisDevice()), [])
+  // And of the saved first tip it was to drop, how that stands: only here,
+  // in the tab that signed out, and only while it is certain that nobody has
+  // signed in.
+  const [tipLeft, setTipLeft] = useState<string | null>(null)
+  useEffect(() => {
+    const here = takeSignedOutThisDevice()
+    const tips = takeTipsLeft()
+    setSignedOutHere(here)
+    if (!here || tips.length === 0) return
+    let gone = false
+    let stop = () => {}
+    void import('@/shell/signOut/savedTipDrop').then(
+      (m) => {
+        if (!gone) stop = m.followSavedTips(tips, setTipLeft)
+      },
+      () => {}
+    )
+    return () => {
+      gone = true
+      stop()
+    }
+  }, [])
   // While a held token is being checked the form is hidden (CSS reads the
   // shell's session marker), so a signed-in arrival sees no flash of it.
   const leaving = arrivedSignedIn || reloadingSignIn
@@ -128,6 +150,7 @@ export function SignInPage({
       {signedOutHere ? (
         <Notice tone="done" live>
           {SIGNED_OUT_THIS_DEVICE}
+          {tipLeft && phase === 'signed-out' ? ` ${tipLeft}` : null}
         </Notice>
       ) : null}
       <div

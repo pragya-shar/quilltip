@@ -3,12 +3,15 @@
 import { useEffect } from 'react'
 import { useConvex } from 'convex/react'
 import { api } from '@/convex/_generated/api'
+import { dropSavedTips } from './signOut/savedTipNote'
 
 /**
  * A passkey reader's practice key, renewed quietly when the app opens
  * signed in (at most every 10 minutes, shell/firstTipBar.ts), and the
  * server's word of a reader's saved first tip, for as long as the page is
- * open (shell/savedTip.ts). Loaded and drawn by SignOutWatch only with the
+ * open (shell/savedTip.ts). The saved tips an earlier sign-out here is still
+ * to drop are asked for on these pages too: whoever is here now, the reader
+ * who signed out was told so. Loaded and drawn by SignOutWatch only with the
  * first tip on, for a signed-in reader. Draws nothing.
  */
 export default function QuietRenewal() {
@@ -22,6 +25,7 @@ export default function QuietRenewal() {
       bar.renewPracticeKeyQuietly()
     })
   }, [convex])
+  useEffect(() => dropSavedTips(), [])
   useEffect(() => {
     let gone = false
     let stop = () => {}

@@ -21,6 +21,9 @@
  *    stays visible and the caller offers a retry.
  * 5. One sign-out at a time: a second press while one runs gets the same
  *    outcome.
+ * 6. Every sign-out drops the saved first tips noted in this browser
+ *    (./savedTipNote). The server ends them with the session; one that never
+ *    heard of the sign-out is asked for the drop from here, until it answers.
  */
 import { signedOut } from '@/lib/auth/accountMove'
 import { clearIntent } from '@/lib/auth/intent'
@@ -38,6 +41,12 @@ import {
   storedSession,
   noteSignedOutThisDevice,
 } from './thisDevice'
+import { noteTipsLeft } from './note'
+import {
+  dropSavedTips,
+  savedTipsHere,
+  signedOutOfSavedTips,
+} from './savedTipNote'
 import {
   SIGN_OUT_BEFORE,
   SIGN_OUT_CLEANUPS,
@@ -94,6 +103,8 @@ export async function settleSignedOut(
   after: SignOutAfter = { unfinished: [] }
 ): Promise<boolean> {
   if (!storage || hasAuthToken(storage)) return false
+  signedOutOfSavedTips(storage)
+  dropSavedTips(storage)
   forgetAllRememberedWallets(storage)
   if (!marked(storage)) return false
   await run(after)
@@ -143,6 +154,7 @@ async function signOutOnce(
   // The one session this sign-out may erase: a newer one stored while it
   // runs (a sign-in in another tab) stays.
   const startedWith = storedSession(storage)
+  const tips = savedTipsHere(storage)
   const forget = () => forgetAllRememberedWallets(storage)
   const target = typeof window === 'undefined' ? null : window
   target?.addEventListener('pagehide', forget)
@@ -177,7 +189,11 @@ async function signOutOnce(
       startedWith
     )
     if (!erased) return 'unverified'
-    if (!answered) eraseAgainOnLeave(storage, undefined, startedWith)
+    signedOutOfSavedTips(storage, tips)
+    if (!answered) {
+      eraseAgainOnLeave(storage, undefined, startedWith)
+      noteTipsLeft(tips.map((tip) => tip.id))
+    }
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'
   } finally {

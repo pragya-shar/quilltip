@@ -775,6 +775,16 @@ describe('signing out with a saved tip', { timeout: 30_000 }, () => {
     await expect(asked(null)).resolves.toEqual([null])
   })
 
+  it('offline, it does not say that signing out drops it', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    await expect(asked('reader-1')).resolves.toEqual([
+      'Your $1 tip to Tomás Reyes is saved, not sent. You are offline, so signing out cannot drop it yet. Open Quilltip here again with a connection, and it is dropped. Until then it can still be sent. Stellar testnet. No cash value.',
+    ])
+    online.mockRestore()
+  })
+
   it('says nothing in another browser, where signing out keeps the tip', async () => {
     const open = await page()
     open.hearSavedTip(answer({ here: false }))
@@ -782,6 +792,76 @@ describe('signing out with a saved tip', { timeout: 30_000 }, () => {
     await expect(asked('reader-1')).resolves.toEqual([null])
   })
 })
+
+describe(
+  'this browser’s note of it, for a sign-out',
+  { timeout: 30_000 },
+  () => {
+    const noted = async () => {
+      const { savedTipsHere } = await import('@/shell/signOut/savedTipNote')
+      return savedTipsHere().map(({ id }) => id)
+    }
+    const load = async (user: string | null = 'reader-1') => {
+      const open = await page(user)
+      const { noteSavedTip } = await import('@/shell/signOut/savedTipNote')
+      noteSavedTip('press-1')
+      noteSavedTip('press-0')
+      vi.setSystemTime(NOW + DAY)
+      return open
+    }
+
+    it('stays while the tip waits, and one of an older tip goes', async () => {
+      const open = await load()
+      open.hearSavedTip(answer())
+      expect(await noted()).toEqual(['press-1'])
+    })
+
+    it.each(['sent', 'ended'] as const)(
+      'goes with the server’s word that the tip is %s, in its first minutes too',
+      async (state) => {
+        const open = await load()
+        vi.setSystemTime(NOW + 1_000)
+        open.hearSavedTip(answer({ state }))
+        expect(await noted()).toEqual(['press-0'])
+      }
+    )
+
+    it('goes when the reader has none any more: told on another device', async () => {
+      for (const none of [
+        null,
+        { state: 'again', reader: 'reader-1', credentialId: 'c1' } as const,
+      ]) {
+        localStorage.clear()
+        vi.setSystemTime(NOW)
+        const open = await load()
+        open.hearSavedTip(none)
+        expect(await noted()).toEqual([])
+      }
+    })
+
+    it('goes when the reader drops the tip, and stays with no answer', async () => {
+      const open = await load()
+      open.hearSavedTip(answer())
+      const saved = open.store.get() as Parameters<typeof open.dropSavedTip>[0]
+      await open.dropSavedTip(saved)
+      expect(await noted()).toEqual(['press-1'])
+      calls.answers['savedTips:drop'] = { state: 'ended', reason: 'dropped' }
+      await open.dropSavedTip(saved)
+      expect(await noted()).toEqual([])
+    })
+
+    it('stays when the server speaks to nobody, or of another reader’s tip', async () => {
+      const nobody = await load(null)
+      nobody.hearSavedTip(null)
+      expect((await noted()).sort()).toEqual(['press-0', 'press-1'])
+      localStorage.clear()
+      vi.setSystemTime(NOW)
+      const other = await load('reader-2')
+      other.hearSavedTip(answer({ state: 'sent' }))
+      expect((await noted()).sort()).toEqual(['press-0', 'press-1'])
+    })
+  }
+)
 
 describe('what a saved tip says of time', () => {
   it('names the moment it ends in the reader’s own time zone, and today by the hour', async () => {

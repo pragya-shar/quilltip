@@ -145,6 +145,8 @@
   }
   .qt-you__sign-out {
     display: flex;
+    flex-wrap: wrap;
+    gap: var(--qt-space-2);
     padding-block: var(--qt-space-2);
   }
 }
