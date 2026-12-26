@@ -14,7 +14,6 @@ import {
   networkName,
   addedToast,
   REQUEST_ADDED_NOTHING,
-  NOTHING_SET_UP,
   QUICK_TIPS_NOT_ON,
   noWalletLine,
   priceWords,
@@ -394,14 +393,12 @@ describe('the toast when money added from a tip is in', () => {
 
 describe('words after a signature', () => {
   // "Nothing was sent" is kept for states where no transaction left the
-  // wallet (docs/design-system/payment-states.md). In this file only one
-  // cancel sentence, said before anything is signed, may say it.
-  it('never say "nothing was sent", but for one cancel sentence', async () => {
+  // wallet (docs/design-system/payment-states.md). Another tab can have sent
+  // one, so a sentence here speaks of its own request only.
+  it('never say "nothing was sent"', async () => {
     const { readFileSync } = await import('node:fs')
     const source = readFileSync('lib/addMoney/words.ts', 'utf8')
-    expect(NOTHING_SET_UP).toMatch(/nothing was sent/i)
-    const rest = source.replace(/export const NOTHING_SET_UP =[^\n]*\n/, '')
-    expect(rest).not.toMatch(/nothing was sent/i)
+    expect(source).not.toMatch(/nothing was (sent|set up)/i)
     const states: Parameters<typeof addedToast>[1][] = [
       { quickTips: { until: 'U' }, ready: true, short: null },
       { quickTips: null, ready: true, short: null },

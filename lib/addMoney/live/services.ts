@@ -79,6 +79,7 @@ import {
 } from '../services'
 import type { DeviceKind } from '../plan'
 import { stepFailureFromWallet } from '../walletFailure'
+import { readApproval } from './approval'
 import { FEE_CEILING_STROOPS } from '../fee'
 import { deviceKeyFor, deviceKeyStore } from '../deviceKey'
 import { readingFromSession } from '../operation'
@@ -198,6 +199,14 @@ export type LiveDeps = {
     simulationLedger: number,
     c: SiteConfig
   ): ReturnType<typeof readDepositWithdrawal>
+  /** What the network shows of one approval, at `since` or later; or null
+   * when it is not known. It never rejects. */
+  approval(
+    reader: string,
+    keyId: number,
+    since: number,
+    c: SiteConfig
+  ): ReturnType<typeof readApproval>
   /**
    * That read again at the press, against the wait the reader agreed to
    * cancel (null: none): null when it is exactly that one.
@@ -318,6 +327,14 @@ export function liveDeps(): LiveDeps {
         networkPassphrase: c.passphrase,
         reader,
         simulationLedger,
+      }),
+    approval: (reader, keyId, since, c) =>
+      readApproval(rpcServer(c), {
+        tabContractId: c.tabContractId,
+        networkPassphrase: c.passphrase,
+        reader,
+        keyId,
+        since,
       }),
     withdrawalRefusal: (reader, input, c) =>
       depositWithdrawalRefusal(rpcServer(c), {
@@ -1614,6 +1631,12 @@ export function createLiveServices(
       afterRequest(sent, waitsSince(address), (now) => now === 'waiting'),
     withdrawalAfterStart: (address, sent) =>
       afterRequest(sent, waitsSince(address), (now) => now === 'none'),
+    approvalNow: (address, keyId, sent) =>
+      afterRequest(
+        sent,
+        (since, c) => deps.approval(address, keyId, since, c),
+        (now) => now === 'on'
+      ),
     async requestNow(sent) {
       try {
         const own = await ownRequest(sent, deps.config())

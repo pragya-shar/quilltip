@@ -26,7 +26,7 @@ import {
   followedAt,
   nobodyHere,
   prepareFor,
-  submitFor,
+  submitOrRefused,
   type ReaderRequest,
 } from '@/lib/addMoney/requestReader'
 import { quickTipsVariant, type QuickTipsVariant } from '@/lib/addMoney/plan'
@@ -39,7 +39,8 @@ import {
   type WalletRow,
 } from '@/lib/addMoney/services'
 import {
-  NOTHING_SET_UP,
+  BEFORE_REVIEW_SLOW,
+  REQUEST_SET_UP_NOTHING,
   QUICK_TIPS_DEFINITION,
   LEDGER_FINE_PRINT,
   TURN_OFF_LATER,
@@ -54,13 +55,13 @@ import {
 } from '@/lib/addMoney/words'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import { SLOW_MS, useSlow } from '@/hooks/addMoney/useSlow'
+import { useWentThrough } from '@/hooks/addMoney/useWentThrough'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
-
-const SLOW_MS = 20_000
 
 type Step =
   | { at: 'checking' }
@@ -120,7 +121,14 @@ export function QuickTipsFlow({
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const made = useRef(false)
   const message = useRef<HTMLDivElement>(null)
-  const settle = useSettlingPresses<HTMLDivElement>(step.at)
+  const nobody = nobodyHere(reading)
+  const checkingSlow = useSlow(step.at === 'checking' && !nobody)
+  const settle = useSettlingPresses<HTMLDivElement>(
+    step.at,
+    undefined,
+    checkingSlow
+  )
+  const wentThrough = useWentThrough(services)
   // The review to return to after a wallet connects, with the time it was
   // prepared: connecting does not make an old request new.
   const lastReview = useRef<{
@@ -151,7 +159,6 @@ export function QuickTipsFlow({
   useReaderChange(reading, step.at !== 'setting-up', restart)
 
   // Focus follows a change of state; on opening it stays on the title.
-  const nobody = nobodyHere(reading)
   const followed = followedAt(step)
   useStepFocus(nobody ? `signed-out-${followed}` : step.at, message)
   useEffect(() => {
@@ -168,7 +175,7 @@ export function QuickTipsFlow({
 
   const choseNotTo = useCallback(() => {
     close()
-    if (tip) showToast({ title: NOTHING_SET_UP })
+    if (tip) showToast({ title: REQUEST_SET_UP_NOTHING })
   }, [close, tip])
 
   const fail = useCallback(
@@ -341,13 +348,20 @@ export function QuickTipsFlow({
             sender: prepared.reader,
             late: false,
           })
-          const hash = await submitFor(services, signed, prepared)
-          setStep((s) => (s.at === 'setting-up' ? { ...s, polled: null } : s))
-          const result = await services.poll(
-            hash,
-            prepared.maxTime,
-            new AbortController().signal
+          const { maxTime } = prepared
+          const { hash, refused } = await submitOrRefused(
+            services,
+            signed,
+            prepared
           )
+          setStep((s) => (s.at === 'setting-up' ? { ...s, polled: null } : s))
+          // Not taken as it was sent, and it can be in all the same: the
+          // network is asked before the sheet says that it set up nothing.
+          const result = refused
+            ? (await wentThrough({ hash, maxTime }))
+              ? 'SUCCESS'
+              : refused
+            : await services.poll(hash, maxTime, new AbortController().signal)
           if (left.current) return
           if (result === 'FAILED') fail({ kind: 'failed' })
           else if (result === 'TIMEOUT') fail({ kind: 'expired' })
@@ -362,7 +376,7 @@ export function QuickTipsFlow({
           fail(asFailure(error))
         })
     },
-    [services, fail, restart]
+    [services, fail, restart, wentThrough]
   )
 
   const onPrimary = () => {
@@ -422,9 +436,17 @@ export function QuickTipsFlow({
   if (nobody) body = <SignedOutBody followed={followed} close={close} />
   else if (step.at === 'checking') {
     body = (
-      <p className="qt-add__body qt-add__status" role="status">
-        <Spinner /> Checking this device.
-      </p>
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner /> Checking this device.
+          {checkingSlow ? ` ${BEFORE_REVIEW_SLOW}` : ''}
+        </p>
+        {checkingSlow ? (
+          <Button variant="quiet" block onClick={close}>
+            Close
+          </Button>
+        ) : null}
+      </>
     )
   } else if (step.at === 'review' && reading?.address) {
     const consent = consentFigures(

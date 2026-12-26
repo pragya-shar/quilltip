@@ -29,7 +29,6 @@ import { withdrawalReady } from '@/lib/addMoney/withdrawalReady'
 import { atTime } from '@/lib/scheduling/atTime'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { noteAddedDeposit } from '@/lib/pocket/addedDeposit'
-import { askNetwork } from '@/lib/pocket/askNetwork'
 import { failureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
@@ -37,7 +36,7 @@ import {
   followedAt,
   nobodyHere,
   prepareFor,
-  submitFor,
+  submitOrRefused,
   type ReaderRequest,
 } from '@/lib/addMoney/requestReader'
 import {
@@ -51,12 +50,12 @@ import {
   type AddMoneyServices,
   type ChainFacts,
   type PreparedRequest,
-  type SentRequest,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
 } from '@/lib/addMoney/services'
 import {
+  BEFORE_REVIEW_SLOW,
   LINK_WAITING,
   LINKED_AFTER_CANCEL,
   GETTING_REQUEST_READY,
@@ -77,6 +76,8 @@ import {
 } from '@/lib/addMoney/words'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import { SLOW_MS, useSlow } from '@/hooks/addMoney/useSlow'
+import { useWentThrough } from '@/hooks/addMoney/useWentThrough'
 import {
   ADDED_WAIT_MS,
   addedInput,
@@ -92,10 +93,6 @@ import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
 import { SaidOnChange } from './SaidOnChange'
-
-/** After this long, a wait for the request or for the network says that it
- * is slow. */
-const SLOW_MS = 20_000
 
 type Request = {
   cents: number
@@ -241,10 +238,9 @@ export function AddMoneyFlow({
   // and the way to end it when the reader goes back.
   const linkAttempt = useRef(0)
   const linkStop = useRef<AbortController | null>(null)
-  // The way to end the asking after a refused request, when the sheet goes.
-  const unasked = useRef<(() => void) | null>(null)
   // How often the reader changed: a confirmation is one reader's own.
   const readers = useRef(0)
+  const wentThrough = useWentThrough(services)
   // Where the sheet is now, for an answer that arrives later: a
   // confirmation's answer changes the sheet only while the sheet is still
   // at the wallet's confirmation.
@@ -271,11 +267,6 @@ export function AddMoneyFlow({
   }, [])
   useReaderChange(reading, step.at !== 'adding' && step.at !== 'added', restart)
   const message = useRef<HTMLDivElement>(null)
-  const settle = useSettlingPresses<HTMLDivElement>(
-    entry === 'tip' && step.at === 'added' ? 'adding' : step.at,
-    undefined,
-    step.at === 'preparing' && step.slow
-  )
 
   // While the review is read, load what the approval needs, so the press
   // opens the wallet's window with no network wait in between.
@@ -301,7 +292,6 @@ export function AddMoneyFlow({
       // A wallet still asked to confirm it is the reader's: a signature
       // that arrives now links nothing.
       linkStop.current?.abort()
-      unasked.current?.()
       if (madeConnection.current) void services.disconnect()
     },
     [services]
@@ -409,6 +399,18 @@ export function AddMoneyFlow({
           needCents: need?.cents ?? null,
         })
       : null
+  // What the wallet and the contract allow is still being read.
+  const checking = step.at === 'checking' || (step.at === 'amount' && !offer)
+  const checkingSlow = useSlow(checking && !nobody)
+  const settle = useSettlingPresses<HTMLDivElement>(
+    checking
+      ? 'checking'
+      : entry === 'tip' && step.at === 'added'
+        ? 'adding'
+        : step.at,
+    undefined,
+    checkingSlow || (step.at === 'preparing' && step.slow)
+  )
   // The room the amounts are offered from: no deposit passes it.
   const maxStroops = offer?.kind === 'amounts' ? offer.maxStroops : null
 
@@ -471,24 +473,6 @@ export function AddMoneyFlow({
     [reading, services, fail, maxStroops]
   )
 
-  /** Whether a request that the network did not take went through all the
-   * same. Asked until it answers, while the sheet is open. */
-  const wentThrough = useCallback(
-    (sent: SentRequest) =>
-      new Promise<boolean>((resolve) => {
-        const end = askNetwork(
-          () => services.requestNow(sent),
-          false,
-          (now) => resolve(now === 'paid')
-        )
-        unasked.current = () => {
-          end()
-          resolve(false)
-        }
-      }),
-    [services]
-  )
-
   const sign = useCallback(
     (request: Request, prepared: ReaderRequest, press: ReviewPress) => {
       if (!reading) return
@@ -514,23 +498,11 @@ export function AddMoneyFlow({
             slow: false,
             sender,
           })
-          const { payload, maxTime } = prepared
-          const own = payload.kind === 'tx' ? payload.hash : null
-          const { hash, refused } = await submitFor(
+          const { maxTime } = prepared
+          const { hash, refused } = await submitOrRefused(
             services,
             signed,
             prepared
-          ).then(
-            (hash) => ({ hash, refused: null }),
-            (error) => {
-              const end = error instanceof StepError && error.failure.kind
-              if (!own || (end !== 'failed' && end !== 'expired')) throw error
-              return {
-                hash: own,
-                refused:
-                  end === 'failed' ? ('FAILED' as const) : ('TIMEOUT' as const),
-              }
-            }
           )
           // The poll starts even when the sheet closed during the send: a
           // failure it finds ends the confirming state at once.
@@ -925,11 +897,19 @@ export function AddMoneyFlow({
   const quickTipsText = entry === 'balance' ? (outcome?.line ?? null) : null
   let body: ReactNode = null
   if (nobody) body = <SignedOutBody followed={followed} close={close} />
-  else if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
+  else if (checking) {
     body = (
-      <p className="qt-add__body qt-add__status" role="status">
-        <Spinner /> Checking your wallet.
-      </p>
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner /> Checking your wallet.
+          {checkingSlow ? ` ${BEFORE_REVIEW_SLOW}` : ''}
+        </p>
+        {checkingSlow ? (
+          <Button variant="quiet" block onClick={close}>
+            Close
+          </Button>
+        ) : null}
+      </>
     )
   } else if (step.at === 'stop') {
     body = (

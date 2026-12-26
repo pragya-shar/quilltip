@@ -1,10 +1,11 @@
 import type { Sender } from './devices'
-import type {
-  AddMoneyServices,
-  Operation,
-  PreparedRequest,
-  Reading,
-  SignedBalanceCall,
+import {
+  StepError,
+  type AddMoneyServices,
+  type Operation,
+  type PreparedRequest,
+  type Reading,
+  type SignedBalanceCall,
 } from './services'
 
 /**
@@ -91,4 +92,29 @@ export async function submitFor(
     throw new ReaderChanged()
   }
   return services.submit(signed, prepared, still)
+}
+
+/**
+ * The same, with the request's own hash also when the network does not take
+ * it (`refused`). That is no answer yet: another tab can have sent the very
+ * same request, so the network is asked before a sheet says that nothing
+ * was done. Any other failure is thrown.
+ */
+export async function submitOrRefused(
+  services: AddMoneyServices,
+  signed: SignedBalanceCall,
+  prepared: ReaderRequest
+): Promise<{ hash: string; refused: 'FAILED' | 'TIMEOUT' | null }> {
+  try {
+    return { hash: await submitFor(services, signed, prepared), refused: null }
+  } catch (error) {
+    const { payload } = prepared
+    const end = error instanceof StepError && error.failure.kind
+    if (payload.kind !== 'tx' || (end !== 'failed' && end !== 'expired'))
+      throw error
+    return {
+      hash: payload.hash,
+      refused: end === 'failed' ? 'FAILED' : 'TIMEOUT',
+    }
+  }
 }

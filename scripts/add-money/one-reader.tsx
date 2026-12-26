@@ -31,7 +31,8 @@ const OTHER = 'GOTHER' + 'X'.repeat(46) + 'WXYZ'
 
 let host: HTMLDivElement
 export let act: typeof import('react').act
-let leave = () => {}
+/** Closes the sheet. */
+export let leave = () => {}
 /** Closes the sheet and opens it again, on the same page. */
 export let again = async () => {}
 
@@ -482,8 +483,15 @@ export function oneReaderCases(sheet: Sheet) {
       await until(() => expect(log.sent).toEqual(['request 1']))
       await run(600)
       await again()
-      // Its review, or the same withdrawal followed by its note.
+      // Its review, or the same withdrawal followed by its note. The
+      // network shows a turn off already: that sheet opens on its end.
       await run(500)
+      if (sheet.confirmed) {
+        await read(NOBODY)
+        expect(host.textContent).toContain(sheet.confirmed)
+        expect(host.textContent).not.toMatch(/XLM|\$|GABC|WXYZ|Albedo/)
+        return expect(log.sent).toEqual(['request 1'])
+      }
       await read(NOBODY)
       expect(status()).toBe(sheet.noted ? WAITING : SIGNED_OUT_BALANCE)
       namesNothing()
@@ -499,6 +507,7 @@ export function oneReaderCases(sheet: Sheet) {
         // It can still land, as far as the network says.
         withdrawalNow: async () => null,
         withdrawalAfterStart: async () => null,
+        approvalNow: async () => null,
       }))
       await press(sheet.confirm)
       await until(() => expect(log.sent).toEqual(['request 1']))

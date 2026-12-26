@@ -344,6 +344,17 @@ export type AddMoneyServices = {
     sent?: SentRequest
   ): Promise<WithdrawalNow>
   /**
+   * The same of one approval, after a request to turn it off. "Paid": that
+   * very request turned it off. "Ended": the approval is off on the network,
+   * by whichever request, or by its date. "On" then comes only once that
+   * request can no longer land.
+   */
+  approvalNow(
+    address: string,
+    keyId: number,
+    sent?: SentRequest
+  ): Promise<'paid' | 'ended' | 'on' | null>
+  /**
    * What became of a sent request itself. One that the network refused can
    * have gone through all the same, sent by another tab: two reviews built
    * within one ledger are the same transaction. "Over": it did not go

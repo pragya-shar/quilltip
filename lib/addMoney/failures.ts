@@ -141,7 +141,9 @@ export function failureView(
             ? // Of this request only: another tab can have added money, and
               // the balance read can be behind.
               `This did not go through, so it added no money.${context.balance ? ` Your balance shows ${context.balance}, and it can take a while to update.` : ''}`
-            : 'This did not go through. Stellar testnet did not confirm it, and nothing changed.',
+            : // Of this request only: another tab or device can have changed
+              // the balance or its approvals.
+              'This did not go through, so it set up nothing on this device.',
         action: 'try-again',
       }
     case 'expired':

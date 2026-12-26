@@ -103,7 +103,17 @@ export const WITHDRAWAL_UNCHECKED =
  * then stopped. The reader did something, and is told what became of it. */
 export const APPROVED_NOT_SENT =
   'You approved this in your wallet, but Quilltip did not send it.'
-export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
+/** Of this request only: another tab can have set this device up. */
+export const REQUEST_SET_UP_NOTHING =
+  'This request was not sent, so it set up nothing on this device.'
+
+/** Under a line that says what a sheet waits for before its review, once
+ * the wait takes long. */
+export const BEFORE_REVIEW_SLOW =
+  'This is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+/** The same in a sheet whose first press tells Quilltip, not the wallet. */
+export const BEFORE_PRESS_SLOW =
+  'This is taking longer than usual. You can wait, or close this and open it again.'
 
 /**
  * The toast when money added from a tip is in the balance and the sheet
