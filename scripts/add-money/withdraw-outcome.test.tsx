@@ -96,22 +96,31 @@ describe('a withdraw request that did not pay', () => {
         ])
     })
 
-  it('another reader while it is checking: a new review, and the first answer says nothing', async () => {
-    let answer = (_: boolean) => {}
+  it('another reader while it is checking: the first answer says nothing, not in their own check either', async () => {
+    const answer: ((waits: boolean) => void)[] = []
     await open(sheet, () => ({
       submit,
       poll: async () => 'FAILED',
-      withdrawalWaits: () => new Promise((done) => (answer = done)),
+      withdrawalWaits: () => new Promise((done) => answer.push(done)),
     }))
     await press(CONFIRM)
     await until(() => expect(said()).toContain(CHECKING_WITHDRAWAL))
-    await read({ userId: 'another', address: 'GOTHER' + 'X'.repeat(50) })
+    const { emulatedServices } =
+      await import('../../e2e/fixtures/add-money/emulated')
+    const { address } = emulatedServices.reader()!
+    await read({ userId: 'another', address })
     await until(() => expect(button(CONFIRM)).toBeDefined())
-    answer(false)
+    // Their own request does not pay either, and is asked after.
+    await press(CONFIRM)
+    await until(() => expect(answer).toHaveLength(2))
+    answer[0]!(false)
     await run(50)
-    expect(button(CONFIRM)).toBeDefined()
+    expect(said()).toContain(CHECKING_WITHDRAWAL)
     expect(said()).not.toContain(NOT_WAITING_ANY_MORE)
-    expect(log.asked).toEqual(['request 1'])
+    answer[1]!(true)
+    await until(() => expect(said()).toContain(NOT_WITHDRAWN_YET))
+    expect(button('Try again')).toBeDefined()
+    expect(log.asked).toEqual(['request 1', 'request 2'])
   })
 })
 
