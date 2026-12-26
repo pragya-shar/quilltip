@@ -202,7 +202,8 @@ function harness(
       }
     },
     withdrawalWait: vi.fn(
-      async () => o.wait ?? { ok: true as const, unlockLedger: null }
+      async () =>
+        o.wait ?? { ok: true as const, account: true, unlockLedger: null }
     ),
     withdrawalRefusal: vi.fn(async () =>
       typeof o.refusal === 'function' ? o.refusal() : (o.refusal ?? null)
@@ -731,6 +732,7 @@ describe('what became of a withdrawal, after a request with no payment seen', ()
         ? { ok: false, reason: 'unavailable', message: '' as never }
         : {
             ok: true,
+            account: true,
             unlockLedger:
               node.ledger >= (node.endedAt ?? Infinity) ? null : 900,
           }
@@ -1136,7 +1138,9 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
 
   it('reads the wait from the network once the envelope is built, for a deposit and for opening with an amount', async () => {
     for (const op of [moneyOnly, addWithKey]) {
-      const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+      const h = harness({
+        wait: { ok: true, account: true, unlockLedger: UNLOCK },
+      })
       const p = await h.services.prepare(op, READER)
       expect(p.funding).toEqual({
         simulationLedger: SIMULATED_AT,
@@ -1199,7 +1203,9 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
   })
 
   it('with a withdrawal under way: the wallet is never asked without the reader’s choice to cancel it', async () => {
-    const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+    const h = harness({
+      wait: { ok: true, account: true, unlockLedger: UNLOCK },
+    })
     const p = await h.services.prepare(moneyOnly, READER)
     const asked = h.calls.length
     for (const consent of [undefined, { cancelsWithdrawal: false }]) {
@@ -1222,7 +1228,9 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
   })
 
   it('with the choice to cancel: the press names exactly the wait the review showed', async () => {
-    const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+    const h = harness({
+      wait: { ok: true, account: true, unlockLedger: UNLOCK },
+    })
     const p = await h.services.prepare(moneyOnly, READER)
     await h.services.approve(p, READER, { cancelsWithdrawal: true })
     expect(vi.mocked(h.deps.withdrawalRefusal).mock.calls[0]![1]).toEqual({
