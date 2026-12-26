@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
+import { everySentence } from './helpers/everySentence'
+import { pressAsItChanges } from './helpers/heldPress'
 import {
   FONTS,
   FONTS_WITH_AMOUNTS,
@@ -182,7 +184,7 @@ test.describe('cancelling in the wallet is a choice', () => {
       )
       await expect(page.getByRole('dialog')).toHaveCount(0)
       await expect(
-        page.getByText('Nothing was added, and nothing was sent.')
+        page.getByText('This request was cancelled, so it added no money.')
       ).toBeVisible()
       await expect(tipButton(page)).toHaveText('Add money to tip $1')
       await expect(page.locator('[data-chosen]')).toHaveCount(1)
@@ -219,7 +221,7 @@ test.describe('cancelling in the wallet is a choice', () => {
       sheet(page).getByRole('button', { name: 'Add $10', exact: true })
     )
     await expect(sheet(page)).toContainText(
-      'Nothing was added, and nothing was sent.'
+      'This request was cancelled, so it added no money.'
     )
     await expect(
       sheet(page).getByRole('button', { name: 'Review $10' })
@@ -241,7 +243,7 @@ test.describe('a request confirms by its own result', () => {
     await expect(sheet(page)).toContainText('Approve in your wallet.')
     await press(sheet(page).getByRole('button', { name: 'Cancel' }))
     await expect(sheet(page)).toContainText(
-      'Nothing was added, and nothing was sent.'
+      'This request was cancelled, so it added no money.'
     )
     await press(sheet(page).getByRole('button', { name: 'Review $10' }))
     await expect(sheet(page)).toContainText('Add $10.00 to your balance.')
@@ -259,7 +261,9 @@ test.describe('a request confirms by its own result', () => {
     await press(
       sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
     )
-    await expect(sheet(page)).toContainText('This did not go through.')
+    await expect(sheet(page)).toContainText(
+      'This did not go through, so it added no money.'
+    )
     await expect(sheet(page)).not.toContainText('Added $10.00')
     expect((await log(page)).sent).toHaveLength(1)
   })
@@ -723,6 +727,288 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
   })
 })
 
+for (const { from, url, opens, confirm } of [
+  {
+    from: 'the balance',
+    url: '/balance?connected',
+    opens: (page: Page) => page.getByRole('button', { name: 'Add money' }),
+    confirm: 'Add $10',
+  },
+  {
+    from: 'a tip',
+    url: '/?balance=0&connected',
+    opens: tipButton,
+    confirm: 'Add $10 and set up quick tips',
+  },
+])
+  test.describe(`from ${from}, while the request has no answer`, () => {
+    const WAITS = 'Getting the request ready.'
+    const LONG =
+      'Still getting the request ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+    const content = (page: Page) => sheet(page).locator('.qt-add__content')
+    const review = (page: Page) =>
+      content(page).getByRole('button', { name: confirm, exact: true })
+
+    /** The sheet at its amounts, its next request without an answer. The
+     * clock moves only once the request is with the node that holds it:
+     * before that, the sheet has not begun to time its wait. */
+    async function ask(page: Page) {
+      await page.evaluate(() => {
+        window.__chain.holdRequest = true
+      })
+      await press(opens(page))
+      await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await expect(content(page).getByRole('button')).toHaveCount(0)
+      await expect
+        .poll(() => page.evaluate(() => window.__chain.holdRequest))
+        .toBe(false)
+    }
+
+    async function waitLong(page: Page) {
+      await ask(page)
+      await page.clock.fastForward(21_000)
+      await expect(content(page).getByRole('status')).toHaveText(LONG)
+    }
+
+    const nothingAsked = async (page: Page) =>
+      expect(await log(page)).toMatchObject({ signed: [], sent: [], tips: 0 })
+
+    test('it says so after a while with a way out, and a late answer still opens the review', async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await page.goto(url)
+      await waitLong(page)
+      await expect(content(page).getByRole('button')).toHaveText(['Close'])
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(review(page)).toBeVisible()
+      await expect(content(page)).not.toContainText('request ready')
+      await nothingAsked(page)
+    })
+
+    test('a press meant for Close as the review arrives asks no wallet and closes nothing', async ({
+      page,
+    }) => {
+      test.skip(!/-390$/.test(test.info().project.name), 'sizes set here')
+      await page.clock.install()
+      for (const [width, height, text] of [
+        [390, 844, 100],
+        [360, 800, 100],
+        [320, 568, 100],
+        [320, 568, 200],
+      ] as const) {
+        const where = `${width} by ${height} at ${text}% text`
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.goto(url)
+        await waitLong(page)
+        await page.setViewportSize({ width, height })
+        await page.evaluate((text) => {
+          document.documentElement.style.fontSize = `${text}%`
+        }, text)
+        await pressAsItChanges(
+          page,
+          content(page).getByRole('button', { name: 'Close' }),
+          () => page.evaluate(() => window.__chain.answerRequest()),
+          review(page)
+        )
+        await expect(review(page), where).toBeVisible()
+        await nothingAsked(page)
+      }
+      // The review works as any other after that.
+      await press(review(page))
+      await expect(review(page)).toHaveCount(0)
+    })
+
+    test('closed and opened again it asks again, and the first answer changes nothing', async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await page.goto(url)
+      await waitLong(page)
+      const first = await page.evaluateHandle(
+        () => window.__chain.answerRequest
+      )
+      await press(content(page).getByRole('button', { name: 'Close' }))
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await page.clock.fastForward(1_000)
+      await ask(page)
+      // The request of the closed sheet is answered: it is not this one.
+      await first.evaluate((answered) => answered())
+      await page.clock.fastForward(1_000)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(review(page)).toBeVisible()
+      await nothingAsked(page)
+    })
+
+    for (const [font, wideFont] of FONTS)
+      test(`in ${font}, its words are whole and Close is in reach at 320, at 200% text and at 200% Page Zoom`, async ({
+        page,
+      }) => {
+        test.skip(!/-390$/.test(test.info().project.name), 'widths set here')
+        test.setTimeout(60_000)
+        await page.clock.install()
+        for (const { width, height, text } of [
+          { width: 320, height: 568, text: 100 },
+          { width: 320, height: 568, text: 200 },
+          { width: 195, height: 422, text: 100 },
+        ]) {
+          const where = `${width} wide at ${text}% text`
+          await page.setViewportSize({ width: 390, height: 844 })
+          await page.goto(url)
+          if (wideFont) await setInAWideFont(page)
+          await waitLong(page)
+          // Narrowed with the sheet open: at 195 the page's own bar covers
+          // the tip button.
+          await page.setViewportSize({ width, height })
+          await page.evaluate((text) => {
+            document.documentElement.style.fontSize = `${text}%`
+          }, text)
+          expect(await unreadableWords(content(page)), where).toEqual([])
+          expect(
+            await content(page).evaluate(
+              (el) => el.scrollWidth - el.clientWidth
+            ),
+            where
+          ).toBeLessThanOrEqual(0)
+          const out = content(page).getByRole('button', { name: 'Close' })
+          await out.scrollIntoViewIfNeeded()
+          const box = (await out.boundingBox())!
+          expect(box.y, where).toBeGreaterThanOrEqual(-0.5)
+          expect(box.y + box.height, where).toBeLessThanOrEqual(height + 0.5)
+          await press(out)
+          await expect(page.getByRole('dialog'), where).toHaveCount(0)
+        }
+      })
+  })
+
+// Two tabs hold a review, and one of them sent its request first. This
+// one's request says nothing of the money by itself: it can be refused as
+// the very same request, which went through.
+test.describe('a request that the network refuses as it is sent', () => {
+  const FALSE = /did not go through|added no money|unchanged|try again/i
+  const content = (page: Page) => sheet(page).locator('.qt-add__content')
+  const refused = (page: Page, chain: Partial<Window['__chain']>) =>
+    page.evaluate((chain) => {
+      Object.assign(window.__chain, chain)
+      ;(window.__wallet as { next: string }).next = 'fail'
+    }, chain)
+
+  test('from the balance, sent by another tab already: Added, and one request', async ({
+    page,
+  }) => {
+    await open(page, 'connected', '/balance')
+    await press(page.getByRole('button', { name: 'Add money' }))
+    await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+    const seen = await everySentence(content(page))
+    await refused(page, { inAlready: true, waitsUnanswered: true })
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10', exact: true })
+    )
+    // No answer yet: it is still adding, and can be closed.
+    await expect(content(page).getByRole('status')).toContainText(
+      'Adding $10.00.'
+    )
+    await expect(content(page).getByRole('button')).toHaveText(['Close'])
+    await page.evaluate(() => {
+      window.__chain.waitsUnanswered = false
+    })
+    await expect(content(page).getByRole('status').first()).toContainText(
+      'Added $10.00.'
+    )
+    expect((await seen()).filter((one) => FALSE.test(one))).toEqual([])
+    expect((await log(page)).signed).toHaveLength(1)
+  })
+
+  test('from a tip, sent by another tab already: back to the line with the money added', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await toReview(page)
+    const seen = await everySentence(content(page))
+    await refused(page, { inAlready: true })
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
+    )
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText('$10.00 added')).toHaveCount(1)
+    expect((await seen()).filter((one) => FALSE.test(one))).toEqual([])
+    expect(await log(page)).toMatchObject({ tips: 0 })
+  })
+
+  test('another tab’s own request is read meanwhile: the balance in the words is the one read now', async ({
+    page,
+  }) => {
+    await open(page, 'balance=8&connected', '/balance')
+    await press(page.getByRole('button', { name: 'Add money' }))
+    await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+    await refused(page, {})
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10', exact: true })
+    )
+    const words = (balance: string) =>
+      `This did not go through, so it added no money. Your balance shows ${balance}, and it can take a while to update.`
+    const said = content(page).locator('.qt-add__body')
+    await expect(said).toHaveText(words('≈ $1.01'))
+    await page.evaluate(() => window.__chain.move(80_000_000, 'same'))
+    await expect(said).toHaveText(words('≈ $2.03'))
+    await expect(
+      content(page).getByRole('button', { name: 'Try again' })
+    ).toBeVisible()
+  })
+
+  for (const [font, wideFont] of FONTS)
+    test(`in ${font}, the words of a refused and of a cancelled request are whole at 320, at 200% text and at 200% Page Zoom`, async ({
+      page,
+    }) => {
+      test.skip(!/-390$/.test(test.info().project.name), 'widths set here')
+      test.setTimeout(60_000)
+      for (const next of ['fail', 'decline'] as const)
+        for (const { width, height, text } of [
+          { width: 320, height: 568, text: 100 },
+          { width: 320, height: 568, text: 200 },
+          { width: 195, height: 422, text: 100 },
+        ]) {
+          const where = `${next}, ${width} wide at ${text}% text`
+          await page.setViewportSize({ width: 390, height: 844 })
+          await open(page, 'balance=8&connected', '/balance')
+          if (wideFont) await setInAWideFont(page)
+          await press(page.getByRole('button', { name: 'Add money' }))
+          await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+          await answer(page, next)
+          await press(
+            sheet(page).getByRole('button', { name: 'Add $10', exact: true })
+          )
+          await expect(content(page), where).toContainText(
+            next === 'fail'
+              ? 'This did not go through, so it added no money. Your balance shows ≈ $1.01, and it can take a while to update.'
+              : 'This request was cancelled, so it added no money.'
+          )
+          // Narrowed with the sheet open: at 195 the page's own bar covers
+          // the button that opens it.
+          await page.setViewportSize({ width, height })
+          await page.evaluate((text) => {
+            document.documentElement.style.fontSize = `${text}%`
+          }, text)
+          expect(await unreadableWords(content(page)), where).toEqual([])
+          expect(
+            await content(page).evaluate(
+              (el) => el.scrollWidth - el.clientWidth
+            ),
+            where
+          ).toBeLessThanOrEqual(0)
+          const out = content(page).getByRole('button', {
+            name: next === 'fail' ? 'Try again' : 'Review $10',
+          })
+          await out.scrollIntoViewIfNeeded()
+          const box = (await out.boundingBox())!
+          expect(box.y, where).toBeGreaterThanOrEqual(-0.5)
+          expect(box.y + box.height, where).toBeLessThanOrEqual(height + 0.5)
+        }
+    })
+})
+
 test.describe('from the balance, once added', () => {
   const UNKNOWN = 'Balance shows quick tips once they are on.'
   const steer = (
@@ -1005,7 +1291,7 @@ test.describe('from the balance (B and C)', () => {
 })
 
 test.describe('from the balance, a wallet confirmation that is left', () => {
-  const NOTHING = 'Nothing was added, and nothing was sent.'
+  const NOTHING = 'This request was cancelled, so it added no money.'
   const cancel = (page: Page) =>
     sheet(page).getByRole('button', { name: 'Cancel' })
   const confirm = (page: Page) =>

@@ -3,6 +3,7 @@ import { create } from 'qrcode'
 import sharp from 'sharp'
 import { FIXTURE_WRITER } from '../scripts/perf/convex-fixture'
 import { qrMatrix, qrPath } from '../system/components/qrMatrix'
+import { cutLetterTails } from './helpers/letterTails'
 
 const path = `/${FIXTURE_WRITER}`
 const name = 'Fixture Writer'
@@ -604,3 +605,10 @@ for (const width of [390, 320])
       page.getByRole('button', { name: /^Following/, includeHidden: true })
     ).toHaveCount(0)
   })
+
+test('no title on the page loses the tail of a letter', async ({ page }) => {
+  await page.goto(path)
+  await expect(page.locator('.qt-writer__article-title').first()).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  expect(await cutLetterTails(page, { anyText: true })).toEqual([])
+})

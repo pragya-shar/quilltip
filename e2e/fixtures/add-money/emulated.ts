@@ -74,7 +74,12 @@
  * `startAtPress` starts one between the review and the press, and
  * `waitUnread` makes the next read of the wait fail. `finishedUnseen` is a
  * withdrawal that ended elsewhere while the balance here still shows it (the
- * contract refuses the next one as it is built). `pressUnanswered`
+ * contract refuses the next one as it is built, and one that was built
+ * before fails on the network). `waitsUnanswered` leaves the question
+ * whether a withdrawal still waits, or what became of a request, with no
+ * answer; `expireNext` lets the next request to withdraw, or to start that,
+ * run out of time, and `inAlready` is a request that another tab had sent
+ * before: refused here, it went through there. `pressUnanswered`
  * leaves the check at the press with no answer once the wallet has
  * approved, and `holdPressCheck` holds that check until
  * `releasePressCheck()`. `log.woken` counts the times Quilltip was asked to
@@ -224,6 +229,15 @@ declare global {
       /** A withdrawal ended elsewhere that the balance still shows: the
        * contract refuses the next one as it is built. */
       finishedUnseen: boolean
+      /** Whether a withdrawal still waits has no answer (`withdrawalNow`):
+       * the network is out of reach, or a request can still land. */
+      waitsUnanswered: boolean
+      /** The next request that takes money out, or starts that, is not
+       * seen in its time bound. */
+      expireNext: boolean
+      /** Another tab had sent the very same request (two reviews built
+       * within one ledger): a send refused here went through there. */
+      inAlready: boolean
       /** A withdrawal starts elsewhere between the review and the press:
        * the check at the press finds it, and nothing is sent. */
       startAtPress: boolean
@@ -444,6 +458,8 @@ const WAIT_UNREAD =
   'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
 /** What each withdrawal paid when the contract ran it, by hash. */
 const paidOnChain = new Map<string, string>()
+/** This page's start that the network has, by its hash. */
+let startedOnChain: string | null = null
 /** What `Tab.withdraw` pays now: the balance less the unspent practice
  * money, never below zero. */
 function paidNow(): string {
@@ -524,6 +540,9 @@ window.__chain = {
   startedElsewhere: applyStart,
   startedUnseen: false,
   finishedUnseen: false,
+  waitsUnanswered: false,
+  expireNext: false,
+  inAlready: false,
   startAtPress: false,
   waitUnread: false,
   pressUnanswered: false,
@@ -864,7 +883,7 @@ export const emulatedServices: AddMoneyServices = {
         paidBy: 'wallet',
       },
       maxTime: Math.floor(now() / 1000) + 300,
-      payload: { kind: 'tx', xdr: kind, hash: `hash-${kind}` },
+      payload: { kind: 'tx', xdr: kind, hash: `tx-${kind}` },
     } satisfies PreparedRequest
   },
   async warm() {},
@@ -949,8 +968,11 @@ export const emulatedServices: AddMoneyServices = {
   },
   async submit(signed, prepared) {
     const xdr = prepared.payload.kind === 'tx' ? prepared.payload.xdr : ''
+    startedOnChain = null
     if (window.__wallet.next === 'fail') {
       window.__wallet.next = 'approve'
+      if (window.__chain.inAlready)
+        await emulatedServices.submit(signed, prepared)
       throw new StepError({ kind: 'failed' })
     }
     window.__wallet.log.sent.push(signed.kind === 'tx' ? signed.signedXdr : '')
@@ -979,6 +1001,9 @@ export const emulatedServices: AddMoneyServices = {
         failNextPoll = true
         return hash
       }
+      // The network never takes it, and nothing starts.
+      if (window.__chain.expireNext) return hash
+      startedOnChain = hash
       setTimeout(
         () =>
           window.__chain.withhold ? withheld.push(applyStart) : applyStart(),
@@ -988,11 +1013,14 @@ export const emulatedServices: AddMoneyServices = {
     }
     if (xdr === 'withdraw') {
       // The contract refuses it once nothing is pending (a deposit
-      // cancelled it): sent, then failed, and nothing moves.
-      if (reading.status !== 'closing') {
+      // cancelled it, or another tab finished it): sent, then failed, and
+      // nothing moves.
+      if (reading.status !== 'closing' || window.__chain.finishedUnseen) {
         failNextPoll = true
         return hash
       }
+      // The network never takes it, and nothing moves.
+      if (window.__chain.expireNext) return hash
       if (window.__chain.spendAtSend) {
         // A tip accepted earlier settles first and spends the own money.
         window.__chain.spendAtSend = false
@@ -1095,10 +1123,36 @@ export const emulatedServices: AddMoneyServices = {
       failNextPoll = false
       return 'FAILED'
     }
+    if (window.__chain.expireNext) {
+      window.__chain.expireNext = false
+      return 'TIMEOUT'
+    }
     return 'SUCCESS'
   },
   async withdrawnAmount(hash) {
     return window.__chain.paidUnread ? null : (paidOnChain.get(hash) ?? null)
+  },
+  async withdrawalNow(_address, sent) {
+    await pause(150)
+    if (window.__chain.waitsUnanswered) return null
+    if (sent && paidOnChain.has(sent.hash)) return 'paid'
+    return reading.status === 'closing' && !window.__chain.finishedUnseen
+      ? 'waiting'
+      : 'none'
+  },
+  async withdrawalAfterStart(_address, sent) {
+    await pause(150)
+    if (window.__chain.waitsUnanswered) return null
+    if (sent && (window.__chain.inAlready || sent.hash === startedOnChain))
+      return 'paid'
+    return reading.status === 'closing' || window.__chain.startedUnseen
+      ? 'waiting'
+      : 'none'
+  },
+  async requestNow() {
+    await pause(150)
+    if (window.__chain.waitsUnanswered) return null
+    return window.__chain.inAlready ? 'paid' : 'over'
   },
   drop() {},
   async retireAfterBind() {

@@ -244,7 +244,7 @@
     display: block;
     -webkit-line-clamp: none;
     line-clamp: none;
-    max-height: 3lh;
+    max-height: calc(3lh + var(--qt-tail));
   }
   .qt-today__item-first[dir='rtl'] {
     display: block;
@@ -344,11 +344,15 @@
   /* At the floor (20 words) a long title gives up its lines after the
    * third, so the reading and Read more come first. */
   :root[data-today-fit='3'] #today-title {
+    /* The display size has a tighter line than a title. */
+    --qt-tail: 0.14em;
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
     overflow: hidden;
+    padding-block-end: var(--qt-tail);
+    margin-block-end: calc(-1 * var(--qt-tail));
   }
   :root:not([data-today-fit])
     .qt-today__opening
@@ -474,6 +478,8 @@
     -webkit-line-clamp: 3;
     line-clamp: 3;
     overflow: hidden;
+    padding-block-end: var(--qt-tail);
+    margin-block-end: calc(-1 * var(--qt-tail));
   }
   .qt-today__item-title.qt-heading[data-variant='title'] {
     font-size: 1.25rem;

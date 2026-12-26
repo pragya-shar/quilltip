@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { expectWholeLetters } from './helpers/letterTails'
 import { setInAWideFont } from './helpers/wideFont'
 
 // Today (`/`) on its fixture server: the real components, rendered on the
@@ -314,6 +315,17 @@ test('More to read shows each first sentence in two lines at most', async ({
   await expect(excerpts.first()).toHaveText(/^Unbreakable/)
 })
 
+test('no title or label loses the tail of a letter', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.locator('.qt-today__clamp').first()).toBeVisible()
+  await expectWholeLetters(page)
+  // The opening's title stops at three lines on a small phone.
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/?title=long')
+  await expect(page.locator('html')).toHaveAttribute('data-today-fit', '3')
+  await expectWholeLetters(page)
+})
+
 test('worst-case text: right to left where it is Arabic, three title lines at most in the list', async ({
   page,
 }) => {
@@ -361,11 +373,15 @@ test('worst-case text: right to left where it is Arabic, three title lines at mo
   const titleLines = await page
     .locator('.qt-today__clamp')
     .evaluateAll((nodes) =>
-      nodes.map(
-        (node) =>
-          node.getBoundingClientRect().height /
-          parseFloat(getComputedStyle(node).lineHeight)
-      )
+      nodes.map((node) => {
+        const style = getComputedStyle(node)
+        // Under the last line there is room for the letters' tails.
+        const tails = parseFloat(style.paddingBottom)
+        return (
+          (node.getBoundingClientRect().height - tails) /
+          parseFloat(style.lineHeight)
+        )
+      })
     )
   for (const lines of titleLines) expect(lines).toBeLessThanOrEqual(3.05)
   // The twelve fixture articles cycle through seven titles. Both copies

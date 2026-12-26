@@ -6,7 +6,6 @@
  */
 import { describe, expect, it } from 'vitest'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
-import type { StepFailure } from '@/lib/addMoney/services'
 import { withdrawFailureView } from '@/lib/pocket/balanceWithdraw'
 import { claimFailureView } from '@/lib/pocket/claim'
 import { startFailureView } from '@/lib/pocket/startWithdrawal'
@@ -96,8 +95,8 @@ describe('a fee or a wallet the network cannot answer for', () => {
 })
 
 describe('a fee that no transaction can carry', () => {
-  const most: StepFailure = {
-    kind: 'fee-too-high',
+  const most = {
+    kind: 'fee-too-high' as const,
     feeStroops: '4605604483',
     ceilingStroops: '4294967295',
   }
@@ -117,8 +116,8 @@ describe('a fee that no transaction can carry', () => {
 })
 
 describe('a wallet that cannot pay the fee', () => {
-  const short = (feeStroops: string, spendable: string): StepFailure => ({
-    kind: 'fee-short',
+  const short = (feeStroops: string, spendable: string) => ({
+    kind: 'fee-short' as const,
     feeStroops,
     spendable,
   })

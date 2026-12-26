@@ -11,6 +11,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
+import { expectWholeLetters } from './helpers/letterTails'
 import { passkeysOffered } from './helpers/webAuthn'
 import { WRITER } from './fixtures/write/fake-stellar'
 import { useWideType } from './fixtures/write/wide-type'
@@ -6703,6 +6704,21 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     expect(await place()).toEqual(said)
     // The room holds no words: none to read or find.
     await expect(page.getByText('You keep 97.5% of every tip.')).toHaveCount(0)
+  })
+
+  test('no draft’s title on the desk loses the tail of a letter', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The grey jug by the pantry')
+    await expect(status(page)).toHaveText('Saved')
+    await page.goto('/write')
+    await expect(page.locator('.qt-write-desk__current-title')).toHaveText(
+      'The grey jug by the pantry'
+    )
+    await expectWholeLetters(page)
   })
 
   test('an empty draft’s Publish sheet: the reasons start at their title, and the card’s note keeps its own line height', async ({

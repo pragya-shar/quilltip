@@ -23,7 +23,11 @@ import { TabError } from '@/lib/stellar/v2/bindings/tab'
 import { WALLETCONNECT_METHODS } from '@/lib/stellar/v2/walletconnect-module'
 import { WalletError } from '@/lib/stellar/v2/wallet-errors'
 import { ReaderChanged } from '@/lib/addMoney/requestReader'
-import { StepError, type PreparedRequest } from '@/lib/addMoney/services'
+import {
+  StepError,
+  type Operation,
+  type PreparedRequest,
+} from '@/lib/addMoney/services'
 import { failureView } from '@/lib/addMoney/failures'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
@@ -97,7 +101,7 @@ function harness(
     /** The envelope's source account; the reader by default. */
     source?: string
     connected?: string | null
-    send?: { status: string; hash?: string }
+    send?: { status: string; hash?: string; latestLedger?: number }
     poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
     /** A confirmed transaction's return value; a throw when an Error. */
     returned?: unknown
@@ -202,7 +206,8 @@ function harness(
       }
     },
     withdrawalWait: vi.fn(
-      async () => o.wait ?? { ok: true as const, unlockLedger: null }
+      async () =>
+        o.wait ?? { ok: true as const, account: true, unlockLedger: null }
     ),
     withdrawalRefusal: vi.fn(async () =>
       typeof o.refusal === 'function' ? o.refusal() : (o.refusal ?? null)
@@ -219,6 +224,9 @@ function harness(
     returned: async () => {
       if (o.returned instanceof Error) throw o.returned
       return o.returned ?? null
+    },
+    lookUp: async () => {
+      throw new TypeError('Failed to fetch')
     },
     facts: async () => ({ spendable: null, limits: null }),
     walletFunds: vi.fn(async () =>
@@ -708,6 +716,317 @@ describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
   })
 })
 
+describe('what became of a request, after its end that this page did not see', () => {
+  const HASH = 'aa'.repeat(32)
+  /** The ledger that refused the request, or that it ran in. */
+  const AT = 2_000
+  const unlocked = { withdrawUnlockLedger: 1_000, currentLedger: 1_000 }
+
+  /** The services on a node whose newest ledger is `node.ledger`. The
+   * reader's withdrawal waits from the ledger `node.startedAt` until it
+   * ends at the ledger `node.endedAt`. */
+  function network(
+    node: { ledger: number; endedAt?: number; startedAt?: number },
+    o: Parameters<typeof harness>[0] = {}
+  ) {
+    const h = harness({ context: unlocked, ...o })
+    h.deps.lookUp = async () => looked('not there', node.ledger)
+    h.deps.clock = async () => ({ sequence: node.ledger, closedAt: NOW })
+    h.deps.withdrawalWait = async (_reader, since) =>
+      node.ledger < since
+        ? { ok: false, reason: 'unavailable', message: '' as never }
+        : {
+            ok: true,
+            account: true,
+            unlockLedger:
+              node.ledger >= (node.endedAt ?? Infinity) ||
+              node.ledger < (node.startedAt ?? 0)
+                ? null
+                : 900,
+          }
+    return h
+  }
+  /** What the network has of the request itself. */
+  const looked = (
+    it: 'not there' | 'paid' | 'failed',
+    ledger: number,
+    closedAt = NOW
+  ) => ({ ran: it !== 'not there', paid: it === 'paid', ledger, closedAt })
+  /** Sends a request the network does not take. */
+  async function refused(
+    h: ReturnType<typeof harness>,
+    op: Operation = { kind: 'withdraw' }
+  ) {
+    const prepared = await h.services.prepare(op, READER)
+    const signed = await h.services.approve(prepared, READER)
+    const ended = await code(h.services.submit(signed, prepared))
+    return { ended, sent: { hash: HASH, maxTime: prepared.maxTime } }
+  }
+
+  it('refused as it was sent: none waits once another request ended it, and a node that is behind is no answer', async () => {
+    const node = { ledger: AT - 1, endedAt: AT }
+    const h = network(node, { send: { status: 'ERROR', latestLedger: AT } })
+    const { ended, sent } = await refused(h)
+    expect(ended).toBe('failed')
+    // This node has not seen the ledger that paid the other request: it
+    // still shows the withdrawal.
+    expect(await h.services.withdrawalNow(READER, sent)).toBeNull()
+    node.ledger = AT
+    expect(await h.services.withdrawalNow(READER, sent)).toBe('none')
+  })
+
+  it('refused as it was sent for another reason: it still waits, by a ledger after the one the refusal names', async () => {
+    // The network can refuse by a ledger that this node has yet to read:
+    // the one that paid another tab's request.
+    for (const [latestLedger, endedAt, now] of [
+      [AT, Infinity, 'waiting'],
+      [undefined, Infinity, 'waiting'],
+      [AT, AT + 1, 'none'],
+      [undefined, AT + 1, 'none'],
+    ] as const) {
+      const node = { ledger: AT, endedAt }
+      const h = network(node, { send: { status: 'ERROR', latestLedger } })
+      const { sent } = await refused(h)
+      expect(await h.services.withdrawalNow(READER, sent)).toBeNull()
+      node.ledger++
+      expect(await h.services.withdrawalNow(READER, sent)).toBe(now)
+    }
+  })
+
+  it('the same request as another tab’s, sent once that one had paid: refused, and it paid', async () => {
+    const node = { ledger: AT, endedAt: AT + 1 }
+    const h = network(node, { send: { status: 'ERROR', latestLedger: AT } })
+    const { ended, sent } = await refused(h)
+    expect(ended).toBe('failed')
+    h.deps.lookUp = async () =>
+      looked(node.ledger > AT ? 'paid' : 'not there', node.ledger)
+    expect(await h.services.withdrawalNow(READER, sent)).toBeNull()
+    node.ledger++
+    expect(await h.services.withdrawalNow(READER, sent)).toBe('paid')
+  })
+
+  it('its answer was lost here: paid, also when it lands between the reads', async () => {
+    const sent = { hash: HASH, maxTime: NOW / 1000 + 300 }
+    const h = network({ ledger: AT, endedAt: AT })
+    const answers = [looked('not there', AT - 1), looked('paid', AT)]
+    h.deps.lookUp = async () => answers.shift()!
+    expect(await h.services.withdrawalNow(READER, sent)).toBe('paid')
+    // Another withdrawal started since: this request paid all the same.
+    const since = network({ ledger: AT + 5 })
+    since.deps.lookUp = async () => looked('paid', AT)
+    expect(await since.services.withdrawalNow(READER, sent)).toBe('paid')
+  })
+
+  it('never taken by the network in all its tries: it cannot land, so the answer needs no time bound', async () => {
+    const h = network(
+      { ledger: AT + 1 },
+      { send: { status: 'TRY_AGAIN_LATER', latestLedger: AT } }
+    )
+    const { ended, sent } = await refused(h)
+    expect(ended).toBe('expired')
+    expect(await h.services.withdrawalNow(READER, sent)).toBe('waiting')
+  })
+
+  it('failed on the network: read at or after the ledger it ran in', async () => {
+    const node = { ledger: AT - 1, endedAt: AT }
+    const h = network(node)
+    h.deps.lookUp = async () => looked('failed', AT)
+    const sent = { hash: HASH, maxTime: NOW / 1000 + 300 }
+    expect(await h.services.withdrawalNow(READER, sent)).toBeNull()
+    node.ledger = AT
+    expect(await h.services.withdrawalNow(READER, sent)).toBe('none')
+  })
+
+  it('timed out here and not on the network: not known while it can land, and another request ends it one ledger later', async () => {
+    const maxTime = NOW / 1000 + 300
+    const node = { ledger: AT, endedAt: AT + 1 }
+    const h = network(node)
+    // The newest ledger closed at the very end of its time: the next one
+    // of the same second can still take it.
+    h.deps.lookUp = async () =>
+      looked(
+        node.ledger > AT ? 'failed' : 'not there',
+        node.ledger,
+        maxTime * 1000
+      )
+    expect(
+      await h.services.withdrawalNow(READER, { hash: HASH, maxTime })
+    ).toBeNull()
+    node.ledger++
+    expect(
+      await h.services.withdrawalNow(READER, { hash: HASH, maxTime })
+    ).toBe('none')
+  })
+
+  it('timed out on the network too: it still waits, once a ledger closed after its time', async () => {
+    const maxTime = NOW / 1000 + 300
+    const h = network({ ledger: AT })
+    for (const [closedAt, now] of [
+      [NaN, null],
+      [maxTime * 1000 - 5_000, null],
+      [maxTime * 1000 + 1_000, 'waiting'],
+    ] as const) {
+      h.deps.lookUp = async () => looked('not there', AT, closedAt)
+      expect(
+        await h.services.withdrawalNow(READER, { hash: HASH, maxTime }),
+        String(closedAt)
+      ).toBe(now)
+    }
+  })
+
+  it('taken at a later try: it can land, so its time counts', async () => {
+    const h = network({ ledger: AT + 1 })
+    h.deps.send = vi
+      .fn<LiveDeps['send']>()
+      .mockResolvedValueOnce({ status: 'TRY_AGAIN_LATER', latestLedger: AT })
+      .mockResolvedValueOnce({ status: 'PENDING', hash: HASH })
+    const { ended, sent } = await refused(h)
+    expect(ended).toBe('no error')
+    expect(await h.services.withdrawalNow(READER, sent)).toBeNull()
+  })
+
+  it('never sent: read at or after the newest ledger', async () => {
+    const node = { ledger: AT, endedAt: AT + 1 }
+    const h = network(node)
+    expect(await h.services.withdrawalNow(READER)).toBe('waiting')
+    node.ledger++
+    expect(await h.services.withdrawalNow(READER)).toBe('none')
+  })
+
+  it('no answer from the network is not known, and never an error', async () => {
+    const h = network({ ledger: AT })
+    const sent = { hash: HASH, maxTime: 0 }
+    h.deps.lookUp = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    expect(await h.services.withdrawalNow(READER, sent)).toBeNull()
+    h.deps.lookUp = async () => looked('failed', AT)
+    expect(await h.services.withdrawalNow(READER, sent)).toBe('waiting')
+    h.deps.withdrawalWait = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    expect(await h.services.withdrawalNow(READER, sent)).toBeNull()
+  })
+
+  const start = { kind: 'withdraw-start' } as const
+  const never = Infinity
+  const failed = { hash: HASH, maxTime: NOW / 1000 + 300 }
+
+  it('a start refused as it was sent: one that another tab started is seen, and none only by a ledger after the one the refusal names', async () => {
+    for (const latestLedger of [AT, undefined])
+      for (const [startedAt, at, after] of [
+        [never, null, 'none'],
+        // The network can refuse by a ledger that this node has yet to
+        // read: the one of the other tab's start.
+        [AT + 1, null, 'waiting'],
+        [AT, 'waiting', 'waiting'],
+      ] as const) {
+        const node = { ledger: AT, startedAt }
+        const h = network(node, { send: { status: 'ERROR', latestLedger } })
+        const { ended, sent } = await refused(h, start)
+        expect(ended).toBe('failed')
+        expect(await h.services.withdrawalAfterStart(READER, sent)).toBe(at)
+        node.ledger++
+        expect(await h.services.withdrawalAfterStart(READER, sent)).toBe(after)
+      }
+  })
+
+  it('the same start as another tab’s: refused here, and it started the withdrawal', async () => {
+    const node = { ledger: AT, startedAt: AT + 1 }
+    const h = network(node, { send: { status: 'ERROR', latestLedger: AT } })
+    const { sent } = await refused(h, start)
+    h.deps.lookUp = async () =>
+      looked(node.ledger > AT ? 'paid' : 'not there', node.ledger)
+    expect(await h.services.withdrawalAfterStart(READER, sent)).toBeNull()
+    node.ledger++
+    expect(await h.services.withdrawalAfterStart(READER, sent)).toBe('paid')
+  })
+
+  it('a start that timed out here: none is under way only once a ledger closed after its time', async () => {
+    const h = network({ ledger: AT, startedAt: never })
+    for (const [closedAt, now] of [
+      [NaN, null],
+      [failed.maxTime * 1000, null],
+      [failed.maxTime * 1000 + 1_000, 'none'],
+    ] as const) {
+      h.deps.lookUp = async () => looked('not there', AT, closedAt)
+      expect(
+        await h.services.withdrawalAfterStart(READER, failed),
+        String(closedAt)
+      ).toBe(now)
+    }
+    // It failed on the network: it cannot land any more.
+    h.deps.lookUp = async () => looked('failed', AT)
+    expect(await h.services.withdrawalAfterStart(READER, failed)).toBe('none')
+  })
+
+  it('a start that was never sent: what waits now', async () => {
+    const node = { ledger: AT, startedAt: AT + 1 }
+    const h = network(node)
+    expect(await h.services.withdrawalAfterStart(READER)).toBe('none')
+    node.ledger++
+    expect(await h.services.withdrawalAfterStart(READER)).toBe('waiting')
+  })
+
+  it('a read that failed, and a contract that has no account of the reader, are not "none"', async () => {
+    const h = network({ ledger: AT })
+    h.deps.lookUp = async () => looked('failed', AT)
+    for (const wait of [
+      { ok: false, reason: 'unavailable', message: '' as never },
+      { ok: true, account: false, unlockLedger: null },
+    ] as const) {
+      h.deps.withdrawalWait = async () => wait
+      for (const sent of [undefined, failed]) {
+        expect(await h.services.withdrawalAfterStart(READER, sent)).toBeNull()
+        expect(await h.services.withdrawalNow(READER, sent)).toBeNull()
+      }
+    }
+    h.deps.withdrawalWait = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    expect(await h.services.withdrawalAfterStart(READER, failed)).toBeNull()
+    expect(await h.services.withdrawalAfterStart(READER)).toBeNull()
+  })
+
+  it('a deposit refused as it was sent: over only by a ledger after the one the refusal names, and paid when another tab had sent the same one', async () => {
+    for (const latestLedger of [AT, undefined])
+      for (const it of ['not there', 'paid'] as const) {
+        const node = { ledger: AT }
+        const h = harness({ send: { status: 'ERROR', latestLedger } })
+        const { ended, sent } = await refused(h, {
+          ...addWithKey,
+          withQuickTips: false,
+        })
+        expect(ended).toBe('failed')
+        // This node has yet to read the ledger the refusal came from.
+        h.deps.lookUp = async () =>
+          looked(node.ledger > AT ? it : 'not there', node.ledger)
+        expect(await h.services.requestNow(sent)).toBeNull()
+        node.ledger++
+        expect(await h.services.requestNow(sent)).toBe(
+          it === 'paid' ? 'paid' : 'over'
+        )
+      }
+  })
+
+  it('a deposit with no answer: over once it failed or its time passed, and not known before, or with no read', async () => {
+    const h = network({ ledger: AT })
+    for (const [it, closedAt, now] of [
+      ['paid', NOW, 'paid'],
+      ['failed', NOW, 'over'],
+      ['not there', failed.maxTime * 1000, null],
+      ['not there', failed.maxTime * 1000 + 1_000, 'over'],
+    ] as const) {
+      h.deps.lookUp = async () => looked(it, AT, closedAt)
+      expect(await h.services.requestNow(failed), it).toBe(now)
+    }
+    h.deps.lookUp = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    expect(await h.services.requestNow(failed)).toBeNull()
+  })
+})
+
 describe('the start of the reader’s balance withdrawal (Tab.withdraw_start)', () => {
   const start = { kind: 'withdraw-start' as const }
 
@@ -948,7 +1267,9 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
 
   it('reads the wait from the network once the envelope is built, for a deposit and for opening with an amount', async () => {
     for (const op of [moneyOnly, addWithKey]) {
-      const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+      const h = harness({
+        wait: { ok: true, account: true, unlockLedger: UNLOCK },
+      })
       const p = await h.services.prepare(op, READER)
       expect(p.funding).toEqual({
         simulationLedger: SIMULATED_AT,
@@ -1011,7 +1332,9 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
   })
 
   it('with a withdrawal under way: the wallet is never asked without the reader’s choice to cancel it', async () => {
-    const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+    const h = harness({
+      wait: { ok: true, account: true, unlockLedger: UNLOCK },
+    })
     const p = await h.services.prepare(moneyOnly, READER)
     const asked = h.calls.length
     for (const consent of [undefined, { cancelsWithdrawal: false }]) {
@@ -1034,7 +1357,9 @@ describe('adding money never cancels a withdrawal the reader did not agree to ca
   })
 
   it('with the choice to cancel: the press names exactly the wait the review showed', async () => {
-    const h = harness({ wait: { ok: true, unlockLedger: UNLOCK } })
+    const h = harness({
+      wait: { ok: true, account: true, unlockLedger: UNLOCK },
+    })
     const p = await h.services.prepare(moneyOnly, READER)
     await h.services.approve(p, READER, { cancelsWithdrawal: true })
     expect(vi.mocked(h.deps.withdrawalRefusal).mock.calls[0]![1]).toEqual({

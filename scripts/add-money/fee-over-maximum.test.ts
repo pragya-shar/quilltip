@@ -181,7 +181,9 @@ describe('a fee that no transaction can carry', () => {
       feeStroops: WHOLE_FEE,
       ceilingStroops: MAX_ENVELOPE_FEE.toString(),
     })
-    expect(claimFailureView(failure)?.body).toBe(
+    expect(
+      claimFailureView(failure as Parameters<typeof claimFailureView>[0])?.body
+    ).toBe(
       'The Stellar testnet fee for this withdrawal is 460.57 XLM right now, far above normal. Nothing was sent. Try again later.'
     )
   })

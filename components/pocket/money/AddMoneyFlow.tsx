@@ -29,7 +29,8 @@ import { withdrawalReady } from '@/lib/addMoney/withdrawalReady'
 import { atTime } from '@/lib/scheduling/atTime'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { noteAddedDeposit } from '@/lib/pocket/addedDeposit'
-import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import { askNetwork } from '@/lib/pocket/askNetwork'
+import { failureView } from '@/lib/addMoney/failures'
 import {
   ReaderChanged,
   approveFor,
@@ -50,6 +51,7 @@ import {
   type AddMoneyServices,
   type ChainFacts,
   type PreparedRequest,
+  type SentRequest,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -57,7 +59,9 @@ import {
 import {
   LINK_WAITING,
   LINKED_AFTER_CANCEL,
-  NOTHING_ADDED,
+  GETTING_REQUEST_READY,
+  REQUEST_ADDED_NOTHING,
+  STILL_GETTING_REQUEST_READY,
   TESTNET_FOOT,
   noWalletLine,
   replacesLine,
@@ -89,7 +93,8 @@ import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
 import { SaidOnChange } from './SaidOnChange'
 
-/** After this long, the adding state says the network is slow. */
+/** After this long, a wait for the request or for the network says that it
+ * is slow. */
 const SLOW_MS = 20_000
 
 type Request = {
@@ -128,7 +133,12 @@ type Step =
     }
   | { at: 'link'; connection: WalletConnection; busy: boolean }
   | { at: 'amount'; note: string | null }
-  | { at: 'preparing'; request: Request }
+  | {
+      at: 'preparing'
+      request: Request
+      /** No answer after a while: the sheet says so and offers Close. */
+      slow: boolean
+    }
   | {
       at: 'review'
       request: Request
@@ -171,7 +181,7 @@ type Step =
       keyLate: boolean
       sender: Sender
     }
-  | { at: 'problem'; view: FailureView; request: Request | null }
+  | { at: 'problem'; failure: StepFailure; request: Request | null }
 
 /**
  * Add money, inside one sheet: amount, review with the fee, one wallet
@@ -231,6 +241,8 @@ export function AddMoneyFlow({
   // and the way to end it when the reader goes back.
   const linkAttempt = useRef(0)
   const linkStop = useRef<AbortController | null>(null)
+  // The way to end the asking after a refused request, when the sheet goes.
+  const unasked = useRef<(() => void) | null>(null)
   // How often the reader changed: a confirmation is one reader's own.
   const readers = useRef(0)
   // Where the sheet is now, for an answer that arrives later: a
@@ -260,7 +272,9 @@ export function AddMoneyFlow({
   useReaderChange(reading, step.at !== 'adding' && step.at !== 'added', restart)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(
-    entry === 'tip' && step.at === 'added' ? 'adding' : step.at
+    entry === 'tip' && step.at === 'added' ? 'adding' : step.at,
+    undefined,
+    step.at === 'preparing' && step.slow
   )
 
   // While the review is read, load what the approval needs, so the press
@@ -287,6 +301,7 @@ export function AddMoneyFlow({
       // A wallet still asked to confirm it is the reader's: a signature
       // that arrives now links nothing.
       linkStop.current?.abort()
+      unasked.current?.()
       if (madeConnection.current) void services.disconnect()
     },
     [services]
@@ -329,7 +344,7 @@ export function AddMoneyFlow({
 
   /** The reader's choice not to go on: never an error. */
   const choseNotTo = useCallback(() => {
-    if (entry === 'tip') leaveForTip(NOTHING_ADDED)
+    if (entry === 'tip') leaveForTip(REQUEST_ADDED_NOTHING)
     // No wallet is linked yet (its confirmation was left, or the wallet
     // never answered): there are no amounts to go back to, so back to the
     // choice of a wallet.
@@ -338,12 +353,12 @@ export function AddMoneyFlow({
         at: 'wallets',
         purpose: 'link',
         pendingId: null,
-        note: NOTHING_ADDED,
+        note: REQUEST_ADDED_NOTHING,
       })
     // A wallet linked elsewhere meanwhile: what it allows is not read yet,
     // so it is read first, and the line stays over the amounts.
-    else if (!facts) setStep({ at: 'checking', note: NOTHING_ADDED })
-    else setStep({ at: 'amount', note: NOTHING_ADDED })
+    else if (!facts) setStep({ at: 'checking', note: REQUEST_ADDED_NOTHING })
+    else setStep({ at: 'amount', note: REQUEST_ADDED_NOTHING })
   }, [entry, leaveForTip, reading?.address, facts])
 
   const fail = useCallback(
@@ -353,16 +368,9 @@ export function AddMoneyFlow({
         choseNotTo()
         return
       }
-      const balance = reading?.priceUsd
-        ? formatMoney(
-            baseUnitsToCents(BigInt(reading.available), reading.priceUsd),
-            { converted: true }
-          )
-        : null
-      const view = failureView(failure, { balance, verb: 'add' })
-      if (view) setStep({ at: 'problem', view, request })
+      setStep({ at: 'problem', failure, request })
     },
-    [choseNotTo, reading]
+    [choseNotTo]
   )
 
   // Checking: the reading, then what the wallet and the contract allow.
@@ -430,7 +438,7 @@ export function AddMoneyFlow({
         return
       }
       const n = ++attempt.current
-      setStep({ at: 'preparing', request })
+      setStep({ at: 'preparing', request, slow: false })
       prepareFor(services, op, {
         userId: reading.userId,
         address: reading.address,
@@ -463,6 +471,24 @@ export function AddMoneyFlow({
     [reading, services, fail, maxStroops]
   )
 
+  /** Whether a request that the network did not take went through all the
+   * same. Asked until it answers, while the sheet is open. */
+  const wentThrough = useCallback(
+    (sent: SentRequest) =>
+      new Promise<boolean>((resolve) => {
+        const end = askNetwork(
+          () => services.requestNow(sent),
+          false,
+          (now) => resolve(now === 'paid')
+        )
+        unasked.current = () => {
+          end()
+          resolve(false)
+        }
+      }),
+    [services]
+  )
+
   const sign = useCallback(
     (request: Request, prepared: ReaderRequest, press: ReviewPress) => {
       if (!reading) return
@@ -488,15 +514,35 @@ export function AddMoneyFlow({
             slow: false,
             sender,
           })
-          const hash = await submitFor(services, signed, prepared)
+          const { payload, maxTime } = prepared
+          const own = payload.kind === 'tx' ? payload.hash : null
+          const { hash, refused } = await submitFor(
+            services,
+            signed,
+            prepared
+          ).then(
+            (hash) => ({ hash, refused: null }),
+            (error) => {
+              const end = error instanceof StepError && error.failure.kind
+              if (!own || (end !== 'failed' && end !== 'expired')) throw error
+              return {
+                hash: own,
+                refused:
+                  end === 'failed' ? ('FAILED' as const) : ('TIMEOUT' as const),
+              }
+            }
+          )
           // The poll starts even when the sheet closed during the send: a
           // failure it finds ends the confirming state at once.
           setStep((s) => (s.at === 'adding' ? { ...s, hash, polled: null } : s))
-          const result = await services.poll(
-            hash,
-            prepared.maxTime,
-            new AbortController().signal
-          )
+          // Not taken as it was sent, and it can be in all the same, sent by
+          // another tab: the network is asked before the sheet says that it
+          // added nothing.
+          const result = refused
+            ? (await wentThrough({ hash, maxTime }))
+              ? 'SUCCESS'
+              : refused
+            : await services.poll(hash, maxTime, new AbortController().signal)
           // Also with the sheet closed: the balance outside it says the
           // deposit is confirmed, until the balance read shows it.
           // Quilltip is asked to read the network soon. Best effort.
@@ -529,7 +575,7 @@ export function AddMoneyFlow({
           )
         })
     },
-    [reading, services, fail, restart]
+    [reading, services, fail, restart, wentThrough]
   )
 
   // A withdrawal that starts while a review with quick tips is open: the
@@ -637,21 +683,20 @@ export function AddMoneyFlow({
     if (outcome.toast) showToast({ ...outcome.toast, tone: 'done' })
   }, [outcome, close])
   // Slow once, for the whole wait: from a tip the confirming line stays
-  // through the receipt, so it is said once and never said again.
+  // through the receipt, so it is said once and never said again. The wait
+  // for the request is its own, and ends with the review.
+  const preparing = step.at === 'preparing'
   const confirming =
     step.at === 'adding' || (step.at === 'added' && entry === 'tip')
-  const slow = confirming && step.slow
+  const slow = (preparing || confirming) && step.slow
   useEffect(() => {
-    if (!confirming || slow) return
+    if ((!preparing && !confirming) || slow) return
     const timer = setTimeout(
-      () =>
-        setStep((s) =>
-          s.at === 'adding' || s.at === 'added' ? { ...s, slow: true } : s
-        ),
+      () => setStep((s) => ('slow' in s ? { ...s, slow: true } : s)),
       SLOW_MS
     )
     return () => clearTimeout(timer)
-  }, [confirming, slow])
+  }, [preparing, confirming, slow])
   // The wait, while the outcome can still change by itself: the same
   // function decides (`addedOutcome`).
   const waiting = !!outcome?.waiting
@@ -827,9 +872,25 @@ export function AddMoneyFlow({
     [step, services, prepare, sign]
   )
 
+  // What stopped it, in words, with the balance as it is read now.
+  const price = reading?.priceUsd ?? null
+  const problem =
+    step.at === 'problem'
+      ? failureView(step.failure, {
+          balance:
+            reading && price
+              ? formatMoney(
+                  baseUnitsToCents(BigInt(reading.available), price),
+                  { converted: true }
+                )
+              : null,
+          verb: 'add',
+        })
+      : null
+  const wayOn = problem?.action
   const retry = useCallback(() => {
     if (step.at !== 'problem') return
-    switch (step.view.action) {
+    switch (wayOn) {
       case 'connect-again':
       case 'choose-another':
         void services.disconnect()
@@ -844,10 +905,9 @@ export function AddMoneyFlow({
         if (step.request) prepare(step.request)
         else setStep({ at: 'checking' })
     }
-  }, [step, services, reading, prepare])
+  }, [step, wayOn, services, reading, prepare])
 
   // ---------------------------------------------------------------------
-  const price = reading?.priceUsd ?? null
   const availableMoney =
     reading && price
       ? convertedMoney(baseUnitsToCents(BigInt(reading.available), price))
@@ -1022,10 +1082,20 @@ export function AddMoneyFlow({
         />
       )
   } else if (step.at === 'preparing') {
+    // The button that asks the wallet can take the place of Close: the end
+    // of this wait holds presses (`useSettlingPresses`).
     body = (
-      <p className="qt-add__body qt-add__status" role="status">
-        <Spinner /> Getting the request ready.
-      </p>
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner />{' '}
+          {step.slow ? STILL_GETTING_REQUEST_READY : GETTING_REQUEST_READY}
+        </p>
+        {step.slow ? (
+          <Button variant="quiet" block onClick={close}>
+            Close
+          </Button>
+        ) : null}
+      </>
     )
   } else if (step.at === 'review' && reading && price) {
     const { request, prepared } = step
@@ -1117,7 +1187,7 @@ export function AddMoneyFlow({
         onPrimary={onPrimary}
         onChoice={(withQuickTips) => prepare({ ...request, withQuickTips })}
         onNotNow={() =>
-          entry === 'tip' ? leaveForTip(NOTHING_ADDED) : close()
+          entry === 'tip' ? leaveForTip(REQUEST_ADDED_NOTHING) : close()
         }
       />
     )
@@ -1201,28 +1271,28 @@ export function AddMoneyFlow({
         </Button>
       </div>
     )
-  } else if (step.at === 'problem' && step.view.action === 'none') {
+  } else if (problem?.action === 'none') {
     // Nothing to try again: the sheet's own Close is the one way out.
     body = (
       <>
-        <p className="qt-add__body">{step.view.body}</p>
+        <p className="qt-add__body">{problem.body}</p>
       </>
     )
-  } else if (step.at === 'problem' && step.view.retryAt !== undefined) {
+  } else if (problem?.retryAt !== undefined) {
     body = (
-      <HeldProblem until={step.view.retryAt} onRetry={retry} onCancel={close} />
+      <HeldProblem until={problem.retryAt} onRetry={retry} onCancel={close} />
     )
-  } else if (step.at === 'problem') {
+  } else if (problem) {
     const label = {
       'try-again': 'Try again',
       'connect-again': 'Connect again',
       'check-again': 'Check again',
       'choose-another': 'Choose another wallet',
       none: 'Close',
-    }[step.view.action]
+    }[problem.action]
     body = (
       <>
-        <p className="qt-add__body">{step.view.body}</p>
+        <p className="qt-add__body">{problem.body}</p>
         <Button variant="primary" size="l" block onClick={retry}>
           {label}
         </Button>

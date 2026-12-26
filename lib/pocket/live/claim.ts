@@ -28,15 +28,25 @@ import {
 } from '@/lib/addMoney/live/services'
 import { StepError } from '@/lib/addMoney/services'
 import { OPERATION_TTL_SECONDS } from '@/lib/tab-ui/operation-flow'
-import { readClaimable, tabContractCall } from '@/lib/tab-ui/tab-calls'
+import {
+  readClaimable,
+  readClaimableSince,
+  tabContractCall,
+} from '@/lib/tab-ui/tab-calls'
 import type { ClaimServices } from '../claim'
 
 type SiteConfig = ReturnType<LiveDeps['config']>
 
-/** The two reads only a claim needs, beside `LiveDeps`. */
+/** The reads only a claim needs, beside `LiveDeps`. */
 export type ClaimChain = {
   /** The contract's `claimable` for `owner`, in stroops. */
   claimable(owner: string, c: SiteConfig): Promise<string>
+  /** The same from the ledger `since` on; null when it is not read. */
+  claimableSince(
+    owner: string,
+    since: number,
+    c: SiteConfig
+  ): Promise<bigint | null>
   /** A confirmed transaction's return value, as the SDK reads it; null
    * when it has none. */
   returnValue(hash: string, c: SiteConfig): Promise<unknown>
@@ -60,6 +70,13 @@ export function liveClaimChain(): ClaimChain {
         tabContractId: c.tabContractId,
         networkPassphrase: c.passphrase,
         owner,
+      }),
+    claimableSince: (owner, since, c) =>
+      readClaimableSince(rpcServer(c), {
+        tabContractId: c.tabContractId,
+        networkPassphrase: c.passphrase,
+        owner,
+        since,
       }),
     async returnValue(hash, c) {
       const tx = await rpcServer(c).getTransaction(hash)
@@ -156,5 +173,11 @@ export function createLiveClaimServices(
         return null
       }
     },
+    earningsNow: (address, sent) =>
+      wallet.afterRequest(
+        sent,
+        (since, c) => chain.claimableSince(address, since, c),
+        (left) => left > BigInt(0)
+      ),
   }
 }

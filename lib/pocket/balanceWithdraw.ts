@@ -13,7 +13,9 @@
  */
 import { withdrawUnlock, type WithdrawUnlock } from '@/lib/payments/format'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import { OTHER_REQUEST_ENDING } from '@/lib/addMoney/words'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
+import { REQUEST_CANCELLED } from './askNetwork'
 import { withdrawAmount } from './withdrawAmount'
 import { feeShortWords, feeTooHighWords } from './withdrawalFee'
 
@@ -115,6 +117,54 @@ export const GETTING_READY = 'Getting the withdrawal ready.'
 export const STILL_GETTING_READY =
   'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
 
+/**
+ * A withdraw request that was refused, that timed out or that the reader
+ * did not approve says nothing of the withdrawal itself: another tab or
+ * device can have finished it. What the sheet says of the money comes from
+ * Stellar testnet (`withdrawalNow`), and until it answers, the sheet says
+ * that it is checking.
+ */
+export const CHECKING_WITHDRAWAL =
+  'Checking your withdrawal on Stellar testnet.'
+
+/** The same, once it takes long. */
+export const STILL_CHECKING_WITHDRAWAL =
+  'Still checking your withdrawal on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether it was paid. You can wait, or close this. If it was paid, the money is in your wallet.'
+
+/** Stellar testnet shows the withdrawal still waiting. */
+export const NOT_WITHDRAWN_YET =
+  'Stellar testnet shows the withdrawal still waiting, so nothing has been withdrawn yet.'
+
+/**
+ * What the sheet says once Stellar testnet has answered whether the
+ * withdrawal still waits (`waits`), after a request that ended without
+ * paying as far as this page saw. Only `expired` can have paid after all.
+ */
+export function withdrawOutcomeView(
+  end: 'failed' | 'expired',
+  waits: boolean
+): FailureView {
+  if (waits)
+    return {
+      body: `${end === 'failed' ? 'This did not go through.' : 'This timed out.'} ${NOT_WITHDRAWN_YET} You can try again.`,
+      action: 'try-again',
+    }
+  return {
+    body:
+      end === 'failed'
+        ? `${NOT_WAITING_ANY_MORE} ${OTHER_REQUEST_ENDING}`
+        : NOT_WAITING_ANY_MORE,
+    action: 'none',
+  }
+}
+
+/** After a request the reader did not approve, when Stellar testnet shows
+ * no withdrawal waiting any more. */
+export const CANCELLED_AND_NOT_WAITING: FailureView = {
+  body: `${REQUEST_CANCELLED} ${NOT_WAITING_ANY_MORE}`,
+  action: 'none',
+}
+
 /** Quilltip's payments are switched off, or not set up on this site. */
 export const WITHDRAW_PAUSED =
   'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later.'
@@ -151,8 +201,9 @@ export function withdrawRefusalWords(code: string): string {
  * What a stopped step says in the withdraw sheet, and what the reader can
  * do next. Declining in the wallet is the reader's choice (`null`: the
  * sheet returns to the review with one neutral line). A request that the
- * network refused or that ran out of time never says money moved. `ends`:
- * nothing of the reader's own is left, so the request only ends it.
+ * network refused speaks of itself only: `withdrawOutcomeView` says what
+ * became of the withdrawal. `ends`: nothing of the reader's own is left, so
+ * the request only ends it.
  */
 export function withdrawFailureView(
   failure: StepFailure,
@@ -172,7 +223,7 @@ export function withdrawFailureView(
       }
     case 'failed':
       return {
-        body: 'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',
+        body: `This did not go through. ${OTHER_REQUEST_ENDING}`,
         action: 'try-again',
       }
     case 'expired':
@@ -200,6 +251,9 @@ export type SentWithdrawal = {
   hash: string
   /** Unix seconds: the request's time bound. */
   maxTime: number
+  /** Milliseconds, ledger time minus device time when it was prepared: the
+   * time bound is the ledger's, and this device's clock can be off. */
+  ledgerOffset?: number
   /** It sends nothing to the wallet: it only ends the withdrawal (always
    * true for a start, which moves nothing). */
   nothingSent: boolean
@@ -266,6 +320,9 @@ function stored(storage: NoteStorage | null): SentWithdrawal | null {
           address: value.address,
           hash: value.hash,
           maxTime: value.maxTime,
+          ...(typeof value.ledgerOffset === 'number'
+            ? { ledgerOffset: value.ledgerOffset }
+            : {}),
           nothingSent: value.nothingSent === true,
           ...(typeof value.userId === 'string' ? { userId: value.userId } : {}),
           ...(typeof value.confirmedAt === 'number'
@@ -315,18 +372,20 @@ export function noteSentWithdrawal(
     address: note.address,
     hash: note.hash,
     maxTime: note.maxTime,
+    ...(note.ledgerOffset ? { ledgerOffset: note.ledgerOffset } : {}),
     nothingSent: note.nothingSent,
     ...(note.userId ? { userId: note.userId } : {}),
   })
 }
 
-/** When a note ends (ms): past its time bound and a minute a request can
- * no longer land; a start the network confirmed is held longer, for the
- * balance read (`CONFIRMED_START_MS`). */
+/** When a note ends (ms, this device's clock): past its time bound and a
+ * minute, by the ledger's time, a request can no longer land; a start the
+ * network confirmed is held longer, for the balance read
+ * (`CONFIRMED_START_MS`). */
 export const sentWithdrawalEnds = (note: SentWithdrawal) =>
   note.confirmedAt !== undefined
     ? note.confirmedAt + CONFIRMED_START_MS
-    : note.maxTime * 1000 + 60_000
+    : note.maxTime * 1000 + 60_000 - (note.ledgerOffset ?? 0)
 
 const expired = (note: SentWithdrawal, now: number) =>
   now > sentWithdrawalEnds(note)
@@ -428,6 +487,8 @@ export async function sendNotedWithdrawal(input: {
   userId?: string | null
   preparedHash: string | null
   maxTime: number
+  /** See `SentWithdrawal.ledgerOffset`. */
+  ledgerOffset?: number
   nothingSent: boolean
   submit: () => Promise<string>
   storage?: NoteStorage | null
@@ -440,6 +501,7 @@ export async function sendNotedWithdrawal(input: {
         address: input.address,
         hash,
         maxTime: input.maxTime,
+        ledgerOffset: input.ledgerOffset,
         nothingSent: input.nothingSent,
         ...(input.userId ? { userId: input.userId } : {}),
       },
@@ -464,28 +526,3 @@ export async function sendNotedWithdrawal(input: {
 /** How long a read after the network's confirmation may take (what a
  * withdrawal paid): past it, the step goes on without it. */
 export const AFTER_CONFIRM_READ_MS = 5_000
-
-/**
- * `read`'s answer, or `fallback` once `ms` pass or when it fails: a read
- * that hangs (an RPC call with no time bound of its own) never holds the
- * step that waits on it.
- */
-export function within<T>(
-  read: Promise<T>,
-  ms: number,
-  fallback: T
-): Promise<T> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), ms)
-    read.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      () => {
-        clearTimeout(timer)
-        resolve(fallback)
-      }
-    )
-  })
-}

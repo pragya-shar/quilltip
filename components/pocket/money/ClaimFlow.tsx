@@ -21,6 +21,7 @@ import type { FailureView } from '@/lib/addMoney/failures'
 import {
   StepError,
   type PreparedRequest,
+  type SentRequest,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -31,21 +32,26 @@ import {
   feeSpoken,
   networkName,
 } from '@/lib/addMoney/words'
+import { REQUEST_CANCELLED, askNetwork, within } from '@/lib/pocket/askNetwork'
 import {
   AFTER_CONFIRM_READ_MS,
+  CANCELLED_AND_PAID,
+  CHECKING_EARNINGS,
   PREPARE_MS,
   SERVER_WITHDRAWAL_ON,
+  STILL_CHECKING_EARNINGS,
   approveWhileOff,
   bounded,
   claimFailureView,
+  claimOutcomeView,
   clearSentClaim,
   collectedAt,
   collectedSince,
+  earningsReady,
   peekSentClaim,
   rememberCollected,
   sendNotedClaim,
   sentClaim,
-  within,
   type ClaimServices,
 } from '@/lib/pocket/claim'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
@@ -64,9 +70,6 @@ const SLOW_MS = 20_000
  * the line says nothing more is needed. */
 const LATE_MS = 20_000
 
-/** Said when the writer declines in the wallet: their choice, no error. */
-const NOTHING_WITHDRAWN = 'Nothing was withdrawn, and nothing was sent.'
-
 type Ready = {
   prepared: PreparedRequest
   preparedAt: number
@@ -75,6 +78,17 @@ type Ready = {
   /** Stroops the earnings read as available then; null when not known. */
   read: string | null
 }
+
+/** A claim that did not go through as far as this page saw, with what the
+ * server counted as paid to the wallet at its press; or one the writer did
+ * not approve, with its review. */
+type Ended =
+  | {
+      end: 'failed' | 'expired'
+      sent: SentRequest | undefined
+      before: string | null
+    }
+  | { end: 'cancelled'; review: Ready }
 
 type Step =
   | { at: 'checking' }
@@ -111,6 +125,9 @@ type Step =
   /** Confirmed, and the contract paid nothing: the earnings were already
    * collected (to this same wallet: a claim pays no one else). */
   | { at: 'already' }
+  /** Another tab can have collected the earnings: the contract is read
+   * before the sheet says anything of the money. */
+  | { at: 'outcome'; ended: Ended; slow: boolean }
   | { at: 'problem'; view: FailureView }
 
 /** Steps of a request that is not sent. */
@@ -169,7 +186,11 @@ export function ClaimFlow({
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
   const shown = who === 'here' ? step.at : who
-  const settle = useSettlingPresses<HTMLDivElement>(shown)
+  const settle = useSettlingPresses<HTMLDivElement>(
+    shown,
+    undefined,
+    who === 'here' && step.at === 'outcome' && step.ended.end !== 'cancelled'
+  )
   // The server's figures now, for the press: never a render's copy.
   const exact = earnings.status === 'ready' ? earnings.exact : null
   const collected = useRef<string | null>(null)
@@ -193,55 +214,77 @@ export function ClaimFlow({
     [services]
   )
 
-  const fail = useCallback((failure: StepFailure) => {
-    if (left.current) return
-    const view = claimFailureView(failure)
-    if (view) setStep({ at: 'problem', view })
-  }, [])
+  const fail = useCallback(
+    (
+      failure: StepFailure,
+      /** The claim it ended, once the wallet had approved it. */
+      claim?: { sent?: SentRequest; before: string | null }
+    ) => {
+      if (left.current) return
+      if (failure.kind === 'failed' || failure.kind === 'expired')
+        return setStep({
+          at: 'outcome',
+          ended: {
+            end: failure.kind,
+            sent: claim?.sent,
+            before: claim?.before ?? null,
+          },
+          slow: false,
+        })
+      const view = claimFailureView(failure)
+      if (view) setStep({ at: 'problem', view })
+    },
+    []
+  )
 
   const asFailure = (error: unknown, fallback: StepFailure): StepFailure =>
     error instanceof StepError ? error.failure : fallback
+
+  /** The network confirmed the claim being followed. */
+  const confirmed = useCallback(
+    async (hash: string, before: string | null) => {
+      // The contract holds nothing more for this claim, so nothing is left
+      // to follow. A sheet opened from here reads the contract again and
+      // finds it empty.
+      clearSentClaim(hash)
+      // What it paid, read from the transaction itself, within a short
+      // time: a read that hangs never holds the step.
+      const paid = await within(
+        services.paid(hash),
+        AFTER_CONFIRM_READ_MS,
+        null
+      )
+      if (left.current) return
+      if (paid === '0' || before === null) {
+        // Nothing paid, or nothing to read back against.
+        setStep(paid === '0' ? { at: 'already' } : { at: 'confirmed' })
+        return
+      }
+      setStep((s) =>
+        s.at === 'sending' ? { ...s, polled: 'SUCCESS', paid } : s
+      )
+    },
+    [services]
+  )
 
   /** Follows a sent claim to its answer: the network's, then the earnings
    * read back (the effect below). */
   const follow = useCallback(
     (hash: string, maxTime: number, before: string | null) => {
+      const claim = { sent: { hash, maxTime }, before }
       services
         .poll(hash, maxTime, new AbortController().signal)
-        .then(async (result) => {
-          if (result === 'SUCCESS') {
-            // Confirmed: the contract holds nothing more for this claim, so
-            // nothing is left to follow. A sheet opened from here reads
-            // the contract again and finds it empty.
-            clearSentClaim(hash)
-            // What it paid, read from the transaction itself, within a
-            // short time: a read that hangs never holds the step.
-            const paid = await within(
-              services.paid(hash),
-              AFTER_CONFIRM_READ_MS,
-              null
-            )
-            if (left.current) return
-            if (paid === '0' || before === null) {
-              // Nothing paid, or nothing to read back against.
-              setStep(paid === '0' ? { at: 'already' } : { at: 'confirmed' })
-              return
-            }
-            setStep((s) =>
-              s.at === 'sending' ? { ...s, polled: 'SUCCESS', paid } : s
-            )
-            return
-          }
-          // Refused or out of time: it can no longer pay.
-          clearSentClaim(hash)
-          fail(result === 'FAILED' ? { kind: 'failed' } : { kind: 'expired' })
+        .then((result) => {
+          if (result === 'SUCCESS') return confirmed(hash, before)
+          // Refused: it can no longer pay. One that ran out of time stays
+          // noted until the network has said so too: a reopened sheet
+          // follows the same claim.
+          if (result === 'FAILED') clearSentClaim(hash)
+          fail({ kind: result === 'FAILED' ? 'failed' : 'expired' }, claim)
         })
-        .catch(() => {
-          // Not known: the note stays, so Try again follows the same hash.
-          if (!left.current) fail({ kind: 'expired' })
-        })
+        .catch(() => fail({ kind: 'expired' }, claim))
     },
-    [services, fail]
+    [services, fail, confirmed]
   )
 
   // Checking: a claim this tab sent is followed, never sent again;
@@ -326,6 +369,71 @@ export function ClaimFlow({
     if (who === 'signed-out' && UNSENT.has(step.at)) again()
   }, [who, step.at, again])
 
+  // What became of the earnings, after a claim that did not pay them: asked
+  // until the network answers. A claim the writer did not approve goes back
+  // to its review soon, answer or not.
+  const ended = step.at === 'outcome' ? step.ended : null
+  useEffect(() => {
+    if (!ended) return
+    const read = available.current
+    if (ended.end === 'cancelled')
+      return askNetwork(
+        () => services.earningsNow(address),
+        true,
+        (left) =>
+          setStep(
+            left === BigInt(0)
+              ? { at: 'problem', view: CANCELLED_AND_PAID }
+              : typeof left === 'bigint'
+                ? {
+                    at: 'review',
+                    ...ended.review,
+                    // It pays what the contract holds, as just read: the
+                    // next press need not show it first.
+                    amount: left.toString(),
+                    read: read ?? ended.review.read,
+                    note: `${REQUEST_CANCELLED} ${earningsReady(left)}`,
+                  }
+                : { at: 'review', ...ended.review, note: REQUEST_CANCELLED }
+          )
+      )
+    const { end, sent, before } = ended
+    return askNetwork(
+      () => services.earningsNow(address, sent),
+      false,
+      (left) => {
+        if (typeof left === 'bigint') {
+          if (sent) clearSentClaim(sent.hash)
+          setStep({ at: 'problem', view: claimOutcomeView(end, left) })
+        } else if (sent) {
+          // Paid by this very claim: only its answer was lost here.
+          setStep({
+            at: 'sending',
+            amount: null,
+            hash: sent.hash,
+            before,
+            polled: null,
+            paid: null,
+            slow: false,
+            late: false,
+          })
+          void confirmed(sent.hash, before)
+        }
+      }
+    )
+  }, [ended, address, services, confirmed])
+
+  /** The writer did not approve the claim: it ends, and the sheet goes back
+   * to its review. */
+  const cancelled = useCallback((review: Ready) => {
+    attempt.current++
+    setStep({
+      at: 'outcome',
+      ended: { end: 'cancelled', review },
+      slow: false,
+    })
+  }, [])
+
   const sign = useCallback(
     (ready: Ready) => {
       if (!stillTheirs()) return
@@ -335,6 +443,9 @@ export function ClaimFlow({
         return
       }
       const n = ++attempt.current
+      const { payload, maxTime } = ready.prepared
+      const preparedHash = payload.kind === 'tx' ? payload.hash : null
+      let before: string | null = null
       setStep({ at: 'signing', ...ready })
       // Cancelled while the wallet was open, no longer known to be this
       // writer's, or Quilltip's own withdrawal came on meanwhile: dropped,
@@ -348,11 +459,7 @@ export function ClaimFlow({
       })
         .then(async (signed) => {
           if (!signed) return
-          const before = collected.current
-          const preparedHash =
-            ready.prepared.payload.kind === 'tx'
-              ? ready.prepared.payload.hash
-              : null
+          before = collected.current
           if (preparedHash && before !== null)
             rememberCollected(preparedHash, before)
           setStep({
@@ -368,7 +475,8 @@ export function ClaimFlow({
           const hash = await sendNotedClaim({
             address,
             preparedHash,
-            maxTime: ready.prepared.maxTime,
+            maxTime,
+            ledgerOffset: ready.prepared.ledgerOffset,
             submit: () => services.submit(signed, ready.prepared, isTheirs),
           })
           if (before !== null && hash !== preparedHash)
@@ -376,7 +484,7 @@ export function ClaimFlow({
           setStep((s) =>
             s.at === 'sending' ? { ...s, hash, polled: null } : s
           )
-          follow(hash, ready.prepared.maxTime, before)
+          follow(hash, maxTime, before)
         })
         .catch((error) => {
           if (!isCurrent(n)) return
@@ -385,12 +493,25 @@ export function ClaimFlow({
             kind: 'wallet-failed',
             message: 'Your wallet reported a problem.',
           })
-          if (failure.kind === 'cancelled')
-            setStep({ at: 'review', ...ready, note: NOTHING_WITHDRAWN })
-          else fail(failure)
+          if (failure.kind === 'cancelled') cancelled(ready)
+          else
+            fail(failure, {
+              ...(preparedHash && { sent: { hash: preparedHash, maxTime } }),
+              before,
+            })
         })
     },
-    [address, services, allowed, isTheirs, stillTheirs, again, fail, follow]
+    [
+      address,
+      services,
+      allowed,
+      isTheirs,
+      stillTheirs,
+      again,
+      cancelled,
+      fail,
+      follow,
+    ]
   )
 
   // Withdrawn: this claim confirmed by the network, and the server's paid
@@ -404,16 +525,17 @@ export function ClaimFlow({
     setStep({ at: 'done', paid: step.paid })
   }, [step, earnings])
 
-  const sendingSlow = step.at === 'sending' && step.slow
+  const slow = 'slow' in step && step.slow
   const confirmedAt = step.at === 'sending' ? (step.polled ?? null) : null
+  const timed = 'slow' in step && !confirmedAt
   useEffect(() => {
-    if (step.at !== 'sending' || confirmedAt || sendingSlow) return
+    if (!timed || slow) return
     const timer = setTimeout(
-      () => setStep((s) => (s.at === 'sending' ? { ...s, slow: true } : s)),
+      () => setStep((s) => ('slow' in s ? { ...s, slow: true } : s)),
       SLOW_MS
     )
     return () => clearTimeout(timer)
-  }, [step.at, confirmedAt, sendingSlow])
+  }, [step.at, timed, slow])
   useEffect(() => {
     if (confirmedAt !== 'SUCCESS') return
     const timer = setTimeout(
@@ -664,18 +786,15 @@ export function ClaimFlow({
         <Button
           variant="quiet"
           block
-          onClick={() => {
-            // This request ends; the sheet does not.
-            attempt.current++
-            setStep({
-              at: 'review',
+          // This request ends; the sheet does not.
+          onClick={() =>
+            cancelled({
               prepared: step.prepared,
               preparedAt: step.preparedAt,
               amount: step.amount,
               read: step.read,
-              note: NOTHING_WITHDRAWN,
             })
-          }}
+          }
         >
           Cancel
         </Button>
@@ -698,6 +817,23 @@ export function ClaimFlow({
         <Button variant="secondary" block onClick={close}>
           Close
         </Button>
+      </>
+    )
+  } else if (step.at === 'outcome') {
+    const { end } = step.ended
+    body = (
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner /> {end === 'cancelled' ? `${REQUEST_CANCELLED} ` : ''}
+          {slow ? STILL_CHECKING_EARNINGS : CHECKING_EARNINGS}
+        </p>
+        {/* None for a request the writer did not approve: its review is back
+            in a few seconds, and Withdraw would take the place of Close. */}
+        {end === 'cancelled' ? null : (
+          <Button variant="secondary" block onClick={close}>
+            Close
+          </Button>
+        )}
       </>
     )
   } else if (step.at === 'confirmed') {

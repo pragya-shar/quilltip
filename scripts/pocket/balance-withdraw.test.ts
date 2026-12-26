@@ -26,6 +26,7 @@ import {
   sentWithdrawal,
   withdrawAmount,
   withdrawFailureView,
+  withdrawOutcomeView,
   withdrawRefusalWords,
 } from '../../lib/pocket/balanceWithdraw'
 import { LEDGER_SECONDS } from '../../lib/payments/format'
@@ -238,14 +239,41 @@ describe('refusals and failures in the reader’s words', () => {
     expect(withdrawFailureView({ kind: 'cancelled' })).toBeNull()
   })
 
-  it('never says money moved when the network refused it or timed out', () => {
+  it('says of a refused request only that it sent no money: another tab can have finished the withdrawal', () => {
     expect(withdrawFailureView({ kind: 'failed' })).toEqual({
-      body: 'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',
+      body: 'This did not go through. This new request sent no money.',
       action: 'try-again',
     })
     expect(withdrawFailureView({ kind: 'expired' })?.body).toMatch(
       /^This timed out\. .*can take a while\. Check before you try again\.$/
     )
+  })
+
+  it('says that nothing was withdrawn only when Stellar testnet shows the withdrawal still waiting', () => {
+    for (const [end, start] of [
+      ['failed', 'This did not go through.'],
+      ['expired', 'This timed out.'],
+    ] as const) {
+      expect(withdrawOutcomeView(end, true), end).toEqual({
+        body: `${start} Stellar testnet shows the withdrawal still waiting, so nothing has been withdrawn yet. You can try again.`,
+        action: 'try-again',
+      })
+      expect(withdrawOutcomeView(end, false).body, end).not.toMatch(
+        /nothing (has been|was) withdrawn/i
+      )
+    }
+  })
+
+  it('once none waits, only a refused request is sure to have sent no money', () => {
+    expect(withdrawOutcomeView('failed', false)).toEqual({
+      body: `${NOT_WAITING_ANY_MORE} This new request sent no money.`,
+      action: 'none',
+    })
+    // A request that timed out here can be the one that paid.
+    expect(withdrawOutcomeView('expired', false)).toEqual({
+      body: NOT_WAITING_ANY_MORE,
+      action: 'none',
+    })
   })
 
   it('names the linked wallet when another account is connected', () => {
@@ -423,6 +451,25 @@ describe('a withdrawal this tab sent', () => {
     expect(sentWithdrawal(ADDRESS, NOW, blocked)?.hash).toBe('h5')
     clearSentWithdrawal('h5', blocked)
     expect(sentWithdrawal(ADDRESS, NOW, blocked)).toBeNull()
+  })
+
+  it('ends by the ledger’s clock, however far off this device’s is', () => {
+    for (const ledgerOffset of [-180_000, 120_000]) {
+      const storage = memoryStorage()
+      noteSentWithdrawal(
+        {
+          address: ADDRESS,
+          hash: 'h7',
+          maxTime,
+          ledgerOffset,
+          nothingSent: false,
+        },
+        storage
+      )
+      const ends = maxTime * 1000 + 60_000 - ledgerOffset
+      expect(peekSentWithdrawal(ADDRESS, ends, storage)?.hash).toBe('h7')
+      expect(sentWithdrawal(ADDRESS, ends + 1, storage)).toBeNull()
+    }
   })
 
   it('is read without being written when peeked, as during a render', () => {

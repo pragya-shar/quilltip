@@ -35,7 +35,9 @@
   }
   .qt-button__label {
     min-width: 0;
+    /* Cut at its end only: some systems' letters reach below the line. */
     overflow: hidden;
+    overflow: clip visible;
     text-overflow: ellipsis;
   }
 

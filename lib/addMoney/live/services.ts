@@ -73,6 +73,7 @@ import {
   type Operation,
   type PreparedRequest,
   type Reading,
+  type SentRequest,
   type WalletRow,
   addsMoney,
 } from '../services'
@@ -103,7 +104,7 @@ import {
   NOT_WAITING_ANY_MORE,
   withdrawRefusalWords,
 } from '@/lib/pocket/balanceWithdraw'
-import { within } from '@/lib/pocket/claim'
+import { within } from '@/lib/pocket/askNetwork'
 import {
   ALREADY_STARTED,
   startRefusal,
@@ -211,7 +212,7 @@ export type LiveDeps = {
   send(
     signedXdr: string,
     c: SiteConfig
-  ): Promise<{ status: string; hash?: string }>
+  ): Promise<{ status: string; hash?: string; latestLedger?: number }>
   poll(
     hash: string,
     maxTime: number,
@@ -221,6 +222,13 @@ export type LiveDeps = {
   /** The return value of a confirmed transaction, as a native value, or
    * null when it has none or is not confirmed. */
   returned(hash: string, c: SiteConfig): Promise<unknown>
+  /** Whether a transaction ran, and went through (`paid`), with its ledger;
+   * or, when the network has no such transaction, its newest ledger and
+   * when that closed (ms). */
+  lookUp(
+    hash: string,
+    c: SiteConfig
+  ): Promise<{ ran: boolean; paid: boolean; ledger: number; closedAt: number }>
   facts(address: string, c: SiteConfig): Promise<ChainFacts>
   /** What `address` holds to pay a network fee from; it never rejects. */
   walletFunds(address: string, c: SiteConfig): Promise<WalletRead>
@@ -328,7 +336,11 @@ export function liveDeps(): LiveDeps {
     async send(signedXdr, c) {
       const tx = TransactionBuilder.fromXDR(signedXdr, c.passphrase)
       const result = await rpcServer(c).sendTransaction(tx)
-      return { status: result.status, hash: result.hash }
+      return {
+        status: result.status,
+        hash: result.hash,
+        latestLedger: result.latestLedger,
+      }
     },
     poll(hash, maxTime, signal, c) {
       return pollTransaction({ server: rpcServer(c) }, hash, maxTime, signal)
@@ -337,6 +349,16 @@ export function liveDeps(): LiveDeps {
       const res = await rpcServer(c).getTransaction(hash)
       if (res.status !== rpc.Api.GetTransactionStatus.SUCCESS) return null
       return res.returnValue ? scValToNative(res.returnValue) : null
+    },
+    async lookUp(hash, c) {
+      const res = await rpcServer(c).getTransaction(hash)
+      const ran = res.status !== rpc.Api.GetTransactionStatus.NOT_FOUND
+      return {
+        ran,
+        paid: res.status === rpc.Api.GetTransactionStatus.SUCCESS,
+        ledger: ran ? res.ledger : res.latestLedger,
+        closedAt: Number(res.latestLedgerCloseTime) * 1000,
+      }
     },
     async facts(address, c) {
       const [funds, limits] = await Promise.all([
@@ -935,10 +957,26 @@ async function prepareOnServer(
   }
 }
 
+/**
+ * What the network shows now of what a request was to do, for a sheet whose
+ * request `sent` did not go through as far as the page saw, or was never
+ * sent. `read` answers from a ledger on (null: no answer), and `stillToDo`
+ * tells whether its answer leaves the request's work to be done.
+ *
+ * "Paid": that very request went through. An answer that leaves it to be
+ * done comes only once the request can no longer land. Null: not known yet.
+ * It never throws.
+ */
+export type AfterRequest = <T>(
+  sent: SentRequest | undefined,
+  read: (since: number, c: SiteConfig) => Promise<T | null>,
+  stillToDo: (now: T) => boolean
+) => Promise<T | 'paid' | null>
+
 export function createLiveServices(
   convex: ConvexReactClient,
   deps: LiveDeps = liveDeps()
-): AddMoneyServices {
+): AddMoneyServices & { afterRequest: AfterRequest } {
   const { wallet } = deps
   /** Names the balance with the key: ids start again for each one, and the
    * server refuses another wallet's. */
@@ -947,6 +985,9 @@ export function createLiveServices(
   /** Each approval's place in the reader's key setup, kept with the
    * signed call it returns (one scope per reader: `keyReservation.ts`). */
   const setups = new WeakMap<object, KeySetup>()
+  /** Requests of this page that the network did not take, so they cannot
+   * land, with the ledger it last answered at. */
+  const notTaken = new Map<string, number | undefined>()
   /** The last setup step of this page could not save its note or record:
    * a second failure in a row reads as a browser that cannot save. */
   let notNotedBefore = false
@@ -960,6 +1001,52 @@ export function createLiveServices(
     notNotedBefore = true
     return twice ? refusal('cannot-keep', 'no-storage') : refusal(answer)
   }
+  /** What the network has of a request of this page. `over`: this page's
+   * own send can no longer land, for the network refused it, ran it, or
+   * closed a ledger after its time bound. (After a refusal for the fee,
+   * another tab with the same transaction can still send it.) `since`: the
+   * ledger that refused it, or the newest one read. */
+  const ownRequest = async (sent: SentRequest, c: SiteConfig) => {
+    const { ran, paid, ledger, closedAt } = await deps.lookUp(sent.hash, c)
+    const refused = notTaken.has(sent.hash)
+    const since = (refused ? notTaken.get(sent.hash) : undefined) ?? ledger
+    if (refused) notTaken.set(sent.hash, since)
+    const over = refused || ran || closedAt > sent.maxTime * 1000
+    return { ran, paid, refused, over, since, ledger }
+  }
+  const afterRequest: AfterRequest = async (sent, read, stillToDo) => {
+    try {
+      const c = deps.config()
+      const own = sent ? await ownRequest(sent, c) : null
+      if (own?.paid) return 'paid'
+      // Read at or after the ledger that answered the request: a node that
+      // is behind still shows what another request has changed.
+      const since = own?.since ?? (await deps.clock(c)).sequence
+      let now = await read(since, c)
+      // The network refuses by a ledger that this node can have yet to
+      // read: "still to do" counts from the one after.
+      if (own?.refused && now !== null && stillToDo(now))
+        now = await read(since + 1, c)
+      if (now === null) return null
+      if (!stillToDo(now))
+        // Done meanwhile, and it can be this request that did it: two
+        // reviews built within one ledger are the same transaction.
+        return sent && (await deps.lookUp(sent.hash, c)).paid ? 'paid' : now
+      return !own || own.over ? now : null
+    } catch {
+      return null
+    }
+  }
+  /** Whether a withdrawal of this reader's balance waits. No account is no
+   * answer: a balance that can be withdrawn has one. */
+  const waitsSince =
+    (address: string) => async (since: number, c: SiteConfig) => {
+      const wait = await deps.withdrawalWait(address, since, c)
+      if (!wait.ok || !wait.account) return null
+      return wait.unlockLedger === null
+        ? ('none' as const)
+        : ('waiting' as const)
+    }
   /** Opens the reader's key setup for this request, or joins this page's
    * open one, or throws the refusal. */
   const openSetup = async (
@@ -1399,8 +1486,9 @@ export function createLiveServices(
         refused()
         throw new ReaderChanged()
       }
+      let answeredAt: number | undefined
       for (let attempt = 0; attempt < 6; attempt++) {
-        let result: { status: string; hash?: string }
+        let result: Awaited<ReturnType<LiveDeps['send']>>
         try {
           result = await deps.send(signedCall.signedXdr, c)
         } catch {
@@ -1410,13 +1498,16 @@ export function createLiveServices(
         if (result.status === 'PENDING' || result.status === 'DUPLICATE')
           return result.hash || hash
         if (result.status === 'ERROR') {
+          notTaken.set(hash, result.latestLedger)
           refused()
           throw new StepError({ kind: 'failed' })
         }
+        answeredAt = result.latestLedger
         const ledgerNow = deps.now() + (prepared.ledgerOffset ?? 0)
         if (ledgerNow + 2_000 > prepared.maxTime * 1000) break
         await deps.wait(2_000)
       }
+      notTaken.set(hash, answeredAt)
       refused()
       throw new StepError({ kind: 'expired' })
     },
@@ -1519,6 +1610,23 @@ export function createLiveServices(
         return null
       }
     },
+    withdrawalNow: (address, sent) =>
+      afterRequest(sent, waitsSince(address), (now) => now === 'waiting'),
+    withdrawalAfterStart: (address, sent) =>
+      afterRequest(sent, waitsSince(address), (now) => now === 'none'),
+    async requestNow(sent) {
+      try {
+        const own = await ownRequest(sent, deps.config())
+        if (own.paid) return 'paid'
+        // The network refuses by a ledger that this node can have yet to
+        // read: the one after shows whether the request was in already.
+        if (own.refused && !own.ran && own.ledger <= own.since) return null
+        return own.over ? 'over' : null
+      } catch {
+        return null
+      }
+    },
+    afterRequest,
     now: () => deps.now(),
   }
 }

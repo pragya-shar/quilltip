@@ -20,7 +20,7 @@ const SHEETS: (Sheet & { nothing: string })[] = [
     name: BALANCE_WITHDRAW_LABEL,
     search: 'connected&closing',
     confirm: 'Withdraw 4 XLM',
-    nothing: 'Nothing was withdrawn, and nothing was sent.',
+    nothing: 'This request was cancelled, so it was not sent.',
     async element(services, close) {
       const { createElement } = await import('react')
       const { BalanceWithdrawFlow } =
@@ -32,7 +32,7 @@ const SHEETS: (Sheet & { nothing: string })[] = [
     name: START_WITHDRAWAL_CONFIRM,
     search: 'connected',
     confirm: START_WITHDRAWAL_CONFIRM,
-    nothing: 'No withdrawal started, and nothing was sent.',
+    nothing: 'This request was cancelled, so it was not sent.',
     async element(services, close) {
       const { createElement } = await import('react')
       const { StartWithdrawalFlow } =

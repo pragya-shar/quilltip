@@ -191,6 +191,9 @@ async function show(over: Partial<ClaimServices> = {}) {
       log.sent.push(prepared.requestId)
       return emulated.submit(signed, prepared)
     },
+    async earningsNow(address, sent) {
+      return holds ? BigInt(holds) : emulated.earningsNow(address, sent)
+    },
     drop() {
       log.dropped++
     },
@@ -807,25 +810,35 @@ for (const [how, cancel] of [
   ['declined there', (decline: () => void) => decline()],
   ['cancelled in the sheet', () => button(/Cancel/)!.click()],
 ] as const)
-  it(`earnings that changed with the wallet open, then ${how}: Withdraw shows the new amount first`, async () => {
-    let decline = () => {}
-    await open({
-      approve({ requestId }) {
-        log.asked.push(requestId)
-        return new Promise((_, refuse) => {
-          decline = () => refuse(new StepError({ kind: 'cancelled' }))
-        })
-      },
+  for (const read of [true, false])
+    it(`earnings that changed with the wallet open, then ${how}: ${read ? 'the review shows the new amount, for one press' : 'with no answer from the contract, Withdraw shows the new amount first'}`, async () => {
+      let decline = () => {}
+      await open({
+        approve({ requestId }) {
+          log.asked.push(requestId)
+          return new Promise((_, refuse) => {
+            decline = () => refuse(new StepError({ kind: 'cancelled' }))
+          })
+        },
+        ...(read ? {} : { earningsNow: async () => null }),
+      })
+      await press()
+      await arrive('197000000')
+      await act(async () => cancel(decline))
+      await toReview()
+      expect(host.textContent).toContain(
+        `This request was cancelled, so it was not sent.${read ? ' Stellar testnet shows 19.7 XLM ready for you to withdraw.' : ''}`
+      )
+      await press()
+      if (read) {
+        await until(() => expect(log.asked).toEqual(['claim-1', 'claim-1']))
+        expect(log.prepared).toEqual([FIRST])
+        return
+      }
+      await until(() => expect(host.textContent).toContain('19.7 XLM'))
+      expect(log.prepared).toEqual([FIRST, FIRST])
+      expect(log.asked).toEqual(['claim-1'])
     })
-    await press()
-    await arrive('197000000')
-    await act(async () => cancel(decline))
-    expect(host.textContent).toContain('Nothing was withdrawn')
-    await press()
-    await until(() => expect(host.textContent).toContain('19.7 XLM'))
-    expect(log.prepared).toEqual([FIRST, FIRST])
-    expect(log.asked).toEqual(['claim-1'])
-  })
 
 it('earnings that changed while the contract was read: Withdraw reads it once more', async () => {
   await show()

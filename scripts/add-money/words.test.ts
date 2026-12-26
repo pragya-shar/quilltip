@@ -13,7 +13,7 @@ import {
   formatUntil,
   networkName,
   addedToast,
-  NOTHING_ADDED,
+  REQUEST_ADDED_NOTHING,
   NOTHING_SET_UP,
   QUICK_TIPS_NOT_ON,
   noWalletLine,
@@ -299,11 +299,19 @@ describe('wallet errors, from the existing mapping', () => {
     })
   })
 
-  it('says the balance is unchanged when the network did not confirm', () => {
-    expect(
-      failureView({ kind: 'failed' }, { balance: '≈ $0.40', verb: 'add' })?.body
-    ).toBe(
-      'This did not go through. Stellar testnet did not confirm it, and your balance is unchanged at ≈ $0.40.'
+  it('speaks of the refused request only: another tab can have added money', () => {
+    const refused = (balance: string | null) =>
+      failureView({ kind: 'failed' }, { balance, verb: 'add' })
+    expect(refused('≈ $0.40')).toEqual({
+      body: 'This did not go through, so it added no money. Your balance shows ≈ $0.40, and it can take a while to update.',
+      action: 'try-again',
+    })
+    // No balance is read: none is named.
+    expect(refused(null)?.body).toBe(
+      'This did not go through, so it added no money.'
+    )
+    expect(REQUEST_ADDED_NOTHING).toBe(
+      'This request was cancelled, so it added no money.'
     )
   })
 
@@ -386,16 +394,13 @@ describe('the toast when money added from a tip is in', () => {
 
 describe('words after a signature', () => {
   // "Nothing was sent" is kept for states where no transaction left the
-  // wallet (docs/design-system/payment-states.md). In this file only the
-  // two cancel sentences, said before anything is signed, may say it.
-  it('never say "nothing was sent", but for the two cancel sentences', async () => {
+  // wallet (docs/design-system/payment-states.md). In this file only one
+  // cancel sentence, said before anything is signed, may say it.
+  it('never say "nothing was sent", but for one cancel sentence', async () => {
     const { readFileSync } = await import('node:fs')
     const source = readFileSync('lib/addMoney/words.ts', 'utf8')
-    expect(NOTHING_ADDED).toMatch(/nothing was sent/i)
     expect(NOTHING_SET_UP).toMatch(/nothing was sent/i)
-    const rest = source
-      .replace(/export const NOTHING_ADDED =[^\n]*\n/, '')
-      .replace(/export const NOTHING_SET_UP =[^\n]*\n/, '')
+    const rest = source.replace(/export const NOTHING_SET_UP =[^\n]*\n/, '')
     expect(rest).not.toMatch(/nothing was sent/i)
     const states: Parameters<typeof addedToast>[1][] = [
       { quickTips: { until: 'U' }, ready: true, short: null },
