@@ -948,9 +948,9 @@ test.describe('a request that the network refuses as it is sent', () => {
     const words = (balance: string) =>
       `This did not go through, so it added no money. Your balance shows ${balance}, and it can take a while to update.`
     const said = content(page).locator('.qt-add__body')
-    await expect(said).toHaveText(words('≈ $1.02'))
+    await expect(said).toHaveText(words('≈ $1.01'))
     await page.evaluate(() => window.__chain.move(80_000_000, 'same'))
-    await expect(said).toHaveText(words('≈ $2.04'))
+    await expect(said).toHaveText(words('≈ $2.03'))
     await expect(
       content(page).getByRole('button', { name: 'Try again' })
     ).toBeVisible()
@@ -980,7 +980,7 @@ test.describe('a request that the network refuses as it is sent', () => {
           )
           await expect(content(page), where).toContainText(
             next === 'fail'
-              ? 'This did not go through, so it added no money. Your balance shows ≈ $1.02, and it can take a while to update.'
+              ? 'This did not go through, so it added no money. Your balance shows ≈ $1.01, and it can take a while to update.'
               : 'This request was cancelled, so it added no money.'
           )
           // Narrowed with the sheet open: at 195 the page's own bar covers

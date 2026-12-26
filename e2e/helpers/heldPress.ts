@@ -17,10 +17,11 @@ export async function pressAsItChanges(
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
   await change()
-  await expect(async () => {
+  // In small steps, so the press comes just after it arrived.
+  const end = Date.now() + 15_000
+  while (!(await arrived.count()) && Date.now() < end)
     await page.clock.runFor(10)
-    await expect(arrived).toBeAttached({ timeout: 100 })
-  }).toPass()
+  await expect(arrived).toBeAttached()
   if (test.info().project.use.hasTouch) await page.touchscreen.tap(x, y)
   else await page.mouse.click(x, y)
   // Long enough for whatever the press began to show.

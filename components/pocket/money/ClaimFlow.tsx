@@ -186,7 +186,11 @@ export function ClaimFlow({
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
   const shown = who === 'here' ? step.at : who
-  const settle = useSettlingPresses<HTMLDivElement>(shown)
+  const settle = useSettlingPresses<HTMLDivElement>(
+    shown,
+    undefined,
+    who === 'here' && step.at === 'outcome' && step.ended.end !== 'cancelled'
+  )
   // The server's figures now, for the press: never a render's copy.
   const exact = earnings.status === 'ready' ? earnings.exact : null
   const collected = useRef<string | null>(null)
@@ -472,6 +476,7 @@ export function ClaimFlow({
             address,
             preparedHash,
             maxTime,
+            ledgerOffset: ready.prepared.ledgerOffset,
             submit: () => services.submit(signed, ready.prepared, isTheirs),
           })
           if (before !== null && hash !== preparedHash)

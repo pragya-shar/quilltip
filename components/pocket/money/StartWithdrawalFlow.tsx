@@ -174,7 +174,8 @@ export function StartWithdrawalFlow({
   const settle = useSettlingPresses<HTMLDivElement>(
     step.at,
     undefined,
-    step.at === 'preparing' && step.slow
+    (step.at === 'preparing' && step.slow) ||
+      (step.at === 'outcome' && step.ended.end !== 'cancelled')
   )
   const gate = startWithdrawalState(reading)
   const address = reading?.address ?? null
@@ -415,6 +416,7 @@ export function StartWithdrawalFlow({
             userId,
             preparedHash,
             maxTime,
+            ledgerOffset: prepared.ledgerOffset,
             nothingSent: true,
             submit: () => submitFor(services, signed, prepared),
           })

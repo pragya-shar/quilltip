@@ -18,12 +18,14 @@ import { ALREADY_STARTED, NONE_UNDER_WAY } from '@/lib/pocket/startWithdrawal'
 import type { AddMoneyServices, WithdrawalNow } from '@/lib/addMoney/services'
 import {
   act,
+  again,
   button,
   log,
   open,
   press,
   read,
   run,
+  tap,
   until,
   type Sheet,
 } from './one-reader'
@@ -107,7 +109,10 @@ type End = (typeof ENDS)[number]
 const ends = (
   end: End,
   hash: string,
-  before: () => void = () => {}
+  before: () => void = () => {},
+  /** The ledger's clock beside this device's, in ms, and the seconds the
+   * ledger gives the request from now. */
+  [ledgerOffset, lasts]: readonly [number, number] = [0, 300]
 ): Partial<AddMoneyServices> => ({
   async prepare(op, address) {
     const { emulatedServices } =
@@ -117,6 +122,8 @@ const ends = (
     return {
       ...prepared,
       requestId: `request ${log.prepared.length}`,
+      maxTime: Math.floor((Date.now() + ledgerOffset) / 1000) + lasts,
+      ledgerOffset,
       payload: { kind: 'tx', xdr: 'UNSIGNED', hash },
     }
   },
@@ -215,6 +222,66 @@ for (const s of SHEETS) {
         expect(log.asked).toEqual(['request 1'])
       })
     }
+
+    it('a press meant for Close, as it ends at Try again, does nothing', async () => {
+      await open(sheet, () => ({
+        ...ends('FAILED', hash),
+        [asks]: answers(null, s.still).ask,
+      }))
+      await press(sheet.confirm)
+      await until(() => expect(button('Close')).toBeDefined())
+      expect(said()).toContain(CHECKING_WITHDRAWAL)
+      await until(() => expect(button('Try again')).toBeDefined())
+      await tap(button('Try again')!)
+      await run(100)
+      expect(said()).toContain(s.stillSaid)
+      expect(log.prepared).toHaveLength(1)
+      // A press a moment later is meant for it.
+      await run(1_000)
+      await tap(button('Try again')!)
+      await until(() => expect(button(sheet.confirm)).toBeDefined())
+      expect(log.prepared).toHaveLength(2)
+    })
+
+    // The second: a clock three minutes fast is past the request's time
+    // while the network can still take it for two minutes.
+    for (const [clock, offset, passes] of [
+      ['on time', 0, 0],
+      ['three minutes fast', -180_000, 190_000],
+    ] as const)
+      it(`timed out on a device whose clock is ${clock}, closed while it can still land: the sheet opened again follows the same request`, async () => {
+        const followed: string[] = []
+        let now: WithdrawalNow = null
+        await open(sheet, () => ({
+          ...ends('TIMEOUT', hash, undefined, [offset, 300]),
+          async poll(hash) {
+            followed.push(hash)
+            return 'TIMEOUT'
+          },
+          [asks]: async () => now,
+        }))
+        await press(sheet.confirm)
+        await until(() => expect(said()).toContain(CHECKING_WITHDRAWAL))
+        const real = Date.now
+        vi.spyOn(Date, 'now').mockImplementation(() => real() + passes)
+        try {
+          await again()
+          await until(() => expect(followed).toEqual([hash, hash]))
+          await until(() => expect(said()).toContain(CHECKING_WITHDRAWAL))
+          expect(button(sheet.confirm)).toBeUndefined()
+          now = s.still
+          await until(() => expect(said()).toContain(s.stillSaid))
+          expect(log.prepared).toHaveLength(1)
+          expect(log.asked).toEqual(['request 1'])
+          // It can no longer land: now a new one is made.
+          await press('Try again')
+          await until(() => expect(button(sheet.confirm)).toBeDefined())
+          expect(log.prepared).toHaveLength(2)
+          expect(followed).toHaveLength(2)
+        } finally {
+          vi.mocked(Date.now).mockRestore()
+        }
+      })
 
     it('another reader while it is checking: the first answer says nothing, not in their own check either', async () => {
       const answer: ((now: WithdrawalNow) => void)[] = []

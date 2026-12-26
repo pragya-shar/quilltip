@@ -453,6 +453,25 @@ describe('a withdrawal this tab sent', () => {
     expect(sentWithdrawal(ADDRESS, NOW, blocked)).toBeNull()
   })
 
+  it('ends by the ledger’s clock, however far off this device’s is', () => {
+    for (const ledgerOffset of [-180_000, 120_000]) {
+      const storage = memoryStorage()
+      noteSentWithdrawal(
+        {
+          address: ADDRESS,
+          hash: 'h7',
+          maxTime,
+          ledgerOffset,
+          nothingSent: false,
+        },
+        storage
+      )
+      const ends = maxTime * 1000 + 60_000 - ledgerOffset
+      expect(peekSentWithdrawal(ADDRESS, ends, storage)?.hash).toBe('h7')
+      expect(sentWithdrawal(ADDRESS, ends + 1, storage)).toBeNull()
+    }
+  })
+
   it('is read without being written when peeked, as during a render', () => {
     const storage = memoryStorage()
     noteSentWithdrawal(

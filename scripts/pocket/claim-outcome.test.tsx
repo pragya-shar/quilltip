@@ -91,8 +91,9 @@ function answers(...now: Now[]) {
   }
 }
 
-/** The sheet, opened. */
-async function show(over: Partial<ClaimServices> = {}) {
+/** The sheet, opened. `ledgerOffset`: the ledger's clock beside this
+ * device's, in ms. */
+async function show(over: Partial<ClaimServices> = {}, ledgerOffset = 0) {
   const emulated = claimFixture({
     address: WRITER,
     amount: '39000000',
@@ -101,6 +102,12 @@ async function show(over: Partial<ClaimServices> = {}) {
   })
   const services: ClaimServices = {
     ...emulated,
+    async prepareClaim(owner) {
+      const { amount, prepared } = await emulated.prepareClaim(owner)
+      if (!prepared) return { amount, prepared }
+      const maxTime = prepared.maxTime + ledgerOffset / 1000
+      return { amount, prepared: { ...prepared, maxTime, ledgerOffset } }
+    },
     approve(prepared, address) {
       log.asked++
       return emulated.approve(prepared, address)
@@ -134,8 +141,8 @@ async function show(over: Partial<ClaimServices> = {}) {
 }
 
 /** The sheet at its review, and Withdraw pressed. */
-async function withdraw(over: Partial<ClaimServices> = {}) {
-  await show(over)
+async function withdraw(over: Partial<ClaimServices> = {}, ledgerOffset = 0) {
+  await show(over, ledgerOffset)
   await until(() => expect(button('Withdraw')).toBeDefined())
   await press('Withdraw')
 }
@@ -222,28 +229,68 @@ describe('a claim that did not pay', () => {
     })
   }
 
-  it('timed out, closed while it is checking: the sheet opened again follows the same claim', async () => {
+  // The second: a clock three minutes fast is past the claim's time while
+  // the network can still take it for two minutes.
+  for (const [clock, ledgerOffset, passes] of [
+    ['on time', 0, 0],
+    ['three minutes fast', -180_000, 190_000],
+  ] as const)
+    it(`timed out on a device whose clock is ${clock}, closed while it is checking: the sheet opened again follows the same claim`, async () => {
+      await withdraw(
+        {
+          poll: async () => 'TIMEOUT',
+          earningsNow: answers(null).earningsNow,
+        },
+        ledgerOffset
+      )
+      await until(() => expect(said()).toContain(CHECKING_EARNINGS))
+      await press('Close')
+      expect(log.closed).toBe(1)
+      const { hash } = JSON.parse(note()!)
+      leave()
+      const real = Date.now
+      vi.spyOn(Date, 'now').mockImplementation(() => real() + passes)
+      try {
+        const followed: string[] = []
+        await show({
+          async poll(hash) {
+            followed.push(hash)
+            return 'TIMEOUT'
+          },
+          earningsNow: answers(HELD).earningsNow,
+        })
+        await until(() => expect(said()).toContain(STILL_THERE))
+        expect(followed).toEqual([hash])
+        expect(log).toMatchObject({ asked: 1, sent: 1 })
+        expect(note()).toBeNull()
+      } finally {
+        vi.mocked(Date.now).mockRestore()
+      }
+    })
+
+  it('a press meant for Close, as it ends at Try again, does nothing', async () => {
+    const tap = () =>
+      act(async () => {
+        button('Try again')!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 1 })
+        )
+      })
     await withdraw({
-      poll: async () => 'TIMEOUT',
-      earningsNow: answers(null).earningsNow,
+      poll: async () => 'FAILED',
+      earningsNow: answers(null, HELD).earningsNow,
     })
-    await until(() => expect(said()).toContain(CHECKING_EARNINGS))
-    await press('Close')
-    expect(log.closed).toBe(1)
-    const { hash } = JSON.parse(note()!)
-    leave()
-    const followed: string[] = []
-    await show({
-      async poll(hash) {
-        followed.push(hash)
-        return 'TIMEOUT'
-      },
-      earningsNow: answers(HELD).earningsNow,
-    })
-    await until(() => expect(said()).toContain(STILL_THERE))
-    expect(followed).toEqual([hash])
-    expect(log).toMatchObject({ asked: 1, sent: 1 })
-    expect(note()).toBeNull()
+    await until(() => expect(button('Close')).toBeDefined())
+    expect(said()).toContain(CHECKING_EARNINGS)
+    await until(() => expect(button('Try again')).toBeDefined())
+    await tap()
+    await run(100)
+    expect(said()).toContain(STILL_THERE)
+    // The fixture took the claim: the contract holds the earnings again.
+    window.__claim.left = String(HELD)
+    // A press a moment later is meant for it.
+    await run(1_000)
+    await tap()
+    await until(() => expect(button('Withdraw')).toBeDefined())
   })
 
   it('closed before the contract answers: it asks no more', async () => {

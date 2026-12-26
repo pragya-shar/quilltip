@@ -4219,6 +4219,89 @@ for (const { sheet: which, url, label, confirm } of [
     })
   })
 
+// Checking ends by itself, and its Close gives way to Try again.
+for (const { name, url, opens, confirm } of [
+  {
+    name: 'a withdrawal',
+    url: '/pocket?scenario=closing-ready&closing&balance=20&connected',
+    opens: 'Withdraw to your wallet',
+    confirm: 'Withdraw 20 XLM',
+  },
+  {
+    name: 'a start',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+  },
+  {
+    name: 'a withdrawal of earnings',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    confirm: 'Withdraw',
+  },
+])
+  test(`${name} that is being checked: a press meant for Close as the answer arrives tries nothing again`, async ({
+    page,
+  }) => {
+    test.skip(
+      !['chromium-390', 'webkit-390'].includes(test.info().project.name),
+      'sizes set here'
+    )
+    test.setTimeout(90_000)
+    await page.clock.install()
+    const content = page.getByRole('dialog').last().locator('.qt-add__content')
+    const again = content.getByRole('button', { name: 'Try again' })
+    const asks = content.getByRole('button', { name: confirm })
+    /** The network's next word on it, held back or given. */
+    const unread = (page: Page, yes: boolean, fail = false) =>
+      page.evaluate(
+        ([earnings, yes, fail]) => {
+          const claim = earnings
+            ? (window as unknown as { __claim: Record<string, unknown> })
+                .__claim
+            : null
+          if (claim) claim.leftUnread = yes
+          else window.__chain.waitsUnanswered = yes
+          if (fail)
+            (claim ?? (window.__wallet as { next: string })).next = 'fail'
+        },
+        [opens === EARNINGS_WITHDRAW_LABEL, yes, fail] as const
+      )
+    for (const [width, height, text] of [
+      [390, 844, 100],
+      [360, 640, 100],
+      [320, 568, 100],
+      [320, 568, 200],
+    ] as const) {
+      const where = `${width} by ${height} at ${text}% text`
+      await page.setViewportSize({ width, height })
+      await page.goto(url)
+      await page.evaluate((text) => {
+        document.documentElement.style.fontSize = `${text}%`
+      }, text)
+      await press(
+        page.locator('.qt-pocket:visible').getByRole('button', { name: opens })
+      )
+      await expect(asks, where).toBeVisible()
+      await unread(page, true, true)
+      await settledPress(asks)
+      await expect(content.getByRole('status'), where).toHaveText(
+        /^\s*Checking your/
+      )
+      await settled(page)
+      await pressAsItChanges(
+        page,
+        content.getByRole('button', { name: 'Close' }),
+        () => unread(page, false),
+        again
+      )
+      await expect(again, where).toBeVisible()
+    }
+    // It works as any other after that.
+    await settledPress(again)
+    await expect(asks).toBeVisible()
+  })
+
 // The long sentences of a withdrawal that stopped or waits, where they are
 // longest on the screen: a small phone, text at 200%, and Safari's Page Zoom
 // at 200% on an iPhone SE. Each word can be read whole, and the button under

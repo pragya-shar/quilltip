@@ -187,7 +187,8 @@ export function BalanceWithdrawFlow({
   const settle = useSettlingPresses<HTMLDivElement>(
     step.at,
     inPlace ? SELF_CLOSE_HOLD_MS : undefined,
-    step.at === 'preparing' && step.slow
+    (step.at === 'preparing' && step.slow) ||
+      (step.at === 'outcome' && step.end !== 'cancelled')
   )
   const gate = balanceWithdrawState(reading, services.now())
   const gateNow = useRef(gate)
@@ -315,11 +316,13 @@ export function BalanceWithdrawFlow({
         .poll(hash, maxTime, new AbortController().signal)
         .then((result) => {
           if (result === 'SUCCESS') return confirmed(hash)
-          // Refused or out of time. When the balance is not closing any
-          // more (a deposit cancelled it, or another withdrawal finished
+          // Refused: it can no longer land. When the balance is not closing
+          // any more (a deposit cancelled it, or another withdrawal finished
           // it), the balance read says which; until then the network is
-          // asked.
-          clearSentWithdrawal(hash)
+          // asked. One that ran out of time by this device's clock stays
+          // noted until the network has said so too: a reopened sheet
+          // follows the same request.
+          if (result === 'FAILED') clearSentWithdrawal(hash)
           fail({ kind: result === 'FAILED' ? 'failed' : 'expired' }, request)
         })
         .catch(() => fail({ kind: 'expired' }, request))
@@ -442,6 +445,7 @@ export function BalanceWithdrawFlow({
             address,
             preparedHash,
             maxTime,
+            ledgerOffset: prepared.ledgerOffset,
             nothingSent,
             submit: () => submitFor(services, signed, prepared),
           })

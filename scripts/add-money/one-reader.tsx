@@ -123,6 +123,13 @@ export const button = (name: string | RegExp) =>
   })
 /** As a keyboard does: a click with no pointer is never held. */
 export const click = (target: HTMLElement) => act(async () => target.click())
+/** As a finger or a mouse does: held where the sheet holds presses. */
+export const tap = (target: HTMLElement) =>
+  act(async () => {
+    target.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+    )
+  })
 export const press = async (name: string | RegExp) => {
   await until(() => expect(button(name), host.textContent!).toBeDefined())
   await click(button(name)!)
@@ -459,6 +466,7 @@ export function oneReaderCases(sheet: Sheet) {
         await open(sheet, () => ({
           poll: async () => 'FAILED' as const,
           withdrawalNow: async () => 'waiting' as const,
+          withdrawalAfterStart: async () => 'none' as const,
         }))
         await press(sheet.confirm)
         await until(() => expect(button('Try again')).toBeDefined())
@@ -486,12 +494,17 @@ export function oneReaderCases(sheet: Sheet) {
     })
 
     it('sent, no answer until its time ran out, opened again, then signed out: no word of what was sent', async () => {
-      await open(sheet, () => ({ poll: async () => 'TIMEOUT' as const }))
+      await open(sheet, () => ({
+        poll: async () => 'TIMEOUT' as const,
+        // It can still land, as far as the network says.
+        withdrawalNow: async () => null,
+        withdrawalAfterStart: async () => null,
+      }))
       await press(sheet.confirm)
       await until(() => expect(log.sent).toEqual(['request 1']))
       await run(50)
       await again()
-      // Its review, or the set-up that is still not known to have ended.
+      // Its review, or what is still not known to have ended.
       await run(500)
       await signOut()
       expect(log.sent).toEqual(['request 1'])

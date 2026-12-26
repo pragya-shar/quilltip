@@ -98,6 +98,9 @@ export type SentClaim = {
   hash: string
   /** Unix seconds: the request's time bound. */
   maxTime: number
+  /** Milliseconds, ledger time minus device time when it was prepared: the
+   * time bound is the ledger's, and this device's clock can be off. */
+  ledgerOffset?: number
 }
 
 export type NoteStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -160,6 +163,9 @@ function stored(storage: NoteStorage | null): SentClaim | null {
           address: value.address,
           hash: value.hash,
           maxTime: value.maxTime,
+          ...(typeof value.ledgerOffset === 'number'
+            ? { ledgerOffset: value.ledgerOffset }
+            : {}),
         }
       : null
   } catch {
@@ -187,12 +193,14 @@ export function noteSentClaim(
     address: note.address,
     hash: note.hash,
     maxTime: note.maxTime,
+    ...(note.ledgerOffset ? { ledgerOffset: note.ledgerOffset } : {}),
   })
 }
 
-/** Past its time bound and a minute, a request can no longer land. */
+/** Past its time bound and a minute, by the ledger's time, a request can no
+ * longer land. */
 const expired = (note: SentClaim, now: number) =>
-  now > note.maxTime * 1000 + 60_000
+  now > note.maxTime * 1000 + 60_000 - (note.ledgerOffset ?? 0)
 
 /**
  * The note for `address`, while its time bound (and a minute) lasts.
@@ -244,15 +252,15 @@ export async function sendNotedClaim(input: {
   address: string
   preparedHash: string | null
   maxTime: number
+  /** See `SentClaim.ledgerOffset`. */
+  ledgerOffset?: number
   submit: () => Promise<string>
   storage?: NoteStorage | null
 }): Promise<string> {
   const storage = input.storage === undefined ? sessionNotes() : input.storage
+  const { address, maxTime, ledgerOffset } = input
   const note = (hash: string) =>
-    noteSentClaim(
-      { address: input.address, hash, maxTime: input.maxTime },
-      storage
-    )
+    noteSentClaim({ address, hash, maxTime, ledgerOffset }, storage)
   const noted = input.preparedHash
   if (noted) note(noted)
   let hash: string

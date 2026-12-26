@@ -883,7 +883,7 @@ export const emulatedServices: AddMoneyServices = {
         paidBy: 'wallet',
       },
       maxTime: Math.floor(now() / 1000) + 300,
-      payload: { kind: 'tx', xdr: kind, hash: `hash-${kind}` },
+      payload: { kind: 'tx', xdr: kind, hash: `tx-${kind}` },
     } satisfies PreparedRequest
   },
   async warm() {},

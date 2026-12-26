@@ -324,6 +324,19 @@ describe('the note of a sent claim', () => {
     expect(storage.map.has(SENT_CLAIM_KEY)).toBe(false)
   })
 
+  it('lapses by the ledger’s clock, however far off this device’s is', () => {
+    for (const ledgerOffset of [-180_000, 120_000]) {
+      const storage = memory()
+      noteSentClaim(
+        { address: WRITER, hash: 'h1', maxTime: MAX_TIME, ledgerOffset },
+        storage
+      )
+      const ends = MAX_TIME * 1000 + 60_000 - ledgerOffset
+      expect(peekSentClaim(WRITER, ends, storage)?.hash).toBe('h1')
+      expect(sentClaim(WRITER, ends + 1, storage)).toBeNull()
+    }
+  })
+
   it('clears only its own hash', () => {
     const storage = memory()
     noteSentClaim({ address: WRITER, hash: 'h1', maxTime: MAX_TIME }, storage)
