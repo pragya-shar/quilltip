@@ -33,4 +33,10 @@ export const sheets: SheetDeclarations = {
       )
     },
   },
+  // The reader's saved first tip (shell/savedTip.ts), from the tip bar and
+  // the balance.
+  'saved-tip': {
+    title: 'Saved, not sent',
+    load: () => import('@/components/newcomer/sheets/SavedTip'),
+  },
 }

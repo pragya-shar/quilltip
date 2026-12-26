@@ -418,6 +418,30 @@ test('a new phone with the practice money spent: one press opens the passkey and
   expect(await accepted(page)).toBe(1)
 })
 
+test('a line chosen with the practice money spent: the way to more stays, and a tip button comes only after its press', async ({
+  page,
+}) => {
+  await open(page, `${SPENT}&new-key&refill=ok`)
+  const get = dockButton(page, GET)
+  await expect(get).toBeVisible()
+  await recordBar(page)
+  await tapLine(page, 'person next to')
+  await expect
+    .poll(async () => (await barDrawn(page)).at(-1))
+    .toBe(`${GET} | idle | line`)
+  await tap(page, get)
+  await expect(dockButton(page, 'Tip this line $1')).toBeVisible()
+  const drawn = await barDrawn(page)
+  expect(drawn.slice(0, 3)).toEqual([
+    `${GET} | idle | no line`,
+    `${GET} | idle | line`,
+    `${GET} | busy | line`,
+  ])
+  expect(drawn.filter((state) => state.startsWith('Tip'))).toEqual([
+    'Tip this line $1 | idle | line',
+  ])
+})
+
 test('a closed passkey prompt leaves the same button for the same line, with the focus, and says nothing', async ({
   page,
 }) => {

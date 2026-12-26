@@ -14,7 +14,9 @@ import { Button } from '@/system/components/Button'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
+import { SAVED_TIP_DAYS, savedWords } from '@/shell/savedTipWords'
 import type { TipIntent, View } from '../flow'
+import type { Offer } from '../services'
 import { pageFlow } from '../pageFlow'
 import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
@@ -194,7 +196,11 @@ export default function FirstTipBody({
   }
 
   const tip = short(intent.amount)
-  const offer = flow.offer()
+  const offer: (Partial<Offer> & Pick<Offer, 'mode' | 'gift'>) | null =
+    flow.offer()
+  // The network costs too much for a first gift now: this press saves the
+  // tip, and every word before it says so.
+  const saves = offer?.mode === 'save'
   const gift = offer ? short(offer.gift) : null
 
   const toSignIn = (mode: 'sign-in' | 'create') => {
@@ -279,7 +285,7 @@ export default function FirstTipBody({
   )
   const wallet = (
     <button type="button" className="qt-newcomer__link" onClick={toWallet}>
-      {words.wallet}
+      {saves ? savedWords.wallet : words.wallet}
     </button>
   )
 
@@ -313,8 +319,13 @@ export default function FirstTipBody({
       // The tip under way, named; never this press.
       const first = flow.intent() ?? intent
       const firstTip = short(first.amount)
-      const stillSending =
-        first.passage && pressed?.articleId === first.articleId
+      const stillSending = saves
+        ? savedWords.stillSaving({
+            amount: firstTip,
+            writer: first.writer,
+            title: flow.intentTitle(),
+          })
+        : first.passage && pressed?.articleId === first.articleId
           ? words.stillSendingLine(firstTip)
           : words.stillSendingElsewhere(
               firstTip,
@@ -565,6 +576,95 @@ export default function FirstTipBody({
       )
 
     case 'refused': {
+      // Asked to be saved, and it was not, or that is not known.
+      const saveRefused = view.reason in savedWords.refused
+      if (!elsewhere && (saves || saveRefused)) {
+        // The network is cheap again: the same tip, in the usual way.
+        const cheaper = view.reason === 'save-closed' && offer?.mode === 'grant'
+        const unknown = view.reason === 'network'
+        const confirms =
+          view.reason === 'sign-in-again' && flow.canSignInAgain()
+        if (saveRefused || unknown || confirms || view.reason === 'price')
+          return (
+            <div className="qt-newcomer" data-view="refused">
+              <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+                {unknown
+                  ? savedWords.unknownTitle
+                  : confirms
+                    ? savedWords.confirmTitle
+                    : savedWords.notSavedTitle}
+              </h3>
+              <p className="qt-newcomer__notice">
+                {unknown
+                  ? savedWords.unknown
+                  : confirms
+                    ? savedWords.confirm
+                    : cheaper
+                      ? savedWords.cheaper
+                      : words.refused[view.reason]}
+              </p>
+              <div className="qt-newcomer__actions">
+                {unknown || confirms || cheaper ? (
+                  <Button
+                    variant="primary"
+                    size="l"
+                    block
+                    icon={confirms ? FingerprintIcon : undefined}
+                    onClick={flow.retry}
+                  >
+                    {confirms
+                      ? words.confirmPasskey
+                      : cheaper && gift
+                        ? words.getGift(gift, tip)
+                        : words.tryAgain}
+                  </Button>
+                ) : null}
+                <Button
+                  variant={unknown || confirms || cheaper ? 'quiet' : 'primary'}
+                  size="l"
+                  block
+                  onClick={close}
+                >
+                  {words.keepReading}
+                </Button>
+              </div>
+            </div>
+          )
+      }
+      // Too expensive by the time it was asked for: the same tip can be
+      // saved, from the account that is there now.
+      if (
+        saves &&
+        gift &&
+        !elsewhere &&
+        (view.reason === 'fee' || view.reason === 'account-fee')
+      ) {
+        const notice = savedWords.noticeNow(
+          tip,
+          gift,
+          offer.days ?? SAVED_TIP_DAYS
+        )
+        return (
+          <div className="qt-newcomer" data-view="refused">
+            <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+              {words.notSentTitle}
+            </h3>
+            <p className="qt-newcomer__notice">
+              {notice[0]}
+              <strong>{notice[1]}</strong>
+              {notice[2]}
+            </p>
+            <div className="qt-newcomer__actions">
+              <Button variant="primary" size="l" block onClick={flow.retry}>
+                {savedWords.save(tip)}
+              </Button>
+              <Button variant="quiet" size="l" block onClick={close}>
+                {words.notNow}
+              </Button>
+            </div>
+          </div>
+        )
+      }
       // On this article only (from another, the way back replaces Try
       // again). The account's deploy failed: one Try again (the server deploys it
       // once more), then only Keep reading.
@@ -822,7 +922,9 @@ export default function FirstTipBody({
       // the limit, with the way back to the amount.
       const limit = flow.firstTipLimit()
       const over = Boolean(limit && intent.amount.cents > limit.cents)
-      const overWords = limit ? words.overLimit(short(limit)) : ''
+      const overWords = limit
+        ? (saves ? savedWords : words).overLimit(short(limit))
+        : ''
       // A signed-in start's primary names the gift ("Get $5 and tip $1"):
       // while its offer is first asked for, a placeholder of its size,
       // never a passkey's words, and nothing to press (no press is held
@@ -838,11 +940,15 @@ export default function FirstTipBody({
       const notice =
         !offer || !gift
           ? null
-          : over
-            ? (asGift ? words.noticeReadyOver : words.noticeOver)(gift)
-            : intent.amount.cents === offer.gift.cents
-              ? (asGift ? words.noticeReadyAll : words.noticeAll)(gift)
-              : (asGift ? words.noticeReady : words.notice)(gift, tip)
+          : saves
+            ? over
+              ? savedWords.noticeOver
+              : savedWords.notice(tip, gift, offer.days ?? SAVED_TIP_DAYS)
+            : over
+              ? (asGift ? words.noticeReadyOver : words.noticeOver)(gift)
+              : intent.amount.cents === offer.gift.cents
+                ? (asGift ? words.noticeReadyAll : words.noticeAll)(gift)
+                : (asGift ? words.noticeReady : words.notice)(gift, tip)
       return (
         <div className="qt-newcomer" data-view={view.name}>
           {to}
@@ -886,33 +992,35 @@ export default function FirstTipBody({
                   ? words.busy.requests
                   : note === 'busy-shared'
                     ? words.busy.shared
-                    : note
-                      ? words[
-                          note === 'cancelled'
-                            ? 'cancelled'
-                            : note === 'failed'
-                              ? 'createFailed'
-                              : note === 'exists'
-                                ? 'exists'
-                                : note === 'not-started'
-                                  ? 'notStarted'
-                                  : note === 'page-retired'
-                                    ? 'pageRetired'
-                                    : note === 'signed-in'
-                                      ? 'signedIn'
-                                      : note === 'tap-again'
-                                        ? 'tapAgain'
-                                        : note === 'lost'
-                                          ? 'lost'
-                                          : note === 'timed-out'
-                                            ? 'timedOut'
-                                            : 'offline'
-                        ]
-                      : slow === 'device'
-                        ? words.passkeyLook
-                        : slow === 'server'
-                          ? words.passkeyAnswered
-                          : ''}
+                    : note === 'cancelled' && saves
+                      ? savedWords.cancelled
+                      : note
+                        ? words[
+                            note === 'cancelled'
+                              ? 'cancelled'
+                              : note === 'failed'
+                                ? 'createFailed'
+                                : note === 'exists'
+                                  ? 'exists'
+                                  : note === 'not-started'
+                                    ? 'notStarted'
+                                    : note === 'page-retired'
+                                      ? 'pageRetired'
+                                      : note === 'signed-in'
+                                        ? 'signedIn'
+                                        : note === 'tap-again'
+                                          ? 'tapAgain'
+                                          : note === 'lost'
+                                            ? 'lost'
+                                            : note === 'timed-out'
+                                              ? 'timedOut'
+                                              : 'offline'
+                          ]
+                        : slow === 'device'
+                          ? (saves ? savedWords : words).passkeyLook
+                          : slow === 'server'
+                            ? words.passkeyAnswered
+                            : ''}
             </p>
             {giftLabelUnknown ? (
               <Skeleton shape="block" height="var(--qt-control-h-l)" />
@@ -938,9 +1046,11 @@ export default function FirstTipBody({
                   ? words.tryAgain
                   : view.name === 'prompting'
                     ? words.waitingForPasskey
-                    : asGift && gift
-                      ? words.getGift(gift, tip)
-                      : words.create(tip)}
+                    : saves
+                      ? (asGift ? savedWords.save : savedWords.create)(tip)
+                      : asGift && gift
+                        ? words.getGift(gift, tip)
+                        : words.create(tip)}
               </Button>
             )}
 
@@ -980,8 +1090,11 @@ export default function FirstTipBody({
               haveAccount
             )}
           </div>
+          {/* A reader with a wallet can tip at once at any price: where the
+              tip would only be saved, that way stands before the fine print. */}
+          {!asGift && saves ? wallet : null}
           {asGift ? fine : finePasskey}
-          {asGift ? null : wallet}
+          {asGift || saves ? null : wallet}
         </div>
       )
     }

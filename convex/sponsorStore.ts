@@ -65,6 +65,8 @@ import {
 } from './chain/articles'
 import { markSubmitted } from './chain/submissions'
 import { readChainEnv } from './lib/chain/env'
+import { savedTipsEnabled } from './lib/chain/savedTip'
+import { nextFeeWait, noteFeeRefused } from './lib/feeWait'
 import { applyFailure } from './lib/chain/submissionStore'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { verifiedStellarAddress } from './lib/walletVerification'
@@ -947,6 +949,8 @@ export const recordReadiness = internalMutation({
         keyCap: v.string(),
       })
     ),
+    /** What the practice treasury can pay above its floor, if read. */
+    spendable: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const now = Date.now()
@@ -967,6 +971,11 @@ export const recordReadiness = internalMutation({
       // Undefined removes the last check's limits: never kept past a check
       // that could not read them.
       grantLimits: args.grantLimits,
+      spendable: args.spendable,
+      // When a first gift's fee is too high, and when that is over.
+      ...(savedTipsEnabled()
+        ? nextFeeWait(row, args, now)
+        : { feeCalm: undefined, feeHighUntil: undefined }),
     }
     if (row) await ctx.db.patch(row._id, doc)
     else await ctx.db.insert('signerReadiness', doc)
@@ -1050,6 +1059,12 @@ export const getSignerReadiness = query({
     if (!userId || !opsUserIds().has(userId)) return null
     return ctx.db.query('signerReadiness').collect()
   },
+})
+
+/** A first gift was refused for its fee at the send (internal). */
+export const noteGiftFee = internalMutation({
+  args: {},
+  handler: async (ctx) => noteFeeRefused(ctx, 'practice'),
 })
 
 /**

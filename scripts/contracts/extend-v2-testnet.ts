@@ -4,18 +4,24 @@
  * (docs/architecture/v2/07-security-and-recovery.md, section 7.4).
  *
  *   bun scripts/contracts/extend-v2-testnet.ts --set integration \
- *     --keys-dir <directory outside the repo> [--submit]
+ *     --keys-dir <directory outside the repo> [--submit --max-xlm <n>]
  *
  * - Guarded by `assertScriptStellarTestnetOnly`; mainnet is refused in every
  *   form. Each submission first confirms the RPC server's passphrase.
  * - A dry run by default: it prints the report and the CLI commands it would
- *   run. `--submit` sends them.
- * - Tracks instances, Wasm code and persistent entries (see ops-v2/ledger.ts)
+ *   run, with their cost now. `--submit` sends them.
+ * - `--submit` needs `--max-xlm`. Over it, nothing is sent. Each transaction
+ *   carries its simulated fee as the most it can cost, so a price that rises
+ *   in between fails it instead of costing more.
+ * - `--only` names the entries that may be extended.
+ * - Tracks instances, the Wasm code they run and persistent entries (see ops-v2/ledger.ts)
  *   in `<keys-dir>/<set>/ledger-entries.json`; writes the report to
  *   `<keys-dir>/<set>/ttl-report.json` and each transaction to `ops-log.json`.
  * - Idempotent: an entry above the threshold is not extended again.
  * - Exit code 3 when an entry is archived (run restore-v2-testnet.ts).
  */
+import { BASE_FEE } from '@stellar/stellar-sdk'
+
 import {
   appendOpsLog,
   numberOption,
@@ -26,12 +32,14 @@ import {
 import { archivalSettings, ledgersToDays } from './ops-v2/ledger'
 import {
   currentRows,
+  extendFee,
   extendLedgers,
   planTransactions,
   printPlan,
   printReport,
   refreshRegistry,
 } from './ops-v2/ttl'
+import { CONTRACTS } from './deploy-v2/config'
 import { submit } from './deploy-v2/network'
 
 export const OPERATION = 'extend-v2-testnet'
@@ -39,6 +47,9 @@ export const OPERATION = 'extend-v2-testnet'
 export const USAGE = `Usage: bun scripts/contracts/extend-v2-testnet.ts --set integration|live|v3 --keys-dir <dir> [options]
 
   --submit              Send the extension transactions (default: dry run)
+  --max-xlm <n>         Send nothing if the run costs more; needed with --submit
+  --only <names>        Extend only these, by name: core-code, core-instance,
+                        tab-code, tab-instance, nft-code, nft-instance
   --threshold-days <n>  Extend entries with fewer days left (default: 30)
   --extend-days <n>     Extend entries to this many days (default: 120,
                         capped below the network maximum)
@@ -50,10 +61,32 @@ export const USAGE = `Usage: bun scripts/contracts/extend-v2-testnet.ts --set in
 export function parseArgs(argv: string[]): ParsedArgs {
   return parseOpsArgs(argv, {
     usage: USAGE,
-    values: ['threshold-days', 'extend-days', 'entries-file'],
+    values: [
+      'threshold-days',
+      'extend-days',
+      'entries-file',
+      'only',
+      'max-xlm',
+    ],
     flags: ['all', 'no-scan'],
   })
 }
+
+const NAMES = CONTRACTS.flatMap((c) => [`${c}-code`, `${c}-instance`])
+
+/** The entries `--only` names, or null when every due entry may be extended. */
+function onlyOption(args: ParsedArgs): string[] | null {
+  const names = args.values
+    .get('only')
+    ?.split(',')
+    .map((n) => n.trim())
+  const unknown = names?.find((n) => !NAMES.includes(n))
+  if (unknown !== undefined)
+    throw new Error(`--only takes ${NAMES.join(', ')}, not "${unknown}"`)
+  return names ?? null
+}
+
+const xlm = (stroops: bigint) => (Number(stroops) / 1e7).toFixed(7)
 
 export async function main(
   argv: string[],
@@ -62,6 +95,12 @@ export async function main(
   const args = parseArgs(argv)
   const thresholdDays = numberOption(args, 'threshold-days', 30)
   const extendDays = numberOption(args, 'extend-days', 120)
+  const only = onlyOption(args)
+  const maxXlm = args.values.has('max-xlm')
+    ? numberOption(args, 'max-xlm', 0)
+    : null
+  if (args.submit && maxXlm === null)
+    throw new Error('--submit needs --max-xlm, the most the run may cost.')
   const o = opsContext(OPERATION, args, env)
   o.log(
     `network ${o.net.network}, RPC ${o.net.rpcUrl}, passphrase "${o.net.passphrase}"`
@@ -77,14 +116,27 @@ export async function main(
   const { latestLedger, rows } = await currentRows(o, registry, threshold)
   printReport(o, latestLedger, rows, threshold, notes)
 
-  const targets = rows
+  const chosen = rows.filter(
+    (r) => !only || only.includes(`${r.entry.owner}-${r.entry.kind}`)
+  )
+  const missing = only?.filter(
+    (n) =>
+      !chosen.some(
+        (r) => r.status !== 'absent' && `${r.entry.owner}-${r.entry.kind}` === n
+      )
+  )
+  if (missing?.length)
+    throw new Error(
+      `Not on the network: ${missing.join(', ')}. Nothing was sent.`
+    )
+  const targets = chosen
     .filter((r) =>
       args.flags.has('all')
         ? r.status === 'ok' || r.status === 'due'
         : r.status === 'due'
     )
     .map((r) => r.entry)
-  const unavailable = rows.filter((r) => r.status === 'archived')
+  const unavailable = chosen.filter((r) => r.status === 'archived')
   if (unavailable.length > 0) {
     o.log(
       `${unavailable.length} entries are archived; run restore-v2-testnet.ts for them.`
@@ -103,7 +155,26 @@ export async function main(
   o.log(
     `${targets.length} entries to extend to ${ledgers} ledgers (${ledgersToDays(ledgers)} days) in ${plans.length} transactions`
   )
+  let cost = BigInt(0)
+  for (const plan of plans) {
+    const fee = await extendFee(o, plan, ledgers)
+    cost += fee + BigInt(BASE_FEE)
+    // The CLI signs these two fees, not one it simulates later or finds in
+    // its settings, so `cost` is the most the run can be charged.
+    plan.args.push(
+      '--resource-fee',
+      String(fee),
+      '--inclusion-fee',
+      String(BASE_FEE)
+    )
+    o.log(`cost now: ${xlm(fee + BigInt(BASE_FEE))} XLM, extend ${plan.label}`)
+  }
+  o.log(`cost now: ${xlm(cost)} XLM in all`)
   printPlan(o, plans)
+  if (maxXlm !== null && cost > BigInt(Math.round(maxXlm * 1e7)))
+    throw new Error(
+      `The run costs ${xlm(cost)} XLM, over --max-xlm ${maxXlm}. Nothing was sent.`
+    )
   if (!args.submit) {
     o.log(
       'dry run: nothing was submitted. Add --submit to send these transactions.'

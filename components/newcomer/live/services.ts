@@ -27,7 +27,13 @@ import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 import { keySupport } from '../keySupport'
 import { RENEW_AHEAD_MS } from '../renewAhead'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
-import { convexHttp, firstGrant, passkeyMutation } from './passkeyHttp'
+import {
+  convexHttp,
+  firstGrant,
+  firstSave,
+  passkeyMutation,
+} from './passkeyHttp'
+import type { PracticeOffer } from '@/convex/practiceOffer'
 import type { HeldFirstTip, HeldTipDeps } from './heldTip'
 import {
   NewcomerError,
@@ -40,6 +46,7 @@ import {
   type GiftResult,
   type Money,
   type NewcomerServices,
+  type Offer,
   type OpenedAccount,
   type Prepared,
 } from '../services'
@@ -67,8 +74,8 @@ const KEY_REQUEST_LIMIT_MS = 60_000
 /** The longest a reader's read over HTTP (`readerQuery`) may take before
  * the page's client reads it instead. */
 const READ_LIMIT_MS = 5_000
-/** A held first tip's calls (`heldTip`): given up after this, as no
- * answer. */
+/** A held or saved first tip's calls (`heldTip`, `savedTip`): given up
+ * after this, as no answer. */
 const HELD_CALL_LIMIT_MS = 15_000
 /** Each held first tip's calls, for the run that asked for it. */
 const heldRuns = new WeakMap<
@@ -82,6 +89,25 @@ const heldCode = () =>
     import('./heldTip'),
     import('@/lib/stellar/v2/tab/local-ledger'),
   ])
+
+/** The server's offer and the per-tip limit, as the sheet says them. Null:
+ * no first tip with a passkey now (no gift, or no per-tip figure). */
+function offerOf(
+  offer: PracticeOffer,
+  terms: { perTipCents?: number } | null
+): Offer | null {
+  if (offer.mode === 'none' || !terms) return null
+  const perTipCents = terms.perTipCents ?? 0
+  const gift = money(offer.giftCents)
+  return offer.mode === 'save'
+    ? {
+        mode: 'save',
+        gift,
+        perTip: money(Math.min(offer.maxCents, perTipCents)),
+        days: offer.days,
+      }
+    : { mode: 'grant', gift, perTip: money(perTipCents) }
+}
 
 let joined: LiveDeps | null = null
 let whenJoined: ((deps: LiveDeps) => void) | null = null
@@ -179,6 +205,7 @@ const REFUSED: Record<string, GiftRefusal> = {
   // This account's practice money was given before (another phone): a
   // definite answer, never asked again as if there were none.
   PRACTICE_ALREADY_STARTED: 'elsewhere',
+  PRACTICE_TIP_SAVED: 'already-saved',
   SIGN_IN_AGAIN: 'sign-in-again',
 }
 /** How long a grant's key setup is held for its request, s. */
@@ -598,7 +625,6 @@ export function liveServices(): NewcomerServices {
         early?.catch(() => offerReads(convex)) ?? offerReads(convex),
         keySupport(),
       ])
-      const perTip = money(terms?.perTipCents ?? 0)
       const flow = registerFlow()
       // A passkey made in this tab whose answer was lost: its bound sign-in
       // comes before any offer (reading it sends nothing).
@@ -608,14 +634,13 @@ export function liveServices(): NewcomerServices {
         create: null,
         mode: 'none',
         gift: money(0),
-        perTip,
+        perTip: money(terms?.perTipCents ?? 0),
         keys,
         ...lostStart,
       })
-      // No per-tip figure or no gift: no first tip with a passkey now.
-      if (offer.mode !== 'grant' || !terms) return none()
-      const gift = money(offer.giftCents)
-      onOffer?.({ mode: 'grant', gift, perTip })
+      const offered = offerOf(offer, terms)
+      if (!offered) return none()
+      onOffer?.(offered)
       const closed = await flow.prepare().then(
         () => false,
         (error) => {
@@ -633,9 +658,7 @@ export function liveServices(): NewcomerServices {
       const lostNow = flow.lostCredential()
       return {
         create: flow,
-        mode: 'grant',
-        gift,
-        perTip,
+        ...offered,
         keys,
         ...(lostNow ? { lost: { passkey: { lost: lostNow } } } : {}),
       }
@@ -880,6 +903,24 @@ export function liveServices(): NewcomerServices {
       return convex.mutation(api.passkeyAccountStore.retryMyAccount, {})
     },
 
+    async offerNow(reader) {
+      const { convex, token } = await deps()
+      const bearer = bearerOf(reader, token)
+      if (!bearer) return null
+      const read = (fn: unknown) =>
+        convexHttp(convex.url, 'query', fn, {}, bearer, fetch, {
+          timeoutMs: READ_LIMIT_MS,
+        })
+      const [offer, terms] = await Promise.all([
+        read(api.practiceOffer.offer),
+        read(api.balance.publicTipTerms),
+      ])
+      return offerOf(
+        offer as PracticeOffer,
+        terms as Parameters<typeof offerOf>[1]
+      )
+    },
+
     dispose(create) {
       ;(create as PasskeyFlow | null)?.dispose()
       // A disposed flow answers every prepare with a refusal: the next
@@ -1023,6 +1064,58 @@ export function liveServices(): NewcomerServices {
       return its
         ? its.held.releaseHeld(its.run, held)
         : Promise.resolve('unknown' as const)
+    },
+
+    async saveFirstTip({
+      tip,
+      devicePublicKey,
+      extractable,
+      priceUsd,
+      payTo,
+      signal,
+      reader: runReader,
+    }) {
+      // As the gift's ask: for the run's reader only, over plain HTTP with
+      // that reader's own token, read once now.
+      const mine = callGuard(signal, runReader)
+      const { convex, token } = await deps()
+      const bearer = bearerOf(mine.reader, token)
+      if (!bearer || !mine()) return { ok: 'unknown' }
+      // The address the run's key step read moments ago, once.
+      const stepScope =
+        signal && keyStepScope?.signal === signal ? keyStepScope.scope : null
+      keyStepScope = null
+      const scope = stepScope
+        ? Promise.resolve(stepScope)
+        : scopeOf(mine.reader, bearer)
+      scope.catch(() => {})
+      const [{ saveFirstTip }, { createLocalLedger }] = await Promise.all([
+        import('./savedTip'),
+        import('@/lib/stellar/v2/tab/local-ledger'),
+      ])
+      const mutate = (fn: unknown, args: Record<string, unknown>) =>
+        convexHttp(convex.url, 'mutation', fn, args, bearer, fetch, {
+          timeoutMs: HELD_CALL_LIMIT_MS,
+        })
+      return saveFirstTip(
+        {
+          save: (args) => firstSave(args, bearer, HELD_CALL_LIMIT_MS),
+          sign: (args) => mutate(api.savedTips.sign, args),
+          drop: (args) => mutate(api.savedTips.drop, args),
+          scope,
+          networkPassphrase: tabConfig().networkPassphrase,
+          keys: deviceKeyStore(),
+          ledger: createLocalLedger(),
+        },
+        {
+          tip,
+          devicePublicKey,
+          extractable,
+          priceUsd: await priceUsd.catch(() => null),
+          payTo,
+          mine,
+        }
+      )
     },
 
     async grantGift({
@@ -1205,9 +1298,16 @@ export function liveServices(): NewcomerServices {
               .resetAt
             return { ok: false, reason: 'connection-limit', resetAt }
           }
-          if (code === 'SPONSOR_FEE_OVER_CAP')
-            return { ok: false, reason: 'fee' }
-          return { ok: false, reason: REFUSED[code] ?? 'refused' }
+          const { savesTips } = (error as { data: { savesTips?: unknown } })
+            .data
+          return {
+            ok: false,
+            reason:
+              code === 'SPONSOR_FEE_OVER_CAP'
+                ? 'fee'
+                : (REFUSED[code] ?? 'refused'),
+            ...(savesTips === true ? { savesTips } : {}),
+          }
         }
       }
       // The grant registers this key: the reader's key setup holds it, in
@@ -1624,6 +1724,15 @@ function noteAddress(
  */
 function readerTokenNow(token?: () => string | null): string | null {
   return sessionToken() ?? token?.() ?? null
+}
+
+/** That token, for a call of `reader`'s: null unless it names them. */
+function bearerOf(
+  reader: string | null,
+  token?: () => string | null
+): string | null {
+  const read = readerTokenNow(token)
+  return read && reader && tokenUser(read) === reader ? read : null
 }
 
 /** Whether an HTTP call's error is its token refused (401 or 403). */

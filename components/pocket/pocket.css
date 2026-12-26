@@ -26,6 +26,10 @@
   .qt-pocket__spend > .qt-button {
     margin-block-start: var(--qt-space-2);
   }
+  /* Words where the figure stands, clear of the page's heading. */
+  .qt-pocket__spend[data-saved-tip] {
+    padding-block-start: var(--qt-space-3);
+  }
   /* Large text on a narrow phone. A button that may not wrap makes its whole
    * column wider than the page, the lines above it too, and the page hides
    * what is past its edge. So the columns stop at the page and a long label

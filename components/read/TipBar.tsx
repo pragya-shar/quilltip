@@ -1150,7 +1150,12 @@ export function TipBar({
   // While a first tip opens, the bar shows it as taken, not sent: its
   // amount, "Sending", and the wait's words, in both of the bar's places.
   // The view loads with the first tip (the sheet opens long before).
-  const newcomerOpening = FIRST_TIP ? newcomer?.opening(article) : null
+  const newcomerOpening = FIRST_TIP
+    ? newcomer?.opening(
+        article,
+        notTippable || tip.unavailable === 'own-article'
+      )
+    : null
   // The device state's amount: the tip's, else the default, else the
   // server's offer (`need`).
   const deviceAmount = need

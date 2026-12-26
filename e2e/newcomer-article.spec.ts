@@ -2331,3 +2331,602 @@ for (const [name, query] of [
     await expect(page.getByRole('dialog')).toBeVisible({ timeout: 10_000 })
     expect((await passkey(page)).asked).toBe(0)
   })
+
+// A first tip saved while the network costs too much: signed, not sent.
+// The server's word of it comes as it does on every signed-in page
+// (`__hearSavedTip`); its calls go to the fixture's own address.
+
+const DAY = 24 * 3600_000
+const SAVED = {
+  requestId: 'saved-press',
+  state: 'saved' as const,
+  articleId: ARTICLE._id as string,
+  path: ARTICLE_PATH as string,
+  title: TITLE as string | null,
+  writer: 'Tomás Reyes',
+  highlight: null,
+  amountCents: 100,
+  reader: 'u1',
+  here: true,
+}
+type Saved = Omit<typeof SAVED, 'state' | 'here'> & {
+  state: 'saved' | 'sent' | 'ended'
+  here: boolean
+  endsAt: number
+  sentAt?: number
+  reason?: string
+}
+const saved = (more: Partial<Saved> = {}): Saved => ({
+  ...SAVED,
+  endsAt: Date.now() + 6 * DAY,
+  ...more,
+})
+
+const RECORD = 'qt:first-tip:started'
+
+/** The page, signed in with nothing to tip with, and every call it makes
+ * about a saved tip, answered by `drop`: it dropped the tip, it sent it
+ * first, or (`lost`) it dropped it and the first answer never came. */
+async function openSaved(
+  page: Page,
+  run: string,
+  { drop = 'dropped', path = ARTICLE_PATH, record = false, more = '' } = {}
+) {
+  await page.addInitScript(
+    ({ key, record }) => {
+      const payload = btoa(JSON.stringify({ sub: 'u1|fixture-session' }))
+      localStorage.setItem('__convexAuthJWT_fixture', `x.${payload}.y`)
+      if (record && !sessionStorage.getItem('left'))
+        localStorage.setItem(key, JSON.stringify(record))
+      sessionStorage.setItem('left', '1')
+    },
+    {
+      key: RECORD,
+      record: record
+        ? {
+            id: SAVED.requestId,
+            articleId: SAVED.articleId,
+            at: Date.now(),
+            user: 'u1',
+            amount: { cents: 100, display: '$1.00', short: '$1' },
+            passage: null,
+            about: { amount: '$1', writer: SAVED.writer, title: SAVED.title },
+            saved: { endsAt: Date.now() + 6 * DAY, path: SAVED.path },
+          }
+        : null,
+    }
+  )
+  const calls: string[] = []
+  await page.route('**/fixture/api/mutation', (route) => {
+    const { path: name, args } = route.request().postDataJSON()
+    calls.push(name)
+    expect(JSON.stringify(args)).toContain(SAVED.requestId)
+    if (drop === 'lost' && calls.length === 1) return route.abort()
+    const end =
+      drop === 'sent'
+        ? { state: 'sent', sentAt: Date.now() }
+        : { state: 'ended', reason: 'dropped' }
+    return route.fulfill({
+      json: {
+        status: 'success',
+        value: name === 'savedTips:drop' ? end : null,
+      },
+    })
+  })
+  await page.goto(`${path}?run=${run}&pay=no-balance${more}`)
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  return calls
+}
+/** The server's word once a saved tip ended unsent and was told: this reader
+ * may start a first tip again. */
+const AGAIN = {
+  state: 'again' as const,
+  reader: 'u1',
+  credentialId: 'fixture-passkey',
+}
+const hear = (page: Page, answer: Saved | typeof AGAIN | null) =>
+  page.evaluate((answer) => window.__hearSavedTip!(answer), answer)
+const savedButton = (page: Page) =>
+  bar(page).getByRole('button', { name: /saved/i })
+const sheet = (page: Page) =>
+  page.getByRole('dialog', { name: 'Saved, not sent' })
+const toasts = (page: Page) => page.locator('.qt-toasts')
+/** No animation of the sheet, or of what is around it, still runs. */
+const atRest = (target: Locator) =>
+  target.evaluate((el) =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(({ effect }) => {
+          const on = effect instanceof KeyframeEffect ? effect.target : null
+          return !!on && (el.contains(on) || on.contains(el))
+        })
+        .map((animation) => animation.finished.catch(() => null))
+    ).then(() => undefined)
+  )
+/** Whole on the screen, with no word of it cut, and the page no wider. */
+const fits = (target: Locator) =>
+  target.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    return {
+      cut: [el, ...el.querySelectorAll('*')].some(
+        (part) =>
+          part.scrollWidth > part.clientWidth + 1 &&
+          getComputedStyle(part).overflowX !== 'visible' &&
+          part.clientWidth > 0
+      ),
+      inside: box.left >= 0 && box.right <= window.innerWidth + 0.5,
+      page: document.documentElement.scrollWidth <= window.innerWidth + 1,
+      broken: brokenWords(el),
+    }
+    /** Words that stand on two lines. */
+    function brokenWords(el: Element) {
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const broken: string[] = []
+      while (words.nextNode()) {
+        const text = words.currentNode as Text
+        for (const word of text.data.matchAll(/[\p{L}\p{N}$’]+/gu)) {
+          const range = document.createRange()
+          range.setStart(text, word.index)
+          range.setEnd(text, word.index + word[0].length)
+          const tops = [...range.getClientRects()]
+            .filter((rect) => rect.width > 1)
+            .map((rect) => Math.round(rect.top))
+          if (Math.max(...tops) - Math.min(...tops) > 4) broken.push(word[0])
+        }
+      }
+      return broken
+    }
+  })
+const WHOLE_ON_SCREEN = {
+  cut: false,
+  inside: true,
+  page: true,
+  broken: [] as string[],
+}
+/** The day of a moment, as the page writes it. */
+const dayOf = (at: number) =>
+  new Date(at).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })
+
+test('a saved first tip is on the bar at once on a later visit, and its sheet says when it ends', async ({
+  page,
+}, info) => {
+  await openSaved(page, info.testId, { record: true })
+  const ends = Date.now() + 6 * DAY
+  await expect(savedButton(page)).toHaveText(
+    `Saved, not sent Kept until ${dayOf(ends)}`,
+    { useInnerText: true }
+  )
+  await expect(bar(page)).not.toContainText(/add money/i)
+  await page.screenshot({ path: info.outputPath('bar.png') })
+  await savedButton(page).click()
+  await expect(sheet(page)).toBeVisible()
+  await expect(sheet(page)).toContainText(
+    `Quilltip sends it when the network is cheaper, by ${dayOf(ends)} at `
+  )
+  await expect(sheet(page)).toContainText('if you sign out here')
+  await expect(
+    sheet(page).getByRole('button', { name: 'Keep reading' })
+  ).toBeFocused()
+  await atRest(sheet(page))
+  const testnet = sheet(page).locator('.qt-testnet')
+  await expect(testnet).toHaveText(
+    'Quilltip runs on Stellar testnet. Tips have no cash value.'
+  )
+  await expect(testnet).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('sheet.png') })
+  await sheet(page).getByRole('button', { name: 'Keep reading' }).click()
+  await expect(sheet(page)).toBeHidden()
+  await expect(savedButton(page)).toBeVisible()
+})
+
+test('a saved tip the page learns of later takes the bar, on any article, with the way to its own', async ({
+  page,
+}, info) => {
+  await openSaved(page, info.testId)
+  await expect(savedButton(page)).toHaveCount(0)
+  await hear(
+    page,
+    saved({
+      articleId: 'another-article',
+      path: '/mira/bus',
+      title: null,
+      writer: 'Mira Chen',
+    })
+  )
+  await expect(savedButton(page)).toHaveText(
+    'Your first tip is saved Not sent yet',
+    { useInnerText: true }
+  )
+  await page.screenshot({ path: info.outputPath('bar-elsewhere.png') })
+  await savedButton(page).click()
+  await expect(
+    sheet(page).getByRole('link', { name: 'Go to that article' })
+  ).toHaveAttribute('href', '/mira/bus')
+  await atRest(sheet(page))
+  await page.screenshot({ path: info.outputPath('sheet-elsewhere.png') })
+})
+
+test('sent: said only on the server’s word, once, and the bar is the usual one', async ({
+  page,
+}, info) => {
+  const calls = await openSaved(page, info.testId, { record: true })
+  await expect(savedButton(page)).toBeVisible()
+  await hear(page, saved())
+  await expect(page.locator('body')).not.toContainText(/was sent/)
+  const sentAt = Date.now() - 2 * DAY
+  await hear(page, saved({ state: 'sent', sentAt }))
+  await expect(
+    toasts(page).getByText(
+      `Your saved $1 tip to Tomás Reyes was sent on ${dayOf(sentAt)}.`
+    )
+  ).toBeVisible()
+  await expect(savedButton(page)).toHaveCount(0)
+  await expect.poll(() => calls).toEqual(['savedTips:seen'])
+  await hear(page, saved({ state: 'sent', sentAt }))
+  await hear(page, null)
+  await expect(toasts(page).getByText(/was sent on/)).toHaveCount(1)
+  expect(calls).toEqual(['savedTips:seen'])
+  await page.reload()
+  await expect(bar(page)).toBeVisible()
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), RECORD)
+  ).toBeNull()
+})
+
+test('ended without being sent: the bar says so and why, until another line is chosen', async ({
+  page,
+}, info) => {
+  const calls = await openSaved(page, info.testId, { record: true })
+  await expect(savedButton(page)).toBeVisible()
+  await hear(page, saved({ state: 'ended', reason: 'expired' }))
+  const said = bar(page).locator('.qt-read__peek-words')
+  await expect(said).toHaveText(
+    'Your saved $1 tip to Tomás Reyes was not sent. Its 7 days ended before Quilltip could send it.'
+  )
+  await expect(savedButton(page)).toHaveCount(0)
+  await expect.poll(() => calls).toEqual(['savedTips:seen'])
+  await page.screenshot({ path: info.outputPath('ended.png') })
+  await tapPesos(page)
+  await expect(said).toHaveCount(0)
+})
+
+test('dropping it: said on the server’s answer, and nothing was sent', async ({
+  page,
+}, info) => {
+  const calls = await openSaved(page, info.testId, { record: true })
+  await savedButton(page).click()
+  await sheet(page).getByRole('button', { name: 'Drop this tip' }).click()
+  await expect(toasts(page).getByText('Your tip was dropped.')).toBeVisible()
+  await expect(sheet(page)).toBeHidden()
+  await expect(savedButton(page)).toHaveCount(0)
+  // The server is told at once that it was said, so a reload does not say
+  // it again; nor does its word of the same end here.
+  await expect.poll(() => calls).toEqual(['savedTips:drop', 'savedTips:seen'])
+  await hear(page, saved({ state: 'ended', reason: 'dropped' }))
+  await expect(bar(page)).not.toContainText('was not sent')
+})
+
+test('after a drop, while the server takes another first tip: the bar offers it signed in, and its press opens the start', async ({
+  page,
+}, info) => {
+  await openSaved(page, info.testId, {
+    record: true,
+    more: '&firstTip=fixture&firstTipMode=save',
+  })
+  const addMoney = bar(page).getByRole('button', { name: /^Add money/ })
+  const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+  await hear(page, AGAIN)
+  await expect(savedButton(page)).toHaveCount(0)
+  await expect(offer).toBeVisible()
+  await expect(addMoney).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('again.png') })
+  await offer.click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText(
+    'This $1 will be saved, not sent.'
+  )
+  await expect(
+    page.getByRole('button', { name: 'Save this $1', exact: true })
+  ).toBeVisible()
+  await page.screenshot({ path: info.outputPath('again-start.png') })
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  // It takes no other: the bar is any reader's.
+  await hear(page, null)
+  await expect(offer).toHaveCount(0)
+})
+
+test('a browser that keeps nothing: the saved tip is on the bar once the server says so', async ({
+  page,
+}, info) => {
+  await page.addInitScript((key) => {
+    const { setItem } = Storage.prototype
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) throw new DOMException('Full.', 'QuotaExceededError')
+      setItem.call(this, name, value)
+    }
+  }, RECORD)
+  await openSaved(page, info.testId)
+  await hear(page, saved({ here: false }))
+  await expect(savedButton(page)).toContainText('Saved, not sent')
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), RECORD)
+  ).toBeNull()
+})
+
+test('ended before this visit: the article’s bar says so, and no notice does too', async ({
+  page,
+}, info) => {
+  const calls = await openSaved(page, info.testId)
+  await hear(page, saved({ state: 'ended', reason: 'expired' }))
+  await expect(bar(page)).toContainText(
+    'Your saved $1 tip to Tomás Reyes was not sent. Its 7 days ended before Quilltip could send it.'
+  )
+  await expect(toasts(page).getByText('was not sent')).toHaveCount(0)
+  await expect.poll(() => calls).toEqual(['savedTips:seen'])
+})
+
+test('dropped too late: Quilltip sent it first, and the page never says it was dropped', async ({
+  page,
+}, info) => {
+  await openSaved(page, info.testId, { record: true, drop: 'sent' })
+  await savedButton(page).click()
+  await sheet(page).getByRole('button', { name: 'Drop this tip' }).click()
+  await hear(page, saved({ state: 'sent', sentAt: Date.now() }))
+  await expect(
+    toasts(page).getByText('Your saved $1 tip to Tomás Reyes was sent.')
+  ).toBeVisible()
+  await expect(page.locator('body')).not.toContainText('was dropped')
+  await expect(sheet(page)).toBeHidden()
+})
+
+for (const [font, wide] of FONTS)
+  test(`dropped, and the answer is lost, at 320 by 568 and 200% text in ${font}: the sheet claims nothing, and the end is said once it is known`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    const calls = await openSaved(page, info.testId, {
+      record: true,
+      drop: 'lost',
+    })
+    if (wide) await setInAWideFont(page)
+    await savedButton(page).click()
+    const drop = sheet(page).getByRole('button', { name: 'Drop this tip' })
+    await drop.click()
+    const note = sheet(page).locator('.qt-newcomer__note[role=status]')
+    await expect(note).toHaveText(
+      'No answer came, so your tip may still be saved. Try again.'
+    )
+    await atRest(sheet(page))
+    // With no scroll since the press.
+    for (const part of [note, drop]) {
+      await expect(part).toBeInViewport({ ratio: 0.99 })
+      expect(await fits(part)).toEqual(WHOLE_ON_SCREEN)
+    }
+    await page.screenshot({ path: info.outputPath('no-answer.png') })
+    await expect(toasts(page)).not.toContainText(/dropped|sent/)
+    // The server has no such tip any more: it was dropped.
+    await hear(page, null)
+    await expect(sheet(page)).toBeHidden()
+    await expect(toasts(page).getByText('Your tip was dropped.')).toBeVisible()
+    await expect
+      .poll(() => calls)
+      .toEqual(['savedTips:drop', 'savedTips:drop', 'savedTips:seen'])
+  })
+
+test('a tap where the saved tip stood does not tip when it goes', async ({
+  page,
+}, info) => {
+  await openSaved(page, info.testId, { record: true })
+  await expect(savedButton(page)).toBeVisible()
+  const from = await page.evaluate(() => {
+    const dock = document.querySelector<HTMLElement>('.qt-read__dock')!
+    return Number(dock.dataset.tipsFrom ?? 0)
+  })
+  expect(from).toBe(0)
+  await hear(page, saved({ state: 'sent', sentAt: Date.now() }))
+  await expect(savedButton(page)).toHaveCount(0)
+  const held = await page.evaluate(() => {
+    const dock = document.querySelector<HTMLElement>('.qt-read__dock')!
+    return Number(dock.dataset.tipsFrom ?? 0)
+  })
+  expect(held).toBeGreaterThan(0)
+})
+
+for (const [font, wide] of FONTS)
+  for (const screen of [
+    { width: 320, height: 568 },
+    { width: 390, height: 844 },
+  ])
+    test(`a saved tip at ${screen.width} by ${screen.height} and 200% text in ${font}: every word of the bar and the sheet is whole`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize(screen)
+      await page.addInitScript(() => {
+        addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = '200%'
+        })
+      })
+      await openSaved(page, info.testId, { record: true })
+      if (wide) await setInAWideFont(page)
+      const button = savedButton(page)
+      await button.scrollIntoViewIfNeeded()
+      await expect(button).toBeVisible()
+      expect(await fits(button)).toEqual(WHOLE_ON_SCREEN)
+      await page.screenshot({ path: info.outputPath('bar-large.png') })
+      await button.click()
+      await expect(sheet(page)).toBeVisible()
+      for (const part of [
+        sheet(page).getByRole('button', { name: 'Keep reading' }),
+        sheet(page).getByRole('button', { name: 'Drop this tip' }),
+        sheet(page).locator('.qt-testnet'),
+      ]) {
+        await part.scrollIntoViewIfNeeded()
+        await expect(part).toBeInViewport({ ratio: 0.99 })
+        expect(await fits(part)).toEqual(WHOLE_ON_SCREEN)
+      }
+      await page.screenshot({ path: info.outputPath('sheet-large.png') })
+    })
+
+// The press while the network costs too much for a first gift
+// (`gift=save`): what it does is said before the passkey.
+
+const start = (page: Page) => page.getByRole('dialog')
+const SAVE = 'Save this $1 with a passkey'
+
+test('a signed-out press at a high network price: the sheet says saved, not sent, before any passkey, with the way to tip now', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId, '&gift=save')
+  await tip(page).tap()
+  await expect(start(page)).toBeVisible()
+  await expect(start(page)).toContainText(
+    'This $1 will be saved, not sent. The network is too expensive for a first tip right now.'
+  )
+  await expect(start(page)).toContainText(
+    'If that does not happen within 7 days, or if you sign out here or link a wallet, the tip is dropped.'
+  )
+  await expect(
+    start(page).getByText(
+      'To tip now, create an account and link a Stellar wallet'
+    )
+  ).toBeVisible()
+  expect((await passkey(page)).asked).toBe(0)
+  await atRest(start(page))
+  await page.screenshot({ path: info.outputPath('start-save.png') })
+  await start(page).getByRole('button', { name: SAVE }).tap()
+  await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+  await expect(page.locator('body')).not.toContainText('Sending')
+})
+
+/** The passkey is made: the account opens, and the tip is saved or not. */
+async function pressToSave(page: Page, run: string, query = '') {
+  await cold(page, run, `&gift=save${query}`)
+  await tip(page).tap()
+  await start(page).getByRole('button', { name: SAVE }).tap()
+  await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+  await answer(page, 'make')
+}
+
+test('after the passkey the tip is saved: the bar says so, and nothing says it was sent', async ({
+  page,
+}, info) => {
+  await pressToSave(page, info.testId)
+  await expect(bar(page)).toContainText('Saving your tip')
+  await expect(start(page)).toBeHidden()
+  await page.screenshot({ path: info.outputPath('saving.png') })
+  await expect(savedButton(page)).toHaveText(
+    `Saved, not sent Kept until ${dayOf(Date.now() + 7 * DAY)}`,
+    { useInnerText: true }
+  )
+  await page.screenshot({ path: info.outputPath('saved.png') })
+  // The account is there: nothing on the bar speaks to a signed-out reader.
+  await expect(bar(page)).not.toContainText(
+    /A passkey makes your account|I have an account|Use a wallet/,
+    { useInnerText: true }
+  )
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { passkey: { saved: unknown } }).passkey.saved
+    )
+  ).toMatchObject([{ articleId: ARTICLE._id, amountCents: 100 }])
+  await expect(page.locator('body')).not.toContainText(/Sending|Sent \$1/)
+  await savedButton(page).click()
+  await expect(sheet(page)).toContainText(
+    'Quilltip sends it when the network is cheaper, by '
+  )
+})
+
+test('after the passkey the tip is not saved: the sheet says so, and that nothing was sent', async ({
+  page,
+}, info) => {
+  await pressToSave(page, info.testId, '&save=closed')
+  await expect(start(page)).toContainText('Your tip was not saved')
+  await expect(start(page)).toContainText(
+    'Quilltip cannot save a tip right now. Nothing was sent.'
+  )
+  await atRest(start(page))
+  await page.screenshot({ path: info.outputPath('not-saved.png') })
+  await expect(savedButton(page)).toHaveCount(0)
+})
+
+test('the page goes away after the passkey, before the tip is saved: it says that nothing was sent and offers the start signed in, until the server says the tip is saved', async ({
+  page,
+}, info) => {
+  await pressToSave(page, info.testId, '&saveMs=600000')
+  await expect(bar(page)).toContainText('Saving your tip')
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? 'null'),
+        RECORD
+      )
+    )
+    .toMatchObject({
+      articleId: ARTICLE._id,
+      user: 'u1',
+      credentialId: 'fixture-passkey',
+      unopened: true,
+    })
+  // The same browser, signed in to the account that the passkey made.
+  await openSaved(page, info.testId, {
+    more: '&firstTip=fixture&firstTipMode=save',
+  })
+  const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+  await expect(bar(page)).toContainText('The tip was not sent.')
+  await expect(offer).toBeVisible()
+  await expect(savedButton(page)).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('gone-before-saved.png') })
+  // The start is open when the server says that it has the tip after all.
+  await offer.click()
+  await expect(start(page)).toContainText('This $1 will be saved, not sent.')
+  await expect(
+    start(page).getByRole('button', { name: 'Save this $1', exact: true })
+  ).toBeVisible()
+  await hear(page, saved({ requestId: 'another-press' }))
+  await page.keyboard.press('Escape')
+  await expect(start(page)).toBeHidden()
+  await expect(savedButton(page)).toContainText('Saved, not sent')
+  await expect(offer).toHaveCount(0)
+  await expect(bar(page)).not.toContainText('The tip was not sent.')
+  await page.screenshot({ path: info.outputPath('saved-after-all.png') })
+})
+
+for (const [font, wide] of FONTS)
+  test(`the start of a saved tip at 320 by 568 and 200% text in ${font}: every word and every way is whole and in reach`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    if (wide) await wideFromTheStart(page)
+    await cold(page, info.testId, '&gift=save', async (page) => {
+      if (wide) await setInAWideFont(page)
+    })
+    await tip(page).scrollIntoViewIfNeeded()
+    await tip(page).tap()
+    await expect(start(page)).toBeVisible()
+    await atRest(start(page))
+    await page.screenshot({ path: info.outputPath('start-save-large.png') })
+    for (const [at, part] of [
+      start(page).getByText('This $1 will be'),
+      start(page).getByRole('button', { name: SAVE }),
+      start(page).getByText('To tip now, create an account'),
+    ].entries()) {
+      await part.scrollIntoViewIfNeeded()
+      await expect(part).toBeInViewport()
+      await page.screenshot({ path: info.outputPath(`start-large-${at}.png`) })
+      expect(await fits(part)).toEqual(WHOLE_ON_SCREEN)
+    }
+  })

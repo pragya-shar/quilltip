@@ -118,6 +118,7 @@ export const STRING_INPUTS: readonly StringInput[] = [
   // Contracts (local network).
   ...[
     'scripts/integration/nft-v2-client.test.ts',
+    'scripts/integration/saved-tip.test.ts',
     'scripts/integration/tab-settlement.test.ts',
     'scripts/integration/tab-ui-flow.test.ts',
     'scripts/integration/tips-v2.test.ts',
@@ -140,6 +141,7 @@ export const STRING_INPUTS: readonly StringInput[] = [
     why: `${CONVEX_GLOB}, and reads back the measurements it wrote to the run output`,
   },
   ...[
+    'scripts/integration/saved-tip.config.mts',
     'scripts/integration/settlement.config.mts',
     'scripts/integration/tab-ui.config.mts',
   ].map((from) => ({

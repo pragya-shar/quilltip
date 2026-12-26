@@ -39,6 +39,15 @@
     height: auto;
     padding-block: var(--qt-space-2);
   }
+  /* The room at a button's sides (24px at the usual text size) gives way as
+   * the text grows: at twice the size on a small phone it would break a
+   * word ("passkey"). And its corners stay clear of the words on a button
+   * of several rows; one row is a pill as ever. */
+  .qt-newcomer .qt-button:not([data-variant='quiet']) {
+    gap: min(var(--qt-space-2), 8px);
+    padding-inline: max(12px, calc(32px - 0.5rem));
+    border-radius: 28px;
+  }
   .qt-newcomer .qt-button .qt-button__label {
     overflow: visible;
     white-space: normal;

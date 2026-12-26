@@ -2026,6 +2026,43 @@ const largerThanReady = (root: Locator) =>
       : null
   })
 
+test('a first tip saved, not sent, stands where the balance would: no $0, and one press shows it', async ({
+  page,
+}, info) => {
+  await page.goto('/pocket?scenario=none&role=reader&passkey&saved-tip')
+  const spend = page.locator('.qt-pocket:visible .qt-pocket__spend')
+  await expect(spend).toContainText('Saved, not sent')
+  await expect(spend).toContainText(
+    'Your first tip: $1 to Wen Hsu for “The ledger my grandmother kept”. Your practice money comes with it.'
+  )
+  await expect(spend).not.toContainText('$0')
+  // The page's one testnet line is in view with the amount.
+  const testnet = page.locator('.qt-pocket:visible .qt-testnet')
+  await expect(testnet).toHaveCount(1)
+  await expect(testnet).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('saved-tip.png') })
+  await press(spend.getByRole('button', { name: 'See your saved tip' }))
+  const shown = page.getByRole('dialog', { name: 'Saved, not sent' })
+  await expect(shown).toContainText('After that, or if you sign out here')
+  await expect(
+    shown.getByRole('button', { name: 'Drop this tip' })
+  ).toBeVisible()
+  await expect(shown.locator('.qt-testnet')).toHaveText(
+    'Quilltip runs on Stellar testnet. Tips have no cash value.'
+  )
+  await expect(shown.locator('.qt-testnet')).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('saved-tip-sheet.png') })
+  // Sent meanwhile: the sheet closes, and that is said once.
+  await page.evaluate(() =>
+    (window as unknown as { endSavedTip: () => void }).endSavedTip()
+  )
+  await expect(shown).toBeHidden()
+  await expect(
+    page.getByText('Your saved $1 tip to Wen Hsu was sent.').first()
+  ).toBeVisible()
+  await expect(spend).not.toContainText('Saved, not sent')
+})
+
 for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
   test(`at 200% text in ${font} every word and amount of the balance page stays whole at 320 and 375`, async ({
     page,
@@ -2042,6 +2079,8 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
     for (const scenario of [
       // No money, some money, and more digits than usual.
       'none',
+      // A first tip saved, not sent, and nothing else to tip with.
+      'none&role=reader&passkey&saved-tip',
       'empty',
       'ready',
       'ready&role=reader',
@@ -2484,6 +2523,70 @@ const toSheetEnd = (page: Page) =>
       dialog.hasAttribute('data-whole') ? '.qt-modal__panel' : '.qt-modal__body'
     )!.scrollTop = 1e5
   })
+
+/** What no scroll of the open sheet shows whole and uncovered: words of its
+ * body, and the button named `name`. The sheet is left where that button
+ * shows whole. A sheet longer than its place is one the reader can scroll. */
+const outOfReach = (page: Page, name: string) =>
+  page.evaluate((name) => {
+    const dialog = document.querySelector('dialog[open]')!
+    const body = dialog.querySelector<HTMLElement>('.qt-modal__body')!
+    const part = dialog.hasAttribute('data-whole')
+      ? dialog.querySelector<HTMLElement>('.qt-modal__panel')!
+      : body
+    if (
+      part.scrollHeight > part.clientHeight + 1 &&
+      !/auto|scroll/.test(getComputedStyle(part).overflowY)
+    )
+      return ['the sheet does not scroll']
+    const button = [...body.querySelectorAll('button')].find(
+      (one) => one.textContent === name
+    )
+    if (!button) return [`no button ${name}`]
+    const words: Range[] = []
+    const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    for (let text = walk.nextNode(); text; text = walk.nextNode()) {
+      if (!text.parentElement!.checkVisibility()) continue
+      for (const word of text.textContent!.matchAll(/[^\s…]+…?|…/g)) {
+        const range = document.createRange()
+        range.setStart(text, word.index!)
+        range.setEnd(text, word.index! + word[0].length)
+        words.push(range)
+      }
+    }
+    const shows = (box: DOMRect, inside: Element) => {
+      const edges = [{ top: 0, bottom: innerHeight }]
+      for (let up = inside.parentElement; up; up = up.parentElement)
+        if (getComputedStyle(up).overflowY !== 'visible')
+          edges.push(up.getBoundingClientRect())
+      const over = document.elementFromPoint(
+        box.left + box.width / 2,
+        box.top + box.height / 2
+      )
+      return (
+        edges.every(
+          (edge) => box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5
+        ) && inside.contains(over)
+      )
+    }
+    let left = words
+    let place = -1
+    for (let top = 0; ; top += 20) {
+      part.scrollTop = top
+      left = left.filter(
+        (word) =>
+          !shows(
+            word.getBoundingClientRect(),
+            word.startContainer.parentElement!
+          )
+      )
+      if (place < 0 && shows(button.getBoundingClientRect(), button))
+        place = part.scrollTop
+      if (part.scrollTop < top) break
+    }
+    part.scrollTop = Math.max(place, 0)
+    return [...left.map(String), ...(place < 0 ? [`the button ${name}`] : [])]
+  }, name)
 
 const openWithdrawYourBalance = async (page: Page) => {
   await page.goto('/pocket?start&role=reader&balance=20&connected')
@@ -3936,6 +4039,134 @@ for (const { sheet: which, url, label, confirm } of [
       })
     })
   })
+
+// The long sentences of a withdrawal that stopped or waits, where they are
+// longest on the screen: a small phone, text at 200%, and Safari's Page Zoom
+// at 200% on an iPhone SE. Each word can be read whole, and the button under
+// them shows, or comes into view when the reader scrolls the sheet.
+for (const { name, url, opens, confirm, stop, words, out } of [
+  {
+    name: 'a withdrawal that ended elsewhere',
+    url: '/pocket?scenario=closing-ready&closing&balance=20&connected',
+    opens: 'Withdraw to your wallet',
+    confirm: null,
+    stop: 'ended',
+    words:
+      'No withdrawal is waiting on Stellar testnet any more. If you withdrew it, the money is in your wallet. If you added money, that cancelled it. Your balance here can take a while to show it. This new request sent no money.',
+    out: 'Close',
+  },
+  {
+    name: 'a withdrawal signed by another account',
+    url: '/pocket?scenario=closing-ready&closing&balance=20&connected',
+    opens: 'Withdraw to your wallet',
+    confirm: 'Withdraw 20 XLM',
+    stop: 'signed',
+    words:
+      'Your wallet signed with another account. Switch it to GABC…WXYZ, the one linked to your Quilltip account, then connect again. Nothing was sent.',
+    out: 'Connect again',
+  },
+  {
+    name: 'the start of a withdrawal signed by another account',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+    stop: 'signed',
+    words:
+      'Your wallet signed with another account. Switch it to GABC…WXYZ, the one linked to your Quilltip account, then connect again. Nothing was sent.',
+    out: 'Connect again',
+  },
+  {
+    name: 'a withdrawal with no answer',
+    url: '/pocket?scenario=closing-ready&closing&balance=20&connected',
+    opens: 'Withdraw to your wallet',
+    confirm: null,
+    stop: 'slow',
+    words:
+      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.',
+    out: 'Close',
+  },
+  {
+    name: 'the start of a withdrawal with no answer',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: null,
+    stop: 'slow',
+    words:
+      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.',
+    out: 'Close',
+  },
+] as const)
+  for (const [font, wideFont] of FONTS)
+    test(`in ${font}, the words of ${name} are whole and its button is in reach at 320, at 200% text and at 200% Page Zoom`, async ({
+      page,
+    }) => {
+      test.skip(
+        !test.info().project.name.endsWith('-390'),
+        'one project per browser'
+      )
+      test.setTimeout(90_000)
+      if (stop === 'slow') await page.clock.install()
+      for (const { width, height, text } of [
+        { width: 320, height: 568, text: 100 },
+        { width: 320, height: 568, text: 200 },
+        { width: 320, height: 844, text: 200 },
+        { width: 390, height: 844, text: 200 },
+        { width: 1440, height: 900, text: 200 },
+        { width: 188, height: 277, text: 100 },
+      ]) {
+        const where = `${width} by ${height} at ${text}% text`
+        await page.setViewportSize({ width, height })
+        await page.goto(url)
+        await page.evaluate((text) => {
+          document.documentElement.style.fontSize = `${text}%`
+        }, text)
+        if (wideFont) await setInAWideFont(page)
+        await page.evaluate((stop) => {
+          if (stop === 'ended') window.__chain.finishedUnseen = true
+          if (stop === 'slow') window.__chain.holdRequest = true
+          if (stop === 'signed')
+            (window.__wallet as { next: string }).next = 'signs-other'
+        }, stop)
+        await press(
+          page
+            .locator('.qt-pocket:visible')
+            .getByRole('button', { name: opens })
+        )
+        const sheet = page.getByRole('dialog', {
+          name: 'Withdraw your balance',
+        })
+        const content = sheet.locator('.qt-add__content')
+        if (confirm)
+          await settledPress(sheet.getByRole('button', { name: confirm }))
+        if (stop === 'slow') {
+          await expect
+            .poll(() => page.evaluate(() => window.__chain.holdRequest))
+            .toBe(false)
+          await page.clock.fastForward(21_000)
+        }
+        const said = content.getByRole(stop === 'slow' ? 'status' : 'alert')
+        await expect(said, where).toHaveText(words)
+        await settled(page)
+        expect(await unreadableWords(sheet.locator('.qt-add')), where).toEqual(
+          []
+        )
+        const overflow = await horizontalOverflow(page)
+        expect(
+          overflow.scrollWidth,
+          `${where}: ${overflow.offenders}`
+        ).toBeLessThanOrEqual(overflow.width)
+        expect(await outOfReach(page, out), where).toEqual([])
+        const button = content.getByRole('button', { name: out })
+        expect(await wholeInView(button), `${out}, ${where}`).toBe(true)
+        await settledPress(button)
+        if (out === 'Close') await expect(content, where).toHaveCount(0)
+        else
+          await expect(
+            sheet.getByRole('button', { name: /Albedo/ }),
+            where
+          ).toBeVisible()
+      }
+    })
 
 test.describe('starting the withdrawal of an open balance', () => {
   // The balance is the emulated chain's own (`?start`, ./fixtures/pocket

@@ -199,6 +199,20 @@ describe('the first practice gift route', () => {
     })
     expect(action.mock.calls[0]![2]).toEqual(fields)
   })
+  it('passes on that first tips are saved for later, and only the server’s own yes', async () => {
+    const code = 'SPONSOR_FEE_OVER_CAP'
+    for (const [said, told] of [
+      [{}, {}],
+      [{ savesTips: true }, { savesTips: true }],
+      [{ savesTips: ip }, {}],
+    ]) {
+      action.mockRejectedValueOnce({ data: { code, message: ip, ...said } })
+      expect(await (await post()).json()).toEqual({
+        status: 'error',
+        errorData: { code, ...told },
+      })
+    }
+  })
   it('passes only the refusal code and the UTC reset, and treats a lost reply as uncertain', async () => {
     const resetAt = Date.UTC(2026, 11, 21)
     const refusal = { code: 'PRACTICE_CONNECTION_LIMIT', resetAt }

@@ -197,7 +197,7 @@ async function giftFor(
  * has tipped already (an accepted receipt on any of the user's tab
  * accounts or the reader's, or key 0 with tips accepted).
  */
-async function notFirstTip(
+export async function notFirstTip(
   ctx: QueryCtx,
   o: {
     userId: Id<'users'>
@@ -581,7 +581,25 @@ async function resolvedHold(ctx: QueryCtx, row: HoldRow) {
   return state
 }
 
-async function holdReceiptState(ctx: QueryCtx, row: HoldRow) {
+/** Also what became of a sent saved first tip (`savedTips.mine`). */
+export async function holdReceiptState(
+  ctx: QueryCtx,
+  row: Pick<
+    HoldRow,
+    | 'receiptId'
+    | 'tipRowId'
+    | 'network'
+    | 'amountCents'
+    | 'reader'
+    | 'userId'
+    | 'requestId'
+    | 'articleId'
+    | 'amount'
+    | 'writerAddress'
+    | 'clientRef'
+    | 'chainEpoch'
+  >
+) {
   if (!row.receiptId || !row.tipRowId) return null
   const receipt = await ctx.db.get(row.receiptId)
   const tip = await ctx.db.get(row.tipRowId)

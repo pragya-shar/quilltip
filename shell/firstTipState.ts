@@ -64,6 +64,28 @@ export type FirstTipState =
       detail?: string
       about?: FirstTipAbout
     }
+  /** Signed while the network costs too much for a first gift, and kept by
+   * Quilltip until it is cheaper (shell/savedTip.ts). Not sent and not
+   * accepted, so it is not under way: nothing waits for it here, and it
+   * stays over reloads until the server ends it. */
+  | {
+      phase: 'saved'
+      /** The request it was saved under. */
+      id: string
+      /** Whose tip it is: no other reader ever sees it. */
+      reader: string
+      articleId: string
+      /** The article's address, for the way back to it; null when it is not
+       * there to open. */
+      path: string | null
+      passage: IntentPassage | null
+      amount: IntentAmount
+      about: FirstTipAbout
+      /** The moment it ends if it was not sent by then. */
+      endsAt: number
+      /** Saved in another browser: signing out of this one keeps it. */
+      elsewhere?: true
+    }
   /** Nothing was sent. `notSent`: the store ended it (no bar took it in
    * time, or the bar's session was another user's), not the sheet: the bar
    * says so, on this article, until the next press. */
@@ -80,6 +102,8 @@ export type FirstTipState =
        * ended while the account was still opening (whether it opened is
        * not known), or by tipping going off before the tip was taken. */
       unconfirmed?: true
+      /** A saved tip that ended: why, in one sentence. */
+      why?: string
       about?: FirstTipAbout
     }
 
@@ -120,14 +144,19 @@ export function firstTipUnderWay(): boolean {
   return phase === 'opening' || phase === 'ready' || phase === 'handed'
 }
 
-/** The first tip as this article's bar should show it. */
+/** A first tip is saved, not sent: no figure is on its way for it. */
+export const firstTipSaved = () => state.phase === 'saved'
+
+/** The first tip as this article's bar should show it. A saved one is shown
+ * on every article: no other tip can be sent before it. */
 export function useFirstTip(articleId: string): FirstTipState {
   const current = useSyncExternalStore(
     firstTipState.subscribe,
     firstTipState.get,
     () => IDLE
   )
-  return 'articleId' in current && current.articleId === articleId
+  return 'articleId' in current &&
+    (current.articleId === articleId || current.phase === 'saved')
     ? current
     : IDLE
 }

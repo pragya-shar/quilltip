@@ -67,6 +67,8 @@ import {
 import { WALLET_LINKED } from './passkeyAccountStore'
 import { callerSignedIn, insertSessionBinding } from './lib/liveSession'
 import { readChainEnv } from './lib/chain/env'
+import { savedTipToMove } from './lib/chain/savedReader'
+import { savedTipsEnabled } from './lib/chain/savedTip'
 import { payoutWallet, walletNetwork } from './lib/chain/payoutWallet'
 import {
   accountGeneration,
@@ -1016,6 +1018,15 @@ async function bindSession(
     fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
   const userId = row.userId
   const previous = await getAuthSessionId(ctx)
+  // Read before the SDK deletes the session it was saved in.
+  const saved = savedTipsEnabled()
+    ? await savedTipToMove(ctx, {
+        userId,
+        previous,
+        credentialId: row.credentialId,
+        now: Date.now(),
+      })
+    : null
   const created: unknown = await ctx.runMutation(internal.auth.store, {
     args: { type: 'signIn', userId, generateTokens: false },
   })
@@ -1040,6 +1051,9 @@ async function bindSession(
     verifiedAt: row.lastUsedAt,
     expiresAt: session.expirationTime,
   })
+  // The same reader confirmed with the same passkey in the same browser, and
+  // was never signed out: the saved first tip goes on under the new session.
+  if (saved) await ctx.db.patch(saved._id, { sessionId, updatedAt: Date.now() })
   await ctx.db.insert('passkeySessionIssuances', {
     sessionId,
     bindingId,

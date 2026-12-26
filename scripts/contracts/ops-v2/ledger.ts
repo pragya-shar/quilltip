@@ -2,7 +2,9 @@
  * Ledger entries a v2 contract set depends on, and their time to live.
  *
  * Tracked entries:
- * - the instance and the Wasm code of Core, Tab and the NFT;
+ * - the instance of Core, Tab and the NFT, and the Wasm code each one runs
+ *   now (read from the instance: an upgrade in place does not change the
+ *   deployment record);
  * - the native asset contract's instance and its balance entries for the
  *   three contracts (the Tab balance holds reader deposits);
  * - every persistent contract-data entry of the three contracts that a
@@ -146,13 +148,57 @@ export function describeKey(key: xdr.ScVal): string {
   return describeValue(native)
 }
 
-/** Entries known from the deployment state alone. */
-export function deploymentEntries(state: DeployState): TrackedEntry[] {
+/** A union as SDK 17 decodes it; its published types still differ. */
+type Union<T> = { type: string; value: T }
+
+/** The hash of the Wasm code that a contract instance entry runs. */
+export function instanceWasmHash(entryXdr: string): string {
+  const entry = xdr.LedgerEntryData.fromXDR(
+    entryXdr,
+    'base64'
+  ) as unknown as Union<{
+    val: Union<{ executable: Union<{ toXDR(): Uint8Array }> }>
+  }>
+  if (
+    entry.type !== 'contractData' ||
+    entry.value.val.type !== 'scvContractInstance' ||
+    entry.value.val.value.executable.type !== 'contractExecutableWasm'
+  )
+    throw new Error('The entry is not an instance of a Wasm contract.')
+  return Buffer.from(entry.value.val.value.executable.value.toXDR()).toString(
+    'hex'
+  )
+}
+
+/** The Wasm hash each contract runs now. A contract without an instance has none. */
+export async function runningCode(
+  net: DeployNetwork,
+  contracts: Record<ContractName, string>
+): Promise<Partial<Record<ContractName, string>>> {
+  const keys = CONTRACTS.map((c) => instanceEntry(c, contracts[c]).ledgerKey)
+  const { entries } = await rpc<{ entries?: { key: string; xdr: string }[] }>(
+    net,
+    'getLedgerEntries',
+    { keys }
+  )
+  return Object.fromEntries(
+    CONTRACTS.flatMap((c, i) => {
+      const entry = entries?.find((e) => e.key === keys[i])
+      return entry ? [[c, instanceWasmHash(entry.xdr)]] : []
+    })
+  )
+}
+
+/** Entries known from the contracts and the code they run. */
+export function deploymentEntries(
+  state: DeployState,
+  running: Partial<Record<ContractName, string>>
+): TrackedEntry[] {
   const entries: TrackedEntry[] = []
   for (const c of CONTRACTS) {
     const id = state.contracts?.[c]?.id
     if (id) entries.push(instanceEntry(c, id))
-    const hash = state.uploads?.[c]?.wasmHash
+    const hash = running[c]
     if (hash) entries.push(codeEntry(c, hash))
   }
   if (state.nativeSac) entries.push(instanceEntry('sac', state.nativeSac))

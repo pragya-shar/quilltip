@@ -102,6 +102,24 @@ test('the action links on Contact and Help are full tap targets at 375 px', asyn
   }
 })
 
+test('the study says it needs an iPhone, and asks for no other phone', async ({
+  page,
+}) => {
+  await page.goto('/contact#volunteer')
+  const study = page.locator('#volunteer')
+  await expect(
+    study
+      .getByRole('form', { name: 'Volunteer signup' })
+      .getByText('You need an iPhone with Safari for this study.', {
+        exact: true,
+      })
+  ).toBeVisible()
+  await expect(study.getByRole('radio')).toHaveCount(2)
+  await expect(study.getByRole('radio', { name: 'Read' })).toBeVisible()
+  await expect(study.getByRole('radio', { name: 'Write' })).toBeVisible()
+  await expect(study).not.toContainText(/android|chrome/i)
+})
+
 test('each policy links the other, and names its date', async ({ page }) => {
   await page.goto('/privacy')
   await expect(page.getByText(/^Last updated: /)).toBeVisible()
@@ -139,7 +157,6 @@ test.describe('with script', () => {
     await expect(page).toHaveURL(/\/contact#volunteer$/)
     const form = page.getByRole('form', { name: 'Volunteer signup' })
     await form.getByLabel('Read', { exact: true }).check()
-    await form.getByLabel('iPhone with Safari').check()
     await form.getByLabel('Email address').fill('other@example.test')
     const consent = form.getByRole('checkbox')
     const submit = form.getByRole('button', { name: 'Volunteer' })
@@ -167,7 +184,6 @@ test.describe('with script', () => {
     await page.goto('/contact#volunteer')
     const form = page.getByRole('form', { name: 'Volunteer signup' })
     await form.getByLabel('Read', { exact: true }).check()
-    await form.getByLabel('iPhone with Safari').check()
     await form.getByLabel('Email address').fill('slow@example.test')
     await form.getByRole('checkbox').check()
     const submit = form.getByRole('button', { name: 'Volunteer' })
@@ -195,40 +211,42 @@ test.describe('with script', () => {
     )
   })
 
-  test('writer can sign up with large text and keyboard controls', async ({
-    page,
-  }) => {
-    const errors: string[] = []
-    page.on('pageerror', (e) => errors.push(e.name))
-    await page.goto('/contact#volunteer')
-    await page.addStyleTag({ content: 'html { font-size: 200% !important }' })
-    const form = page.getByRole('form', { name: 'Volunteer signup' })
-    const writer = form.getByLabel('Write', { exact: true })
-    await expect(writer).toBeEnabled()
-    await writer.focus()
-    await page.keyboard.press('Space')
-    await expect(writer).toBeChecked()
-    const phone = form.getByLabel('Android with Chrome')
-    await phone.focus()
-    await page.keyboard.press('Space')
-    await expect(phone).toBeChecked()
-    await form.getByLabel('Email address').fill('writer@example.test')
-    const consent = form.getByRole('checkbox')
-    await consent.focus()
-    await page.keyboard.press('Space')
-    await expect(consent).toBeChecked()
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth - innerWidth
-      )
-    ).toBeLessThanOrEqual(0)
-    for (const label of await form.locator('label:has(input)').all()) {
-      expect((await label.boundingBox())!.height).toBeGreaterThanOrEqual(HIT_PX)
-    }
-    await form.getByRole('button', { name: 'Volunteer' }).press('Enter')
-    await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
-    expect(errors).toEqual([])
-  })
+  for (const width of [null, 320]) {
+    const at = width ? ` at ${width} px` : ''
+    test(`writer can sign up with large text and keyboard controls${at}`, async ({
+      page,
+    }) => {
+      const errors: string[] = []
+      page.on('pageerror', (e) => errors.push(e.name))
+      if (width) await page.setViewportSize({ width, height: 640 })
+      await page.goto('/contact#volunteer')
+      await page.addStyleTag({ content: 'html { font-size: 200% !important }' })
+      const form = page.getByRole('form', { name: 'Volunteer signup' })
+      const writer = form.getByLabel('Write', { exact: true })
+      await expect(writer).toBeEnabled()
+      await writer.focus()
+      await page.keyboard.press('Space')
+      await expect(writer).toBeChecked()
+      await form.getByLabel('Email address').fill('writer@example.test')
+      const consent = form.getByRole('checkbox')
+      await consent.focus()
+      await page.keyboard.press('Space')
+      await expect(consent).toBeChecked()
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth
+        )
+      ).toBeLessThanOrEqual(0)
+      for (const label of await form.locator('label:has(input)').all()) {
+        expect((await label.boundingBox())!.height).toBeGreaterThanOrEqual(
+          HIT_PX
+        )
+      }
+      await form.getByRole('button', { name: 'Volunteer' }).press('Enter')
+      await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
+      expect(errors).toEqual([])
+    })
+  }
 
   test('landmarks: one main, no banner, the Main navigation', async ({
     page,
@@ -242,7 +260,7 @@ test.describe('with script', () => {
     ).toBeVisible()
   })
 
-  for (const width of [360, 375, 390]) {
+  for (const width of [320, 360, 375, 390]) {
     test(`no horizontal page scroll at ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 })
       for (const { path } of PAGES) {
