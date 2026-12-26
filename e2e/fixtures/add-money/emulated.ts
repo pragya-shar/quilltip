@@ -27,6 +27,8 @@
  *   ?two-here         this browser holds a second, older live approval
  *   ?limit=<xlm>      this device's quick-tips limit (default 50)
  *   ?used=<xlm>       how much of it this device has tipped (default 12)
+ *   ?facts=held       what the wallet and the contract allow is not read
+ *                     until `window.__chain.answerFacts()`
  *   ?fee=<stroops>    what Stellar testnet asks for a withdrawal, its start
  *                     or its end (`window.__wallet.fee`), stopped when it
  *                     is more than `spendable`, if that is given
@@ -76,9 +78,11 @@
  * withdrawal that ended elsewhere while the balance here still shows it (the
  * contract refuses the next one as it is built, and one that was built
  * before fails on the network). `waitsUnanswered` leaves the question
- * whether a withdrawal still waits, or what became of a request, with no
- * answer; `expireNext` lets the next request to withdraw, or to start that,
- * run out of time, and `inAlready` is a request that another tab had sent
+ * whether a withdrawal still waits or an approval is still on, or what
+ * became of a request, with no answer; `expireNext` lets the next request to
+ * withdraw, to start that, or to turn an approval off, run out of time;
+ * `turnedOffElsewhere(keyId)` is an approval that another tab or device
+ * turned off on the network, which nothing here has read yet; and `inAlready` is a request that another tab had sent
  * before: refused here, it went through there. `pressUnanswered`
  * leaves the check at the press with no answer once the wallet has
  * approved, and `holdPressCheck` holds that check until
@@ -229,12 +233,15 @@ declare global {
       /** A withdrawal ended elsewhere that the balance still shows: the
        * contract refuses the next one as it is built. */
       finishedUnseen: boolean
-      /** Whether a withdrawal still waits has no answer (`withdrawalNow`):
-       * the network is out of reach, or a request can still land. */
+      /** Whether a withdrawal still waits, or an approval is still on, has
+       * no answer (`withdrawalNow`, `approvalNow`): the network is out of
+       * reach, or a request can still land. */
       waitsUnanswered: boolean
-      /** The next request that takes money out, or starts that, is not
-       * seen in its time bound. */
+      /** The next request that takes money out, starts that, or turns an
+       * approval off, is not seen in its time bound. */
       expireNext: boolean
+      /** Another tab or device turned this approval off on the network. */
+      turnedOffElsewhere: (keyId: number) => void
       /** Another tab had sent the very same request (two reviews built
        * within one ledger): a send refused here went through there. */
       inAlready: boolean
@@ -252,6 +259,8 @@ declare global {
       /** The next request is not built until `answerRequest()`. */
       holdRequest: boolean
       answerRequest: () => void
+      /** What the wallet and the contract allow is read (`?facts=held`). */
+      answerFacts: () => void
       /** The account's wallet is linked from another tab or device: the
        * reading names its address from now on. */
       linkedElsewhere: () => void
@@ -460,6 +469,9 @@ const WAIT_UNREAD =
 const paidOnChain = new Map<string, string>()
 /** This page's start that the network has, by its hash. */
 let startedOnChain: string | null = null
+/** The approvals that are off on the network, each by the request that
+ * turned it off. Quilltip's own stop is not one. */
+const offOnChain = new Map<number, string>()
 /** What `Tab.withdraw` pays now: the balance less the unspent practice
  * money, never below zero. */
 function paidNow(): string {
@@ -542,6 +554,7 @@ window.__chain = {
   finishedUnseen: false,
   waitsUnanswered: false,
   expireNext: false,
+  turnedOffElsewhere: (keyId) => void offOnChain.set(keyId, 'another'),
   inAlready: false,
   startAtPress: false,
   waitUnread: false,
@@ -550,6 +563,7 @@ window.__chain = {
   releasePressCheck: () => {},
   holdRequest: false,
   answerRequest: () => {},
+  answerFacts: () => {},
   linkedElsewhere: () => set({ address: ADDRESS }),
   signedOut(yes) {
     nobody = yes
@@ -645,6 +659,10 @@ export const emulatedServices: AddMoneyServices = {
   useReading: () => useSyncExternalStore(subscribe, readingNow),
   useDepositReceipt: useReceipt,
   async facts() {
+    if (params.get('facts') === 'held')
+      await new Promise<void>((answer) => {
+        window.__chain.answerFacts = answer
+      })
     await pause(150)
     // The deployed testnet contract's limits (config(), read 2026-11-28):
     // min_deposit 1 XLM, max_balance 1000 XLM. `?floor=` sets another floor
@@ -1039,6 +1057,11 @@ export const emulatedServices: AddMoneyServices = {
       )
       return hash
     }
+    if (xdr.startsWith('revoke_key')) {
+      // The network never takes it, and the approval stays on.
+      if (window.__chain.expireNext) return hash
+      offOnChain.set(Number(xdr.split(':')[1]), hash)
+    }
     const apply = () => {
       const amount = BigInt(prepared.amount)
       const confirmed = (BigInt(reading.confirmed) + amount).toString()
@@ -1148,6 +1171,13 @@ export const emulatedServices: AddMoneyServices = {
     return reading.status === 'closing' || window.__chain.startedUnseen
       ? 'waiting'
       : 'none'
+  },
+  async approvalNow(_address, keyId, sent) {
+    await pause(150)
+    if (window.__chain.waitsUnanswered) return null
+    const by = offOnChain.get(keyId)
+    if (sent && (window.__chain.inAlready || by === sent.hash)) return 'paid'
+    return by === undefined ? 'on' : 'ended'
   },
   async requestNow() {
     await pause(150)
