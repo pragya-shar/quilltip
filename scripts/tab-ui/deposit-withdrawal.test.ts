@@ -112,6 +112,7 @@ describe('withdrawal consent before the wallet signs a deposit', () => {
     }
     expect(await readDepositWithdrawal(server, input)).toEqual({
       ok: true,
+      account: true,
       unlockLedger: wait,
     })
     // The withdrawal can have started, moved or ended: the words name all.
@@ -129,6 +130,32 @@ describe('withdrawal consent before the wallet signs a deposit', () => {
         simulationLedger: NaN,
       })
     ).toMatchObject({ reason: 'unavailable' })
+  })
+  it('tells a reader with no account from one with no wait, and lets both deposit', async () => {
+    const input = {
+      reader: READER,
+      tabContractId: TAB,
+      networkPassphrase: Networks.TESTNET,
+      simulationLedger: 60,
+    }
+    for (const [view, answer, refusal] of [
+      [xdr.ScVal.scvVoid(), { account: false, unlockLedger: null }, null],
+      [account(0), { account: true, unlockLedger: null }, null],
+      [
+        account(wait),
+        { account: true, unlockLedger: wait },
+        { reason: 'changed' },
+      ],
+    ] as const) {
+      const server = { simulateTransaction: async () => simulation(view) }
+      expect(await readDepositWithdrawal(server, input)).toEqual({
+        ok: true,
+        ...answer,
+      })
+      const refused = await depositWithdrawalRefusal(server, input)
+      if (refusal) expect(refused).toMatchObject(refusal)
+      else expect(refused).toBeNull()
+    }
   })
   const add = { method: 'deposit', amount: '100' } as const
   const open = { method: 'open_session', amount: '100', key } as const

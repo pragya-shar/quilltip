@@ -48,7 +48,7 @@ describe('the note of a deposit, for the balance page', () => {
     window.__wallet.next = 'poll-fail'
     await addTen(sheet)
     await sheet.until(
-      () => sheet!.text().includes('This did not go through.'),
+      () => sheet!.text().includes('This did not go through,'),
       'said the deposit did not go through'
     )
     expect(sheet.text()).not.toContain('Added')

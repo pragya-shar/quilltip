@@ -36,18 +36,15 @@ import {
   feeSpoken,
   networkName,
 } from '@/lib/addMoney/words'
+import { REQUEST_CANCELLED, askNetwork, within } from '@/lib/pocket/askNetwork'
 import {
   AFTER_CONFIRM_READ_MS,
   CANCELLED_AND_NOT_WAITING,
-  CANCELLED_READ_MS,
   CHECKING_WITHDRAWAL,
   GETTING_READY,
   NOT_WITHDRAWN_YET,
-  REQUEST_CANCELLED,
   STILL_CHECKING_WITHDRAWAL,
   STILL_GETTING_READY,
-  WAITS_AGAIN_MS,
-  WAITS_READ_MS,
   balanceWithdrawState,
   clearSentWithdrawal,
   peekSentWithdrawal,
@@ -55,7 +52,6 @@ import {
   sentWithdrawal,
   withdrawFailureView,
   withdrawOutcomeView,
-  within,
 } from '@/lib/pocket/balanceWithdraw'
 import { nothingOwnWords } from '@/lib/pocket/withdrawAmount'
 import { feeOverWords, withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
@@ -191,7 +187,8 @@ export function BalanceWithdrawFlow({
   const settle = useSettlingPresses<HTMLDivElement>(
     step.at,
     inPlace ? SELF_CLOSE_HOLD_MS : undefined,
-    step.at === 'preparing' && step.slow
+    (step.at === 'preparing' && step.slow) ||
+      (step.at === 'outcome' && step.end !== 'cancelled')
   )
   const gate = balanceWithdrawState(reading, services.now())
   const gateNow = useRef(gate)
@@ -319,11 +316,13 @@ export function BalanceWithdrawFlow({
         .poll(hash, maxTime, new AbortController().signal)
         .then((result) => {
           if (result === 'SUCCESS') return confirmed(hash)
-          // Refused or out of time. When the balance is not closing any
-          // more (a deposit cancelled it, or another withdrawal finished
+          // Refused: it can no longer land. When the balance is not closing
+          // any more (a deposit cancelled it, or another withdrawal finished
           // it), the balance read says which; until then the network is
-          // asked.
-          clearSentWithdrawal(hash)
+          // asked. One that ran out of time by this device's clock stays
+          // noted until the network has said so too: a reopened sheet
+          // follows the same request.
+          if (result === 'FAILED') clearSentWithdrawal(hash)
           fail({ kind: result === 'FAILED' ? 'failed' : 'expired' }, request)
         })
         .catch(() => fail({ kind: 'expired' }, request))
@@ -364,55 +363,44 @@ export function BalanceWithdrawFlow({
   const askedAfter = asking && step.end !== 'cancelled' ? step.sent : undefined
   useEffect(() => {
     if (!askedFor) return
-    let over = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const ask = async () => {
-      const now = await within(
-        services.withdrawalNow(askedFor, askedAfter),
-        askedAfter ? WAITS_READ_MS : CANCELLED_READ_MS,
-        null
-      )
-      if (over) return
-      if (now === null && askedAfter) {
-        timer = setTimeout(ask, WAITS_AGAIN_MS)
-        return
+    return askNetwork(
+      () => services.withdrawalNow(askedFor, askedAfter),
+      !askedAfter,
+      (now) => {
+        // It can no longer land, so nothing is left to follow.
+        if (now !== 'paid' && askedAfter) clearSentWithdrawal(askedAfter.hash)
+        setStep((s) => {
+          if (s.at !== 'outcome') return s
+          if (s.end !== 'cancelled')
+            // Paid by this very request: only its answer was lost here.
+            return now === 'paid'
+              ? {
+                  at: 'sending',
+                  address: s.address,
+                  amount: null,
+                  nothingSent: s.nothingSent,
+                  hash: s.sent.hash,
+                  polled: null,
+                  paid: null,
+                  slow: false,
+                }
+              : {
+                  at: 'problem',
+                  view: withdrawOutcomeView(s.end, now === 'waiting'),
+                }
+          if (now === 'none')
+            return { at: 'problem', view: CANCELLED_AND_NOT_WAITING }
+          return {
+            ...s.review,
+            note:
+              now === 'waiting'
+                ? `${REQUEST_CANCELLED} ${NOT_WITHDRAWN_YET}`
+                : REQUEST_CANCELLED,
+          }
+        })
+        if (now === 'paid' && askedAfter) void confirmed(askedAfter.hash)
       }
-      setStep((s) => {
-        if (s.at !== 'outcome') return s
-        if (s.end !== 'cancelled')
-          // Paid by this very request: only its answer was lost here.
-          return now === 'paid'
-            ? {
-                at: 'sending',
-                address: s.address,
-                amount: null,
-                nothingSent: s.nothingSent,
-                hash: s.sent.hash,
-                polled: null,
-                paid: null,
-                slow: false,
-              }
-            : {
-                at: 'problem',
-                view: withdrawOutcomeView(s.end, now === 'waiting'),
-              }
-        if (now === 'none')
-          return { at: 'problem', view: CANCELLED_AND_NOT_WAITING }
-        return {
-          ...s.review,
-          note:
-            now === 'waiting'
-              ? `${REQUEST_CANCELLED} ${NOT_WITHDRAWN_YET}`
-              : REQUEST_CANCELLED,
-        }
-      })
-      if (now === 'paid' && askedAfter) void confirmed(askedAfter.hash)
-    }
-    void ask()
-    return () => {
-      over = true
-      clearTimeout(timer)
-    }
+    )
   }, [askedFor, askedAfter, services, confirmed])
 
   /** The reader did not approve the request: it ends, and the sheet goes
@@ -457,6 +445,7 @@ export function BalanceWithdrawFlow({
             address,
             preparedHash,
             maxTime,
+            ledgerOffset: prepared.ledgerOffset,
             nothingSent,
             submit: () => submitFor(services, signed, prepared),
           })

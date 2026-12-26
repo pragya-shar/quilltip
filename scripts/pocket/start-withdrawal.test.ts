@@ -13,11 +13,14 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ALREADY_STARTED,
+  CANCELLED_AND_STARTED,
   NOTHING_OF_YOUR_OWN,
   NOTHING_TO_WITHDRAW,
+  STILL_CHECKING_START,
   UNLOCK_DAYS,
   alreadyStartedWords,
   startFailureView,
+  startOutcomeView,
   startRefusal,
   startRefusalWords,
   startWithdrawalState,
@@ -36,8 +39,8 @@ import {
   peekSentWithdrawal,
   sendNotedWithdrawal,
   sentWithdrawal,
-  within,
 } from '../../lib/pocket/balanceWithdraw'
+import { within } from '../../lib/pocket/askNetwork'
 import type { Reading } from '../../lib/addMoney/services'
 
 const NOW = Date.UTC(2026, 11, 21, 12, 0, 0)
@@ -228,14 +231,31 @@ describe('the server’s own balance, read again as the start is prepared', () =
 })
 
 describe('a start that stopped', () => {
-  it('never says the withdrawal started, and offers a way on', () => {
-    expect(startFailureView({ kind: 'failed' })).toEqual({
-      body: 'This did not go through. Stellar testnet did not confirm it, so no withdrawal started and your balance can still be tipped.',
+  it('says what Stellar testnet shows of a withdrawal, and never that this one started', () => {
+    expect(startOutcomeView('failed', false)).toEqual({
+      body: 'This did not go through. Stellar testnet shows no withdrawal under way. You can try again.',
       action: 'try-again',
     })
-    expect(startFailureView({ kind: 'expired' })?.body).toMatch(
-      /^This timed out\. .*can take a while\. Check before you try again\.$/
+    expect(startOutcomeView('expired', false)).toEqual({
+      body: 'This timed out. Stellar testnet shows no withdrawal under way. You can try again.',
+      action: 'try-again',
+    })
+    // One that waits was started elsewhere: no second one is offered.
+    for (const end of ['failed', 'expired'] as const)
+      expect(startOutcomeView(end, true)).toEqual({
+        body: 'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.',
+        action: 'none',
+      })
+    expect(CANCELLED_AND_STARTED).toEqual({
+      body: 'This request was cancelled, so it was not sent. A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.',
+      action: 'none',
+    })
+    expect(STILL_CHECKING_START).toBe(
+      'Still checking your withdrawal on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether it started. You can wait, or close this. If it started, your balance will show it.'
     )
+  })
+
+  it('stopped before it was sent: it says why, and offers a way on', () => {
     // Declining is the reader's choice: no message.
     expect(startFailureView({ kind: 'cancelled' })).toBeNull()
     expect(

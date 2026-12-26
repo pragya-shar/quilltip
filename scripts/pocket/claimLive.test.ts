@@ -35,6 +35,8 @@ function harness(
     config?: 'missing'
     returnValue?: unknown
     returnThrows?: boolean
+    /** What the network answers to the signed request. */
+    send?: { status: string; latestLedger?: number }
   } = {}
 ) {
   const built: Built[] = []
@@ -62,9 +64,20 @@ function harness(
             ? { spendable: o.spendable }
             : null,
     now: () => NOW,
+    wallet: {
+      getConnection: () => ({ address: WRITER, walletId: 'w' }),
+      signTransaction: async () => ({ signedTxXdr: 'SIGNED' }),
+    },
+    parse: () => ({ hash: 'aa'.repeat(32), source: WRITER }),
+    send: async () => o.send ?? { status: 'PENDING', hash: 'aa'.repeat(32) },
+    wait: async () => {},
+    lookUp: async () => {
+      throw new TypeError('Failed to fetch')
+    },
   } as unknown as LiveDeps
   const chain: ClaimChain = {
     claimable: vi.fn(async () => o.claimable ?? '136500000'),
+    claimableSince: vi.fn(async () => null),
     returnValue: vi.fn(async () => {
       if (o.returnThrows) throw new Error('rpc down')
       return o.returnValue ?? null
@@ -223,5 +236,122 @@ describe('what a confirmed claim paid', () => {
     expect(paidFrom(BigInt(-1))).toBeNull()
     expect(paidFrom(5)).toBeNull()
     expect(paidFrom('5')).toBeNull()
+  })
+})
+
+describe('what became of the earnings, after a claim with no payment seen', () => {
+  const HASH = 'aa'.repeat(32)
+  const AT = 2_000
+  const sent = { hash: HASH, maxTime: NOW / 1000 + 300 }
+  const HELD = BigInt(136_500_000)
+
+  /** A node whose newest ledger is `node.ledger`; the contract holds
+   * nothing for the writer from the ledger `node.paidAt` on, and this very
+   * claim is what paid when `node.own` says so. */
+  function network(
+    node: { ledger: number; paidAt?: number; own?: boolean },
+    o: Parameters<typeof harness>[0] = {}
+  ) {
+    const h = harness(o)
+    const paid = () => node.ledger >= (node.paidAt ?? Infinity)
+    h.deps.clock = async () => ({ sequence: node.ledger, closedAt: NOW })
+    h.deps.lookUp = async () => ({
+      ran: !!node.own && paid(),
+      paid: !!node.own && paid(),
+      ledger: node.ledger,
+      closedAt: NOW,
+    })
+    h.chain.claimableSince = async (owner, since) =>
+      owner !== WRITER || node.ledger < since ? null : paid() ? BigInt(0) : HELD
+    return h
+  }
+  /** Sends a claim the network does not take. */
+  async function refused(h: ReturnType<typeof harness>) {
+    const { prepared } = await h.services.prepareClaim(WRITER)
+    const signed = await h.services.approve(prepared!, WRITER)
+    expect(await failure(h.services.submit(signed, prepared!))).toEqual({
+      kind: 'failed',
+    })
+    return { hash: HASH, maxTime: prepared!.maxTime }
+  }
+
+  it('refused as it was sent: nothing left once another tab was paid, and an amount only by a ledger after the one the refusal names', async () => {
+    for (const latestLedger of [AT, undefined])
+      for (const [paidAt, at, after] of [
+        [Infinity, null, HELD],
+        [AT + 1, null, BigInt(0)],
+        [AT, BigInt(0), BigInt(0)],
+      ] as const) {
+        const node = { ledger: AT, paidAt }
+        const h = network(node, { send: { status: 'ERROR', latestLedger } })
+        const claim = await refused(h)
+        expect(await h.services.earningsNow(WRITER, claim)).toBe(at)
+        node.ledger++
+        expect(await h.services.earningsNow(WRITER, claim)).toBe(after)
+      }
+  })
+
+  it('the same claim as another tab’s: refused here, and it paid', async () => {
+    const node = { ledger: AT, paidAt: AT + 1, own: true }
+    const h = network(node, { send: { status: 'ERROR', latestLedger: AT } })
+    const claim = await refused(h)
+    expect(await h.services.earningsNow(WRITER, claim)).toBeNull()
+    node.ledger++
+    expect(await h.services.earningsNow(WRITER, claim)).toBe('paid')
+  })
+
+  it('it lands between the two reads: it paid, not another request', async () => {
+    const h = network({ ledger: AT, paidAt: AT })
+    const looked = (paid: boolean) => ({
+      ran: paid,
+      paid,
+      ledger: paid ? AT : AT - 1,
+      closedAt: NOW,
+    })
+    const answers = [looked(false), looked(true)]
+    h.deps.lookUp = async () => answers.shift()!
+    expect(await h.services.earningsNow(WRITER, sent)).toBe('paid')
+  })
+
+  it('timed out here: an amount only once the claim can no longer land', async () => {
+    const h = network({ ledger: AT })
+    for (const [ran, closedAt, left] of [
+      [false, NaN, null],
+      [false, sent.maxTime * 1000, null],
+      [false, sent.maxTime * 1000 + 1_000, HELD],
+      [true, NOW, HELD],
+    ] as const) {
+      h.deps.lookUp = async () => ({ ran, paid: false, ledger: AT, closedAt })
+      expect(
+        await h.services.earningsNow(WRITER, sent),
+        `${ran} ${closedAt}`
+      ).toBe(left)
+    }
+  })
+
+  it('never sent: what the contract holds now', async () => {
+    const node = { ledger: AT, paidAt: AT + 1 }
+    const h = network(node)
+    expect(await h.services.earningsNow(WRITER)).toBe(HELD)
+    node.ledger++
+    expect(await h.services.earningsNow(WRITER)).toBe(BigInt(0))
+  })
+
+  it('a read with no answer is never "nothing left", and never an error', async () => {
+    const h = network({ ledger: AT, paidAt: AT })
+    h.chain.claimableSince = async () => null
+    expect(await h.services.earningsNow(WRITER, sent)).toBeNull()
+    expect(await h.services.earningsNow(WRITER)).toBeNull()
+    const down = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    h.chain.claimableSince = down
+    expect(await h.services.earningsNow(WRITER, sent)).toBeNull()
+    const node = network({ ledger: AT, paidAt: AT })
+    node.deps.lookUp = down
+    expect(await node.services.earningsNow(WRITER, sent)).toBeNull()
+    expect(
+      await harness({ config: 'missing' }).services.earningsNow(WRITER)
+    ).toBeNull()
   })
 })

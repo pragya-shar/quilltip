@@ -15,6 +15,7 @@ import { withdrawUnlock, type WithdrawUnlock } from '@/lib/payments/format'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import { OTHER_REQUEST_ENDING } from '@/lib/addMoney/words'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
+import { REQUEST_CANCELLED } from './askNetwork'
 import { withdrawAmount } from './withdrawAmount'
 import { feeShortWords, feeTooHighWords } from './withdrawalFee'
 
@@ -134,20 +135,6 @@ export const STILL_CHECKING_WITHDRAWAL =
 export const NOT_WITHDRAWN_YET =
   'Stellar testnet shows the withdrawal still waiting, so nothing has been withdrawn yet.'
 
-/** The reader declined or cancelled: of this request only. */
-export const REQUEST_CANCELLED =
-  'This request was cancelled, so it was not sent.'
-
-/** How long one read of the waiting withdrawal may take, and the pause
- * before the next one when it gave no answer. */
-export const WAITS_READ_MS = 12_000
-export const WAITS_AGAIN_MS = 3_000
-
-/** How long that read may hold back the review of a request the reader did
- * not approve: past it, the review says only that the request was not
- * sent. */
-export const CANCELLED_READ_MS = 4_000
-
 /**
  * What the sheet says once Stellar testnet has answered whether the
  * withdrawal still waits (`waits`), after a request that ended without
@@ -264,6 +251,9 @@ export type SentWithdrawal = {
   hash: string
   /** Unix seconds: the request's time bound. */
   maxTime: number
+  /** Milliseconds, ledger time minus device time when it was prepared: the
+   * time bound is the ledger's, and this device's clock can be off. */
+  ledgerOffset?: number
   /** It sends nothing to the wallet: it only ends the withdrawal (always
    * true for a start, which moves nothing). */
   nothingSent: boolean
@@ -330,6 +320,9 @@ function stored(storage: NoteStorage | null): SentWithdrawal | null {
           address: value.address,
           hash: value.hash,
           maxTime: value.maxTime,
+          ...(typeof value.ledgerOffset === 'number'
+            ? { ledgerOffset: value.ledgerOffset }
+            : {}),
           nothingSent: value.nothingSent === true,
           ...(typeof value.userId === 'string' ? { userId: value.userId } : {}),
           ...(typeof value.confirmedAt === 'number'
@@ -379,18 +372,20 @@ export function noteSentWithdrawal(
     address: note.address,
     hash: note.hash,
     maxTime: note.maxTime,
+    ...(note.ledgerOffset ? { ledgerOffset: note.ledgerOffset } : {}),
     nothingSent: note.nothingSent,
     ...(note.userId ? { userId: note.userId } : {}),
   })
 }
 
-/** When a note ends (ms): past its time bound and a minute a request can
- * no longer land; a start the network confirmed is held longer, for the
- * balance read (`CONFIRMED_START_MS`). */
+/** When a note ends (ms, this device's clock): past its time bound and a
+ * minute, by the ledger's time, a request can no longer land; a start the
+ * network confirmed is held longer, for the balance read
+ * (`CONFIRMED_START_MS`). */
 export const sentWithdrawalEnds = (note: SentWithdrawal) =>
   note.confirmedAt !== undefined
     ? note.confirmedAt + CONFIRMED_START_MS
-    : note.maxTime * 1000 + 60_000
+    : note.maxTime * 1000 + 60_000 - (note.ledgerOffset ?? 0)
 
 const expired = (note: SentWithdrawal, now: number) =>
   now > sentWithdrawalEnds(note)
@@ -492,6 +487,8 @@ export async function sendNotedWithdrawal(input: {
   userId?: string | null
   preparedHash: string | null
   maxTime: number
+  /** See `SentWithdrawal.ledgerOffset`. */
+  ledgerOffset?: number
   nothingSent: boolean
   submit: () => Promise<string>
   storage?: NoteStorage | null
@@ -504,6 +501,7 @@ export async function sendNotedWithdrawal(input: {
         address: input.address,
         hash,
         maxTime: input.maxTime,
+        ledgerOffset: input.ledgerOffset,
         nothingSent: input.nothingSent,
         ...(input.userId ? { userId: input.userId } : {}),
       },
@@ -528,28 +526,3 @@ export async function sendNotedWithdrawal(input: {
 /** How long a read after the network's confirmation may take (what a
  * withdrawal paid): past it, the step goes on without it. */
 export const AFTER_CONFIRM_READ_MS = 5_000
-
-/**
- * `read`'s answer, or `fallback` once `ms` pass or when it fails: a read
- * that hangs (an RPC call with no time bound of its own) never holds the
- * step that waits on it.
- */
-export function within<T>(
-  read: Promise<T>,
-  ms: number,
-  fallback: T
-): Promise<T> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), ms)
-    read.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      () => {
-        clearTimeout(timer)
-        resolve(fallback)
-      }
-    )
-  })
-}

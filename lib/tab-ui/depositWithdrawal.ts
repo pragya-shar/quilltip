@@ -35,11 +35,16 @@ function isLedger(value: unknown): value is number {
   return isU32(value) && value > 0
 }
 
-/** The indexed balance can lag a confirmed withdrawal on another device. */
+/** The indexed balance can lag a confirmed withdrawal on another device.
+ * `account`: the contract has an account for this reader. Without one no
+ * withdrawal waits either, which is not the same answer. */
 export async function readDepositWithdrawal(
   server: Server,
   input: Account & { simulationLedger?: number }
-): Promise<{ ok: true; unlockLedger: number | null } | typeof unavailable> {
+): Promise<
+  | { ok: true; account: boolean; unlockLedger: number | null }
+  | typeof unavailable
+> {
   const { tabContractId, networkPassphrase, reader, simulationLedger } = input
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -71,7 +76,8 @@ export async function readDepositWithdrawal(
       }),
     ])
     // None is a normal first deposit. A missing field is not.
-    if (account === null) return { ok: true, unlockLedger: null }
+    if (account === null)
+      return { ok: true, account: false, unlockLedger: null }
     if (
       !account ||
       typeof account !== 'object' ||
@@ -84,8 +90,10 @@ export async function readDepositWithdrawal(
     )
       return unavailable
     const unlock = account.withdraw_unlock
-    if (unlock === 0) return { ok: true, unlockLedger: null }
-    return isLedger(unlock) ? { ok: true, unlockLedger: unlock } : unavailable
+    if (unlock === 0) return { ok: true, account: true, unlockLedger: null }
+    return isLedger(unlock)
+      ? { ok: true, account: true, unlockLedger: unlock }
+      : unavailable
   } catch {
     return unavailable
   } finally {

@@ -146,6 +146,41 @@ export async function readClaimable(
   return BigInt(value as bigint).toString()
 }
 
+/**
+ * The same, from a node that has read `since`, in stroops; or null. Only the
+ * contract's own answer is a figure: a failed read, an older node, an entry
+ * that must be restored first and any other value are not "nothing left".
+ */
+export async function readClaimableSince(
+  server: ViewServer,
+  input: {
+    tabContractId: string
+    networkPassphrase: string
+    owner: string
+    since: number
+  }
+): Promise<bigint | null> {
+  try {
+    const value = await readTabView(
+      {
+        async simulateTransaction(tx) {
+          const sim = await server.simulateTransaction(tx)
+          if (
+            !(sim.latestLedger >= input.since) ||
+            rpc.Api.isSimulationRestore(sim)
+          )
+            throw new Error('No current view')
+          return sim
+        },
+      },
+      { ...input, method: 'claimable', args: { owner: input.owner } }
+    )
+    return typeof value === 'bigint' && value >= BigInt(0) ? value : null
+  } catch {
+    return null
+  }
+}
+
 export async function readTabLimits(
   server: ViewServer,
   input: { tabContractId: string; networkPassphrase: string }

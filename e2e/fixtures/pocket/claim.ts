@@ -20,9 +20,11 @@
  * locked, fail (refused before the network took it), poll-fail (sent, then
  * refused), expire (sent, never confirmed in time), hold (sent, and the
  * network's answer waits for `release()`). `serverOn()` turns Quilltip's
- * own withdrawal on. `log` counts the wallet's signatures and the sends of
- * this page; a send is also kept in localStorage, as the network would
- * keep it, so a reload during the send finds it.
+ * own withdrawal on. `left` and `leftUnread` steer what the contract is
+ * read to hold after a claim that did not go through, and `wentThrough()`
+ * says that this very claim did. `log` counts the wallet's signatures and
+ * the sends of this page; a send is also kept in localStorage, as the
+ * network would keep it, so a reload during the send finds it.
  */
 import {
   StepError,
@@ -70,6 +72,17 @@ declare global {
       walletUnread: (yes: boolean) => void
       /** Signed in, and Quilltip's own withdrawal not read yet. */
       statusUnread: (yes: boolean) => void
+      /** What the contract holds after a claim has no answer
+       * (`earningsNow`): the network is out of reach, or the claim can
+       * still land. */
+      leftUnread: boolean
+      /** Another tab collected the earnings, and the index has not read it
+       * yet: the contract holds this many stroops now. Null: as before. */
+      left: string | null
+      /** The last claim that was refused as it was sent, or timed out,
+       * went through all the same: another tab had sent the very same one,
+       * or it landed late. */
+      wentThrough: () => void
     }
   }
 }
@@ -142,7 +155,22 @@ export function claimFixture(input: {
     signIn: (auth) => input.signIn?.(auth),
     walletUnread: (yes) => input.walletUnread?.(yes),
     statusUnread: (yes) => input.statusUnread?.(yes),
+    leftUnread: false,
+    left: null,
+    wentThrough() {
+      keep(notSeen!)
+      index(paidFor())
+    },
   }
+  let notSeen: string | null = null
+  const keep = (hash: string) =>
+    localStorage.setItem(
+      SENT_KEY,
+      JSON.stringify([...sentHere(), { hash, paid: paidFor() }])
+    )
+  /** What the contract holds for the writer now, in stroops. */
+  const holdsNow = () =>
+    window.__claim.left ?? (sentHere().length > 0 ? '0' : amount)
   const take = (): Next => {
     const next = window.__claim.next
     window.__claim.next = 'approve'
@@ -202,13 +230,14 @@ export function claimFixture(input: {
       if (mode === 'no-answer') await new Promise(() => {})
       await pause(300)
       // A claim the network has: the contract holds nothing more.
-      if (mode === 'zero' || owner !== address || sentHere().length > 0)
+      const holds = holdsNow()
+      if (mode === 'zero' || owner !== address || holds === '0')
         return { amount: '0', prepared: null }
       const fee = withdrawalFee(
         mode === 'fee-over' ? (BigInt(amount) + BigInt(1)).toString() : '105354'
       )
       return {
-        amount,
+        amount: holds,
         prepared: {
           requestId: `claim-${prepared}`,
           call: 'claim',
@@ -248,8 +277,9 @@ export function claimFixture(input: {
     },
     async submit(signed, request) {
       const next = take()
-      if (next === 'fail') throw new StepError({ kind: 'failed' })
       const hash = request.payload.kind === 'tx' ? request.payload.hash : ''
+      if (next === 'fail' || next === 'expire') notSeen = hash
+      if (next === 'fail') throw new StepError({ kind: 'failed' })
       window.__claim.log.sent += 1
       if (next === 'poll-fail') {
         answers.set(hash, 'FAILED')
@@ -260,11 +290,7 @@ export function claimFixture(input: {
         return hash
       }
       // The network has it from here: kept as the network would keep it.
-      const paid = paidFor()
-      localStorage.setItem(
-        SENT_KEY,
-        JSON.stringify([...sentHere(), { hash, paid }])
-      )
+      keep(hash)
       if (next === 'hold') await new Promise<void>((go) => held.push(go))
       answers.set(hash, 'SUCCESS')
       return hash
@@ -285,6 +311,12 @@ export function claimFixture(input: {
     async paid(hash) {
       if (mode === 'read-gap') return new Promise<string | null>(() => {})
       return sentHere().find((s) => s.hash === hash)?.paid ?? null
+    },
+    async earningsNow(owner, sent) {
+      await pause(300)
+      if (window.__claim.leftUnread) return null
+      if (sent && sentHere().some((s) => s.hash === sent.hash)) return 'paid'
+      return owner === address ? BigInt(holdsNow()) : BigInt(0)
     },
     drop() {},
     now: () => Date.now(),
