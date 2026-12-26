@@ -2511,6 +2511,11 @@ test('a saved first tip is on the bar at once on a later visit, and its sheet sa
     sheet(page).getByRole('button', { name: 'Keep reading' })
   ).toBeFocused()
   await atRest(sheet(page))
+  const testnet = sheet(page).locator('.qt-testnet')
+  await expect(testnet).toHaveText(
+    'Quilltip runs on Stellar testnet. Tips have no cash value.'
+  )
+  await expect(testnet).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: info.outputPath('sheet.png') })
   await sheet(page).getByRole('button', { name: 'Keep reading' }).click()
   await expect(sheet(page)).toBeHidden()
@@ -2759,11 +2764,14 @@ for (const [font, wide] of FONTS)
       await page.screenshot({ path: info.outputPath('bar-large.png') })
       await button.click()
       await expect(sheet(page)).toBeVisible()
-      for (const name of ['Keep reading', 'Drop this tip']) {
-        const way = sheet(page).getByRole('button', { name })
-        await way.scrollIntoViewIfNeeded()
-        await expect(way).toBeInViewport({ ratio: 0.99 })
-        expect(await fits(way)).toEqual(WHOLE_ON_SCREEN)
+      for (const part of [
+        sheet(page).getByRole('button', { name: 'Keep reading' }),
+        sheet(page).getByRole('button', { name: 'Drop this tip' }),
+        sheet(page).locator('.qt-testnet'),
+      ]) {
+        await part.scrollIntoViewIfNeeded()
+        await expect(part).toBeInViewport({ ratio: 0.99 })
+        expect(await fits(part)).toEqual(WHOLE_ON_SCREEN)
       }
       await page.screenshot({ path: info.outputPath('sheet-large.png') })
     })

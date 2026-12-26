@@ -1298,9 +1298,16 @@ export function liveServices(): NewcomerServices {
               .resetAt
             return { ok: false, reason: 'connection-limit', resetAt }
           }
-          if (code === 'SPONSOR_FEE_OVER_CAP')
-            return { ok: false, reason: 'fee' }
-          return { ok: false, reason: REFUSED[code] ?? 'refused' }
+          const { savesTips } = (error as { data: { savesTips?: unknown } })
+            .data
+          return {
+            ok: false,
+            reason:
+              code === 'SPONSOR_FEE_OVER_CAP'
+                ? 'fee'
+                : (REFUSED[code] ?? 'refused'),
+            ...(savesTips === true ? { savesTips } : {}),
+          }
         }
       }
       // The grant registers this key: the reader's key setup holds it, in

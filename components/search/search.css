@@ -116,6 +116,8 @@
   .qt-search__clamp {
     -webkit-line-clamp: 3;
     line-clamp: 3;
+    padding-block-end: var(--qt-tail);
+    margin-block-end: calc(-1 * var(--qt-tail));
   }
   .qt-search__first {
     -webkit-line-clamp: 2;
@@ -129,7 +131,7 @@
     line-clamp: none;
   }
   .qt-search__clamp[dir='rtl'] {
-    max-height: 3lh;
+    max-height: calc(3lh + var(--qt-tail));
   }
   .qt-search__first[dir='rtl'] {
     max-height: 2lh;

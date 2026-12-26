@@ -1,6 +1,7 @@
 import type { FirstTipAbout } from './firstTipState'
 import { firstTipTitle } from './firstTipWords'
 import { PASSKEY_LOOK } from '@/lib/passkey/promptWait'
+import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
 /**
  * Every sentence of a saved first tip: signed while the network costs too
@@ -159,9 +160,10 @@ export const savedWords = {
   /** Above "Connect wallet" in the settings. */
   walletDrops: ({ amount, writer }: Named) =>
     `Your ${amount} tip to ${writer} is saved, not sent. Linking a wallet drops it.`,
-  // Asked before a sign-out in the browser that saved it.
+  // Asked before a sign-out in the browser that saved it. The question can
+  // stand on a page with no money figure, so it names testnet itself.
   signOut: ({ amount, writer }: Named) =>
-    `Your ${amount} tip to ${writer} is saved, not sent. Signing out drops it.`,
+    `Your ${amount} tip to ${writer} is saved, not sent. Signing out drops it. ${TESTNET_NOTE_SHORT}`,
 
   // Its end, said once.
   sent: ({ amount, writer }: Named, sentAt: number | null, now: number) =>

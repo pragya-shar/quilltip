@@ -76,7 +76,9 @@ export async function POST(request: Request) {
     // Do not send back messages, arguments, or transport failures as
     // definitive refusals. A lost reply must recover with the same key.
     const data = (
-      error as { data?: { code?: unknown; resetAt?: unknown } } | null
+      error as {
+        data?: { code?: unknown; resetAt?: unknown; savesTips?: unknown }
+      } | null
     )?.data
     const code = data?.code
     if (typeof code !== 'string' || !/^[A-Z_]{1,64}$/.test(code)) {
@@ -91,6 +93,7 @@ export async function POST(request: Request) {
         Number.isSafeInteger(resetAt)
           ? { resetAt }
           : {}),
+        ...(data?.savesTips === true ? { savesTips: true } : {}),
       },
     })
   }

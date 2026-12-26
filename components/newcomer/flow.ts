@@ -476,6 +476,19 @@ export function createFlow(deps: Deps) {
   }
   let stopTimer: (() => void) | null = null
   let stopLimit: (() => void) | null = null
+  /** The runs whose calls are not over yet. A new run leaves an old one's
+   * calls to their late answers; a sign-out ends them all (`stop`), so none
+   * goes on to sign or ask for a reader who left. */
+  const running = new Set<AbortController>()
+  const startCalls = () => {
+    const calls = new AbortController()
+    running.add(calls)
+    return calls
+  }
+  const endCalls = (calls: AbortController) => {
+    running.delete(calls)
+    calls.abort()
+  }
   /** Whether the bar shows the opening wait now. */
   let barWaiting = false
   /** An account is being opened, not yet answered. */
@@ -1254,7 +1267,7 @@ export function createFlow(deps: Deps) {
   const runSave = async (id: number) => {
     // The price noted at the press that started this run.
     const pressPrice = runPrice
-    const ended = new AbortController()
+    const ended = startCalls()
     // Nothing was asked for: not saved, for certain. After an ask it may be.
     const noAnswer = (): Refusal => (saving ? 'network' : 'unanswered')
     try {
@@ -1353,7 +1366,7 @@ export function createFlow(deps: Deps) {
       if (id !== runId) return
       runFailed(error, noAnswer())
     } finally {
-      ended.abort()
+      endCalls(ended)
     }
   }
 
@@ -1379,7 +1392,7 @@ export function createFlow(deps: Deps) {
     const pressPrice = runPrice
     // Ended with the run, whichever way it ends: a key step or an ask
     // still waiting then sends and writes nothing afterwards.
-    const ended = new AbortController()
+    const ended = startCalls()
     /** The press's first tip held by Quilltip, once asked for. */
     let holding: Promise<HeldFirstTip | null> = Promise.resolve(null)
     // Whether the run ends with its held tip still to let go: every way
@@ -1640,8 +1653,9 @@ export function createFlow(deps: Deps) {
             ? 'not-open'
             : 'unanswered'
           : gift.reason
-      // Too expensive by now: the same tip may be saved instead.
-      if (reason === 'fee' || reason === 'account-fee') {
+      // Too expensive by now: the same tip may be saved instead, where the
+      // server says that tips are. Anywhere else the refusal is said at once.
+      if (gift.ok === false && gift.savesTips) {
         await offerAgain(id, runReader)
         if (id !== runId) return
       }
@@ -1674,7 +1688,7 @@ export function createFlow(deps: Deps) {
       }
       runFailed(error)
     } finally {
-      ended.abort()
+      endCalls(ended)
       // Not sent: its held tip, if any, is let go.
       if (releaseAtEnd)
         void holding.then((held) => held && services.releaseHeld?.(held))
@@ -2632,6 +2646,7 @@ export function createFlow(deps: Deps) {
         firstTipWriter.set({ phase: 'idle' })
       firstTipWriter.pressing(false)
       nextRun()
+      for (const calls of running) endCalls(calls)
       stopTimer?.()
       stopLimit?.()
       stopRefresh?.()

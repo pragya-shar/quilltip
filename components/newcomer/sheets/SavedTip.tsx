@@ -7,6 +7,7 @@ import { dropSavedTip } from '@/shell/savedTip'
 import { savedWords } from '@/shell/savedTipWords'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { words } from '../words'
 
 export type SavedTipProps =
@@ -86,6 +87,7 @@ export default function SavedTipSheet({
           {savedWords.drop}
         </Button>
       </div>
+      <TestnetNote />
     </div>
   )
 }

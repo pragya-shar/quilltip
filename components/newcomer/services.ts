@@ -170,7 +170,9 @@ export type GiftResult =
   /** Sent and not yet confirmed: keep waiting, and ask again.
    * `account`: the server last said the account is not open yet. */
   | { ok: 'pending'; account?: 'not-open' }
-  | { ok: false; reason: GiftRefusal; resetAt?: number }
+  /** `savesTips`: refused for its fee where first tips can be saved for
+   * later, so the offer can be another one now (`offerNow`). */
+  | { ok: false; reason: GiftRefusal; resetAt?: number; savesTips?: true }
 
 /** The gift's key for this browser: 'none' when the account has no
  * unspent practice money, so no key was registered. */
@@ -317,8 +319,8 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** True only if the server scheduled another attempt to open the account. */
   retryAccount?(): Promise<boolean>
   /** The offer as it is for `reader` now, with no challenge: read after a
-   * refusal that a change of the network's price may have made. Null when it
-   * cannot be read. */
+   * refusal that a change of the network's price may have made, where first
+   * tips can be saved. Null when it cannot be read. */
   offerNow?(reader: string | null): Promise<Offer | null>
   /** The prepared challenge is no longer needed (the sheet closed). */
   dispose?(prepared: Prepared['create']): void

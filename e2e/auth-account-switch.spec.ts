@@ -157,29 +157,179 @@ type Wire = {
   offline: (off: boolean) => Promise<void>
   /** What the server sent the page, each with the length of `log` then. */
   received: { at: number; message: string }[]
-  /** Delivers an expired-token AuthError on the current socket, triggering
-   * Convex's real refresh path (`forceRefreshToken: true`). */
-  expireAuth: () => void
+  /** Waits on the wire until the current document's newest Authenticate has a
+   * confirming server Transition (`endVersion.identity > baseVersion`) and any
+   * initial/in-flight token refresh (`refetchToken`) has finished settling. */
+  authSettled: () => Promise<void>
+  /** Delivers an expired-token AuthError on the current socket once its fresh
+   * token is confirmed, triggering Convex's real refresh path
+   * (`forceRefreshToken: true`). */
+  expireAuth: () => Promise<void>
   write: (
     udfPath: string,
     args: Record<string, unknown>
   ) => Promise<{ success: boolean; result?: unknown }>
 }
 
+type SocketState = {
+  server: WebSocketRoute
+  client: WebSocketRoute
+  epoch: number
+  account?: string | null
+  subject?: string | null
+  authBaseVersion?: number
+  authToken?: string | null
+  confirmedIdentity: number
+  chunks: { id: string; total: number; parts: string[] } | null
+}
+
+function noteServerIdentity(socket: SocketState, message: string) {
+  const parsed = JSON.parse(message) as {
+    type?: string
+    startVersion?: { identity?: number }
+    endVersion?: { identity?: number }
+    transitionId?: string
+    partNumber?: number
+    totalParts?: number
+    chunk?: string
+  }
+  if (parsed.type === 'Transition') {
+    socket.chunks = null
+    if (
+      typeof parsed.startVersion?.identity === 'number' &&
+      typeof parsed.endVersion?.identity === 'number' &&
+      parsed.endVersion.identity > parsed.startVersion.identity
+    ) {
+      socket.confirmedIdentity = Math.max(
+        socket.confirmedIdentity,
+        parsed.endVersion.identity
+      )
+    }
+    return
+  }
+  if (
+    parsed.type === 'TransitionChunk' &&
+    typeof parsed.transitionId === 'string' &&
+    typeof parsed.partNumber === 'number' &&
+    typeof parsed.totalParts === 'number' &&
+    typeof parsed.chunk === 'string'
+  ) {
+    if (
+      !socket.chunks ||
+      socket.chunks.id !== parsed.transitionId ||
+      socket.chunks.total !== parsed.totalParts ||
+      parsed.partNumber !== socket.chunks.parts.length
+    ) {
+      socket.chunks =
+        parsed.partNumber === 0
+          ? {
+              id: parsed.transitionId,
+              total: parsed.totalParts,
+              parts: [parsed.chunk],
+            }
+          : null
+    } else {
+      socket.chunks.parts.push(parsed.chunk)
+    }
+    if (socket.chunks && socket.chunks.parts.length === socket.chunks.total) {
+      const full = socket.chunks.parts.join('')
+      socket.chunks = null
+      noteServerIdentity(socket, full)
+    }
+    return
+  }
+  socket.chunks = null
+}
+
 async function watchWire(page: Page): Promise<Wire> {
   const log: string[] = []
   const received: { at: number; message: string }[] = []
-  let newest: {
-    server: WebSocketRoute
-    client: WebSocketRoute
-    account?: string | null
-    subject?: string | null
-    authBaseVersion?: number
-  } | null = null
+  let newest: SocketState | null = null
   const answers = new Map<number, (answer: { success: boolean }) => void>()
   let requestId = 1_000_000
   let cut = false
   let current: WebSocketRoute | null = null
+  const actionUrl = new URL('/api/action', CONVEX_URL!).href
+  let docEpoch = 0
+  let docRefreshesDone = 0
+  let pendingFreshToken: string | null = null
+  let pendingRefreshToken: string | null = null
+  const refreshRequests = new Map<unknown, number>()
+  const hasRefreshInFlight = () => {
+    for (const epoch of refreshRequests.values())
+      if (epoch === docEpoch) return true
+    return false
+  }
+
+  // Mirrors GatedConvexClient's startsSignedOut() check at document load: a
+  // page that starts with a stored token uses initialAuthTokenReuse=false and
+  // immediately runs refetchToken() after its first Transition.
+  await page.addInitScript((prefix: string) => {
+    let held = false
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        if (localStorage.key(i)?.startsWith(prefix)) {
+          held = true
+          break
+        }
+      }
+    } catch {
+      held = true
+    }
+    ;(window as { __startedWithToken?: boolean }).__startedWithToken = held
+  }, '__convexAuthJWT')
+
+  page.on('request', (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      docEpoch += 1
+      docRefreshesDone = 0
+      pendingFreshToken = null
+      pendingRefreshToken = null
+      return
+    }
+    if (request.method() !== 'POST' || request.url() !== actionUrl) return
+    const body = request.postData() ?? ''
+    if (
+      body.includes('"path":"auth:signIn"') &&
+      body.includes('"refreshToken"')
+    ) {
+      refreshRequests.set(request, docEpoch)
+    }
+  })
+
+  page.on('requestfailed', (request) => {
+    refreshRequests.delete(request)
+  })
+
+  page.on('response', (response) => {
+    const request = response.request()
+    const epoch = refreshRequests.get(request)
+    if (epoch === undefined) return
+    void response
+      .json()
+      .catch(() => null)
+      .then(
+        (
+          json: {
+            status?: string
+            value?: {
+              tokens?: { token?: string; refreshToken?: string } | null
+            }
+          } | null
+        ) => {
+          if (epoch !== docEpoch) return
+          docRefreshesDone += 1
+          const tokens =
+            json?.status === 'success' ? (json.value?.tokens ?? null) : null
+          pendingFreshToken = tokens?.token ?? null
+          pendingRefreshToken = tokens?.refreshToken ?? null
+        }
+      )
+      .finally(() => {
+        refreshRequests.delete(request)
+      })
+  })
+
   await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
     if (cut) {
       // Off the network: the connection fails, and the client keeps what
@@ -190,13 +340,13 @@ async function watchWire(page: Page): Promise<Wire> {
     }
     current = ws
     const server = ws.connectToServer()
-    const socket: {
-      server: WebSocketRoute
-      client: WebSocketRoute
-      account?: string | null
-      subject?: string | null
-      authBaseVersion?: number
-    } = { server, client: ws }
+    const socket: SocketState = {
+      server,
+      client: ws,
+      epoch: docEpoch,
+      confirmedIdentity: 0,
+      chunks: null,
+    }
     newest = socket
     log.push('socket')
     ws.onMessage((message) => {
@@ -213,6 +363,8 @@ async function watchWire(page: Page): Promise<Wire> {
             sent.tokenType === 'User' ? accountOf(sent.value) : null
           socket.subject =
             sent.tokenType === 'User' ? subjectOf(sent.value) : null
+          socket.authToken =
+            sent.tokenType === 'User' ? (sent.value ?? null) : null
           if (typeof sent.baseVersion === 'number')
             socket.authBaseVersion = sent.baseVersion
           log.push(`authenticate ${socket.account ?? 'none'}`)
@@ -242,8 +394,94 @@ async function watchWire(page: Page): Promise<Wire> {
         }
       }
       ws.send(message)
+      if (typeof message === 'string') noteServerIdentity(socket, message)
     })
   })
+
+  const startedWithToken = async (): Promise<boolean | undefined> => {
+    try {
+      return await page.evaluate(
+        () => (window as { __startedWithToken?: boolean }).__startedWithToken
+      )
+    } catch (error) {
+      if (!/Execution context was destroyed/.test(String(error))) throw error
+      return undefined
+    }
+  }
+
+  const waitForAuthSettled = async (): Promise<SocketState> => {
+    let settled: SocketState | null = null
+    await expect
+      .poll(
+        async () => {
+          const socket = newest
+          if (!socket || socket.epoch !== docEpoch) return false
+          if (!socket.account || socket.authBaseVersion === undefined)
+            return false
+          // The newest Authenticate must have its confirming server Transition
+          // (`endVersion.identity > baseVersion`), otherwise Convex ignores
+          // `AuthError` (`authUpdateAttempted: false`) while waiting for
+          // confirmation of the cached or fresh token.
+          if (socket.confirmedIdentity < socket.authBaseVersion + 1)
+            return false
+          if (hasRefreshInFlight()) return false
+          const initialRefreshExpected = await startedWithToken()
+          if (initialRefreshExpected === undefined) return false
+          if (initialRefreshExpected && docRefreshesDone === 0) return false
+          const expectedFresh = pendingFreshToken
+          const expectedRefresh = pendingRefreshToken
+          if (expectedFresh !== null && socket.authToken !== expectedFresh)
+            return false
+          if (expectedRefresh !== null) {
+            const synced = await page
+              .evaluate(
+                async ({ key, expected }) => {
+                  if (localStorage.getItem(key) !== expected) return false
+                  // Wait for Convex Auth's refresh mutex to release so
+                  // refetchToken() finishes leaving
+                  // waitingForServerConfirmationOfCachedToken even when the
+                  // fresh JWT matches the cached JWT (same second, so Convex
+                  // enters notRefetching without a second Authenticate).
+                  if (navigator.locks) {
+                    await navigator.locks.request(
+                      '__convexAuthRefreshToken',
+                      () => {}
+                    )
+                  }
+                  await new Promise<void>((resolve) => {
+                    const channel = new MessageChannel()
+                    channel.port1.onmessage = () => resolve()
+                    channel.port2.postMessage(null)
+                  })
+                  return true
+                },
+                { key: refreshKey(), expected: expectedRefresh }
+              )
+              .catch(() => false)
+            if (!synced) return false
+            if (
+              newest !== socket ||
+              socket.epoch !== docEpoch ||
+              hasRefreshInFlight() ||
+              socket.authBaseVersion === undefined ||
+              socket.confirmedIdentity < socket.authBaseVersion + 1 ||
+              (pendingFreshToken !== null &&
+                socket.authToken !== pendingFreshToken)
+            )
+              return false
+          }
+          if (pendingFreshToken === expectedFresh) pendingFreshToken = null
+          if (pendingRefreshToken === expectedRefresh)
+            pendingRefreshToken = null
+          settled = socket
+          return true
+        },
+        { timeout: 15_000 }
+      )
+      .toBe(true)
+    return settled!
+  }
+
   return {
     log,
     received,
@@ -258,13 +496,16 @@ async function watchWire(page: Page): Promise<Wire> {
     },
     account: () => newest?.account,
     subject: () => newest?.subject,
-    expireAuth: () => {
-      if (!newest) throw new Error('no active socket')
-      newest.client.send(
+    authSettled: async () => {
+      await waitForAuthSettled()
+    },
+    expireAuth: async () => {
+      const socket = await waitForAuthSettled()
+      socket.client.send(
         JSON.stringify({
           type: 'AuthError',
           error: 'Could not verify OIDC token claim',
-          baseVersion: newest.authBaseVersion ?? 0,
+          baseVersion: socket.authBaseVersion ?? 0,
           authUpdateAttempted: false,
         })
       )
@@ -1277,6 +1518,7 @@ async function publishArticle(account: {
  * then delivers an expired-token AuthError so Convex Auth runs its real
  * refresh and erases storage locally with no storage event. */
 async function endSessionOnServer(page: Page, wire: Wire) {
+  await wire.authSettled()
   const jwt = await page.evaluate(
     (key) => localStorage.getItem(key),
     tokenKey()
@@ -1285,39 +1527,49 @@ async function endSessionOnServer(page: Page, wire: Wire) {
   const client = new ConvexHttpClient(CONVEX_URL!)
   client.setAuth(jwt!)
   await client.action(api.auth.signOut, {})
-  wire.expireAuth()
+  await wire.expireAuth()
   await expect.poll(() => storedAccount(page), { timeout: 15_000 }).toBeNull()
 }
 
 /** Issues a real hashed reset code on the local anonymous backend for
  * `email` without requiring external mail delivery. */
 function issueLocalResetCode(email: string, code: string) {
-  const plan = spawnSync(
-    'bunx',
-    [
-      'convex',
-      'run',
-      '--no-push',
-      'auth:planEmailKeys',
-      JSON.stringify({ paginationOpts: { numItems: 200, cursor: null } }),
-    ],
-    {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        CONVEX_AGENT_MODE: 'anonymous',
-        CONVEX_DEPLOYMENT: 'anonymous:anonymous-agent',
-      },
-    }
-  )
-  if (plan.status !== 0)
-    throw new Error(`planEmailKeys failed: ${plan.stderr || plan.stdout}`)
-  const rows = (
-    JSON.parse(plan.stdout) as {
+  const env = {
+    ...process.env,
+    CONVEX_AGENT_MODE: 'anonymous',
+    CONVEX_DEPLOYMENT: 'anonymous:anonymous-agent',
+  }
+  let cursor: string | null = null
+  let row: { accountId: string; storedId: string } | undefined
+  while (!row) {
+    const plan = spawnSync(
+      'bunx',
+      [
+        'convex',
+        'run',
+        '--no-push',
+        'auth:planEmailKeys',
+        JSON.stringify({ paginationOpts: { numItems: 200, cursor } }),
+      ],
+      { encoding: 'utf8', env }
+    )
+    if (plan.status !== 0)
+      throw new Error(`planEmailKeys failed: ${plan.stderr || plan.stdout}`)
+    const page = JSON.parse(plan.stdout) as {
       rows: { accountId: string; storedId: string }[]
+      isDone: boolean
+      continueCursor: string | null
     }
-  ).rows
-  const row = rows.find((r) => r.storedId === email)
+    row = page.rows.find((r) => r.storedId === email)
+    if (
+      row ||
+      page.isDone ||
+      !page.continueCursor ||
+      page.continueCursor === cursor
+    )
+      break
+    cursor = page.continueCursor
+  }
   if (!row) throw new Error(`no password account row for ${email}`)
   const created = spawnSync(
     'bunx',
@@ -1338,14 +1590,7 @@ function issueLocalResetCode(email: string, code: string) {
         },
       }),
     ],
-    {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        CONVEX_AGENT_MODE: 'anonymous',
-        CONVEX_DEPLOYMENT: 'anonymous:anonymous-agent',
-      },
-    }
+    { encoding: 'utf8', env }
   )
   if (created.status !== 0)
     throw new Error(

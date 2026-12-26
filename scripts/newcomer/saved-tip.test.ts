@@ -769,7 +769,7 @@ describe('signing out with a saved tip', { timeout: 30_000 }, () => {
     await expect(asked('reader-1')).resolves.toEqual([null])
     open.hearSavedTip(answer())
     await expect(asked('reader-1')).resolves.toEqual([
-      'Your $1 tip to Tomás Reyes is saved, not sent. Signing out drops it.',
+      'Your $1 tip to Tomás Reyes is saved, not sent. Signing out drops it. Stellar testnet. No cash value.',
     ])
     await expect(asked('reader-2')).resolves.toEqual([null])
     await expect(asked(null)).resolves.toEqual([null])

@@ -156,6 +156,8 @@
     -webkit-line-clamp: 3;
     line-clamp: 3;
     overflow: hidden;
+    padding-block-end: var(--qt-tail);
+    margin-block-end: calc(-1 * var(--qt-tail));
     unicode-bidi: plaintext;
   }
   .qt-writer__article-first {
