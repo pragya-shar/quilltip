@@ -234,6 +234,10 @@
   }
   .qt-modal[data-kind='dialog'] .qt-modal__panel {
     max-width: 24rem;
+    /* More than the screen holds, in large text: the question and its
+     * answers scroll as one. */
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--qt-space-6) 0 0;
     border-radius: var(--qt-radius-card);
     box-shadow: var(--qt-shadow-float);
@@ -249,6 +253,12 @@
   }
   .qt-modal[data-kind='dialog'] .qt-modal__actions {
     padding: var(--qt-space-6) min(var(--qt-space-6), max(7.5vw, 24px));
+  }
+  /* A long answer ("Sign out anyway") takes a second row in large text and
+   * on a zoomed phone, never an ellipsis. */
+  .qt-modal[data-kind='dialog'] .qt-modal__actions > .qt-button {
+    padding-block: var(--qt-space-1);
+    white-space: normal;
   }
   .qt-modal[data-kind='dialog'][data-closing] .qt-modal__panel {
     opacity: 0;

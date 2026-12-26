@@ -644,6 +644,17 @@
     padding-block: var(--qt-space-2) var(--qt-space-4);
   }
 
+  /* What a sign-out that did not work says (signOut/SignOutControl.tsx):
+   * under its button, across its place, and whole in large text. */
+  .qt-notice.qt-sign-out__notice {
+    flex: 1 1 100%;
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-4));
+  }
+  .qt-sign-out__notice .qt-button {
+    padding-block: var(--qt-space-1);
+    white-space: normal;
+  }
+
   /* A place a surface has not built yet. */
   .qt-placeholder {
     padding-block-start: var(--qt-space-10);

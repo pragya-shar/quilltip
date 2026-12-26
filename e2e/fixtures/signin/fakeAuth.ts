@@ -11,6 +11,8 @@ import { passwordMeetsRule } from '../../../lib/validations/password-rules'
 //   ?as-reader   the page opens signed in as reader@example.com
 //   ?auth-gate   each sign-in call waits until the test calls
 //                window.releaseAuth() (once per call)
+//   ?sign-out=unanswered  the server never answers a sign-out; the next
+//                page is signed out, as with the sign-in erased here
 // A successful sign-in resolves first and the session is confirmed a
 // moment later, as with a new token the backend has not answered yet.
 
@@ -138,6 +140,13 @@ async function signIn(
 }
 
 async function signOut() {
+  if (params.get('sign-out') === 'unanswered') {
+    sessionStorage.setItem(
+      KEY,
+      JSON.stringify({ ...state, authenticated: false })
+    )
+    return new Promise<void>(() => {})
+  }
   await wait(50)
   write({ ...state, authenticated: false })
 }

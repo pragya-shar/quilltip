@@ -164,6 +164,14 @@ export const savedWords = {
   // stand on a page with no money figure, so it names testnet itself.
   signOut: ({ amount, writer }: Named) =>
     `Your ${amount} tip to ${writer} is saved, not sent. Signing out drops it. ${TESTNET_NOTE_SHORT}`,
+  // The same with no network: the server cannot hear of this sign-out.
+  signOutOffline: ({ amount, writer }: Named) =>
+    `Your ${amount} tip to ${writer} is saved, not sent. You are offline, so signing out cannot drop it yet. Open Quilltip here again with a connection, and it is dropped. Until then it can still be sent. ${TESTNET_NOTE_SHORT}`,
+  // On the page after a sign-out the server did not answer, in that tab only.
+  leftOpen: 'Your saved tip is not dropped yet.',
+  // However it ended: dropped by this sign-out, or over before it.
+  leftEnded: 'Your saved tip will not be sent.',
+  leftSent: 'Your saved tip was already sent.',
 
   // Its end, said once.
   sent: ({ amount, writer }: Named, sentAt: number | null, now: number) =>

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { loadForSignOut, warmSignOutFlowWhenIdle } from './loadSignOutFlow'
+import { savedTipsHere } from './savedTipNote'
 import { endOnThisDevice, UNVERIFIED_SIGN_OUT } from './thisDevice'
 import type { SignOutWarning } from './types'
 import { useSignOutViewer } from './viewer'
@@ -146,7 +147,7 @@ export function SignOutControl({
         Sign out
       </Button>
       {unverified ? (
-        <Notice tone="failure" live>
+        <Notice tone="failure" live className="qt-sign-out__notice">
           {UNVERIFIED_SIGN_OUT}
         </Notice>
       ) : null}
@@ -154,6 +155,7 @@ export function SignOutControl({
         <Notice
           tone="failure"
           live
+          className="qt-sign-out__notice"
           title="Sign-out did not load."
           action={
             <Button
@@ -165,6 +167,12 @@ export function SignOutControl({
             </Button>
           }
         >
+          {savedTipsHere().length > 0 ? (
+            <p>
+              Your saved tip is dropped when you next open Quilltip here with a
+              connection.
+            </p>
+          ) : null}
           <Button
             variant="quiet"
             loading={leaving}

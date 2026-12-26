@@ -1470,6 +1470,8 @@ for (const [width, height] of [
     test.skip(wide(), 'Phone widths')
     await page.setViewportSize({ width, height })
     await page.goto('/reading')
+    // The page draws its screen a moment after the load event.
+    await expect(page.locator('.qt-pushed')).toBeVisible()
     // A fixed bar in the screen, as the editor's toolbar is; then the
     // screen arrives as it does after a link inside the app.
     const slide = await page.evaluate(() => {

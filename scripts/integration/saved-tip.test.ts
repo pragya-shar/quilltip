@@ -443,7 +443,7 @@ async function browser(w: World) {
   const ledger = createLocalLedger(db)
   const scope = { tabContractId: tabId, readerAddress: w.reader }
   const key = await keys.generate(scope)
-  const requestId = `press-${crypto.randomUUID()}`
+  const requestId = crypto.randomUUID()
   const press = () =>
     saveFirstTip(
       {

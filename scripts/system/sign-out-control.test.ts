@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SignOutWarning } from '@/shell/signOut'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
 import * as device from '@/shell/signOut/thisDevice'
+import { SAVED_TIP_NOTE } from '@/shell/signOut/savedTipNote'
 import { SignOutViewerContext } from '@/shell/signOut/viewer'
 import {
   SIGN_OUT_LOAD_MS,
@@ -102,6 +103,33 @@ describe('SignOutControl', () => {
     await act(async () => {
       await vi.waitFor(() => expect(signOut).toHaveBeenCalledTimes(1))
     })
+  })
+
+  it('with its code not loaded, says when a saved tip of this reader is dropped, and only then', async () => {
+    const DROPPED =
+      'Your saved tip is dropped when you next open Quilltip here with a connection.'
+    const noted = (note: object) =>
+      localStorage.setItem(
+        SAVED_TIP_NOTE + '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed',
+        JSON.stringify({ ends: Date.now() + 60_000, ...note })
+      )
+    setSignOutFlowLoader(() => Promise.reject(new Error('chunk failed')))
+    try {
+      act(() => root.render(control(async () => {})))
+      await pressSignOut()
+      expect(host.textContent).toContain('Sign-out did not load.')
+      expect(host.textContent).not.toContain('saved tip')
+      // An earlier reader's, which their own sign-out is still to drop.
+      noted({ out: true })
+      await pressSignOut()
+      expect(host.textContent).not.toContain('saved tip')
+      noted({})
+      await pressSignOut()
+      expect(host.textContent).toContain(DROPPED)
+    } finally {
+      setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+      localStorage.clear()
+    }
   })
 
   it('says so when its code does not load, and Try again loads afresh', async () => {

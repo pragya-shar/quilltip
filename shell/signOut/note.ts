@@ -7,6 +7,8 @@
  */
 
 const KEY = 'quilltip:signed-out-this-device'
+/** The ids of the saved first tips that sign-out was to drop. */
+const TIPS_KEY = 'quilltip:signed-out-saved-tips'
 
 /** How long "Signed out on this device." stays to be shown: the page that
  * shows it is the next one, reached at once. */
@@ -43,5 +45,28 @@ export function takeSignedOutThisDevice(now = Date.now()): boolean {
     return Number.isFinite(at) && at <= now && now - at <= NOTE_FRESH_MS
   } catch {
     return false
+  }
+}
+
+/** Notes, for that page, the saved tips this sign-out was to drop: it asks
+ * for them and says how they ended (./savedTipDrop). For this tab only, so
+ * the next reader is told nothing of them. */
+export function noteTipsLeft(ids: readonly string[]) {
+  try {
+    if (ids.length > 0) tabStorage()?.setItem(TIPS_KEY, ids.join(' '))
+  } catch {
+    // Storage refused: the tips are dropped all the same, and not told of.
+  }
+}
+
+/** Those tips, once: the note is removed. */
+export function takeTipsLeft(): string[] {
+  const storage = tabStorage()
+  try {
+    const ids = storage?.getItem(TIPS_KEY)
+    storage?.removeItem(TIPS_KEY)
+    return ids ? ids.split(' ') : []
+  } catch {
+    return []
   }
 }

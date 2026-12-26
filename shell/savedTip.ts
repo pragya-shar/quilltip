@@ -7,6 +7,7 @@ import { paymentsStore } from '@/lib/payments/store'
 import { showToast } from '@/system/toast'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from './sheetStack'
+import { forgetSavedTip, onlySavedTip } from './signOut/savedTipNote'
 import { api } from '@/convex/_generated/api'
 import { convexHttp } from '@/components/newcomer/live/passkeyHttp'
 import { sessionToken } from '@/components/newcomer/live/storedToken'
@@ -199,6 +200,10 @@ export function hearSavedTip(answer: SavedTipAnswer) {
   const tip = answer?.state === 'again' ? null : answer
   latest = null
   if (tip) take(tip)
+  // The browser's note for a sign-out goes with its tip. None at all is also
+  // what the server says of nobody: then the notes stay for the sign-out.
+  if (tip && tip.state !== 'saved') forgetSavedTip(tip.requestId)
+  if (reader()) onlySavedTip(tip?.state === 'saved' ? tip.requestId : null)
   if (!following) {
     following = true
     // A press that ends, and a page that comes back into sight. No other
@@ -264,6 +269,7 @@ export async function dropSavedTip(tip: Saved): Promise<'over' | 'no-answer'> {
     return 'no-answer'
   }
   unanswered = null
+  forgetSavedTip(tip.id)
   take({
     ...answer,
     requestId: tip.id,
@@ -287,6 +293,8 @@ export function savedTipSignOut(userId: string | null): string | null {
     userId === reader() &&
     now.phase === 'saved' &&
     !now.elsewhere
-    ? savedWords.signOut(now.about)
+    ? navigator.onLine === false
+      ? savedWords.signOutOffline(now.about)
+      : savedWords.signOut(now.about)
     : null
 }

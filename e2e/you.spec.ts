@@ -1,4 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { PRESS_HOLD_MS } from '../system/pressGuard'
+import { horizontalOverflow } from './helpers/systemAudit'
+import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // You (`/you`) in the application shell over a stand-in backend
 // (e2e/fixtures/you). Touch taps at 390 in Chromium and WebKit. Each test
@@ -259,6 +262,108 @@ test('sign out uses the shell’s sign-out and lands on Today', async ({
   expect(
     await page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
   ).toBeNull()
+})
+
+// A saved first tip: signing out drops it, which needs a connection.
+test.describe('signing out with a saved first tip', () => {
+  const TIP = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed'
+  const ONLINE =
+    'Your $1 tip to Tomás Reyes is saved, not sent. Signing out drops it. Stellar testnet. No cash value.'
+  const OFFLINE =
+    'Your $1 tip to Tomás Reyes is saved, not sent. You are offline, so signing out cannot drop it yet. Open Quilltip here again with a connection, and it is dropped. Until then it can still be sent. Stellar testnet. No cash value.'
+  const question = (page: Page) =>
+    page.getByRole('alertdialog', { name: 'Sign out?' })
+  const ask = async (page: Page) => {
+    await tap(page, page.getByRole('button', { name: 'Sign out', exact: true }))
+    await expect(question(page)).toBeVisible()
+    await question(page).evaluate((el) =>
+      Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
+    )
+  }
+
+  test('the question says what the connection allows, and Stay keeps the tip', async ({
+    page,
+  }) => {
+    await open(page)
+    await page.evaluate((id) => window.__you.saveTip(id), TIP)
+    await ask(page)
+    await expect(question(page).getByText(ONLINE)).toBeVisible()
+    await tap(page, question(page).getByRole('button', { name: 'Stay' }))
+    await expect(question(page)).toHaveCount(0)
+
+    // A press just after a dialog closes is held back.
+    await page.waitForTimeout(PRESS_HOLD_MS + 50)
+    await page.context().setOffline(true)
+    await ask(page)
+    await expect(question(page).getByText(OFFLINE)).toBeVisible()
+    await tap(page, question(page).getByRole('button', { name: 'Stay' }))
+    await expect(question(page)).toHaveCount(0)
+    await page.context().setOffline(false)
+    expect((await backend(page)).user).not.toBeNull()
+    // Not marked: nothing asks for its drop.
+    const note = await page.evaluate(
+      (id) => localStorage.getItem(`quilltip:saved-tip:${id}`),
+      TIP
+    )
+    expect(JSON.parse(note!)).toEqual({ ends: expect.any(Number) })
+  })
+
+  for (const [font, wide] of FONTS)
+    for (const { width, height, text } of [
+      { width: 320, height: 640, text: 100 },
+      { width: 320, height: 640, text: 200 },
+      // An iPhone at 200% Page Zoom.
+      { width: 201, height: 357, text: 100 },
+    ])
+      test(`offline, ${width} by ${height} at ${text}% text in ${font}: every word reads whole and both answers are in reach`, async ({
+        page,
+      }, info) => {
+        test.skip(!/-390$/.test(info.project.name), 'view set here')
+        await page.setViewportSize({ width, height })
+        await open(page)
+        await page.evaluate(
+          ({ id, text }) => {
+            document.documentElement.style.fontSize = `${text}%`
+            window.__you.saveTip(id)
+          },
+          { id: TIP, text }
+        )
+        if (wide) await setInAWideFont(page)
+        await page.context().setOffline(true)
+        await ask(page)
+        await page.screenshot({ path: info.outputPath('question.png') })
+        await expect(question(page).getByText(OFFLINE)).toBeVisible()
+        // It opens on its title, and nothing is drawn outside its panel.
+        await expect(
+          question(page).getByRole('heading', { name: 'Sign out?' })
+        ).toBeInViewport({ ratio: 1 })
+        const panel = question(page).locator('.qt-modal__panel')
+        await expect(panel).toBeInViewport({ ratio: 1 })
+        expect(
+          await panel.evaluate((el) => {
+            const kept = getComputedStyle(el).overflowY !== 'visible'
+            return kept || el.scrollHeight <= el.clientHeight
+          })
+        ).toBe(true)
+        expect(await unreadableWords(question(page))).toEqual([])
+        expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+        // Both answers, one after the other, by a real scroll of the panel.
+        for (const name of ['Sign out anyway', 'Stay']) {
+          const button = question(page).getByRole('button', { name })
+          await button.scrollIntoViewIfNeeded()
+          await expect(button).toBeInViewport({ ratio: 1 })
+        }
+        // Neither grows past the column they share.
+        const [leave, stay] = await question(page)
+          .locator('.qt-modal__actions > .qt-button')
+          .evaluateAll((all) => all.map((el) => el.getBoundingClientRect()))
+        expect(leave!.width).toBeCloseTo(stay!.width, 1)
+        await page.screenshot({ path: info.outputPath('answers.png') })
+        // A finger on the answer gets it.
+        await page.context().setOffline(false)
+        await tap(page, question(page).getByRole('button', { name: 'Stay' }))
+        await expect(question(page)).toHaveCount(0)
+      })
 })
 
 test('delete account says what it means, deletes nothing, and its one action is to ask', async ({
