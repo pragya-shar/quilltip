@@ -261,7 +261,9 @@ test.describe('a request confirms by its own result', () => {
     await press(
       sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
     )
-    await expect(sheet(page)).toContainText('This did not go through.')
+    await expect(sheet(page)).toContainText(
+      'This did not go through, so it added no money.'
+    )
     await expect(sheet(page)).not.toContainText('Added $10.00')
     expect((await log(page)).sent).toHaveLength(1)
   })
