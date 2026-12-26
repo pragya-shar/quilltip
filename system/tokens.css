@@ -102,6 +102,10 @@
   --qt-lh-display: 1.08;
   --qt-text-title: 1.5rem; /* 24 screen and sheet titles, serif 600 */
   --qt-lh-title: 1.15;
+  /* A title's "g" and "y" reach below its last line. A box that clips a title
+   * takes this much more at the bottom and gives it back as a margin. More
+   * would show the line the box leaves out. */
+  --qt-tail: 0.11em;
   --qt-text-line: 1.375rem; /* 22 a line lifted out of an article, serif 450 */
   --qt-lh-line: 1.42;
   --qt-text-read: 1.1875rem; /* 19 article body, serif 400, opsz 16 */

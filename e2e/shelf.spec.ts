@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { expectWholeLetters } from './helpers/letterTails'
 
 // The Shelf (`/shelf`) on its fixture server: the real components, rendered
 // on the server and hydrated in the real shell. The account (auth, tips,
@@ -98,6 +99,14 @@ test.describe('with script', () => {
       page.getByRole('link', { name: 'Sign in' }).first()
     ).toBeVisible()
     await expect(page.getByText(/needs JavaScript/)).toBeHidden()
+  })
+
+  test('no title on the shelf loses the tail of a letter', async ({ page }) => {
+    await seed(page, [PLACE])
+    await page.goto('/shelf?auth=signed-in')
+    await expect(page.locator('.qt-shelf__title')).toHaveText(PLACE.title)
+    await expect(kept(page)).toBeVisible()
+    await expectWholeLetters(page)
   })
 
   for (const [what, hold] of [
@@ -659,10 +668,14 @@ test.describe('with script', () => {
           range.selectNodeContents(node)
           const text = range.getBoundingClientRect()
           const box = node.getBoundingClientRect()
+          const style = getComputedStyle(node)
           return {
             arabic: /[\u0600-\u06FF]/.test(node.textContent ?? ''),
             gap: Math.round(box.right - text.right),
-            lines: box.height / parseFloat(getComputedStyle(node).lineHeight),
+            // Under the last line a title has room for its letters' tails.
+            lines:
+              (box.height - parseFloat(style.paddingBottom)) /
+              parseFloat(style.lineHeight),
           }
         }
       )

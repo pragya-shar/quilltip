@@ -215,7 +215,9 @@
     -webkit-line-clamp: none;
     line-clamp: none;
   }
-  .qt-shelf__title[dir='rtl'],
+  .qt-shelf__title[dir='rtl'] {
+    max-height: calc(3lh + var(--qt-tail));
+  }
   .qt-shelf__line[dir='rtl'] {
     max-height: 3lh;
   }
@@ -228,6 +230,8 @@
     line-height: var(--qt-lh-title);
     font-weight: var(--qt-weight-title);
     overflow-wrap: anywhere;
+    padding-block-end: var(--qt-tail);
+    margin-block-end: calc(-1 * var(--qt-tail));
   }
   .qt-shelf__quote,
   .qt-shelf__line {

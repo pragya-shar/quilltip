@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { fakeKeyboard } from './helpers/fakeKeyboard'
+import { expectWholeLetters } from './helpers/letterTails'
 
 // Search (`/search?q=…`) on its fixture server: the real components,
 // rendered on the server and hydrated in the real shell. Fixture results:
@@ -69,6 +70,14 @@ test.describe('with script', () => {
     await expect(
       page.getByRole('link', { name: 'Back to Today' })
     ).toHaveAttribute('href', '/')
+  })
+
+  test('no title in the results loses the tail of a letter', async ({
+    page,
+  }) => {
+    await page.goto('/search?q=light')
+    await expect(results(page)).toHaveCount(1)
+    await expectWholeLetters(page)
   })
 
   test('by keyboard: type, Enter, then Tab reaches the results', async ({
@@ -299,11 +308,15 @@ test.describe('with script', () => {
         range.selectNodeContents(node)
         const text = range.getBoundingClientRect()
         const box = node.getBoundingClientRect()
+        const style = getComputedStyle(node)
         return {
           title: node.classList.contains('qt-search__clamp'),
           arabic: /[\u0600-\u06FF]/.test(node.textContent ?? ''),
           gap: Math.round(box.right - text.right),
-          lines: box.height / parseFloat(getComputedStyle(node).lineHeight),
+          // Under the last line a title has room for its letters' tails.
+          lines:
+            (box.height - parseFloat(style.paddingBottom)) /
+            parseFloat(style.lineHeight),
         }
       })
     )

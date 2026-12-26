@@ -1,6 +1,7 @@
 import { holdLazyPart } from './helpers/lazyParts'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectFocusWraps, expectOpensOnTitle } from './helpers/modalFocus'
+import { expectWholeLetters } from './helpers/letterTails'
 import { fakeKeyboard } from './helpers/fakeKeyboard'
 import { signInPathFromRoutes } from '../lib/routing/signInPath'
 import sharp from 'sharp'
@@ -93,6 +94,15 @@ test('signed out, the balance item reads Sign in', async ({ page }) => {
   await expect(item).toBeVisible()
   await expect(item).toHaveAttribute('href', signInPathFromRoutes())
 })
+
+for (const balance of ['signed-out', 'ready'])
+  test(`the bar and the rail show whole letters, balance ${balance}`, async ({
+    page,
+  }) => {
+    await page.goto(`/shelf?balance=${balance}`)
+    await expect(nav(page).getByRole('link', { name: 'Today' })).toBeVisible()
+    await expectWholeLetters(page)
+  })
 
 test('signed out, Sign in is a dark pill, and no line shows beside the bar', async ({
   page,

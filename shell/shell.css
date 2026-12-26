@@ -146,8 +146,12 @@
     font-size: 0.875rem;
   }
   .qt-nav__label {
+    min-width: 0;
     max-width: 100%;
+    /* A label's line is as low as its letters: it is cut at its end only,
+     * and "y" and "g" keep their tails. */
     overflow: hidden;
+    overflow: clip visible;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
