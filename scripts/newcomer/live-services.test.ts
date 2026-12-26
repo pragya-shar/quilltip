@@ -679,6 +679,33 @@ describe('the grant, when its answer is late', () => {
     })
   })
 
+  it.each([
+    ['SPONSOR_FEE_OVER_CAP', 'fee'],
+    ['PRACTICE_ACCOUNT_FEE', 'account-fee'],
+  ])(
+    '%s says that first tips are saved for later only when the server does',
+    async (code, reason) => {
+      const m = await load()
+      for (const [said, told] of [
+        [{}, {}],
+        [{ savesTips: true }, { savesTips: true }],
+        [{ savesTips: 'yes' }, {}],
+      ]) {
+        const c = convexWith({
+          grantFirst: async () => {
+            throw Object.assign(new Error(code), { data: { code, ...said } })
+          },
+        })
+        m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+        expect(
+          await m
+            .liveServices()
+            .grantGift({ extractable: false, devicePublicKey: KEY })
+        ).toEqual({ ok: false, reason, ...told })
+      }
+    }
+  )
+
   it('a definite answer with no case of its own ends at once, asked once, never as no answer', async () => {
     const m = await load()
     const seen: Record<string, unknown> = {}

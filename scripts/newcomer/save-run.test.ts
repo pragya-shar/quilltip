@@ -530,6 +530,25 @@ describe('the reader changes while the tip is being saved', () => {
     })
   })
 
+  it.each([
+    ['tip is being saved', SAVE],
+    ['gift is asked for', GRANT],
+  ])(
+    'a sign-out here while the %s: what the run waits for ends too',
+    async (_name, offer) => {
+      let signal: AbortSignal | undefined
+      const ask = (input: { signal?: AbortSignal }) => {
+        signal = input.signal
+        return new Promise<never>(() => {})
+      }
+      const s = setup({ saveFirstTip: ask, grantGift: ask }, offer)
+      await pressed(s)
+      expect(signal!.aborted).toBe(false)
+      s.flow.stop()
+      expect(signal!.aborted).toBe(true)
+    }
+  )
+
   it('a sign-out here ends the run: its late answer is nobody’s', async () => {
     const { s, answer } = await during((x) => x.flow.stop())
     answer({ ok: true, endsAt: ENDS })
@@ -589,7 +608,7 @@ describe('the price changed since the press', () => {
     'too expensive for the gift by now (%s): the same tip can be saved, with no second passkey',
     async (reason) => {
       const s = setup({ offerNow: offerNow(SAVE) }, GRANT)
-      s.gifts.splice(0, 1, { ok: false, reason })
+      s.gifts.splice(0, 1, { ok: false, reason, savesTips: true })
       await pressed(s)
       expect(s.flow.get()).toEqual({ name: 'refused', reason })
       expect(s.flow.offer()).toEqual(SAVE)
@@ -615,7 +634,7 @@ describe('the price changed since the press', () => {
   ])('the offer now %s: the refusal stands as it was', async (...it) => {
     const [, next, pressedTip] = it
     const s = setup({ offerNow: offerNow(next) }, GRANT)
-    s.gifts.splice(0, 1, { ok: false, reason: 'fee' })
+    s.gifts.splice(0, 1, { ok: false, reason: 'fee', savesTips: true })
     await pressed(s, pressedTip)
     expect(s.flow.get()).toEqual({ name: 'refused', reason: 'fee' })
     expect(s.flow.offer()).toEqual(GRANT)
@@ -623,13 +642,25 @@ describe('the price changed since the press', () => {
 
   it('no answer in time: the refusal is said without it', async () => {
     const s = setup({ offerNow: () => new Promise(() => {}) }, GRANT)
-    s.gifts.splice(0, 1, { ok: false, reason: 'fee' })
+    s.gifts.splice(0, 1, { ok: false, reason: 'fee', savesTips: true })
     await pressed(s)
     expect(s.flow.get()).toEqual({ name: 'away' })
     s.due(OFFER_AGAIN_MS)
     await settle()
     expect(s.flow.get()).toEqual({ name: 'refused', reason: 'fee' })
   })
+
+  it.each(['fee', 'account-fee'] as const)(
+    'too expensive (%s) where no tip is saved: said at once, and no offer is read',
+    async (reason) => {
+      const asked = vi.fn(() => new Promise<never>(() => {}))
+      const s = setup({ offerNow: asked }, GRANT)
+      s.gifts.splice(0, 1, { ok: false, reason })
+      await pressed(s)
+      expect(s.flow.get()).toEqual({ name: 'refused', reason })
+      expect(asked).not.toHaveBeenCalled()
+    }
+  )
 
   it('any other refusal of a gift reads no offer', async () => {
     const s = setup({ offerNow: offerNow(SAVE) }, GRANT)

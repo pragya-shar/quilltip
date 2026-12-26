@@ -821,6 +821,43 @@ describe('when a first tip can be saved', () => {
     }
   )
 
+  it.each([
+    ['true', { savesTips: true }],
+    ['', {}],
+  ])(
+    'the fee rises after the offer, with the switch "%s": the refused gift says whether a tip can be saved',
+    async (on, told) => {
+      const w = await world({ FIRST_TIP_SAVED_ENABLED: on })
+      await checks(w)
+      const refused = async (r: Reader) => {
+        expect(await offerFor(w, r)).toEqual({ mode: 'grant', giftCents: 500 })
+        const gift = as(w, r).action(api.practice.grantFirst, {
+          devicePublicKey: r.device,
+          extractable: false,
+        })
+        const error = await during(gift.catch((e: { data: unknown }) => e.data))
+        return typeof error === 'string' ? JSON.parse(error) : error
+      }
+      const message = expect.any(String)
+      // The account's own fee stopped it.
+      expect(await refused(await newcomer(w))).toEqual({
+        code: 'PRACTICE_ACCOUNT_FEE',
+        message,
+        ...told,
+      })
+      // The account is there, and the gift's fee is over its cap by now.
+      const r = await newcomer(w)
+      await accountMade(w, r)
+      net.giftFee = HIGH
+      expect(await refused(r)).toEqual({
+        code: 'SPONSOR_FEE_OVER_CAP',
+        message,
+        ...told,
+      })
+      await nothingSent(w)
+    }
+  )
+
   it('until two checks in a row find the fee at 80 percent of the cap or less', async () => {
     const w = await world()
     await feesHigh(w)
@@ -1721,6 +1758,69 @@ describe('the reader’s session', () => {
       sessionId: r.sessionId,
     })
     await nothingSent(w)
+  })
+
+  describe('a save still on its way as the reader signs out', () => {
+    /** The network is cheap again, for days: is anything ever sent? */
+    const neverSent = async (w: World) => {
+      await feesLow(w)
+      for (let i = 0; i < 3; i++) {
+        await pass(w)
+        vi.advanceTimersByTime(DAY)
+        await checks(w)
+      }
+      await nothingSent(w)
+      expect(net.deployTries).toBe(0)
+      const { saved: rows } = await all(w)
+      for (const row of rows) {
+        expect(row.status).toBe('ended')
+        expect(row.signature).toBeUndefined()
+      }
+      return rows
+    }
+
+    it('its first request arrives after the sign-out: refused, and nothing is kept', async () => {
+      const { w, r } = await highWorld()
+      await signOut(w, r)
+      expect(await errorCode(save(w, r))).toBe('SIGN_IN_AGAIN')
+      expect(await neverSent(w)).toEqual([])
+    })
+
+    it('its signature arrives after the sign-out: refused, and the tip was never saved', async () => {
+      const { w, r } = await highWorld()
+      const s = await save(w, r)
+      await signOut(w, r)
+      expect(await errorCode(sign(w, r, s))).toBe('SIGN_IN_AGAIN')
+      const row = await rowOf(w, s.requestId)
+      expect(row.status).toBe('unsigned')
+      expect(row.signature).toBeUndefined()
+      // Asked once more, as after a lost answer: the same.
+      expect((await save(w, r, { requestId: s.requestId })).status).toBe(
+        'unsigned'
+      )
+      expect(await errorCode(sign(w, r, s))).toBe('SIGN_IN_AGAIN')
+      expect(await neverSent(w)).toHaveLength(1)
+    })
+
+    it('its signature arrives just before the sign-out, its answer never: dropped with the sign-out', async () => {
+      const { w, r } = await highWorld()
+      const s = await saved(w, r)
+      await signOut(w, r)
+      // The page that had no answer asks again: a dead tip stays dead.
+      await sign(w, r, s)
+      expect(await neverSent(w)).toMatchObject([{ reason: 'signed-out' }])
+    })
+
+    it('the reader is signed in again by then: a late request of the old session is still refused', async () => {
+      const { w, r } = await highWorld()
+      const s = await save(w, r)
+      await signOut(w, r)
+      const back = await usePasskey(w, r, null)
+      expect(await errorCode(sign(w, r, s))).toBe('SIGN_IN_AGAIN')
+      expect(await errorCode(save(w, r))).toBe('SIGN_IN_AGAIN')
+      expect(await mine(w, r, back)).not.toMatchObject({ state: 'saved' })
+      expect(await neverSent(w)).toHaveLength(1)
+    })
   })
 
   it('after the sign-out the reader can save another one, and the old one stays ended', async () => {
