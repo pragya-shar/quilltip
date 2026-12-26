@@ -10,6 +10,7 @@ import {
   auditHitAreas,
   auditTextContrast,
   horizontalOverflow,
+  pastTheEdge,
 } from './helpers/systemAudit'
 import { expectWholeLetters } from './helpers/letterTails'
 import { passkeysOffered } from './helpers/webAuthn'
@@ -2372,6 +2373,8 @@ test.describe('publishing', () => {
     await page.getByRole('button', { name: 'Done' }).click()
     await expect(page.getByText('It’s live')).toHaveCount(0)
     await page.reload()
+    // The article first: before it is drawn there is no card either.
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
     await expect(page.getByText('It’s live')).toHaveCount(0)
     const { articles, users } = (await account()) as unknown as {
       articles: Article[]
@@ -4790,25 +4793,29 @@ test.describe('the system rules', () => {
     await title(page).fill('Audit')
     await typeInBody(page, 'Words to audit.')
     await expect(status(page)).toHaveText('Saved')
+    // Until the page shows the draft, on the desk or in the editor. Before
+    // that an audit has nothing to find.
+    const draftShown = (path: string) =>
+      path === '/write'
+        ? expect(page.getByText('Audit', { exact: true })).toBeVisible()
+        : expect(body(page)).toHaveText('Words to audit.')
     for (const path of ['/write', page.url()]) {
       await page.goto(path)
+      await draftShown(path)
       await page.waitForTimeout(800)
       expect(await auditTextContrast(page), path).toEqual([])
       expect(await auditControlContrast(page), path).toEqual([])
       expect(await auditHitAreas(page), path).toEqual([])
-      const overflow = await horizontalOverflow(page)
-      expect(overflow.scrollWidth, path).toBeLessThanOrEqual(overflow.width)
+      expect(await pastTheEdge(page), path).toEqual([])
     }
     // No sideways scroll on the narrowest phones either.
     for (const width of [360, 375]) {
       await page.setViewportSize({ width, height: 800 })
       for (const path of ['/write', page.url()]) {
         await page.goto(path)
+        await draftShown(path)
         await page.waitForTimeout(500)
-        const overflow = await horizontalOverflow(page)
-        expect(overflow.scrollWidth, `${path} at ${width}`).toBeLessThanOrEqual(
-          overflow.width
-        )
+        expect(await pastTheEdge(page), `${path} at ${width}`).toEqual([])
       }
     }
   })

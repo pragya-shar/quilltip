@@ -701,8 +701,14 @@ test.describe('payments never take reading with them', () => {
     page,
   }) => {
     await open(page, 'tip', 'reader-refused')
+    // A place in an article that is drawn, and long enough to scroll.
+    await expect(
+      page.getByRole('heading', { name: 'Leave It Overnight' })
+    ).toBeVisible()
+    await page.addStyleTag({ content: 'main { min-height: 200vh; }' })
     await page.evaluate(() => window.scrollTo(0, 120))
     const before = await page.evaluate(() => window.scrollY)
+    expect(before, 'the page scrolls').toBe(120)
     const bar = await choosePassage(page)
     await tipButton(page).click()
     await expect(tipButton(page)).toHaveText('Try again', { timeout: 10_000 })

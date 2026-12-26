@@ -676,14 +676,19 @@ createRoot(document.getElementById('root')!).render(
   </BalanceSourceContext.Provider>
 )
 
-// `?open=`: a declared sheet opened directly, after the page has rendered.
+// `?open=`: a declared sheet opened directly, after the page has rendered. On
+// /pocket the balance comes with its own code, which declares some of the
+// sheets, so this waits until the balance is there.
 const openOnLoad = params.get('open')
-if (openOnLoad)
-  window.setTimeout(
-    () =>
-      sheetStack.open(
-        openOnLoad,
-        params.has('open-start') ? { start: true } : undefined
-      ),
-    300
-  )
+const openSheet = () => {
+  const waits =
+    location.pathname === '/pocket' &&
+    !document.querySelector('.qt-pocket-page__live')
+  if (waits) window.setTimeout(openSheet, 50)
+  else
+    sheetStack.open(
+      openOnLoad!,
+      params.has('open-start') ? { start: true } : undefined
+    )
+}
+if (openOnLoad) window.setTimeout(openSheet, 300)
