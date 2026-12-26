@@ -154,7 +154,11 @@ export function StartWithdrawalFlow({
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
-  const settle = useSettlingPresses<HTMLDivElement>(step.at)
+  const settle = useSettlingPresses<HTMLDivElement>(
+    step.at,
+    undefined,
+    step.at === 'preparing' && step.slow
+  )
   const gate = startWithdrawalState(reading)
   const address = reading?.address ?? null
   const userId = reading?.userId ?? null
@@ -549,8 +553,9 @@ export function StartWithdrawalFlow({
       </>
     )
   } else if (step.at === 'checking' || step.at === 'preparing') {
-    // One quiet button at the foot: when the answer arrives under a press,
-    // the button that asks the wallet is never at that place.
+    // One quiet button at the foot, where the review has its own way out. On
+    // a small phone the button that asks the wallet can be at that place:
+    // the end of this wait holds presses (`useSettlingPresses`).
     body = (
       <>
         <p className="qt-add__body qt-add__status" role="status">

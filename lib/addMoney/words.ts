@@ -59,6 +59,14 @@ export const MONEY_ONLY_LINE =
   'Only money is added. This device will ask your wallet before it tips.'
 
 export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
+
+/** While the request is built, before the wallet is asked. */
+export const GETTING_REQUEST_READY = 'Getting the request ready.'
+
+/** The same, once it takes long. A late answer still opens the review. */
+export const STILL_GETTING_REQUEST_READY =
+  'Still getting the request ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+
 /** While the wallet is asked to confirm it is the reader's. The way back is
  * said: a request the wallet does not answer is the reader's to leave. */
 export const LINK_WAITING =

@@ -57,7 +57,9 @@ import {
 import {
   LINK_WAITING,
   LINKED_AFTER_CANCEL,
+  GETTING_REQUEST_READY,
   NOTHING_ADDED,
+  STILL_GETTING_REQUEST_READY,
   TESTNET_FOOT,
   noWalletLine,
   replacesLine,
@@ -89,7 +91,8 @@ import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
 import { SaidOnChange } from './SaidOnChange'
 
-/** After this long, the adding state says the network is slow. */
+/** After this long, a wait for the request or for the network says that it
+ * is slow. */
 const SLOW_MS = 20_000
 
 type Request = {
@@ -128,7 +131,12 @@ type Step =
     }
   | { at: 'link'; connection: WalletConnection; busy: boolean }
   | { at: 'amount'; note: string | null }
-  | { at: 'preparing'; request: Request }
+  | {
+      at: 'preparing'
+      request: Request
+      /** No answer after a while: the sheet says so and offers Close. */
+      slow: boolean
+    }
   | {
       at: 'review'
       request: Request
@@ -260,7 +268,9 @@ export function AddMoneyFlow({
   useReaderChange(reading, step.at !== 'adding' && step.at !== 'added', restart)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(
-    entry === 'tip' && step.at === 'added' ? 'adding' : step.at
+    entry === 'tip' && step.at === 'added' ? 'adding' : step.at,
+    undefined,
+    step.at === 'preparing' && step.slow
   )
 
   // While the review is read, load what the approval needs, so the press
@@ -430,7 +440,7 @@ export function AddMoneyFlow({
         return
       }
       const n = ++attempt.current
-      setStep({ at: 'preparing', request })
+      setStep({ at: 'preparing', request, slow: false })
       prepareFor(services, op, {
         userId: reading.userId,
         address: reading.address,
@@ -637,21 +647,20 @@ export function AddMoneyFlow({
     if (outcome.toast) showToast({ ...outcome.toast, tone: 'done' })
   }, [outcome, close])
   // Slow once, for the whole wait: from a tip the confirming line stays
-  // through the receipt, so it is said once and never said again.
+  // through the receipt, so it is said once and never said again. The wait
+  // for the request is its own, and ends with the review.
+  const preparing = step.at === 'preparing'
   const confirming =
     step.at === 'adding' || (step.at === 'added' && entry === 'tip')
-  const slow = confirming && step.slow
+  const slow = (preparing || confirming) && step.slow
   useEffect(() => {
-    if (!confirming || slow) return
+    if ((!preparing && !confirming) || slow) return
     const timer = setTimeout(
-      () =>
-        setStep((s) =>
-          s.at === 'adding' || s.at === 'added' ? { ...s, slow: true } : s
-        ),
+      () => setStep((s) => ('slow' in s ? { ...s, slow: true } : s)),
       SLOW_MS
     )
     return () => clearTimeout(timer)
-  }, [confirming, slow])
+  }, [preparing, confirming, slow])
   // The wait, while the outcome can still change by itself: the same
   // function decides (`addedOutcome`).
   const waiting = !!outcome?.waiting
@@ -1022,10 +1031,20 @@ export function AddMoneyFlow({
         />
       )
   } else if (step.at === 'preparing') {
+    // The button that asks the wallet can take the place of Close: the end
+    // of this wait holds presses (`useSettlingPresses`).
     body = (
-      <p className="qt-add__body qt-add__status" role="status">
-        <Spinner /> Getting the request ready.
-      </p>
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner />{' '}
+          {step.slow ? STILL_GETTING_REQUEST_READY : GETTING_REQUEST_READY}
+        </p>
+        {step.slow ? (
+          <Button variant="quiet" block onClick={close}>
+            Close
+          </Button>
+        ) : null}
+      </>
     )
   } else if (step.at === 'review' && reading && price) {
     const { request, prepared } = step

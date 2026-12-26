@@ -13,6 +13,7 @@
  */
 import { withdrawUnlock, type WithdrawUnlock } from '@/lib/payments/format'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import { OTHER_REQUEST_ENDING } from '@/lib/addMoney/words'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
 import { withdrawAmount } from './withdrawAmount'
 import { feeShortWords, feeTooHighWords } from './withdrawalFee'
@@ -115,6 +116,68 @@ export const GETTING_READY = 'Getting the withdrawal ready.'
 export const STILL_GETTING_READY =
   'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
 
+/**
+ * A withdraw request that was refused, that timed out or that the reader
+ * did not approve says nothing of the withdrawal itself: another tab or
+ * device can have finished it. What the sheet says of the money comes from
+ * Stellar testnet (`withdrawalNow`), and until it answers, the sheet says
+ * that it is checking.
+ */
+export const CHECKING_WITHDRAWAL =
+  'Checking your withdrawal on Stellar testnet.'
+
+/** The same, once it takes long. */
+export const STILL_CHECKING_WITHDRAWAL =
+  'Still checking your withdrawal on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether it was paid. You can wait, or close this. If it was paid, the money is in your wallet.'
+
+/** Stellar testnet shows the withdrawal still waiting. */
+export const NOT_WITHDRAWN_YET =
+  'Stellar testnet shows the withdrawal still waiting, so nothing has been withdrawn yet.'
+
+/** The reader declined or cancelled: of this request only. */
+export const REQUEST_CANCELLED =
+  'This request was cancelled, so it was not sent.'
+
+/** How long one read of the waiting withdrawal may take, and the pause
+ * before the next one when it gave no answer. */
+export const WAITS_READ_MS = 12_000
+export const WAITS_AGAIN_MS = 3_000
+
+/** How long that read may hold back the review of a request the reader did
+ * not approve: past it, the review says only that the request was not
+ * sent. */
+export const CANCELLED_READ_MS = 4_000
+
+/**
+ * What the sheet says once Stellar testnet has answered whether the
+ * withdrawal still waits (`waits`), after a request that ended without
+ * paying as far as this page saw. Only `expired` can have paid after all.
+ */
+export function withdrawOutcomeView(
+  end: 'failed' | 'expired',
+  waits: boolean
+): FailureView {
+  if (waits)
+    return {
+      body: `${end === 'failed' ? 'This did not go through.' : 'This timed out.'} ${NOT_WITHDRAWN_YET} You can try again.`,
+      action: 'try-again',
+    }
+  return {
+    body:
+      end === 'failed'
+        ? `${NOT_WAITING_ANY_MORE} ${OTHER_REQUEST_ENDING}`
+        : NOT_WAITING_ANY_MORE,
+    action: 'none',
+  }
+}
+
+/** After a request the reader did not approve, when Stellar testnet shows
+ * no withdrawal waiting any more. */
+export const CANCELLED_AND_NOT_WAITING: FailureView = {
+  body: `${REQUEST_CANCELLED} ${NOT_WAITING_ANY_MORE}`,
+  action: 'none',
+}
+
 /** Quilltip's payments are switched off, or not set up on this site. */
 export const WITHDRAW_PAUSED =
   'Withdrawing is paused on Quilltip right now. Your balance is safe and stays where it is. Try again later.'
@@ -151,8 +214,9 @@ export function withdrawRefusalWords(code: string): string {
  * What a stopped step says in the withdraw sheet, and what the reader can
  * do next. Declining in the wallet is the reader's choice (`null`: the
  * sheet returns to the review with one neutral line). A request that the
- * network refused or that ran out of time never says money moved. `ends`:
- * nothing of the reader's own is left, so the request only ends it.
+ * network refused speaks of itself only: `withdrawOutcomeView` says what
+ * became of the withdrawal. `ends`: nothing of the reader's own is left, so
+ * the request only ends it.
  */
 export function withdrawFailureView(
   failure: StepFailure,
@@ -172,7 +236,7 @@ export function withdrawFailureView(
       }
     case 'failed':
       return {
-        body: 'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',
+        body: `This did not go through. ${OTHER_REQUEST_ENDING}`,
         action: 'try-again',
       }
     case 'expired':

@@ -74,7 +74,10 @@
  * `startAtPress` starts one between the review and the press, and
  * `waitUnread` makes the next read of the wait fail. `finishedUnseen` is a
  * withdrawal that ended elsewhere while the balance here still shows it (the
- * contract refuses the next one as it is built). `pressUnanswered`
+ * contract refuses the next one as it is built, and one that was built
+ * before fails on the network). `waitsUnanswered` leaves the question
+ * whether a withdrawal still waits with no answer, and `expireNext` lets
+ * the next withdraw request run out of time. `pressUnanswered`
  * leaves the check at the press with no answer once the wallet has
  * approved, and `holdPressCheck` holds that check until
  * `releasePressCheck()`. `log.woken` counts the times Quilltip was asked to
@@ -224,6 +227,11 @@ declare global {
       /** A withdrawal ended elsewhere that the balance still shows: the
        * contract refuses the next one as it is built. */
       finishedUnseen: boolean
+      /** Whether a withdrawal still waits has no answer (`withdrawalNow`):
+       * the network is out of reach, or a request can still land. */
+      waitsUnanswered: boolean
+      /** The next withdraw request is not seen in its time bound. */
+      expireNext: boolean
       /** A withdrawal starts elsewhere between the review and the press:
        * the check at the press finds it, and nothing is sent. */
       startAtPress: boolean
@@ -524,6 +532,8 @@ window.__chain = {
   startedElsewhere: applyStart,
   startedUnseen: false,
   finishedUnseen: false,
+  waitsUnanswered: false,
+  expireNext: false,
   startAtPress: false,
   waitUnread: false,
   pressUnanswered: false,
@@ -988,11 +998,14 @@ export const emulatedServices: AddMoneyServices = {
     }
     if (xdr === 'withdraw') {
       // The contract refuses it once nothing is pending (a deposit
-      // cancelled it): sent, then failed, and nothing moves.
-      if (reading.status !== 'closing') {
+      // cancelled it, or another tab finished it): sent, then failed, and
+      // nothing moves.
+      if (reading.status !== 'closing' || window.__chain.finishedUnseen) {
         failNextPoll = true
         return hash
       }
+      // The network never takes it, and nothing moves.
+      if (window.__chain.expireNext) return hash
       if (window.__chain.spendAtSend) {
         // A tip accepted earlier settles first and spends the own money.
         window.__chain.spendAtSend = false
@@ -1095,10 +1108,22 @@ export const emulatedServices: AddMoneyServices = {
       failNextPoll = false
       return 'FAILED'
     }
+    if (window.__chain.expireNext) {
+      window.__chain.expireNext = false
+      return 'TIMEOUT'
+    }
     return 'SUCCESS'
   },
   async withdrawnAmount(hash) {
     return window.__chain.paidUnread ? null : (paidOnChain.get(hash) ?? null)
+  },
+  async withdrawalNow(_address, sent) {
+    await pause(150)
+    if (window.__chain.waitsUnanswered) return null
+    if (sent && paidOnChain.has(sent.hash)) return 'paid'
+    return reading.status === 'closing' && !window.__chain.finishedUnseen
+      ? 'waiting'
+      : 'none'
   },
   drop() {},
   async retireAfterBind() {

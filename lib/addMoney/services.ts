@@ -313,6 +313,19 @@ export type AddMoneyServices = {
    * it paid). Null when it cannot be read. Reads only; never throws.
    */
   withdrawnAmount?(hash: string): Promise<string | null>
+  /**
+   * What the network shows now of the withdrawal of this reader's balance.
+   * A withdraw request that was refused, timed out or was never sent
+   * cannot say it: another tab or device can have finished the withdrawal.
+   * `sent`: that request, when it was sent. "Paid": by that very request.
+   * "Waiting" then comes only once the network has refused that request, or
+   * can no longer take it, so it is not said of money that is about to
+   * move. Null: not known yet. Reads only; never throws.
+   */
+  withdrawalNow(
+    address: string,
+    sent?: { hash: string; maxTime: number }
+  ): Promise<'waiting' | 'none' | 'paid' | null>
   /** Quilltip stops accepting tips under the key at once, before the
    * wallet confirms it on the network; this browser deletes the key if it
    * holds it. Throws `StepError`. */

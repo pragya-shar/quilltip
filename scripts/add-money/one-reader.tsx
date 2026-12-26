@@ -456,7 +456,10 @@ export function oneReaderCases(sheet: Sheet) {
       })
 
       it('refused by the network as it is sent, then signed out: no word of what was sent', async () => {
-        await open(sheet, () => ({ poll: async () => 'FAILED' as const }))
+        await open(sheet, () => ({
+          poll: async () => 'FAILED' as const,
+          withdrawalNow: async () => 'waiting' as const,
+        }))
         await press(sheet.confirm)
         await until(() => expect(button('Try again')).toBeDefined())
         expect(log.sent).toEqual(['request 1'])

@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
-import { isPointerClick } from '@/system/pressGuard'
+import { SELF_CLOSE_HOLD_MS, isPointerClick } from '@/system/pressGuard'
 
 /** How long pointer clicks on a sheet are held after it opens, or changes
  * its content, on the heels of a press. */
@@ -42,19 +42,28 @@ export function watchPointer() {
  * A sheet that opens in another one's place may ask for a longer hold as it
  * opens (`openingMs`). No later change ends a hold early.
  *
+ * A step that waits for an answer and offers a way out meanwhile (`leaving`:
+ * its Close) ends at a moment the reader does not choose. A press on its way
+ * to that button lands on what took its place, which can be the button that
+ * asks the wallet. So the end of such a step holds presses with no press
+ * before it, for the time of a sheet that closes by itself.
+ *
  * Presses after a sheet closes are the shell's: it holds every pointer
  * click for 400 ms after any modal closes, for any reason
  * (system/pressGuard.ts).
  */
 export function useSettlingPresses<T extends HTMLElement>(
   step: string,
-  openingMs: number = SETTLE_MS
+  openingMs: number = SETTLE_MS,
+  leaving = false
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
   /** How long the next change holds: the opening's own time, then the
    * usual one. */
   const hold = useRef(openingMs)
+  /** The content drawn last offered a way out of a wait. */
+  const offered = useRef(false)
   watchPointer()
 
   // Before paint, so no press lands between the change and the hold.
@@ -62,8 +71,13 @@ export function useSettlingPresses<T extends HTMLElement>(
     const at = performance.now()
     if (at - lastPointerAt <= AFTER_PRESS_MS)
       until.current = Math.max(until.current, at + hold.current)
+    if (offered.current)
+      until.current = Math.max(until.current, at + SELF_CLOSE_HOLD_MS)
     hold.current = SETTLE_MS
   }, [step])
+  useLayoutEffect(() => {
+    offered.current = leaving
+  }, [leaving, step])
 
   useEffect(() => {
     // The sheet (a dialog, scrim included), else the element itself.
