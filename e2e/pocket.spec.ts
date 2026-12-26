@@ -81,6 +81,14 @@ async function settledPress(target: Locator) {
   await press(target)
 }
 
+/** The same after a check of a sent request ended: Close stood in this place
+ * while it ran, so the sheet holds presses for longer. */
+async function pressAfterCheck(target: Locator) {
+  await expect(target).toBeVisible()
+  await target.page().waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
+  await press(target)
+}
+
 /** The open Pocket: a sheet on a phone, the right panel on a desktop. */
 const pocket = (page: Page) =>
   wide()
@@ -3332,7 +3340,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await expect(content.getByRole('alert')).toHaveText(
       'This did not go through. Stellar testnet shows the withdrawal still waiting, so nothing has been withdrawn yet. You can try again.'
     )
-    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await pressAfterCheck(sheet.getByRole('button', { name: 'Try again' }))
     await expect(withdrawButton(sheet)).toBeVisible()
     expect((await log(page)).signed).toEqual(['withdraw'])
   })
@@ -3387,7 +3395,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     ).toHaveText(
       'This timed out. Stellar testnet shows the withdrawal still waiting, so nothing has been withdrawn yet. You can try again.'
     )
-    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await pressAfterCheck(sheet.getByRole('button', { name: 'Try again' }))
     await settledPress(withdrawButton(sheet))
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
@@ -4298,7 +4306,7 @@ for (const { name, url, opens, confirm } of [
       await expect(again, where).toBeVisible()
     }
     // It works as any other after that.
-    await settledPress(again)
+    await pressAfterCheck(again)
     await expect(asks).toBeVisible()
   })
 
@@ -4644,7 +4652,7 @@ for (const { name, url, opens, confirm, stop, words, out } of [
         expect(await outOfReach(page, out), where).toEqual([])
         const button = content.getByRole('button', { name: out })
         expect(await wholeInView(button), `${out}, ${where}`).toBe(true)
-        await settledPress(button)
+        await pressAfterCheck(button)
         if (out === 'Close') await expect(content, where).toHaveCount(0)
         else if (out === 'Try again')
           await expect(
@@ -5073,7 +5081,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       'This timed out. Stellar testnet shows no withdrawal under way. You can try again.'
     )
     expect(await note(page)).toBeNull()
-    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await pressAfterCheck(sheet.getByRole('button', { name: 'Try again' }))
     await settledPress(startButton(sheet))
     await expect(status(sheet)).toContainText('Withdrawal started.')
   })
@@ -5154,7 +5162,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       ).toHaveText(words)
       expect(await note(page)).toBeNull()
       await expect(root(page).getByText('Comes back to you')).toHaveCount(0)
-      await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+      await pressAfterCheck(sheet.getByRole('button', { name: 'Try again' }))
       await expect(startButton(sheet)).toBeVisible()
       await settledPress(startButton(sheet))
       await expect(status(sheet)).toContainText('Withdrawal started.')
@@ -7302,7 +7310,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       await expect(sheet.getByText(/Withdrawn\./)).toHaveCount(0)
       expect((await log(page)).sent).toBe(sent)
       expect(await note(page)).toBeNull()
-      await press(sheet.getByRole('button', { name: 'Try again' }))
+      await pressAfterCheck(sheet.getByRole('button', { name: 'Try again' }))
       await expect(
         sheet.getByRole('button', { name: 'Withdraw', exact: true })
       ).toBeVisible()
