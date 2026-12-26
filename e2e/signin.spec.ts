@@ -301,15 +301,20 @@ test.describe('signed out with a saved tip, and the server never answered', () =
     const server: Server = { answer: null, asked: 0 }
     await leave(page, server)
     await expect(notice(page)).toHaveText(OPEN)
-    // What this page still says of the tip as it goes, kept for the next.
+    // When this page stopped speaking of the tip, kept for the next one:
+    // before the backend had confirmed who signed in.
     await page.evaluate(() => {
-      const keep = () =>
+      const look = () => {
+        if (document.body.innerText.includes('saved tip')) return
+        observer.disconnect()
+        const auth = JSON.parse(sessionStorage.getItem('signin-fixture:auth')!)
         sessionStorage.setItem(
-          'last-said',
-          String(document.body.innerText.includes('saved tip'))
+          'silent',
+          auth.authenticated ? 'late' : 'in time'
         )
-      keep()
-      new MutationObserver(keep).observe(document.body, {
+      }
+      const observer = new MutationObserver(look)
+      observer.observe(document.body, {
         childList: true,
         characterData: true,
         subtree: true,
@@ -319,8 +324,8 @@ test.describe('signed out with a saved tip, and the server never answered', () =
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
     await press(page.getByRole('button', { name: 'Sign in', exact: true }))
     await page.waitForURL((url) => url.pathname === '/')
-    expect(await page.evaluate(() => sessionStorage.getItem('last-said'))).toBe(
-      'false'
+    expect(await page.evaluate(() => sessionStorage.getItem('silent'))).toBe(
+      'in time'
     )
     await expect(tipButton(page)).toBeVisible()
     await expect(page.getByText(/saved tip/)).toHaveCount(0)
@@ -338,6 +343,31 @@ test.describe('signed out with a saved tip, and the server never answered', () =
     await page.goto('/signin')
     await expect(page.getByLabel('Email')).toBeVisible()
     await expect(page.getByText(/saved tip/)).toHaveCount(0)
+  })
+
+  test('nothing is said of the tip while the page does not know who is here', async ({
+    page,
+  }) => {
+    await leave(page, { answer: null, asked: 0 })
+    await expect(notice(page)).toHaveText(OPEN)
+    // The same arrival, with the session check still going.
+    await page.evaluate((id) => {
+      sessionStorage.setItem(
+        'quilltip:signed-out-this-device',
+        String(Date.now())
+      )
+      sessionStorage.setItem('quilltip:signed-out-saved-tips', id)
+    }, TIP)
+    await page.goto('/signin?auth-loading')
+    await expect(notice(page)).toHaveText(HERE)
+    await page.waitForTimeout(500)
+    await expect(notice(page)).toHaveText(HERE)
+    await page.evaluate(() =>
+      (
+        window as unknown as { signinFixtureAuth: { settle: () => void } }
+      ).signinFixtureAuth.settle()
+    )
+    await expect(notice(page)).toHaveText(OPEN)
   })
 
   for (const [font, wide] of FONTS)

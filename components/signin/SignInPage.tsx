@@ -112,7 +112,8 @@ export function SignInPage({
   // said once, here, within a minute (shell/signOut/note.ts).
   const [signedOutHere, setSignedOutHere] = useState(false)
   // And of the saved first tip it was to drop, how that stands: only here,
-  // in the tab that signed out, and only while nobody has signed in.
+  // in the tab that signed out, and only while it is certain that nobody has
+  // signed in.
   const [tipLeft, setTipLeft] = useState<string | null>(null)
   useEffect(() => {
     const here = takeSignedOutThisDevice()
@@ -149,7 +150,7 @@ export function SignInPage({
       {signedOutHere ? (
         <Notice tone="done" live>
           {SIGNED_OUT_THIS_DEVICE}
-          {tipLeft && phase !== 'signed-in' ? ` ${tipLeft}` : null}
+          {tipLeft && phase === 'signed-out' ? ` ${tipLeft}` : null}
         </Notice>
       ) : null}
       <div
