@@ -4510,28 +4510,33 @@ for (const { name, url, opens, confirm, stop, words, out } of [
         if (confirm) {
           const asks = content.getByRole('button', { name: confirm })
           await expect(asks).toBeVisible()
-          await page.evaluate((stop) => {
-            // The earnings have a wallet and a contract of their own.
-            const claim = (window as { __claim?: Record<string, unknown> })
-              .__claim
-            const wallet = claim ?? (window.__wallet as { next: string })
-            const chain = window.__chain
-            if (stop.startsWith('checking')) {
-              wallet.next = 'fail'
-              if (claim) claim.leftUnread = true
-              else chain.waitsUnanswered = true
-            }
-            if (stop.startsWith('refused')) wallet.next = 'fail'
-            if (stop.startsWith('declined')) wallet.next = 'decline'
-            if (stop === 'timed-out') {
-              if (claim) wallet.next = 'expire'
-              else chain.expireNext = true
-            }
-            if (stop.endsWith('-done')) {
-              if (claim) claim.left = '0'
-              else chain.finishedUnseen = chain.startedUnseen = true
-            }
-          }, stop)
+          await page.evaluate(
+            ([stop, earnings]) => {
+              // The earnings have a wallet and a contract of their own.
+              const claim = earnings
+                ? (window as unknown as { __claim: Record<string, unknown> })
+                    .__claim
+                : null
+              const wallet = claim ?? (window.__wallet as { next: string })
+              const chain = window.__chain
+              if (stop.startsWith('checking')) {
+                wallet.next = 'fail'
+                if (claim) claim.leftUnread = true
+                else chain.waitsUnanswered = true
+              }
+              if (stop.startsWith('refused')) wallet.next = 'fail'
+              if (stop.startsWith('declined')) wallet.next = 'decline'
+              if (stop === 'timed-out') {
+                if (claim) wallet.next = 'expire'
+                else chain.expireNext = true
+              }
+              if (stop.endsWith('-done')) {
+                if (claim) claim.left = '0'
+                else chain.finishedUnseen = chain.startedUnseen = true
+              }
+            },
+            [stop, opens === EARNINGS_WITHDRAW_LABEL] as const
+          )
           await settledPress(asks)
         }
         if (stop === 'slow')
@@ -4878,6 +4883,45 @@ test.describe('starting the withdrawal of an open balance', () => {
           /no withdrawal|can still be tipped/i.test(one)
         )
       ).toEqual([])
+    })
+
+  for (const after of ['waits', 'closes the sheet'] as const)
+    test(`the first tab started a withdrawal, the network gives no answer here, and the reader ${after}: the balance shows it, with no reload`, async ({
+      page,
+    }) => {
+      await page.clock.install()
+      const sheet = await openSheet(page, '&connected')
+      const close = sheet
+        .locator('.qt-add__content')
+        .getByRole('button', { name: 'Close' })
+      await page.evaluate(() => {
+        window.__chain.startedUnseen = true
+        window.__chain.waitsUnanswered = true
+      })
+      await answer(page, 'fail')
+      await settledPress(startButton(sheet))
+      await expect(status(sheet)).toHaveText(
+        'Checking your withdrawal on Stellar testnet.'
+      )
+      await page.clock.fastForward(21_000)
+      await expect(status(sheet)).toHaveText(
+        'Still checking your withdrawal on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether it started. You can wait, or close this. If it started, your balance will show it.'
+      )
+      if (after === 'closes the sheet') {
+        await settledPress(close)
+        await expect(sheetOf(page)).toHaveCount(0)
+      }
+      const shown = root(page).getByText('Comes back to you')
+      await expect(shown).toHaveCount(0)
+      // Quilltip reads the first tab's start.
+      await page.evaluate(() => window.__chain.startedElsewhere())
+      if (after === 'waits') {
+        await expect(status(sheet)).toHaveText(
+          'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.'
+        )
+        await settledPress(close)
+      }
+      await expect(shown).toBeVisible()
     })
 
   test('the first tab sent the very same start: refused here, and it ends as started', async ({
