@@ -43,6 +43,18 @@ export function savedTipsEnabled(
   return env.FIRST_TIP_SAVED_ENABLED?.trim() === 'true'
 }
 
+/**
+ * Whether `id` is a saved tip's request id: the UUID the page makes for a
+ * press (`crypto.randomUUID()`, version 4, lowercase). It is asked before any
+ * read: whoever knows the id can end the tip (`savedTips.signedOut`), so no
+ * tip is saved under an id that could be guessed.
+ */
+export function isSavedTipId(id: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+    id
+  )
+}
+
 /** How long a tip waits after its `tries`th try that could not finish. */
 export function retryDelayMs(tries: number): number {
   return Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** Math.max(0, tries - 1))
