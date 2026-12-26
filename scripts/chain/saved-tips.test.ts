@@ -2052,14 +2052,18 @@ describe('taking it back while it is being sent', () => {
     await feesLow(w)
     expect((await offerFor(w)).mode).toBe('grant')
     expect((await offerFor(w, r)).mode).toBe('none')
-    expect(
-      await errorCode(
-        as(w, r).action(api.practice.grantFirst, {
+    const refused = await during(
+      as(w, r)
+        .action(api.practice.grantFirst, {
           devicePublicKey: r.device,
           extractable: false,
         })
-      )
-    ).toBe('PRACTICE_TIP_SAVED')
+        .catch((e: { data: unknown }) => e.data)
+    )
+    // Not for its fee: nothing says that another offer can be read.
+    expect(typeof refused === 'string' ? JSON.parse(refused) : refused).toEqual(
+      { code: 'PRACTICE_TIP_SAVED', message: expect.any(String) }
+    )
     expect(sentGifts).toEqual([])
   })
 })
