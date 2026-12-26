@@ -209,6 +209,7 @@ function harness(
       async () =>
         o.wait ?? { ok: true as const, account: true, unlockLedger: null }
     ),
+    approval: async () => null,
     withdrawalRefusal: vi.fn(async () =>
       typeof o.refusal === 'function' ? o.refusal() : (o.refusal ?? null)
     ),
@@ -986,6 +987,80 @@ describe('what became of a request, after its end that this page did not see', (
     }
     expect(await h.services.withdrawalAfterStart(READER, failed)).toBeNull()
     expect(await h.services.withdrawalAfterStart(READER)).toBeNull()
+  })
+
+  // One approval, turned off at the ledger `off`, by whichever request.
+  const approvals = (
+    node: { ledger: number; off: number },
+    o: Parameters<typeof harness>[0] = {}
+  ) => {
+    const h = network(node, o)
+    h.deps.approval = async (reader, keyId, since) => {
+      expect([reader, keyId]).toEqual([READER, 7])
+      return node.ledger < since
+        ? null
+        : node.ledger >= node.off
+          ? 'ended'
+          : 'on'
+    }
+    return h
+  }
+  const turnOff = { kind: 'turn-off', keyId: 7 } as const
+
+  it('a turn off refused as it was sent: still on only by a ledger after the one the refusal names, and ended when another tab turned it off', async () => {
+    for (const latestLedger of [AT, undefined])
+      for (const [off, at, after] of [
+        [never, null, 'on'],
+        [AT + 1, null, 'ended'],
+        [AT, 'ended', 'ended'],
+      ] as const) {
+        const node = { ledger: AT, off }
+        const h = approvals(node, { send: { status: 'ERROR', latestLedger } })
+        const { ended, sent } = await refused(h, turnOff)
+        expect(ended).toBe('failed')
+        expect(await h.services.approvalNow(READER, 7, sent)).toBe(at)
+        node.ledger++
+        expect(await h.services.approvalNow(READER, 7, sent)).toBe(after)
+      }
+  })
+
+  it('the same turn off as another tab’s: refused here, and it turned the approval off', async () => {
+    const node = { ledger: AT, off: AT + 1 }
+    const h = approvals(node, { send: { status: 'ERROR', latestLedger: AT } })
+    const { sent } = await refused(h, turnOff)
+    h.deps.lookUp = async () =>
+      looked(node.ledger > AT ? 'paid' : 'not there', node.ledger)
+    expect(await h.services.approvalNow(READER, 7, sent)).toBeNull()
+    node.ledger++
+    expect(await h.services.approvalNow(READER, 7, sent)).toBe('paid')
+  })
+
+  it('a turn off that timed out here: still on only once a ledger closed after its time, or it failed', async () => {
+    const h = approvals({ ledger: AT, off: never })
+    for (const [it, closedAt, now] of [
+      ['not there', NaN, null],
+      ['not there', failed.maxTime * 1000, null],
+      ['not there', failed.maxTime * 1000 + 1_000, 'on'],
+      ['failed', NOW, 'on'],
+    ] as const) {
+      h.deps.lookUp = async () => looked(it, AT, closedAt)
+      expect(
+        await h.services.approvalNow(READER, 7, failed),
+        `${it} ${closedAt}`
+      ).toBe(now)
+    }
+  })
+
+  it('a turn off that was never sent: what the approval is now, and no failed read is an answer', async () => {
+    const node = { ledger: AT, off: AT + 1 }
+    const h = approvals(node)
+    expect(await h.services.approvalNow(READER, 7)).toBe('on')
+    node.ledger++
+    expect(await h.services.approvalNow(READER, 7)).toBe('ended')
+    h.deps.approval = async () => null
+    h.deps.lookUp = async () => looked('failed', AT)
+    expect(await h.services.approvalNow(READER, 7)).toBeNull()
+    expect(await h.services.approvalNow(READER, 7, failed)).toBeNull()
   })
 
   it('a deposit refused as it was sent: over only by a ledger after the one the refusal names, and paid when another tab had sent the same one', async () => {
