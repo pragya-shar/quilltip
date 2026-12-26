@@ -1835,18 +1835,19 @@ test.describe('quick tips on this device', () => {
     page,
   }) => {
     await open(page, 'balance=40&device=pending')
-    await expect(tipButton(page)).toHaveCount(0)
+    // The line first: before the page is drawn there is no button either.
     await expect(page.locator('[data-fixture="dock-line"]')).toHaveText(
       'Confirming quick tips on this device with Stellar testnet. Tipping turns on by itself.'
     )
+    await expect(tipButton(page)).toHaveCount(0)
   })
 
   test('not checked yet: no button, a waiting line', async ({ page }) => {
     await open(page, 'balance=40&device=unchecked')
-    await expect(tipButton(page)).toHaveCount(0)
     await expect(page.locator('[data-fixture="dock-line"]')).toHaveText(
       'Checking this device with Stellar testnet. Tipping waits a moment.'
     )
+    await expect(tipButton(page)).toHaveCount(0)
   })
 })
 

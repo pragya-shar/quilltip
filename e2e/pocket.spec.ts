@@ -97,6 +97,20 @@ const pocket = (page: Page) =>
 
 const balanceItem = (page: Page) => page.locator('[data-balance]:visible')
 
+/** Until the sample page has drawn what the case is about. It draws itself in
+ * the browser, which can come after the load that `goto` waits for, and the
+ * balance on /pocket comes later still, with its own code; its placeholder is
+ * a `.qt-pocket` too. Before that, a read that waits for nothing (a scroll,
+ * the page's width) and a check that something is absent see an empty page:
+ * the case fails, or passes and proves nothing. Signed out, the balance is
+ * there but not shown, so this asks only that it is there. */
+const drawn = (page: Page) =>
+  expect(
+    new URL(page.url()).pathname === '/pocket'
+      ? page.locator('.qt-pocket-page__live')
+      : page.getByRole('heading', { level: 1 })
+  ).toBeAttached()
+
 /** What the person sees in a figure: "≈$2.54". */
 const digits = (root: Locator, label: string) =>
   root
@@ -151,6 +165,7 @@ test.describe('over what the person is doing', () => {
     page,
   }) => {
     await page.goto('/?scenario=ready')
+    await drawn(page)
     await page.evaluate(() => window.scrollTo(0, 900))
     const before = await page.evaluate(() => window.scrollY)
     expect(before).toBeGreaterThan(0)
@@ -169,8 +184,10 @@ test.describe('over what the person is doing', () => {
 
   test('opens over an article and gives it back', async ({ page }) => {
     await page.goto('/article?scenario=ready')
+    await drawn(page)
     await page.evaluate(() => window.scrollTo(0, 600))
     const before = await page.evaluate(() => window.scrollY)
+    expect(before).toBeGreaterThan(0)
     const opener = wide()
       ? balanceItem(page)
       : page.locator('[data-fixture="balance-caption"]')
@@ -581,6 +598,7 @@ test.describe('who is here', () => {
     page,
   }) => {
     await page.goto('/pocket?auth=loading')
+    await drawn(page)
     const root = page.locator('.qt-pocket:visible')
     await expect(root).toHaveAttribute('data-auth', 'loading')
     await expect(root).toHaveAttribute('aria-busy', 'true')
@@ -600,6 +618,7 @@ test.describe('who is here', () => {
     page,
   }) => {
     await page.goto('/pocket?auth=signed-out')
+    await drawn(page)
     const root = page.locator('.qt-pocket:visible')
     await expect(root).toHaveCount(1)
     await expect(root).toContainText('Sign in to tip and keep your lines.')
@@ -620,6 +639,7 @@ test.describe('who is here', () => {
   }) => {
     // The page opens as for a held session; auth then reads signed out.
     await page.goto('/pocket?auth=signed-out&held=yes')
+    await drawn(page)
     const root = page.locator('.qt-pocket:visible')
     await expect(root).toHaveCount(1)
     await expect(root).toContainText(/Sign in to/)
@@ -638,6 +658,7 @@ test.describe('every money scenario', () => {
   for (const [name, want] of Object.entries(SCENARIOS)) {
     test(`${name}`, async ({ page }) => {
       await page.goto(`/pocket?scenario=${name}`)
+      await drawn(page)
       const root = page.locator('.qt-pocket:visible')
       await expect(root).toBeVisible()
       if (want.spend)
@@ -1289,6 +1310,7 @@ test.describe('every money scenario', () => {
       ]) {
         await page.goto(`${NEW_KEY}&refill=ok&${how}`)
         await setFonts(page)
+        await drawn(page)
         await whole(`${how}, before`)
         await refillButton(root).focus()
         await page.keyboard.press('Enter')
@@ -1619,6 +1641,7 @@ test.describe('every money scenario', () => {
 
   test('a person who only reads sees no earnings', async ({ page }) => {
     await page.goto('/pocket?scenario=ready&role=reader')
+    await drawn(page)
     await expect(
       page.getByRole('heading', { name: 'Your earnings' })
     ).toHaveCount(0)
@@ -1734,6 +1757,7 @@ test.describe('every money scenario', () => {
     page,
   }) => {
     await page.goto('/pocket?scenario=none')
+    await drawn(page)
     await expect(
       page.getByRole('button', { name: /Show the exact amount/ })
     ).toHaveCount(0)
@@ -3168,6 +3192,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await page.goto(
       '/pocket?scenario=closing&closing&unlock=later&open=balance-withdraw'
     )
+    await drawn(page)
     const sheet = sheetOf(page)
     await expect(sheet).toContainText(/Unlocks around \w+/)
     await expect(sheet).toContainText(
@@ -3684,6 +3709,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await page.goto(
       '/pocket?scenario=closing-ready-practice&closing&balance=3&gift=3&connected'
     )
+    await drawn(page)
     await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
     await press(root(page).getByRole('button', { name: 'End the withdrawal' }))
     const sheet = sheetOf(page)
@@ -3734,6 +3760,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await page.goto(
       '/pocket?scenario=closing-ready-practice-spent&closing&balance=0&connected'
     )
+    await drawn(page)
     await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
     await press(root(page).getByRole('button', { name: 'End the withdrawal' }))
     const sheet = sheetOf(page)
@@ -4890,7 +4917,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       page,
     }) => {
       await page.goto(at(query))
-      await expect(root(page)).toBeVisible()
+      await drawn(page)
       await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(
         0
       )
@@ -4907,7 +4934,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     page,
   }) => {
     await page.goto(at('&passkey'))
-    await expect(root(page)).toBeVisible()
+    await drawn(page)
     await expect(root(page).getByRole('button', { name: LABEL })).toHaveCount(0)
     await expect(spend(page)).not.toContainText(/withdraw/i)
     // Opened anyway: a passkey account has no linked wallet, and a start
@@ -8790,11 +8817,15 @@ test.describe('focus, contrast and fit', () => {
         '/pocket?scenario=ready&role=writer',
       ]) {
         await page.goto(path)
+        await drawn(page)
         const page1 = await horizontalOverflow(page)
         expect(
           page1.scrollWidth,
           `${path} at ${width}: ${page1.offenders}`
         ).toBeLessThanOrEqual(page1.width)
+        // The shell cuts off what runs past the page's edge, so the page's own
+        // width cannot tell: ask which elements run past it.
+        expect(page1.offenders, `${path} at ${width}`).toEqual([])
       }
       await page.goto('/?scenario=partly-paid')
       await openFromBar(page)
