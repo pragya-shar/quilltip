@@ -152,7 +152,13 @@ export { GRANT_FEE_CAP, practiceConfig }
 
 type Config = ReturnType<typeof practiceConfig>
 
-type PracticeErrorData = { code: string; message: string; resetAt?: number }
+type PracticeErrorData = {
+  code: string
+  message: string
+  resetAt?: number
+  /** `savesTips`, on a first gift refused for its fee. */
+  savesTips?: true
+}
 
 /** Refusals of ours whose sentences were written for the client. */
 const CLIENT_CODES = new Set([
@@ -251,6 +257,23 @@ async function report(
     }
   }
   return client
+}
+
+/** A first gift, or its account, over the fee Quilltip pays. */
+const FEE_REFUSALS = new Set(['SPONSOR_FEE_OVER_CAP', 'PRACTICE_ACCOUNT_FEE'])
+
+/**
+ * A first gift refused for its fee while first tips can be saved for later
+ * (`savedTips.ts`) says so: the page then reads the offer once more, which
+ * can be to save this tip. With saved tips off the refusal is as it always
+ * was, and the page has nothing to read or wait for.
+ */
+function savesTips(
+  refused: ConvexError<PracticeErrorData>
+): ConvexError<PracticeErrorData> {
+  return FEE_REFUSALS.has(refused.data.code) && savedTipsEnabled()
+    ? new ConvexError({ ...refused.data, savesTips: true as const })
+    : refused
 }
 
 async function requireUser(ctx: ActionCtx): Promise<Id<'users'>> {
@@ -1004,7 +1027,8 @@ async function grant(
       throw error
     }
   } catch (error) {
-    throw await report(ctx, error, state.signed)
+    const refused = await report(ctx, error, state.signed)
+    throw g.kind === 'session' ? savesTips(refused) : refused
   } finally {
     // Any answer, a refusal's too, ends the first deploy's part here, and
     // stops waiting for the gift's early reads (none starts after this; a

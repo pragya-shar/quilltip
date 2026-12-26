@@ -1640,8 +1640,9 @@ export function createFlow(deps: Deps) {
             ? 'not-open'
             : 'unanswered'
           : gift.reason
-      // Too expensive by now: the same tip may be saved instead.
-      if (reason === 'fee' || reason === 'account-fee') {
+      // Too expensive by now: the same tip may be saved instead, where the
+      // server says that tips are. Anywhere else the refusal is said at once.
+      if (gift.ok === false && gift.savesTips) {
         await offerAgain(id, runReader)
         if (id !== runId) return
       }
