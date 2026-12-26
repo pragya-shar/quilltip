@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
+import { pressAsItChanges } from './helpers/heldPress'
 import {
   FONTS,
   FONTS_WITH_AMOUNTS,
@@ -722,6 +723,162 @@ test.describe('from a tip, the sheet finishes once, on this request alone', () =
     expect((await log(page)).tips).toBe(0)
   })
 })
+
+for (const { from, url, opens, confirm } of [
+  {
+    from: 'the balance',
+    url: '/balance?connected',
+    opens: (page: Page) => page.getByRole('button', { name: 'Add money' }),
+    confirm: 'Add $10',
+  },
+  {
+    from: 'a tip',
+    url: '/?balance=0&connected',
+    opens: tipButton,
+    confirm: 'Add $10 and set up quick tips',
+  },
+])
+  test.describe(`from ${from}, while the request has no answer`, () => {
+    const WAITS = 'Getting the request ready.'
+    const LONG =
+      'Still getting the request ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+    const content = (page: Page) => sheet(page).locator('.qt-add__content')
+    const review = (page: Page) =>
+      content(page).getByRole('button', { name: confirm, exact: true })
+
+    /** The sheet at its amounts, its next request without an answer. The
+     * clock moves only once the request is with the node that holds it:
+     * before that, the sheet has not begun to time its wait. */
+    async function ask(page: Page) {
+      await page.evaluate(() => {
+        window.__chain.holdRequest = true
+      })
+      await press(opens(page))
+      await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await expect(content(page).getByRole('button')).toHaveCount(0)
+      await expect
+        .poll(() => page.evaluate(() => window.__chain.holdRequest))
+        .toBe(false)
+    }
+
+    async function waitLong(page: Page) {
+      await ask(page)
+      await page.clock.fastForward(21_000)
+      await expect(content(page).getByRole('status')).toHaveText(LONG)
+    }
+
+    const nothingAsked = async (page: Page) =>
+      expect(await log(page)).toMatchObject({ signed: [], sent: [], tips: 0 })
+
+    test('it says so after a while with a way out, and a late answer still opens the review', async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await page.goto(url)
+      await waitLong(page)
+      await expect(content(page).getByRole('button')).toHaveText(['Close'])
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(review(page)).toBeVisible()
+      await expect(content(page)).not.toContainText('request ready')
+      await nothingAsked(page)
+    })
+
+    test('a press meant for Close as the review arrives asks no wallet and closes nothing', async ({
+      page,
+    }) => {
+      test.skip(!/-390$/.test(test.info().project.name), 'sizes set here')
+      await page.clock.install()
+      for (const [width, height, text] of [
+        [390, 844, 100],
+        [360, 800, 100],
+        [320, 568, 100],
+        [320, 568, 200],
+      ] as const) {
+        const where = `${width} by ${height} at ${text}% text`
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.goto(url)
+        await waitLong(page)
+        await page.setViewportSize({ width, height })
+        await page.evaluate((text) => {
+          document.documentElement.style.fontSize = `${text}%`
+        }, text)
+        await pressAsItChanges(
+          page,
+          content(page).getByRole('button', { name: 'Close' }),
+          () => page.evaluate(() => window.__chain.answerRequest()),
+          review(page)
+        )
+        await expect(review(page), where).toBeVisible()
+        await nothingAsked(page)
+      }
+      // The review works as any other after that.
+      await press(review(page))
+      await expect(review(page)).toHaveCount(0)
+    })
+
+    test('closed and opened again it asks again, and the first answer changes nothing', async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await page.goto(url)
+      await waitLong(page)
+      const first = await page.evaluateHandle(
+        () => window.__chain.answerRequest
+      )
+      await press(content(page).getByRole('button', { name: 'Close' }))
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await page.clock.fastForward(1_000)
+      await ask(page)
+      // The request of the closed sheet is answered: it is not this one.
+      await first.evaluate((answered) => answered())
+      await page.clock.fastForward(1_000)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(review(page)).toBeVisible()
+      await nothingAsked(page)
+    })
+
+    for (const [font, wideFont] of FONTS)
+      test(`in ${font}, its words are whole and Close is in reach at 320, at 200% text and at 200% Page Zoom`, async ({
+        page,
+      }) => {
+        test.skip(!/-390$/.test(test.info().project.name), 'widths set here')
+        test.setTimeout(60_000)
+        await page.clock.install()
+        for (const { width, height, text } of [
+          { width: 320, height: 568, text: 100 },
+          { width: 320, height: 568, text: 200 },
+          { width: 195, height: 422, text: 100 },
+        ]) {
+          const where = `${width} wide at ${text}% text`
+          await page.setViewportSize({ width: 390, height: 844 })
+          await page.goto(url)
+          if (wideFont) await setInAWideFont(page)
+          await waitLong(page)
+          // Narrowed with the sheet open: at 195 the page's own bar covers
+          // the tip button.
+          await page.setViewportSize({ width, height })
+          await page.evaluate((text) => {
+            document.documentElement.style.fontSize = `${text}%`
+          }, text)
+          expect(await unreadableWords(content(page)), where).toEqual([])
+          expect(
+            await content(page).evaluate(
+              (el) => el.scrollWidth - el.clientWidth
+            ),
+            where
+          ).toBeLessThanOrEqual(0)
+          const out = content(page).getByRole('button', { name: 'Close' })
+          await out.scrollIntoViewIfNeeded()
+          const box = (await out.boundingBox())!
+          expect(box.y, where).toBeGreaterThanOrEqual(-0.5)
+          expect(box.y + box.height, where).toBeLessThanOrEqual(height + 0.5)
+          await press(out)
+          await expect(page.getByRole('dialog'), where).toHaveCount(0)
+        }
+      })
+  })
 
 test.describe('from the balance, once added', () => {
   const UNKNOWN = 'Balance shows quick tips once they are on.'
