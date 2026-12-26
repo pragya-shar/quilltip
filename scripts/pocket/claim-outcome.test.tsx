@@ -330,6 +330,18 @@ describe('a claim the writer did not approve', () => {
     expect(contract.asked).toEqual([[WRITER, undefined]])
   })
 
+  it('the contract holds more by now: the review shows that amount, in its row as in its line', async () => {
+    await declined(BigInt(49_000_000))
+    await until(() =>
+      expect(said()).toContain(
+        `${REQUEST_CANCELLED} Stellar testnet shows 4.9 XLM ready for you to withdraw.`
+      )
+    )
+    expect(said()).toContain('Amount4.9 XLM')
+    expect(said()).not.toContain('3.9 XLM')
+    expect(button('Withdraw')).toBeDefined()
+  })
+
   it('another tab collected them: said, and no second claim is offered', async () => {
     await declined(NONE)
     await until(() =>
