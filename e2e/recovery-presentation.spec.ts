@@ -121,6 +121,9 @@ test.describe('Failure recovery and route loading', () => {
     }) => {
       await page.setViewportSize({ width: 320, height: 640 })
       await page.goto('/?state=wallet')
+      await expect(
+        page.getByRole('button', { name: 'Try again' })
+      ).toBeVisible()
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= window.innerWidth
