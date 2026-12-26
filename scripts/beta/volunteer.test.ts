@@ -60,6 +60,16 @@ test('study contact is separate from the waitlist, private and immutable on repe
   })
 })
 
+test('a request from an older page that names an Android phone is still kept', async () => {
+  const t = setup()
+  expect(
+    await t.mutation(api.waitlist.volunteer, { ...input, device: 'android' })
+  ).toEqual({ ok: true })
+  expect(await rows(t)).toMatchObject([
+    { email: 'Reader@Example.test', role: 'reader', device: 'android' },
+  ])
+})
+
 test('requires one valid address, the specific opt-in and an empty bot field', async () => {
   const t = setup()
   await expect(

@@ -47,14 +47,12 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
     if (!ready || pending) return
     const data = new FormData(event.currentTarget)
     const role = data.get('role')
-    const device = data.get('device')
     if (
       (role !== 'reader' && role !== 'writer') ||
-      (device !== 'iphone' && device !== 'android') ||
       data.get('consent') !== 'pilot-contact-v1'
     ) {
       setError({
-        message: 'Choose a role and phone, then confirm we can email you.',
+        message: 'Choose a role, then confirm we can email you.',
       })
       return
     }
@@ -64,7 +62,8 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
       await volunteer({
         email: String(data.get('email') ?? ''),
         role,
-        device,
+        // The study takes iPhones only, and the page says so.
+        device: 'iphone',
         consent: 'pilot-contact-v1',
         website: String(data.get('website') ?? ''),
       })

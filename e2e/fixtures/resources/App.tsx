@@ -18,14 +18,12 @@ const client = {
       getFunctionName(ref) !== 'waitlist:volunteer' ||
       args.consent !== 'pilot-contact-v1' ||
       args.website !== '' ||
+      args.device !== 'iphone' ||
       !(
         (args.role === 'reader' &&
-          args.device === 'iphone' &&
           (args.email === 'pilot@example.test' ||
             args.email === 'slow@example.test')) ||
-        (args.role === 'writer' &&
-          args.device === 'android' &&
-          args.email === 'writer@example.test')
+        (args.role === 'writer' && args.email === 'writer@example.test')
       )
     )
       throw new Error('Fixture refused this signup')

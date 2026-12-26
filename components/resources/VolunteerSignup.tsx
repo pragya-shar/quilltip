@@ -35,17 +35,7 @@ export function VolunteerSignup() {
             Write
           </label>
         </fieldset>
-        <fieldset>
-          <legend>I’ll use</legend>
-          <label>
-            <input type="radio" name="device" value="iphone" required />
-            iPhone with Safari
-          </label>
-          <label>
-            <input type="radio" name="device" value="android" required />
-            Android with Chrome
-          </label>
-        </fieldset>
+        <p>You need an iPhone with Safari for this study.</p>
         <TextField
           type="email"
           name="email"
@@ -77,8 +67,8 @@ export function VolunteerSignup() {
       </VolunteerForm>
       <p>
         To volunteer by email, tell us whether you’d like to read or write,
-        whether you use Safari on iPhone or Chrome on Android, and that we may
-        contact you about this study.
+        whether you use Safari on iPhone, and that we may contact you about this
+        study.
       </p>
       <p className="qt-resource__action">
         Contact us at{' '}
