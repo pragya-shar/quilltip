@@ -476,12 +476,25 @@ async function openReading(page: Page) {
 
 // A wheel over the page, judged only once the page has scrolled. A wheel
 // the engine dropped gets one more, as a reader would give it, and the run
-// records it; a page that still did not scroll fails as that.
+// records it; a page that still did not scroll fails as that. It returns once
+// the scroll has ended: WebKit eases a wheel over about 200 ms, and a wheel
+// the other way inside that time only shortens it, so the page never turns.
 async function wheel(page: Page, dy: number) {
-  const scrolled = (from: number) =>
-    expect
+  const scroll = await page.evaluateHandle(() => {
+    const state = { ended: false }
+    window.addEventListener('scrollend', () => (state.ended = true), {
+      once: true,
+    })
+    return state
+  })
+  const scrolled = async (from: number) => {
+    await expect
       .poll(() => page.evaluate(() => window.scrollY), { timeout: 1500 })
       .not.toBe(from)
+    await expect
+      .poll(() => scroll.evaluate((state) => state.ended), 'the scroll ends')
+      .toBe(true)
+  }
   const from = await page.evaluate(() => window.scrollY)
   await page.mouse.wheel(0, dy)
   try {
@@ -1459,24 +1472,31 @@ for (const [width, height] of [
     await page.goto('/reading')
     // A fixed bar in the screen, as the editor's toolbar is; then the
     // screen arrives as it does after a link inside the app.
-    const slide = await page.evaluate(async () => {
+    const slide = await page.evaluate(() => {
       const screen = document.querySelector<HTMLElement>('.qt-pushed')!
       const bar = document.createElement('div')
       bar.style.cssText =
         'position: fixed; inset-inline: 0; bottom: 0; height: 40px'
       screen.append(bar)
       screen.setAttribute('data-arrived', '')
-      const running = screen.getAnimations().length > 0
+      const animations = screen.getAnimations()
       const frames: {
+        left: number
         bottom: number
         scrolls: number
         client: number
         viewport: number
       }[] = []
-      const end = performance.now() + 600
-      while (performance.now() < end) {
-        await new Promise((done) => requestAnimationFrame(done))
+      // Held at ten places along the slide and at its end, however few
+      // frames a busy machine draws.
+      for (let step = 0; step <= 10; step++) {
+        for (const animation of animations) {
+          animation.pause()
+          const { endTime } = animation.effect!.getComputedTiming()
+          animation.currentTime = (Number(endTime) * step) / 10
+        }
         frames.push({
+          left: screen.getBoundingClientRect().left,
           bottom: Math.round(bar.getBoundingClientRect().bottom),
           // A classic scrollbar takes its width from the client width,
           // not from the viewport: the page fits when nothing scrolls
@@ -1486,11 +1506,12 @@ for (const [width, height] of [
           viewport: window.innerWidth,
         })
       }
-      return { running, frames }
+      return frames
     })
-    expect(slide.running, 'the screen slides in').toBe(true)
-    expect(slide.frames.length).toBeGreaterThan(5)
-    for (const frame of slide.frames) {
+    expect(slide[0]!.left, 'the screen slides in').toBeGreaterThan(
+      slide[10]!.left
+    )
+    for (const frame of slide) {
       expect(frame.bottom, 'the fixed bar at the foot of the screen').toBe(
         height
       )
