@@ -31,6 +31,14 @@ async function press(target: Locator) {
   else await target.click()
 }
 
+/** The same for a button that took the place of Close, when an answer ended
+ * a wait: a press meant for Close is held for a second. */
+async function pressAfterWait(target: Locator) {
+  await expect(target).toBeVisible()
+  await target.page().waitForTimeout(700)
+  await press(target)
+}
+
 const sheet = (page: Page) => page.getByRole('dialog').last()
 /** A toast's text now, read once: a negative check that retries would pass
  * once the toast has gone by itself. */
@@ -1900,7 +1908,7 @@ test.describe('turning quick tips off', () => {
     await expect(s).toContainText(
       'Quick tips are off for that device in Quilltip.'
     )
-    await press(s.getByRole('button', { name: 'Confirm in wallet' }))
+    await pressAfterWait(s.getByRole('button', { name: 'Confirm in wallet' }))
     await expect(s).toContainText('Quick tips are off for that device.')
     expect((await log(page)).signed).toEqual(['revoke_key:1'])
   })
@@ -1921,7 +1929,9 @@ test.describe('turning quick tips off', () => {
     await expect(sheet(page)).toContainText(
       'Quilltip could not turn it off right now. Confirm in your wallet to turn it off on Stellar testnet.'
     )
-    await press(sheet(page).getByRole('button', { name: 'Confirm in wallet' }))
+    await pressAfterWait(
+      sheet(page).getByRole('button', { name: 'Confirm in wallet' })
+    )
     await expect(sheet(page)).toContainText(
       'Quick tips are off for this device.'
     )
@@ -1967,7 +1977,7 @@ test.describe('turning quick tips off', () => {
       'Quick tips are off for this device in Quilltip. Your wallet has not confirmed it'
     )
     await expect(sheet(page)).not.toContainText('nothing changed')
-    await press(sheet(page).getByRole('button', { name: 'Done' }))
+    await pressAfterWait(sheet(page).getByRole('button', { name: 'Done' }))
     // Turned off and not yet confirmed: out of the short list, under Show
     // all, where Confirm in wallet stays.
     await press(page.getByRole('button', { name: 'Show all' }))
@@ -1995,7 +2005,7 @@ test.describe('turning quick tips off', () => {
     expect(await log(page)).toMatchObject({ stopped: [1], signed: [] })
     await expect(s).not.toContainText(/this device|Nothing was/)
     expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
-    await press(s.getByRole('button', { name: 'Done' }))
+    await pressAfterWait(s.getByRole('button', { name: 'Done' }))
     await expect(page.getByRole('dialog')).toHaveCount(0)
 
     // Later: its row opens on what is left to do, and stops nothing again.
@@ -2004,7 +2014,7 @@ test.describe('turning quick tips off', () => {
     await expect(s).toContainText(OFF)
     await expect(turnOff(page)).toHaveCount(0)
     await expect(s).toContainText('paid by your wallet')
-    await press(s.getByRole('button', { name: 'Confirm in wallet' }))
+    await pressAfterWait(s.getByRole('button', { name: 'Confirm in wallet' }))
     await expect(s).toContainText('Quick tips are off for that device.')
     expect(await log(page)).toMatchObject({
       stopped: [1],
@@ -2027,7 +2037,7 @@ test.describe('turning quick tips off', () => {
     await answerHeld(page)
     await expect(s).toContainText('paid by your wallet')
     expect((await log(page)).signed).toEqual([])
-    await press(s.getByRole('button', { name: 'Confirm in wallet' }))
+    await pressAfterWait(s.getByRole('button', { name: 'Confirm in wallet' }))
     await expect(s).toContainText('Quick tips are off for that device.')
   })
 
@@ -2301,9 +2311,7 @@ test.describe('a device sheet that waits, or whose request did not do its work',
     await expect(content(page)).toContainText('This did not go through.')
     await expect(content(page)).toContainText('paid by your wallet')
     expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
-    // The press for Close would have been held for a second.
-    await page.waitForTimeout(700)
-    await press(button(page, 'Confirm in wallet'))
+    await pressAfterWait(button(page, 'Confirm in wallet'))
     await expect(content(page)).toContainText(DONE)
     expect(await log(page)).toMatchObject({
       stopped: [0],
@@ -2344,8 +2352,7 @@ test.describe('a device sheet that waits, or whose request did not do its work',
     await answer(page, 'decline')
     await press(button(page, 'Turn off quick tips'))
     await expect(content(page)).toContainText(NOT_YET)
-    await page.waitForTimeout(700)
-    await press(button(page, 'Done'))
+    await pressAfterWait(button(page, 'Done'))
     await press(page.getByRole('button', { name: 'Show all' }))
     await page.evaluate(() => window.__chain.turnedOffElsewhere(0))
     await press(
