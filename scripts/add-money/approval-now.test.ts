@@ -56,9 +56,13 @@ const account = (next_key_id: number) =>
 const NONE = xdr.ScVal.scvVoid()
 
 /** The node's answers by view, each `[value, its ledger]`. */
-type Views = Partial<
-  Record<'session_key' | 'account', [xdr.ScVal, number?] | Error | 'archived'>
->
+type Answer = [xdr.ScVal, number?] | Error | 'archived'
+type Views = Partial<Record<'session_key' | 'account', Answer | (() => Answer)>>
+/** One answer after the other: each question can meet another node. */
+const inTurn =
+  (...all: Answer[]) =>
+  () =>
+    all.shift() ?? new Error('asked once too often')
 function node(views: Views) {
   const asked: [string, unknown][] = []
   return {
@@ -72,7 +76,8 @@ function node(views: Views) {
       ).func.invokeContract
       const method = call.functionName.toString() as keyof Views
       asked.push([method, call.args.map((a) => scValToNative(a))])
-      const answer = views[method]
+      const given = views[method]
+      const answer = typeof given === 'function' ? given() : given
       if (!answer) throw new Error(`${method} was not expected`)
       if (answer instanceof Error) throw answer
       const [retval, latestLedger = LEDGER] =
@@ -109,6 +114,7 @@ const read = (views: Views, since = LEDGER) => {
 describe('what the network shows of one approval', () => {
   for (const [what, over, now] of [
     ['live', {}, 'on'],
+    // As the contract compares it: `sequence() <= valid_until` is live.
     ['live in its last ledger', { valid_until: LEDGER }, 'on'],
     ['used up: it can still be turned off', { spent: LIMIT }, 'on'],
     ['turned off', { revoked: true, valid_until: LEDGER - 1 }, 'ended'],
@@ -117,7 +123,7 @@ describe('what the network shows of one approval', () => {
       { revoked: true, valid_until: LEDGER },
       'ended',
     ],
-    ['past its last ledger', { valid_until: LEDGER - 1 }, 'ended'],
+    ['one ledger past its last', { valid_until: LEDGER - 1 }, 'ended'],
   ] as [string, Key, string][])
     it(`${what}: ${now}`, async () => {
       const { now: said, asked } = await read({ session_key: [key(over)] })
@@ -134,7 +140,33 @@ describe('what the network shows of one approval', () => {
     expect(asked).toEqual([
       ['session_key', [READER, 7]],
       ['account', [READER]],
+      ['session_key', [READER, 7]],
     ])
+  })
+
+  it('a node that is behind does not have an approval yet that was just made: never off', async () => {
+    // It has neither the approval nor its number: asked again later.
+    expect(
+      (await read({ session_key: [NONE], account: [account(7)] }, 0)).now
+    ).toBeNull()
+    // The number comes from a node that is ahead of it. What counts is the
+    // approval at that ledger or later.
+    const behind: Answer = [NONE, LEDGER - 1]
+    for (const [then, now] of [
+      [[key()], 'on'],
+      [[key({ revoked: true })], 'ended'],
+      [[NONE], 'ended'],
+      [behind, null],
+      [new TypeError('Failed to fetch'), null],
+    ] as [Answer, string | null][])
+      expect(
+        (
+          await read(
+            { session_key: inTurn(behind, then), account: [account(8)] },
+            0
+          )
+        ).now
+      ).toBe(now)
   })
 
   it('a number that was never given out, or no account: not known', async () => {

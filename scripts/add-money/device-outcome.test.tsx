@@ -467,27 +467,40 @@ describe('turning quick tips off, when the network has not said that it did', ()
     expect(words().trim()).toBe(`${off('this')} ${STILL}Close`)
   })
 
-  it('a press meant for Close is held as the network answers that it is still on', async () => {
-    let answer = (_: ApprovalNow) => {}
-    await open(turnOff(), () => ({
-      submit: () => failing({ kind: 'failed' }),
-      approvalNow: () =>
-        new Promise<ApprovalNow>((said) => {
-          answer = said
-        }),
-    }))
-    await press('Turn off quick tips')
-    await until(() => expect(buttons()).toEqual(['Close']))
-    // Long after the press that sent it.
-    await run(1_100)
-    await act(async () => answer('on'))
-    await until(() => expect(words()).toContain('paid by your wallet'))
-    await tap(button('Confirm in wallet')!)
-    expect(log.asked).toEqual(['request 1'])
-    await run(1_100)
-    await tap(button('Confirm in wallet')!)
-    expect(log.asked).toEqual(['request 1', 'request 2'])
-  })
+  // After a decline the same request is asked for again.
+  for (const [what, end, next, last] of [
+    [
+      'refused',
+      { submit: () => failing({ kind: 'failed' }) },
+      ['request 1', 'request 2'],
+      'Close',
+    ],
+    ['declined', {}, ['request 1', 'request 1'], 'Done'],
+  ] as [string, Partial<AddMoneyServices>, string[], string][])
+    it(`${what}: a press meant for Close is held as the network answers that it is still on`, async () => {
+      let answer = (_: ApprovalNow) => {}
+      await open(turnOff(), () => ({
+        ...end,
+        approvalNow: () =>
+          new Promise<ApprovalNow>((said) => {
+            answer = said
+          }),
+      }))
+      if (what === 'declined') window.__wallet.next = 'decline'
+      await press('Turn off quick tips')
+      await until(() => expect(buttons()).toEqual(['Close']))
+      // Long after the press that asked the wallet.
+      await run(1_100)
+      await act(async () => answer('on'))
+      await until(() => expect(words()).toContain('paid by your wallet'))
+      await tap(button('Confirm in wallet')!)
+      expect(log.asked).toEqual(['request 1'])
+      await run(1_100)
+      await tap(button('Confirm in wallet')!)
+      expect(log.asked).toEqual(next)
+      // Its answer is this case's own, not the next one's.
+      await until(() => expect(buttons()).toEqual([last]))
+    })
 
   for (const how of ['closed', 'signed out'] as const)
     it(`${how} while the network is asked: it is asked no more`, async () => {

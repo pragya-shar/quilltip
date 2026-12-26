@@ -2154,15 +2154,17 @@ test.describe('a device sheet that waits, or whose request did not do its work',
     )
     await expect(content(page)).toContainText('paid by your wallet')
   }
-  /** Turned off here, the network refuses the request as it is sent, and
-   * what became of the approval is not known until a case says so. */
-  const refused = async (page: Page) => {
+  /** Turned off here, the request is declined in the wallet or refused by
+   * the network as it is sent, and what became of the approval is not known
+   * until a case says so. */
+  const notKnown = (end: 'decline' | 'fail') => async (page: Page) => {
     await turnOff(page)
     await chain(page, { waitsUnanswered: true })
-    await answer(page, 'fail')
+    await answer(page, end)
     await press(button(page, 'Turn off quick tips'))
     await expect(line(page)).toHaveText(CHECKING)
   }
+  const refused = notKnown('fail')
   const network = (page: Page) => chain(page, { waitsUnanswered: false })
 
   /** Each wait that got slow: its words, and what comes in its place. */
@@ -2211,9 +2213,16 @@ test.describe('a device sheet that waits, or whose request did not do its work',
       then: 'Review $10',
     },
     {
-      name: 'turning quick tips off, the network being asked',
+      name: 'turning quick tips off, refused, the network being asked',
       words: STILL,
       until: refused,
+      answers: network,
+      then: 'Confirm in wallet',
+    },
+    {
+      name: 'turning quick tips off, declined, the network being asked',
+      words: STILL,
+      until: notKnown('decline'),
       answers: network,
       then: 'Confirm in wallet',
     },

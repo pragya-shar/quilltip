@@ -22,7 +22,9 @@ const isU32 = (value: unknown): value is number =>
  * - Used up, or with some of its limit left: on. It can be turned off.
  * - None: the contract keeps an approval in storage that is deleted for
  *   good after that grace. It ended, when the account shows that its number
- *   was given out. A number that was not is no answer.
+ *   was given out, and it is not there at that ledger or later: a node that
+ *   is behind does not have an approval yet that was just made. A number
+ *   that was not given out is no answer.
  */
 export async function readApproval(
   server: ViewServer,
@@ -35,13 +37,14 @@ export async function readApproval(
   }
 ): Promise<ApprovalNow | null> {
   const { tabContractId, networkPassphrase, reader, keyId, since } = input
-  let ledger = 0
+  /** The ledger of the last answer; the next one may not be older. */
+  let ledger = since
   const view = (method: string, args: Record<string, unknown>) =>
     readTabView(
       {
         async simulateTransaction(tx) {
           const sim = await server.simulateTransaction(tx)
-          if (!(sim.latestLedger >= since) || rpc.Api.isSimulationRestore(sim))
+          if (!(sim.latestLedger >= ledger) || rpc.Api.isSimulationRestore(sim))
             throw new Error('No current view')
           ledger = sim.latestLedger
           return sim
@@ -49,17 +52,21 @@ export async function readApproval(
       },
       { tabContractId, networkPassphrase, method, args }
     )
+  const approval = () => view('session_key', { reader, key_id: keyId })
   try {
-    const key = await view('session_key', { reader, key_id: keyId })
+    let key = await approval()
     if (key === null) {
       const account = await view('account', { reader })
-      return account &&
-        typeof account === 'object' &&
-        'next_key_id' in account &&
-        isU32(account.next_key_id) &&
-        account.next_key_id > keyId
-        ? 'ended'
-        : null
+      if (
+        !account ||
+        typeof account !== 'object' ||
+        !('next_key_id' in account) ||
+        !isU32(account.next_key_id) ||
+        account.next_key_id <= keyId
+      )
+        return null
+      key = await approval()
+      if (key === null) return 'ended'
     }
     if (
       !key ||
