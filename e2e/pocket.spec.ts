@@ -4568,11 +4568,14 @@ for (const { name, url, opens, confirm, stop, words, out } of [
             content.getByRole('button', { name: confirm! }),
             where
           ).toBeVisible()
-        else if (out === confirm)
+        else if (out === confirm) {
           await expect(content, where).toContainText(
             /Withdrawn\.|Withdrawal started\./
           )
-        else
+          // The fixture keeps a paid claim here, as the network would: the
+          // next size starts with the earnings still there.
+          await page.evaluate(() => localStorage.clear())
+        } else
           await expect(
             sheet.getByRole('button', { name: /Albedo/ }),
             where
@@ -5075,25 +5078,26 @@ test.describe('starting the withdrawal of an open balance', () => {
       expect((await log(page)).sent.at(-1)).toBe('withdraw_start')
     })
 
-  test('timed out: Try again follows the same request and never signs twice', async ({
+  test('no answer after the send: it checks the same request, and never signs twice', async ({
     page,
   }) => {
     const sheet = await openSheet(page, '&connected')
     await page.evaluate(() => {
       window.__chain.pollUnanswered = true
+      window.__chain.waitsUnanswered = true
     })
     await settledPress(startButton(sheet))
-    await expect(
-      sheet.locator('.qt-add__content').getByRole('alert')
-    ).toHaveText(
-      'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance will show the withdrawal, but that can take a while. Check before you try again.'
+    await expect(status(sheet)).toHaveText(
+      'Checking your withdrawal on Stellar testnet.'
     )
     // Not known yet: the note stays for the request already sent.
     expect(JSON.parse((await note(page))!)).toMatchObject({
       kind: 'start',
       hash: 'tx-withdraw_start',
     })
-    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await page.evaluate(() => {
+      window.__chain.waitsUnanswered = false
+    })
     await expect(status(sheet)).toContainText('Withdrawal started.')
     expect(await log(page)).toMatchObject({
       signed: ['withdraw_start'],
@@ -6010,19 +6014,24 @@ test.describe('starting the withdrawal of an open balance', () => {
           // Each width a fresh balance: this tab forgets the last one's note.
           await page.evaluate(() => sessionStorage.clear())
           // A start with no answer and a balance that does not show it yet:
-          // the time-out, then the note outside.
+          // it checks, then the note outside.
           const sheet = await openSheet(page, '&connected')
           await setFonts(page)
           await page.evaluate(() => {
             window.__chain.pollUnanswered = true
+            window.__chain.waitsUnanswered = true
             window.__chain.withhold = true
           })
           await settledPress(startButton(sheet))
-          await expect(
-            sheet.locator('.qt-add__content').getByRole('alert')
-          ).toContainText('that can take a while.')
-          await whole(sheet.locator('.qt-add'), `timed out at ${width}`)
-          await settledPress(sheet.getByRole('button', { name: 'Cancel' }))
+          await expect(status(sheet)).toHaveText(
+            'Checking your withdrawal on Stellar testnet.'
+          )
+          await whole(sheet.locator('.qt-add'), `checking at ${width}`)
+          await settledPress(
+            sheet
+              .locator('.qt-add__content')
+              .getByRole('button', { name: 'Close' })
+          )
           await expect(spend(page).getByText(SENT_NOTE)).toBeVisible()
           await whole(spend(page), `no answer at ${width}`)
           // A deposit that Stellar testnet confirmed.

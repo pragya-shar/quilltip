@@ -458,6 +458,8 @@ const WAIT_UNREAD =
   'Quilltip couldn’t check for a withdrawal. Check your balance and try again.'
 /** What each withdrawal paid when the contract ran it, by hash. */
 const paidOnChain = new Map<string, string>()
+/** This page's start that the network has, by its hash. */
+let startedOnChain: string | null = null
 /** What `Tab.withdraw` pays now: the balance less the unspent practice
  * money, never below zero. */
 function paidNow(): string {
@@ -966,6 +968,7 @@ export const emulatedServices: AddMoneyServices = {
   },
   async submit(signed, prepared) {
     const xdr = prepared.payload.kind === 'tx' ? prepared.payload.xdr : ''
+    startedOnChain = null
     if (window.__wallet.next === 'fail') {
       window.__wallet.next = 'approve'
       if (window.__chain.inAlready)
@@ -1000,6 +1003,7 @@ export const emulatedServices: AddMoneyServices = {
       }
       // The network never takes it, and nothing starts.
       if (window.__chain.expireNext) return hash
+      startedOnChain = hash
       setTimeout(
         () =>
           window.__chain.withhold ? withheld.push(applyStart) : applyStart(),
@@ -1139,7 +1143,8 @@ export const emulatedServices: AddMoneyServices = {
   async withdrawalAfterStart(_address, sent) {
     await pause(150)
     if (window.__chain.waitsUnanswered) return null
-    if (sent && window.__chain.inAlready) return 'paid'
+    if (sent && (window.__chain.inAlready || sent.hash === startedOnChain))
+      return 'paid'
     return reading.status === 'closing' || window.__chain.startedUnseen
       ? 'waiting'
       : 'none'
