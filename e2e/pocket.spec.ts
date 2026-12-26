@@ -5,6 +5,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
+import { pressAsItChanges } from './helpers/heldPress'
 import {
   FONTS,
   FONTS_WITH_AMOUNTS,
@@ -4112,7 +4113,6 @@ for (const { sheet: which, url, label, confirm } of [
 
     /** The sheet, 21 seconds into a request with no answer. */
     async function waitLong(page: Page) {
-      await page.clock.install()
       await page.goto(url)
       await hold(page)
       await openIt(page)
@@ -4126,6 +4126,7 @@ for (const { sheet: which, url, label, confirm } of [
     test('it says so after a while with a way out, and a late answer still opens the review', async ({
       page,
     }) => {
+      await page.clock.install()
       await waitLong(page)
       const out = content(page).getByRole('button', { name: 'Close' })
       await expect(out).toBeVisible()
@@ -4158,9 +4159,50 @@ for (const { sheet: which, url, label, confirm } of [
       })
     })
 
+    test('a press meant for Close as the review arrives asks no wallet and closes nothing', async ({
+      page,
+    }) => {
+      test.skip(
+        !['chromium-390', 'webkit-390'].includes(test.info().project.name),
+        'sizes set here'
+      )
+      await page.clock.install()
+      const asks = content(page).getByRole('button', { name: confirm })
+      for (const [width, height, text] of [
+        [390, 844, 100],
+        [360, 640, 100],
+        [320, 568, 100],
+        [320, 568, 200],
+      ] as const) {
+        const where = `${width} by ${height} at ${text}% text`
+        await page.setViewportSize({ width: 390, height: 844 })
+        await waitLong(page)
+        await page.setViewportSize({ width, height })
+        await page.evaluate((text) => {
+          document.documentElement.style.fontSize = `${text}%`
+        }, text)
+        await settled(page)
+        await pressAsItChanges(
+          page,
+          content(page).getByRole('button', { name: 'Close' }),
+          () => page.evaluate(() => window.__chain.answerRequest()),
+          asks
+        )
+        await expect(asks, where).toBeVisible()
+        expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
+          signed: [],
+          sent: [],
+        })
+      }
+      // The review works as any other after that.
+      await settledPress(asks)
+      await expect(asks).toHaveCount(0)
+    })
+
     test('closed and opened again it asks again, and the first answer changes nothing', async ({
       page,
     }) => {
+      await page.clock.install()
       await waitLong(page)
       const first = await page.evaluateHandle(
         () => window.__chain.answerRequest

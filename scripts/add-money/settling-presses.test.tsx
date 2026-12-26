@@ -25,8 +25,9 @@ let root: Root
 let host: HTMLDivElement
 let pressed = 0
 
-function Sheet({ step, openingMs }: { step: string; openingMs?: number }) {
-  const ref = useSettlingPresses<HTMLDivElement>(step, openingMs)
+type Props = { step: string; openingMs?: number; leaving?: boolean }
+function Sheet({ step, openingMs, leaving }: Props) {
+  const ref = useSettlingPresses<HTMLDivElement>(step, openingMs, leaving)
   return createElement(
     'div',
     { ref },
@@ -34,9 +35,16 @@ function Sheet({ step, openingMs }: { step: string; openingMs?: number }) {
   )
 }
 
-const show = (step: string, at: number, openingMs?: number) => {
+const show = (
+  step: string,
+  at: number,
+  openingMs?: number,
+  leaving = false
+) => {
   clock = at
-  return act(() => root.render(createElement(Sheet, { step, openingMs })))
+  return act(() =>
+    root.render(createElement(Sheet, { step, openingMs, leaving }))
+  )
 }
 
 /** A finger's press on the page at `at`, before the sheet is there. */
@@ -120,6 +128,43 @@ describe('a sheet that opens by itself', () => {
     click(50_020 + SETTLE_MS - 1)
     expect(pressed).toBe(0)
     click(50_020 + SETTLE_MS)
+    expect(pressed).toBe(1)
+  })
+})
+
+describe('a wait that offers a way out and ends by itself', () => {
+  /** A wait from 60_000, its way out from 80_000, its end at 90_000. */
+  async function wait(leaving: boolean) {
+    await show('preparing', 60_000)
+    await show('preparing', 80_000, undefined, leaving)
+    await show('review', 90_000)
+  }
+
+  it('holds a press that was on its way to that button, with no press before it', async () => {
+    await wait(true)
+    click(90_050)
+    click(90_000 + SELF_CLOSE_HOLD_MS - 1)
+    expect(pressed).toBe(0)
+    click(90_000 + SELF_CLOSE_HOLD_MS)
+    expect(pressed).toBe(1)
+  })
+
+  it('lets a key press through', async () => {
+    await wait(true)
+    click(90_050, 'key')
+    expect(pressed).toBe(1)
+  })
+
+  it('holds once: the change after it is as any other', async () => {
+    await wait(true)
+    await show('wallets', 95_000)
+    click(95_010)
+    expect(pressed).toBe(1)
+  })
+
+  it('holds nothing when it offered no way out', async () => {
+    await wait(false)
+    click(90_050)
     expect(pressed).toBe(1)
   })
 })

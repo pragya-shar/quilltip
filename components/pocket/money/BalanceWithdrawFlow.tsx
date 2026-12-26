@@ -187,7 +187,8 @@ export function BalanceWithdrawFlow({
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(
     step.at,
-    inPlace ? SELF_CLOSE_HOLD_MS : undefined
+    inPlace ? SELF_CLOSE_HOLD_MS : undefined,
+    step.at === 'preparing' && step.slow
   )
   const gate = balanceWithdrawState(reading, services.now())
   const gateNow = useRef(gate)
@@ -682,8 +683,9 @@ export function BalanceWithdrawFlow({
       </>
     )
   } else if (step.at === 'checking' || step.at === 'preparing') {
-    // One quiet button at the foot: when the answer arrives under a press,
-    // the button that asks the wallet is never at that place.
+    // One quiet button at the foot, where the review has its own way out. On
+    // a small phone the button that asks the wallet can be at that place:
+    // the end of this wait holds presses (`useSettlingPresses`).
     body = (
       <>
         <p className="qt-add__body qt-add__status" role="status">
@@ -933,9 +935,13 @@ export function BalanceWithdrawFlow({
           <Spinner /> {step.end === 'cancelled' ? `${REQUEST_CANCELLED} ` : ''}
           {slow ? STILL_CHECKING_WITHDRAWAL : CHECKING_WITHDRAWAL}
         </p>
-        <Button variant="secondary" block onClick={close}>
-          Close
-        </Button>
+        {/* None for a request the reader did not approve: its review is back
+            in a few seconds, and Withdraw would take the place of Close. */}
+        {step.end === 'cancelled' ? null : (
+          <Button variant="secondary" block onClick={close}>
+            Close
+          </Button>
+        )}
       </>
     )
   } else if (step.at === 'done') {
