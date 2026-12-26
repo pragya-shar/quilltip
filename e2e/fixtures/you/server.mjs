@@ -17,6 +17,8 @@ const result = await Bun.build({
     'process.env.NODE_ENV': '"production"',
     // As next.config.ts sets it once app/(app) has a sign-in page.
     'process.env.NEXT_PUBLIC_SIGN_IN_PATH': '"/signin"',
+    // Nothing answers here: a test answers a call on this origin itself.
+    'process.env.NEXT_PUBLIC_CONVEX_URL': '"/fixture"',
     'process.env': '{}',
   },
   plugins: [

@@ -4,7 +4,12 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
-import { notWhole, setInAWideFont } from './helpers/wideFont'
+import {
+  FONTS,
+  notWhole,
+  setInAWideFont,
+  unreadableWords,
+} from './helpers/wideFont'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
 
 // Sign in on the application shell (e2e/fixtures/signin, Convex Auth
@@ -178,6 +183,179 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
     await press(page.locator('[data-fixture="sign-out"]'))
     await expect.poll(stored).toBeNull()
   })
+})
+
+// A saved first tip and a sign-out the server never answered: this browser
+// asks for the drop itself, with no sign-in (shell/signOut/savedTipDrop.ts),
+// and the page the reader lands on says how it stands.
+test.describe('signed out with a saved tip, and the server never answered', () => {
+  const TIP = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed'
+  const HERE = 'Signed out on this device.'
+  const OPEN = `${HERE} Your saved tip is not dropped yet.`
+  const notice = (page: Page) =>
+    page.getByRole('status').filter({ hasText: HERE })
+  const note = (page: Page) =>
+    page.evaluate((id) => localStorage.getItem(`quilltip:saved-tip:${id}`), TIP)
+
+  type Server = { answer: 'ended' | 'sent' | 'none' | null; asked: number }
+
+  /** Signs out from the article, and lands on /signin. `server` answers for
+   * the tip; with null, no answer reaches the page. */
+  async function leave(page: Page, server: Server) {
+    await page.context().route('**/fixture/api/mutation', async (route) => {
+      const body = route.request().postDataJSON()
+      expect(body).toMatchObject({
+        path: 'savedTips:signedOut',
+        args: [{ requestId: TIP }],
+      })
+      expect(route.request().headers().authorization).toBeUndefined()
+      server.asked++
+      if (!server.answer) return route.abort()
+      await route.fulfill({
+        json: { status: 'success', value: server.answer },
+      })
+    })
+    await page.goto('/article?as-reader&sign-out=unanswered')
+    await page.evaluate((id) => {
+      const payload = btoa(JSON.stringify({ sub: 'reader|fixture-session' }))
+      localStorage.setItem('__convexAuthJWT_fixture', `x.${payload}.y`)
+      localStorage.setItem(
+        `quilltip:saved-tip:${id}`,
+        JSON.stringify({ ends: Date.now() + 6 * 24 * 3600_000 })
+      )
+    }, TIP)
+    await press(page.locator('[data-fixture="sign-out"]'))
+    await page.waitForURL((url) => url.pathname === '/signin')
+  }
+  /** The browser's own word that the network is back. */
+  async function backOnline(page: Page) {
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+  }
+
+  for (const [answer, then] of [
+    ['ended', `${HERE} Your saved tip will not be sent.`],
+    ['sent', `${HERE} Your saved tip was already sent.`],
+    ['none', HERE],
+  ] as const)
+    test(`not dropped yet, then "${answer}": the page says so, and the id goes to the server alone`, async ({
+      page,
+    }) => {
+      const elsewhere: string[] = []
+      page.on('console', (message) => {
+        if (message.text().includes(TIP)) elsewhere.push(message.text())
+      })
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url())
+        const said = `${request.url()} ${JSON.stringify(request.headers())}`
+        if (
+          said.includes(TIP) ||
+          (pathname !== '/fixture/api/mutation' &&
+            request.postData()?.includes(TIP))
+        )
+          elsewhere.push(request.url())
+      })
+      const server: Server = { answer: null, asked: 0 }
+      await leave(page, server)
+      await expect(notice(page)).toHaveText(OPEN)
+      expect(JSON.parse((await note(page))!).out).toBe(true)
+      server.answer = answer
+      await backOnline(page)
+      await expect(notice(page)).toHaveText(then)
+      expect(await note(page)).toBeNull()
+      // Answered: nothing more is asked.
+      const { asked } = server
+      await backOnline(page)
+      await page.waitForTimeout(500)
+      expect(server.asked).toBe(asked)
+      expect(await page.content()).not.toContain(TIP)
+      expect(page.url()).not.toContain(TIP)
+      expect(elsewhere).toEqual([])
+    })
+
+  test('a new tab asks for the drop too, and says nothing of it', async ({
+    page,
+    context,
+  }) => {
+    const server: Server = { answer: null, asked: 0 }
+    await leave(page, server)
+    await expect(notice(page)).toHaveText(OPEN)
+    await page.close()
+    server.asked = 0
+    const next = await context.newPage()
+    await next.goto('/signin')
+    await expect.poll(() => server.asked).toBeGreaterThan(0)
+    await expect(next.getByLabel('Email')).toBeVisible()
+    await expect(next.getByText(/saved tip/)).toHaveCount(0)
+    await expect(notice(next)).toHaveCount(0)
+    // Said once: a reload of the first page would say nothing either.
+    server.answer = 'ended'
+    await next.reload()
+    await expect.poll(() => note(next)).toBeNull()
+    await expect(next.getByText(/saved tip/)).toHaveCount(0)
+  })
+
+  test('it goes with the next sign-in, and that reader is told nothing of it', async ({
+    page,
+  }) => {
+    const server: Server = { answer: null, asked: 0 }
+    await leave(page, server)
+    await expect(notice(page)).toHaveText(OPEN)
+    // What this page still says of the tip as it goes, kept for the next.
+    await page.evaluate(() => {
+      const keep = () =>
+        sessionStorage.setItem(
+          'last-said',
+          String(document.body.innerText.includes('saved tip'))
+        )
+      keep()
+      new MutationObserver(keep).observe(document.body, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      })
+    })
+    await page.getByLabel('Email').fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await page.waitForURL((url) => url.pathname === '/')
+    expect(await page.evaluate(() => sessionStorage.getItem('last-said'))).toBe(
+      'false'
+    )
+    await expect(tipButton(page)).toBeVisible()
+    await expect(page.getByText(/saved tip/)).toHaveCount(0)
+    // Nor by this page when that reader signs out in turn.
+    await press(page.locator('[data-fixture="sign-out"]'))
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            JSON.parse(sessionStorage.getItem('signin-fixture:auth')!)
+              .authenticated
+        )
+      )
+      .toBe(false)
+    await page.goto('/signin')
+    await expect(page.getByLabel('Email')).toBeVisible()
+    await expect(page.getByText(/saved tip/)).toHaveCount(0)
+  })
+
+  for (const [font, wide] of FONTS)
+    test(`at 320 px and 200% text in ${font} the words read whole`, async ({
+      page,
+    }, info) => {
+      test.skip(!/-390$/.test(info.project.name), 'view set here')
+      await page.setViewportSize({ width: 320, height: 640 })
+      await leave(page, { answer: null, asked: 0 })
+      await expect(notice(page)).toHaveText(OPEN)
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%'
+      })
+      if (wide) await setInAWideFont(page)
+      await page.screenshot({ path: info.outputPath('signed-out.png') })
+      expect(await unreadableWords(notice(page))).toEqual([])
+      expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+    })
 })
 
 test('the first open draws the sheet with its form in the same frame', async ({
