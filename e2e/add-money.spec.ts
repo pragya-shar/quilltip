@@ -3050,7 +3050,7 @@ for (const [font, wideFont] of FONTS)
       await press(
         sheet(page).getByRole('button', { name: 'Turn off quick tips' })
       )
-      await press(sheet(page).getByRole('button', { name: 'Done' }))
+      await pressAfterWait(sheet(page).getByRole('button', { name: 'Done' }))
       // The short list leaves a stopped device to "Show all".
       await press(page.getByRole('button', { name: 'Show all' }))
       await expect(other).toContainText('Your wallet has not confirmed')
