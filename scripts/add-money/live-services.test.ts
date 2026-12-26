@@ -798,8 +798,10 @@ describe('what became of a withdrawal, after a request with no payment seen', ()
     const answers = [looked('not there', AT - 1), looked('paid', AT)]
     h.deps.lookUp = async () => answers.shift()!
     expect(await h.services.withdrawalNow(READER, sent)).toBe('paid')
-    h.deps.lookUp = async () => looked('paid', AT)
-    expect(await h.services.withdrawalNow(READER, sent)).toBe('paid')
+    // Another withdrawal started since: this request paid all the same.
+    const since = network({ ledger: AT + 5 })
+    since.deps.lookUp = async () => looked('paid', AT)
+    expect(await since.services.withdrawalNow(READER, sent)).toBe('paid')
   })
 
   it('never taken by the network in all its tries: it cannot land, so the answer needs no time bound', async () => {
@@ -860,7 +862,7 @@ describe('what became of a withdrawal, after a request with no payment seen', ()
   })
 
   it('taken at a later try: it can land, so its time counts', async () => {
-    const h = network({ ledger: AT })
+    const h = network({ ledger: AT + 1 })
     h.deps.send = vi
       .fn<LiveDeps['send']>()
       .mockResolvedValueOnce({ status: 'TRY_AGAIN_LATER', latestLedger: AT })
