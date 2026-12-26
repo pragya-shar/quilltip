@@ -454,6 +454,22 @@ reader is told the reason once:
 A passkey used again in the same browser, while still signed in, moves the tip
 to the new session. A sign-in on another device takes nothing away.
 
+**A sign-out the server never heard of** (no connection). The session lives on
+at the server, so the tip would still be sent. For this the browser keeps a
+note of each saved tip (`shell/signOut/savedTipNote.ts`, `localStorage` key
+`quilltip:saved-tip:<id>`): its random id, when it ends, and whether this
+browser has signed out since. After a sign-out it asks
+`savedTips.signedOut({ requestId })` on each page, when the connection is back
+and every minute while a page is open, until it has an answer. The function
+takes no sign-in: the id, a random UUID, is what it goes by, and anything else
+gets `none` before the database is read. It works with the setting off too. It
+answers `ended` (nothing of the tip can be sent any more), `sent`, or `none`
+(no such tip, or one past its 7 days), ends only a tip that waits, and records
+the end as `signed-out`. The practice money can still arrive after `ended` if
+a run had already asked the network for it, as after any other end; the tip
+cannot. Whoever knows the id can end the tip, so it is written nowhere else:
+in no address, log line, error, analytics event or support note.
+
 **After an end.** A reader whose saved tip was not sent, and who never had
 practice money or a tip, is offered the first tip again on every page, for as
 long as the offer is `grant` or `save` (`savedTips.mine` answers `again`). If

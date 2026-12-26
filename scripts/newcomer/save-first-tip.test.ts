@@ -442,3 +442,101 @@ describe('a refusal, as the sheet names it', () => {
     expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'lapsed' })
   })
 })
+
+describe('the browser’s note of it, for a sign-out the server never hears of', () => {
+  const NOTE = 'quilltip:saved-tip:req-1'
+  let kept: Map<string, string>
+  beforeEach(() => {
+    kept = new Map()
+    vi.stubGlobal('window', {
+      localStorage: {
+        get length() {
+          return kept.size
+        },
+        key: (i: number) => [...kept.keys()][i] ?? null,
+        getItem: (k: string) => kept.get(k) ?? null,
+        setItem: (k: string, v: string) => void kept.set(k, v),
+        removeItem: (k: string) => void kept.delete(k),
+      },
+    })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** Whether it was there as each call left the page. */
+  function watched(answers: Parameters<typeof rig>[0] = {}) {
+    const r = rig(answers)
+    const there: Partial<Record<Call, boolean>> = {}
+    for (const name of ['save', 'sign'] as const) {
+      const call = r.deps[name] as (args: never) => Promise<unknown>
+      r.deps[name] = ((args: never) => {
+        there[name] = kept.has(NOTE)
+        return call(args)
+      }) as never
+    }
+    return { ...r, there }
+  }
+
+  it('is there before the tip is asked for, and stays once it is saved', async () => {
+    const r = watched()
+    expect((await saveFirstTip(r.deps, input())).ok).toBe(true)
+    expect(r.there).toEqual({ save: true, sign: true })
+    expect([...kept.keys()]).toEqual([NOTE])
+  })
+
+  it.each([
+    ['the save', { save: [LOST] }],
+    ['the signature', { sign: [LOST] }],
+  ])('stays with no answer to %s: the tip may be there', async (_, answers) => {
+    const r = watched(answers)
+    expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'unknown' })
+    expect(kept.has(NOTE)).toBe(true)
+  })
+
+  it('goes with a refusal of the first ask, and when this browser does not sign', async () => {
+    const r = watched({ save: [refused('SAVED_TIP_LIMIT')] })
+    expect((await saveFirstTip(r.deps, input())).ok).toBe(false)
+    expect([r.there, kept.size]).toEqual([{ save: true }, 0])
+    sign.answer = { kind: 'stop', reason: 'above_limit' }
+    expect((await saveFirstTip(watched().deps, input())).ok).toBe(false)
+    expect(kept.size).toBe(0)
+  })
+
+  it('stays with a refusal after an ask that had no answer: that one may have saved it', async () => {
+    await saveFirstTip(watched({ sign: [LOST] }).deps, input())
+    for (const over of [
+      { answers: { save: [refused('UNAUTHENTICATED')] }, input: input() },
+      // Refused here, before anything is asked.
+      { answers: {}, input: input({ priceUsd: null }) },
+    ]) {
+      const r = watched(over.answers)
+      expect((await saveFirstTip(r.deps, over.input)).ok).toBe(false)
+      expect(kept.has(NOTE)).toBe(true)
+    }
+    // The signature's first ask lost, its second refused: the same.
+    kept.clear()
+    const s = watched({ sign: [LOST, refused('UNAUTHENTICATED')] })
+    expect((await saveFirstTip(s.deps, input())).ok).toBe(false)
+    expect(kept.has(NOTE)).toBe(true)
+  })
+
+  it.each([
+    ['sent', { ...FIXED, status: 'sent' }],
+    ['ended', { ...FIXED, status: 'ended', signed: true, reason: 'price' }],
+    ['never signed', { ...FIXED, status: 'ended', signed: false }],
+  ])(
+    'goes with the server’s word that the tip is over (%s)',
+    async (_, fixed) => {
+      await saveFirstTip(watched({ sign: [LOST] }).deps, input())
+      await saveFirstTip(watched({ save: [fixed] }).deps, input())
+      expect(kept.size).toBe(0)
+      for (const last of [
+        { status: 'sent' },
+        { status: 'ended', reason: 'price' },
+        { status: 'ended', reason: 'expired' },
+      ]) {
+        await saveFirstTip(watched({ sign: [last] }).deps, input())
+        expect(kept.size).toBe(0)
+      }
+    }
+  )
+})

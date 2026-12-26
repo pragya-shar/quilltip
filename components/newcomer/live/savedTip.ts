@@ -12,6 +12,9 @@
  * 2. **Saved once.** Every call carries the press's request id. The same id
  *    is the same tip on the server, so a lost answer is asked again with it.
  *    Nothing is saved before the signature is there.
+ * 3. **Noted for a sign-out.** From just before the first ask, this browser
+ *    keeps the id, so that a sign-out the server never hears of drops the tip
+ *    all the same (shell/signOut/savedTipNote.ts).
  */
 import type { FirstTipRequest } from '@/lib/payments/types'
 import {
@@ -30,6 +33,7 @@ import { bytesToHex } from '@/lib/stellar/v2/tab/bytes'
 import { articleId, articleRef } from '@/lib/stellar/v2/ids'
 import type { SignedTip, TipToSave } from '@/convex/savedTips'
 import type { SavedEndReason } from '@/convex/lib/chain/savedTip'
+import { forgetSavedTip, noteSavedTip } from '@/shell/signOut/savedTipNote'
 import type { SaveNo, SaveResult } from '../services'
 
 export type SavedTipDeps = {
@@ -149,6 +153,17 @@ export async function saveFirstTip(
   if (!key) return no('device')
 
   let fixed: TipToSave
+  const first = noteSavedTip(tip.requestId)
+  /** Its note goes only when no signature of it can be with the server: an
+   * earlier ask of this press may have had no answer. */
+  const never = (reason: SaveNo): SaveResult => {
+    if (first) forgetSavedTip(tip.requestId)
+    return no(reason)
+  }
+  const over = (result: SaveResult): SaveResult => {
+    forgetSavedTip(tip.requestId)
+    return result
+  }
   try {
     fixed = (await twice(
       () =>
@@ -166,22 +181,24 @@ export async function saveFirstTip(
     )) as TipToSave
   } catch (error) {
     const code = codeOf(error)
-    return code === null ? { ok: 'unknown' } : no(refusalOf(code))
+    return code === null ? { ok: 'unknown' } : never(refusalOf(code))
   }
   // An earlier ask of this press, whose answer was lost.
   if (fixed.status === 'saved') return { ok: true, endsAt: fixed.endsAt }
-  if (fixed.status === 'sent') return { ok: 'over' }
+  if (fixed.status === 'sent') return over({ ok: 'over' })
   if (fixed.status === 'ended')
-    return fixed.signed
-      ? { ok: 'over', ended: fixed.reason ?? 'other' }
-      : { ok: 'lapsed' }
+    return over(
+      fixed.signed
+        ? { ok: 'over', ended: fixed.reason ?? 'other' }
+        : { ok: 'lapsed' }
+    )
   if (!mine()) return { ok: 'unknown' }
 
   const notSigned = (reason: SaveNo): SaveResult => {
     // Fixed and never signed: it was never saved, and goes now rather than
     // when its minutes are over.
     void deps.drop({ requestId: tip.requestId }).catch(() => {})
-    return no(reason)
+    return never(reason)
   }
   let signed: Awaited<ReturnType<typeof signTabTip>>
   let leafHash: string
@@ -259,8 +276,10 @@ export async function saveFirstTip(
     return reason === 'sign-in-again' ? no(reason) : notSaved(reason)
   }
   if (answer.status === 'saved') return { ok: true, endsAt: answer.endsAt }
-  if (answer.status === 'sent') return { ok: 'over' }
-  return answer.reason === 'expired'
-    ? { ok: 'lapsed' }
-    : notSaved(ENDED[answer.reason] ?? 'save-closed')
+  if (answer.status === 'sent') return over({ ok: 'over' })
+  return over(
+    answer.reason === 'expired'
+      ? { ok: 'lapsed' }
+      : await notSaved(ENDED[answer.reason] ?? 'save-closed')
+  )
 }

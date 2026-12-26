@@ -13,7 +13,8 @@ import { signInSession } from '@/lib/auth/session'
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
 import { markSignedIn, type MarkerStorage } from './state'
-import { noteSignedOutThisDevice } from './note'
+import { noteSignedOutThisDevice, noteTipsLeft } from './note'
+import { savedTipsHere, signedOutOfSavedTips } from './savedTipNote'
 import { SIGN_OUT_SERVER_LIMIT_MS } from './serverLimit'
 
 export {
@@ -223,6 +224,7 @@ async function endOnce(
   // legacy page that never showed the shell is marked signed in, so the
   // next shell page runs the cleanups.
   const startedWith = storedSession(storage)
+  const tips = savedTipsHere(storage)
   signInSession.settle()
   clearIntent()
   forgetLostPasskey()
@@ -238,7 +240,11 @@ async function endOnce(
   forgetAllRememberedWallets(storage)
   if (!erased) return false
   eraseAgainOnLeave(storage, undefined, startedWith)
-  if (!answered) noteSignedOutThisDevice()
+  signedOutOfSavedTips(storage, tips)
+  if (!answered) {
+    noteSignedOutThisDevice()
+    noteTipsLeft(tips.map((tip) => tip.id))
+  }
   // The page is retired before its load is asked for (the account check,
   // loaded already on a page that took a session).
   await import('./session').then(
