@@ -11,7 +11,7 @@ import { readFile } from 'node:fs/promises'
 import { createElement as h } from 'react'
 import { renderToReadableStream } from 'react-dom/server'
 import sharp from 'sharp'
-import { CoverImage } from '../../../components/read/CoverImage.tsx'
+import { CoverPage } from './cover.tsx'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
 import { READING_INPUT_SCRIPT } from '../../../components/read/readingInput.ts'
 import { EARLY_TIP_SCRIPT } from '../../../shell/earlyTipScript.ts'
@@ -173,7 +173,8 @@ const LEDGER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 533
 
 // A cover and its smaller copy, each in one colour, so a picture of the page
 // says which one is drawn. `/cover`: the article's cover as the server sends
-// it, with what React puts in the head, and no script of ours.
+// it, with what React puts in the head, and no script of ours; with
+// `?react=yes`, React takes the page over (coverTakeover.tsx).
 const COVERS = {
   'full.png': { width: 1600, height: 900, background: '#1d4ed8' },
   'small.png': { width: 1100, height: 619, background: '#b91c1c' },
@@ -188,31 +189,28 @@ const coverFiles = new Map(
     ])
   )
 )
-const coverPage = async (key, small) => {
+const takeover = await Bun.build({
+  entrypoints: [path.join(here, 'coverTakeover.tsx')],
+  target: 'browser',
+  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+})
+if (!takeover.success) throw new AggregateError(takeover.logs)
+const takeoverJs = await takeover.outputs[0].text()
+const coverPage = async (key, small, react) => {
   const file = (name) => `/images/cover/${key}/${name}`
+  const props = {
+    stylesheet: `/${cssName}`,
+    src: file('full.png'),
+    small: small ? file('small.png') : null,
+  }
   const page = await renderToReadableStream(
-    h(
-      'html',
-      { lang: 'en' },
-      h(
-        'head',
-        null,
-        h('meta', {
-          name: 'viewport',
-          content: 'width=device-width, initial-scale=1',
-        }),
-        h('link', { rel: 'stylesheet', href: `/${cssName}` })
-      ),
-      h(
-        'body',
-        null,
-        h(CoverImage, {
-          src: file('full.png'),
-          small: small ? file('small.png') : null,
-        }),
-        h('p', null, 'The first words.')
-      )
-    )
+    h(CoverPage, props),
+    react
+      ? {
+          bootstrapScriptContent: `window.__COVER__=${JSON.stringify(props)}`,
+          bootstrapModules: ['/coverTakeover.js'],
+        }
+      : {}
   )
   await page.allReady
   return page
@@ -314,7 +312,8 @@ Bun.serve({
       return new Response(
         await coverPage(
           url.searchParams.get('run'),
-          url.searchParams.get('small') !== 'no'
+          url.searchParams.get('small') !== 'no',
+          url.searchParams.get('react') === 'yes'
         ),
         { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
       )
@@ -335,6 +334,10 @@ Bun.serve({
       })
     if (url.pathname === '/vectors.js')
       return new Response(vectorJs, {
+        headers: { 'Content-Type': 'text/javascript' },
+      })
+    if (url.pathname === '/coverTakeover.js')
+      return new Response(takeoverJs, {
         headers: { 'Content-Type': 'text/javascript' },
       })
     const output = outputs.get(url.pathname.slice(1))

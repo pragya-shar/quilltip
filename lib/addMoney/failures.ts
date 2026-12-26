@@ -69,8 +69,13 @@ export function failureView(
         action: 'choose-another',
       }
     case 'wrong-account':
+      // Found before the wallet was asked, with the account it is on; or
+      // after its answer, which another account signed (no account named).
+      // While a wallet is being linked, no linked one can be named.
       return {
-        body: `Switch your wallet to ${shortAddress(failure.expected)}. That is the wallet linked to your Quilltip account.${failure.actual ? ` Your wallet is on ${shortAddress(failure.actual)}.` : ''} Switch accounts in your wallet, then connect again. Nothing was signed.`,
+        body: failure.actual
+          ? `Switch your wallet to ${shortAddress(failure.expected)}. That is the wallet linked to your Quilltip account. Your wallet is on ${shortAddress(failure.actual)}. Switch accounts in your wallet, then connect again. Nothing was signed.`
+          : `Your wallet signed with another account. Switch it ${failure.expected ? `to ${shortAddress(failure.expected)}, the one linked to your Quilltip account` : 'back to the one you connected'}, then connect again. Nothing was sent.`,
         action: 'connect-again',
       }
     case 'fee-too-high':

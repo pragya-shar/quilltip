@@ -41,7 +41,8 @@
  * answer-held (the wallet signs a link and the proof goes to Quilltip, whose
  * answer waits for `window.__wallet.answerLink()`, the earliest first),
  * fee-high (Stellar testnet asks 7.5 XLM for the next request, above the
- * limit), unreached (it cannot be reached for the next request).
+ * limit), unreached (it cannot be reached for the next request), signs-other
+ * (the wallet approves with another account of its own: nothing is sent).
  *
  * `window.__chain.holdRequest` keeps the next request from being built (a
  * node that does not answer) until `answerRequest()`.
@@ -71,7 +72,9 @@
  * does not show yet (the contract refuses the next start as it is built,
  * and a request that adds money reads its wait from the network).
  * `startAtPress` starts one between the review and the press, and
- * `waitUnread` makes the next read of the wait fail. `pressUnanswered`
+ * `waitUnread` makes the next read of the wait fail. `finishedUnseen` is a
+ * withdrawal that ended elsewhere while the balance here still shows it (the
+ * contract refuses the next one as it is built). `pressUnanswered`
  * leaves the check at the press with no answer once the wallet has
  * approved, and `holdPressCheck` holds that check until
  * `releasePressCheck()`. `log.woken` counts the times Quilltip was asked to
@@ -94,6 +97,7 @@ import {
 import { useSyncExternalStore } from 'react'
 import {
   NOT_UNLOCKED,
+  NOT_WAITING_ANY_MORE,
   NO_WITHDRAWAL,
   WITHDRAW_PAUSED,
 } from '../../../lib/pocket/balanceWithdraw'
@@ -148,6 +152,8 @@ type Next =
   | 'fee-high'
   /** Stellar testnet cannot be reached for the next request. */
   | 'unreached'
+  /** The wallet approves, and another of its accounts signed. */
+  | 'signs-other'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -215,6 +221,9 @@ declare global {
       /** A withdrawal started elsewhere that the balance does not show
        * yet: the contract refuses a start as it is built. */
       startedUnseen: boolean
+      /** A withdrawal ended elsewhere that the balance still shows: the
+       * contract refuses the next one as it is built. */
+      finishedUnseen: boolean
       /** A withdrawal starts elsewhere between the review and the press:
        * the check at the press finds it, and nothing is sent. */
       startAtPress: boolean
@@ -514,6 +523,7 @@ window.__chain = {
   paidUnread: false,
   startedElsewhere: applyStart,
   startedUnseen: false,
+  finishedUnseen: false,
   startAtPress: false,
   waitUnread: false,
   pressUnanswered: false,
@@ -781,6 +791,14 @@ export const emulatedServices: AddMoneyServices = {
       const unlock = reading.withdrawUnlockLedger ?? null
       if (unlock === null || ledger.sequence < unlock)
         throw new StepError({ kind: 'refused', message: NOT_UNLOCKED })
+      // As the live services say the contract's own refusal.
+      if (window.__chain.finishedUnseen)
+        throw new StepError({
+          kind: 'refused',
+          message: NOT_WAITING_ANY_MORE,
+          retry: false,
+          otherRequest: true,
+        })
       return {
         requestId: `request-withdraw-${nextKey++}`,
         call: 'withdraw',
@@ -887,6 +905,14 @@ export const emulatedServices: AddMoneyServices = {
     }
     const xdr = prepared.payload.kind === 'tx' ? prepared.payload.xdr : ''
     window.__wallet.log.signed.push(xdr)
+    if (window.__wallet.next === 'signs-other') {
+      window.__wallet.next = 'approve'
+      throw new StepError({
+        kind: 'wrong-account',
+        expected: ADDRESS,
+        actual: null,
+      })
+    }
     // The read at the press ran while the wallet was open: a wait that is
     // not the one agreed to ends the request here, signed and never sent.
     if (funds && window.__chain.startAtPress) {

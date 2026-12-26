@@ -160,6 +160,9 @@ export type StepFailure =
   | { kind: 'locked'; wallet: string }
   | { kind: 'wrong-network'; when: 'before' | 'after'; network: string | null }
   | { kind: 'unsupported'; wallet: string }
+  /** `actual`: the account the wallet is on, found before it was asked to
+   * sign; null when another account signed (the wallet has answered).
+   * `expected` is empty while a wallet is being linked. */
   | { kind: 'wrong-account'; expected: string; actual: string | null }
   | { kind: 'fee-too-high'; feeStroops: string; ceilingStroops: string }
   /** A withdrawal's network fee is more than the wallet can spend after
@@ -190,8 +193,9 @@ export type StepFailure =
       message: string
       /** false: trying again cannot help; the sheet offers no Try again. */
       retry?: false
-      /** Another request of the reader's may still go through, and add
-       * money: the ending then speaks of this one only. */
+      /** Another request of the reader's may still go through and add
+       * money, or has gone through: the ending then speaks of this one
+       * only. */
       otherRequest?: true
       /** No answer came: nobody refused it. */
       unreached?: true

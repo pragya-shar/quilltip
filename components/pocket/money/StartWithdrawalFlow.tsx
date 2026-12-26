@@ -36,6 +36,8 @@ import {
   networkName,
 } from '@/lib/addMoney/words'
 import {
+  GETTING_READY,
+  STILL_GETTING_READY,
   clearSentWithdrawal,
   confirmSentStart,
   peekSentWithdrawal,
@@ -59,7 +61,7 @@ import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 
-/** After this long, the waiting line says the network is slow. */
+/** After this long, a waiting line says that it takes long. */
 const SLOW_MS = 20_000
 
 /** Said when the reader declines in the wallet: their choice, no error. */
@@ -72,7 +74,7 @@ const START = 'start' as const
 
 type Step =
   | { at: 'checking' }
-  | { at: 'preparing' }
+  | { at: 'preparing'; slow: boolean }
   | {
       at: 'review'
       prepared: ReaderRequest
@@ -204,7 +206,7 @@ export function StartWithdrawalFlow({
   const prepare = useCallback(() => {
     if (!address) return
     const n = ++attempt.current
-    setStep({ at: 'preparing' })
+    setStep({ at: 'preparing', slow: false })
     prepareFor(services, { kind: 'withdraw-start' }, { userId, address })
       .then((prepared) => {
         if (!isCurrent(n)) return
@@ -343,11 +345,14 @@ export function StartWithdrawalFlow({
   // Timed from the send, as the withdrawal's: past it, a confirmation whose
   // read back stays behind gets its own slow line. Started still needs the
   // read back.
-  const slow = step.at === 'sending' && step.slow
+  const slow = (step.at === 'preparing' || step.at === 'sending') && step.slow
   useEffect(() => {
-    if (step.at !== 'sending' || slow) return
+    if ((step.at !== 'preparing' && step.at !== 'sending') || slow) return
     const timer = setTimeout(
-      () => setStep((s) => (s.at === 'sending' ? { ...s, slow: true } : s)),
+      () =>
+        setStep((s) =>
+          s.at === 'preparing' || s.at === 'sending' ? { ...s, slow: true } : s
+        ),
       SLOW_MS
     )
     return () => clearTimeout(timer)
@@ -544,10 +549,19 @@ export function StartWithdrawalFlow({
       </>
     )
   } else if (step.at === 'checking' || step.at === 'preparing') {
+    // One quiet button at the foot: when the answer arrives under a press,
+    // the button that asks the wallet is never at that place.
     body = (
-      <p className="qt-add__body qt-add__status" role="status">
-        <Spinner /> Getting the withdrawal ready.
-      </p>
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner /> {slow ? STILL_GETTING_READY : GETTING_READY}
+        </p>
+        {slow ? (
+          <Button variant="quiet" block onClick={close}>
+            Close
+          </Button>
+        ) : null}
+      </>
     )
   } else if (step.at === 'review' && gate.kind === 'ready') {
     const { prepared } = step
