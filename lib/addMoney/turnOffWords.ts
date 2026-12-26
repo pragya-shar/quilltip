@@ -32,6 +32,20 @@ export const TURN_OFF_NOT_STOPPED = `Quilltip could not turn it off right now. C
 const offInQuilltip = (device: WhichDevice) =>
   `Quick tips are off for ${device} device in Quilltip.`
 
+/** Stellar testnet is asked whether it is off there, after a request that
+ * did not turn it off as far as the page saw. `stopped`: Quilltip has taken
+ * the stop, so the first sentence is known to be true. */
+export const turnOffChecking = (device: WhichDevice, stopped: boolean) =>
+  `${stopped ? `${offInQuilltip(device)} ` : ''}Checking whether Stellar testnet has recorded it.`
+
+/** The same once it takes long. */
+export const turnOffStillChecking = (device: WhichDevice, stopped: boolean) =>
+  `${stopped ? `${offInQuilltip(device)} ` : ''}Still checking whether Stellar testnet has recorded it. It is taking longer than usual. You can wait, or close this. If it is not recorded, you can finish it in Balance.`
+
+/** Of a request that turned nothing off, and no longer can. */
+export const TURN_OFF_REFUSED = 'This did not go through.'
+export const TURN_OFF_TIMED_OUT = 'This timed out.'
+
 /** Off in Quilltip; the wallet can record it. */
 export const turnOffUnconfirmed = (device: WhichDevice) =>
   `${offInQuilltip(device)} Your wallet has not confirmed it on Stellar testnet, so it is not recorded there yet. ${TURN_OFF_GAP}`

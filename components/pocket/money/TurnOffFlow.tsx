@@ -14,13 +14,15 @@ import {
   isForReaderNow,
   nobodyHere,
   prepareFor,
-  submitFor,
+  submitOrRefused,
   type ReaderRequest,
 } from '@/lib/addMoney/requestReader'
 import type { Sender } from '@/lib/addMoney/devices'
+import { askNetwork } from '@/lib/pocket/askNetwork'
 import {
   StepError,
   type AddMoneyServices,
+  type SentRequest,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -34,16 +36,27 @@ import {
   TURN_OFF_GAP,
   TURN_OFF_GAP_ALONE,
   TURN_OFF_NOT_STOPPED,
+  TURN_OFF_REFUSED,
+  TURN_OFF_TIMED_OUT,
+  turnOffChecking,
   turnOffNotRecorded,
   turnOffSigningLine,
+  turnOffStillChecking,
   turnOffStillOn,
   turnOffUnconfirmed,
   turnedOff,
   type WhichDevice,
 } from '@/lib/addMoney/turnOffWords'
-import { feeRow, feeSpoken, fromRow, networkName } from '@/lib/addMoney/words'
+import {
+  BEFORE_PRESS_SLOW,
+  feeRow,
+  feeSpoken,
+  fromRow,
+  networkName,
+} from '@/lib/addMoney/words'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import { useSlow } from '@/hooks/addMoney/useSlow'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Held } from './Held'
 import { Rows } from './Rows'
@@ -54,11 +67,27 @@ import { WalletChoice } from './WalletChoice'
  * when at least one had no answer, and none was known to be refused. */
 type Stop = 'stopped' | 'refused' | 'unanswered'
 
+/** The network is asked about the approval. `note` says what stopped the
+ * step, for when the approval is still on; `sent` is a request that did not
+ * turn it off as far as this page saw. */
+type Asked = {
+  reader: Sender
+  stop: Stop
+  note?: string
+  sent?: SentRequest
+  /** The request was sent: the wallet is not asked for it again. */
+  used?: boolean
+}
+
 type Step =
   | { at: 'checking' }
   | { at: 'review'; reader: Sender; busy: boolean }
+  /** Another tab or device can have turned it off, and so can a request
+   * whose answer was lost: the network is asked each time before the sheet
+   * says that it is not recorded there. */
+  | { at: 'asking'; asked: Asked }
   /** The network has not recorded it yet. */
-  | { at: 'unconfirmed'; reader: Sender; stop: Stop; note: string | null }
+  | { at: 'unconfirmed'; reader: Sender; stop: Stop; note?: string }
   | {
       at: 'wallets'
       prepared: ReaderRequest
@@ -66,7 +95,7 @@ type Step =
       stop: Stop
     }
   | { at: 'signing'; prepared: ReaderRequest }
-  | { at: 'confirming'; prepared: ReaderRequest; polled?: null }
+  | { at: 'confirming'; prepared: ReaderRequest; stop: Stop; polled?: null }
   | { at: 'done' }
   | { at: 'problem'; view: FailureView }
 
@@ -76,6 +105,8 @@ type Request =
   | { is: 'building' }
   | { is: 'ready'; prepared: ReaderRequest }
   | { is: 'refused'; why: StepFailure }
+
+const ENDED = { FAILED: TURN_OFF_REFUSED, TIMEOUT: TURN_OFF_TIMED_OUT }
 
 /** A fee as the network usually asks for this: its row keeps the room for
  * it from the start, so what comes in its place moves no button. */
@@ -128,7 +159,6 @@ export function TurnOffFlow({
         : request.is === 'ready'
           ? 'wallet-only'
           : 'still-on'
-  const settle = useSettlingPresses<HTMLDivElement>(shown)
   const address = reading?.address ?? null
   const userId = reading?.userId ?? null
   // Another account, nobody, or another wallet, before the wallet's answer
@@ -157,6 +187,16 @@ export function TurnOffFlow({
   // is followed.
   const followed = followedAt(step)
   const signedOut = ended || (nobodyHere(reading) && !followed)
+
+  // One wait from the send to the network's answer, whatever it takes.
+  const checkingSlow = useSlow(step.at === 'checking' && !signedOut)
+  const waitSlow = useSlow(step.at === 'confirming' || step.at === 'asking')
+  // The button that asks the wallet can take the place of Close.
+  const settle = useSettlingPresses<HTMLDivElement>(
+    shown,
+    undefined,
+    checkingSlow || waitSlow || step.at === 'asking'
+  )
 
   // Focus follows a change of state; on opening it stays on the title.
   useStepFocus(signedOut ? 'signed-out' : shown, message)
@@ -209,7 +249,7 @@ export function TurnOffFlow({
     const reader = { userId, address }
     setStep(
       key?.revoked && ids.length === 1
-        ? { at: 'unconfirmed', reader, stop: 'stopped', note: null }
+        ? { at: 'asking', asked: { reader, stop: 'stopped' } }
         : { at: 'review', reader, busy: false }
     )
     build(reader)
@@ -222,11 +262,42 @@ export function TurnOffFlow({
     if (view) setStep({ at: 'problem', view })
   }, [step, why])
 
+  /** Off on the network: this browser's copy goes too (Quilltip may not
+   * have been told, so its stop did not delete it). */
+  const isOff = async (reader: Sender) => {
+    await services.forgetKey(keyId, reader.address).catch(() => {})
+    if (!left.current) setStep({ at: 'done' })
+  }
+
+  // Asked until the network answers: off there, by this request or another,
+  // or still on. Only then does the sheet say that it is not recorded.
+  const asked = step.at === 'asking' && !signedOut ? step.asked : null
+  useEffect(() => {
+    if (!asked) return
+    const { reader, stop, note, sent, used } = asked
+    return askNetwork(
+      () => services.approvalNow(reader.address, keyId, sent),
+      false,
+      (now) => {
+        if (left.current) return
+        if (now !== 'on') return void isOff(reader)
+        if (used) build(reader)
+        setStep({ at: 'unconfirmed', reader, stop, note })
+      }
+    )
+  }, [asked, services, keyId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Nothing is known of the stop, and the wallet cannot be asked: the sheet
+  // says so at once. That sentence claims nothing of the network.
+  useEffect(() => {
+    if (asked?.stop !== 'unanswered' || !why) return
+    setStep({ at: 'unconfirmed', reader: asked.reader, stop: asked.stop })
+  }, [asked, why])
+
   const confirm = (prepared: ReaderRequest, stop: Stop) => {
     const { reader } = prepared
-    // Not recorded yet: the wallet can be asked again.
-    const unconfirmed = (note: string | null = null) =>
-      setStep({ at: 'unconfirmed', reader, stop, note })
+    const ask = (more: Partial<Asked> = {}) =>
+      setStep({ at: 'asking', asked: { reader, stop, ...more } })
     if (
       needsNewRequest(
         prepared,
@@ -235,8 +306,8 @@ export function TurnOffFlow({
       )
     ) {
       // Built again and shown again: the next press asks the wallet.
-      unconfirmed()
       build(reader)
+      ask()
       return
     }
     const current = services.connection()
@@ -248,32 +319,35 @@ export function TurnOffFlow({
     approveFor(services, prepared)
       .then(async (signed) => {
         if (left.current) return
-        setStep({ at: 'confirming', prepared })
-        const hash = await submitFor(services, signed, prepared)
-        if (!left.current) setStep({ at: 'confirming', prepared, polled: null })
-        const result = await services.poll(
-          hash,
-          prepared.maxTime,
-          new AbortController().signal
+        setStep({ at: 'confirming', prepared, stop })
+        const { maxTime } = prepared
+        const { hash, refused } = await submitOrRefused(
+          services,
+          signed,
+          prepared
         )
-        if (result === 'SUCCESS') {
-          // Off on the network: this browser's copy goes too (Quilltip may
-          // not have been told, so its stop did not delete it).
-          await services.forgetKey(keyId, reader.address).catch(() => {})
-          if (!left.current) setStep({ at: 'done' })
-          return
-        }
-        if (!left.current) unconfirmed()
+        if (!left.current && !refused)
+          setStep({ at: 'confirming', prepared, stop, polled: null })
+        const result =
+          refused ??
+          (await services
+            .poll(hash, maxTime, new AbortController().signal)
+            .catch(() => 'TIMEOUT' as const))
+        if (result === 'SUCCESS') return isOff(reader)
+        if (!left.current)
+          ask({ note: ENDED[result], sent: { hash, maxTime }, used: true })
       })
       .catch((error) => {
         if (left.current) return
         if (error instanceof ReaderChanged) return end()
         const failure = asFailure(error)
-        const view =
-          failure.kind === 'cancelled'
-            ? null
-            : failureView(failure, { balance: null, verb: 'approve' })
-        unconfirmed(view?.body)
+        if (failure.kind === 'cancelled') return ask()
+        if (failure.kind === 'failed')
+          return ask({ note: ENDED.FAILED, used: true })
+        if (failure.kind === 'expired')
+          return ask({ note: ENDED.TIMEOUT, used: true })
+        const view = failureView(failure, { balance: null, verb: 'approve' })
+        ask({ note: view?.body })
       })
   }
 
@@ -306,14 +380,14 @@ export function TurnOffFlow({
             ? 'refused'
             : 'unanswered'
       if (seen.is === 'ready') confirm(seen.prepared, stop)
-      else setStep({ at: 'unconfirmed', reader, stop, note: null })
+      else setStep({ at: 'asking', asked: { reader, stop } })
     })
   }
 
   const choose = (row: WalletRow, prepared: ReaderRequest, stop: Stop) => {
     const { reader } = prepared
-    const back = (note: string | null = null) =>
-      setStep({ at: 'unconfirmed', reader, stop, note })
+    const back = (note?: string) =>
+      setStep({ at: 'asking', asked: { reader, stop, note } })
     setStep({ at: 'wallets', prepared, pendingId: row.id, stop })
     services
       .connect(row.id)
@@ -374,16 +448,40 @@ export function TurnOffFlow({
 
   let body: ReactNode = null
   if (signedOut) body = <SignedOutBody close={close} />
-  else if (step.at === 'checking' || step.at === 'confirming') {
+  else if (step.at === 'checking') {
     body = (
-      <p className="qt-add__body qt-add__status" role="status">
-        <Spinner />{' '}
-        {followed
-          ? `Waiting for ${network} to confirm.`
-          : step.at === 'confirming'
-            ? 'Turning off.'
-            : 'Checking.'}
-      </p>
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner /> Checking.{checkingSlow ? ` ${BEFORE_PRESS_SLOW}` : ''}
+        </p>
+        {checkingSlow ? (
+          <Button variant="quiet" block onClick={close}>
+            Close
+          </Button>
+        ) : null}
+      </>
+    )
+  } else if (step.at === 'confirming' || step.at === 'asking') {
+    const { stop } = step.at === 'asking' ? step.asked : step
+    const stopped = stop === 'stopped'
+    body = (
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner />{' '}
+          {waitSlow
+            ? turnOffStillChecking(device, stopped)
+            : step.at === 'asking'
+              ? turnOffChecking(device, stopped)
+              : followed
+                ? `Waiting for ${network} to confirm.`
+                : 'Turning off.'}
+        </p>
+        {waitSlow || step.at === 'asking' ? (
+          <Button variant="secondary" block onClick={close}>
+            Close
+          </Button>
+        ) : null}
+      </>
     )
   } else if (step.at === 'review') {
     body = (
@@ -487,12 +585,7 @@ export function TurnOffFlow({
         pendingId={step.pendingId}
         onChoose={(row) => choose(row, prepared, stop)}
         onNoWallet={() =>
-          setStep({
-            at: 'unconfirmed',
-            reader: prepared.reader,
-            stop,
-            note: null,
-          })
+          setStep({ at: 'asking', asked: { reader: prepared.reader, stop } })
         }
       />
     )

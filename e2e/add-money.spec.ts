@@ -1806,7 +1806,7 @@ test.describe('quick tips on this device', () => {
     expect((await log(page)).signed).toEqual(['register_key'])
   })
 
-  test('never set up: "Set up to tip $1"; cancelling says nothing was set up', async ({
+  test('never set up: "Set up to tip $1"; cancelling says that this request set up nothing', async ({
     page,
   }) => {
     await open(page, 'balance=40&device=none&connected')
@@ -1816,7 +1816,9 @@ test.describe('quick tips on this device', () => {
     await press(sheet(page).getByRole('button', { name: 'Set up quick tips' }))
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(
-      page.getByText('Nothing was set up, and nothing was sent.')
+      page.getByText(
+        'This request was not sent, so it set up nothing on this device.'
+      )
     ).toBeVisible()
     await expect(tipButton(page)).toHaveText('Set up to tip $1')
   })
@@ -2098,6 +2100,333 @@ test.describe('turning quick tips off', () => {
         expect(await at()).toEqual(last)
         expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
       })
+})
+
+// Each of these sheets waits for an answer that can take long, or that is
+// about the reader's money or device and is not known yet. It says which,
+// with a way out, and the words that follow are true by then.
+test.describe('a device sheet that waits, or whose request did not do its work', () => {
+  const content = (page: Page) => sheet(page).locator('.qt-add__content')
+  const line = (page: Page) => content(page).getByRole('status')
+  const button = (page: Page, name: string) =>
+    content(page).getByRole('button', { name, exact: true })
+  const chain = (page: Page, now: Partial<Window['__chain']>) =>
+    page.evaluate((now) => void Object.assign(window.__chain, now), now)
+  const held = (page: Page) =>
+    expect
+      .poll(() => page.evaluate(() => window.__chain.holdRequest))
+      .toBe(false)
+
+  const SLOW =
+    'This is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+  const NOTHING_HERE =
+    'This did not go through, so it set up nothing on this device.'
+  const OFF = 'Quick tips are off for this device in Quilltip.'
+  const CHECKING = `${OFF} Checking whether Stellar testnet has recorded it.`
+  const STILL = `${OFF} Still checking whether Stellar testnet has recorded it. It is taking longer than usual. You can wait, or close this. If it is not recorded, you can finish it in Balance.`
+  const NOT_YET =
+    'Your wallet has not confirmed it on Stellar testnet, so it is not recorded there yet.'
+  const DONE = 'Quick tips are off for this device.'
+
+  /** The Quick tips review, opened from Balance. */
+  const setUp = async (page: Page) => {
+    await page.goto('/balance?balance=40&device=none&connected')
+    await press(page.getByRole('button', { name: 'Set up', exact: true }))
+  }
+  /** The Turn off review, its press ready to ask the wallet. */
+  const turnOff = async (page: Page) => {
+    await page.goto('/balance?device=ready&connected')
+    await press(
+      page
+        .locator('.qt-quick__device')
+        .first()
+        .getByRole('button', { name: 'Turn off' })
+    )
+    await expect(content(page)).toContainText('paid by your wallet')
+  }
+  /** Turned off here, the network refuses the request as it is sent, and
+   * what became of the approval is not known until a case says so. */
+  const refused = async (page: Page) => {
+    await turnOff(page)
+    await chain(page, { waitsUnanswered: true })
+    await answer(page, 'fail')
+    await press(button(page, 'Turn off quick tips'))
+    await expect(line(page)).toHaveText(CHECKING)
+  }
+  const network = (page: Page) => chain(page, { waitsUnanswered: false })
+
+  /** Each wait that got slow: its words, and what comes in its place. */
+  const waits: {
+    name: string
+    words: string
+    until: (page: Page) => Promise<void>
+    answers: (page: Page) => Promise<unknown>
+    then: string
+  }[] = [
+    {
+      name: 'setting up quick tips from Balance, this device being checked',
+      words: `Checking this device. ${SLOW}`,
+      async until(page) {
+        await page.goto('/balance?balance=40&device=none&connected')
+        await chain(page, { holdRequest: true })
+        await press(page.getByRole('button', { name: 'Set up', exact: true }))
+        await expect(line(page)).toHaveText('Checking this device.')
+        await held(page)
+      },
+      answers: (page) => page.evaluate(() => window.__chain.answerRequest()),
+      then: 'Set up quick tips',
+    },
+    {
+      name: 'setting up quick tips from a tip, this device being checked',
+      words: `Checking this device. ${SLOW}`,
+      async until(page) {
+        await page.goto('/?balance=40&device=none&connected')
+        await chain(page, { holdRequest: true })
+        await press(tipButton(page))
+        await expect(line(page)).toHaveText('Checking this device.')
+        await held(page)
+      },
+      answers: (page) => page.evaluate(() => window.__chain.answerRequest()),
+      then: 'Set up quick tips',
+    },
+    {
+      name: 'adding money, the wallet being checked',
+      words: `Checking your wallet. ${SLOW}`,
+      async until(page) {
+        await page.goto('/balance?connected&facts=held')
+        await press(page.getByRole('button', { name: 'Add money' }))
+        await expect(line(page)).toHaveText('Checking your wallet.')
+      },
+      answers: (page) => page.evaluate(() => window.__chain.answerFacts()),
+      then: 'Review $10',
+    },
+    {
+      name: 'turning quick tips off, the network being asked',
+      words: STILL,
+      until: refused,
+      answers: network,
+      then: 'Confirm in wallet',
+    },
+  ]
+  for (const { name, words, until, answers, then } of waits) {
+    const waitLong = async (page: Page) => {
+      await until(page)
+      await page.clock.fastForward(21_000)
+      await expect(line(page)).toHaveText(words)
+      await expect(content(page).getByRole('button')).toHaveText(['Close'])
+    }
+
+    test(`${name}: it says so after a while with a way out, and a late answer still counts`, async ({
+      page,
+    }) => {
+      await page.clock.install()
+      await waitLong(page)
+      await answers(page)
+      await page.clock.runFor(4_000)
+      await expect(button(page, then)).toBeVisible()
+      await expect(content(page)).not.toContainText('longer than usual')
+      expect(await log(page)).toMatchObject({ sent: [], tips: 0 })
+    })
+
+    test(`${name}: a press meant for Close as the answer arrives asks no wallet`, async ({
+      page,
+    }) => {
+      test.skip(!/-390$/.test(test.info().project.name), 'sizes set here')
+      test.setTimeout(60_000)
+      await page.clock.install()
+      for (const [width, height, text] of [
+        [390, 844, 100],
+        [320, 568, 100],
+        [320, 568, 200],
+      ] as const) {
+        const where = `${width} by ${height} at ${text}% text`
+        await page.setViewportSize({ width: 390, height: 844 })
+        await waitLong(page)
+        const { signed } = await log(page)
+        await page.setViewportSize({ width, height })
+        await page.evaluate((text) => {
+          document.documentElement.style.fontSize = `${text}%`
+        }, text)
+        await pressAsItChanges(
+          page,
+          button(page, 'Close'),
+          () => answers(page),
+          button(page, then)
+        )
+        await expect(button(page, then), where).toBeVisible()
+        expect((await log(page)).signed, where).toEqual(signed)
+      }
+    })
+  }
+
+  test('quick tips refused as they are sent: of this request only, and Try again opens a new review', async ({
+    page,
+  }) => {
+    await setUp(page)
+    const seen = await everySentence(content(page))
+    await answer(page, 'fail')
+    await press(button(page, 'Set up quick tips'))
+    await expect(content(page)).toContainText(NOTHING_HERE)
+    expect(
+      (await seen()).filter((one) => /nothing changed|Nothing was/.test(one))
+    ).toEqual([])
+    await press(button(page, 'Try again'))
+    await expect(button(page, 'Set up quick tips')).toBeVisible()
+  })
+
+  test('quick tips refused here, and set up by the same request from another tab: they are on', async ({
+    page,
+  }) => {
+    await setUp(page)
+    const seen = await everySentence(content(page))
+    await chain(page, { inAlready: true })
+    await answer(page, 'fail')
+    await press(button(page, 'Set up quick tips'))
+    await expect(content(page)).toContainText(
+      /Quick tips are on for this device until/
+    )
+    expect(
+      (await seen()).filter((one) => /did not go|set up nothing/.test(one))
+    ).toEqual([])
+    expect((await log(page)).signed).toEqual(['register_key'])
+  })
+
+  test('a turn off that the network refuses, and the approval still on: it says so once the network has, and the wallet can confirm it', async ({
+    page,
+  }) => {
+    await refused(page)
+    await expect(content(page).getByRole('button')).toHaveText(['Close'])
+    await network(page)
+    await expect(content(page)).toContainText(`${OFF} ${NOT_YET}`)
+    await expect(content(page)).toContainText('This did not go through.')
+    await expect(content(page)).toContainText('paid by your wallet')
+    expect(await horizontalOverflow(page)).toMatchObject({ offenders: [] })
+    // The press for Close would have been held for a second.
+    await page.waitForTimeout(700)
+    await press(button(page, 'Confirm in wallet'))
+    await expect(content(page)).toContainText(DONE)
+    expect(await log(page)).toMatchObject({
+      stopped: [0],
+      signed: ['revoke_key:0', 'revoke_key:0'],
+    })
+  })
+
+  for (const [how, next, now] of [
+    ['refused, sent by another tab already', 'fail', { inAlready: true }],
+    ['refused, and another device turned it off', 'fail', {}],
+    ['declined, and another device turned it off', 'decline', {}],
+    ['sent, and its answer is lost', 'approve', { pollUnanswered: true }],
+  ] as const)
+    test(`a turn off that is ${how}: it says off, never that it is not recorded`, async ({
+      page,
+    }) => {
+      await turnOff(page)
+      const seen = await everySentence(content(page))
+      await chain(page, now)
+      if (how.includes('another device'))
+        await page.evaluate(() => window.__chain.turnedOffElsewhere(0))
+      await answer(page, next)
+      await press(button(page, 'Turn off quick tips'))
+      await expect(content(page)).toContainText(DONE)
+      await expect(content(page).getByRole('button')).toHaveText(['Done'])
+      expect(
+        (await seen()).filter((one) =>
+          /not recorded there|did not go|timed out|has not confirmed/.test(one)
+        )
+      ).toEqual([])
+      expect((await log(page)).signed.length).toBeLessThanOrEqual(1)
+    })
+
+  test('an approval that Quilltip stopped before, off on the network since: its row opens on off', async ({
+    page,
+  }) => {
+    await turnOff(page)
+    await answer(page, 'decline')
+    await press(button(page, 'Turn off quick tips'))
+    await expect(content(page)).toContainText(NOT_YET)
+    await page.waitForTimeout(700)
+    await press(button(page, 'Done'))
+    await press(page.getByRole('button', { name: 'Show all' }))
+    await page.evaluate(() => window.__chain.turnedOffElsewhere(0))
+    await press(
+      page
+        .locator('.qt-quick__device')
+        .first()
+        .getByRole('button', { name: 'Confirm in wallet' })
+    )
+    await expect(content(page)).toContainText(DONE)
+    expect((await log(page)).signed).toEqual([])
+  })
+
+  for (const [font, wideFont] of FONTS)
+    test(`in ${font}, the words are whole and the way out is in reach at 320, at 200% text and at 200% Page Zoom`, async ({
+      page,
+    }) => {
+      test.skip(!/-390$/.test(test.info().project.name), 'widths set here')
+      test.setTimeout(120_000)
+      await page.clock.install()
+      const slow = waits.map(({ words, until }) => ({
+        words,
+        out: 'Close',
+        async show(page: Page) {
+          await until(page)
+          await page.clock.fastForward(21_000)
+        },
+      }))
+      const all = [
+        ...slow.filter((_, i) => i !== 1),
+        { words: CHECKING, out: 'Close', show: refused },
+        {
+          words: NOTHING_HERE,
+          out: 'Try again',
+          async show(page: Page) {
+            await setUp(page)
+            await answer(page, 'fail')
+            await press(button(page, 'Set up quick tips'))
+          },
+        },
+        {
+          words: 'This did not go through.',
+          out: 'Confirm in wallet',
+          async show(page: Page) {
+            await refused(page)
+            await network(page)
+            await page.clock.runFor(4_000)
+            await expect(content(page)).toContainText('paid by your wallet')
+          },
+        },
+      ]
+      for (const { words, out, show } of all)
+        for (const { width, height, text } of [
+          { width: 320, height: 568, text: 100 },
+          { width: 320, height: 568, text: 200 },
+          { width: 195, height: 422, text: 100 },
+        ]) {
+          const where = `${words.slice(-60)}, ${width} wide at ${text}% text`
+          await page.setViewportSize({ width: 390, height: 844 })
+          await show(page)
+          if (wideFont) await setInAWideFont(page)
+          await expect(content(page), where).toContainText(words)
+          // Narrowed with the sheet open: at 195 the page's own bar covers
+          // the button that opens it.
+          await page.setViewportSize({ width, height })
+          await page.evaluate((text) => {
+            document.documentElement.style.fontSize = `${text}%`
+          }, text)
+          expect(await unreadableWords(content(page)), where).toEqual([])
+          expect(
+            await content(page).evaluate(
+              (el) => el.scrollWidth - el.clientWidth
+            ),
+            where
+          ).toBeLessThanOrEqual(0)
+          const way = button(page, out)
+          await way.scrollIntoViewIfNeeded()
+          const box = (await way.boundingBox())!
+          expect(box.y, where).toBeGreaterThanOrEqual(-0.5)
+          expect(box.y + box.height, where).toBeLessThanOrEqual(height + 0.5)
+        }
+    })
 })
 
 // A request belongs to the reader and the wallet it was made for. Another
