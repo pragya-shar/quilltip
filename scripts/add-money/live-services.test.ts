@@ -97,7 +97,7 @@ function harness(
     /** The envelope's source account; the reader by default. */
     source?: string
     connected?: string | null
-    send?: { status: string; hash?: string }
+    send?: { status: string; hash?: string; latestLedger?: number }
     poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
     /** A confirmed transaction's return value; a throw when an Error. */
     returned?: unknown
@@ -219,6 +219,9 @@ function harness(
     returned: async () => {
       if (o.returned instanceof Error) throw o.returned
       return o.returned ?? null
+    },
+    lookUp: async () => {
+      throw new TypeError('Failed to fetch')
     },
     facts: async () => ({ spendable: null, limits: null }),
     walletFunds: vi.fn(async () =>
@@ -705,6 +708,149 @@ describe('the reader’s balance withdrawal (Tab.withdraw)', () => {
     expect(await paid('170000000')).toBeNull()
     expect(await paid(BigInt(-1))).toBeNull()
     expect(await paid(new Error('the node could not be reached'))).toBeNull()
+  })
+})
+
+describe('whether a withdrawal still waits, after a request that did not pay it', () => {
+  const HASH = 'aa'.repeat(32)
+  /** The ledger that refused the request, or that it ran in. */
+  const AT = 2_000
+  const unlocked = { withdrawUnlockLedger: 1_000, currentLedger: 1_000 }
+
+  /** The services on a node whose newest ledger is `node.ledger`. The
+   * reader's withdrawal ends at the ledger `node.endedAt`. */
+  function network(
+    node: { ledger: number; endedAt?: number },
+    o: Parameters<typeof harness>[0] = {}
+  ) {
+    const h = harness({ context: unlocked, ...o })
+    h.deps.clock = async () => ({ sequence: node.ledger, closedAt: NOW })
+    h.deps.withdrawalWait = async (_reader, since) =>
+      node.ledger < since
+        ? { ok: false, reason: 'unavailable', message: '' as never }
+        : {
+            ok: true,
+            unlockLedger:
+              node.ledger >= (node.endedAt ?? Infinity) ? null : 900,
+          }
+    return h
+  }
+  /** Sends a withdrawal the network does not take. */
+  async function refused(h: ReturnType<typeof harness>) {
+    const prepared = await h.services.prepare({ kind: 'withdraw' }, READER)
+    const signed = await h.services.approve(prepared, READER)
+    const ended = await code(h.services.submit(signed, prepared))
+    return { ended, sent: { hash: HASH, maxTime: prepared.maxTime } }
+  }
+
+  it('refused as it was sent: none waits once another request ended it, and a node that is behind is no answer', async () => {
+    const node = { ledger: AT - 1, endedAt: AT }
+    const h = network(node, { send: { status: 'ERROR', latestLedger: AT } })
+    const { ended, sent } = await refused(h)
+    expect(ended).toBe('failed')
+    // This node has not seen the ledger that paid the other request: it
+    // still shows the withdrawal.
+    expect(await h.services.withdrawalWaits(READER, sent)).toBeNull()
+    node.ledger = AT
+    expect(await h.services.withdrawalWaits(READER, sent)).toBe(false)
+  })
+
+  it('refused as it was sent for another reason: it still waits', async () => {
+    const h = network(
+      { ledger: AT },
+      { send: { status: 'ERROR', latestLedger: AT } }
+    )
+    const { sent } = await refused(h)
+    expect(await h.services.withdrawalWaits(READER, sent)).toBe(true)
+  })
+
+  it('never taken by the network in all its tries: it cannot land, so the answer needs no time bound', async () => {
+    const h = network(
+      { ledger: AT },
+      { send: { status: 'TRY_AGAIN_LATER', latestLedger: AT } }
+    )
+    const { ended, sent } = await refused(h)
+    expect(ended).toBe('expired')
+    expect(await h.services.withdrawalWaits(READER, sent)).toBe(true)
+  })
+
+  it('failed on the network: read at or after the ledger it ran in', async () => {
+    const node = { ledger: AT - 1, endedAt: AT }
+    const h = network(node)
+    h.deps.lookUp = async () => ({ ran: true, ledger: AT, closedAt: 0 })
+    const sent = { hash: HASH, maxTime: NOW / 1000 + 300 }
+    expect(await h.services.withdrawalWaits(READER, sent)).toBeNull()
+    node.ledger = AT
+    expect(await h.services.withdrawalWaits(READER, sent)).toBe(false)
+  })
+
+  it('timed out here and not on the network: not known while it can land, and it lands one ledger later', async () => {
+    const maxTime = NOW / 1000 + 300
+    const node = { ledger: AT, endedAt: AT + 1 }
+    const h = network(node)
+    // The newest ledger closed at the very end of its time: the next one
+    // of the same second can still take it.
+    h.deps.lookUp = async () => ({
+      ran: node.ledger > AT,
+      ledger: node.ledger,
+      closedAt: maxTime * 1000,
+    })
+    expect(
+      await h.services.withdrawalWaits(READER, { hash: HASH, maxTime })
+    ).toBeNull()
+    node.ledger++
+    expect(
+      await h.services.withdrawalWaits(READER, { hash: HASH, maxTime })
+    ).toBe(false)
+  })
+
+  it('timed out on the network too: it still waits, once a ledger closed after its time', async () => {
+    const maxTime = NOW / 1000 + 300
+    const h = network({ ledger: AT })
+    for (const [closedAt, waits] of [
+      [NaN, null],
+      [maxTime * 1000 - 5_000, null],
+      [maxTime * 1000 + 1_000, true],
+    ] as const) {
+      h.deps.lookUp = async () => ({ ran: false, ledger: AT, closedAt })
+      expect(
+        await h.services.withdrawalWaits(READER, { hash: HASH, maxTime }),
+        String(closedAt)
+      ).toBe(waits)
+    }
+  })
+
+  it('taken at a later try: it can land, so its time counts', async () => {
+    const h = network({ ledger: AT })
+    h.deps.send = vi
+      .fn<LiveDeps['send']>()
+      .mockResolvedValueOnce({ status: 'TRY_AGAIN_LATER', latestLedger: AT })
+      .mockResolvedValueOnce({ status: 'PENDING', hash: HASH })
+    const { ended, sent } = await refused(h)
+    expect(ended).toBe('no error')
+    h.deps.lookUp = async () => ({ ran: false, ledger: AT, closedAt: NOW })
+    expect(await h.services.withdrawalWaits(READER, sent)).toBeNull()
+  })
+
+  it('never sent: read at or after the newest ledger', async () => {
+    const node = { ledger: AT, endedAt: AT + 1 }
+    const h = network(node)
+    expect(await h.services.withdrawalWaits(READER)).toBe(true)
+    node.ledger++
+    expect(await h.services.withdrawalWaits(READER)).toBe(false)
+  })
+
+  it('no answer from the network is not known, and never an error', async () => {
+    const h = network({ ledger: AT })
+    const sent = { hash: HASH, maxTime: 0 }
+    // The request itself cannot be looked up.
+    expect(await h.services.withdrawalWaits(READER, sent)).toBeNull()
+    h.deps.lookUp = async () => ({ ran: true, ledger: AT, closedAt: 0 })
+    expect(await h.services.withdrawalWaits(READER, sent)).toBe(true)
+    h.deps.withdrawalWait = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    expect(await h.services.withdrawalWaits(READER, sent)).toBeNull()
   })
 })
 

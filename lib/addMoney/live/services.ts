@@ -211,7 +211,7 @@ export type LiveDeps = {
   send(
     signedXdr: string,
     c: SiteConfig
-  ): Promise<{ status: string; hash?: string }>
+  ): Promise<{ status: string; hash?: string; latestLedger?: number }>
   poll(
     hash: string,
     maxTime: number,
@@ -221,6 +221,12 @@ export type LiveDeps = {
   /** The return value of a confirmed transaction, as a native value, or
    * null when it has none or is not confirmed. */
   returned(hash: string, c: SiteConfig): Promise<unknown>
+  /** Whether a transaction ran, with its ledger; or, when the network has
+   * no such transaction, its newest ledger and when that closed (ms). */
+  lookUp(
+    hash: string,
+    c: SiteConfig
+  ): Promise<{ ran: boolean; ledger: number; closedAt: number }>
   facts(address: string, c: SiteConfig): Promise<ChainFacts>
   /** What `address` holds to pay a network fee from; it never rejects. */
   walletFunds(address: string, c: SiteConfig): Promise<WalletRead>
@@ -328,7 +334,11 @@ export function liveDeps(): LiveDeps {
     async send(signedXdr, c) {
       const tx = TransactionBuilder.fromXDR(signedXdr, c.passphrase)
       const result = await rpcServer(c).sendTransaction(tx)
-      return { status: result.status, hash: result.hash }
+      return {
+        status: result.status,
+        hash: result.hash,
+        latestLedger: result.latestLedger,
+      }
     },
     poll(hash, maxTime, signal, c) {
       return pollTransaction({ server: rpcServer(c) }, hash, maxTime, signal)
@@ -337,6 +347,15 @@ export function liveDeps(): LiveDeps {
       const res = await rpcServer(c).getTransaction(hash)
       if (res.status !== rpc.Api.GetTransactionStatus.SUCCESS) return null
       return res.returnValue ? scValToNative(res.returnValue) : null
+    },
+    async lookUp(hash, c) {
+      const res = await rpcServer(c).getTransaction(hash)
+      const ran = res.status !== rpc.Api.GetTransactionStatus.NOT_FOUND
+      return {
+        ran,
+        ledger: ran ? res.ledger : res.latestLedger,
+        closedAt: Number(res.latestLedgerCloseTime) * 1000,
+      }
     },
     async facts(address, c) {
       const [funds, limits] = await Promise.all([
@@ -947,6 +966,9 @@ export function createLiveServices(
   /** Each approval's place in the reader's key setup, kept with the
    * signed call it returns (one scope per reader: `keyReservation.ts`). */
   const setups = new WeakMap<object, KeySetup>()
+  /** Requests of this page that the network did not take, so they cannot
+   * land, with the ledger it last answered at. */
+  const notTaken = new Map<string, number | undefined>()
   /** The last setup step of this page could not save its note or record:
    * a second failure in a row reads as a browser that cannot save. */
   let notNotedBefore = false
@@ -1399,8 +1421,9 @@ export function createLiveServices(
         refused()
         throw new ReaderChanged()
       }
+      let answeredAt: number | undefined
       for (let attempt = 0; attempt < 6; attempt++) {
-        let result: { status: string; hash?: string }
+        let result: Awaited<ReturnType<LiveDeps['send']>>
         try {
           result = await deps.send(signedCall.signedXdr, c)
         } catch {
@@ -1410,13 +1433,16 @@ export function createLiveServices(
         if (result.status === 'PENDING' || result.status === 'DUPLICATE')
           return result.hash || hash
         if (result.status === 'ERROR') {
+          notTaken.set(hash, result.latestLedger)
           refused()
           throw new StepError({ kind: 'failed' })
         }
+        answeredAt = result.latestLedger
         const ledgerNow = deps.now() + (prepared.ledgerOffset ?? 0)
         if (ledgerNow + 2_000 > prepared.maxTime * 1000) break
         await deps.wait(2_000)
       }
+      notTaken.set(hash, answeredAt)
       refused()
       throw new StepError({ kind: 'expired' })
     },
@@ -1515,6 +1541,28 @@ export function createLiveServices(
         return typeof value === 'bigint' && value >= BigInt(0)
           ? value.toString()
           : null
+      } catch {
+        return null
+      }
+    },
+    async withdrawalWaits(address, sent) {
+      try {
+        const c = deps.config()
+        const taken = sent !== undefined && !notTaken.has(sent.hash)
+        const seen = taken ? await deps.lookUp(sent.hash, c) : null
+        // Read at or after the ledger that answered the request: a node
+        // that is behind still shows a withdrawal another request ended.
+        const since =
+          seen?.ledger ??
+          (sent && notTaken.get(sent.hash)) ??
+          (await deps.clock(c)).sequence
+        const wait = await deps.withdrawalWait(address, since, c)
+        if (!wait.ok) return null
+        if (wait.unlockLedger === null) return false
+        // It waits, but a request the network took can still land until a
+        // ledger closes after its time bound.
+        const over = !seen || seen.ran || seen.closedAt > sent!.maxTime * 1000
+        return over ? true : null
       } catch {
         return null
       }
