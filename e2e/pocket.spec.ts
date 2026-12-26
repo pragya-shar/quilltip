@@ -3,7 +3,7 @@ import {
   auditControlContrast,
   auditHitAreas,
   auditTextContrast,
-  horizontalOverflow,
+  pastTheEdge,
 } from './helpers/systemAudit'
 import { everySentence } from './helpers/everySentence'
 import { pressAsItChanges } from './helpers/heldPress'
@@ -1020,11 +1020,7 @@ test.describe('every money scenario', () => {
         await expect(refillButton(root), at).toHaveCount(0)
         await expect(refillSaid(root), at).toBeFocused()
         expect(await brokenOrWide(refillSaid(root)), at).toEqual([])
-        const overflow = await horizontalOverflow(page)
-        expect(
-          overflow.scrollWidth,
-          `${at}: ${overflow.offenders}`
-        ).toBeLessThanOrEqual(overflow.width)
+        expect(await pastTheEdge(page), at).toEqual([])
       }
     }
   })
@@ -1292,14 +1288,7 @@ test.describe('every money scenario', () => {
           expect
             .soft(await unreadableWords(root), `${at}, ${width}`)
             .toEqual([])
-          const {
-            scrollWidth,
-            width: room,
-            offenders,
-          } = await horizontalOverflow(page)
-          expect
-            .soft(scrollWidth, `${at}, ${width}: ${offenders}`)
-            .toBeLessThanOrEqual(room)
+          expect.soft(await pastTheEdge(page), `${at}, ${width}`).toEqual([])
         }
       }
       for (const how of [
@@ -1499,11 +1488,7 @@ test.describe('every money scenario', () => {
                 await brokenOrWide(otherDevices(root)),
                 `${at}, ${when}`
               ).toEqual([])
-              const overflow = await horizontalOverflow(page)
-              expect(
-                overflow.scrollWidth,
-                `${at}, ${when}: ${overflow.offenders}`
-              ).toBeLessThanOrEqual(overflow.width)
+              expect(await pastTheEdge(page), `${at}, ${when}`).toEqual([])
             }
             await whole('the press')
             // By keyboard: the answer takes the focus of a press that goes.
@@ -1553,11 +1538,7 @@ test.describe('every money scenario', () => {
             await settled(page)
             // Width alone: a font's tall line box is not a broken word.
             expect(await brokenOrWide(line), at).toEqual([])
-            const overflow = await horizontalOverflow(page)
-            expect(
-              overflow.scrollWidth,
-              `${at}: ${overflow.offenders}`
-            ).toBeLessThanOrEqual(overflow.width)
+            expect(await pastTheEdge(page), at).toEqual([])
           }
       })
 
@@ -1965,11 +1946,7 @@ test.describe('a balance being withdrawn', () => {
               await notWhole(figure.locator('.qt-money__digits')),
               at
             ).toEqual([])
-            const overflow = await horizontalOverflow(page)
-            expect(
-              overflow.scrollWidth,
-              `${at}: ${overflow.offenders}`
-            ).toBeLessThanOrEqual(overflow.width)
+            expect(await pastTheEdge(page), at).toEqual([])
           }
       })
 
@@ -3594,10 +3571,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       )
       await settled(page)
       expect(await brokenOrWide(sheet.locator('.qt-add'))).toEqual([])
-      const overflow = await horizontalOverflow(page)
-      expect(overflow.scrollWidth, `${overflow.offenders}`).toBeLessThanOrEqual(
-        overflow.width
-      )
+      expect(await pastTheEdge(page)).toEqual([])
     })
 
   test('a withdrawal on its way is followed after a reload, never signed again', async ({
@@ -4078,11 +4052,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
             await expect(button, at).toBeVisible()
             await settled(page)
             expect(await brokenOrWide(sheet.locator('.qt-add')), at).toEqual([])
-            const overflow = await horizontalOverflow(page)
-            expect(
-              overflow.scrollWidth,
-              `${at}: ${overflow.offenders}`
-            ).toBeLessThanOrEqual(overflow.width)
+            expect(await pastTheEdge(page), at).toEqual([])
             if (c.unread)
               await page.evaluate(() => {
                 window.__chain.paidUnread = true
@@ -4097,11 +4067,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
             expect(await brokenOrWide(sheet.locator('.qt-add')), done).toEqual(
               []
             )
-            const after = await horizontalOverflow(page)
-            expect(
-              after.scrollWidth,
-              `${done}: ${after.offenders}`
-            ).toBeLessThanOrEqual(after.width)
+            expect(await pastTheEdge(page), done).toEqual([])
           }
       })
 })
@@ -4679,11 +4645,7 @@ for (const { name, url, opens, confirm, stop, words, out } of [
         expect(await unreadableWords(sheet.locator('.qt-add')), where).toEqual(
           []
         )
-        const overflow = await horizontalOverflow(page)
-        expect(
-          overflow.scrollWidth,
-          `${where}: ${overflow.offenders}`
-        ).toBeLessThanOrEqual(overflow.width)
+        expect(await pastTheEdge(page), where).toEqual([])
         expect(await outOfReach(page, out), where).toEqual([])
         const button = content.getByRole('button', { name: out })
         expect(await wholeInView(button), `${out}, ${where}`).toBe(true)
@@ -6098,21 +6060,13 @@ test.describe('starting the withdrawal of an open balance', () => {
           expect(await brokenOrWide(sheet.locator('.qt-add')), where).toEqual(
             []
           )
-          const overflow = await horizontalOverflow(page)
-          expect(
-            overflow.scrollWidth,
-            `${where}: ${overflow.offenders}`
-          ).toBeLessThanOrEqual(overflow.width)
+          expect(await pastTheEdge(page), where).toEqual([])
           const done = `done at ${width}`
           await settledPress(button)
           await expect(status(sheet), done).toContainText('Withdrawal started.')
           await settled(page)
           expect(await brokenOrWide(sheet.locator('.qt-add')), done).toEqual([])
-          const after = await horizontalOverflow(page)
-          expect(
-            after.scrollWidth,
-            `${done}: ${after.offenders}`
-          ).toBeLessThanOrEqual(after.width)
+          expect(await pastTheEdge(page), done).toEqual([])
         }
       })
 
@@ -7849,11 +7803,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
           await expect(go).toBeVisible()
           await settled(page)
           for (const step of ['review', 'done']) {
-            const overflow = await horizontalOverflow(page)
-            expect(
-              overflow.scrollWidth,
-              `${at} ${step}: ${overflow.offenders}`
-            ).toBeLessThanOrEqual(overflow.width)
+            expect(await pastTheEdge(page), `${at} ${step}`).toEqual([])
             expect(await brokenWords(flowOf(page)), `${at} ${step}`).toEqual([])
             if (step === 'review') {
               await go.scrollIntoViewIfNeeded()
@@ -8139,10 +8089,7 @@ test.describe('thanks', () => {
         `/pocket?scenario=ready&thanks=said&writer=${encodeURIComponent(writer)}`
       )
       await expect(row(page, 'reader', 1)).toContainText(words)
-      const overflow = await horizontalOverflow(page)
-      expect(overflow.scrollWidth, `${overflow.offenders}`).toBeLessThanOrEqual(
-        overflow.width
-      )
+      expect(await pastTheEdge(page)).toEqual([])
       const main = row(page, 'reader', 1).locator('.qt-activity__detail')
       expect(
         await main.evaluate((el) => el.scrollWidth - el.clientWidth)
@@ -8818,14 +8765,7 @@ test.describe('focus, contrast and fit', () => {
       ]) {
         await page.goto(path)
         await drawn(page)
-        const page1 = await horizontalOverflow(page)
-        expect(
-          page1.scrollWidth,
-          `${path} at ${width}: ${page1.offenders}`
-        ).toBeLessThanOrEqual(page1.width)
-        // The shell cuts off what runs past the page's edge, so the page's own
-        // width cannot tell: ask which elements run past it.
-        expect(page1.offenders, `${path} at ${width}`).toEqual([])
+        expect(await pastTheEdge(page), `${path} at ${width}`).toEqual([])
       }
       await page.goto('/?scenario=partly-paid')
       await openFromBar(page)
@@ -9338,11 +9278,7 @@ test.describe('taking money out when the network fee is far above normal', () =>
             await expect(flowOf(page), at).toContainText(c.words)
             await settled(page)
             expect(await brokenOrWide(flowOf(page)), at).toEqual([])
-            const overflow = await horizontalOverflow(page)
-            expect(
-              overflow.scrollWidth,
-              `${at}: ${overflow.offenders}`
-            ).toBeLessThanOrEqual(overflow.width)
+            expect(await pastTheEdge(page), at).toEqual([])
             for (const name of [c.button, 'Not now']) {
               const button = buttonOf(page, name)
               await button.scrollIntoViewIfNeeded()

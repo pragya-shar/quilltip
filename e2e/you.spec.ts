@@ -267,9 +267,12 @@ test('delete account says what it means, deletes nothing, and its one action is 
   await open(page)
   // Nothing opens or runs from an address.
   await page.goto('/you?delete=1#delete')
+  // The page first: before it is drawn there is no dialog either.
+  const deleteAccount = page.getByRole('button', { name: 'Delete account' })
+  await expect(deleteAccount).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
-  await tap(page, page.getByRole('button', { name: 'Delete account' }))
+  await tap(page, deleteAccount)
   const sheet = page.getByRole('dialog', {
     name: 'Delete your account',
     exact: true,

@@ -256,3 +256,13 @@ export async function horizontalOverflow(page: Page) {
     }
   })
 }
+
+/** What runs past the page's edge, if anything. The shell cuts it off
+ * (`.qt-shell__main`, `overflow-x: clip`), so in the shell the page's own
+ * width never grows and says nothing. */
+export async function pastTheEdge(page: Page) {
+  const { scrollWidth, width, offenders } = await horizontalOverflow(page)
+  return scrollWidth > width
+    ? [...offenders, `the page is ${scrollWidth} px wide on ${width}`]
+    : offenders
+}
