@@ -1534,32 +1534,42 @@ async function endSessionOnServer(page: Page, wire: Wire) {
 /** Issues a real hashed reset code on the local anonymous backend for
  * `email` without requiring external mail delivery. */
 function issueLocalResetCode(email: string, code: string) {
-  const plan = spawnSync(
-    'bunx',
-    [
-      'convex',
-      'run',
-      '--no-push',
-      'auth:planEmailKeys',
-      JSON.stringify({ paginationOpts: { numItems: 200, cursor: null } }),
-    ],
-    {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        CONVEX_AGENT_MODE: 'anonymous',
-        CONVEX_DEPLOYMENT: 'anonymous:anonymous-agent',
-      },
-    }
-  )
-  if (plan.status !== 0)
-    throw new Error(`planEmailKeys failed: ${plan.stderr || plan.stdout}`)
-  const rows = (
-    JSON.parse(plan.stdout) as {
+  const env = {
+    ...process.env,
+    CONVEX_AGENT_MODE: 'anonymous',
+    CONVEX_DEPLOYMENT: 'anonymous:anonymous-agent',
+  }
+  let cursor: string | null = null
+  let row: { accountId: string; storedId: string } | undefined
+  while (!row) {
+    const plan = spawnSync(
+      'bunx',
+      [
+        'convex',
+        'run',
+        '--no-push',
+        'auth:planEmailKeys',
+        JSON.stringify({ paginationOpts: { numItems: 200, cursor } }),
+      ],
+      { encoding: 'utf8', env }
+    )
+    if (plan.status !== 0)
+      throw new Error(`planEmailKeys failed: ${plan.stderr || plan.stdout}`)
+    const page = JSON.parse(plan.stdout) as {
       rows: { accountId: string; storedId: string }[]
+      isDone: boolean
+      continueCursor: string | null
     }
-  ).rows
-  const row = rows.find((r) => r.storedId === email)
+    row = page.rows.find((r) => r.storedId === email)
+    if (
+      row ||
+      page.isDone ||
+      !page.continueCursor ||
+      page.continueCursor === cursor
+    )
+      break
+    cursor = page.continueCursor
+  }
   if (!row) throw new Error(`no password account row for ${email}`)
   const created = spawnSync(
     'bunx',
@@ -1580,14 +1590,7 @@ function issueLocalResetCode(email: string, code: string) {
         },
       }),
     ],
-    {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        CONVEX_AGENT_MODE: 'anonymous',
-        CONVEX_DEPLOYMENT: 'anonymous:anonymous-agent',
-      },
-    }
+    { encoding: 'utf8', env }
   )
   if (created.status !== 0)
     throw new Error(
