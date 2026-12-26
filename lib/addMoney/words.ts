@@ -58,7 +58,10 @@ export const OFF_WHEN_SIGNED_OUT = 'Off when you sign out.'
 export const MONEY_ONLY_LINE =
   'Only money is added. This device will ask your wallet before it tips.'
 
-export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
+/** The reader did not go on with this request. It speaks of the request
+ * only: another tab can have added money meanwhile. */
+export const REQUEST_ADDED_NOTHING =
+  'This request was cancelled, so it added no money.'
 
 /** While the request is built, before the wallet is asked. */
 export const GETTING_REQUEST_READY = 'Getting the request ready.'

@@ -25,6 +25,7 @@ import {
 import {
   StepError,
   type AddMoneyServices,
+  type SentRequest,
   type StepFailure,
   type WalletConnection,
   type WalletRow,
@@ -35,7 +36,9 @@ import {
   feeSpoken,
   networkName,
 } from '@/lib/addMoney/words'
+import { REQUEST_CANCELLED, askNetwork } from '@/lib/pocket/askNetwork'
 import {
+  CHECKING_WITHDRAWAL,
   GETTING_READY,
   STILL_GETTING_READY,
   clearSentWithdrawal,
@@ -45,11 +48,15 @@ import {
   sentWithdrawal,
 } from '@/lib/pocket/balanceWithdraw'
 import {
+  CANCELLED_AND_STARTED,
+  NONE_UNDER_WAY,
   NOTHING_OF_YOUR_OWN,
   NOTHING_TO_WITHDRAW,
+  STILL_CHECKING_START,
   UNLOCK_DAYS,
   alreadyStartedWords,
   startFailureView,
+  startOutcomeView,
   startWithdrawalState,
 } from '@/lib/pocket/startWithdrawal'
 import { withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
@@ -64,23 +71,29 @@ import { WalletChoice } from './WalletChoice'
 /** After this long, a waiting line says that it takes long. */
 const SLOW_MS = 20_000
 
-/** Said when the reader declines in the wallet: their choice, no error. */
-const NOTHING_STARTED = 'No withdrawal started, and nothing was sent.'
-
 const CONFIRMED = 'Stellar testnet confirmed it.'
 
 /** One note kind: this flow follows starts only, never a withdrawal. */
 const START = 'start' as const
 
+type ReviewStep = {
+  at: 'review'
+  prepared: ReaderRequest
+  preparedAt: number
+  note: string | null
+}
+
+/** A start that did not go through as far as this page saw; or one the
+ * reader did not approve, with its review. */
+type Ended = { address: string } & (
+  | { end: 'failed' | 'expired'; sent: SentRequest | undefined }
+  | { end: 'cancelled'; review: Omit<ReviewStep, 'note'> }
+)
+
 type Step =
   | { at: 'checking' }
   | { at: 'preparing'; slow: boolean }
-  | {
-      at: 'review'
-      prepared: ReaderRequest
-      preparedAt: number
-      note: string | null
-    }
+  | ReviewStep
   | {
       at: 'wallets'
       prepared: ReaderRequest
@@ -102,6 +115,9 @@ type Step =
     }
   /** Confirmed, and the balance read back is being withdrawn. */
   | { at: 'done'; address: string }
+  /** Another tab can have started a withdrawal: the network is asked before
+   * the sheet says anything of one. */
+  | { at: 'outcome'; ended: Ended; slow: boolean }
   | { at: 'problem'; view: FailureView }
 
 /** Steps that wait on the reader, where the balance read decides first. */
@@ -111,6 +127,7 @@ const BEFORE_SEND = new Set<Step['at']>([
   'review',
   'wallets',
   'elsewhere',
+  'outcome',
   'problem',
 ])
 /** Steps whose request ends with a change of reader: nothing is sent yet. */
@@ -163,7 +180,7 @@ export function StartWithdrawalFlow({
   const address = reading?.address ?? null
   const userId = reading?.userId ?? null
   // The review to return to: connecting another wallet keeps it.
-  const lastReview = useRef<Extract<Step, { at: 'review' }> | null>(null)
+  const lastReview = useRef<ReviewStep | null>(null)
   if (step.at === 'review') lastReview.current = step
   // Another account, or another wallet: the request was not theirs. It ends
   // as after a Cancel, also with the wallet open, and the sheet checks and
@@ -198,11 +215,25 @@ export function StartWithdrawalFlow({
     [services]
   )
 
-  const fail = useCallback((failure: StepFailure) => {
-    if (left.current) return
-    const view = startFailureView(failure)
-    if (view) setStep({ at: 'problem', view })
-  }, [])
+  const fail = useCallback(
+    (
+      failure: StepFailure,
+      address: string,
+      /** The start it ended, once the wallet had approved it. */
+      sent?: SentRequest
+    ) => {
+      if (left.current) return
+      if (failure.kind === 'failed' || failure.kind === 'expired')
+        return setStep({
+          at: 'outcome',
+          ended: { end: failure.kind, address, sent },
+          slow: false,
+        })
+      const view = startFailureView(failure)
+      if (view) setStep({ at: 'problem', view })
+    },
+    []
+  )
 
   const asFailure = (error: unknown, fallback: StepFailure): StepFailure =>
     error instanceof StepError ? error.failure : fallback
@@ -228,40 +259,47 @@ export function StartWithdrawalFlow({
             asFailure(error, {
               kind: 'refused',
               message: 'Quilltip could not prepare the withdrawal.',
-            })
+            }),
+            address
           )
       )
   }, [address, userId, services, fail])
 
+  /** The network confirmed the start being followed. */
+  const confirmed = useCallback(
+    (hash: string) => {
+      // Also with the sheet closed: the balance outside it says the
+      // withdrawal started, until the balance read shows it.
+      confirmSentStart(hash, services.now())
+      // Quilltip is asked to read the network soon. Best effort.
+      services.wake?.()
+      if (!left.current)
+        setStep((s) => (s.at === 'sending' ? { ...s, polled: 'SUCCESS' } : s))
+    },
+    [services]
+  )
+
   /** Follows a sent start to its answer: the network's, then the balance
    * read back (the effect below). */
   const follow = useCallback(
-    (hash: string, maxTime: number) => {
+    (address: string, sent: SentRequest) => {
       services
-        .poll(hash, maxTime, new AbortController().signal)
+        .poll(sent.hash, sent.maxTime, new AbortController().signal)
         .then((result) => {
-          if (result === 'SUCCESS') {
-            // Also with the sheet closed: the balance outside it says the
-            // withdrawal started, until the balance read shows it.
-            confirmSentStart(hash, services.now())
-            // Quilltip is asked to read the network soon. Best effort.
-            services.wake?.()
-            if (!left.current)
-              setStep((s) =>
-                s.at === 'sending' ? { ...s, polled: 'SUCCESS' } : s
-              )
-            return
-          }
-          // Refused or out of time: it can no longer start anything.
-          clearSentWithdrawal(hash)
-          fail(result === 'FAILED' ? { kind: 'failed' } : { kind: 'expired' })
+          if (result === 'SUCCESS') return confirmed(sent.hash)
+          // Refused: it can no longer start anything. One that ran out of
+          // time stays noted until the network has said so too: a reopened
+          // sheet follows the same start.
+          if (result === 'FAILED') clearSentWithdrawal(sent.hash)
+          fail(
+            { kind: result === 'FAILED' ? 'failed' : 'expired' },
+            address,
+            sent
+          )
         })
-        .catch(() => {
-          // Not known: the note stays, so Try again follows the same hash.
-          if (!left.current) fail({ kind: 'expired' })
-        })
+        .catch(() => fail({ kind: 'expired' }, address, sent))
     },
-    [services, fail]
+    [services, fail, confirmed]
   )
 
   // Checking: a start this tab sent is followed, never sent again, whatever
@@ -278,15 +316,86 @@ export function StartWithdrawalFlow({
         polled: null,
         slow: false,
       })
-      follow(earlier.hash, earlier.maxTime)
+      follow(address, { hash: earlier.hash, maxTime: earlier.maxTime })
       return
     }
     if (gate.kind === 'ready') prepare()
   }, [step.at, gate.kind, address, services, prepare, follow])
 
+  // Whether a withdrawal waits, after a start that did not go through: asked
+  // until the network answers, or the balance read does (`blocked`). A
+  // request the reader did not approve goes back to its review soon, answer
+  // or not.
+  const ended = step.at === 'outcome' ? step.ended : null
+  useEffect(() => {
+    if (!ended) return
+    const { address } = ended
+    if (ended.end === 'cancelled')
+      return askNetwork(
+        () => services.withdrawalAfterStart(address),
+        true,
+        (now) =>
+          setStep(
+            now === 'waiting'
+              ? { at: 'problem', view: CANCELLED_AND_STARTED }
+              : {
+                  ...ended.review,
+                  note:
+                    now === 'none'
+                      ? `${REQUEST_CANCELLED} ${NONE_UNDER_WAY}`
+                      : REQUEST_CANCELLED,
+                }
+          )
+      )
+    const { end, sent } = ended
+    return askNetwork(
+      () => services.withdrawalAfterStart(address, sent),
+      false,
+      (now) => {
+        if (now === 'paid' && sent) {
+          // Started by this very request: only its answer was lost here.
+          setStep({
+            at: 'sending',
+            address,
+            hash: sent.hash,
+            polled: null,
+            slow: false,
+          })
+          confirmed(sent.hash)
+          return
+        }
+        if (sent) clearSentWithdrawal(sent.hash)
+        setStep({
+          at: 'problem',
+          view: startOutcomeView(end, now === 'waiting'),
+        })
+      }
+    )
+  }, [ended, services, confirmed])
+
+  /** The reader did not approve the start: it ends, and the sheet goes back
+   * to its review. */
+  const cancelled = useCallback(
+    (prepared: ReaderRequest, preparedAt: number) => {
+      attempt.current++
+      setStep({
+        at: 'outcome',
+        ended: {
+          end: 'cancelled',
+          address: prepared.reader.address,
+          review: { at: 'review', prepared, preparedAt },
+        },
+        slow: false,
+      })
+    },
+    []
+  )
+
   const sign = useCallback(
     (prepared: ReaderRequest, preparedAt: number) => {
       const { address, userId } = prepared.reader
+      const { payload, maxTime } = prepared
+      const preparedHash = payload.kind === 'tx' ? payload.hash : null
       const n = ++attempt.current
       setStep({ at: 'signing', prepared, preparedAt })
       approveFor(services, prepared)
@@ -304,16 +413,15 @@ export function StartWithdrawalFlow({
             kind: START,
             address,
             userId,
-            preparedHash:
-              prepared.payload.kind === 'tx' ? prepared.payload.hash : null,
-            maxTime: prepared.maxTime,
+            preparedHash,
+            maxTime,
             nothingSent: true,
             submit: () => submitFor(services, signed, prepared),
           })
           setStep((s) =>
             s.at === 'sending' ? { ...s, hash, polled: null } : s
           )
-          follow(hash, prepared.maxTime)
+          follow(address, { hash, maxTime })
         })
         .catch((error) => {
           if (!isCurrent(n)) return
@@ -322,17 +430,16 @@ export function StartWithdrawalFlow({
             kind: 'wallet-failed',
             message: 'Your wallet reported a problem.',
           })
-          if (failure.kind === 'cancelled')
-            setStep({
-              at: 'review',
-              prepared,
-              preparedAt,
-              note: NOTHING_STARTED,
-            })
-          else fail(failure)
+          if (failure.kind === 'cancelled') cancelled(prepared, preparedAt)
+          else
+            fail(
+              failure,
+              address,
+              preparedHash ? { hash: preparedHash, maxTime } : undefined
+            )
         })
     },
-    [services, fail, follow, restart]
+    [services, fail, follow, restart, cancelled]
   )
 
   // Started: this request confirmed by the network, and the balance read
@@ -349,18 +456,16 @@ export function StartWithdrawalFlow({
   // Timed from the send, as the withdrawal's: past it, a confirmation whose
   // read back stays behind gets its own slow line. Started still needs the
   // read back.
-  const slow = (step.at === 'preparing' || step.at === 'sending') && step.slow
+  const timed = 'slow' in step
+  const slow = timed && step.slow
   useEffect(() => {
-    if ((step.at !== 'preparing' && step.at !== 'sending') || slow) return
+    if (!timed || slow) return
     const timer = setTimeout(
-      () =>
-        setStep((s) =>
-          s.at === 'preparing' || s.at === 'sending' ? { ...s, slow: true } : s
-        ),
+      () => setStep((s) => ('slow' in s ? { ...s, slow: true } : s)),
       SLOW_MS
     )
     return () => clearTimeout(timer)
-  }, [step.at, slow])
+  }, [step.at, timed, slow])
 
   // The review a press acted on: a second press on the same review, before
   // the sheet moves on, does nothing. A review shown again (after a
@@ -405,11 +510,14 @@ export function StartWithdrawalFlow({
           // Another account than the one linked: refused before the
           // wallet is asked to sign anything.
           if (c.address !== prepared.reader.address) {
-            fail({
-              kind: 'wrong-account',
-              expected: prepared.reader.address,
-              actual: c.address,
-            })
+            fail(
+              {
+                kind: 'wrong-account',
+                expected: prepared.reader.address,
+                actual: c.address,
+              },
+              prepared.reader.address
+            )
             return
           }
           // An extension answers in this page: this press asks it to sign.
@@ -434,7 +542,7 @@ export function StartWithdrawalFlow({
           const failure = asFailure(error, { kind: 'cancelled' })
           if (failure.kind === 'cancelled')
             setStep({ at: 'wallets', prepared, preparedAt, pendingId: null })
-          else fail(failure)
+          else fail(failure, prepared.reader.address)
         })
     },
     [step, services, gate.kind, fail, sign]
@@ -695,16 +803,8 @@ export function StartWithdrawalFlow({
         <Button
           variant="quiet"
           block
-          onClick={() => {
-            // This request ends; the sheet does not.
-            attempt.current++
-            setStep({
-              at: 'review',
-              prepared: step.prepared,
-              preparedAt: step.preparedAt,
-              note: NOTHING_STARTED,
-            })
-          }}
+          // This request ends; the sheet does not.
+          onClick={() => cancelled(step.prepared, step.preparedAt)}
         >
           Cancel
         </Button>
@@ -732,6 +832,23 @@ export function StartWithdrawalFlow({
         <Button variant="secondary" block onClick={close}>
           Close
         </Button>
+      </>
+    )
+  } else if (step.at === 'outcome') {
+    const { end } = step.ended
+    body = (
+      <>
+        <p className="qt-add__body qt-add__status" role="status">
+          <Spinner /> {end === 'cancelled' ? `${REQUEST_CANCELLED} ` : ''}
+          {slow ? STILL_CHECKING_START : CHECKING_WITHDRAWAL}
+        </p>
+        {/* None for a request the reader did not approve: its review is back
+            in a few seconds, and Start would take the place of Close. */}
+        {end === 'cancelled' ? null : (
+          <Button variant="secondary" block onClick={close}>
+            Close
+          </Button>
+        )}
       </>
     )
   } else if (step.at === 'done') {

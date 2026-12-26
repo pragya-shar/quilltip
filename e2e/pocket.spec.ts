@@ -5,6 +5,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
+import { everySentence } from './helpers/everySentence'
 import { pressAsItChanges } from './helpers/heldPress'
 import {
   FONTS,
@@ -3262,13 +3263,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
         window.__chain.waitsUnanswered = true
       })
       await answer(page, next)
-      // Every sentence the sheet shows from here on.
-      await content.evaluate((el) => {
-        const seen = ((window as unknown as { said: string[] }).said = [])
-        new MutationObserver(() =>
-          (seen as string[]).push(el.textContent!)
-        ).observe(el, { childList: true, subtree: true, characterData: true })
-      })
+      const seen = await everySentence(content)
       await settledPress(withdrawButton(sheet))
       const none =
         'No withdrawal is waiting on Stellar testnet any more. If you withdrew it, the money is in your wallet. If you added money, that cancelled it. Your balance here can take a while to show it.'
@@ -3299,10 +3294,8 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       }
       await expect(content.getByRole('button')).toHaveText(['Close'])
       expect(
-        await page.evaluate(() =>
-          (window as unknown as { said: string[] }).said.filter((one) =>
-            /nothing (has been|was) withdrawn/i.test(one)
-          )
+        (await seen()).filter((one) =>
+          /nothing (has been|was) withdrawn/i.test(one)
         )
       ).toEqual([])
       // The balance reads the first tab's withdrawal: said from there now.
@@ -4335,9 +4328,138 @@ for (const { name, url, opens, confirm, stop, words, out } of [
     url: '/pocket?scenario=closing-ready&closing&balance=20&connected',
     opens: 'Withdraw to your wallet',
     confirm: 'Withdraw 20 XLM',
-    stop: 'declined-finished',
+    stop: 'declined-done',
     words:
       'This request was cancelled, so it was not sent. No withdrawal is waiting on Stellar testnet any more. If you withdrew it, the money is in your wallet. If you added money, that cancelled it. Your balance here can take a while to show it.',
+    out: 'Close',
+  },
+  {
+    name: 'a start that is checked for long',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+    stop: 'checking-long',
+    words:
+      'Still checking your withdrawal on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether it started. You can wait, or close this. If it started, your balance will show it.',
+    out: 'Close',
+  },
+  {
+    name: 'a refused start with none under way',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+    stop: 'refused',
+    words:
+      'This did not go through. Stellar testnet shows no withdrawal under way. You can try again.',
+    out: 'Try again',
+  },
+  {
+    name: 'a timed-out start with none under way',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+    stop: 'timed-out',
+    words:
+      'This timed out. Stellar testnet shows no withdrawal under way. You can try again.',
+    out: 'Try again',
+  },
+  {
+    name: 'a refused start that another tab made first',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+    stop: 'refused-done',
+    words:
+      'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.',
+    out: 'Close',
+  },
+  {
+    name: 'a declined start with none under way',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+    stop: 'declined',
+    words:
+      'This request was cancelled, so it was not sent. Stellar testnet shows no withdrawal under way.',
+    out: 'Start the withdrawal',
+  },
+  {
+    name: 'a declined start that another tab made first',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    confirm: 'Start the withdrawal',
+    stop: 'declined-done',
+    words:
+      'This request was cancelled, so it was not sent. A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.',
+    out: 'Close',
+  },
+  {
+    name: 'earnings that are being checked',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    confirm: 'Withdraw',
+    stop: 'checking',
+    words: 'Checking your earnings on Stellar testnet.',
+    out: 'Close',
+  },
+  {
+    name: 'earnings that are checked for long',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    confirm: 'Withdraw',
+    stop: 'checking-long',
+    words:
+      'Still checking your earnings on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether they were paid. You can wait, or close this. If they were paid, the money went to your wallet.',
+    out: 'Close',
+  },
+  {
+    name: 'a refused claim of earnings that are still there',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    confirm: 'Withdraw',
+    stop: 'refused',
+    words:
+      'This did not go through. Stellar testnet shows 5.3601721 XLM ready for you to withdraw. You can try again.',
+    out: 'Try again',
+  },
+  {
+    name: 'a timed-out claim of earnings that are still there',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    confirm: 'Withdraw',
+    stop: 'timed-out',
+    words:
+      'This timed out. Stellar testnet shows 5.3601721 XLM ready for you to withdraw. You can try again.',
+    out: 'Try again',
+  },
+  {
+    name: 'a refused claim of earnings that another tab collected',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    confirm: 'Withdraw',
+    stop: 'refused-done',
+    words:
+      'These earnings were already paid to your wallet. Stellar testnet shows nothing left to withdraw. This new request sent no money.',
+    out: 'Close',
+  },
+  {
+    name: 'a declined claim of earnings that are still there',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    confirm: 'Withdraw',
+    stop: 'declined',
+    words:
+      'This request was cancelled, so it was not sent. Stellar testnet shows 5.3601721 XLM ready for you to withdraw.',
+    out: 'Withdraw',
+  },
+  {
+    name: 'a declined claim of earnings that another tab collected',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    confirm: 'Withdraw',
+    stop: 'declined-done',
+    words:
+      'This request was cancelled, so it was not sent. These earnings were already paid to your wallet. Stellar testnet shows nothing left to withdraw.',
     out: 'Close',
   },
 ] as const)
@@ -4379,23 +4501,36 @@ for (const { name, url, opens, confirm, stop, words, out } of [
             .getByRole('button', { name: opens })
         )
         const sheet = page.getByRole('dialog', {
-          name: 'Withdraw your balance',
+          name:
+            opens === EARNINGS_WITHDRAW_LABEL
+              ? 'Withdraw'
+              : 'Withdraw your balance',
         })
         const content = sheet.locator('.qt-add__content')
         if (confirm) {
-          const asks = sheet.getByRole('button', { name: confirm })
+          const asks = content.getByRole('button', { name: confirm })
           await expect(asks).toBeVisible()
           await page.evaluate((stop) => {
-            const wallet = window.__wallet as { next: string }
+            // The earnings have a wallet and a contract of their own.
+            const claim = (window as { __claim?: Record<string, unknown> })
+              .__claim
+            const wallet = claim ?? (window.__wallet as { next: string })
+            const chain = window.__chain
             if (stop.startsWith('checking')) {
               wallet.next = 'fail'
-              window.__chain.waitsUnanswered = true
+              if (claim) claim.leftUnread = true
+              else chain.waitsUnanswered = true
             }
-            if (stop === 'refused') wallet.next = 'fail'
-            if (stop === 'timed-out') window.__chain.expireNext = true
+            if (stop.startsWith('refused')) wallet.next = 'fail'
             if (stop.startsWith('declined')) wallet.next = 'decline'
-            if (stop === 'declined-finished')
-              window.__chain.finishedUnseen = true
+            if (stop === 'timed-out') {
+              if (claim) wallet.next = 'expire'
+              else chain.expireNext = true
+            }
+            if (stop.endsWith('-done')) {
+              if (claim) claim.left = '0'
+              else chain.finishedUnseen = chain.startedUnseen = true
+            }
           }, stop)
           await settledPress(asks)
         }
@@ -4425,11 +4560,13 @@ for (const { name, url, opens, confirm, stop, words, out } of [
         if (out === 'Close') await expect(content, where).toHaveCount(0)
         else if (out === 'Try again')
           await expect(
-            sheet.getByRole('button', { name: confirm! }),
+            content.getByRole('button', { name: confirm! }),
             where
           ).toBeVisible()
-        else if (out === 'Withdraw 20 XLM')
-          await expect(content, where).toContainText('Withdrawn.')
+        else if (out === confirm)
+          await expect(content, where).toContainText(
+            /Withdrawn\.|Withdrawal started\./
+          )
         else
           await expect(
             sheet.getByRole('button', { name: /Albedo/ }),
@@ -4685,7 +4822,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await answer(page, 'decline')
     await settledPress(startButton(sheet))
     await expect(status(sheet)).toHaveText(
-      'No withdrawal started, and nothing was sent.'
+      'This request was cancelled, so it was not sent. Stellar testnet shows no withdrawal under way.'
     )
     expect((await log(page)).sent).toEqual([])
     expect(await note(page)).toBeNull()
@@ -4693,6 +4830,122 @@ test.describe('starting the withdrawal of an open balance', () => {
     await settledPress(startButton(sheet))
     await expect(status(sheet)).toContainText('Withdrawal started.')
     expect((await log(page)).sent).toEqual(['withdraw_start'])
+  })
+
+  // Two tabs hold the same review, and the first one started the
+  // withdrawal. The balance here is still open: the index has not read it.
+  for (const next of ['poll-fail', 'fail', 'decline'] as const)
+    test(`the first tab started a withdrawal, and this one ${next === 'decline' ? 'is declined' : next === 'fail' ? 'is refused as it is sent' : 'fails on the network'}: it never says that none started`, async ({
+      page,
+    }) => {
+      const sheet = await openSheet(page, '&connected')
+      const content = sheet.locator('.qt-add__content')
+      await page.evaluate(() => {
+        window.__chain.startedUnseen = true
+        window.__chain.waitsUnanswered = true
+      })
+      await answer(page, next)
+      const seen = await everySentence(content)
+      await settledPress(startButton(sheet))
+      const started =
+        'A withdrawal of your balance has already started. The money you added can be withdrawn once it unlocks.'
+      const answered = () =>
+        page.evaluate(() => {
+          window.__chain.waitsUnanswered = false
+        })
+      if (next === 'decline') {
+        // No answer in time: the review again, with the request's own end.
+        await expect(status(sheet)).toHaveText(
+          'This request was cancelled, so it was not sent.'
+        )
+        await answered()
+        await answer(page, next)
+        await settledPress(startButton(sheet))
+        await expect(content.getByRole('alert')).toHaveText(
+          `This request was cancelled, so it was not sent. ${started}`
+        )
+      } else {
+        await expect(status(sheet)).toHaveText(
+          'Checking your withdrawal on Stellar testnet.'
+        )
+        await expect(content.getByRole('button')).toHaveText(['Close'])
+        await answered()
+        await expect(content.getByRole('alert')).toHaveText(started)
+      }
+      await expect(content.getByRole('button')).toHaveText(['Close'])
+      expect(
+        (await seen()).filter((one) =>
+          /no withdrawal|can still be tipped/i.test(one)
+        )
+      ).toEqual([])
+    })
+
+  test('the first tab sent the very same start: refused here, and it ends as started', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.inAlready = true
+    })
+    await answer(page, 'fail')
+    const seen = await everySentence(sheet.locator('.qt-add__content'))
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toContainText('Withdrawal started.')
+    expect(
+      (await seen()).filter((one) => /did not go through|try again/i.test(one))
+    ).toEqual([])
+    expect((await log(page)).signed).toEqual(['withdraw_start'])
+  })
+
+  test('timed out here, and the start lands late: checking until then, and never a second request', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    // The network shows none under way, and can still take the request: no
+    // answer yet (`withdrawalAfterStart`).
+    await page.evaluate(() => {
+      window.__chain.expireNext = true
+      window.__chain.waitsUnanswered = true
+    })
+    await settledPress(startButton(sheet))
+    const checking = 'Checking your withdrawal on Stellar testnet.'
+    await expect(status(sheet)).toHaveText(checking)
+    // Past the first question, and the next one three seconds later.
+    await page.waitForTimeout(3_500)
+    await expect(status(sheet)).toHaveText(checking)
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('button')
+    ).toHaveText(['Close'])
+    await page.evaluate(() => {
+      window.__chain.inAlready = true
+      window.__chain.startedElsewhere()
+      window.__chain.waitsUnanswered = false
+    })
+    await expect(status(sheet)).toContainText('Withdrawal started.')
+    expect(await log(page)).toMatchObject({
+      signed: ['withdraw_start'],
+      sent: ['withdraw_start'],
+    })
+    expect(await note(page)).toBeNull()
+  })
+
+  test('timed out on the network too: none is under way, and Try again asks for a new review', async ({
+    page,
+  }) => {
+    const sheet = await openSheet(page, '&connected')
+    await page.evaluate(() => {
+      window.__chain.expireNext = true
+    })
+    await settledPress(startButton(sheet))
+    await expect(
+      sheet.locator('.qt-add__content').getByRole('alert')
+    ).toHaveText(
+      'This timed out. Stellar testnet shows no withdrawal under way. You can try again.'
+    )
+    expect(await note(page)).toBeNull()
+    await settledPress(sheet.getByRole('button', { name: 'Try again' }))
+    await settledPress(startButton(sheet))
+    await expect(status(sheet)).toContainText('Withdrawal started.')
   })
 
   test('another account in the wallet is refused before anything is signed', async ({
@@ -4736,12 +4989,12 @@ test.describe('starting the withdrawal of an open balance', () => {
     ],
     [
       'poll-fail',
-      'This did not go through. Stellar testnet did not confirm it, so no withdrawal started and your balance can still be tipped.',
+      'This did not go through. Stellar testnet shows no withdrawal under way. You can try again.',
     ],
     // The send itself throws.
     [
       'fail',
-      'This did not go through. Stellar testnet did not confirm it, so no withdrawal started and your balance can still be tipped.',
+      'This did not go through. Stellar testnet shows no withdrawal under way. You can try again.',
     ],
     [
       'wrong-network',
@@ -5428,7 +5681,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect.poll(async () => (await log(page)).signed).toEqual(['deposit'])
     await settledPress(sheet.getByRole('button', { name: 'Cancel' }))
     await expect(sheet).toContainText(
-      'Nothing was added, and nothing was sent.'
+      'This request was cancelled, so it added no money.'
     )
     await page.keyboard.press('Escape')
     await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -5462,7 +5715,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await answer(page, 'decline')
     await settledPress(startButton(sheet))
     await expect(status(sheet)).toHaveText(
-      'No withdrawal started, and nothing was sent.'
+      'This request was cancelled, so it was not sent. Stellar testnet shows no withdrawal under way.'
     )
     expect(await note(page)).toBeNull()
     await settledPress(sheet.getByRole('button', { name: 'Not now' }))
@@ -6603,6 +6856,9 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       signIn: (auth: 'signed-in' | 'loading' | 'signed-out') => void
       walletUnread: (yes: boolean) => void
       statusUnread: (yes: boolean) => void
+      leftUnread: boolean
+      left: string | null
+      wentThrough: () => void
     }
   }
 
@@ -6766,7 +7022,9 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await next(page, 'decline')
     await withdraw(page)
     await expect(
-      sheet.getByText('Nothing was withdrawn, and nothing was sent.')
+      sheet.getByText(
+        `This request was cancelled, so it was not sent. Stellar testnet shows ${AMOUNT} ready for you to withdraw.`
+      )
     ).toBeVisible()
     await expect(
       sheet.getByRole('button', { name: 'Withdraw', exact: true })
@@ -6774,6 +7032,81 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
     expect(await note(page)).toBeNull()
   })
+
+  const steer = (page: Page, now: { left?: string; leftUnread?: boolean }) =>
+    page.evaluate((now) => {
+      Object.assign((window as unknown as ClaimWindow).__claim, now)
+    }, now)
+  const CHECKING = 'Checking your earnings on Stellar testnet.'
+  const PAID_ALREADY =
+    'These earnings were already paid to your wallet. Stellar testnet shows nothing left to withdraw.'
+
+  // Two tabs hold the same review, and the first one was paid. The earnings
+  // here still show the money: the index has not read the payment yet.
+  for (const kind of ['poll-fail', 'fail', 'decline'] as const)
+    test(`the first tab was paid, and this one ${kind === 'decline' ? 'is declined' : kind === 'fail' ? 'is refused as it is sent' : 'fails on the network'}: it never says that nothing was withdrawn`, async ({
+      page,
+    }) => {
+      await review(page, '&claim-connected')
+      await steer(page, { left: '0', leftUnread: true })
+      await next(page, kind)
+      const seen = await everySentence(flowOf(page))
+      await withdraw(page)
+      if (kind === 'decline') {
+        // No answer in time: the review again, with the request's own end.
+        await expect(said(page)).toHaveText(
+          'This request was cancelled, so it was not sent.'
+        )
+        await steer(page, { leftUnread: false })
+        await next(page, kind)
+        await withdraw(page)
+        await expect(alertOf(page)).toHaveText(
+          `This request was cancelled, so it was not sent. ${PAID_ALREADY}`
+        )
+      } else {
+        await expect(said(page)).toHaveText(CHECKING)
+        await expect(flowOf(page).getByRole('button')).toHaveText(['Close'])
+        await steer(page, { leftUnread: false })
+        await expect(alertOf(page)).toHaveText(
+          `${PAID_ALREADY} This new request sent no money.`
+        )
+      }
+      await expect(said(page)).toHaveCount(1)
+      await expect(flowOf(page).getByRole('button')).toHaveText(['Close'])
+      expect(
+        (await seen()).filter((one) => /nothing (has been|was)/i.test(one))
+      ).toEqual([])
+      expect(await note(page)).toBeNull()
+    })
+
+  for (const kind of ['fail', 'expire'] as const)
+    test(`${kind === 'fail' ? 'the first tab sent the very same claim, and it is refused here' : 'timed out here, and the claim lands late'}: checking until the network shows it, then Withdrawn`, async ({
+      page,
+    }) => {
+      const sheet = await review(page, '&claim-connected')
+      await steer(page, { leftUnread: true })
+      await next(page, kind)
+      const seen = await everySentence(flowOf(page))
+      await withdraw(page)
+      await expect(said(page)).toHaveText(CHECKING)
+      // Past the first question, and the next one three seconds later.
+      await page.waitForTimeout(3_500)
+      await expect(said(page)).toHaveText(CHECKING)
+      await page.evaluate(() =>
+        (window as unknown as ClaimWindow).__claim.wentThrough()
+      )
+      await steer(page, { leftUnread: false })
+      await expect(
+        sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
+      ).toBeVisible()
+      expect(
+        (await seen()).filter((one) =>
+          /did not go through|timed out|try again|already paid/i.test(one)
+        )
+      ).toEqual([])
+      expect((await log(page)).signed).toBe(1)
+      expect(await note(page)).toBeNull()
+    })
 
   test('another account in the wallet is refused before anything is signed', async ({
     page,
@@ -6808,17 +7141,17 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     ],
     [
       'fail',
-      'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',
+      `This did not go through. Stellar testnet shows ${AMOUNT} ready for you to withdraw. You can try again.`,
       0,
     ],
     [
       'poll-fail',
-      'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',
+      `This did not go through. Stellar testnet shows ${AMOUNT} ready for you to withdraw. You can try again.`,
       1,
     ],
     [
       'expire',
-      'This timed out. Stellar testnet did not confirm it in time. If it went through, your earnings will show it, but that can take a while. Check before you try again.',
+      `This timed out. Stellar testnet shows ${AMOUNT} ready for you to withdraw. You can try again.`,
       1,
     ],
   ] as const)

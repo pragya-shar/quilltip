@@ -138,7 +138,9 @@ export function failureView(
       return {
         body:
           context.verb === 'add'
-            ? `This did not go through. Stellar testnet did not confirm it, and your balance is unchanged${context.balance ? ` at ${context.balance}` : ''}.`
+            ? // Of this request only: another tab can have added money, and
+              // the balance read can be behind.
+              `This did not go through, so it added no money.${context.balance ? ` Your balance shows ${context.balance}, and it can take a while to update.` : ''}`
             : 'This did not go through. Stellar testnet did not confirm it, and nothing changed.',
         action: 'try-again',
       }

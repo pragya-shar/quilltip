@@ -224,6 +224,17 @@ export type ChainFacts = {
   limits: { minDeposit: string; maxBalance: string } | null
 }
 
+/** A request the wallet approved, as the network knows it. */
+export type SentRequest = {
+  hash: string
+  /** Unix seconds: no ledger that closes later takes it. */
+  maxTime: number
+}
+
+/** Whether a withdrawal of the reader's balance waits; or the request asked
+ * about went through; or it is not known yet. */
+export type WithdrawalNow = 'waiting' | 'none' | 'paid' | null
+
 export type AddMoneyServices = {
   /** Who approves: the reader's wallet, or a passkey account. */
   signer: 'wallet' | 'passkey'
@@ -314,18 +325,32 @@ export type AddMoneyServices = {
    */
   withdrawnAmount?(hash: string): Promise<string | null>
   /**
-   * What the network shows now of the withdrawal of this reader's balance.
-   * A withdraw request that was refused, timed out or was never sent
-   * cannot say it: another tab or device can have finished the withdrawal.
-   * `sent`: that request, when it was sent. "Paid": by that very request.
-   * "Waiting" then comes only once the network has refused that request, or
-   * can no longer take it, so it is not said of money that is about to
-   * move. Null: not known yet. Reads only; never throws.
+   * What the network shows now of the withdrawal of this reader's balance,
+   * after a withdraw request. A request that was refused, timed out or was
+   * never sent cannot say it: another tab or device can have finished the
+   * withdrawal. `sent`: that request, when it was sent. "Paid": by that
+   * very request. "Waiting" then comes only once the network has refused
+   * that request, or can no longer take it, so it is not said of money that
+   * is about to move. Null: not known yet. Reads only; never throws.
    */
-  withdrawalNow(
+  withdrawalNow(address: string, sent?: SentRequest): Promise<WithdrawalNow>
+  /**
+   * The same after a request to start a withdrawal. "Paid": that very
+   * request started it. "None" then comes only once that request can no
+   * longer land.
+   */
+  withdrawalAfterStart(
     address: string,
-    sent?: { hash: string; maxTime: number }
-  ): Promise<'waiting' | 'none' | 'paid' | null>
+    sent?: SentRequest
+  ): Promise<WithdrawalNow>
+  /**
+   * What became of a sent request itself. One that the network refused can
+   * have gone through all the same, sent by another tab: two reviews built
+   * within one ledger are the same transaction. "Over": it did not go
+   * through, and no longer can. Null: not known yet. Reads only; never
+   * throws.
+   */
+  requestNow(sent: SentRequest): Promise<'paid' | 'over' | null>
   /** Quilltip stops accepting tips under the key at once, before the
    * wallet confirms it on the network; this browser deletes the key if it
    * holds it. Throws `StepError`. */

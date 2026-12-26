@@ -8,7 +8,10 @@ import {
   SERVER_WITHDRAWAL_ON,
   approveWhileOff,
   bounded,
+  CANCELLED_AND_PAID,
+  STILL_CHECKING_EARNINGS,
   claimFailureView,
+  claimOutcomeView,
   clearSentClaim,
   collectedAt,
   collectedSince,
@@ -17,9 +20,9 @@ import {
   rememberCollected,
   sendNotedClaim,
   sentClaim,
-  within,
   type NoteStorage,
 } from '../../lib/pocket/claim'
+import { within } from '../../lib/pocket/askNetwork'
 import {
   SENT_WITHDRAWAL_KEY,
   clearSentWithdrawal,
@@ -458,18 +461,33 @@ describe('time bounds', () => {
 })
 
 describe('the words of a stopped claim', () => {
-  it('never says money moved for a refused or timed out send', () => {
-    const failed = claimFailureView({ kind: 'failed' })!
-    const expired = claimFailureView({ kind: 'expired' })!
-    expect(failed.body).toContain('nothing was withdrawn')
-    expect(expired.body).toContain(
-      'can take a while. Check before you try again.'
+  it('says what Stellar testnet shows of the earnings after a refused or timed out send', () => {
+    const left = BigInt(39_000_000)
+    expect(claimOutcomeView('failed', left)).toEqual({
+      body: 'This did not go through. Stellar testnet shows 3.9 XLM ready for you to withdraw. You can try again.',
+      action: 'try-again',
+    })
+    expect(claimOutcomeView('expired', left)).toEqual({
+      body: 'This timed out. Stellar testnet shows 3.9 XLM ready for you to withdraw. You can try again.',
+      action: 'try-again',
+    })
+    // Nothing left is a payment to this same wallet, by another request.
+    // The writer can have moved the money since.
+    expect(claimOutcomeView('failed', BigInt(0))).toEqual({
+      body: 'These earnings were already paid to your wallet. Stellar testnet shows nothing left to withdraw. This new request sent no money.',
+      action: 'none',
+    })
+    expect(claimOutcomeView('expired', BigInt(0))).toEqual({
+      body: 'These earnings were already paid to your wallet. Stellar testnet shows nothing left to withdraw.',
+      action: 'none',
+    })
+    expect(CANCELLED_AND_PAID).toEqual({
+      body: 'This request was cancelled, so it was not sent. These earnings were already paid to your wallet. Stellar testnet shows nothing left to withdraw.',
+      action: 'none',
+    })
+    expect(STILL_CHECKING_EARNINGS).toBe(
+      'Still checking your earnings on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether they were paid. You can wait, or close this. If they were paid, the money went to your wallet.'
     )
-    for (const view of [failed, expired]) {
-      expect(view.body).toContain('Stellar testnet')
-      expect(view.body).not.toMatch(/^Withdrawn|is in your wallet/)
-      expect(view.action).toBe('try-again')
-    }
   })
 
   it('names another account and the wrong network with a way on', () => {

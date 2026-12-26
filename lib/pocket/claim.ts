@@ -14,9 +14,13 @@ import {
   StepError,
   type AddMoneyServices,
   type PreparedRequest,
+  type SentRequest,
   type StepFailure,
 } from '@/lib/addMoney/services'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import { OTHER_REQUEST_ENDING } from '@/lib/addMoney/words'
+import { formatTokenAmount } from '@/lib/payments/money'
+import { REQUEST_CANCELLED } from './askNetwork'
 import type { EarningsView } from './types'
 import { feeTooHighWords } from './withdrawalFee'
 
@@ -50,6 +54,19 @@ export type ClaimServices = Pick<
    * be read. Reads only; never throws.
    */
   paid(hash: string): Promise<string | null>
+  /**
+   * What the contract holds for `address` now, in stroops, after a claim
+   * that was refused, timed out or was never sent. The contract pays the
+   * whole amount to this same address and nothing else takes from it, so
+   * nothing left means that it was paid. `sent`: that claim, when it was
+   * sent. "Paid": that very claim paid. An amount that is left then comes
+   * only once that claim can no longer land. Null: not known yet. Reads
+   * only; never throws.
+   */
+  earningsNow(
+    address: string,
+    sent?: SentRequest
+  ): Promise<bigint | 'paid' | null>
 }
 
 /**
@@ -260,31 +277,6 @@ export const AFTER_CONFIRM_READ_MS = 5_000
  * the sheet says Stellar testnet did not answer. */
 export const PREPARE_MS = 30_000
 
-/**
- * `read`'s answer, or `fallback` once `ms` pass or when it fails: a read
- * that hangs (an RPC call with no time bound of its own) never holds the
- * step that waits on it.
- */
-export function within<T>(
-  read: Promise<T>,
-  ms: number,
-  fallback: T
-): Promise<T> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), ms)
-    read.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      () => {
-        clearTimeout(timer)
-        resolve(fallback)
-      }
-    )
-  })
-}
-
 /** Said when reading the contract or building the request takes longer
  * than `PREPARE_MS`; the failure view adds that nothing was sent. */
 export const NO_ANSWER = 'Stellar testnet did not answer in time.'
@@ -350,29 +342,66 @@ export async function approveWhileOff<S>(input: {
   return signed
 }
 
+/** While Stellar testnet is asked what became of the earnings, after a
+ * request that did not go through as far as this page saw. */
+export const CHECKING_EARNINGS = 'Checking your earnings on Stellar testnet.'
+
+/** The same, once it takes long. */
+export const STILL_CHECKING_EARNINGS =
+  'Still checking your earnings on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether they were paid. You can wait, or close this. If they were paid, the money went to your wallet.'
+
+/** The contract holds nothing for the writer any more: another request paid
+ * it, from another tab or device. */
+export const EARNINGS_PAID_ALREADY =
+  'These earnings were already paid to your wallet. Stellar testnet shows nothing left to withdraw.'
+
+/** What the contract holds for the writer, as just read. */
+export const earningsReady = (stroops: bigint) =>
+  `Stellar testnet shows ${formatTokenAmount(stroops.toString())} ready for you to withdraw.`
+
 /**
- * What a stopped step says in the claim sheet, and what the writer can do
- * next. Declining in the wallet is the writer's choice (`null`: the sheet
- * returns to the review with one neutral line). A request that the network
- * refused or that ran out of time never says money moved.
+ * What the sheet says once Stellar testnet has answered what is left
+ * (`left`, stroops), after a claim that ended without paying as far as this
+ * page saw.
+ */
+export function claimOutcomeView(
+  end: 'failed' | 'expired',
+  left: bigint
+): FailureView {
+  if (left > BigInt(0))
+    return {
+      body: `${end === 'failed' ? 'This did not go through.' : 'This timed out.'} ${earningsReady(left)} You can try again.`,
+      action: 'try-again',
+    }
+  return {
+    body:
+      end === 'failed'
+        ? `${EARNINGS_PAID_ALREADY} ${OTHER_REQUEST_ENDING}`
+        : EARNINGS_PAID_ALREADY,
+    action: 'none',
+  }
+}
+
+/** After a request the writer did not approve, when nothing is left. */
+export const CANCELLED_AND_PAID: FailureView = {
+  body: `${REQUEST_CANCELLED} ${EARNINGS_PAID_ALREADY}`,
+  action: 'none',
+}
+
+/**
+ * What a step that stopped before the network had the request says in the
+ * claim sheet, and what the writer can do next. Declining in the wallet is
+ * the writer's choice (`null`). A request that the network refused, or that
+ * ran out of time, says nothing of the earnings by itself: the contract is
+ * read first (`claimOutcomeView`).
  */
 export function claimFailureView(
-  failure: StepFailure,
+  failure: Exclude<StepFailure, { kind: 'failed' | 'expired' }>,
   now?: number
 ): FailureView | null {
   switch (failure.kind) {
     case 'fee-too-high':
       return { body: feeTooHighWords('earnings', failure), action: 'try-again' }
-    case 'failed':
-      return {
-        body: 'This did not go through. Stellar testnet did not confirm it, and nothing was withdrawn.',
-        action: 'try-again',
-      }
-    case 'expired':
-      return {
-        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your earnings will show it, but that can take a while. Check before you try again.',
-        action: 'try-again',
-      }
     default:
       return failureView(failure, { balance: null, verb: 'approve', now })
   }

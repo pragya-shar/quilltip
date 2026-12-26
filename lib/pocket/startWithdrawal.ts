@@ -19,6 +19,7 @@
  */
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import type { Reading, StepFailure } from '@/lib/addMoney/services'
+import { REQUEST_CANCELLED } from './askNetwork'
 import { withdrawRefusalWords } from './balanceWithdraw'
 import { nothingOwnWords } from './withdrawAmount'
 import { feeShortWords, feeTooHighWords } from './withdrawalFee'
@@ -143,14 +144,47 @@ export function startRefusalWords(code: string): string {
   return withdrawRefusalWords(code)
 }
 
+/** While Stellar testnet is asked whether a withdrawal started, after a
+ * request that did not start one as far as this page saw, once it takes
+ * long. Before that it is `CHECKING_WITHDRAWAL`. */
+export const STILL_CHECKING_START =
+  'Still checking your withdrawal on Stellar testnet. It is taking longer than usual, so this page cannot say yet whether it started. You can wait, or close this. If it started, your balance will show it.'
+
+/** Stellar testnet shows no withdrawal of this balance. */
+export const NONE_UNDER_WAY = 'Stellar testnet shows no withdrawal under way.'
+
 /**
- * What a stopped step says in the start, and what the reader can do next.
- * Declining in the wallet is the reader's choice (`null`). A request the
- * network refused or that ran out of time never says the withdrawal
- * started.
+ * What the sheet says once Stellar testnet has answered whether a
+ * withdrawal waits (`waits`), after a start that ended without starting one
+ * as far as this page saw. One that waits was started from another tab or
+ * device: this sheet cannot start a second.
+ */
+export function startOutcomeView(
+  end: 'failed' | 'expired',
+  waits: boolean
+): FailureView {
+  if (waits) return { body: ALREADY_STARTED, action: 'none' }
+  return {
+    body: `${end === 'failed' ? 'This did not go through.' : 'This timed out.'} ${NONE_UNDER_WAY} You can try again.`,
+    action: 'try-again',
+  }
+}
+
+/** After a request the reader did not approve, when a withdrawal waits. */
+export const CANCELLED_AND_STARTED: FailureView = {
+  body: `${REQUEST_CANCELLED} ${ALREADY_STARTED}`,
+  action: 'none',
+}
+
+/**
+ * What a step that stopped before the network had the request says in the
+ * start, and what the reader can do next. Declining in the wallet is the
+ * reader's choice (`null`). A request that the network refused, or that ran
+ * out of time, says nothing of the withdrawal by itself: the network is
+ * asked first (`startOutcomeView`).
  */
 export function startFailureView(
-  failure: StepFailure,
+  failure: Exclude<StepFailure, { kind: 'failed' | 'expired' }>,
   now?: number
 ): FailureView | null {
   switch (failure.kind) {
@@ -158,16 +192,6 @@ export function startFailureView(
       return { body: feeTooHighWords('start', failure), action: 'try-again' }
     case 'fee-short':
       return { body: feeShortWords('start', failure), action: 'try-again' }
-    case 'failed':
-      return {
-        body: 'This did not go through. Stellar testnet did not confirm it, so no withdrawal started and your balance can still be tipped.',
-        action: 'try-again',
-      }
-    case 'expired':
-      return {
-        body: 'This timed out. Stellar testnet did not confirm it in time. If it went through, your balance will show the withdrawal, but that can take a while. Check before you try again.',
-        action: 'try-again',
-      }
     default:
       return failureView(failure, { balance: null, verb: 'approve', now })
   }
