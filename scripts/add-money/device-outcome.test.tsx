@@ -445,15 +445,16 @@ describe('turning quick tips off, when the network has not said that it did', ()
     expect(buttons()).toEqual(['Try again', 'Not now'])
   })
 
-  it('one wait, from the send on: after its time it says so, with a way out, whatever it waits for', async () => {
+  it('one wait, from the send on: after its time it says so, with a way out, whatever it waits for. The next one starts anew', async () => {
     slowAfter = 500
     let refuse = () => {}
+    let now: ApprovalNow = null
     await open(turnOff(), () => ({
       submit: () =>
         new Promise<void>((go) => (refuse = go)).then(() =>
           failing({ kind: 'failed' })
         ),
-      approvalNow: async () => null,
+      approvalNow: async () => now,
     }))
     await press('Turn off quick tips')
     await until(() => expect(words().trim()).toBe('Turning off.'))
@@ -465,6 +466,13 @@ describe('turning quick tips off, when the network has not said that it did', ()
     await act(async () => refuse())
     await run(100)
     expect(words().trim()).toBe(`${off('this')} ${STILL}Close`)
+    now = 'on'
+    await until(() => expect(words()).toContain('paid by your wallet'))
+    await run(1_100)
+    await tap(button('Confirm in wallet')!)
+    await until(() => expect(words().trim()).toBe('Turning off.'))
+    await act(async () => refuse())
+    await until(() => expect(words()).toContain(NOT_YET))
   })
 
   // After a decline the same request is asked for again.

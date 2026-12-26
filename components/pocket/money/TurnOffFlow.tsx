@@ -341,11 +341,11 @@ export function TurnOffFlow({
         if (left.current) return
         if (error instanceof ReaderChanged) return end()
         const failure = asFailure(error)
-        if (failure.kind === 'cancelled') return ask()
         if (failure.kind === 'failed')
           return ask({ note: ENDED.FAILED, used: true })
         if (failure.kind === 'expired')
           return ask({ note: ENDED.TIMEOUT, used: true })
+        // A decline has no words of its own.
         const view = failureView(failure, { balance: null, verb: 'approve' })
         ask({ note: view?.body })
       })
