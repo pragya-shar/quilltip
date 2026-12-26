@@ -3918,7 +3918,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
         )
       ).toBeNull()
       await expect(root(page).getByText('Comes back to you')).toBeVisible()
-      await settledPress(sheet.getByRole('button', { name: action }))
+      await pressAfterCheck(sheet.getByRole('button', { name: action }))
       await expect(withdrawButton(sheet)).toBeVisible()
       await settledPress(withdrawButton(sheet))
       await expect(
