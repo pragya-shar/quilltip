@@ -415,7 +415,11 @@ check, or the first real deploy or gift, that finds a fee over its cap. It ends
 after two checks in a row, at least 5 minutes apart, with both fees at 80
 percent of the cap or less (`convex/lib/feeWait.ts`). It needs everything else
 a first gift needs, a gift that covers the tip, and room in the queue. A press
-made while it was offered is still saved for 10 minutes after it ended.
+made while it was offered is still saved for 10 minutes after it ended. A
+first gift refused for its fee says `savesTips: true` with its code
+(`SPONSOR_FEE_OVER_CAP` or `PRACTICE_ACCOUNT_FEE`) while this setting is on;
+the page then reads the offer once more. With the setting off the refusal has
+no such field, and the page reads nothing more.
 
 **How it is sent.** Every 5 minutes `savedTips.pass` looks at every waiting tip
 and starts at most one run; the end of a run starts the next. A run
