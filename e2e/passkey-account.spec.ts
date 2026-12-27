@@ -9,8 +9,13 @@
  * `localhost` (an IP address cannot be one).
  */
 import { randomBytes } from 'crypto'
-import { expect, type BrowserContext, type Page } from '@playwright/test'
-import { withinBackendTime } from './auth/backendTime'
+import {
+  expect,
+  type BrowserContext,
+  type Page,
+  type Route,
+} from '@playwright/test'
+import { BACKEND_TIMED_OUT, withinBackendTime } from './auth/backendTime'
 import { test } from './auth/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
@@ -491,6 +496,7 @@ test.describe('passkey account', () => {
   }) => {
     const unusedLine =
       'No passkey was used, so you are not signed in. Tap to try again, or use your email.'
+    const actionTimeouts = watchActionTimeouts(page)
     await stubInstantRefusal(page, 'NotAllowedError')
     const signIn = await openSignIn(page, 'sign-in')
     await signIn.focus()
@@ -573,11 +579,25 @@ test.describe('passkey account', () => {
     await page.getByLabel('Email').fill('nobody-passkey-note@example.test')
     await page.getByLabel('Password', { exact: true }).fill('WrongPass1!')
     await expect(page.locator('#signin-passkey-note')).toHaveText(unusedLine)
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    const submit = page.getByRole('button', { name: 'Sign in', exact: true })
+    const wrongPassword = page.getByText(/Check your email and password\./)
+    const generic = page.getByText(
+      /That did not work, so you are not signed in and nothing was sent\./
+    )
+    const beforeTimeouts = actionTimeouts()
+    await submit.click()
     await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
-    await expect(
-      page.getByText(/Check your email and password\./)
-    ).toBeVisible()
+    await expect(wrongPassword.or(generic)).toBeVisible()
+    if (
+      (await wrongPassword.count()) === 0 &&
+      actionTimeouts() > beforeTimeouts
+    ) {
+      // The local backend stops a function after 1 s: bear one timeout of
+      // `auth:passwordAccountId` on a slow Mac, never a real failure.
+      await expect(submit).toBeEnabled()
+      await submit.click()
+    }
+    await expect(wrongPassword).toBeVisible()
     await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
   })
 
@@ -856,6 +876,34 @@ const stillPage = (page: Page) =>
     )
   )
 
+/** Counts Convex action answers stopped by the local backend's 1 s limit. */
+function watchActionTimeouts(page: Page): () => number {
+  let count = 0
+  page.on('websocket', (socket) =>
+    socket.on('framereceived', ({ payload }) => {
+      const text = typeof payload === 'string' ? payload : payload.toString()
+      if (!BACKEND_TIMED_OUT.test(text)) return
+      try {
+        const frame = JSON.parse(text) as {
+          type?: string
+          success?: boolean
+          result?: unknown
+        }
+        if (
+          frame.type === 'ActionResponse' &&
+          frame.success === false &&
+          typeof frame.result === 'string' &&
+          BACKEND_TIMED_OUT.test(frame.result)
+        )
+          count += 1
+      } catch {
+        // Non-JSON frames are not Convex action answers.
+      }
+    })
+  )
+  return () => count
+}
+
 /** The account's calls this page sends over Convex's socket, by name. */
 function sentCalls(page: Page): (name: string) => number {
   const sent: string[] = []
@@ -952,34 +1000,71 @@ async function signedOutPublish(page: Page, title: string, handle: string) {
   await page.getByLabel('Title').fill(title)
   await body.click()
   await page.keyboard.type('Written signed out. Published with a passkey.')
-  await page.getByRole('button', { name: 'Publish' }).click()
-  const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
-  // The sheet opens on its form, or its load boundary says it did not (a
-  // read that failed, as a backend that timed a query out): that fails
-  // here, with its kind, and not as a wait on a field that never comes.
-  const name = sheet.getByLabel('Name')
-  const failed = sheet.locator('[data-error]')
-  await expect(name.or(failed).first()).toBeVisible()
-  expect(
-    await failed.evaluateAll((nodes) =>
-      nodes.map((node) => node.getAttribute('data-error'))
-    ),
-    'the Publish sheet did not load'
-  ).toEqual([])
-  await stillPage(page)
-  await name.fill('Ines Duarte')
-  await expect(name).toHaveValue('Ines Duarte')
-  await sheet.getByLabel('Your link').fill(handle)
-  await expect(sheet.getByText('That link is free.')).toBeVisible()
-  const primary = sheet.getByRole('button', {
-    name: 'Create a passkey and publish',
-    exact: true,
-  })
-  // Busy until the passkey code and its challenge are here; a ready press
-  // opens the system sheet at once.
-  await expect(primary).not.toHaveAttribute('data-loading')
-  await stillPage(page)
-  return { sheet, primary }
+  // The local backend stops a function after 1 s: on a slow Mac,
+  // `passkeys:beginRegistration` can hit that limit while the Publish sheet
+  // opens and come back from `/api/passkey/registration` as `PASSKEY_FAILED`.
+  // Bear one such failure during setup, never a specific refusal code and
+  // never a second failure.
+  let retriedRegistration = false
+  const retryRegistrationOnce = async (route: Route) => {
+    let response = await route.fetch()
+    let bodyText = await response.text()
+    if (!retriedRegistration && response.ok()) {
+      try {
+        const parsed = JSON.parse(bodyText) as {
+          ok?: boolean
+          code?: string
+        }
+        if (parsed.ok === false && parsed.code === 'PASSKEY_FAILED') {
+          retriedRegistration = true
+          response = await route.fetch()
+          bodyText = await response.text()
+        }
+      } catch {
+        // Non-JSON response passes through unchanged.
+      }
+    }
+    await route.fulfill({ response, body: bodyText })
+  }
+  await page.route('**/api/passkey/registration', retryRegistrationOnce)
+  try {
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    // The sheet opens on its form, or its load boundary says it did not (a
+    // read that failed, as a backend that timed a query out): that fails
+    // here, with its kind, and not as a wait on a field that never comes.
+    const name = sheet.getByLabel('Name')
+    const failed = sheet.locator('[data-error]')
+    await expect(name.or(failed).first()).toBeVisible()
+    expect(
+      await failed.evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute('data-error'))
+      ),
+      'the Publish sheet did not load'
+    ).toEqual([])
+    await stillPage(page)
+    await name.fill('Ines Duarte')
+    await expect(name).toHaveValue('Ines Duarte')
+    await sheet.getByLabel('Your link').fill(handle)
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const primary = sheet.getByRole('button', {
+      name: 'Create a passkey and publish',
+      exact: true,
+    })
+    // Busy until the passkey code and its challenge are here; a ready press
+    // opens the system sheet at once.
+    await expect(primary).not.toHaveAttribute('data-loading')
+    await expect(
+      sheet.locator('#write-publish-passkey-note'),
+      'the passkey challenge did not load'
+    ).toHaveCount(0)
+    await stillPage(page)
+    return { sheet, primary }
+  } finally {
+    await page
+      .unroute('**/api/passkey/registration', retryRegistrationOnce)
+      .catch(() => {})
+  }
 }
 
 test.describe('a writer publishes with a passkey, with real sign-up', () => {
