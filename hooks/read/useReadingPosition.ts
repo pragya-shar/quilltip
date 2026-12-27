@@ -42,6 +42,11 @@ type Options = {
    * the page stays where the browser put it.
    */
   held?: () => boolean
+  /**
+   * Whether the reader touched the page before this ran: the text can be
+   * read, and scrolled, before the view's own code has loaded.
+   */
+  moved?: () => boolean
 }
 
 /**
@@ -50,12 +55,13 @@ type Options = {
  * scrolling and on leaving; on open, the page scrolls back once the body
  * has its height, waits a bounded time for eager images to take their
  * space, and gives up the moment the reader scrolls, taps or presses a
- * scroll key. Nothing is chosen: `onRestored` is where the view shows its
- * quiet margin tick.
+ * scroll key. A reader who scrolled before this ran stays where they are,
+ * and that place is saved. Nothing is chosen: `onRestored` is where the
+ * view shows its quiet margin tick.
  */
 export function useReadingPosition(
   id: string,
-  { body, onRestored, onSave, sentence, held }: Options
+  { body, onRestored, onSave, sentence, held, moved }: Options
 ) {
   useEffect(() => {
     const path = location.pathname
@@ -71,7 +77,8 @@ export function useReadingPosition(
     })
       ? readReadingProgress().find((entry) => entry.id === id)
       : undefined
-    let restoring = Boolean(position)
+    const scrolled = window.scrollY > 0 && Boolean(moved?.())
+    let restoring = Boolean(position) && !scrolled
     let frame = 0
     let saveTimer: ReturnType<typeof setTimeout> | undefined
     let pending: ReadingPosition | undefined
@@ -162,7 +169,7 @@ export function useReadingPosition(
       })
     }
 
-    if (position && root) {
+    if (restoring && root) {
       resize.observe(root)
       root.addEventListener('load', restore, true)
       root.addEventListener('error', restore, true)
@@ -174,6 +181,7 @@ export function useReadingPosition(
     }
     window.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('pagehide', save)
+    if (scrolled) onScroll()
     return () => {
       save()
       clearTimeout(saveTimer)
@@ -186,7 +194,7 @@ export function useReadingPosition(
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('pagehide', save)
     }
-    // `body`, `onRestored`, `onSave` and `sentence` are read once per article.
+    // The options are read once per article.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 }

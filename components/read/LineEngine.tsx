@@ -713,6 +713,7 @@ export function LineEngine({
     sentence: savedSentence,
     // Back from sign-in or a set-up, the line comes back; the place does not.
     held: () => landing !== undefined || intentWaitsFor(location.pathname),
+    moved: () => readerMoved(body()),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,

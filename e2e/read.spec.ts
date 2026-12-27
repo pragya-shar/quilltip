@@ -298,6 +298,17 @@ const textSize = (page: Page, scale: number) =>
 const chosenTick = (page: Page) =>
   page.locator('.qt-read__tick[data-kind="chosen"]')
 
+/**
+ * Waits until the lines have loaded on this browser's first visit: only then
+ * does the page save a place. A scroll made by the test itself before that
+ * is no reader's, and is not saved.
+ */
+async function linesLoaded(page: Page) {
+  await expect
+    .poll(() => page.evaluate(() => document.cookie))
+    .toContain('qt_opened=')
+}
+
 /** Waits until the scroll and the saved place both hold. */
 async function placeHeld(page: Page) {
   await settled(page)
@@ -2587,6 +2598,7 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
   page,
 }) => {
   await open(page)
+  await linesLoaded(page)
   // The middle of the article: a place is kept between 3% and 95% read.
   await pointAt(page, 'Ten to the school')
   await placeHeld(page)
@@ -2616,6 +2628,63 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
+/** Opens the article with its lines still loading, and reads one page on. */
+async function readOnBeforeLines(page: Page) {
+  await open(page, '&hold-lines')
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await page.keyboard.press('PageDown')
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(0)
+  await scrollQuiet(page)
+  return page.evaluate(() => window.scrollY)
+}
+/** When the place was saved, and how much was read; null with no place. */
+const savedPlace = (page: Page) =>
+  page.evaluate(() => {
+    const [place] = JSON.parse(
+      localStorage.getItem('quilltip:reading-position:v2') ?? '[]'
+    ) as { updatedAt: number; percent: number }[]
+    return place ? { when: place.updatedAt, read: place.percent } : null
+  })
+
+test('a reader who scrolls before the lines load, and no more, comes back to that place', async ({
+  page,
+}) => {
+  const left = await readOnBeforeLines(page)
+  expect(await savedPlace(page)).toBeNull()
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await expect.poll(() => savedPlace(page)).not.toBeNull()
+  expect(await page.evaluate(() => window.scrollY)).toBe(left)
+  await open(page)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
+  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+})
+
+test('a returning reader who scrolls before the lines load stays where they are', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  await pointAt(page, 'Read about the ledger tradition')
+  await placeHeld(page)
+  const old = (await savedPlace(page))!
+  const now = await readOnBeforeLines(page)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  // The place they are at replaces the old one, and the page does not move.
+  await expect
+    .poll(async () => (await savedPlace(page))!.when)
+    .toBeGreaterThan(old.when)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBe(now)
+  expect((await savedPlace(page))!.read).toBeLessThan(old.read)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(0)
+})
+
 test('an external link opens in place, and Back returns to the same passage', async ({
   page,
 }) => {
@@ -2639,6 +2708,7 @@ test('an external link opens in place, and Back returns to the same passage', as
   expect(await link.getAttribute('rel')).toBe(
     'noopener noreferrer nofollow ugc'
   )
+  await linesLoaded(page)
   // Midway down: the link's paragraph, as a reader reaches it.
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
@@ -2684,6 +2754,7 @@ test('a page shown again from the back-forward cache keeps the reader where they
   page,
 }) => {
   await open(page)
+  await linesLoaded(page)
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const place = () =>
