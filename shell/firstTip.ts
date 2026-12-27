@@ -945,6 +945,7 @@ export const firstTip = {
       phase: 'handed',
       id,
       articleId: state.articleId,
+      ...(state.first ? { requestId: state.first.requestId } : {}),
       ...(state.detail ? { detail: state.detail } : {}),
       ...(state.about ? { about: state.about } : {}),
     })
