@@ -101,7 +101,7 @@ describe('test accounts are no supporters', () => {
 
   test('a test account’s own receipt has no number, and it moves no reader’s', async () => {
     const w = await loopWorld(4)
-    const tips = []
+    const tips: { requestId: string }[] = []
     for (let reader = 0; reader < 4; reader++)
       tips.push(await tip(w, { reader }))
     const numbers = async () => {
