@@ -19,3 +19,9 @@ export function readerMoved(article: HTMLElement | null): boolean {
   const root = article as (HTMLElement & { qtReadingInputPath?: string }) | null
   return root?.qtReadingInputPath === location.pathname
 }
+
+/** The reader has read on: they touched the page, and it is no longer at its
+ * top. A touch or a key alone is not reading on. */
+export function readerReadOn(article: HTMLElement | null): boolean {
+  return window.scrollY > 0 && readerMoved(article)
+}

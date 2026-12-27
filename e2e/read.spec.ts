@@ -3657,6 +3657,30 @@ test('?highlight= marks the kept line, and leaves a reader who already read on w
   expect(await page.evaluate(() => window.scrollY)).toBe(now)
 })
 
+test('?highlight= still lands on the kept line for a reader who only touched the page', async ({
+  page,
+}) => {
+  await open(page, '&hold-lines&kept=1&highlight=hk1')
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  // A tap that scrolls nothing, on the headline, and a key alone.
+  const title = page.getByRole('heading', { level: 1, name: TITLE })
+  await press(page, title)
+  await page.keyboard.press('Shift')
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  const kept = page.locator('mark.qt-mark[data-state="kept"]')
+  await expect(kept).toHaveText(LINES.quote)
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(0)
+  await scrollQuiet(page)
+  const top = await kept.evaluate((el) => el.getBoundingClientRect().top)
+  expect(top).toBeGreaterThan(0)
+  expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+})
+
 test('a kept row whose words have changed is not drawn, and Keep is not shown as pressed', async ({
   page,
 }) => {

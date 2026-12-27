@@ -43,10 +43,10 @@ type Options = {
    */
   held?: () => boolean
   /**
-   * Whether the reader touched the page before this ran: the text can be
-   * read, and scrolled, before the view's own code has loaded.
+   * Whether the reader has read on before this ran: the text can be read,
+   * and scrolled, before the view's own code has loaded.
    */
-  moved?: () => boolean
+  readOn?: () => boolean
 }
 
 /**
@@ -61,7 +61,7 @@ type Options = {
  */
 export function useReadingPosition(
   id: string,
-  { body, onRestored, onSave, sentence, held, moved }: Options
+  { body, onRestored, onSave, sentence, held, readOn }: Options
 ) {
   useEffect(() => {
     const path = location.pathname
@@ -77,7 +77,7 @@ export function useReadingPosition(
     })
       ? readReadingProgress().find((entry) => entry.id === id)
       : undefined
-    const scrolled = window.scrollY > 0 && Boolean(moved?.())
+    const scrolled = Boolean(readOn?.())
     let restoring = Boolean(position) && !scrolled
     let frame = 0
     let saveTimer: ReturnType<typeof setTimeout> | undefined

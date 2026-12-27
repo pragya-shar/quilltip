@@ -52,7 +52,7 @@ import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
-import { readerMoved } from './readingInput'
+import { readerMoved, readerReadOn } from './readingInput'
 import { SHARED_LINE_ATTR } from '@/lib/share/sharedLinePlace'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
@@ -713,7 +713,7 @@ export function LineEngine({
     sentence: savedSentence,
     // Back from sign-in or a set-up, the line comes back; the place does not.
     held: () => landing !== undefined || intentWaitsFor(location.pathname),
-    moved: () => readerMoved(body()),
+    readOn: () => readerReadOn(body()),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
@@ -735,7 +735,7 @@ export function LineEngine({
       return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
-    if (!readerMoved(root))
+    if (!readerReadOn(root))
       window.scrollBy({
         top: rect.top - window.innerHeight * READING_LINE,
         behavior: 'instant',
