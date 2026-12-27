@@ -800,8 +800,11 @@ for (const [width, height, keyboard] of [
     await page.setViewportSize({ width, height })
     const setKeyboard = await fakeKeyboard(page)
     await page.goto('/shelf?balance=signed-out&signin=sheet')
+    await expect(page.locator('main h1')).toBeVisible()
+    await lengthen(page)
     await page.evaluate(() => window.scrollTo(0, 200))
     const scrolled = await page.evaluate(() => window.scrollY)
+    expect(scrolled, 'the page scrolls').toBe(200)
     await press(nav(page).getByRole('link', { name: 'Sign in' }))
     const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
     await expect(sheet).toBeVisible()
@@ -961,6 +964,7 @@ test('Back closes the Balance sheet and keeps the page where it was', async ({
 }) => {
   test.skip(wide(), 'The Balance is a panel on a desktop')
   await page.goto('/shelf')
+  await expect(page.locator('main h1')).toBeVisible()
   await page.evaluate(() => {
     const main = document.querySelector('main')!
     const block = document.createElement('div')
