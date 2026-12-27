@@ -256,6 +256,67 @@ function countChallengeRequests(page: Page): () => number {
   return () => count
 }
 
+/**
+ * Counts every `navigator.credentials.create` call in the page (one call is
+ * one system passkey sheet). Patches `CredentialsContainer.prototype` rather
+ * than an unreferenced `navigator.credentials` wrapper, because on macOS
+ * WebKit JSC GC can collect an unreferenced wrapper during page load and
+ * allocate a fresh one falling back to the native prototype.
+ */
+async function countPasskeyCreates(page: Page) {
+  await page.addInitScript(() => {
+    const box = window as { passkeyCreates?: number }
+    box.passkeyCreates = 0
+    const existing = navigator.credentials
+    if (!existing?.create) return
+    const real = existing.create
+    const wrapped = function (
+      this: CredentialsContainer,
+      options?: CredentialCreationOptions
+    ) {
+      box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
+      return real.call(this, options)
+    }
+    const proto = Object.getPrototypeOf(existing)
+    if (proto && proto !== Object.prototype) {
+      try {
+        // Playwright's context.credentials.install() defines an own `create`
+        // on the wrapper; remove it so calls reach the prototype wrapper
+        // (which still delegates to `real`).
+        if (Object.prototype.hasOwnProperty.call(existing, 'create')) {
+          delete (existing as { create?: unknown }).create
+        }
+        Object.defineProperty(proto, 'create', {
+          configurable: true,
+          writable: true,
+          value: wrapped,
+        })
+        return
+      } catch {
+        // Fall through to defining on the instance directly.
+      }
+    }
+    Object.defineProperty(existing, 'create', {
+      configurable: true,
+      writable: true,
+      value: wrapped,
+    })
+  })
+  const count = () =>
+    page.evaluate(
+      () => (window as { passkeyCreates?: number }).passkeyCreates ?? -1
+    )
+  /** Control: a direct call must raise the count, proving the counter stayed live. */
+  const assertCounterLive = async (before: number) => {
+    await page.evaluate(() => navigator.credentials.create({}).catch(() => {}))
+    expect(
+      await count(),
+      'control call reached the credentials.create counter'
+    ).toBe(before + 1)
+  }
+  return { count, assertCounterLive }
+}
+
 const NO_WEBAUTHN =
   "Playwright's WebKit on Linux has no WebAuthn; CI runs this in WebKit on macOS"
 
@@ -395,6 +456,12 @@ test.describe('passkey account', () => {
         // wrapper that falls back to the native prototype methods.
         if (proto && proto !== Object.prototype) {
           try {
+            if (Object.prototype.hasOwnProperty.call(existing, 'get')) {
+              delete (existing as { get?: unknown }).get
+            }
+            if (Object.prototype.hasOwnProperty.call(existing, 'create')) {
+              delete (existing as { create?: unknown }).create
+            }
             Object.defineProperty(proto, 'get', {
               configurable: true,
               writable: true,
@@ -1022,24 +1089,7 @@ test.describe('a page another tab signed out, its reload refused', () => {
         begins += 1
     })
     // Every call that would open the system sheet, counted in the page.
-    await page.addInitScript(() => {
-      const box = window as { passkeyCreates?: number }
-      box.passkeyCreates = 0
-      const credentials = navigator.credentials
-      if (!credentials?.create) return
-      const create = credentials.create.bind(credentials)
-      Object.defineProperty(credentials, 'create', {
-        configurable: true,
-        value: (options?: CredentialCreationOptions) => {
-          box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
-          return create(options)
-        },
-      })
-    })
-    const creates = () =>
-      page.evaluate(
-        () => (window as { passkeyCreates?: number }).passkeyCreates ?? -1
-      )
+    const creates = await countPasskeyCreates(page)
     const account = await newPasswordAccount()
     await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
     await page.getByLabel('Email').fill(account.email)
@@ -1120,8 +1170,9 @@ test.describe('a page another tab signed out, its reload refused', () => {
 
     await expect(note).toBeVisible()
     expect(begins, 'no passkey challenge was asked for').toBe(0)
-    expect(await creates(), 'no system sheet was asked for').toBe(0)
+    expect(await creates.count(), 'no system sheet was asked for').toBe(0)
     expect(await auth.credentialIds(), 'no passkey was made').toHaveLength(0)
+    await creates.assertCounterLive(0)
     expect(count('write:publish')).toBe(0)
     expect(
       await page.evaluate(() => (window as { sameLoad?: boolean }).sameLoad)
@@ -1166,20 +1217,7 @@ test.describe('a live session another tab stored, before this page confirms it',
       test.setTimeout(90_000)
       const auth = await authenticatorFor(browserName, context, page)
       // Every call that would open the system sheet, counted in the page.
-      await page.addInitScript(() => {
-        const box = window as { passkeyCreates?: number }
-        box.passkeyCreates = 0
-        const credentials = navigator.credentials
-        if (!credentials?.create) return
-        const create = credentials.create.bind(credentials)
-        Object.defineProperty(credentials, 'create', {
-          configurable: true,
-          value: (options?: CredentialCreationOptions) => {
-            box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
-            return create(options)
-          },
-        })
-      })
+      const creates = await countPasskeyCreates(page)
       let hold = false
       if (kind === 'slow server')
         // The server's answers reach the page 1.5 s late from here on: the
@@ -1232,12 +1270,9 @@ test.describe('a live session another tab stored, before this page confirms it',
           sheet.getByText('You are already signed in. Nothing was published.')
         ).toBeVisible()
       await page.waitForTimeout(3_000)
-      expect(
-        await page.evaluate(
-          () => (window as { passkeyCreates?: number }).passkeyCreates
-        )
-      ).toBe(0)
+      expect(await creates.count(), 'no system sheet was asked for').toBe(0)
       expect(await auth.credentialIds()).toHaveLength(0)
+      await creates.assertCounterLive(0)
       // The live session is still the one stored.
       const stored = await tokenOf(page)
       expect(await userIdWith(stored)).toBe(await userIdWith(live.token))
