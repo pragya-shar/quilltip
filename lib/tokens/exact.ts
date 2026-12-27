@@ -4,7 +4,7 @@ import { formatTokenAmount } from '../payments/money'
 export type AmountAsset = 'XLM' | 'USDC' | null
 
 /** In place of an exact amount whose asset has no name here. */
-export const NO_ASSET_NAME = 'Not shown. Quilltip does not know this asset.'
+export const NO_ASSET_NAME = 'Quilltip does not know this asset.'
 
 /**
  * "2.8571428 XLM" or "0.5 USDC": an exact amount in the asset the server

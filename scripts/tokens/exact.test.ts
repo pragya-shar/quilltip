@@ -28,7 +28,7 @@ describe('an exact amount', () => {
   })
 
   it('has a sentence and no figure for an asset without a name here', () => {
-    expect(NO_ASSET_NAME).toBe('Not shown. Quilltip does not know this asset.')
+    expect(NO_ASSET_NAME).toBe('Quilltip does not know this asset.')
     for (const asset of [null, undefined, 'EURC', '']) {
       const text = formatExactAmount('5000000', asset as AmountAsset)
       expect(text).toBe(NO_ASSET_NAME)
