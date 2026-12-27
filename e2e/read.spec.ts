@@ -1090,7 +1090,8 @@ test.describe('Follow on the receipt', () => {
     await expect(
       card.getByRole('status').filter({ hasText: 'You follow Tomás.' })
     ).toHaveCount(1)
-    expect(await following(card).boundingBox()).toEqual(box)
+    // At rest: the button shows the press for a moment.
+    await expect.poll(() => following(card).boundingBox()).toEqual(box)
 
     await press(page, following(card))
     await expect(follow(card)).toBeVisible()
