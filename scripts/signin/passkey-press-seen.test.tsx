@@ -104,6 +104,7 @@ afterEach(async () => {
   host.remove()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 async function mountReady() {
@@ -292,18 +293,15 @@ describe('PasskeyChoice press-seen wait', () => {
   })
 
   it('a press that reloads a stale challenge clears the old under-button line immediately', async () => {
+    // The page's clock, moved on below. The page reads `Date.now` once, when
+    // it mounts, so the clock is replaced before that.
+    const realNow = Date.now.bind(Date)
+    let asleepMs = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + asleepMs)
     const button = await mountReady()
     h.startAuthentication.mockRejectedValueOnce(
       Object.assign(new Error('refused'), { name: 'NotAllowedError' })
     )
-    // The challenge fetched right after the first refusal is already expired,
-    // so the button returns to idle/ready with !hasFresh(): the next press
-    // cannot start WebAuthn and instead reloads the challenge (run() === null).
-    h.beginImpl = async () => ({
-      challengeId: `c${++h.issued}`,
-      expiresAt: Date.now() - 1_000,
-      options: { challenge: `ch${h.issued}` },
-    })
 
     await act(async () => {
       button.click()
@@ -311,7 +309,7 @@ describe('PasskeyChoice press-seen wait', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
     })
-    // Wait for the post-run refresh to settle into ready with the stale challenge.
+    // Wait for the post-run refresh to settle into ready with a new challenge.
     for (let i = 0; i < 10 && button.getAttribute('aria-busy') !== null; i++) {
       await act(async () => {
         await new Promise<void>((resolve) => setImmediate(resolve))
@@ -321,6 +319,11 @@ describe('PasskeyChoice press-seen wait', () => {
     expect(host.querySelector('#signin-passkey-note')?.textContent).toBe(
       UNUSED_LINE
     )
+
+    // The device sleeps for the challenge's whole life and no renewal timer
+    // runs: the next press cannot start WebAuthn and instead reloads the
+    // challenge (run() === null).
+    asleepMs = 5 * 60_000
 
     // Hold the reload triggered by the next press so we inspect both during
     // loading and once the fresh challenge lands.

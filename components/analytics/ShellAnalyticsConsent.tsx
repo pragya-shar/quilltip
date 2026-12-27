@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
+import { useConvex, useConvexAuth } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { TextLink } from '@/system/components/TextLink'
 import {
-  CONSENT_EVENT,
+  onConsentChange,
   readConsent,
   writeConsent,
   type AnalyticsConsent as Consent,
@@ -19,7 +20,12 @@ import {
   observeRouteForVitals,
 } from '@/lib/analytics/pageState'
 import { safeAnalyticsPath } from '@/lib/analytics/paths'
-import { activateAnalytics, track } from '@/lib/analytics/track'
+import {
+  holdsNoSession,
+  setAnalyticsVisitor,
+  track,
+} from '@/lib/analytics/track'
+import { isReaderAccount, storedAccount } from '@/lib/analytics/visitor'
 import './shellAnalytics.css'
 
 // Page-speed reporting loads only after a visitor allows analytics.
@@ -37,6 +43,11 @@ const WebVitalsReporter = dynamic(
  */
 export function ShellAnalyticsConsent() {
   const pathname = usePathname()
+  const convex = useConvex()
+  const { isLoading, isAuthenticated } = useConvexAuth()
+  // The account last found to be a reader's. It counts only while it is also
+  // the account signed in now.
+  const [reader, setReader] = useState<string | null>(null)
   const [consent, setConsent] = useState<Consent | null | undefined>(undefined)
   const [justChose, setJustChose] = useState<Consent | 'blocked' | null>(null)
   // Remember a storage-blocked choice in memory for this visit only so the
@@ -52,17 +63,49 @@ export function ShellAnalyticsConsent() {
   const statusRef = useRef<HTMLParagraphElement | null>(null)
 
   useEffect(() => {
-    activateAnalytics()
-    setConsent(readConsent())
-    const onChange = () => setConsent(readConsent())
-    window.addEventListener(CONSENT_EVENT, onChange)
+    const onChange = () => {
+      const now = readConsent()
+      setConsent(now)
+      // The confirmation line goes when the choice changed elsewhere.
+      setJustChose((line) =>
+        (line === 'granted' || line === 'denied') && line !== now ? null : line
+      )
+    }
+    onChange()
+    const stop = onConsentChange(onChange)
     return () => {
-      window.removeEventListener(CONSENT_EVENT, onChange)
+      stop()
+      setAnalyticsVisitor(null)
       // Mark page-load vitals disabled on unmount in case the visitor moves to
       // an excluded page outside this shell and later returns in the same load.
       disableVitalsForPageLoad()
     }
   }, [])
+
+  // Each signed-in account is asked for once, and only after consent; until
+  // the one signed in now has answered, nobody is counted.
+  const account = isAuthenticated ? storedAccount(convex) : null
+  const mayCount =
+    !isLoading && (!isAuthenticated || (account !== null && account === reader))
+  useEffect(() => {
+    setAnalyticsVisitor(
+      !mayCount
+        ? null
+        : account === null
+          ? holdsNoSession
+          : () => storedAccount(convex) === account
+    )
+  }, [mayCount, account, convex])
+  useEffect(() => {
+    if (account === null || consent !== 'granted') return
+    let alive = true
+    void isReaderAccount(convex, account).then((yes) => {
+      if (alive && yes) setReader(account)
+    })
+    return () => {
+      alive = false
+    }
+  }, [convex, account, consent])
 
   // Clear the one-time confirmation line, re-check not-found state, and record
   // the route against this page load's initial page kind regardless of consent
@@ -94,13 +137,14 @@ export function ShellAnalyticsConsent() {
   useEffect(() => {
     if (
       consent === 'granted' &&
+      mayCount &&
       isPublicPath &&
       !isNotFoundDocument() &&
       !areVitalsDisabledForPageLoad()
     ) {
       setVitalsMounted(true)
     }
-  }, [consent, isPublicPath])
+  }, [consent, isPublicPath, mayCount])
 
   useEffect(() => {
     if (!isPublicPath) {
@@ -113,13 +157,17 @@ export function ShellAnalyticsConsent() {
       lastTrackedPathname.current = null
       return
     }
-    if (consent !== 'granted' || lastTrackedPathname.current === pathname) {
+    if (
+      consent !== 'granted' ||
+      !mayCount ||
+      lastTrackedPathname.current === pathname
+    ) {
       return
     }
     if (safeAnalyticsPath(window.location.pathname) !== safeRoutePath) return
     lastTrackedPathname.current = pathname
     track('$pageview')
-  }, [consent, isPublicPath, pathname, safeRoutePath])
+  }, [consent, isPublicPath, mayCount, pathname, safeRoutePath])
 
   const choose = (choice: Consent) => {
     const saved = writeConsent(choice)

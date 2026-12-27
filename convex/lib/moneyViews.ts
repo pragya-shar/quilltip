@@ -46,6 +46,7 @@ import type { QueryCtx } from '../_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { readChainEnv } from './chain/env'
 import type { TabReceiptStatus } from './chain/schema'
+import { tokenCodeOf, type TipTokenCode } from './chain/tokens'
 import {
   SETTLE_CRON_MINUTES,
   settleAfterAcceptMs,
@@ -65,6 +66,7 @@ type EnvLike = Record<string, string | undefined>
 export { centsFromBaseUnits }
 
 const STROOPS_PER_XLM = 10_000_000
+const ZERO = BigInt(0)
 
 /** The settlement states of one balance tip (`SettlementState`). */
 export type MoneyState = 'accepted' | 'on-chain' | 'not-paid'
@@ -314,13 +316,164 @@ export async function settledTxHash(
 
 export const PASSAGE_PREVIEW_CHARS = 160
 
-/** The passage of a highlight tip, shortened for a list row. */
-export function passagePreview(
-  row: Doc<'tips'> | Doc<'highlightTips'> | null
-): string | null {
+type TipRow = Doc<'tips'> | Doc<'highlightTips'> | null
+
+/** The whole passage of a highlight tip, on one line. */
+function passageOf(row: TipRow): string | null {
   if (!row || !('highlightText' in row) || !row.highlightText) return null
-  const text = row.highlightText.replace(/\s+/g, ' ').trim()
-  return text.length > PASSAGE_PREVIEW_CHARS
+  return row.highlightText.replace(/\s+/g, ' ').trim()
+}
+
+/** The passage of a highlight tip, shortened for a list row. */
+export function passagePreview(row: TipRow): string | null {
+  const text = passageOf(row)
+  return text && text.length > PASSAGE_PREVIEW_CHARS
     ? `${text.slice(0, PASSAGE_PREVIEW_CHARS - 1).trimEnd()}…`
     : text
+}
+
+/**
+ * A tip's passage as its list row and its receipt show it. The whole text
+ * goes along only where the row's is shortened, so a common tip sends its
+ * words once.
+ */
+export function passageParts(row: TipRow): {
+  passage: string | null
+  passageWhole?: string
+} {
+  const passage = passagePreview(row)
+  const whole = passageOf(row)
+  return whole && whole !== passage
+    ? { passage, passageWhole: whole }
+    : { passage }
+}
+
+// ---------------------------------------------------------------------------
+// Money in and out, besides tips
+
+/** At most this many moves are listed, the newest. */
+export const MONEY_MOVES_LIMIT = 20
+
+/**
+ * One move of a person's own money that is not a tip, from a record of a
+ * transaction the indexer applied. Nothing is listed without one: an event
+ * from before its record existed stays out.
+ */
+export type MoneyMove = {
+  id: string
+  /** `practice`: practice money given to their balance. `earnings`: their
+   * earnings, paid out to their wallet. */
+  kind: 'practice' | 'earnings'
+  /** Exact, in `token`: null for a token contract nobody here knows. */
+  baseUnits: string
+  token: TipTokenCode | null
+  /** The dollars practice money was given as; null for a move that was
+   * never stated in dollars. */
+  cents: number | null
+  /** When its ledger closed; null where the event is not kept any more. */
+  at: number | null
+  txHash: string
+}
+
+/** The moves one table gave, and whether it holds rows older than those read. */
+type MovesRead = { moves: MoneyMove[]; cut: boolean }
+
+const GRANT_EVENTS: ReadonlySet<string> = new Set([
+  'session_granted',
+  'gift_granted',
+])
+
+/** The practice money this person was given in the current chain epoch: a
+ * grant whose own event was applied, whatever its row says of the send. */
+async function practiceMoves(ctx: QueryCtx, me: Caller): Promise<MovesRead> {
+  const grants = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', me.userId))
+    .order('desc')
+    .take(MONEY_MOVES_LIMIT + 1)
+  const moves: MoneyMove[] = []
+  for (const grant of grants) {
+    const { txHash } = grant
+    if (!txHash || BigInt(grant.amount) <= ZERO) continue
+    const events = await ctx.db
+      .query('chainEvents')
+      .withIndex('by_tx', (q) => q.eq('txHash', txHash))
+      .collect()
+    const event = events.find(
+      (each) =>
+        GRANT_EVENTS.has(each.type) &&
+        each.handled === 'done' &&
+        each.chainEpoch === me.chain.chainEpoch
+    )
+    if (!event) continue
+    moves.push({
+      id: grant._id,
+      kind: 'practice',
+      baseUnits: grant.amount,
+      // Practice money is the deployment's own token.
+      token: 'XLM',
+      cents: grant.cents ?? null,
+      at: event.ledgerCloseTime * 1_000,
+      txHash,
+    })
+  }
+  return { moves, cut: grants.length > MONEY_MOVES_LIMIT }
+}
+
+/** The person's withdrawals of earnings in `token` (a token contract), in
+ * the current chain epoch. */
+async function earningsMoves(
+  ctx: QueryCtx,
+  me: Caller,
+  token: string
+): Promise<MovesRead> {
+  const claims = await ctx.db
+    .query('tabClaims')
+    .withIndex('by_user_token', (q) =>
+      q.eq('userId', me.userId).eq('token', token)
+    )
+    .order('desc')
+    .take(MONEY_MOVES_LIMIT + 1)
+  const moves: MoneyMove[] = []
+  for (const claim of claims) {
+    if (claim.chainEpoch !== me.chain.chainEpoch) continue
+    // An event id is unique within its chain epoch only.
+    const events = await ctx.db
+      .query('chainEvents')
+      .withIndex('by_event_id', (q) => q.eq('eventId', claim.eventId))
+      .collect()
+    const event = events.find((each) => each.chainEpoch === claim.chainEpoch)
+    moves.push({
+      id: claim._id,
+      kind: 'earnings',
+      baseUnits: claim.amount,
+      token: tokenCodeOf(claim.network, token, me.chain.tokenContractId),
+      cents: null,
+      at: event ? event.ledgerCloseTime * 1_000 : null,
+      txHash: claim.txHash,
+    })
+  }
+  return { moves, cut: claims.length > MONEY_MOVES_LIMIT }
+}
+
+/**
+ * The person's newest money moves besides tips, and whether older ones are
+ * left out. `collected` are the token contracts the writer withdrew earnings
+ * in (the keys of `authorEarnings.collectedBaseUnits`, which every record of
+ * a withdrawal adds to).
+ */
+export async function moneyMovesOf(
+  ctx: QueryCtx,
+  me: Caller,
+  collected: string[]
+): Promise<{ newest: MoneyMove[]; more: boolean }> {
+  const reads = [await practiceMoves(ctx, me)]
+  for (const token of collected) reads.push(await earningsMoves(ctx, me, token))
+  const all = reads
+    .flatMap(({ moves }) => moves)
+    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+  return {
+    newest: all.slice(0, MONEY_MOVES_LIMIT),
+    more: all.length > MONEY_MOVES_LIMIT || reads.some(({ cut }) => cut),
+  }
 }

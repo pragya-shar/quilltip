@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Button } from '@/system/components/Button'
 import { focusDestination } from '@/system/inputModality'
+import { noteThanksSeen } from '@/components/today/thanksSeen'
 import { noteTipsSeen } from '@/components/today/tipsSeen'
 import { useAccount } from '@/lib/auth/account'
 import type { ThanksView } from '@/lib/payments/thanks'
+import type { ActivityItem } from '@/lib/pocket/types'
 import { warmSheet } from '@/shell/sheets/preload'
 import type { ActivityList } from './activityModel'
 import { PocketActivityRow } from './PocketActivityRow'
@@ -31,12 +33,20 @@ export function PocketActivityList({
 }) {
   const id = `pocket-activity-${list.role}`
   const view = list.view
-  const newest = useRef<HTMLLIElement>(null)
-  useTipsSeen(
-    newest,
-    list.role === 'writer' && view.status === 'ready'
-      ? view.items[0]
-      : undefined
+  // The row that ends what is new here: Today's row and the dock's dot.
+  const last = useRef<HTMLLIElement>(null)
+  const writer = list.role === 'writer'
+  const fresh =
+    view.status !== 'ready'
+      ? undefined
+      : writer
+        ? view.items[0]
+        : newestThanked(view.items, thanks)
+  useSeen(
+    last,
+    fresh,
+    writer ? '.qt-activity__name' : '.qt-activity__detail',
+    writer ? noteTipsSeen : noteThanksSeen
   )
   const loadingMore = view.loadingMore === true
   const [paged, setPaged] = useState(false)
@@ -66,10 +76,10 @@ export function PocketActivityList({
           aria-busy={loadingMore || undefined}
           {...warmSheet(RECEIPT_SHEET)}
         >
-          {view.items.map((item, index) => (
+          {view.items.map((item) => (
             <li
               key={item.id}
-              ref={index === 0 ? newest : undefined}
+              ref={item.id === fresh?.id ? last : undefined}
               data-request={item.requestId ?? undefined}
             >
               <PocketActivityRow
@@ -112,30 +122,43 @@ export function PocketActivityList({
 const SEEN = 0.99
 
 /**
- * Today's row for the tips a writer has not seen is over once the newest one
- * (the list's first) is in view here, not when it only loaded. In view is at
- * least 99% of its first line: a row can be taller than the screen.
+ * What this browser has not shown is over once it is in view here, not when
+ * it only loaded: the writer's new tips with the newest one (the list's
+ * first), a writer's thanks with the tip that has the newest. In view is at
+ * least 99% of one line: a row can be taller than the screen.
  */
-function useTipsSeen(
+function useSeen(
   row: RefObject<HTMLElement | null>,
-  tip: { id: string; at: number } | undefined
+  what: { id: string; at: number } | undefined,
+  line: string,
+  note: (account: string, at: number) => void
 ) {
   const account = useAccount()
-  // By its id too: another tip can come first at the same time, in a new row.
-  const { id, at } = tip ?? {}
+  // By its id too: another one can come first at the same time, in a new row.
+  const { id, at } = what ?? {}
   useEffect(() => {
-    const line = row.current?.querySelector('.qt-activity__name')
-    if (!account || at === undefined || !line) return
+    const shown = row.current?.querySelector(line)
+    if (!account || at === undefined || !shown) return
     const observer = new IntersectionObserver(
       (entries) => {
         // The first entry comes at once, whatever is in view.
         if (!entries.some((entry) => entry.intersectionRatio >= SEEN)) return
         observer.disconnect()
-        noteTipsSeen(account, at)
+        note(account, at)
       },
       { threshold: SEEN }
     )
-    observer.observe(line)
+    observer.observe(shown)
     return () => observer.disconnect()
-  }, [account, id, at, row])
+  }, [account, id, at, row, line, note])
+}
+
+/** The tip whose thanks was said last, of those listed. */
+function newestThanked(items: readonly ActivityItem[], thanks: ThanksView) {
+  let newest: { id: string; at: number } | undefined
+  for (const { id } of items) {
+    const at = thanks.of(id)?.thankedAt
+    if (at && at > (newest?.at ?? 0)) newest = { id, at }
+  }
+  return newest
 }

@@ -119,7 +119,9 @@ export function ResumeRows() {
     reserved?.own &&
     account &&
     tips &&
-    (kept?.account !== account || kept.row.title !== tips.title)
+    (kept?.account !== account ||
+      kept.row.title !== tips.title ||
+      kept.row.passage !== tips.passage)
   )
     setKept({ account, row: tips })
   if (

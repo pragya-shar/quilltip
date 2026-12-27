@@ -9,9 +9,6 @@ import {
   WEB_VITAL_ROUTES,
 } from './webVitals'
 
-export const ANALYTICS_ENABLED =
-  process.env.NEXT_PUBLIC_ANALYTICS_ENABLED === 'true'
-
 /**
  * Single source of truth for PostHog hosting in the EU, its allowlisted
  * ingestion host, and the region wording used on the privacy page.

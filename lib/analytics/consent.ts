@@ -7,6 +7,8 @@ export type AnalyticsConsent = 'granted' | 'denied'
 
 const CONSENT_KEY = 'quilltip.analytics-consent'
 const ID_KEY = 'quilltip.analytics-id'
+// Kept only in a browser where one of our own test accounts signed in.
+const TEST_KEY = 'quilltip.analytics-test-browser'
 export const CONSENT_EVENT = 'quilltip:analytics-consent'
 
 /** Do Not Track or Global Privacy Control count as a refusal. */
@@ -29,6 +31,33 @@ export function browserOptsOut(): boolean {
   )
 }
 
+/**
+ * Our own checks are not readers: a browser driven by automation, and one
+ * where a test account has signed in, count as a refusal.
+ */
+function isOurOwnCheck(): boolean {
+  if (typeof navigator === 'undefined') return false
+  if (navigator.webdriver) return true
+  try {
+    return window.localStorage.getItem(TEST_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** A test account is signed in: this browser is refused from now on, also
+ * after sign-out, and its identifier goes. */
+export function refuseTestBrowser() {
+  try {
+    window.localStorage.setItem(TEST_KEY, '1')
+  } catch {
+    // Storage blocked: no choice or identifier can be stored either.
+  }
+  clearAnalyticsId()
+  disableVitalsForPageLoad()
+  window.dispatchEvent(new CustomEvent(CONSENT_EVENT))
+}
+
 /** Removes any stored analytics identifier from this browser. */
 export function clearAnalyticsId() {
   if (typeof window === 'undefined') return
@@ -40,7 +69,7 @@ export function clearAnalyticsId() {
 }
 
 export function readConsent(): AnalyticsConsent | null {
-  if (browserOptsOut()) {
+  if (browserOptsOut() || isOurOwnCheck()) {
     clearAnalyticsId()
     disableVitalsForPageLoad()
     return 'denied'
@@ -62,7 +91,8 @@ export function readConsent(): AnalyticsConsent | null {
  * current window. Returns false when browser storage blocks saving.
  */
 export function writeConsent(value: AnalyticsConsent): boolean {
-  const effective: AnalyticsConsent = browserOptsOut() ? 'denied' : value
+  const effective: AnalyticsConsent =
+    browserOptsOut() || isOurOwnCheck() ? 'denied' : value
   if (effective === 'denied') disableVitalsForPageLoad()
   let saved = false
   try {
@@ -74,6 +104,30 @@ export function writeConsent(value: AnalyticsConsent): boolean {
   }
   window.dispatchEvent(new CustomEvent(CONSENT_EVENT, { detail: effective }))
   return saved
+}
+
+/**
+ * Calls `listener` whenever the choice may have changed: here, in another tab
+ * of this browser, or while this page was hidden or put aside (a sleeping page
+ * may miss the other tab's message). The listener reads the choice again.
+ */
+export function onConsentChange(listener: () => void): () => void {
+  const onStorage = ({ key }: StorageEvent) => {
+    if (key === null || key === CONSENT_KEY || key === TEST_KEY) listener()
+  }
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') listener()
+  }
+  window.addEventListener(CONSENT_EVENT, listener)
+  window.addEventListener('storage', onStorage)
+  window.addEventListener('pageshow', listener)
+  document.addEventListener('visibilitychange', onVisible)
+  return () => {
+    window.removeEventListener(CONSENT_EVENT, listener)
+    window.removeEventListener('storage', onStorage)
+    window.removeEventListener('pageshow', listener)
+    document.removeEventListener('visibilitychange', onVisible)
+  }
 }
 
 /** Random, per-browser id created only after consent. */

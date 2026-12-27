@@ -5,7 +5,7 @@
  * by their first counted tip.
  */
 import { describe, expect, test } from 'vitest'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import {
   as,
   loopWorld,
@@ -89,6 +89,36 @@ describe('the supporter number', () => {
     const b = await tip(w, { reader: 1 })
     await setStatus(w, b.receiptId, 'SETTLED')
     expect(await numberOf(w, 1, b.requestId)).toEqual({ number: 2 })
+  })
+})
+
+describe('test accounts are no supporters', () => {
+  const mark = (w: LoopWorld, reader: number, isTestAccount: boolean) =>
+    w.t.mutation(internal.testAccounts.setTestAccount, {
+      userId: w.readers[reader]!,
+      isTestAccount,
+    })
+
+  test('a test account’s own receipt has no number, and it moves no reader’s', async () => {
+    const w = await loopWorld(4)
+    const tips: { requestId: string }[] = []
+    for (let reader = 0; reader < 4; reader++)
+      tips.push(await tip(w, { reader }))
+    const numbers = async () => {
+      const all = []
+      for (let reader = 0; reader < 4; reader++)
+        all.push((await numberOf(w, reader, tips[reader]!.requestId))?.number)
+      return all
+    }
+    expect(await numbers()).toEqual([1, 2, 3, 4])
+    const before = await moneyAndCounts(w)
+    await mark(w, 0, true)
+    await mark(w, 2, true)
+    expect(await numbers()).toEqual([undefined, 1, undefined, 2])
+    await mark(w, 0, false)
+    expect(await numbers()).toEqual([1, 2, undefined, 3])
+    // Reading a number, and the mark, change no money and no count.
+    expect(await moneyAndCounts(w)).toEqual(before)
   })
 })
 

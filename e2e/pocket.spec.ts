@@ -7868,6 +7868,34 @@ test.describe('opened at the tips to you', () => {
       await expect(heading(page)).not.toBeFocused()
     })
 
+  test('a line that comes late above the tips does not push the new tip out of view', async ({
+    page,
+  }) => {
+    // Tall enough that the balance fits, so there is nothing to scroll yet.
+    await page.setViewportSize({ width: 390, height: 1100 })
+    await page.goto('/?scenario=ready&role=writer&cents=100&tips')
+    await press(row(page))
+    await expect(heading(page)).toBeFocused()
+    const tip = page.locator('[data-role="writer"] > li').first()
+    await expect(tip).toBeInViewport({ ratio: 1 })
+    const grow = () =>
+      page.evaluate(() => {
+        const line = document.createElement('p')
+        line.style.height = '300px'
+        document.querySelector('.qt-pocket')!.prepend(line)
+      })
+    await grow()
+    await expect(tip).toBeInViewport({ ratio: 1 })
+    // Not once the person has moved: they read what they went to.
+    await page.keyboard.press('Home')
+    await tip
+      .locator('xpath=ancestor::*[contains(@class, "qt-modal__body")]')
+      .evaluate((body) => body.scrollTo(0, 0))
+    await grow()
+    await page.waitForTimeout(300)
+    await expect(tip).not.toBeInViewport()
+  })
+
   test('a balance already open beside Today goes there', async ({ page }) => {
     test.skip(!wide(), 'The panel beside the page')
     await page.goto('/?scenario=ready&tips')
@@ -8551,6 +8579,259 @@ test.describe('review cases', () => {
     const end = list.getByText('That is all of them.')
     await expect(end).toBeVisible()
     await expect(end).toBeFocused()
+  })
+
+  for (const { kind, words, heading, shows } of [
+    {
+      kind: 'tips',
+      words: 'New tips to you',
+      heading: 'Tips to you',
+      shows: 'A reader',
+    },
+    {
+      kind: 'thanks',
+      words: 'A writer thanked you',
+      heading: 'Your tips',
+      shows: 'Wen thanked you',
+    },
+  ])
+    test(`a dot on the balance says that ${kind} wait, moves nothing, opens at them and is over once they were seen`, async ({
+      page,
+    }) => {
+      await page.goto('/?scenario=ready&thanks=said')
+      await drawn(page)
+      const item = balanceItem(page)
+      await expect(item).toHaveAccessibleName(/^Balance, .*Open balance$/)
+      const dot = item.locator('.qt-balance-news')
+      await expect(dot).toHaveCount(0)
+      /** Where every place of the bar or the rail is, not rounded. */
+      const places = () =>
+        page.evaluate(() =>
+          [
+            ...document.querySelectorAll(
+              '.qt-navbar__item, .qt-rail__item, .qt-balance-slot, .qt-balance-icon'
+            ),
+          ].map((el) => {
+            const { x, y, width, height } = el.getBoundingClientRect()
+            return [x, y, width, height]
+          })
+        )
+      await settled(page)
+      const before = await places()
+      // As Today's answers leave it, in this visit.
+      await page.evaluate((kind) => {
+        localStorage.setItem(
+          'quilltip:today-rows:v1',
+          JSON.stringify({ account: 'person1', [kind]: true })
+        )
+        window.dispatchEvent(new Event('storage'))
+      }, kind)
+      await expect(dot).toBeVisible()
+      await expect(item).toHaveAccessibleName(
+        new RegExp(`^Balance, .*\\. ${words}\\. Open balance$`)
+      )
+      expect(await places()).toEqual(before)
+      // Whole, and beside the amount, not on it.
+      const [mark, amount, shell] = await Promise.all([
+        dot.boundingBox(),
+        item.locator('.qt-balance-slot').boundingBox(),
+        item.boundingBox(),
+      ])
+      expect(mark!.width).toBeGreaterThanOrEqual(9)
+      expect(mark!.x + mark!.width).toBeLessThanOrEqual(shell!.x + shell!.width)
+      expect(mark!.y).toBeGreaterThanOrEqual(shell!.y)
+      expect(
+        mark!.y + mark!.height <= amount!.y ||
+          mark!.x + mark!.width <= amount!.x
+      ).toBe(true)
+      await openFromBar(page)
+      const title = pocket(page).getByRole('heading', { name: heading })
+      await expect(title).toBeFocused()
+      await expect(title).toBeInViewport()
+      await expect(
+        pocket(page).getByText(shows, { exact: true }).first()
+      ).toBeInViewport()
+      await expect(dot).toHaveCount(0)
+      expect(
+        await page.evaluate(() =>
+          localStorage.getItem('quilltip:today-rows:v1')
+        )
+      ).toBeNull()
+    })
+
+  test('money in and out besides tips has its own list, exact, with its public record and no second receipt', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&moves=few')
+    const list = page.locator('section.qt-pocket__list', {
+      has: page.getByRole('heading', { name: 'Money in and out' }),
+    })
+    await expect(list.locator('li')).toHaveCount(3)
+    const [paid, given, old] = [0, 1, 2].map((n) => list.locator('li').nth(n))
+    await expect(paid!).toContainText('Earnings withdrawn')
+    await expect(paid!).toContainText('25.2992664 XLM to your wallet')
+    await expect(paid!).toContainText('2 h ago')
+    // Withdrawn in XLM, never stated in dollars: no figure is made up.
+    await expect(paid!.locator('.qt-money__digits')).toHaveCount(0)
+    await expect(given!).toContainText('Practice money')
+    await expect(given!).toContainText('39.27 XLM')
+    await expect(given!.locator('.qt-money__digits')).toHaveText('+$5.00')
+    await expect(old!).toContainText('0.0000001 XLM to your wallet')
+    await expect(old!.locator('.qt-activity__time')).toHaveCount(0)
+    // The tips stay in their own two lists, above.
+    await expect(
+      page.locator('.qt-pocket__activity h3, .qt-pocket__activity h4')
+    ).toHaveText(['Your tips', 'Tips to you', 'Money in and out'])
+    // One control in a line: its record, on another site.
+    await expect(list.getByRole('button')).toHaveCount(0)
+    await expect(
+      list.getByRole('link', {
+        name: 'Public record of practice money, 39.27 XLM',
+      })
+    ).toHaveAttribute(
+      'href',
+      `https://stellar.expert/explorer/testnet/tx/${'2'.padStart(64, '0')}`
+    )
+  })
+
+  test('a person with no money in or out besides tips, and an older server, see no such list', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready')
+    await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
+    await expect(
+      page.getByRole('heading', { name: 'Money in and out' })
+    ).toHaveCount(0)
+  })
+
+  test('the longest money in and out keeps every amount whole, says older ones are left out, and each record takes a finger', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&moves=many')
+    const list = page.locator('[data-role="moves"]')
+    await expect(list.locator('li')).toHaveCount(20)
+    await expect(page.getByText('Older ones are not listed here.')).toHaveCount(
+      1
+    )
+    for (const px of [16, 32]) {
+      await page.evaluate((px) => {
+        document.documentElement.style.fontSize = `${px}px`
+      }, px)
+      const drawnAt = await list.evaluate((ul) => {
+        const wide = document.documentElement
+        return {
+          sideways: wide.scrollWidth - wide.clientWidth,
+          rows: [...ul.querySelectorAll('li')].map((li) => {
+            const link = li.querySelector('a')!.getBoundingClientRect()
+            const row = li.getBoundingClientRect()
+            const text = li.querySelector('.qt-activity__detail')!
+            const words = text.getBoundingClientRect()
+            const end = li
+              .querySelector('.qt-activity__end')!
+              .getBoundingClientRect()
+            return {
+              link: link.height,
+              out: Math.max(0, link.right - row.right, row.left - link.left),
+              cut: text.scrollWidth - text.clientWidth,
+              // Beside each other, or with large text one under the other.
+              over: Math.min(
+                words.right - end.left,
+                words.bottom - end.top,
+                end.bottom - words.top
+              ),
+            }
+          }),
+        }
+      })
+      // Below 0 where a classic scrollbar's room is kept beside the page.
+      expect(drawnAt.sideways).toBeLessThanOrEqual(0)
+      for (const row of drawnAt.rows) {
+        expect(row.link).toBeGreaterThanOrEqual(43.9)
+        expect(row.out).toBeLessThan(1)
+        expect(row.cut).toBeLessThanOrEqual(0)
+        expect(row.over).toBeLessThanOrEqual(0)
+      }
+    }
+  })
+
+  test('money of a kind or in an asset this page does not know is not called something else', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&moves=newer')
+    const list = page.locator('[data-role="moves"]')
+    await expect(list.locator('li')).toHaveCount(2)
+    await expect(list.locator('li').first()).toContainText(
+      'Quilltip does not know this asset.'
+    )
+    await expect(list.locator('li').first()).not.toContainText('XLM')
+    await expect(list.locator('li').last()).toContainText('Practice money')
+  })
+
+  test('a tip to you shows the words it was for, over as many as three lines', async ({
+    page,
+  }) => {
+    const words = 'He counted the coins twice before he let us go across.'
+    await page.goto(`/pocket?scenario=ready&words=${encodeURIComponent(words)}`)
+    const about = page
+      .locator('[data-role="writer"] .qt-activity__about')
+      .first()
+    await expect(about).toHaveText(words)
+    const cut = () =>
+      about.evaluate((el) => ({
+        lines: Math.round(
+          el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)
+        ),
+        left: el.scrollHeight - el.clientHeight,
+      }))
+    const shown = await cut()
+    expect(shown.lines).toBeLessThanOrEqual(3)
+    // All of a sentence this long is there to read, at every width.
+    expect(shown.left).toBeLessThanOrEqual(1)
+    // Never more than three lines, however long: its receipt has all of it.
+    await about.evaluate((el) => {
+      el.textContent = `${el.textContent} `.repeat(12)
+    })
+    const long = await cut()
+    expect(long.lines).toBe(3)
+    expect(long.left).toBeGreaterThan(0)
+    // The tips a person sent keep one line: they know what they tipped.
+    const own = page.locator('[data-role="reader"] .qt-activity__about')
+    expect(
+      await own
+        .first()
+        .evaluate((el) => getComputedStyle(el).whiteSpace === 'nowrap')
+    ).toBe(true)
+  })
+
+  test('a long passage is short in its row, and its receipt quotes all of it, with the thanks in reach', async ({
+    page,
+  }) => {
+    const words = `${'He counted the coins twice before he let us go across. '.repeat(12)}The last words are here.`
+    await page.goto(`/pocket?scenario=ready&words=${encodeURIComponent(words)}`)
+    const row = page.locator('[data-role="writer"] > li').first()
+    await expect(row).not.toContainText('The last words are here.')
+    await press(row.getByRole('button', { name: /open receipt$/ }))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    const quote = receipt.locator('blockquote')
+    await expect(quote).toHaveText(words)
+    for (const px of [16, 32]) {
+      await page.evaluate((px) => {
+        document.documentElement.style.fontSize = `${px}px`
+      }, px)
+      expect(
+        await quote.evaluate((el) => [
+          el.scrollWidth - el.clientWidth,
+          el.scrollHeight - el.clientHeight,
+        ])
+      ).toEqual([0, 0])
+      for (const part of [
+        receipt.locator('dt', { hasText: /^Your share/ }),
+        receipt.getByRole('button', { name: /^Say thanks/ }),
+      ]) {
+        await part.scrollIntoViewIfNeeded()
+        await expect(part).toBeInViewport({ ratio: 1 })
+      }
+    }
   })
 
   test('a sending tip’s receipt states no share or fee yet', async ({

@@ -335,6 +335,24 @@
   .qt-pocket__rows .qt-activity__detail {
     overflow-wrap: anywhere;
   }
+  /* A tip to you shows the words it was for, not only how they begin: up to
+   * three lines here, all of them in its receipt. */
+  .qt-pocket__rows[data-role='writer'] .qt-activity__about {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  /* The public record of money in or out: 44 px to press, in the height of
+   * its line, as "Say thanks" is. */
+  .qt-pocket__record {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: var(--qt-hit);
+    margin-block: calc((1.5rem - var(--qt-hit)) / 2);
+    font-size: var(--qt-text-ui-s);
+  }
   /* "Say thanks" sits on the row's last line, under the time, and takes no
    * height of its own: its 44 px reach into the row's padding and the line
    * above. The place is held before the state is known. */

@@ -90,6 +90,8 @@ const DRAFT: NonNullable<Draft> = {
 export const TIPS_AT = FIXTURE_NOW
 /** When a writer thanked the fixture's reader. */
 export const THANKS_AT = FIXTURE_NOW - 60 * 60 * 1000
+/** The sentence a reader tipped, for `?tips=line`. */
+export const TIPPED_LINE = 'The rye keeps the shape of the wind for an hour.'
 const LATEST: NonNullable<Latest> = {
   articleId: 'latestfixture0001' as Id<'articles'>,
   title: 'What the river kept',
@@ -144,6 +146,8 @@ export function answerRow(
               title: value === 'long' ? WORST.longTitle : 'A field of rye',
               href: value === 'unpublished' ? null : '/reader/a-field-of-rye',
             },
+            // The words the newest tip was for; none: the whole article.
+            passage: value === 'line' ? TIPPED_LINE : null,
           }
     )
   if (row === 'thanks')

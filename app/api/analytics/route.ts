@@ -32,6 +32,8 @@ function requestOptsOut(request: Request): boolean {
  * (and modern browsers also send `Sec-Fetch-Site: same-origin`). Requests
  * missing both headers, carrying a non-same-origin `Sec-Fetch-Site`, or
  * carrying a mismatched/invalid `Origin` are refused with 403.
+ * The address compared is the `Host` the browser asked for: `request.url` may
+ * hold the server's own name instead (`next start` says `localhost`).
  */
 function isCrossSite(request: Request): boolean {
   const fetchSite = request.headers.get('sec-fetch-site')
@@ -45,7 +47,8 @@ function isCrossSite(request: Request): boolean {
       if (originUrl.protocol !== 'https:' && originUrl.protocol !== 'http:') {
         return true
       }
-      return originUrl.host !== new URL(request.url).host
+      const host = request.headers.get('host') ?? new URL(request.url).host
+      return originUrl.host !== host
     } catch {
       return true
     }

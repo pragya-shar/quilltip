@@ -90,6 +90,18 @@ export function rowsMemoryOf(storage: Storage, account: string): RowsMemory {
   return { ...NONE, account }
 }
 
+const listeners = new Set<() => void>()
+
+/** Told when the record changes, here or in another tab. */
+export function onRowsMemory(listener: () => void) {
+  listeners.add(listener)
+  window.addEventListener('storage', listener)
+  return () => {
+    listeners.delete(listener)
+    window.removeEventListener('storage', listener)
+  }
+}
+
 export function writeRowsMemory(storage: Storage, memory: RowsMemory) {
   try {
     if (
@@ -104,6 +116,7 @@ export function writeRowsMemory(storage: Storage, memory: RowsMemory) {
   } catch {
     // Storage blocked: rows still show after navigation; nothing breaks.
   }
+  for (const listener of listeners) listener()
 }
 
 /**

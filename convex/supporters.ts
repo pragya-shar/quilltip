@@ -10,6 +10,10 @@
  * not count now has no number; the reader's receipts that count keep theirs,
  * and a new counted tip brings the same number back.
  *
+ * An account marked as a test account is no supporter, as in the usage
+ * figures (convex/betaMetrics.ts): its receipts have no number, and the
+ * numbers after it leave it out from the moment it is marked.
+ *
  * It names no one and shows no amount: the reader learns only how many
  * readers tipped the article before them.
  */
@@ -21,6 +25,7 @@ import {
   receiptOfRequest,
   receiptReader,
 } from './lib/receiptParties'
+import { loadTestAccountIds } from './lib/testAccounts'
 
 /** At most this many tipper rows of one article are read; past it, null. */
 export const SUPPORTER_SCAN_LIMIT = 2_000
@@ -53,6 +58,9 @@ export const mine = query({
       .unique()
     if (!own || own.liveTips <= 0) return null
 
+    const tests = await loadTestAccountIds(ctx)
+    if (tests.has(userId)) return null
+    const testKeys = new Set([...tests].map((id) => `u:${id}`))
     const rows = await ctx.db
       .query('tipperMemberships')
       .withIndex('by_scope_key', (q) =>
@@ -65,6 +73,7 @@ export const mine = query({
     if (rows.length > SUPPORTER_SCAN_LIMIT) return null
     let before = 0
     for (const each of rows) {
+      if (testKeys.has(each.readerKey)) continue
       if (
         each._creationTime < own._creationTime ||
         (each._creationTime === own._creationTime && each._id < own._id)

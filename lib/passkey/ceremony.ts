@@ -394,21 +394,34 @@ export function createCeremony(
     void prepare().catch(() => deps.onStale?.())
   }
 
-  /** When each held challenge ends by this page's clock. */
-  const endsHere = new WeakMap<Prepared, number>()
+  /**
+   * Two local-clock bounds per held challenge:
+   * - `earliestEnd` (`started + CHALLENGE_LIFE_MS`): conservative earliest time
+   *   the challenge may expire on the server — used to decide freshness,
+   *   usability, renewal scheduling, and lost-answer resend.
+   * - `latestEnd` (arrival `now() + CHALLENGE_LIFE_MS`): conservative latest
+   *   time a lost answer could still reach the server and make an account —
+   *   used for `answerExpiresAt` so slow `begin()` responses never eat into
+   *   `LATE_ANSWER_MARGIN_MS`.
+   */
+  const earliestEnd = new WeakMap<Prepared, number>()
+  const latestEnd = new WeakMap<Prepared, number>()
+  const earliestEndOf = (p: Prepared) => earliestEnd.get(p) ?? p.expiresAt
+  const latestEndOf = (p: Prepared) =>
+    latestEnd.get(p) ?? now() + CHALLENGE_LIFE_MS
 
   /** No renewal needed yet. */
   const fresh = (p: Prepared | null): p is Prepared =>
-    p !== null && p.expiresAt - now() > RENEW_BEFORE_MS
+    p !== null && earliestEndOf(p) - now() > RENEW_BEFORE_MS
   /** Good for a tap now. */
   const usable = (p: Prepared | null): p is Prepared =>
-    p !== null && p.expiresAt - now() > USE_MARGIN_MS
+    p !== null && earliestEndOf(p) - now() > USE_MARGIN_MS
 
   function schedule(p: Prepared) {
     // After a lost answer no challenge is ever used again: no renewals.
     if (disposed || lost) return
     endWait?.()
-    const due = Math.max(now() + 1_000, p.expiresAt - RENEW_BEFORE_MS)
+    const due = Math.max(now() + 1_000, earliestEndOf(p) - RENEW_BEFORE_MS)
     // The old challenge stays held, and usable, until the new one arrives.
     // A hidden page renews nothing: it asks again when it is shown
     // (`startPasskeyLoader`), so screens left open in the background do not
@@ -444,10 +457,13 @@ export function createCeremony(
     if (lost) return Promise.resolve(lostPrepared ?? NO_CHALLENGE)
     if (fresh(held)) return Promise.resolve(held)
     if (fetching) return fetching
+    const started = now()
     fetching = withTimeout(deps.begin(window.location.origin), BEGIN_TIMEOUT_MS)
       .then((p) => {
-        // It was issued before it arrived: it ends at most its life from now.
-        endsHere.set(p, now() + CHALLENGE_LIFE_MS)
+        // Earliest possible expiry (`started + life`) bounds reuse/renewal/resend;
+        // latest possible expiry (`arrived + life`) bounds `answerExpiresAt`.
+        earliestEnd.set(p, started + CHALLENGE_LIFE_MS)
+        latestEnd.set(p, now() + CHALLENGE_LIFE_MS)
         held = p
         schedule(p)
         return p
@@ -475,7 +491,7 @@ export function createCeremony(
         challengeId: a.p.challengeId,
         response: a.response,
         credentialId: a.credentialId,
-        answerExpiresAt: endsHere.get(a.p) ?? now() + CHALLENGE_LIFE_MS,
+        answerExpiresAt: latestEndOf(a.p),
       })
     }
     return deps.signIn('passkey', {
@@ -536,7 +552,7 @@ export function createCeremony(
             if (again && code === 'CHALLENGE_USED') {
               keepLost({
                 credentialId: a.credentialId,
-                answerExpiresAt: endsHere.get(a.p) ?? now() + CHALLENGE_LIFE_MS,
+                answerExpiresAt: latestEndOf(a.p),
                 challengeId: a.p.challengeId,
                 answer: null,
               })
@@ -545,7 +561,7 @@ export function createCeremony(
             if (outcomeUnknown(error)) {
               keepLost({
                 credentialId: a.credentialId,
-                answerExpiresAt: endsHere.get(a.p) ?? now() + CHALLENGE_LIFE_MS,
+                answerExpiresAt: latestEndOf(a.p),
                 challengeId: a.p.challengeId,
                 // Sent once more at most, while its challenge lasts.
                 answer: again ? null : a,
@@ -599,7 +615,7 @@ export function createCeremony(
     }
     if (kind === 'register' && lost) {
       const a = lost.answer
-      if (a && a.p.expiresAt - now() > RESEND_MARGIN_MS) {
+      if (a && earliestEndOf(a.p) - now() > RESEND_MARGIN_MS) {
         lost.answer = null
         return send(a, true)
       }
