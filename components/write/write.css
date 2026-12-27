@@ -860,6 +860,13 @@
   .qt-write-details__title {
     overflow-wrap: anywhere;
   }
+  /* Underlined, so that it does not read as one more row title. */
+  .qt-write-details__copy {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    min-block-size: var(--qt-hit);
+  }
   /* Each reason on its own line, at the title's edge: the notice's glyph
    * leaves no room for markers to hang. */
   .qt-write-publish__reasons {

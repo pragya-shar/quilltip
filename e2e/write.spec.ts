@@ -2889,8 +2889,33 @@ test.describe('publishing', () => {
     await expect(status).toHaveText('Your permanent copy is being stored.')
     await control(`/__permanent-status?id=${article._id}&status=uploaded`)
     await expect(status).toHaveText('Your permanent copy is being stored.')
+    // Quilltip has not read the copy back: the row says what it did, and the
+    // writer can open the copy. Nothing is loaded from Arweave by itself.
+    const asked: string[] = []
+    page.on('request', (r) => {
+      if (new URL(r.url()).hostname.endsWith('arweave.net')) asked.push(r.url())
+    })
+    const link = details.getByRole('link', { name: 'Open the copy on Arweave' })
+    await expect(link).toHaveCount(0)
     await control(`/__permanent-status?id=${article._id}&status=verified`)
-    await expect(status).toHaveText('Your permanent copy is stored.')
+    await expect(status).toHaveText('We sent your permanent copy to Arweave.')
+    await expect(link).toHaveCount(0)
+    const tx = 'aB3_-'.repeat(8) + 'xyz'
+    const copy = (hash: string) =>
+      control(
+        `/__permanent-status?id=${article._id}&status=verified&tx=${tx}&hash=${hash}`
+      )
+    await copy('ab'.repeat(32))
+    await expect(link).toHaveAttribute('href', `https://arweave.net/${tx}`)
+    await expect(link).toHaveAttribute('target', '_blank')
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    await expect(status).toHaveText('We sent your permanent copy to Arweave.')
+    await copy('cd'.repeat(32))
+    await expect(status).toHaveText(
+      'We sent your permanent copy to Arweave. It may differ from your article as it is now.'
+    )
+    await expect(link).toBeVisible()
+    expect(asked).toEqual([])
     await expect(
       details.getByRole('link', { name: 'Read more' })
     ).toHaveAttribute('href', /\/kim\//)
