@@ -38,6 +38,7 @@ import {
   type ExpectedCall,
 } from '@/lib/passkey/entryCheck'
 import type { LedgerReading } from '@/lib/passkey/ledgerClock'
+import { startPromptSeen } from '@/lib/passkey/promptSeen'
 import type {
   PreparedBalanceCall,
   SignedBalanceCall,
@@ -213,6 +214,17 @@ function approve(
     refused('ENTRY_SHAPE')
   }
   const credentials = o.credentials ?? navigator.credentials
+  if (typeof credentials?.get !== 'function') {
+    if (o.signal?.aborted) refused('PASSKEY_FAILED')
+    const seen = startPromptSeen()
+    const onAbort = () => seen.end()
+    o.signal?.addEventListener('abort', onAbort, { once: true })
+    return seen.wait().then(() => {
+      o.signal?.removeEventListener('abort', onAbort)
+      seen.end()
+      refused('PASSKEY_FAILED')
+    })
+  }
   // The system sheet opens here, inside the tap.
   const asked = credentials.get({
     publicKey: {
@@ -225,8 +237,16 @@ function approve(
     },
     ...(o.signal ? { signal: o.signal } : {}),
   })
+  const seen = startPromptSeen()
+  const onAbort = () => seen.end()
+  o.signal?.addEventListener('abort', onAbort, { once: true })
+  const stopSeen = () => {
+    o.signal?.removeEventListener('abort', onAbort)
+    seen.end()
+  }
   return asked.then(
     (result) => {
+      stopSeen()
       const assertion = result as PublicKeyCredential | null
       const r = assertion?.response as
         | AuthenticatorAssertionResponse
@@ -259,12 +279,17 @@ function approve(
       }
     },
     (error: unknown) => {
-      const name = (error as { name?: string } | null)?.name
-      if (name === 'NotAllowedError' || name === 'AbortError') {
-        refused('PASSKEY_CANCELLED')
+      const fail = (): never => {
+        stopSeen()
+        const name = (error as { name?: string } | null)?.name
+        if (name === 'NotAllowedError' || name === 'AbortError') {
+          refused('PASSKEY_CANCELLED')
+        }
+        if (error instanceof PasskeyApprovalRefused) throw error
+        refused('PASSKEY_FAILED')
       }
-      if (error instanceof PasskeyApprovalRefused) throw error
-      refused('PASSKEY_FAILED')
+      if (o.signal?.aborted) fail()
+      return seen.wait().then(fail)
     }
   )
 }

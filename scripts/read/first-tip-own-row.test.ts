@@ -276,6 +276,42 @@ describe('a first tip whose row the server made with the gift', () => {
     expect(text()).not.toContain(FIRST_TIP_NOT_SENT)
   })
 
+  it('between the hand-over and "Sending": the button never reads as an earlier tip', async () => {
+    // A request of its own: this page counts as its user from here on.
+    const requestId = 'the-handed-press'
+    await read(open(requestId))
+    const drawn: string[] = []
+    const watch = new MutationObserver(() => drawn.push(text()))
+    watch.observe(host, {
+      childList: true,
+      characterData: true,
+      attributes: true,
+      subtree: true,
+    })
+    await write({
+      ...READY,
+      first: { ...(READY.first as object), requestId } as never,
+    })
+    expect(backend.sends).toHaveLength(1)
+    expect(firstTip.get().phase).toBe('handed')
+    // The controller has the request and says so one task later.
+    expect(backend.phase).toEqual({ phase: 'idle' })
+    await draw()
+    drawn.push(text())
+    backend.phase = {
+      phase: 'sending',
+      requestId,
+      amount: { cents: 100, display: '$1.00', short: '$1' },
+    }
+    await draw()
+    drawn.push(text())
+    watch.disconnect()
+    expect(drawn.filter((words) => /earlier tip|Checking/.test(words))).toEqual(
+      []
+    )
+    expect(text()).toContain('Sending $1')
+  })
+
   it("the gift's reply before the row: the same", async () => {
     await write(READY)
     await read(open('this-press'))

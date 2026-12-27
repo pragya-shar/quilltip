@@ -11,6 +11,7 @@ import {
   type PasskeyStage,
 } from '@/lib/drafts/passkeyTips'
 import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
+import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import {
   useTurnOnTips,
   useWriterPasskeyAvailability,
@@ -121,6 +122,8 @@ export function PasskeyTips({
     cancelled,
     unanswered,
   })
+  // A second tap never presses what the answer put in the first one's place.
+  const settle = useSettlingPresses<HTMLDivElement>(tips.state)
   if (!view || view.words === null) return null
   const foot = passkeyTipsFoot(view)
 
@@ -151,7 +154,7 @@ export function PasskeyTips({
 
   return (
     <>
-      <div className="qt-write-publish__rows">
+      <div ref={settle} className="qt-write-publish__rows">
         <div className="qt-write-publish__row" aria-live="polite">
           <span className="qt-write-publish__row-title">Tips</span>
           <span className="qt-write-publish__row-text">{view.words}</span>

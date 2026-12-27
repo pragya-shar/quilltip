@@ -5283,6 +5283,82 @@ test.describe('a newcomer publishes with one press', () => {
     ).toBeVisible()
   })
 
+  for (const gap of [120, 300] as const)
+    test(`a double tap (${gap} ms) on Create a passkey and publish after a refusal never presses I have an account`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.addInitScript(passkeysOffered)
+      await page.addInitScript(() => {
+        const no = () =>
+          Promise.reject(new DOMException('refused', 'NotAllowedError'))
+        Object.defineProperty(navigator, 'credentials', {
+          configurable: true,
+          value: { create: no, get: no },
+        })
+      })
+      await page.route('**/api/passkey/registration', (route) =>
+        route.fulfill({
+          json: {
+            ok: true,
+            begun: {
+              challengeId: `c-${Date.now()}`,
+              expiresAt: Date.now() + 300_000,
+              options: {
+                challenge: 'AAAA',
+                rp: { name: 'Quilltip' },
+                user: { id: 'AAAA', name: 'reader', displayName: 'reader' },
+                pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+              },
+            },
+          },
+        })
+      )
+      await control('/__passkey?registration=1')
+      await page
+        .context()
+        .addCookies([{ name: 'qt_passkey_tips', value: 'on', url: BASE }])
+      const sheet = await signedOutSheet(page)
+      await sheet.getByLabel('Name').fill('Noor Haddad')
+      await expect(sheet.getByText('That link is free.')).toBeVisible()
+      const button = sheet.getByRole('button', {
+        name: 'Create a passkey and publish',
+        exact: true,
+      })
+      await expect(button).not.toHaveAttribute('aria-disabled', 'true')
+      await expect(button).not.toHaveAttribute('data-loading')
+      const tapAt = async (x: number, y: number) => {
+        if (info.project.use.hasTouch) await page.touchscreen.tap(x, y)
+        else await page.mouse.click(x, y)
+      }
+      // First try shows the cancelled note above the button.
+      await settle(page)
+      await button.scrollIntoViewIfNeeded()
+      const first = await centre(button)
+      await tapAt(first.x, first.y)
+      const note = sheet.getByText(
+        'No account was made. Nothing was published. Your draft is still here.'
+      )
+      await expect(note).toBeVisible()
+      await expect(button).not.toHaveAttribute('data-loading')
+      await settle(page)
+      // On the second try the note leaves during the 500 ms press and "I have
+      // an account" moves up under the finger; the guard holds the second tap.
+      await button.scrollIntoViewIfNeeded()
+      const at = await centre(button)
+      await countPresses(page)
+      await tapAt(at.x, at.y)
+      await page.waitForTimeout(gap)
+      await tapAt(at.x, at.y)
+      await expect(note).toBeVisible()
+      await expect(button).not.toHaveAttribute('data-loading')
+      expect(await presses(page)).toBe(1)
+      await expect(sheet).toBeVisible()
+      await expect(
+        page.getByRole('button', { name: 'Create an account' })
+      ).toHaveCount(0)
+    })
+
   test('in a browser that cannot make passkeys, the sheet is the email one, also with the switch open', async ({
     page,
   }) => {
@@ -5719,6 +5795,63 @@ test.describe('a passkey writer turns tips on', () => {
     ).toBeVisible()
     await expect(unused).toHaveCount(0)
   })
+
+  for (const gap of [120, 300] as const)
+    test(`a double tap (${gap} ms) on Approve with passkey after a refusal never presses Go to your article`, async ({
+      context,
+      page,
+    }, info) => {
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.addInitScript(() => {
+        const set = () => {
+          document.documentElement.style.fontSize = '200%'
+        }
+        if (document.documentElement) set()
+        addEventListener('DOMContentLoaded', set)
+      })
+      const sheet = await publishWithPasskey(context, page, 'ready')
+      await page.evaluate(() => {
+        const w = window as unknown as { __setTurnOnTips: (s: string) => void }
+        const set = w.__setTurnOnTips
+        // Mirror approvePasskeyRequest's 500 ms hold on an instant refusal.
+        w.__setTurnOnTips = (s) => {
+          set(s)
+          if (s === 'approving') setTimeout(() => set('ready'), 500)
+        }
+        set('ready')
+      })
+      const button = sheet.getByRole('button', {
+        name: 'Approve with passkey',
+        exact: true,
+      })
+      await expect(button).toBeVisible()
+      const tapAt = async (x: number, y: number) => {
+        if (info.project.use.hasTouch) await page.touchscreen.tap(x, y)
+        else await page.mouse.click(x, y)
+      }
+      // First try puts the longer unused line above the button.
+      await settle(page)
+      await button.scrollIntoViewIfNeeded()
+      const first = await centre(button)
+      await tapAt(first.x, first.y)
+      const unused = sheet.getByText(/The passkey was not used/)
+      await expect(unused).toBeVisible()
+      await expect(button).toBeVisible()
+      await settle(page)
+      // On the second try the row shortens for 500 ms and "Go to your article"
+      // moves up under the finger; the guard holds the second tap.
+      await button.scrollIntoViewIfNeeded()
+      const at = await centre(button)
+      await countPresses(page)
+      await tapAt(at.x, at.y)
+      await page.waitForTimeout(gap)
+      await tapAt(at.x, at.y)
+      await expect(unused).toBeVisible()
+      await expect(button).toBeVisible()
+      expect(await presses(page)).toBe(1)
+      await expect(page).toHaveURL(/\/write\//)
+      await expect(sheet).toBeVisible()
+    })
 
   test('no connection while the approval is being sent: never said to be sent; the block goes on when it is back', async ({
     context,

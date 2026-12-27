@@ -256,6 +256,67 @@ function countChallengeRequests(page: Page): () => number {
   return () => count
 }
 
+/**
+ * Counts every `navigator.credentials.create` call in the page (one call is
+ * one system passkey sheet). Patches `CredentialsContainer.prototype` rather
+ * than an unreferenced `navigator.credentials` wrapper, because on macOS
+ * WebKit JSC GC can collect an unreferenced wrapper during page load and
+ * allocate a fresh one falling back to the native prototype.
+ */
+async function countPasskeyCreates(page: Page) {
+  await page.addInitScript(() => {
+    const box = window as { passkeyCreates?: number }
+    box.passkeyCreates = 0
+    const existing = navigator.credentials
+    if (!existing?.create) return
+    const real = existing.create
+    const wrapped = function (
+      this: CredentialsContainer,
+      options?: CredentialCreationOptions
+    ) {
+      box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
+      return real.call(this, options)
+    }
+    const proto = Object.getPrototypeOf(existing)
+    if (proto && proto !== Object.prototype) {
+      try {
+        // Playwright's context.credentials.install() defines an own `create`
+        // on the wrapper; remove it so calls reach the prototype wrapper
+        // (which still delegates to `real`).
+        if (Object.prototype.hasOwnProperty.call(existing, 'create')) {
+          delete (existing as { create?: unknown }).create
+        }
+        Object.defineProperty(proto, 'create', {
+          configurable: true,
+          writable: true,
+          value: wrapped,
+        })
+        return
+      } catch {
+        // Fall through to defining on the instance directly.
+      }
+    }
+    Object.defineProperty(existing, 'create', {
+      configurable: true,
+      writable: true,
+      value: wrapped,
+    })
+  })
+  const count = () =>
+    page.evaluate(
+      () => (window as { passkeyCreates?: number }).passkeyCreates ?? -1
+    )
+  /** Control: a direct call must raise the count, proving the counter stayed live. */
+  const assertCounterLive = async (before: number) => {
+    await page.evaluate(() => navigator.credentials.create({}).catch(() => {}))
+    expect(
+      await count(),
+      'control call reached the credentials.create counter'
+    ).toBe(before + 1)
+  }
+  return { count, assertCounterLive }
+}
+
 const NO_WEBAUTHN =
   "Playwright's WebKit on Linux has no WebAuthn; CI runs this in WebKit on macOS"
 
@@ -353,6 +414,244 @@ test.describe('passkey account', () => {
     await expect(page.locator('.qt-signin__notice')).toHaveCount(0)
     // The email form is still there, untouched.
     await expect(page.getByLabel('Email')).toBeVisible()
+  })
+
+  async function stubInstantRefusal(
+    page: Page,
+    errorName: string,
+    delayMs = 0
+  ) {
+    // Runs in both Chromium and WebKit (including Linux WebKit) by stubbing
+    // WebAuthn with a rejection so the real /signin button, loader, flow,
+    // and ceremony execute end to end.
+    await page.addInitScript(
+      ({ name, delay }: { name: string; delay: number }) => {
+        if (typeof window.PublicKeyCredential !== 'function') {
+          Object.defineProperty(window, 'PublicKeyCredential', {
+            configurable: true,
+            writable: true,
+            value: function PublicKeyCredential() {},
+          })
+        }
+        const refuse = () =>
+          delay > 0
+            ? new Promise((_, reject) =>
+                setTimeout(
+                  () => reject(new DOMException('refused', name)),
+                  delay
+                )
+              )
+            : Promise.reject(new DOMException('refused', name))
+        const get = () => {
+          const w = window as unknown as { __passkeyGetCalls?: number }
+          w.__passkeyGetCalls = (w.__passkeyGetCalls ?? 0) + 1
+          return refuse()
+        }
+        const create = () => refuse()
+        const existing = navigator.credentials
+        const proto = existing ? Object.getPrototypeOf(existing) : null
+        // Patch CredentialsContainer.prototype rather than the wrapper
+        // instance: on macOS WebKit, JSC GC can collect an unreferenced
+        // navigator.credentials wrapper during page load and allocate a fresh
+        // wrapper that falls back to the native prototype methods.
+        if (proto && proto !== Object.prototype) {
+          try {
+            if (Object.prototype.hasOwnProperty.call(existing, 'get')) {
+              delete (existing as { get?: unknown }).get
+            }
+            if (Object.prototype.hasOwnProperty.call(existing, 'create')) {
+              delete (existing as { create?: unknown }).create
+            }
+            Object.defineProperty(proto, 'get', {
+              configurable: true,
+              writable: true,
+              value: get,
+            })
+            Object.defineProperty(proto, 'create', {
+              configurable: true,
+              writable: true,
+              value: create,
+            })
+            return
+          } catch {
+            // Fall through to defining navigator.credentials directly.
+          }
+        }
+        Object.defineProperty(navigator, 'credentials', {
+          configurable: true,
+          value: { get, create },
+        })
+      },
+      { name: errorName, delay: delayMs }
+    )
+  }
+
+  test('instant browser refusal on /signin holds the passkey button busy for PROMPT_SEEN_MS and shows the line under it without moving focus', async ({
+    page,
+  }) => {
+    const unusedLine =
+      'No passkey was used, so you are not signed in. Tap to try again, or use your email.'
+    await stubInstantRefusal(page, 'NotAllowedError')
+    const signIn = await openSignIn(page, 'sign-in')
+    await signIn.focus()
+    await expect(signIn).toBeFocused()
+    await page.evaluate(() => {
+      const trace: { t: number; busy: boolean }[] = []
+      const states: string[] = []
+      Object.assign(window, { __pressTrace: trace, __pressStates: states })
+      const look = () => {
+        const button = Array.from(document.querySelectorAll('button')).find(
+          (el) => el.textContent?.includes('Sign in with a passkey')
+        )
+        const busy = button?.getAttribute('aria-busy') === 'true'
+        const label = busy ? 'busy' : 'idle'
+        if (states.at(-1) !== label) states.push(label)
+        trace.push({ t: performance.now(), busy })
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await signIn.press('Enter')
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { __pressStates: string[] }).__pressStates
+        )
+      )
+      .toEqual(['idle', 'busy', 'idle'])
+    const metrics = await page.evaluate(() => {
+      const w = window as unknown as {
+        __passkeyGetCalls?: number
+        __pressTrace: { t: number; busy: boolean }[]
+      }
+      const busyStart = w.__pressTrace.find((s) => s.busy)?.t ?? 0
+      const idleAfter =
+        w.__pressTrace.find((s) => !s.busy && s.t > busyStart)?.t ?? 0
+      return {
+        calls: w.__passkeyGetCalls ?? 0,
+        busyMs: idleAfter - busyStart,
+      }
+    })
+    expect(metrics.calls).toBe(1)
+    expect(metrics.busyMs).toBeGreaterThanOrEqual(400)
+    await expect(page).toHaveURL(/\/signin/)
+    await expect(page.locator('.qt-signin__notice')).toHaveCount(0)
+    await expect(page.locator('#signin-passkey-note')).toHaveText(unusedLine)
+    await expect(signIn).toBeFocused()
+    await expect(page.getByLabel('Email')).toBeVisible()
+
+    // Second press clears the line under the button while busy, then restores it.
+    await page.evaluate(() => {
+      const states: string[] = []
+      Object.assign(window, { __unusedStates: states })
+      const look = () => {
+        const button = Array.from(document.querySelectorAll('button')).find(
+          (el) => el.textContent?.includes('Sign in with a passkey')
+        )
+        const busy = button?.getAttribute('aria-busy') === 'true'
+        const hasNote = document.querySelector('#signin-passkey-note') !== null
+        const state = `${busy ? 'busy' : 'idle'}:${hasNote ? 'note' : 'clear'}`
+        if (states.at(-1) !== state) states.push(state)
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await signIn.press('Enter')
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __unusedStates: string[] }).__unusedStates
+        )
+      )
+      .toEqual(['idle:note', 'busy:clear', 'idle:note'])
+    await expect(signIn).toBeFocused()
+
+    // Following "or use your email": typing keeps the line so fields do not
+    // move under the finger; submitting clears it and leaves only the form's
+    // message on a wrong password.
+    await page.getByLabel('Email').fill('nobody-passkey-note@example.test')
+    await page.getByLabel('Password', { exact: true }).fill('WrongPass1!')
+    await expect(page.locator('#signin-passkey-note')).toHaveText(unusedLine)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
+    await expect(
+      page.getByText(/Check your email and password\./)
+    ).toBeVisible()
+    await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
+  })
+
+  test('a real passkey prompt closed by the reader on /signin stays silent under the button', async ({
+    page,
+  }) => {
+    // 250 ms exceeds INSTANT_REFUSAL_MS: models a person seeing and dismissing
+    // a real system sheet, which must stay silent.
+    await stubInstantRefusal(page, 'NotAllowedError', 250)
+    const signIn = await openSignIn(page, 'sign-in')
+    await signIn.click()
+    await expect(signIn).toHaveAttribute('aria-busy', 'true')
+    await expect(signIn).not.toHaveAttribute('aria-busy')
+    await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
+    await expect(page.locator('.qt-signin__notice')).toHaveCount(0)
+  })
+
+  test('instant NotSupportedError on /signin clears and restores the notice around a PROMPT_SEEN_MS press', async ({
+    page,
+  }) => {
+    await stubInstantRefusal(page, 'NotSupportedError')
+    const signIn = await openSignIn(page, 'sign-in')
+    await signIn.click()
+    await expect(page.locator('.qt-signin__notice')).toContainText(
+      /cannot use passkeys/i
+    )
+    await expect(signIn).not.toHaveAttribute('aria-busy')
+
+    // Second press while the notice is already on screen: the notice clears
+    // while the button is drawn busy for PROMPT_SEEN_MS, then returns.
+    await page.evaluate(() => {
+      const trace: { t: number; state: string }[] = []
+      const states: string[] = []
+      Object.assign(window, { __pressTrace2: trace, __pressStates2: states })
+      const look = () => {
+        const button = Array.from(document.querySelectorAll('button')).find(
+          (el) => el.textContent?.includes('Sign in with a passkey')
+        )
+        const busy = button?.getAttribute('aria-busy') === 'true'
+        const hasNotice = document.querySelector('.qt-signin__notice') !== null
+        const state = `${busy ? 'busy' : 'idle'}:${hasNotice ? 'notice' : 'clear'}`
+        if (states.at(-1) !== state) states.push(state)
+        trace.push({ t: performance.now(), state })
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await signIn.click()
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __pressStates2: string[] }).__pressStates2
+        )
+      )
+      .toEqual(['idle:notice', 'busy:clear', 'idle:notice'])
+    const metrics = await page.evaluate(() => {
+      const w = window as unknown as {
+        __passkeyGetCalls?: number
+        __pressTrace2: { t: number; state: string }[]
+      }
+      const busyStart =
+        w.__pressTrace2.find((s) => s.state === 'busy:clear')?.t ?? 0
+      const idleAfter =
+        w.__pressTrace2.find(
+          (s) => s.state === 'idle:notice' && s.t > busyStart
+        )?.t ?? 0
+      return {
+        calls: w.__passkeyGetCalls ?? 0,
+        busyMs: idleAfter - busyStart,
+      }
+    })
+    expect(metrics.calls).toBe(2)
+    expect(metrics.busyMs).toBeGreaterThanOrEqual(400)
   })
 
   test('the passkey button and the email fields fit a phone', async ({
@@ -790,24 +1089,7 @@ test.describe('a page another tab signed out, its reload refused', () => {
         begins += 1
     })
     // Every call that would open the system sheet, counted in the page.
-    await page.addInitScript(() => {
-      const box = window as { passkeyCreates?: number }
-      box.passkeyCreates = 0
-      const credentials = navigator.credentials
-      if (!credentials?.create) return
-      const create = credentials.create.bind(credentials)
-      Object.defineProperty(credentials, 'create', {
-        configurable: true,
-        value: (options?: CredentialCreationOptions) => {
-          box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
-          return create(options)
-        },
-      })
-    })
-    const creates = () =>
-      page.evaluate(
-        () => (window as { passkeyCreates?: number }).passkeyCreates ?? -1
-      )
+    const creates = await countPasskeyCreates(page)
     const account = await newPasswordAccount()
     await page.goto(onLocalhost('/signin?returnTo=%2Fwrite'))
     await page.getByLabel('Email').fill(account.email)
@@ -888,8 +1170,9 @@ test.describe('a page another tab signed out, its reload refused', () => {
 
     await expect(note).toBeVisible()
     expect(begins, 'no passkey challenge was asked for').toBe(0)
-    expect(await creates(), 'no system sheet was asked for').toBe(0)
+    expect(await creates.count(), 'no system sheet was asked for').toBe(0)
     expect(await auth.credentialIds(), 'no passkey was made').toHaveLength(0)
+    await creates.assertCounterLive(0)
     expect(count('write:publish')).toBe(0)
     expect(
       await page.evaluate(() => (window as { sameLoad?: boolean }).sameLoad)
@@ -934,20 +1217,7 @@ test.describe('a live session another tab stored, before this page confirms it',
       test.setTimeout(90_000)
       const auth = await authenticatorFor(browserName, context, page)
       // Every call that would open the system sheet, counted in the page.
-      await page.addInitScript(() => {
-        const box = window as { passkeyCreates?: number }
-        box.passkeyCreates = 0
-        const credentials = navigator.credentials
-        if (!credentials?.create) return
-        const create = credentials.create.bind(credentials)
-        Object.defineProperty(credentials, 'create', {
-          configurable: true,
-          value: (options?: CredentialCreationOptions) => {
-            box.passkeyCreates = (box.passkeyCreates ?? 0) + 1
-            return create(options)
-          },
-        })
-      })
+      const creates = await countPasskeyCreates(page)
       let hold = false
       if (kind === 'slow server')
         // The server's answers reach the page 1.5 s late from here on: the
@@ -1000,12 +1270,9 @@ test.describe('a live session another tab stored, before this page confirms it',
           sheet.getByText('You are already signed in. Nothing was published.')
         ).toBeVisible()
       await page.waitForTimeout(3_000)
-      expect(
-        await page.evaluate(
-          () => (window as { passkeyCreates?: number }).passkeyCreates
-        )
-      ).toBe(0)
+      expect(await creates.count(), 'no system sheet was asked for').toBe(0)
       expect(await auth.credentialIds()).toHaveLength(0)
+      await creates.assertCounterLive(0)
       // The live session is still the one stored.
       const stored = await tokenOf(page)
       expect(await userIdWith(stored)).toBe(await userIdWith(live.token))

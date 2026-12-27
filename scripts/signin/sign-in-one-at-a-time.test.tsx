@@ -21,7 +21,7 @@ const auth = vi.hoisted(() => ({
 }))
 const passkey = vi.hoisted(() => ({
   runs: 0,
-  release: null as null | ((ok?: boolean) => void),
+  release: null as null | ((ok?: boolean, instant?: boolean) => void),
 }))
 
 vi.mock('@/components/signin/signin.css', () => ({}))
@@ -86,12 +86,16 @@ vi.mock('@/hooks/auth/usePasskeyAuth', async () => {
           passkey.runs += 1
           setPending(true)
           return new Promise((resolve) => {
-            passkey.release = (ok = false) => {
+            passkey.release = (ok = false, instant = false) => {
               setPending(false)
               resolve(
                 ok
                   ? { ok: true }
-                  : { ok: false, failure: { kind: 'cancelled' } }
+                  : {
+                      ok: false,
+                      failure: { kind: 'cancelled' },
+                      ...(instant ? { instant: true } : null),
+                    }
               )
             }
           })
@@ -441,4 +445,87 @@ it('this tab’s own successful storage write does not show the other-tab warnin
     localStorage.removeItem(key)
     vi.unstubAllEnvs()
   }
+})
+
+describe('instant passkey refusal line clears on email submit', () => {
+  const UNUSED_LINE =
+    'No passkey was used, so you are not signed in. Tap to try again, or use your email.'
+
+  async function triggerInstantRefusal() {
+    draw('sign-in')
+    await click(button('Sign in with a passkey'))
+    await act(async () => passkey.release!(false, true))
+    expect(host.querySelector('#signin-passkey-note')?.textContent).toBe(
+      UNUSED_LINE
+    )
+  }
+
+  it('stays during typing/focus, then clears on submit and leaves only the wrong-password notice', async () => {
+    await triggerInstantRefusal()
+
+    // Focus and typing must not clear the line (otherwise the fields below jump
+    // up under the reader's finger).
+    const email = host.querySelector('input[name="email"]') as HTMLInputElement
+    const password = host.querySelector(
+      'input[name="password"]'
+    ) as HTMLInputElement
+    await act(async () => {
+      email.focus()
+      email.value = 'reader@example.com'
+      email.dispatchEvent(new Event('input', { bubbles: true }))
+      password.focus()
+      password.value = 'Wrong1password'
+      password.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.querySelector('#signin-passkey-note')?.textContent).toBe(
+      UNUSED_LINE
+    )
+
+    // Submitting clears the line right away while "Signing in…" runs.
+    await act(async () => {
+      host
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(host.textContent).toContain('Signing in…')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+
+    // After the wrong-password failure returns, only the form's notice is shown.
+    await act(async () => auth.release!(false))
+    expect(host.querySelector('.qt-signin__notice')?.textContent).toContain('x')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+  })
+
+  it('clears while "Signing in…" runs for a right password', async () => {
+    await triggerInstantRefusal()
+
+    await fillAndSend()
+    expect(host.textContent).toContain('Signing in…')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+
+    await act(async () => auth.release!(true))
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+  })
+
+  it('clears when an email submit fails client validation, without hiding a later refusal', async () => {
+    await triggerInstantRefusal()
+
+    // Submit empty fields: blocked stays false, field errors appear, and the
+    // passkey line clears so two messages never stand together.
+    await act(async () => {
+      host
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(auth.submits).toEqual([])
+    expect(host.textContent).toContain('Enter your email.')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+
+    // A later instant passkey refusal still shows its line.
+    await click(button('Sign in with a passkey'))
+    await act(async () => passkey.release!(false, true))
+    expect(host.querySelector('#signin-passkey-note')?.textContent).toBe(
+      UNUSED_LINE
+    )
+  })
 })

@@ -36,6 +36,7 @@ const {
   USE_MARGIN_MS,
   RESEND_MARGIN_MS,
 } = await import('../../lib/passkey/ceremony')
+const { PROMPT_SEEN_MS } = await import('../../lib/passkey/promptWait')
 
 let now = 1_000_000
 let issued = 0
@@ -930,10 +931,17 @@ describe('adding a passkey (the add kind)', () => {
       [raw('AbortError'), { kind: 'refused', code: 'PASSKEY_FAILED' }],
       [raw('NotSupportedError'), { kind: 'refused', code: 'PASSKEY_FAILED' }],
     ]
-    for (const [error, failure] of cases) {
-      await c.prepare()
-      startRegistration.mockRejectedValueOnce(error)
-      expect(await c.run()).toEqual({ ok: false, failure })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (const [error, failure] of cases) {
+        await c.prepare()
+        startRegistration.mockRejectedValueOnce(error)
+        const ran = c.run()
+        await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+        expect(await ran).toEqual({ ok: false, failure })
+      }
+    } finally {
+      vi.useRealTimers()
     }
     expect(finish).not.toHaveBeenCalled()
     c.dispose()
@@ -1541,11 +1549,13 @@ describe('the lost passkey across a reload', () => {
       startAuthentication.mockRejectedValueOnce(
         Object.assign(new Error('closed'), { name: 'NotAllowedError' })
       )
-      expect((await c.run())?.ok).toBe(false)
+      const ran = c.run()
       await pass(0)
+      await pass(PROMPT_SEEN_MS)
+      expect((await ran)?.ok).toBe(false)
       expect(begin).toHaveBeenCalledTimes(2)
       expect(vi.getTimerCount()).toBe(1)
-      await pass(DUE - 1)
+      await pass(DUE - PROMPT_SEEN_MS - 1)
       expect(begin).toHaveBeenCalledTimes(2)
       await pass(1)
       expect(begin).toHaveBeenCalledTimes(3)
