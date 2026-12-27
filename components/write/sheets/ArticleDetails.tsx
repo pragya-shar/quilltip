@@ -61,7 +61,11 @@ export default function ArticleDetails({
             : null}
         </p>
         {copy ? (
-          <TextLink href={copy.href} variant="standalone" external>
+          <TextLink
+            href={copy.href}
+            external
+            className="qt-write-details__copy"
+          >
             Open the copy on Arweave
           </TextLink>
         ) : null}
