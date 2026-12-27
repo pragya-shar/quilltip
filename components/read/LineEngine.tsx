@@ -52,8 +52,19 @@ import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
-import { readerReadOn } from './readingInput'
+import {
+  landedAt,
+  leftAtTop,
+  markLanded,
+  markPut,
+  markReader,
+  movedFromPut,
+  placeSinceLanding,
+  staysPut,
+} from './landedBefore'
+import { readerMoved, readerReadOn } from './readingInput'
 import { SHARED_LINE_ATTR } from '@/lib/share/sharedLinePlace'
+import { takeHeaderRoom } from '@/shell/headerRoom'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
 
@@ -84,8 +95,8 @@ export type LineEngineApi = {
   holdBand(span: PaintedSpan, options?: { ms?: number }): BandHold | null
 }
 
-/** The space kept between a line and the top of the tip bar. */
-const ABOVE_BAR_PX = 8
+/** The space kept between a line and the tip bar, or the header. */
+const BESIDE_PX = 8
 
 const body = () => document.getElementById(READ_BODY_ID)
 
@@ -96,9 +107,38 @@ const body = () => document.getElementById(READ_BODY_ID)
  */
 function anchorTop(block: Element): number {
   const margin = parseFloat(getComputedStyle(block).scrollMarginTop) || 0
-  const padding =
-    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
-  return margin + padding
+  return margin + scrollPadding()
+}
+
+const scrollPadding = () =>
+  parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+
+/** With no header above: at the page's scroll padding, or as much nearer to
+ * the top of the screen as the whole line needs. */
+function topAlone(tall: number, bottom: number): number {
+  const padding = scrollPadding()
+  return tall <= bottom ? Math.min(padding, bottom - tall) : padding
+}
+
+/**
+ * Where a line `tall` px high may begin, over `bottom`: below the page's
+ * scroll padding, and never above the foot of the header while that shows.
+ * (WebKit can keep the padding it worked out for the usual text size when
+ * the text is larger, and the header would cover the line's first row.) A
+ * line with no room there begins close under the header; with none there
+ * either, the header leaves, where that makes the room.
+ */
+function clearTop(tall: number, bottom: number): number {
+  const header = document.querySelector('.qt-pushed__header:not([data-hidden])')
+  if (!header) return topAlone(tall, bottom)
+  const box = header.getBoundingClientRect()
+  const close = box.bottom + BESIDE_PX
+  const top = Math.max(scrollPadding(), close)
+  if (tall <= bottom - top) return top
+  if (tall <= bottom - close) return close
+  return tall <= bottom - box.bottom + box.height && takeHeaderRoom()
+    ? topAlone(tall, bottom)
+    : top
 }
 
 /**
@@ -143,9 +183,8 @@ export function keepInView(span: PaintedSpan, now = false) {
           receipt ? bar.bottom - receipt.offsetHeight : bar.top,
           window.innerHeight
         )
-      : window.innerHeight) - ABOVE_BAR_PX
-  const top =
-    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+      : window.innerHeight) - BESIDE_PX
+  const top = clearTop(rect.height, bottom)
   // A line taller than the room between the header and the bar (a long
   // sentence on a short view) cannot all be seen: its start goes under the
   // header's room, so the reader sees where it begins and reads on.
@@ -166,6 +205,7 @@ export function keepInView(span: PaintedSpan, now = false) {
   if (!delta) return
   const from = window.scrollY
   const to = from + delta
+  markPut(to)
   if (instant) {
     dropCheck()
     window.scrollTo({ top: to, behavior: 'instant' })
@@ -318,11 +358,13 @@ export function bringBack(
   top: number,
   still: () => boolean
 ) {
-  const place = (mark: Element) =>
+  const place = (mark: Element) => {
     window.scrollBy({
       top: mark.getBoundingClientRect().top - top,
       behavior: 'instant',
     })
+    markPut()
+  }
   const textAbove = (mark: Element) =>
     mark.getBoundingClientRect().top - root.getBoundingClientRect().top
   const mark = root.querySelector(CHOSEN_MARK)
@@ -337,6 +379,13 @@ export function bringBack(
     place(now)
     keepInViewSoon(line)
   })
+}
+
+/** How far below the reading line the sentence at `at` begins, in whole px: 0
+ * while it is on the line. */
+function gapAbove(root: HTMLElement, at: number): number {
+  const { top } = rangeAt(root, at, at + 1).getBoundingClientRect()
+  return Math.max(0, Math.round(top - window.innerHeight * READING_LINE))
 }
 
 /** The block at the reading line, for the place tick. */
@@ -404,9 +453,11 @@ export function LineEngine({
   const unpaint = useRef<(() => void) | null>(null)
   useEffect(() => () => unpaint.current?.(), [])
 
+  // `top`: its place on the screen; null keeps it clear of the bar; `stay`
+  // moves nothing.
   const returning = useRef<{
     passage: ChosenPassage
-    top: number | null
+    top: number | null | 'stay'
   } | null>(null)
   const onChoose = useCallback((chosen: ChosenPassage) => {
     // A returning line is placed once its mark has been drawn.
@@ -497,12 +548,27 @@ export function LineEngine({
         ).getBoundingClientRect().top
       }
       window.scrollBy({ top: top - anchorTop(block), behavior: 'instant' })
+      markLanded()
+      markPut()
     }
-    goToSentence()
-    window.addEventListener('hashchange', goToSentence)
+    // Back on an entry that landed before, the reader stays where they were;
+    // that goes for Back and Forward inside the page too.
+    const onHash = () => {
+      if (landedAt() === null) goToSentence()
+    }
+    let moved = staysPut(article.id)
+    if (!moved) goToSentence()
+    // The reader had gone up to the title. As a reload ends, Safari can go to
+    // the address's paragraph by itself and leave the page there.
+    const toTitle = () => {
+      if (leftAtTop() && !readerMoved(body()) && window.scrollY > 0)
+        window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+    toTitle()
+    window.addEventListener('load', toTitle)
+    window.addEventListener('hashchange', onHash)
     // The fonts can reflow the text after the browser looked: land again
     // once they are in, unless the reader has moved by then.
-    let moved = false
     const onMove = () => {
       moved = true
     }
@@ -531,10 +597,11 @@ export function LineEngine({
     return () => {
       live = false
       onPadding.disconnect()
-      window.removeEventListener('hashchange', goToSentence)
+      window.removeEventListener('load', toTitle)
+      window.removeEventListener('hashchange', onHash)
       for (const type of MOVES) window.removeEventListener(type, onMove)
     }
-  }, [])
+  }, [article.id])
 
   // The margin layer is server HTML beside the body.
   useEffect(() => setMargin(document.getElementById(READ_MARGIN_ID)), [])
@@ -594,7 +661,7 @@ export function LineEngine({
       // The engine's own mark is drawn: the server's goes, unseen.
       adoptSharedLine(root)
       const mark = root.querySelector(CHOSEN_MARK)
-      if (mark && !readerReadOn(root)) {
+      if (mark && saved.top !== 'stay' && !readerReadOn(root)) {
         if (saved.top !== null) {
           placedOnReturn = true
           bringBack(
@@ -690,7 +757,9 @@ export function LineEngine({
         href: article.href,
         title: article.title,
         sentence: line?.text ?? '',
-        ...(line ? { at: line.startOffset } : {}),
+        ...(line
+          ? { at: line.startOffset, gap: gapAbove(root!, line.startOffset) }
+          : {}),
         percent: position.ratio,
         updatedAt: Date.now(),
         finished: position.ratio >= FINISHED_AT,
@@ -700,26 +769,52 @@ export function LineEngine({
   )
   // Back to the saved sentence, not a share of the scroll: the same line
   // whatever the width, the font or the images above it.
+  const savedPlace = useCallback(
+    () => readPlaces().find((p) => p.articleId === article.id),
+    [article.id]
+  )
   const savedSentence = useCallback(() => {
     const root = body()
-    const at = readPlaces().find((p) => p.articleId === article.id)?.at
+    const at = savedPlace()?.at
     if (!root || at === undefined) return null
     const range = rangeAt(root, at, at + 1)
     return root.contains(range.startContainer) ? range : null
-  }, [article.id])
+  }, [savedPlace])
+  // Beside a picture the saved sentence is the next one, and so it is
+  // anywhere along that picture: how far off it was counts as well.
+  const savedGap = useCallback(() => savedPlace()?.gap ?? 0, [savedPlace])
+  const atSavedSentence = useCallback(() => {
+    const root = body()
+    const { at, gap } = savedPlace() ?? {}
+    const line = root && sentenceAtLine(root, window.innerHeight * READING_LINE)
+    if (at === undefined || line?.startOffset !== at) return false
+    return gap === undefined || Math.abs(gapAbove(root!, at) - gap) <= 2
+  }, [savedPlace])
   useReadingPosition(article.id, {
     body,
     onRestored,
     onSave,
     sentence: savedSentence,
+    gap: savedGap,
+    there: atSavedSentence,
     // Back from sign-in or a set-up, the line comes back; the place does not.
-    held: () => landing !== undefined || intentWaitsFor(location.pathname),
+    // On a shared line's page the line does too, until the reader reads on.
+    held: () =>
+      intentWaitsFor(location.pathname) ||
+      leftAtTop() ||
+      (landing !== undefined && !placeSinceLanding(article.id)),
+    sameVisit: () => placeSinceLanding(article.id),
+    onScrolled: (top, still) => {
+      if (readerMoved(body()) || (still && movedFromPut()))
+        markReader(top ? 'top' : 'text')
+    },
     readOn: () => readerReadOn(body()),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
-  // with a quiet tick and nothing chosen. A reader who already read on
-  // stays where they are; the tick still marks the line.
+  // with a quiet tick and nothing chosen. A reader who already read on, or
+  // is back on this page, stays where they are; the tick still marks the
+  // line.
   const aimed = useRef(false)
   useEffect(() => {
     if (aimed.current || !keptOnServer) return
@@ -736,14 +831,18 @@ export function LineEngine({
       return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
-    if (!readerReadOn(root))
+    const stay = staysPut(article.id) || readerReadOn(root)
+    markLanded()
+    if (!stay) {
       window.scrollBy({
         top: rect.top - window.innerHeight * READING_LINE,
         behavior: 'instant',
       })
+      markPut()
+    }
     const at = passagePlacement(range, frame)
     if (at) setTick({ ...at, kind: 'place' })
-  }, [keptOnServer])
+  }, [keptOnServer, article.id])
 
   // After sign-in, on this page, once (the sign-in contract's resume): the
   // line the reader had chosen is chosen again, only where the text still
@@ -758,7 +857,7 @@ export function LineEngine({
   const chooseLine = useCallback(
     (
       line: IntentPassage,
-      top: number | null = takeReturnTop(location.pathname)
+      top: number | null | 'stay' = takeReturnTop(location.pathname)
     ): ChosenPassage | null => {
       const root = body()
       if (!root || lockedNow.current) return null
@@ -792,17 +891,22 @@ export function LineEngine({
     onResumeCeiling(resumedTip.amount.cents)
   }, [resumedTip, article.id, chooseLine, onResumeCeiling, locked])
   // A shared line's page: its line once, once lines may change, at the
-  // reading line. A resumed intent (back from sign-in) wins.
+  // reading line; back on the page after reading on, the line is chosen and
+  // the reader stays where they are. A resumed intent (back from sign-in)
+  // wins.
   const landed = useRef(false)
   useEffect(() => {
-    if (landed.current || !landing || locked) return
+    if (landed.current || landing === undefined || locked) return
     landed.current = true
+    const stay = staysPut(article.id)
+    markLanded()
+    if (!landing) return
     const root = body()
     const chosen =
       (resumedTip?.passage && resumedTip.articleId === article.id) ||
       resumedKeep?.articleId === article.id
         ? null
-        : chooseLine(landing, window.innerHeight * READING_LINE)
+        : chooseLine(landing, stay ? 'stay' : window.innerHeight * READING_LINE)
     // Not chosen here (a resumed intent wins, or the text no longer reads
     // the line): the server's mark goes now.
     if (!chosen && root) adoptSharedLine(root)

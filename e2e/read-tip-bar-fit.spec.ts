@@ -349,3 +349,76 @@ test('a press moves nothing under the finger, and toasts and the last line clear
   expect(press.docks, 'every place the dock had').toHaveLength(1)
   await expect(tipButton(page)).toHaveAccessibleName('Sending $1')
 })
+
+for (const { width, height, text, wide } of [
+  // Page zoom at 200% on a phone of 390 px.
+  { width: 195, height: 422, text: 100 },
+  { width: 320, height: 568, text: 100 },
+  { width: 360, height: 800, text: 100 },
+  { width: 390, height: 844, text: 100 },
+  { width: 402, height: 874, text: 100 },
+  { width: 430, height: 932, text: 100 },
+  { width: 390, height: 844, text: 125 },
+  { width: 320, height: 568, text: 200 },
+  { width: 390, height: 844, text: 200 },
+  { width: 320, height: 568, text: 100, wide: true },
+  { width: 402, height: 874, text: 100, wide: true },
+] as { width: number; height: number; text: number; wide?: boolean }[])
+  test(`with $1 left, "$0.25" and "$0.50" keep room at their sides, ${width} by ${height} at ${text}%${wide ? ' in a wide font' : ''}`, async ({
+    page,
+  }) => {
+    await open(page)
+    // The room is measured in letters as wide as a phone's own. A machine
+    // with no such font of its own draws wider ones.
+    if (wide) await setInAWideFont(page)
+    else
+      await page.addStyleTag({
+        content:
+          ":root { --qt-font-ui: Arial, 'Liberation Sans', sans-serif !important }",
+      })
+    await resize(page, width, height, text)
+    const usual = (await dock(page).boundingBox())!.height
+    await page.evaluate(() =>
+      (
+        window as unknown as { __leavesToSpend: (cents: number) => void }
+      ).__leavesToSpend(100)
+    )
+    const amounts = dock(page).locator('.qt-tip__picks label')
+    await expect(amounts).toHaveText(['$0.25', '$0.50', '$1'])
+    for (const chosen of ['$0.25', '$0.50', '$1']) {
+      await amounts.filter({ hasText: chosen }).tap()
+      await expect(tipButton(page)).toHaveAccessibleName(
+        new RegExp(`${chosen.replace('$', '\\$')}$`)
+      )
+      await atRest(page)
+      const sides = await amounts.evaluateAll((labels) => {
+        const thumb = document
+          .querySelector('.qt-read__dock .qt-tip__thumb')!
+          .getBoundingClientRect()
+        return labels.map((label) => {
+          const range = document.createRange()
+          range.selectNodeContents(label.lastChild!)
+          const words = range.getBoundingClientRect()
+          const own = label.getBoundingClientRect()
+          const room = (box: DOMRect) =>
+            Math.min(words.left - box.left, box.right - words.right)
+          return {
+            track: room(own),
+            box: room(label.querySelector('input')!.checked ? thumb : own),
+          }
+        })
+      })
+      for (const { track, box } of sides) {
+        // In no font do two amounts touch, or reach out of the row.
+        expect(track, JSON.stringify(sides)).toBeGreaterThan(1)
+        if (!wide) expect(box, JSON.stringify(sides)).toBeGreaterThan(3)
+      }
+      const { button, first, amount } = await layout(page)
+      expect(first.left).toBeGreaterThanOrEqual(button.left)
+      expect(first.right).toBeLessThanOrEqual(amount!.left)
+      expect(amount!.right).toBeLessThanOrEqual(button.right)
+      // Beside the button, as the usual amounts are: the bar is no taller.
+      if (text === 100)
+        expect((await dock(page).boundingBox())!.height).toBe(usual)
+    }
+  })

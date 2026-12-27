@@ -21,3 +21,18 @@ export function writeHeaderRoom(node: HTMLElement, shown: boolean): void {
 export function clearHeaderRoom(): void {
   document.documentElement.style.removeProperty(ROOM)
 }
+
+/** On the pushed header: a line of the page needs the room it takes. */
+export const HEADER_ROOM_NEEDED = 'qt:header-room-needed'
+
+/**
+ * Asks the pushed header for its room: a chosen line that has no place
+ * between it and the tip bar goes first. Whether the room is the page's now;
+ * not while the header does not watch the page yet, holds focus, or stands
+ * at the top of the page.
+ */
+export function takeHeaderRoom(): boolean {
+  const header = document.querySelector('.qt-pushed__header')
+  const asked = new Event(HEADER_ROOM_NEEDED, { cancelable: true })
+  return header ? !header.dispatchEvent(asked) : false
+}

@@ -37,6 +37,9 @@ declare global {
   }
 }
 
+// The app's router writes a state on the entry of every page it draws.
+history.replaceState(history.state ?? { __NA: true }, '')
+
 const query = new URLSearchParams(location.search)
 // `?writer=`: the writer's name in other lengths. `longest` has the longest
 // first name a tip's words show (20 letters), `over` one past it (24
@@ -141,7 +144,8 @@ const tipTerms =
 // `nbsp`: the same, with a no-break space in the page's text and a plain
 // space in the shared text (as `shares.resolve` normalises it); `stale`:
 // the same offsets with text the body no longer reads; `changed`: the line
-// changed since it was shared. Offsets are found in the rendered body's
+// changed since it was shared; `long`: a sentence that fills a small phone's
+// screen at large text, and `pesos` one that has just the room there. Offsets are found in the rendered body's
 // text, as the kept line's are (convex-react.ts). The line is drawn in the
 // body and placed before the first paint, as the server page does.
 const sharedKind = query.get('shared')
@@ -153,14 +157,17 @@ if (sharedKind === 'nbsp')
 function sharedLanding(): SharedLanding | undefined {
   const kind = sharedKind
   if (kind === 'changed') return { kind: 'changed', code: 'k7m2p9qa' }
-  if (kind !== 'line' && kind !== 'stale' && kind !== 'nbsp') return undefined
+  if (!['line', 'stale', 'nbsp', 'long', 'pesos'].includes(kind ?? ''))
+    return undefined
   const body = document.createElement('div')
   body.innerHTML = window.__READ_BODY__
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
   const text =
-    kind === 'nbsp'
-      ? 'It rarely\u00a0remembers anyone.'
-      : 'It rarely remembers anyone.'
+    kind === 'long' || kind === 'pesos'
+      ? LINES[kind]
+      : kind === 'nbsp'
+        ? 'It rarely\u00a0remembers anyone.'
+        : 'It rarely remembers anyone.'
   let seen = 0
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.parentElement?.closest('figcaption, [data-read-skip]')) continue
@@ -175,7 +182,7 @@ function sharedLanding(): SharedLanding | undefined {
           text:
             kind === 'stale'
               ? 'It seldom remembers anyone.'
-              : 'It rarely remembers anyone.',
+              : text.replace('\u00a0', ' '),
         },
       }
     seen += node.textContent!.length

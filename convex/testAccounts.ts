@@ -7,6 +7,8 @@ import { emailDomain, normalizeDomain } from './lib/internalAccounts'
 // Test-account flag. Only internal functions can set it, so it is changed
 // from the Convex dashboard or CLI by someone with deployment access:
 //   bunx convex run testAccounts:setTestAccount '{"email":"qa@example.test","isTestAccount":true}'
+// The public lists (Today, search, Read next, topics, writers, the sitemap)
+// leave these accounts out; their pages still open from a link.
 // New accounts whose email domain is in INTERNAL_ACCOUNT_EMAIL_DOMAINS are
 // flagged at sign-up (convex/lib/internalAccounts.ts). Existing accounts are
 // flagged with backfillInternalAccountsByDomain, which never runs on its own.
@@ -54,6 +56,48 @@ export const setTestAccount = internalMutation({
       updatedAt: Date.now(),
     })
     return { userId: user._id, isTestAccount: args.isTestAccount }
+  },
+})
+
+/**
+ * Sets the flag on the one account with this exact handle, for accounts that
+ * have no email address (a passkey account). A dry run unless `apply` is
+ * true, and `applied` in the answer says which it was. Refuses when no account
+ * or more than one has the handle. Returns counts only, never the account.
+ *   bunx convex run testAccounts:setTestAccountByHandle '{"handle":"qa_writer"}'
+ * `isTestAccount: false` takes the flag off again.
+ */
+export const setTestAccountByHandle = internalMutation({
+  args: {
+    handle: v.string(),
+    isTestAccount: v.optional(v.boolean()),
+    apply: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    matched: v.number(),
+    changed: v.number(),
+    applied: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const [user, another] = await ctx.db
+      .query('users')
+      .withIndex('by_username', (q) => q.eq('username', args.handle))
+      .take(2)
+    if (!user) throw new Error('No account has this handle; nothing changed')
+    if (another)
+      throw new Error(
+        'More than one account has this handle; nothing changed. Pass the userId to setTestAccount'
+      )
+    const wanted = args.isTestAccount ?? true
+    const applied = args.apply === true
+    if ((user.isTestAccount === true) === wanted)
+      return { matched: 1, changed: 0, applied }
+    if (applied)
+      await ctx.db.patch(user._id, {
+        isTestAccount: wanted,
+        updatedAt: Date.now(),
+      })
+    return { matched: 1, changed: 1, applied }
   },
 })
 

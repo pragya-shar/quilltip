@@ -71,16 +71,20 @@ export async function tapLine(page: Page, needle: string) {
   }, needle)
   await page.waitForTimeout(300)
   // At large text the paragraph is taller than the view: the line itself is
-  // then brought to the middle of the room above the bar.
+  // then brought to the middle of the room between the header and the bar.
   await page.evaluate(
     (y) => {
       const bar = document.querySelector('.qt-read__dock')
+      const header = document.querySelector(
+        '.qt-pushed__header:not([data-hidden])'
+      )
+      const head = Math.max(0, header?.getBoundingClientRect().bottom ?? 0)
       const foot = Math.min(
         innerHeight,
         bar?.getBoundingClientRect().top ?? innerHeight
       )
-      if (y < 0 || y > foot)
-        window.scrollBy({ top: y - foot / 2, behavior: 'instant' })
+      if (y < head || y > foot)
+        window.scrollBy({ top: y - (head + foot) / 2, behavior: 'instant' })
     },
     (await point()).y
   )

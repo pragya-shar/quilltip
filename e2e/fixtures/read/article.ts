@@ -19,11 +19,13 @@ export const LINES = {
   quote: 'It rarely remembers anyone.',
   item: 'A date, a name, a coin.',
   late: 'So I have started again, smaller.',
+  /** Taller than a small phone's screen at large text. */
+  long: 'When I asked her why, she said the totals were not the point, and went back to writing in her small upright hand.',
 } as const
 
 const filler = [
   'Every evening after the dishes she sat at the kitchen table and wrote down what had gone out and what had come in. The kitchen smelled of soap and of the oranges she kept in a bowl by the window.',
-  'She never added the columns. When I asked her why, she said the totals were not the point, and went back to writing in her small upright hand.',
+  `She never added the columns. ${LINES.long}`,
   'Five to Señora Ruiz, for the medicine. One to a singer on the 14 bus. Ten to the school, for the roof that leaked onto the third row of desks.',
   'When she died we read it aloud, one line each, around the table. Nobody cried until the singer on the 14 bus, and then everybody did.',
 ]

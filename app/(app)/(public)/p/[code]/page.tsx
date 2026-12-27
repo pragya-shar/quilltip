@@ -157,6 +157,7 @@ export async function generateMetadata({
     title: article.title,
     referrer: 'no-referrer',
     description,
+    ...(article.unlisted ? { robots: { index: false } } : {}),
     authors: [{ name: authorName }],
     // The article is the page; this address is one way into it.
     alternates: {

@@ -283,6 +283,19 @@
     /* The writing column uses the reading gutter, like the article. */
     padding-inline: calc(var(--qt-gutter-read) - var(--qt-gutter));
   }
+  /* In large text the two bars' controls stop growing once they fill the
+   * screen: hit areas and gaps keep the share of the width they have on a
+   * phone of 320 px at the usual size, where these are the same as
+   * everywhere. The words go on growing, and the text gets the room. */
+  .qt-write__top,
+  .qt-write__toolbar {
+    --qt-hit: min(2.75rem, max(36px, 13.75vw));
+    --qt-space-1: min(0.25rem, 1.25vw);
+    --qt-space-2: min(0.5rem, 2.5vw);
+    --qt-space-3: min(0.75rem, 3.75vw);
+    --qt-space-4: min(1rem, 5vw);
+    --qt-space-5: min(1.25rem, 6.25vw);
+  }
   .qt-write__top {
     position: sticky;
     inset-block-start: 0;
@@ -291,7 +304,9 @@
     align-items: center;
     gap: var(--qt-space-2);
     min-height: calc(var(--qt-hit) + var(--qt-space-4));
-    margin-inline: calc(-1 * var(--qt-space-3));
+    /* Out over the page's gutter, to where the first control's own margin
+     * puts it at the screen's edge. */
+    margin-inline: calc(var(--qt-space-3) - var(--qt-gutter-read));
     /* One safe-area inset, its own: up over the page's, so the controls
      * are where they stay once the bar sticks. */
     margin-block-start: calc(-1 * var(--qt-safe-top));
@@ -325,6 +340,8 @@
     background: var(--qt-paper);
   }
   .qt-write__status {
+    /* As large as leaves "Saved" whole beside the controls. */
+    --qt-write-status: min(var(--qt-text-ui), 5.6vw);
     position: relative;
     flex: 1;
     min-width: 0;
@@ -342,7 +359,7 @@
     position: absolute;
     width: max-content;
     white-space: nowrap;
-    font-size: var(--qt-text-ui);
+    font-size: var(--qt-write-status);
     font-weight: var(--qt-weight-ui-strong);
   }
   .qt-write__status-text {
@@ -350,7 +367,7 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-size: var(--qt-text-ui);
+    font-size: var(--qt-write-status);
     font-weight: var(--qt-weight-ui-strong);
     color: var(--qt-ink);
   }
@@ -630,8 +647,8 @@
     max-width: calc(var(--qt-measure) + 2 * var(--qt-gutter-read));
     min-height: calc(var(--qt-hit) + var(--qt-space-3));
     margin-inline: auto;
-    padding-inline: calc(var(--qt-gutter-read) - var(--qt-space-3))
-      var(--qt-gutter-read);
+    padding-inline: calc(min(var(--qt-gutter-read), 7.5vw) - var(--qt-space-3))
+      min(var(--qt-gutter-read), 7.5vw);
     background: var(--qt-surface);
   }
   .qt-write__tool[aria-disabled='true'] {
@@ -671,6 +688,13 @@
     white-space: nowrap;
     overflow: hidden;
     min-width: 0;
+  }
+  /* The count itself goes to that hidden line where it does not fit whole:
+   * with this before it, it is never the first on its line. */
+  .qt-write__count:not(:has(.qt-write__limit))::before {
+    content: '';
+    block-size: calc(var(--qt-lh-ui-s) * 1em);
+    margin-inline-end: -0.3em;
   }
   .qt-write__limit {
     min-width: 0;
@@ -729,10 +753,11 @@
 @layer surfaces {
   /* The pill ends where the text does, not nearer the screen's edge. Its
    * end margin comes out of its own padding, so its slot in the bar, and
-   * the status's room, keep their width. */
+   * the status's room, keep their width. Where large text fills the bar
+   * the status has that margin. */
   .qt-write__publish {
     min-height: var(--qt-hit);
-    margin-inline-end: var(--qt-space-3);
+    margin-inline-end: clamp(0px, 100vw - 15rem, var(--qt-space-3));
     padding-inline: calc(var(--qt-space-5) - var(--qt-space-3) / 2);
     border: 0;
     border-radius: var(--qt-radius-pill);

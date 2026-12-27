@@ -27,6 +27,7 @@ export function AmountPicks({
     <fieldset
       className="qt-tip__picks"
       disabled={disabled}
+      data-cents={picks.some(({ cents }) => cents % 100) || undefined}
       style={
         { '--qt-picks': picks.length, '--qt-pick': at } as React.CSSProperties
       }

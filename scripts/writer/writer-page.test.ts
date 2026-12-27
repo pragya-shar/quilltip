@@ -84,6 +84,21 @@ describe('the writer route: the page and its title agree', () => {
     expect(reads.moved).not.toHaveBeenCalled()
   })
 
+  it('a test account: the page opens, and asks not to be indexed', async () => {
+    reads.page.mockResolvedValue({
+      ...FOUND,
+      writer: { ...FOUND.writer, unlisted: true },
+    })
+    expect(renderToStaticMarkup(await WriterPage(args))).toContain(
+      'Tomás Reyes'
+    )
+    const metadata = await generateMetadata(args)
+    expect(metadata.title).toBe('Tomás Reyes')
+    expect(metadata.robots).toEqual({ index: false })
+    reads.page.mockResolvedValue(FOUND)
+    expect(await generateMetadata(args)).not.toHaveProperty('robots')
+  })
+
   it('an unknown handle that did not move: a 404, titled for a writer, never indexed', async () => {
     reads.page.mockResolvedValue(null)
     reads.moved.mockResolvedValue(null)

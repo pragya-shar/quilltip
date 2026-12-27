@@ -6,6 +6,7 @@ import {
   saveReadingProgress,
   type ReadingPosition,
 } from '@/lib/articles/readingProgress'
+import { ownScroll } from './ownScroll'
 import {
   READING_LINE,
   positionIn,
@@ -32,16 +33,34 @@ type Options = {
   /** Called with each place saved, for stores beside this one. */
   onSave?: (position: ReadingPosition) => void
   /**
-   * The saved sentence to return to, when there is one: the view puts it at
-   * the reading line. Without it, the saved scroll share is used.
+   * The saved sentence to return to, when there is one: it is on the reading
+   * line after the return, whatever the width, the font or the images above
+   * it. Without it, the saved scroll share is used alone.
    */
   sentence?: () => Range | null
+  /** How far below the reading line that sentence began: beside a picture, the
+   * reader's place is the picture and the sentence is the next one. */
+  gap?: () => number
+  /**
+   * Whether that sentence is where it was already. On a scrolled page
+   * the browser then put the reader back itself, to the pixel, and the page
+   * is not moved.
+   */
+  there?: () => boolean
   /**
    * Whether this open returns to a line the view chooses itself (an intent
    * kept across sign-in or a set-up): then the place is not restored, and
    * the page stays where the browser put it.
    */
   held?: () => boolean
+  /**
+   * Whether the place was saved in this same visit, before a reload or Back:
+   * it then wins over the line or section the address names.
+   */
+  sameVisit?: () => boolean
+  /** Called with each scroll, and once more (`still`) as the page comes to
+   * rest: at its top, or below it. */
+  onScrolled?: (top: boolean, still: boolean) => void
   /**
    * Whether the reader has read on before this ran: the text can be read,
    * and scrolled, before the view's own code has loaded.
@@ -52,7 +71,8 @@ type Options = {
 /**
  * Keeps the reader's place in an article and returns them to it on the
  * next open (extracted from the legacy reader). The place is saved while
- * scrolling and on leaving; on open, the page scrolls back once the body
+ * scrolling and on leaving, where the reader scrolled and not the browser as
+ * the text was laid out again; on open, the page scrolls back once the body
  * has its height, waits a bounded time for eager images to take their
  * space, and gives up the moment the reader scrolls, taps or presses a
  * scroll key. A reader who read on before this ran stays where they are.
@@ -62,7 +82,18 @@ type Options = {
  */
 export function useReadingPosition(
   id: string,
-  { body, onRestored, onSave, sentence, held, readOn }: Options
+  {
+    body,
+    onRestored,
+    onSave,
+    sentence,
+    gap,
+    there,
+    held,
+    sameVisit,
+    onScrolled,
+    readOn,
+  }: Options
 ) {
   useEffect(() => {
     const path = location.pathname
@@ -70,15 +101,16 @@ export function useReadingPosition(
       | PerformanceNavigationTiming
       | undefined
     const saved = readReadingProgress().find((entry) => entry.id === id)
-    const position = shouldRestore({
-      hash: location.hash,
-      navigationType: navigation?.type,
-      aimed:
-        new URLSearchParams(location.search).has('highlight') ||
-        Boolean(held?.()),
-    })
-      ? saved
-      : undefined
+    const position =
+      !held?.() &&
+      shouldRestore({
+        hash: location.hash,
+        navigationType: navigation?.type,
+        aimed: new URLSearchParams(location.search).has('highlight'),
+        sameVisit: sameVisit?.(),
+      })
+        ? saved
+        : undefined
     const further = Boolean(readOn?.())
     let restoring = Boolean(position) && !further
     let frame = 0
@@ -88,6 +120,10 @@ export function useReadingPosition(
     let imageWaitExpired = false
     let restoredWhileWaiting = false
     let announced = false
+    let relaid = false
+    let relaidFrame = 0
+    let height: number | undefined
+    let moved = false
     const root = body()
 
     const save = () => {
@@ -96,18 +132,61 @@ export function useReadingPosition(
         onSave?.(pending)
       }
       pending = undefined
+      moved = false
     }
 
+    let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
-      if (restoring || location.pathname !== path || window.scrollY <= 0) return
-      const bounds = body()?.getBoundingClientRect()
+      if (restoring || location.pathname !== path) return
+      onScrolled?.(window.scrollY <= 0, false)
+      clearTimeout(stopTimer)
+      stopTimer = setTimeout(() => {
+        if (location.pathname === path) onScrolled?.(window.scrollY <= 0, true)
+      }, 150)
+      if (window.scrollY <= 0) return
+      const node = body()
+      const bounds = node?.getBoundingClientRect()
       if (!bounds) return
+      const other =
+        node === root && Math.abs(bounds.height - (height ?? bounds.height)) > 1
+      if ((relaid || other) && !moved) return
       const next = positionIn(id, bounds, window.innerHeight)
       if (!next) return
       pending = next
       clearTimeout(saveTimer)
       saveTimer = setTimeout(save, 150)
     }
+
+    // Where the text takes other room (a font that came late, a picture), the
+    // browser scrolls the page itself, and says so before this observer runs
+    // or with the next frame. The place stays as the reader left it, unless
+    // they have scrolled since it was saved. Chromium does this as a page is
+    // left, when the reading font missed its first paint.
+    const layout = new ResizeObserver(() => {
+      const first = height === undefined
+      height = root?.getBoundingClientRect().height
+      if (first) return
+      relaid = true
+      cancelAnimationFrame(relaidFrame)
+      relaidFrame = requestAnimationFrame(() => {
+        relaid = false
+      })
+    })
+    if (root) layout.observe(root)
+    const off = new AbortController()
+    const passive = { passive: true, signal: off.signal }
+    const onMove = () => {
+      moved = true
+    }
+    window.addEventListener('wheel', onMove, passive)
+    window.addEventListener('touchmove', onMove, passive)
+    window.addEventListener(
+      'keydown',
+      (event) => {
+        if (SCROLL_KEYS.has(event.key)) moved = true
+      },
+      passive
+    )
 
     const resize = new ResizeObserver(() => restore())
     function stopObservingLayout() {
@@ -154,13 +233,22 @@ export function useReadingPosition(
         if (waiting && restoredWhileWaiting) return
         restoredWhileWaiting = waiting
         if (!waiting) stopObservingLayout()
-        // To the saved sentence at the reading line when there is one; the
-        // saved share of the body otherwise.
-        const line = sentence?.()?.getBoundingClientRect()
-        const delta = line?.height
-          ? line.top - window.innerHeight * READING_LINE
-          : scrollDeltaFor(position, bounds, window.innerHeight)
-        window.scrollTo({ top: window.scrollY + delta, behavior: 'instant' })
+        // To the saved share of the body, which is the very place while the
+        // text is as it was. Where the text has moved, and the saved sentence
+        // is no longer where it was, its start goes to the line, or as far
+        // below it as it began.
+        if (window.scrollY <= 0 || !there?.()) {
+          ownScroll()
+          const by = (delta: number) =>
+            window.scrollTo({
+              top: window.scrollY + delta,
+              behavior: 'instant',
+            })
+          by(scrollDeltaFor(position, bounds, window.innerHeight))
+          const line = sentence?.()?.getBoundingClientRect()
+          if (line?.height && !there?.())
+            by(line.top - window.innerHeight * READING_LINE - (gap?.() ?? 0))
+        }
         // Correct once more when the remaining eager images settle, unless
         // the reader starts scrolling first.
         if (!waiting)
@@ -187,7 +275,11 @@ export function useReadingPosition(
     return () => {
       save()
       clearTimeout(saveTimer)
+      clearTimeout(stopTimer)
       cancelAnimationFrame(frame)
+      cancelAnimationFrame(relaidFrame)
+      layout.disconnect()
+      off.abort()
       stopObservingLayout()
       window.removeEventListener('wheel', cancelRestore)
       window.removeEventListener('touchmove', cancelRestore)
