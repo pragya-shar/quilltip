@@ -1,8 +1,4 @@
-import {
-  ANALYTICS_ENABLED,
-  cleanEventProperties,
-  type AnalyticsEvent,
-} from './config'
+import { cleanEventProperties, type AnalyticsEvent } from './config'
 import { analyticsId } from './consent'
 import { resolveAnalyticsEventPath } from './paths'
 import { hasAuthToken } from '@/shell/prePaint'
@@ -56,8 +52,10 @@ export function track(
   event: AnalyticsEvent,
   properties: Record<string, string | number | boolean> = {}
 ) {
+  // Read here, not through a constant of another file, so a build with
+  // analytics off leaves the rest out.
+  if (process.env.NEXT_PUBLIC_ANALYTICS_ENABLED !== 'true') return
   if (
-    !ANALYTICS_ENABLED ||
     typeof window === 'undefined' ||
     !mayCount() ||
     typeof fetch !== 'function'
