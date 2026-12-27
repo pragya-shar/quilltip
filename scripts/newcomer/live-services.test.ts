@@ -3,6 +3,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName, makeFunctionReference } from 'convex/server'
 import { grantOverHttp, readerToken } from './grantHttp'
+import { PROMPT_SEEN_MS } from '@/lib/passkey/promptWait'
 
 /**
  * The live services against stand-ins of the passkey flow, the key store,
@@ -1541,6 +1542,53 @@ describe('a page another account signed out (retired)', () => {
     ).rejects.toMatchObject({ kind: 'stopped' })
     expect(register.run).toHaveBeenLastCalledWith({ stopped })
   })
+
+  it.each([
+    [
+      'the browser refuses at once',
+      { ok: false, failure: { kind: 'cancelled' } },
+    ],
+    ['no challenge to use', null],
+  ])(
+    'no passkey, with no prompt to see (%s): said once the press was seen, and a later end at once',
+    async (_name, answer) => {
+      const m = await load()
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      const prepared = await live.prepare()
+      const register = flows.find((f) => f.kind === 'register')!
+      vi.useFakeTimers()
+      try {
+        const press = (run: unknown) => {
+          register.run.mockReturnValueOnce(run)
+          const said = vi.fn()
+          live.createPasskey(prepared.create!).catch(said)
+          return said
+        }
+        const said = press(answer && Promise.resolve(answer))
+        await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS - 1)
+        expect(said).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(said).toHaveBeenCalledOnce()
+        // Closed by a person, later than that: nothing waits.
+        let close = (_: unknown) => {}
+        const closed = press(new Promise((done) => (close = done)))
+        await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+        close({ ok: false, failure: { kind: 'cancelled' } })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(closed).toHaveBeenCalledOnce()
+        // Made at once: never held.
+        register.run.mockReturnValueOnce(Promise.resolve({ ok: true }))
+        const made = vi.fn()
+        void live.createPasskey(prepared.create!).then(made)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(made).toHaveBeenCalledOnce()
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('a press with no check runs as it always did', async () => {
     const m = await load()

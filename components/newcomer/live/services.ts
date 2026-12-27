@@ -5,6 +5,7 @@ import type { PasskeyResult } from '@/lib/passkey/ceremony'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { PAGE_RETIRED, clientRetired } from '@/lib/passkey/pageRetired'
 import { ALREADY_SIGNED_IN } from '@/lib/passkey/alreadySignedIn'
+import { PROMPT_SEEN_MS } from '@/lib/passkey/promptWait'
 import {
   NoCrossTabLocksError,
   deviceKeyFor,
@@ -690,8 +691,9 @@ export function liveServices(): NewcomerServices {
       const flow = create as PasskeyFlow
       // The system prompt: the first thing this call does.
       const started = flow.run(stopped ? { stopped } : undefined)
-      if (!started) return Promise.reject(new NewcomerError('expired'))
-      return started.then((result): CreatedPasskey => {
+      const seen = new Promise((done) => setTimeout(done, PROMPT_SEEN_MS))
+      const asked = started ?? Promise.reject(new NewcomerError('expired'))
+      const making = asked.then((result): CreatedPasskey => {
         if (result.ok || result.failure.kind === 'unknown')
           return { passkey: { result, flow } satisfies Made }
         const failure = result.failure
@@ -714,6 +716,8 @@ export function liveServices(): NewcomerServices {
           throw new NewcomerError('expired')
         throw new NewcomerError('failed', failure)
       })
+      // No passkey, maybe at once: said once the press was seen.
+      return making.catch((error) => seen.then(() => Promise.reject(error)))
     },
 
     async openAccount(passkey, run): Promise<OpenedAccount> {

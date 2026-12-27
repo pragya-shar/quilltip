@@ -709,6 +709,60 @@ test('a passkey the reader closes sends nothing, says so in the bar, and the sam
   )
 })
 
+test('a passkey the browser refuses at once: the next press is seen, then the same words answer it', async ({
+  page,
+}, info) => {
+  await cold(page, info.testId, '&refuseFrom=1')
+  await tip(page).tap()
+  await expect(who(page)).toHaveText(NOT_MADE)
+  // What the bar says, frame by frame, from here.
+  await page.evaluate(() => {
+    const said: string[] = []
+    Object.assign(window, { said })
+    const look = () => {
+      const now = document.querySelector('.qt-read__dock .qt-read__who')!
+      if (said.at(-1) !== now.textContent) said.push(now.textContent!)
+      requestAnimationFrame(look)
+    }
+    look()
+  })
+  await tip(page).tap()
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { said: string[] }).said)
+    )
+    .toEqual([NOT_MADE, LINE, NOT_MADE])
+  await expect(tip(page)).not.toHaveAttribute('aria-busy')
+  expect((await passkey(page)).asked).toBe(2)
+  expect(await sent(page, info.testId)).toEqual({ requests: 0, accepted: [] })
+})
+
+test('a passkey sheet left alone for five minutes, then a press twelve minutes later: that tap asks again', async ({
+  page,
+}, info) => {
+  await page.clock.install()
+  await cold(page, info.testId)
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  // Ours comes under the system's, then both go.
+  await page.clock.fastForward(7_000)
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await page.clock.fastForward(5 * 60_000)
+  await answer(page, 'cancelled')
+  await expect(who(page)).toHaveText(NOT_MADE)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.clock.fastForward(12 * 60_000)
+  await tip(page).tap()
+  await expect.poll(() => asks(page)).toMatchObject({ active: [true, true] })
+  await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
+  await expect(who(page)).toHaveText(LINE)
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+})
+
 test('a press right after a closed passkey waits for the next challenge, then asks again on that tap', async ({
   page,
 }, info) => {
