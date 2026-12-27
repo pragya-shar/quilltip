@@ -2,6 +2,7 @@
 
 import { lazy, Suspense, useEffect } from 'react'
 import { useVisibleAuth } from '@/lib/auth/privateView'
+import { readableStorage } from './prePaint'
 import { markSignedIn } from './signOut/state'
 
 /** The quiet key renewal, only with the first tip on: the switch is a build
@@ -10,14 +11,6 @@ const QuietRenewal =
   process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
     ? lazy(() => import('./QuietRenewal'))
     : null
-
-const storage = () => {
-  try {
-    return window.localStorage
-  } catch {
-    return null
-  }
-}
 
 /**
  * Keeps sign-out whole (shell/signOut/session.ts): while signed in it keeps
@@ -30,12 +23,12 @@ export function SignOutWatch() {
   useEffect(() => {
     if (isLoading) return
     if (isAuthenticated) {
-      markSignedIn(storage())
+      markSignedIn(readableStorage())
       return
     }
     let alive = true
     void import('./signOut/session').then((m) => {
-      if (alive) void m.settleSignedOut(storage())
+      if (alive) void m.settleSignedOut(readableStorage())
     })
     return () => {
       alive = false

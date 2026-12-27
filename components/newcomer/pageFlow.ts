@@ -1,4 +1,5 @@
 import { FIRST_TIP_SHEET } from '@/shell/firstTip'
+import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
 import { paymentsStore } from '@/lib/payments/store'
 import { signedInHere } from '@/lib/passkey/signedInHere'
 import { sheetStack } from '@/shell/sheetStack'
@@ -66,6 +67,7 @@ export function pageFlow(services: NewcomerServices): Flow {
     },
     signedIn: signedInHere,
     signingOut: () => isSigningOut(storage()),
+    canSaveStorage: () => canSaveSignInStorage(),
     mark: (name) => {
       try {
         performance.mark(name)

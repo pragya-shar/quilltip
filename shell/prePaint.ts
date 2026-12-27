@@ -63,6 +63,48 @@ export function hasAuthToken(
   return false
 }
 
+/** Returns `window.localStorage` when readable, or `null` when blocked. */
+export function readableStorage(): Storage | null {
+  try {
+    const s = window.localStorage
+    if (s) {
+      s.getItem('__qt')
+      return s
+    }
+  } catch {
+    // Storage blocked.
+  }
+  return null
+}
+
+const FALLBACK_AUTH_STORAGE = {
+  getItem: (key: string) => readableStorage()?.getItem(key) ?? null,
+  setItem: (key: string, value: string) => {
+    try {
+      readableStorage()?.setItem(key, value)
+    } catch {}
+  },
+  removeItem: (key: string) => {
+    try {
+      readableStorage()?.removeItem(key)
+    } catch {}
+  },
+}
+
+/**
+ * Storage passed to `ConvexAuthProvider`: `undefined` during SSR, the exact
+ * `window.localStorage` reference when readable (preserving cross-tab sync),
+ * and a guarded live fallback when site storage is blocked at mount time so
+ * public pages load and later sign-ins succeed once storage is allowed again.
+ */
+export function authStorage():
+  | Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  | undefined {
+  return typeof window === 'undefined'
+    ? undefined
+    : (readableStorage() ?? FALLBACK_AUTH_STORAGE)
+}
+
 /** The pre-paint script, plain ES5, never throws. */
 export const PRE_PAINT_SCRIPT = [
   'try{',

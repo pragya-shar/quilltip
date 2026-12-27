@@ -6,6 +6,7 @@ import {
   AuthSessionProvider,
   GatedConvexClient,
 } from '@/components/providers/AuthSessionProvider'
+import { authStorage } from './prePaint'
 import { BalanceSourceContext } from './balance'
 import { useLiveBalance } from './liveBalance'
 import { LiveSignOutViewer } from './signOut/liveViewer'
@@ -28,7 +29,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
   const [client, swap] = useState(convex)
   client.swap = swap
   return (
-    <ConvexAuthProvider client={client}>
+    <ConvexAuthProvider client={client} storage={authStorage()}>
       <AuthSessionProvider>
         <BalanceSourceContext.Provider value={useLiveBalance}>
           <LiveSignOutViewer>{children}</LiveSignOutViewer>

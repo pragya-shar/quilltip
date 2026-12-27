@@ -1,5 +1,6 @@
 import type { SignInIntent } from '@/lib/auth/intent'
 import { isMoved } from '@/lib/auth/moved'
+import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import {
   SLOW_AFTER_MS,
@@ -56,6 +57,9 @@ export type StartNote =
   /** The press found the reader signed in: no passkey, and the start is
    * the signed-in one now (its primary sends with no passkey). */
   | 'signed-in'
+  /** Site storage refused a synchronous write probe at the press: no prompt,
+   * no lock, no challenge spent; the next press probes again. */
+  | 'storage'
 
 /** The notes the bar says in its own place: no passkey was made, and the
  * press beside them is the one way on. */
@@ -181,6 +185,9 @@ type Deps = {
    * on each change to storage, and as its passkey answers. One that
    * begins after the press sends nothing of it. */
   signingOut?: () => boolean
+  /** Synchronous press-time check that this browser can store a new session.
+   * Defaults to `canSaveSignInStorage` in a browser and `true` without window. */
+  canSaveStorage?: () => boolean
 }
 
 export { FLOW_LIMIT_MS }
@@ -2116,6 +2123,16 @@ export function createFlow(deps: Deps) {
         holdPress(now(), ui.shown?.() ?? null)
         set({ name: 'preparing', held: true })
         coming.then(() => preparedFor(null), notPrepared)
+        return
+      }
+      if (
+        !signedInStart &&
+        !(
+          deps.canSaveStorage?.() ??
+          (typeof window === 'undefined' ? true : canSaveSignInStorage())
+        )
+      ) {
+        showStart('storage')
         return
       }
       if (!lock.take()) {

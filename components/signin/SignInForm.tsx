@@ -17,12 +17,10 @@ import { TextField } from '@/system/components/TextField'
 import { TextLink } from '@/system/components/TextLink'
 import { focusDestination } from '@/system/inputModality'
 import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
-import { showToast } from '@/system/toast'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import { PasswordProgress } from './PasswordProgress'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
 import { runAfterSignIn } from '@/lib/auth/afterSignIn'
-import { afterSignInSheet } from './afterSignInSheet'
 import { PasskeyChoice } from './PasskeyChoice'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import {
@@ -32,8 +30,11 @@ import {
 import { signInHref } from '@/shell/signInHref'
 import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
+import {
+  SIGN_IN_STORAGE_UNAVAILABLE,
+  canSaveSignInStorage,
+} from '@/lib/auth/storageProbe'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
-import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
 import { isTokenKey, tokenPair } from '@/lib/payments/store'
 import {
@@ -222,10 +223,15 @@ export function SignInForm({
       if (!live || interrupted.current) return
       setHandedOver(true)
       done.current()
+      if (notices.length === 0) return
       // A notice never covers the sign-in sheet: it waits for it to close.
-      afterSignInSheet(() => {
-        for (const title of notices) showToast({ title, tone: 'done' })
-      })
+      void Promise.all([import('./afterSignInSheet'), import('@/system/toast')])
+        .then(([{ afterSignInSheet }, { showToast }]) => {
+          afterSignInSheet(() => {
+            for (const title of notices) showToast({ title, tone: 'done' })
+          })
+        })
+        .catch(() => {})
     })
     return () => {
       live = false
@@ -307,6 +313,10 @@ export function SignInForm({
     setFormError(null)
     if (found.email || found.password) {
       ;(found.email ? email : password).current?.focus()
+      return
+    }
+    if (!canSaveSignInStorage()) {
+      setFormError(SIGN_IN_STORAGE_UNAVAILABLE)
       return
     }
     setPasswordAttempt(true)
@@ -543,7 +553,12 @@ export function SignInForm({
                   the person to the sign-in pages. */}
               <span
                 onClickCapture={() => {
-                  rememberResetEmail(email.current?.value ?? '')
+                  try {
+                    window.sessionStorage.setItem(
+                      'quilltip.reset-email',
+                      (email.current?.value ?? '').trim()
+                    )
+                  } catch {}
                   handOverIntent()
                 }}
               >

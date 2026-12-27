@@ -107,6 +107,9 @@ export const words = {
   pageRetired: PAGE_RETIRED_WORDS,
   /** The press found the reader signed in: no passkey was made. */
   signedIn: 'You are already signed in. Nothing was sent.',
+  /** Site storage refused a write probe at the press: no passkey was made. */
+  storage:
+    'This browser cannot save what tipping needs on this device. Allowing site data for Quilltip, or another browser, may fix this.',
   // The challenge aged out: a new one came; WebKit needs a second tap.
   tapAgain: 'Tap once more to create your passkey.',
   // The in-app view's Copy link, when copying did not work.

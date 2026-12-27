@@ -3,6 +3,10 @@
 import { useState } from 'react'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
+import {
+  SIGN_IN_STORAGE_UNAVAILABLE,
+  canSaveSignInStorage,
+} from '@/lib/auth/storageProbe'
 import type { PasskeyFailure } from '@/lib/passkey/ceremony'
 import { Icon } from '@/system/components/Icon'
 import { TextLink } from '@/system/components/TextLink'
@@ -65,6 +69,7 @@ export function SaveAccount({
   const press = () => {
     if (email) return onForm(unknown ? 'sign-in' : 'create')
     if (pending) return
+    if (!canSaveSignInStorage()) return setNote(SIGN_IN_STORAGE_UNAVAILABLE)
     // Nothing awaited first: the prompt opens inside this press.
     const started = run()
     if (!started) return setNote(state === 'busy' ? LATER : READY)

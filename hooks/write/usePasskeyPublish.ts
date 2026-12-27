@@ -6,6 +6,10 @@ import { useQueryState } from '@/lib/convex/useQueryState'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import { rememberPasskeyRegistration } from '@/lib/auth/passkeyRegistration'
+import {
+  SIGN_IN_STORAGE_UNAVAILABLE,
+  canSaveSignInStorage,
+} from '@/lib/auth/storageProbe'
 import { sessionLostStore } from '@/lib/passkey/lostPasskey'
 import { ALREADY_SIGNED_IN } from '@/lib/passkey/alreadySignedIn'
 import { signedInHere as sessionStored } from '@/lib/passkey/signedInHere'
@@ -105,6 +109,10 @@ export function usePasskeyPublish(
   const press = useCallback(
     (fields: { name: string; handle: string }) => {
       if (!hooks || pending || made) return
+      if (!canSaveSignInStorage()) {
+        setNote(SIGN_IN_STORAGE_UNAVAILABLE)
+        return
+      }
       hooks.keep(fields)
       setNote(null)
       const started = run()
@@ -158,9 +166,11 @@ export function usePasskeyPublish(
     note:
       state === 'retired'
         ? PASSKEY_PUBLISH_WORDS.retired
-        : state === 'failed' && lost !== 'spent' && !signedInHere
-          ? PASSKEY_PUBLISH_WORDS.loadFailed
-          : note,
+        : note === SIGN_IN_STORAGE_UNAVAILABLE
+          ? note
+          : state === 'failed' && lost !== 'spent' && !signedInHere
+            ? PASSKEY_PUBLISH_WORDS.loadFailed
+            : note,
     /** A passkey was made but its answer was lost. */
     lost: lost !== 'none',
     /** The next tap sends that answer once more and makes no second
