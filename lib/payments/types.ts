@@ -323,7 +323,12 @@ export type ActivityItem = {
   id: string
   requestId: string | null
   role: 'reader' | 'writer'
+  /** For a tip sent, who is paid. */
   counterparty: { name: string; username: string | null }
+  /** Only for a tip sent on a text that Quilltip put up itself: what it is,
+   * and who wrote a library text. `counterparty` is then Quilltip; `author`
+   * is never who is paid. */
+  credit?: { kind: 'sample' } | { kind: 'library'; author: string }
   /** `id`: the article's id, so a screen can find this reader's tips on
    * it; null where the server gave none. */
   article: { id: string | null; title: string; href: string | null }

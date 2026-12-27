@@ -524,6 +524,7 @@ export function activityItemOf(
     requestId: entry.role === 'reader' ? entry.requestId : null,
     role: entry.role,
     counterparty: entry.counterparty,
+    ...(entry.credit ? { credit: entry.credit } : {}),
     article: {
       id: entry.article.id,
       title: entry.article.title,
