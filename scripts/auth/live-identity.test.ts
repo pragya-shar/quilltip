@@ -32,18 +32,12 @@ function violations(file: string, source: string) {
       else
         for (const item of bindings.elements) {
           const name = (item.propertyName ?? item.name).text
-          // fundingStore.owner checks session existence and expiry directly so
-          // a retired session returns `blocked` instead of throwing, leaving
-          // signer checks to the caller-supplied policy.
-          const allowed =
-            [
-              'authTables',
-              'convexAuth',
-              'ConvexAuthConfig',
-              'retrieveAccount',
-            ].includes(name) ||
-            (file === 'convex/lib/sponsor/fundingStore.ts' &&
-              ['getAuthUserId', 'getAuthSessionId'].includes(name))
+          const allowed = [
+            'authTables',
+            'convexAuth',
+            'ConvexAuthConfig',
+            'retrieveAccount',
+          ].includes(name)
           if (!allowed) reject()
         }
     }

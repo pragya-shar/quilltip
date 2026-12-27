@@ -5110,4 +5110,31 @@ describe('funding operator', () => {
     ])
     expect(await t.run(needsAttention)).toBe(false)
   })
+
+  it('blocks a live session whose passkey binding fails liveIdentity checks', async () => {
+    const { t, first, userId, a, signer, policy, start } = await setup()
+    expect(await first.run((ctx) => current(ctx, policy))).toMatchObject({
+      kind: 'current',
+    })
+    await t.run(async ({ db }) => {
+      const sessionRow = await db.get(a)
+      await db.insert('passkeySessionBindings', {
+        sessionId: a,
+        userId,
+        parentId: signer.parentId,
+        credentialId: signer.credentialId,
+        generation: signer.generation,
+        expiresAt: sessionRow!.expirationTime - 1000,
+        verifiedAt: Date.now(),
+      })
+    })
+    expect(await first.run((ctx) => current(ctx, policy))).toEqual({
+      kind: 'blocked',
+      reason: 'sign-in',
+    })
+    expect(await start()).toEqual({
+      kind: 'blocked',
+      reason: 'sign-in',
+    })
+  })
 })
