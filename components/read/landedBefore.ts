@@ -39,23 +39,34 @@ export function markLanded(now = Date.now()) {
   history.replaceState({ ...history.state, [LANDED_FIELD]: now }, '')
 }
 
+/** Whether the page has come to where it put itself. A smooth move is there
+ * only later, and a busy page can rest on the way. */
+let arrived = true
+
+const awayFrom = (put: number): boolean => {
+  const end = document.documentElement.scrollHeight - window.innerHeight
+  return Math.abs(window.scrollY - Math.min(put, end)) > 2
+}
+
 /** Notes the scroll the page put itself at: on its line, or clear of the
  * bar for it. The browser leaves it there. Only on an entry that landed. */
 export function markPut(y = window.scrollY) {
   if (landedAt() === null) return
   ownScroll()
+  arrived = !awayFrom(y)
   if (field(PUT_FIELD) === y) return
   history.replaceState({ ...history.state, [PUT_FIELD]: y }, '')
 }
 
-/** Whether the page is at rest away from where it put itself: a scroll no
- * input told of (the drag of an overlay scrollbar, find in page). */
+/** Whether the page is at rest away from where it put itself, once it had
+ * come there: a scroll no input told of (the drag of an overlay scrollbar,
+ * find in page). */
 export function movedFromPut(): boolean {
   const put = field(PUT_FIELD)
-  const end = document.documentElement.scrollHeight - window.innerHeight
-  return (
-    typeof put === 'number' && Math.abs(window.scrollY - Math.min(put, end)) > 2
-  )
+  if (typeof put !== 'number') return false
+  const away = awayFrom(put)
+  if (!away) arrived = true
+  return away && arrived
 }
 
 /** Notes on this entry where the reader took the page. */

@@ -131,6 +131,21 @@ describe('a scroll no input told of', () => {
     expect(movedFromPut()).toBe(true)
   })
 
+  it('is not one while the page is still on its way to that place', () => {
+    end(3000)
+    markLanded(100)
+    at(1321)
+    markPut(1413)
+    // A busy page can rest before the smooth move has begun, or in it.
+    expect(movedFromPut()).toBe(false)
+    at(1377)
+    expect(movedFromPut()).toBe(false)
+    at(1413)
+    expect(movedFromPut()).toBe(false)
+    at(1300)
+    expect(movedFromPut()).toBe(true)
+  })
+
   it('is not one where a short page stops at its end', () => {
     end(827)
     markLanded(100)
