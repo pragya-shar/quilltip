@@ -6,6 +6,7 @@ import {
   saveReadingProgress,
   type ReadingPosition,
 } from '@/lib/articles/readingProgress'
+import { atTop } from './atTop'
 import { ownScroll } from './ownScroll'
 import {
   READING_LINE,
@@ -138,12 +139,12 @@ export function useReadingPosition(
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
       if (restoring || location.pathname !== path) return
-      onScrolled?.(window.scrollY <= 0, false)
+      onScrolled?.(atTop(), false)
       clearTimeout(stopTimer)
       stopTimer = setTimeout(() => {
-        if (location.pathname === path) onScrolled?.(window.scrollY <= 0, true)
+        if (location.pathname === path) onScrolled?.(atTop(), true)
       }, 150)
-      if (window.scrollY <= 0) return
+      if (atTop()) return
       const node = body()
       const bounds = node?.getBoundingClientRect()
       if (!bounds) return
@@ -237,7 +238,7 @@ export function useReadingPosition(
         // text is as it was. Where the text has moved, and the saved sentence
         // is no longer where it was, its start goes to the line, or as far
         // below it as it began.
-        if (window.scrollY <= 0 || !there?.()) {
+        if (atTop() || !there?.()) {
           ownScroll()
           const by = (delta: number) =>
             window.scrollTo({

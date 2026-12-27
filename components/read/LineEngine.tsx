@@ -12,6 +12,7 @@ import {
 import { createPortal } from 'react-dom'
 import { sheetStack } from '@/shell/sheetStack'
 import { parseReadAnchor, readAnchor } from '@/lib/tiptap/readAnchors'
+import { atTop } from '@/hooks/read/atTop'
 import { sentenceSpans } from '@/hooks/read/sentences'
 import { normalizePassageText } from '@/lib/passages/sentences'
 import {
@@ -561,7 +562,7 @@ export function LineEngine({
     // The reader had gone up to the title. As a reload ends, Safari can go to
     // the address's paragraph by itself and leave the page there.
     const toTitle = () => {
-      if (leftAtTop() && !readerMoved(body()) && window.scrollY > 0)
+      if (leftAtTop() && !readerMoved(body()) && !atTop())
         window.scrollTo({ top: 0, behavior: 'instant' })
     }
     toTitle()
