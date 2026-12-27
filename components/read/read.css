@@ -579,6 +579,20 @@
     color: var(--qt-ink);
     font-size: min(var(--qt-text-ui), max(20px, (100vw - 17rem) * 9999));
   }
+  /* "Tip Tomás $1 from wallet": where one line is too short for it, "$1 from
+     wallet" goes under the name, within the button's height. Only a name
+     longer than a line of its own is cut. */
+  .qt-read__wallet-tip .qt-tip__button[data-wallet-tip-action='idle'] {
+    font-size: min(var(--qt-text-ui), var(--qt-bar-words));
+    line-height: 1.2;
+  }
+  .qt-read__wallet-tip
+    .qt-tip__button[data-wallet-tip-action='idle']
+    .qt-tip__label {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 0;
+  }
   .qt-read__wallet-tip .qt-tip__button[aria-disabled]:not([aria-busy]) {
     color: var(--qt-ink-3);
     cursor: default;

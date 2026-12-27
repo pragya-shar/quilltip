@@ -7,7 +7,7 @@ import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
 /** The action on the tip bar, for the article or a chosen line: who is paid
  * is on the button before the wallet is asked. "Tip Deniz $1 from wallet",
- * where a long name is cut to fit, and nothing else is. */
+ * over two lines where one is too short. */
 export const action = (writer: string) => `Tip ${writer}`
 export const ACTION_FROM = 'from wallet'
 /** The same, as the second way in beside a newcomer's one button. */

@@ -1732,9 +1732,9 @@ test('a passkey made for one line while the help shows another: the bar sends th
   await expect(dock).not.toContainText(LINES.gate)
 })
 
-/** The bar's name and money, as drawn: how many letters of the row's name
- * show, whether the name is whole, and each piece of the figure and of the
- * wallet button's "$1 from wallet" that is cut, or out of the screen. */
+/** The bar's names and money, as drawn: how much of the row's name and of the
+ * wallet button's shows, in percent, and each piece of the figure and of the
+ * button's "$1 from wallet" that is cut, or out of the screen. */
 const named = (page: Page) =>
   dock(page).evaluate((bar) => {
     /** The part of a piece of text that no box around it hides. */
@@ -1778,10 +1778,14 @@ const named = (page: Page) =>
         return shown < all - 1 || top < 0 || top > innerHeight
       })
       .map((text) => text.textContent)
-    const name = pieces(bar.querySelector('.qt-read__by bdi')).map(seen)[0]
+    const share = (root: Element | null | undefined) => {
+      const text = pieces(root).map(seen)[0]
+      return text ? Math.round((text.shown / text.all) * 100) : 0
+    }
     return {
       cut,
-      name: name ? Math.round((name.shown / name.all) * 100) : 0,
+      name: share(bar.querySelector('.qt-read__by bdi')),
+      paid: share(button?.querySelector('.qt-tip__rest')),
       button: button?.textContent,
       sideways:
         document.documentElement.scrollWidth -
@@ -1818,9 +1822,14 @@ for (const [who, query, first] of [
       await expect
         .poll(() => named(page))
         .toMatchObject({ cut: [], sideways: 0 })
-      const { name } = await named(page)
+      const { name, paid } = await named(page)
+      // The button's name is whole: twenty letters too, but for the last one
+      // or two of them on a small phone at twice the text size.
+      expect(paid).toBeGreaterThanOrEqual(
+        query && width === 320 && text > 100 ? 75 : 100
+      )
       // The row's name is whole from 390 px. A small phone may cut it, and at
-      // twice the text size it leaves the row: the wallet button has it.
+      // twice the text size it leaves the row: the wallet button has it whole.
       if (text === 100 && !query && width >= 390) expect(name).toBe(100)
       else if (text === 100)
         expect(name).toBeGreaterThan(width >= 390 ? 25 : 15)
