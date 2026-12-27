@@ -24,6 +24,16 @@ const receivedVitalsCallbacks: ((metric: {
 
 vi.mock('../../components/analytics/shellAnalytics.css', () => ({}))
 vi.mock('next/navigation', () => ({ usePathname: () => currentPathname }))
+// Who is signed in, and what their own account row says when it is read.
+let session = { isLoading: false, isAuthenticated: false }
+type AccountRow = { _id: string; isTestAccount?: boolean }
+const ADA: AccountRow = { _id: 'ada' }
+const readAccount = vi.fn(async (): Promise<AccountRow | null> => ADA)
+const convexClient = { query: readAccount, url: 'https://quilltip.test' }
+vi.mock('convex/react', () => ({
+  useConvex: () => convexClient,
+  useConvexAuth: () => session,
+}))
 vi.mock('next/link', () => import('../../e2e/fixtures/system/link'))
 vi.mock('next/dynamic', () => ({
   default: (load: () => Promise<React.ComponentType>) =>
@@ -159,6 +169,8 @@ function button(name: string): HTMLButtonElement {
 }
 
 beforeEach(() => {
+  session = { isLoading: false, isAuthenticated: false }
+  readAccount.mockReset().mockImplementation(async () => ADA)
   currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
   sent.length = 0
   sentRequests.length = 0
@@ -1277,4 +1289,366 @@ test('YouView hides the Product analytics row when off and renders it above Send
   expect(analyticsIndex).toBeGreaterThan(-1)
   expect(feedbackIndex).toBe(rows.length - 1)
   expect(analyticsIndex).toBeLessThan(feedbackIndex)
+})
+
+const CONSENT = 'quilltip.analytics-consent'
+const ID = 'quilltip.analytics-id'
+const TOKEN = '__convexAuthJWT_httpsquilltiptest'
+/** The session token of one account, as the auth library stores it. */
+const tokenOf = (account: string, session = 'one') =>
+  `x.${btoa(JSON.stringify({ sub: `${account}|${session}` }))}.x`
+
+/** What another tab of this browser does: its write, then the event here. */
+async function inAnotherTab(key: string, value: string) {
+  window.localStorage.setItem(key, value)
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }))
+  })
+  await settle()
+}
+
+test('a refusal in another tab takes the question away here', async () => {
+  await renderShellConsent()
+  expect(container!.textContent).toContain('Allow analytics?')
+  await inAnotherTab(CONSENT, 'denied')
+  expect(container!.textContent).toBe('')
+  expect(sent).toEqual([])
+})
+
+test('a withdrawal in another tab removes the line that says analytics is on', async () => {
+  await renderShellConsent()
+  await act(async () => button('Allow').click())
+  await settle()
+  expect(container!.textContent).toContain('Analytics is on for this browser')
+  const before = sent.length
+  await inAnotherTab(CONSENT, 'denied')
+  expect(container!.textContent).toBe('')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  expect(sent).toHaveLength(before)
+})
+
+test('a page that slept through a withdrawal reads the choice when it wakes, and keeps its line otherwise', async () => {
+  await renderShellConsent()
+  await act(async () => button('Allow').click())
+  await settle()
+  const wake = () =>
+    act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+  await wake()
+  expect(container!.textContent).toContain('Analytics is on for this browser')
+  window.localStorage.setItem(CONSENT, 'denied')
+  await wake()
+  expect(container!.textContent).toBe('')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+})
+
+test('an automated browser is not asked, and an earlier Allow there counts for nothing', async () => {
+  vi.stubGlobal('navigator', { ...navigator, webdriver: true })
+  window.localStorage.setItem(CONSENT, 'granted')
+  window.localStorage.setItem(ID, '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80')
+  await renderShellConsent()
+  await settle()
+  expect(container!.textContent).toBe('')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  expect(sent).toEqual([])
+})
+
+test('a signed-in reader is counted only after the account has answered, with one read', async () => {
+  let answer!: (row: AccountRow) => void
+  readAccount.mockImplementation(
+    () => new Promise((resolve) => (answer = resolve))
+  )
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  const Shell = await renderShellConsent()
+  expect(readAccount).not.toHaveBeenCalled()
+
+  await act(async () => button('Allow').click())
+  await settle()
+  expect(readAccount).toHaveBeenCalledTimes(1)
+  expect(sent).toEqual([])
+  expect(reporterMounts).not.toHaveBeenCalled()
+  expect(window.localStorage.getItem(ID)).toBeNull()
+
+  await act(async () => answer(ADA))
+  await settle()
+  expect(sent.map((e) => e.event)).toContain('$pageview')
+
+  currentPathname = '/'
+  window.history.pushState(null, '', '/')
+  await act(async () => root!.render(createElement(Shell)))
+  await settle()
+  expect(readAccount).toHaveBeenCalledTimes(1)
+})
+
+test('a test account refuses this browser, also after sign-out', async () => {
+  readAccount.mockImplementation(async () => ({ ...ADA, isTestAccount: true }))
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(CONSENT, 'granted')
+  window.localStorage.setItem(ID, '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80')
+  await renderShellConsent()
+  await settle()
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  expect(sent).toEqual([])
+
+  await unmountMounted()
+  session = { isLoading: false, isAuthenticated: false }
+  window.localStorage.removeItem(TOKEN)
+  await renderShellConsent()
+  await settle()
+  expect(container!.textContent).toBe('')
+  expect(sent).toEqual([])
+
+  // Even an Allow pressed on the privacy page is a refusal, and says so.
+  const { readConsent, writeConsent } =
+    await import('../../lib/analytics/consent')
+  writeConsent('granted')
+  expect(readConsent()).toBe('denied')
+})
+
+test('a failed or missing account answer refuses this page load only', async () => {
+  for (const failure of [
+    async () => {
+      throw new Error('offline')
+    },
+    async () => null,
+  ]) {
+    readAccount.mockReset().mockImplementation(failure)
+    session = { isLoading: false, isAuthenticated: true }
+    window.localStorage.setItem(TOKEN, tokenOf('ada'))
+    window.localStorage.setItem(CONSENT, 'granted')
+    await renderShellConsent()
+    await settle()
+    expect(sent).toEqual([])
+    expect(window.localStorage.getItem(ID)).toBeNull()
+    expect(window.localStorage.getItem(CONSENT)).toBe('granted')
+    await unmountMounted()
+
+    // The next page load asks again.
+    readAccount.mockReset().mockImplementation(async () => ADA)
+    await renderShellConsent()
+    await settle()
+    expect(sent.map((e) => e.event)).toContain('$pageview')
+    await unmountMounted()
+    sent.length = 0
+    window.localStorage.clear()
+  }
+})
+
+test('a slow account answer refuses this page load, and a late test account is still kept out', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  try {
+    const { isReaderAccount, VISITOR_LIMIT_MS } =
+      await import('../../lib/analytics/visitor')
+    const { readConsent } = await import('../../lib/analytics/consent')
+    window.localStorage.setItem(CONSENT, 'granted')
+    let answer!: (row: AccountRow) => void
+    readAccount.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve))
+    )
+    const client = convexClient as unknown as Parameters<
+      typeof isReaderAccount
+    >[0]
+    const reader = isReaderAccount(client, 'ada')
+    await vi.advanceTimersByTimeAsync(VISITOR_LIMIT_MS)
+    expect(await reader).toBe(false)
+    expect(readConsent()).toBe('granted')
+    answer({ ...ADA, isTestAccount: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(readConsent()).toBe('denied')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('while the session is not settled, nobody is counted and no account is read', async () => {
+  session = { isLoading: true, isAuthenticated: false }
+  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(CONSENT, 'granted')
+  await renderShellConsent()
+  await settle()
+  expect(readAccount).not.toHaveBeenCalled()
+  expect(sent).toEqual([])
+  expect(window.localStorage.getItem(ID)).toBeNull()
+})
+
+test('somebody who signs in here is no longer counted as signed out, before any page hears of it', async () => {
+  window.localStorage.setItem(CONSENT, 'granted')
+  await renderShellConsent()
+  await settle()
+  const before = sent.length
+  expect(before).toBeGreaterThan(0)
+  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  const { track } = await import('../../lib/analytics/track')
+  track('$pageview')
+  expect(sent).toHaveLength(before)
+})
+
+test('a page view waits for the session to settle and is then counted once', async () => {
+  session = { isLoading: true, isAuthenticated: false }
+  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(CONSENT, 'granted')
+  const Shell = await renderShellConsent()
+  await settle()
+  expect(sent).toEqual([])
+  session = { isLoading: false, isAuthenticated: true }
+  await act(async () => root!.render(createElement(Shell)))
+  await settle()
+  expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(1)
+})
+
+test('a second mount in the same page load does not read the account again', async () => {
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(CONSENT, 'granted')
+  const Shell = await renderShellConsent()
+  await settle()
+  await act(async () => root!.render(null))
+  await act(async () => root!.render(createElement(Shell)))
+  await settle()
+  expect(readAccount).toHaveBeenCalledTimes(1)
+})
+
+test('a test account is no reader, also when its mark cannot be kept', async () => {
+  vi.resetModules()
+  const { isReaderAccount } = await import('../../lib/analytics/visitor')
+  vi.stubGlobal('localStorage', {
+    getItem: () => null,
+    setItem: () => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    },
+    removeItem: () => {},
+  })
+  readAccount.mockImplementation(async () => ({ ...ADA, isTestAccount: true }))
+  const client = convexClient as unknown as Parameters<
+    typeof isReaderAccount
+  >[0]
+  expect(await isReaderAccount(client, 'ada')).toBe(false)
+})
+
+test('the privacy page follows a choice made in another tab, and says off for a test browser', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  window.localStorage.setItem(CONSENT, 'granted')
+  vi.resetModules()
+  const { AnalyticsChoice } =
+    await import('../../components/resources/AnalyticsChoice')
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () =>
+    root!.render(createElement(AnalyticsChoice, { enabled: true }))
+  )
+  const line = () => container!.querySelector('[role="status"]')?.textContent
+  expect(line()).toBe('Product analytics is on for this browser.')
+  await inAnotherTab(CONSENT, 'denied')
+  expect(line()).toBe('Product analytics is off for this browser.')
+  await inAnotherTab(CONSENT, 'granted')
+  expect(line()).toBe('Product analytics is on for this browser.')
+  const { refuseTestBrowser } = await import('../../lib/analytics/consent')
+  await act(async () => refuseTestBrowser())
+  expect(line()).toBe('Product analytics is off for this browser.')
+})
+
+/** Nothing new in `sent`, whatever the page or a late measure does now. */
+async function countsNothing(Shell: React.ComponentType, path: string) {
+  const before = sent.length
+  const { track } = await import('../../lib/analytics/track')
+  track('web_vital', { metric: 'LCP' })
+  currentPathname = path
+  window.history.pushState(null, '', path)
+  await act(async () => root!.render(createElement(Shell)))
+  await settle()
+  track('$pageview')
+  expect(sent.slice(before)).toEqual([])
+}
+
+async function countedReader() {
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(CONSENT, 'granted')
+  const Shell = await renderShellConsent()
+  await settle()
+  expect(sent.map((e) => e.event)).toContain('$pageview')
+  return Shell
+}
+
+test('the answer for one account never counts for the next, with the same signed-in state', async () => {
+  const Shell = await countedReader()
+  let answer!: (row: AccountRow) => void
+  readAccount.mockImplementation(
+    () => new Promise((resolve) => (answer = resolve))
+  )
+  // Another tab signs in as our test account; nothing tells this page yet.
+  window.localStorage.setItem(TOKEN, tokenOf('staff'))
+  await countsNothing(Shell, '/')
+  expect(readAccount).toHaveBeenCalledTimes(2)
+  await act(async () => answer({ _id: 'staff', isTestAccount: true }))
+  await countsNothing(Shell, '/support')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+})
+
+test('after a sign-out and another sign-in in the same shell, the new account waits for its own answer', async () => {
+  const Shell = await countedReader()
+  window.localStorage.removeItem(TOKEN)
+  session = { isLoading: false, isAuthenticated: false }
+  await act(async () => root!.render(createElement(Shell)))
+  readAccount.mockImplementation(async () => {
+    throw new Error('offline')
+  })
+  window.localStorage.setItem(TOKEN, tokenOf('grace'))
+  session = { isLoading: false, isAuthenticated: true }
+  await countsNothing(Shell, '/')
+  await countsNothing(Shell, '/support')
+  // A refusal for this page load, not a kept one.
+  expect(window.localStorage.getItem(CONSENT)).toBe('granted')
+})
+
+test('withdrawing and allowing again while the new account is read counts nothing until it answers', async () => {
+  const Shell = await countedReader()
+  let answer!: (row: AccountRow) => void
+  readAccount.mockImplementation(
+    () => new Promise((resolve) => (answer = resolve))
+  )
+  await inAnotherTab(CONSENT, 'denied')
+  window.localStorage.setItem(TOKEN, tokenOf('grace'))
+  await countsNothing(Shell, '/')
+  await inAnotherTab(CONSENT, 'granted')
+  await countsNothing(Shell, '/support')
+  await inAnotherTab(CONSENT, 'denied')
+  await inAnotherTab(CONSENT, 'granted')
+  await countsNothing(Shell, '/')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  expect(readAccount).toHaveBeenCalledTimes(2)
+
+  await act(async () => answer({ _id: 'grace' }))
+  await settle()
+  expect(sent.at(-1)?.event).toBe('$pageview')
+  // The account itself is in no request.
+  expect(sentRequests.map((r) => r.rawBody).join()).not.toMatch(/ada|grace/)
+})
+
+test('an answer that belongs to another account than the one asked for counts for neither', async () => {
+  readAccount.mockImplementation(async () => ({ _id: 'grace' }))
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(CONSENT, 'granted')
+  const Shell = await renderShellConsent()
+  await settle()
+  await countsNothing(Shell, '/')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+})
+
+test('a new session of the same account keeps its answer, with no second read', async () => {
+  const Shell = await countedReader()
+  const before = sent.length
+  window.localStorage.setItem(TOKEN, tokenOf('ada', 'two'))
+  currentPathname = '/'
+  window.history.pushState(null, '', '/')
+  await act(async () => root!.render(createElement(Shell)))
+  await settle()
+  expect(sent.length).toBeGreaterThan(before)
+  expect(readAccount).toHaveBeenCalledTimes(1)
 })
