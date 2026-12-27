@@ -26,6 +26,9 @@ import { signInHere } from './payments'
 //                          of up to $1 can be saved, for 7 days
 //     &save=closed         and then it is not saved (`passkey.saved` holds
 //                          each tip asked for)
+//   ?giftRow=first         the server makes the tip's row with the gift, and
+//                          the page reads it before the gift's reply (with
+//                          `recent=own`: the reader's recent tips are read)
 //   ?prepareMs=  ?openMs=  ?giftMs=  ?saveMs=   waits, in ms
 //   ?laterMs=              the same wait, for every offer after the first
 //   ?nextMs=               how long the next challenge takes once a prompt,
@@ -116,9 +119,27 @@ if (params.get('cold')) {
       return { account: 'fixture-passkey', user: 'u1' }
     },
     deviceKey: async () => ({ publicKey: 'fixture-key', extractable: false }),
-    async grantGift(): Promise<GiftResult> {
+    async grantGift({ tip }): Promise<GiftResult> {
       await wait('giftMs', 300)
       signInHere(500)
+      if (tip && params.get('giftRow') === 'first') {
+        const { requestId, articleId, amountCents, highlight } = tip
+        const { recent } = window as unknown as {
+          recent: { add: (row: unknown) => void }
+        }
+        recent.add({
+          requestId,
+          articleId,
+          amountCents,
+          state: 'pending',
+          passage: highlight && {
+            text: highlight.text,
+            startOffset: highlight.startOffset,
+            endOffset: highlight.endOffset,
+          },
+        })
+        await wait('rowMs', 400)
+      }
       return { ok: true }
     },
     async saveFirstTip({ tip }) {
