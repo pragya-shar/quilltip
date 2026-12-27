@@ -756,18 +756,6 @@
   .qt-read__when > .qt-button[data-block] {
     padding: 2px min(var(--qt-space-3), 14px);
   }
-  .qt-read__when > .qt-button[data-block] > .qt-button__label {
-    overflow: visible;
-    white-space: normal;
-    text-wrap: balance;
-  }
-  /* The mark of a wait takes the icon's room and no more, and stays round,
-   * so the words keep their lines and the bar its height. */
-  .qt-read__when > .qt-button[data-block] > .qt-spinner {
-    flex: none;
-    width: min(1.125rem, 20px);
-    height: min(1.125rem, 20px);
-  }
   /* "Get practice money" has no icon: its mark stands beside the words and
    * takes no room from them. 7.5rem is half of its words and a gap. A
    * button too narrow for both keeps the mark's room at its start, with

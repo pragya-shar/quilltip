@@ -13,6 +13,7 @@ import {
   pastTheEdge,
 } from './helpers/systemAudit'
 import { expectWholeLetters } from './helpers/letterTails'
+import { unreadableWords } from './helpers/wideFont'
 import { passkeysOffered } from './helpers/webAuthn'
 import { WRITER } from './fixtures/write/fake-stellar'
 import { useWideType } from './fixtures/write/wide-type'
@@ -4239,6 +4240,31 @@ test.describe('turning tips on after publishing', () => {
       })
     ).toHaveCount(0)
   })
+
+  for (const wide of [false, true])
+    test(`in large text on a phone${wide ? ' and a wide font' : ''}, its long button says all its words and stays on the page`, async ({
+      context,
+      page,
+    }, info) => {
+      test.skip(!/-390$/.test(info.project.name), 'widths set here')
+      const sheet = await pausedAs(context, page)
+      const move = sheet.getByRole('button', {
+        name: 'Move tips to your wallet',
+      })
+      if (wide) await useWideType(page)
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%'
+      })
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        const at = `${width} px`
+        expect(await unreadableWords(move), at).toEqual([])
+        const box = (await move.boundingBox())!
+        expect(box.x, at).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width, at).toBeLessThanOrEqual(width)
+        await page.screenshot({ path: info.outputPath(`move-${width}.png`) })
+      }
+    })
 
   test('the move in two steps with a reload between them: the old wallet proposes, the new one accepts, and tips resume', async ({
     context,

@@ -64,6 +64,27 @@
     color: var(--qt-danger);
   }
 
+  /* A button that fills its row never cuts its words: in large text, on a
+   * narrow phone or in a wide font they take a second row. Its side padding
+   * shows only when the words need the room, so it is narrow at every size.
+   * Its corners stay clear of the words on several rows; one row at the
+   * usual text size is a pill as ever. */
+  .qt-button[data-block] {
+    padding: var(--qt-space-1);
+    border-radius: 28px;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .qt-button[data-block] > .qt-button__label {
+    overflow: visible;
+  }
+  /* The busy mark takes an icon's room and no more, and stays round. */
+  .qt-button[data-block] > .qt-spinner {
+    flex: none;
+    width: min(1.125rem, 20px);
+    height: min(1.125rem, 20px);
+  }
+
   @media (hover: hover) and (pointer: fine) {
     .qt-button:not(:disabled, [aria-disabled='true']):hover {
       background-image: linear-gradient(var(--qt-hover), var(--qt-hover));
