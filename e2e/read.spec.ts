@@ -2847,9 +2847,12 @@ test('two links to one article, read on from both: Back is where the reader was 
   expect(Math.abs((await scrolledTo(page)) - second)).toBeLessThan(4)
 })
 
-/** The text takes other room on every visit after `wider` is set. */
-const textWiderLater = (page: Page) =>
-  page.addInitScript(() => {
+/** The text takes other room on every visit after `wider` is set. Both visits
+ * have one font: the reading font can come on one of them only, and moves the
+ * line by a row or two. */
+const textWiderLater = async (page: Page) => {
+  await oneFont(page)
+  await page.addInitScript(() => {
     if (!sessionStorage.getItem('wider')) return
     addEventListener('DOMContentLoaded', () => {
       const style = document.createElement('style')
@@ -2857,6 +2860,7 @@ const textWiderLater = (page: Page) =>
       document.head.append(style)
     })
   })
+}
 
 /** Reloads, and lets the page finish loading only once its line code is there
  * and the scroll holds: a picture at its foot comes late. */
@@ -3401,7 +3405,10 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
 }) => {
   await open(page)
   await linesLoaded(page)
-  // The middle of the article: a place is kept between 3% and 95% read.
+  // The middle of the article: a place is kept between 3% and 95% read. The
+  // scroll is the reader's own: with no input before it, the page takes it for
+  // the browser's where the font lays the text out again at that moment.
+  await page.evaluate(() => dispatchEvent(new WheelEvent('wheel')))
   await pointAt(page, 'Ten to the school')
   await placeHeld(page)
   const before = await page.evaluate(() => window.scrollY)
