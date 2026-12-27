@@ -1498,6 +1498,104 @@ describe('the lost passkey across a reload', () => {
     }
   })
 
+  it('uses started + life for renewal and arrival + life for answerExpiresAt when begin() takes 12 s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const start = now
+    const store = memoryStore()
+    let count = 0
+    const slowBegin = vi.fn(async () => {
+      if (count === 0) now += 12_000
+      return {
+        challengeId: `c-12s-${++count}`,
+        expiresAt: now + 5 * 60_000,
+        options: { challenge: `ch-12s-${count}` } as never,
+      }
+    })
+    const c = createCeremony('register', {
+      begin: slowBegin,
+      signIn,
+      now: () => now,
+      lost: store,
+    })
+    const finishAdd = vi.fn(async () => ({}))
+    try {
+      const startedAt = now
+      await c.prepare()
+      const arrivedAt = now
+      expect(arrivedAt - startedAt).toBe(12_000)
+
+      // Lost register answer keeps arrival + life (latest possible end).
+      startRegistration.mockResolvedValueOnce({ id: ID, rawId: ID })
+      signIn.mockRejectedValueOnce(lostError())
+      const lostRes = await c.run()
+      expect(lostRes?.ok).toBe(false)
+      expect(store.until()).toBe(arrivedAt + 5 * 60_000)
+
+      // Add ceremony also passes arrival + life to finish({ answerExpiresAt }).
+      let addCount = 0
+      const slowAddBegin = vi.fn(async () => {
+        if (addCount === 0) now += 12_000
+        return {
+          challengeId: `a-12s-${++addCount}`,
+          expiresAt: now + 5 * 60_000,
+          options: { challenge: `ach-12s-${addCount}` } as never,
+        }
+      })
+      const cAdd = createCeremony('add', {
+        begin: slowAddBegin,
+        finish: finishAdd,
+        now: () => now,
+      })
+      try {
+        await cAdd.prepare()
+        const addArrivedAt = now
+        startRegistration.mockResolvedValueOnce({ id: ID, rawId: ID })
+        await cAdd.run()
+        expect(finishAdd).toHaveBeenCalledWith(
+          expect.objectContaining({
+            answerExpiresAt: addArrivedAt + 5 * 60_000,
+          })
+        )
+      } finally {
+        cAdd.dispose()
+      }
+
+      // Renewal is scheduled from `started` (earliest end: 4 min - 12 s after arrival).
+      const start2 = now
+      let count2 = 0
+      const slowSignInBegin = vi.fn(async () => {
+        if (count2 === 0) now += 12_000
+        return {
+          challengeId: `s-12s-${++count2}`,
+          expiresAt: now + 5 * 60_000,
+          options: { challenge: `sch-12s-${count2}` } as never,
+        }
+      })
+      const c2 = createCeremony('signIn', {
+        begin: slowSignInBegin,
+        signIn,
+        now: () => now,
+      })
+      try {
+        await c2.prepare()
+        expect(now - start2).toBe(12_000)
+        expect(slowSignInBegin).toHaveBeenCalledTimes(1)
+        now += 4 * 60_000 - 12_000 - 1
+        await vi.advanceTimersByTimeAsync(4 * 60_000 - 12_000 - 1)
+        expect(slowSignInBegin).toHaveBeenCalledTimes(1)
+        now += 1
+        await vi.advanceTimersByTimeAsync(1)
+        expect(slowSignInBegin).toHaveBeenCalledTimes(2)
+      } finally {
+        c2.dispose()
+      }
+    } finally {
+      now = start
+      c.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it("starts over only on the bound sign-in's answer that this passkey made no account", async () => {
     const store = memoryStore(ID, now - 10 * 60_000)
     const c = createCeremony('register', {
