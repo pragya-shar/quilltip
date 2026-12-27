@@ -16,6 +16,11 @@ import type {
  * sent and then waits for the index, well inside this. */
 export const PRACTICE_ASK_LIMIT_MS = 60_000
 
+/** What Convex ends an action with when it has to connect again: it never
+ * sends one twice, whether or not the server heard it. So ends a press made
+ * just after a phone slept past its session token's end. */
+const CONNECTION_LOST = 'Connection lost while action was in flight'
+
 type Again = typeof import('@/components/newcomer/practiceAgain')
 
 /** The press that brings a new key: the passkey's prompt and the key's own
@@ -39,10 +44,11 @@ function codeOf(error: unknown): string | null {
  * (`practice.grantDaily`), always with the offer the reader pressed
  * (`refillFor`): the server gives nothing for an offer that is no longer
  * its own, so a press made twice, or after a lost answer, never brings a
- * second gift. The server holds every limit; this only asks and reports the
- * answer: granted (and whether the index has applied it), the server's
- * refusal code, or no answer (a failed or slow call: it may have been
- * asked). An offer that comes with a new key of this phone goes through
+ * second gift. So an ask that ended with its connection is made once more,
+ * for the same offer. The server holds every limit; this only asks and
+ * reports the answer: granted (and whether the index has applied it), the
+ * server's refusal code, or no answer (a failed or slow call: it may have
+ * been asked). An offer that comes with a new key of this phone goes through
  * `practiceAgain`, which asks for the passkey first when it must. Null where
  * there is no backend client, or no reader. A new function for each reader,
  * so an answer is only ever its own reader's; the same one through a new
@@ -74,8 +80,17 @@ function useLivePracticeAsk(): RefillAsk | null {
     if (!reader) return null
     const raise = (refillFor: string) => {
       let late: ReturnType<typeof setTimeout>
-      const asked: Promise<RefillAnswer> = client
-        .action(api.practice.grantDaily, { refillFor })
+      let over = false
+      const grant = () => client.action(api.practice.grantDaily, { refillFor })
+      const asked: Promise<RefillAnswer> = grant()
+        .catch((error) => {
+          if (over || !String(error).includes(CONNECTION_LOST)) throw error
+          return grant().catch((again) => {
+            // The offer may have changed by the first ask itself: whether
+            // this press brought the money is not known.
+            throw codeOf(again) === 'PRACTICE_REFILL_CHANGED' ? error : again
+          })
+        })
         .then(
           (granted) => ({ ok: true, ready: granted.ready === true }),
           (error) => ({ ok: false, code: codeOf(error) })
@@ -86,7 +101,10 @@ function useLivePracticeAsk(): RefillAsk | null {
           code: null,
         })
       })
-      return Promise.race([asked, none]).finally(() => clearTimeout(late))
+      return Promise.race([asked, none]).finally(() => {
+        over = true
+        clearTimeout(late)
+      })
     }
     const page = { convex: client, signIn }
     const ask = (offer: RefillOffer): Promise<RefillAnswer> => {

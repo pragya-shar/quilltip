@@ -202,6 +202,19 @@ describe('a press after the connection died in a sleep', () => {
     expect(calls()).toEqual([])
   })
 
+  it('ends an action under way with the words the refill looks for', async () => {
+    // hooks/payments/usePracticeAsk.ts asks once more after exactly these.
+    clock(-12)
+    const asked = client.action(action, {})
+    const ended = expect(asked).rejects.toThrow(
+      'Connection lost while action was in flight'
+    )
+    clock(12)
+    client.mutation(mutation, {}).catch(() => {})
+    await vi.advanceTimersByTimeAsync(200)
+    await ended
+  })
+
   it('asks the server for nothing it did not have to', async () => {
     client.action(action, {}).catch(() => {})
     await vi.advanceTimersByTimeAsync(200)
