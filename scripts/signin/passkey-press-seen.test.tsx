@@ -8,7 +8,11 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { INSTANT_REFUSAL_MS } from '@/lib/passkey/promptSeen'
 import { PROMPT_SEEN_MS } from '@/lib/passkey/promptWait'
+
+const UNUSED_LINE =
+  'The passkey was not used, so you are not signed in. Tap to try again, or use your email.'
 
 const h = vi.hoisted(() => ({
   convex: { url: 'http://127.0.0.1:3316' },
@@ -122,8 +126,10 @@ async function mountReady() {
 }
 
 describe('PasskeyChoice press-seen wait', () => {
-  it('instant NotAllowedError keeps the button busy for PROMPT_SEEN_MS, then stays silent', async () => {
+  it('instant NotAllowedError keeps the button busy for PROMPT_SEEN_MS, shows the line under the button with no focus move, and clears it on the next press', async () => {
     const button = await mountReady()
+    button.focus()
+    expect(document.activeElement).toBe(button)
     h.startAuthentication.mockRejectedValueOnce(
       Object.assign(new Error('refused'), { name: 'NotAllowedError' })
     )
@@ -134,17 +140,64 @@ describe('PasskeyChoice press-seen wait', () => {
     expect(h.startAuthentication).toHaveBeenCalledTimes(1)
     expect(button.getAttribute('aria-busy')).toBe('true')
     expect(button.getAttribute('data-loading')).toBe('true')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS - 1)
     })
     expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(button.getAttribute('aria-busy')).toBeNull()
     expect(onSignedIn).not.toHaveBeenCalled()
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(null)
+    expect(host.querySelector('#signin-passkey-note')?.textContent).toBe(
+      UNUSED_LINE
+    )
+    expect(button.getAttribute('aria-describedby')).toBe('signin-passkey-note')
+    // Focus stays on the button; never jumps to a notice above the form.
+    expect(document.activeElement).toBe(button)
+
+    // Next press clears the line right away during the busy window.
+    h.startAuthentication.mockRejectedValueOnce(
+      Object.assign(new Error('refused'), { name: 'NotAllowedError' })
+    )
+    await act(async () => {
+      button.click()
+    })
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+    })
+    expect(host.querySelector('#signin-passkey-note')?.textContent).toBe(
+      UNUSED_LINE
+    )
+  })
+
+  it('a real prompt closed at or after INSTANT_REFUSAL_MS says nothing under the button', async () => {
+    const button = await mountReady()
+    let fail!: (error: Error) => void
+    h.startAuthentication.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = reject))
+    )
+
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INSTANT_REFUSAL_MS)
+    })
+    fail(Object.assign(new Error('closed'), { name: 'NotAllowedError' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+    })
+    expect(button.getAttribute('aria-busy')).toBeNull()
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
     expect(onFailure).toHaveBeenLastCalledWith(null)
   })
 

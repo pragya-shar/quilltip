@@ -102,6 +102,8 @@ export function PasskeyChoice({
   }, [pending, onPending])
   // Unanswered for a while: where to look, and the way out.
   const [late, setLate] = useState(false)
+  // Refused at once with no prompt to see: said under the button, no focus move.
+  const [unused, setUnused] = useState(false)
   useEffect(() => {
     if (!pending) return
     const timer = setTimeout(() => setLate(true), PASSKEY_HINT_MS)
@@ -122,8 +124,10 @@ export function PasskeyChoice({
     const started = run()
     if (!started) return
     onFailure(null)
+    setUnused(false)
     void started.then((result) => {
       if (result.ok) onSignedIn()
+      else if (result.instant) setUnused(true)
       else onFailure(passkeySignInFailure(result.failure))
     })
   }
@@ -133,6 +137,13 @@ export function PasskeyChoice({
   const busy = pending || state === 'idle' || state === 'loading'
   // The server refuses passkeys on this page for good: no press is offered.
   const unavailable = state === 'unavailable'
+  const note = unavailable
+    ? 'Passkeys are not available on this page. Use your email.'
+    : state === 'failed'
+      ? 'Passkeys did not load. Tap to try again, or use your email.'
+      : unused
+        ? 'The passkey was not used, so you are not signed in. Tap to try again, or use your email.'
+        : null
   return (
     <div
       className="qt-signin__passkey"
@@ -150,9 +161,7 @@ export function PasskeyChoice({
         loading={busy}
         unavailable={unavailable || blocked || undefined}
         onClick={press}
-        aria-describedby={
-          state === 'failed' || unavailable ? 'signin-passkey-note' : undefined
-        }
+        aria-describedby={note ? 'signin-passkey-note' : undefined}
       >
         Sign in with a passkey
       </Button>
@@ -166,15 +175,13 @@ export function PasskeyChoice({
           </Button>
         </>
       ) : null}
-      {state === 'failed' || unavailable ? (
+      {note ? (
         <p
           id="signin-passkey-note"
           className="qt-signin__passkey-note"
           role="status"
         >
-          {unavailable
-            ? 'Passkeys are not available on this page. Use your email.'
-            : 'Passkeys did not load. Tap to try again, or use your email.'}
+          {note}
         </p>
       ) : null}
       {lead ? (
