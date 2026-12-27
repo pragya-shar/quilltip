@@ -11,6 +11,7 @@ import {
 import { usePathname } from 'next/navigation'
 import { useAuthToken } from '@convex-dev/auth/react'
 import { ConvexReactClient, useConvexAuth } from 'convex/react'
+import { makeFunctionReference } from 'convex/server'
 import {
   TOKEN_CONFIRMATION_TIMEOUT_MS,
   isTokenUnconfirmed,
@@ -18,6 +19,7 @@ import {
   type ConvexAuthSnapshot,
 } from '@/lib/auth/sessionConfirmation'
 import { TokenConfirmed } from '@/lib/auth/tokenConfirmed'
+import { heardSocket } from './heardSocket'
 import { hasAuthToken } from '@/shell/prePaint'
 
 export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
@@ -66,6 +68,8 @@ export class GatedConvexClient extends ConvexReactClient {
   declare retired?: boolean
   /** Answers once this client is closed. */
   declare retiring?: Promise<null>
+  /** Whether the server has not been heard for longer than it is silent. */
+  declare silent: () => boolean
   /** What the provider last gave `setAuth`, to fetch again with. */
   declare config?: AuthConfig
   /** Puts another client in this one's place: the provider's state
@@ -81,10 +85,30 @@ export class GatedConvexClient extends ConvexReactClient {
     ...[url, options]: ConstructorParameters<typeof ConvexReactClient>
   ) {
     const keepsToken = startsSignedOut()
-    super(url, { initialAuthTokenReuse: keepsToken, ...options })
+    const { silent, Socket } = heardSocket()
+    super(url, {
+      initialAuthTokenReuse: keepsToken,
+      webSocketConstructor: Socket,
+      ...options,
+    })
     this.keepsToken = keepsToken
+    this.silent = silent
     if (typeof window !== 'undefined')
       window.addEventListener('storage', (event) => this.storage?.(event))
+  }
+
+  /**
+   * An action is never sent twice, so it must not be what finds the
+   * connection dead (./heardSocket.ts): it would be reported as lost. A read
+   * that is taken back at once finds that first. Convex then connects again,
+   * and holds the action until it has.
+   */
+  override action: ConvexReactClient['action'] = (...call) => {
+    if (this.silent())
+      this.watchQuery(makeFunctionReference<'query'>('a:b')).onUpdate(
+        () => {}
+      )()
+    return super.action(...call)
   }
 
   override setAuth(...config: AuthConfig) {
