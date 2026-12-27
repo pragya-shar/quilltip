@@ -48,6 +48,7 @@ import type { LiveTipValue } from './LiveTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { TESTNET_SENTENCE } from './testnet'
+import { WhoWrote } from './WhoWrote'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = lazyPart(() =>
@@ -1066,8 +1067,9 @@ export function TipBar({
         ?.focus({ preventScroll: true })
     )
   }
+  // Who takes the tip is on the button where it is not who wrote the text.
   const label =
-    passage && cold !== 'on'
+    passage && cold !== 'on' && !article.credit
       ? 'Tip this line'
       : `Tip ${article.writer.firstName}`
   const toAccount = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -1898,12 +1900,7 @@ export function TipBar({
         <div className="qt-read__note">
           {cold ? (
             <p className="qt-read__who" data-said={firstRow ? '' : undefined}>
-              {firstRow || (
-                <>
-                  <bdi>{article.writer.name}</bdi> wrote this{' '}
-                  {passage ? 'line' : 'article'}.
-                </>
-              )}
+              {firstRow || <WhoWrote article={article} line={!!passage} />}
             </p>
           ) : null}
           {signedOut ? null : (

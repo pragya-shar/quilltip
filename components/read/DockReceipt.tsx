@@ -179,7 +179,14 @@ export function DockReceipt({
         </span>
       </h2>
       <p className="qt-receipt__facts">
-        97.5% goes to <bdi>{writer.firstName}</bdi>.
+        {article.credit ? (
+          // Quilltip put the text up itself, so all of the tip is its own.
+          'All of it goes to Quilltip.'
+        ) : (
+          <>
+            97.5% goes to <bdi>{writer.firstName}</bdi>.
+          </>
+        )}
         <span className="qt-receipt__small">
           {left ? `${left} left. ` : null}
           <span data-testnet="">{TESTNET_RECEIPT}</span>

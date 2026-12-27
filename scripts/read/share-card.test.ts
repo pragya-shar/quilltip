@@ -63,7 +63,25 @@ test('a changed share leads with the title and has no marker or repeated title',
     marked: false,
     writer: 'Yasmin Patel',
     title: null,
+    wordmark: 'Quilltip',
   })
+})
+
+test('a text of the Library is marked as one', () => {
+  const card = shareCardContent({
+    status: 'changed',
+    article: {
+      id: 'article',
+      title: 'Landfalls and Departures',
+      writerName: 'Joseph Conrad',
+      library: true,
+      slug: 'landfalls-and-departures',
+      href: '/an_account/landfalls-and-departures',
+    },
+    passage: null,
+  })
+  expect(card.writer).toBe('Joseph Conrad')
+  expect(card.wordmark).toBe('Quilltip Library')
 })
 
 const unsupported = [
@@ -105,6 +123,7 @@ test.each(unsupported)(
       marked: false,
       writer: 'Yasmin Patel',
       title: null,
+      wordmark: 'Quilltip',
     })
   }
 )
@@ -115,6 +134,7 @@ test('when the title and line are both unsupported, no fields appear', () => {
     marked: false,
     writer: null,
     title: null,
+    wordmark: 'Quilltip',
   })
 })
 
@@ -126,6 +146,7 @@ test('checks credits separately and rejects directional controls', () => {
     marked: true,
     writer: null,
     title: null,
+    wordmark: 'Quilltip',
   })
 })
 
@@ -145,6 +166,7 @@ test.each([
     marked: false,
     writer: 'Yasmin Patel',
     title: null,
+    wordmark: 'Quilltip',
   })
 })
 
@@ -154,6 +176,7 @@ test('shows the wordmark when the title also needs unsupported shaping', () => {
     marked: false,
     writer: null,
     title: null,
+    wordmark: 'Quilltip',
   })
 })
 

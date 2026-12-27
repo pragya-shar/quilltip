@@ -1,4 +1,5 @@
 import type { ResolvedShare } from '@/lib/share/landing'
+import { LIBRARY_NAME } from '@/lib/library/credit'
 import advances from '@/system/fonts/cards/advances.json'
 
 const graphemes = new Intl.Segmenter()
@@ -143,5 +144,6 @@ export function shareCardContent(share: NonNullable<ResolvedShare>) {
     marked: line !== null,
     writer: text ? cardField(share.article.writerName) : null,
     title: line ? title : null,
+    wordmark: share.article.library ? LIBRARY_NAME : 'Quilltip',
   }
 }

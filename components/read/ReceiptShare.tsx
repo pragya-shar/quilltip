@@ -13,6 +13,7 @@ import {
   shareLineText,
 } from './shareLine'
 import { useLineAddress } from './useLineAddress'
+import { writtenBy } from './writtenBy'
 
 const SHARE_ARTICLE_TITLE = 'Share article'
 const SHARE_NOW = 'Share now'
@@ -70,7 +71,9 @@ export function ReceiptShare({
   const shareAt = async (url: string, attempt: Attempt) => {
     let copyRefused = false
     const result = await shareAddress(url, {
-      text: line ? shareLineText(line.text, article.writer.name) : undefined,
+      text: line
+        ? shareLineText(line.text, writtenBy(article), article.credit)
+        : undefined,
       deadline: attempt,
       canUseSelection: () => inTime(attempt),
       onRefused: (method) => {

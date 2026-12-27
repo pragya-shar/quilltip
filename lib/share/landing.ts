@@ -41,7 +41,10 @@ export type ResolvedShare = {
     id: string
     slug: string
     title: string
+    /** Who wrote it. */
     writerName: string
+    /** A text of the Quilltip Library. */
+    library?: boolean
     href: string
     /** The text version the line was found in (absent from an older
      * deployment). */

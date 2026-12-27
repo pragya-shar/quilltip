@@ -44,7 +44,10 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
 
   const shareAt = (url: string, afterWait: boolean) =>
     navigator
-      .share({ url, text: shareLineText(props.passage.text, props.writerName) })
+      .share({
+        url,
+        text: shareLineText(props.passage.text, props.writerName, props.credit),
+      })
       .catch((error: unknown) => {
         // The reader's own cancel says nothing. Copy link stays either way.
         if (afterWait && (error as Error)?.name !== 'AbortError') setAgain(true)
