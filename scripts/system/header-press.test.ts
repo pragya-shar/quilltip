@@ -48,6 +48,8 @@ const press = (target: Element) =>
   target.dispatchEvent(
     new PointerEvent('pointerdown', { bubbles: true, composed: true })
   )
+const release = (type = 'pointerup') =>
+  button.dispatchEvent(new PointerEvent(type, { bubbles: true }))
 const focusIn = () =>
   button.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
 const focusOut = () =>
@@ -71,6 +73,8 @@ describe('focus leaving the pushed header', () => {
     press(link)
     focusOut()
     expect(last()).toBe(true)
+    release()
+    expect(last()).toBe(true)
     // The next scroll decides again.
     scrollTo(800)
     expect(last()).toBe(false)
@@ -88,6 +92,59 @@ describe('focus leaving the pushed header', () => {
     hiddenThenFocused()
     press(outside)
     focusOut()
+    expect(last()).toBe(false)
+  })
+})
+
+describe('a press on the pushed header', () => {
+  /** Down the page, the header hidden, as the editor has it while the
+   * writer's own text keeps it drawn. */
+  const drawnThoughHidden = () => {
+    press(outside)
+    scrollTo(400)
+    header.setAttribute('data-hidden', '')
+    expect(last()).toBe(false)
+  }
+  it('on a header only the text’s focus keeps drawn: shown in the same step', () => {
+    drawnThoughHidden()
+    press(button)
+    expect(header.hasAttribute('data-hidden')).toBe(false)
+    expect(last()).toBe(true)
+    release()
+    expect(last()).toBe(true)
+  })
+
+  it('holds it through a scroll of the page’s own, until the press ends', () => {
+    drawnThoughHidden()
+    press(button)
+    scrollTo(800)
+    expect(last()).toBe(true)
+    release()
+    scrollTo(1200)
+    expect(last()).toBe(false)
+  })
+
+  it('that turns into the reader’s own scroll lets it go', () => {
+    drawnThoughHidden()
+    press(button)
+    // The browser takes the touch for its scroll.
+    release('pointercancel')
+    scrollTo(800)
+    expect(last()).toBe(false)
+  })
+
+  it('with no end of its own (a menu took it) lets go at the reader’s scroll', () => {
+    drawnThoughHidden()
+    press(button)
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 300 }))
+    scrollTo(800)
+    expect(last()).toBe(false)
+  })
+
+  it('elsewhere on the page shows nothing', () => {
+    drawnThoughHidden()
+    press(outside)
+    expect(header.hasAttribute('data-hidden')).toBe(true)
     expect(last()).toBe(false)
   })
 })

@@ -23,9 +23,12 @@
  * - While a pointer is down with text selected (a selection being dragged),
  *   it does not show: it would cover the handles.
  * - Focus inside it shows it, whatever the scroll, at once and with
- *   nothing to scroll into view: the page stays where it was. Focus that
- *   leaves it for a press on the header itself keeps it shown until the
- *   next scroll, so the press reaches its control.
+ *   nothing to scroll into view: the page stays where it was.
+ * - A press that begins on it holds it until that press ends, and it stays
+ *   until the next scroll, so the press reaches its control. Focus may
+ *   leave as the finger lands (Safari gives a pressed link or button no
+ *   focus): the header's own, or the text's that alone kept it drawn (the
+ *   editor's bar, components/write/write.css).
  */
 
 import { HEADER_ROOM_NEEDED, writeHeaderRoom } from './headerRoom'
@@ -55,16 +58,18 @@ export function createHeaderOnScroll(y = 0) {
   let awaiting: Way | null = null
   let selecting = false
   let focused = false
+  let held = false
   // Whether the reader has touched the page: a scroll before that is the
   // page's own, opening where it opens.
   let begun = false
   return {
-    shown: () => shown || focused,
+    shown: () => shown || focused || held,
     /** Whether a gesture of the reader's lasts. */
     gesturing: () => gesture,
     /** The reader's own input that scrolls the page, and its way. */
     input(way: Way) {
       begun = true
+      held = false
       gesture = true
       awaiting = way
     },
@@ -89,10 +94,16 @@ export function createHeaderOnScroll(y = 0) {
     focus(on: boolean) {
       focused = on
     },
+    /** A press on the header has begun, or has ended. A header that only
+     * the page's styles kept drawn is shown from here on. */
+    hold(on: boolean) {
+      held = on
+      if (on && !focused) shown = true
+    },
     /** A line of the page needs the header's room. Returns whether it has
      * it now. */
     giveRoom({ y, height }: Pick<HeaderScroll, 'y' | 'height'>): boolean {
-      if (focused) return false
+      if (focused || held) return false
       if (y > height) shown = false
       return !shown
     },
@@ -107,7 +118,7 @@ export function createHeaderOnScroll(y = 0) {
       seenY = y
       const dy = y - lastY
       if (y <= 0 || y >= max - 1) shown = true
-      else if (begun && dy > DOWN_PX && y > height) shown = false
+      else if (begun && !held && dy > DOWN_PX && y > height) shown = false
       // Up, from the last scroll event: the same step that ends the wait
       // for the gesture's own scroll, so a gesture can never end (a scroll
       // end in the same frame) before its first step up has been judged.
@@ -115,7 +126,7 @@ export function createHeaderOnScroll(y = 0) {
       // in small steps.
       else if (step < 0 && gesture && !selecting) shown = true
       if (Math.abs(dy) > DOWN_PX || dy < 0 || y <= 0) lastY = y
-      return shown || focused
+      return shown || focused || held
     },
   }
 }
@@ -285,6 +296,16 @@ export function watchHeader(
   const onPointerUp = () => {
     pointerDown = false
     model.selecting(false)
+    model.hold(false)
+  }
+  // Shown in this same step, with no slide: what is drawn is what a press
+  // or a focus finds.
+  const reveal = () => {
+    if (!node.hasAttribute('data-hidden')) return
+    node.dataset.revealing = ''
+    node.removeAttribute('data-hidden')
+    void node.offsetHeight
+    requestAnimationFrame(() => delete node.dataset.revealing)
   }
   publish(true)
   // A page that opened down at a shared line carries its title at once,
@@ -311,6 +332,7 @@ export function watchHeader(
     'keydown',
     (event) => {
       pressedHeader = false
+      model.hold(false)
       const key = SCROLL_KEYS.get(event.key)
       if (
         key === undefined ||
@@ -344,6 +366,10 @@ export function watchHeader(
       // A press is not a scroll: a scroll it causes (an anchor) is not
       // the reader's gesture.
       interrupt()
+      if (!pressedHeader) return
+      model.hold(true)
+      reveal()
+      publish(true)
     },
     capture
   )
@@ -352,15 +378,9 @@ export function watchHeader(
   node.addEventListener(
     'focusin',
     () => {
-      // Back in the same step as the focus, with no slide, before the
-      // browser looks for the control: its box is where it is drawn, in
-      // view, so there is nothing to scroll.
-      if (node.hasAttribute('data-hidden')) {
-        node.dataset.revealing = ''
-        node.removeAttribute('data-hidden')
-        void node.offsetHeight
-        requestAnimationFrame(() => delete node.dataset.revealing)
-      }
+      // Before the browser looks for the control: its box is where it is
+      // drawn, in view, so there is nothing to scroll.
+      reveal()
       pinned = seenY
       model.focus(true)
       publish(true)

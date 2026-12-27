@@ -6970,6 +6970,82 @@ test.describe('the editor with the on-screen keyboard up', () => {
     await expect.poll(drawn).toBe(false)
   })
 
+  test('down a long draft with the caret in the text, one press on Publish opens its sheet, and one on Read it shows the article', async ({
+    page,
+  }, info) => {
+    await startDraft(page)
+    await typeInBody(page, [...forty, ...forty].join('\n'))
+    const twoFrames = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          )
+      )
+    // The caret's line follows the last key in a later frame: the scrolls
+    // below come after it.
+    await twoFrames()
+    // Safari gives a pressed button no focus, and the text loses its own as
+    // the press begins. Here as there, in every engine.
+    await page.evaluate(() => {
+      const onBar = (event: Event) =>
+        !!(event.target as Element).closest('.qt-write__top')
+      const early = { capture: true }
+      window.addEventListener(
+        'pointerdown',
+        (event) => {
+          if (onBar(event))
+            (document.activeElement as HTMLElement | null)?.blur()
+        },
+        early
+      )
+      window.addEventListener(
+        'mousedown',
+        (event) => {
+          if (onBar(event)) event.preventDefault()
+        },
+        early
+      )
+    })
+    const header = page.locator('.qt-pushed__header')
+    const pressOnce = async (name: string) => {
+      // In the text, and down the page: only the text's focus keeps the
+      // top bar drawn.
+      await body(page).evaluate((node) => (node as HTMLElement).focus())
+      await twoFrames()
+      for (const top of [0, 400]) {
+        await page.evaluate(
+          (top) => window.scrollTo({ top, behavior: 'instant' }),
+          top
+        )
+        await twoFrames()
+      }
+      await expect(header).toHaveAttribute('data-hidden', '')
+      const button = page.getByRole('button', { name, exact: true })
+      const { x, y, width, height } = (await settledBox(button))!
+      const at = [x + width / 2, y + height / 2] as const
+      if (info.project.use.hasTouch) return page.touchscreen.tap(...at)
+      // A press as long as a person's: a bar that slides away is gone.
+      await page.mouse.move(...at)
+      await page.mouse.down()
+      await page.waitForTimeout(120)
+      await page.mouse.up()
+    }
+    await pressOnce('Publish')
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet).toBeVisible()
+    await settle(page)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    // Write holds a press made on the heels of a sheet closing; a writer's
+    // next press comes later.
+    await page.waitForTimeout(500)
+    await pressOnce('Read it')
+    await expect(
+      page.getByRole('button', { name: 'Edit', exact: true })
+    ).toBeVisible()
+  })
+
   test('after the Publish sheet, one tap on Close closes the editor, and a keyboard is still back on Publish', async ({
     page,
   }, info) => {
