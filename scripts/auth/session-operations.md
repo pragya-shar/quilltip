@@ -51,7 +51,7 @@ Live for personal balances, activity, receipts and withdrawals. Public terms rem
 
 - `balance` — session, tipContext, acceptedRequests, depositReceipt, publicTipTerms
 - `earnings` — mine
-- `activity` — mine, mineOnArticle, mineDirect
+- `activity` — mine, mineOnArticle, mineDirect, sent
 - `supporters` — mine
 - `tabActivity` — getTabSettlement, getMyTabTips, getMyTabEarnings
 - `tabWithdraw` — status, request

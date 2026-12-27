@@ -49,6 +49,7 @@ const typed = {
   'activity/mine': true,
   'activity/mineOnArticle': true,
   'activity/mineDirect': true,
+  'activity/sent': true,
   'supporters/mine': true,
   'tabActivity/getTabSettlement': true,
   'tabActivity/getMyTabTips': true,
