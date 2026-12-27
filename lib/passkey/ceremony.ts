@@ -43,7 +43,7 @@ import { atTime } from '@/lib/scheduling/atTime'
 import { passkeysSupported } from './support'
 import { PAGE_RETIRED } from './pageRetired'
 import { ALREADY_SIGNED_IN } from './alreadySignedIn'
-import { startPromptSeen } from './promptWait'
+import { startPromptSeen } from './promptSeen'
 
 import {
   CHALLENGE_LIFE_MS,
@@ -109,6 +109,12 @@ export type PasskeyResult =
       ok: false
       failure: PasskeyFailure
       credentialId?: string
+      /**
+       * Signing in: the browser refused faster than a person could see and
+       * dismiss a system prompt (`INSTANT_REFUSAL_MS`). Only set on a device
+       * `cancelled` refusal, never after an explicit `cancel()`.
+       */
+      instant?: true
       /**
        * A sign-in bound to one passkey (`credentialId`) that the server does
        * not know: that passkey made no account here. The device still keeps
@@ -630,7 +636,7 @@ export function createCeremony(
     running = true
     let cancelled = false
     const device = start(ready)
-    const seen = startPromptSeen()
+    const seen = startPromptSeen(now)
     endSeen = seen.end
     const ended = new Promise<never>((_, reject) => {
       endDevice = () => {
@@ -673,10 +679,15 @@ export function createCeremony(
       (error: unknown): PasskeyResult | Promise<PasskeyResult> => {
         endDevice = null
         fetchAhead()
-        const result: PasskeyResult = {
-          ok: false,
-          failure: kind === 'add' ? addFailureOf(error) : failureOf(error),
-        }
+        const failure = kind === 'add' ? addFailureOf(error) : failureOf(error)
+        const instant =
+          kind === 'signIn' &&
+          !cancelled &&
+          failure.kind === 'cancelled' &&
+          seen.instant()
+        const result: PasskeyResult = instant
+          ? { ok: false, failure, instant: true }
+          : { ok: false, failure }
         if (cancelled) {
           if (endSeen === seen.end) endSeen = null
           running = false

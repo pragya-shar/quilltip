@@ -355,52 +355,72 @@ test.describe('passkey account', () => {
     await expect(page.getByLabel('Email')).toBeVisible()
   })
 
-  async function stubInstantRefusal(page: Page, errorName: string) {
+  async function stubInstantRefusal(
+    page: Page,
+    errorName: string,
+    delayMs = 0
+  ) {
     // Runs in both Chromium and WebKit (including Linux WebKit) by stubbing
-    // WebAuthn with an immediate rejection so the real /signin button, loader,
-    // flow, and ceremony execute end to end.
-    await page.addInitScript((name: string) => {
-      if (typeof window.PublicKeyCredential !== 'function') {
-        Object.defineProperty(window, 'PublicKeyCredential', {
-          configurable: true,
-          writable: true,
-          value: function PublicKeyCredential() {},
-        })
-      }
-      const get = () => {
-        const w = window as unknown as { __passkeyGetCalls?: number }
-        w.__passkeyGetCalls = (w.__passkeyGetCalls ?? 0) + 1
-        return Promise.reject(new DOMException('refused', name))
-      }
-      const create = () => Promise.reject(new DOMException('refused', name))
-      const existing = navigator.credentials
-      if (existing) {
-        try {
-          Object.defineProperty(existing, 'get', {
+    // WebAuthn with a rejection so the real /signin button, loader, flow,
+    // and ceremony execute end to end.
+    await page.addInitScript(
+      ({ name, delay }: { name: string; delay: number }) => {
+        if (typeof window.PublicKeyCredential !== 'function') {
+          Object.defineProperty(window, 'PublicKeyCredential', {
             configurable: true,
-            value: get,
+            writable: true,
+            value: function PublicKeyCredential() {},
           })
-          Object.defineProperty(existing, 'create', {
-            configurable: true,
-            value: create,
-          })
-          return
-        } catch {
-          // Fall through to defining navigator.credentials directly.
         }
-      }
-      Object.defineProperty(navigator, 'credentials', {
-        configurable: true,
-        value: { get, create },
-      })
-    }, errorName)
+        const refuse = () =>
+          delay > 0
+            ? new Promise((_, reject) =>
+                setTimeout(
+                  () => reject(new DOMException('refused', name)),
+                  delay
+                )
+              )
+            : Promise.reject(new DOMException('refused', name))
+        const get = () => {
+          const w = window as unknown as { __passkeyGetCalls?: number }
+          w.__passkeyGetCalls = (w.__passkeyGetCalls ?? 0) + 1
+          return refuse()
+        }
+        const create = () => refuse()
+        const existing = navigator.credentials
+        if (existing) {
+          try {
+            Object.defineProperty(existing, 'get', {
+              configurable: true,
+              value: get,
+            })
+            Object.defineProperty(existing, 'create', {
+              configurable: true,
+              value: create,
+            })
+            return
+          } catch {
+            // Fall through to defining navigator.credentials directly.
+          }
+        }
+        Object.defineProperty(navigator, 'credentials', {
+          configurable: true,
+          value: { get, create },
+        })
+      },
+      { name: errorName, delay: delayMs }
+    )
   }
 
-  test('instant browser refusal on /signin holds the passkey button busy for PROMPT_SEEN_MS', async ({
+  test('instant browser refusal on /signin holds the passkey button busy for PROMPT_SEEN_MS and shows the line under it without moving focus', async ({
     page,
   }) => {
+    const unusedLine =
+      'The passkey was not used, so you are not signed in. Tap to try again, or use your email.'
     await stubInstantRefusal(page, 'NotAllowedError')
     const signIn = await openSignIn(page, 'sign-in')
+    await signIn.focus()
+    await expect(signIn).toBeFocused()
     await page.evaluate(() => {
       const trace: { t: number; busy: boolean }[] = []
       const states: string[] = []
@@ -417,7 +437,7 @@ test.describe('passkey account', () => {
       }
       look()
     })
-    await signIn.click()
+    await signIn.press('Enter')
     await expect
       .poll(() =>
         page.evaluate(
@@ -442,7 +462,50 @@ test.describe('passkey account', () => {
     expect(metrics.busyMs).toBeGreaterThanOrEqual(400)
     await expect(page).toHaveURL(/\/signin/)
     await expect(page.locator('.qt-signin__notice')).toHaveCount(0)
+    await expect(page.locator('#signin-passkey-note')).toHaveText(unusedLine)
+    await expect(signIn).toBeFocused()
     await expect(page.getByLabel('Email')).toBeVisible()
+
+    // Second press clears the line under the button while busy, then restores it.
+    await page.evaluate(() => {
+      const states: string[] = []
+      Object.assign(window, { __unusedStates: states })
+      const look = () => {
+        const button = Array.from(document.querySelectorAll('button')).find(
+          (el) => el.textContent?.includes('Sign in with a passkey')
+        )
+        const busy = button?.getAttribute('aria-busy') === 'true'
+        const hasNote = document.querySelector('#signin-passkey-note') !== null
+        const state = `${busy ? 'busy' : 'idle'}:${hasNote ? 'note' : 'clear'}`
+        if (states.at(-1) !== state) states.push(state)
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await signIn.press('Enter')
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __unusedStates: string[] }).__unusedStates
+        )
+      )
+      .toEqual(['idle:note', 'busy:clear', 'idle:note'])
+    await expect(signIn).toBeFocused()
+  })
+
+  test('a real passkey prompt closed by the reader on /signin stays silent under the button', async ({
+    page,
+  }) => {
+    // 250 ms exceeds INSTANT_REFUSAL_MS: models a person seeing and dismissing
+    // a real system sheet, which must stay silent.
+    await stubInstantRefusal(page, 'NotAllowedError', 250)
+    const signIn = await openSignIn(page, 'sign-in')
+    await signIn.click()
+    await expect(signIn).toHaveAttribute('aria-busy', 'true')
+    await expect(signIn).not.toHaveAttribute('aria-busy')
+    await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
+    await expect(page.locator('.qt-signin__notice')).toHaveCount(0)
   })
 
   test('instant NotSupportedError on /signin clears and restores the notice around a PROMPT_SEEN_MS press', async ({

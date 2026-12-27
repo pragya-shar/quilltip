@@ -17,6 +17,7 @@ import {
   approvePasskeyRequest,
   PasskeyApprovalRefused,
 } from '../../lib/passkey/approve'
+import { INSTANT_REFUSAL_MS } from '../../lib/passkey/promptSeen'
 import { PROMPT_SEEN_MS } from '../../lib/passkey/promptWait'
 
 const startRegistration = vi.fn()
@@ -146,10 +147,11 @@ describe('ceremony prompt-seen wait', () => {
         expect(begin).toHaveBeenCalledTimes(2)
 
         await vi.advanceTimersByTimeAsync(1)
-        expect(settled).toHaveBeenCalledExactlyOnceWith({
-          ok: false,
-          failure: { kind: expectedKind },
-        })
+        expect(settled).toHaveBeenCalledExactlyOnceWith(
+          kind === 'signIn' && expectedKind === 'cancelled'
+            ? { ok: false, failure: { kind: expectedKind }, instant: true }
+            : { ok: false, failure: { kind: expectedKind } }
+        )
         expect(c.isRunning()).toBe(false)
         c.dispose()
       }
@@ -197,6 +199,13 @@ describe('ceremony prompt-seen wait', () => {
       fail(Object.assign(new Error('closed'), { name: 'NotAllowedError' }))
       await vi.advanceTimersByTimeAsync(0)
       expect(settled).toHaveBeenCalledOnce()
+      expect(settled.mock.calls[0]![0]).not.toHaveProperty('instant')
+      if (kind !== 'add') {
+        expect(settled).toHaveBeenCalledExactlyOnceWith({
+          ok: false,
+          failure: { kind: 'cancelled' },
+        })
+      }
       c.dispose()
     })
 
@@ -212,6 +221,13 @@ describe('ceremony prompt-seen wait', () => {
       expect(c.cancel()).toBe(true)
       await vi.advanceTimersByTimeAsync(0)
       expect(settled).toHaveBeenCalledOnce()
+      expect(settled.mock.calls[0]![0]).not.toHaveProperty('instant')
+      if (kind !== 'add') {
+        expect(settled).toHaveBeenCalledExactlyOnceWith({
+          ok: false,
+          failure: { kind: 'cancelled' },
+        })
+      }
       expect(c.isRunning()).toBe(false)
       c.dispose()
     })
@@ -256,6 +272,54 @@ describe('ceremony prompt-seen wait', () => {
       }
     })
   }
+
+  it('signIn: a dismissal at or after INSTANT_REFUSAL_MS (by timer, wall clock, or backward clock) never marks instant', async () => {
+    // 1. Timer alone elapsed >= INSTANT_REFUSAL_MS (real prompt closed).
+    let clock = now
+    const makeClocked = () =>
+      createCeremony('signIn', { begin, signIn, now: () => clock })
+    const byTimer = makeClocked()
+    await byTimer.prepare()
+    let fail1!: (error: Error) => void
+    startAuthentication.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail1 = reject))
+    )
+    const p1 = byTimer.run()!
+    await vi.advanceTimersByTimeAsync(INSTANT_REFUSAL_MS)
+    fail1(Object.assign(new Error('closed'), { name: 'NotAllowedError' }))
+    await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+    expect(await p1).toEqual({ ok: false, failure: { kind: 'cancelled' } })
+    byTimer.dispose()
+
+    // 2. Wall clock elapsed >= INSTANT_REFUSAL_MS even if JS timer paused
+    // while a native OS sheet was open (e.g. iOS Safari suspending timers).
+    const byClock = makeClocked()
+    await byClock.prepare()
+    let fail2!: (error: Error) => void
+    startAuthentication.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail2 = reject))
+    )
+    const p2 = byClock.run()!
+    clock += INSTANT_REFUSAL_MS
+    fail2(Object.assign(new Error('closed'), { name: 'NotAllowedError' }))
+    await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+    expect(await p2).toEqual({ ok: false, failure: { kind: 'cancelled' } })
+    byClock.dispose()
+
+    // 3. Wall clock jumped backwards: never misclassified as instant.
+    const backwards = makeClocked()
+    await backwards.prepare()
+    let fail3!: (error: Error) => void
+    startAuthentication.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail3 = reject))
+    )
+    const p3 = backwards.run()!
+    clock -= 500
+    fail3(Object.assign(new Error('closed'), { name: 'NotAllowedError' }))
+    await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+    expect(await p3).toEqual({ ok: false, failure: { kind: 'cancelled' } })
+    backwards.dispose()
+  })
 
   it('dispose() clears an active prompt-seen timer', async () => {
     const c = makeCeremony('signIn')

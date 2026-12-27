@@ -38,7 +38,7 @@ import {
   type ExpectedCall,
 } from '@/lib/passkey/entryCheck'
 import type { LedgerReading } from '@/lib/passkey/ledgerClock'
-import { startPromptSeen } from '@/lib/passkey/promptWait'
+import { startPromptSeen } from '@/lib/passkey/promptSeen'
 import type {
   PreparedBalanceCall,
   SignedBalanceCall,

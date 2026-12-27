@@ -147,7 +147,11 @@ describe('the ceremony: cancelled only before the send', () => {
     it(`signing in, ${name} before the send: cancelled`, async () => {
       const { result, sent } = await runOnce('signIn', 'before', name)
       expect(sent).toBe(0)
-      expect(result).toEqual({ ok: false, failure: { kind: 'cancelled' } })
+      expect(result).toEqual({
+        ok: false,
+        failure: { kind: 'cancelled' },
+        instant: true,
+      })
     })
 
     it(`adding, ${name} from the finish: unknown, never cancelled`, async () => {

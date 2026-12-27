@@ -12,37 +12,3 @@ export const PASSKEY_LOOK =
  * say so may be the ones already there: the reader sees that this press was
  * heard, and that they answer it. */
 export const PROMPT_SEEN_MS = 500
-
-/**
- * Starts the minimum pressed-state clock on the press. Call `wait()` before
- * settling an instant refusal or unsupported check; call `end()` on a
- * passkey that was made or accepted, an explicit cancel, or teardown so no
- * timer lingers.
- */
-export function startPromptSeen(): {
-  wait: () => Promise<void>
-  end: () => void
-} {
-  let done = false
-  let release: (() => void) | null = null
-  const timer = setTimeout(() => {
-    done = true
-    release?.()
-    release = null
-  }, PROMPT_SEEN_MS)
-  return {
-    wait() {
-      if (done) return Promise.resolve()
-      return new Promise<void>((resolve) => {
-        release = resolve
-      })
-    },
-    end() {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      release?.()
-      release = null
-    },
-  }
-}
