@@ -2454,6 +2454,32 @@ test('a shared line taller than the screen starts under the header, its first wo
   expect(box.y).toBeLessThan(under + 60)
 })
 
+/** Where the chosen line is, between the header (0 while that is away) and
+ * the bar. */
+const linePlace = (page: Page) =>
+  page.evaluate(() => {
+    const box = (selector: string) =>
+      document.querySelector(selector)?.getBoundingClientRect()
+    const line = box('mark.qt-mark[data-state="chosen"]')!
+    return {
+      line: { top: line.top, bottom: line.bottom },
+      head: box('.qt-pushed__header:not([data-hidden])')?.bottom ?? 0,
+      bar: box('.qt-read__dock')!.top,
+    }
+  })
+
+/** The chosen line is whole between the header and the bar, and stays so. A
+ * busy machine can take longer to the smooth move than `scrollQuiet` waits. */
+async function lineWhole(page: Page) {
+  const covered = async () => {
+    const { line, head, bar } = await linePlace(page)
+    return Math.max(head - line.top, line.bottom - bar)
+  }
+  await expect.poll(covered).toBeLessThanOrEqual(0)
+  await scrollQuiet(page)
+  expect(await covered()).toBeLessThanOrEqual(0)
+}
+
 // At 548 px the line has no room beside the header, and the header leaves.
 for (const height of [600, 568, 548])
   test(`a shared line with little room, ${height} px high at large text, is whole between the header and the bar`, async ({
@@ -2466,21 +2492,36 @@ for (const height of [600, 568, 548])
     await scrollQuiet(page)
     const header = page.locator('.qt-pushed__header')
     if (height === 548) await expect(header).toHaveAttribute('data-hidden', '')
-    const { line, head, bar } = await page.evaluate(() => {
-      const box = (selector: string) =>
-        document.querySelector(selector)?.getBoundingClientRect()
-      const line = box('mark.qt-mark[data-state="chosen"]')!
-      return {
-        line: { top: line.top, bottom: line.bottom },
-        head: box('.qt-pushed__header:not([data-hidden])')?.bottom ?? 0,
-        bar: box('.qt-read__dock')!.top,
-      }
-    })
-    expect(line.top).toBeGreaterThanOrEqual(head)
-    expect(line.bottom).toBeLessThanOrEqual(bar)
+    await lineWhole(page)
     // The reader's own scroll up brings the header back.
     await page.keyboard.press('ArrowUp')
     await expect(header).not.toHaveAttribute('data-hidden')
+  })
+
+// The room left over is less than the page keeps above a line: 20 px, and 2.
+// The font of the visit decides how high the line is, so the screen is set by
+// the line itself.
+for (const left of [20, 2])
+  test(`a shared line at large text that fits the screen without the header and with ${left} px to spare is whole over the bar`, async ({
+    page,
+  }) => {
+    await page.route(/\.woff2/, (route) => route.abort())
+    await textSize(page, 200)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await open(page, '&shared=pesos')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const { line, bar } = await linePlace(page)
+    await page.setViewportSize({
+      width: 320,
+      height: Math.ceil(line.bottom - line.top + (568 - bar) + 8 + left),
+    })
+    await page.context().clearCookies()
+    await page.reload()
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    await lineWhole(page)
+    expect((await linePlace(page)).head).toBe(0)
   })
 
 test("a shared line's page never moves a reader who scrolled before the line engine came", async ({

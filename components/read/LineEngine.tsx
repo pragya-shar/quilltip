@@ -113,6 +113,13 @@ function anchorTop(block: Element): number {
 const scrollPadding = () =>
   parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
 
+/** With no header above: at the page's scroll padding, or as much nearer to
+ * the top of the screen as the whole line needs. */
+function topAlone(tall: number, bottom: number): number {
+  const padding = scrollPadding()
+  return tall <= bottom ? Math.min(padding, bottom - tall) : padding
+}
+
 /**
  * Where a line `tall` px high may begin, over `bottom`: below the page's
  * scroll padding, and never above the foot of the header while that shows.
@@ -123,14 +130,14 @@ const scrollPadding = () =>
  */
 function clearTop(tall: number, bottom: number): number {
   const header = document.querySelector('.qt-pushed__header:not([data-hidden])')
-  if (!header) return scrollPadding()
+  if (!header) return topAlone(tall, bottom)
   const box = header.getBoundingClientRect()
   const close = box.bottom + BESIDE_PX
   const top = Math.max(scrollPadding(), close)
   if (tall <= bottom - top) return top
   if (tall <= bottom - close) return close
-  return tall <= bottom - close + box.height && takeHeaderRoom()
-    ? scrollPadding()
+  return tall <= bottom - box.bottom + box.height && takeHeaderRoom()
+    ? topAlone(tall, bottom)
     : top
 }
 
