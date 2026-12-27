@@ -18,6 +18,7 @@ import {
   movedPublicPath,
   proxyAnsweredMissing,
 } from '@/lib/seo/publicContent'
+import { SAMPLE_ACCOUNT_NOTE } from '@/lib/library/credit'
 import { publicQuery } from '@/lib/seo/publicQuery'
 import { isReservedFirstSegment } from '@/lib/routing/publicContentPath'
 import { reservedWordRedirect } from '@/lib/routing/reservedWordRedirect'
@@ -116,7 +117,9 @@ export async function generateMetadata({
     }
   const writer = toWriterPage(load.page.writer)
   const description = toMetaDescription(
-    writer.bio ?? `Articles by ${writer.name} on ${SITE_NAME}.`
+    writer.sample
+      ? SAMPLE_ACCOUNT_NOTE
+      : (writer.bio ?? `Articles by ${writer.name} on ${SITE_NAME}.`)
   )
   const url = profilePath(writer.username)
   const images = writer.avatar ? [{ url: writer.avatar }] : undefined
@@ -216,7 +219,7 @@ export default async function WriterPage({
           limit: LINES_SHOWN,
         }).catch(() => [])
       : [],
-    newestTippable(articles, left),
+    writer.sample ? 'unknown' : newestTippable(articles, left),
     publicTipTerms(left),
   ])
   return (

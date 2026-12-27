@@ -341,6 +341,14 @@ test('relay rejects unknown events, bad ids, malformed JSON, and oversized bodie
   expect(upstream).not.toHaveBeenCalled()
 })
 
+test('the Library is recorded as one page, without what was asked of it', async () => {
+  const { safeAnalyticsPath } = await import('../../lib/analytics/paths')
+  expect(safeAnalyticsPath('/library')).toBe('/library')
+  expect(safeAnalyticsPath('/library/')).toBe('/library')
+  expect(safeAnalyticsPath('/library?q=private-words#s-1')).toBe('/library')
+  expect(safeAnalyticsPath('/library/private-words')).toBeNull()
+})
+
 test('relay refuses private routes, share codes, wallet keys, secrets, and malformed paths', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')

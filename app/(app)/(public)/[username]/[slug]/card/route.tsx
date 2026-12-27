@@ -1,5 +1,6 @@
 import { loadArticle } from '@/components/read/loadArticle'
 import { renderShareCard } from '@/components/read/ShareCardImage'
+import { creditBy } from '@/lib/library/credit'
 import { getPublishedArticle } from '@/lib/seo/publicContent'
 import { articlePath } from '@/lib/seo/siteMetadata'
 
@@ -30,7 +31,10 @@ export async function GET(
       id: article._id,
       slug: article.slug,
       title: article.title,
-      writerName: article.author.name || article.author.username,
+      writerName: article.credit
+        ? creditBy(article.credit)
+        : article.author.name || article.author.username,
+      library: article.credit?.kind === 'library' || undefined,
       href: articlePath(article.author.username, article.slug),
     },
     passage: null,

@@ -33,6 +33,11 @@
     unicode-bidi: plaintext;
     overflow-wrap: anywhere;
   }
+  .qt-writer__sample {
+    margin: 0;
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui);
+  }
   /* Follow for a reader, Edit profile for the writer: one of them comes once
    * it is known who reads, in space held from the first paint. */
   .qt-writer__action {

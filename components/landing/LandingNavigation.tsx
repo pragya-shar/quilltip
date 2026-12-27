@@ -15,8 +15,8 @@ export function LandingNavigation() {
         <Link className="nav-link optional-nav" href="/articles">
           Articles
         </Link>
-        <Link className="nav-link" href="/library">
-          Your library
+        <Link className="nav-link" href="/shelf">
+          Shelf
         </Link>
         <Link className="nav-link" href="/write">
           Writing desk

@@ -137,13 +137,16 @@ export function SearchLive({ initial }: { initial: SearchData }) {
   )
 }
 
-function countOf({ writers, articles, incomplete }: SearchFound) {
+function countOf({ writers, articles, library = [], incomplete }: SearchFound) {
   const parts = [
     writers.length
       ? `${writers.length} writer${writers.length > 1 ? 's' : ''}`
       : '',
     articles.length
       ? `${articles.length} article${articles.length > 1 ? 's' : ''}`
+      : '',
+    library.length
+      ? `${library.length} Library text${library.length > 1 ? 's' : ''}`
       : '',
   ].filter(Boolean)
   if (parts.length) return parts.join(', ')

@@ -57,6 +57,7 @@ import {
   removeTagLinksForArticle,
   replaceTagLinksForArticle,
 } from './lib/articleListing'
+import { creditOf } from './lib/articleCredit'
 import { isPlaceholderArticleTitle } from './lib/articleTitle'
 import { isArticleListingReady } from './lib/articleListingReady'
 import {
@@ -793,6 +794,7 @@ export const getArticleBySlug = query({
 
     const tipStats = { count: tips.length }
     const shown = withShownCover(withoutPrivateFields(article))
+    const credit = await creditOf(ctx, article._id)
 
     return {
       ...shown,
@@ -810,6 +812,8 @@ export const getArticleBySlug = query({
         stellarAddress: verifiedStellarAddress(author),
       },
       tipStats,
+      // Who wrote it, when that is not `author`, who is then only paid.
+      ...(credit ? { credit } : {}),
       // A test account's article opens from its link and stays out of every
       // list; the page asks search engines to leave it out too.
       ...(author.isTestAccount ? { unlisted: true } : {}),

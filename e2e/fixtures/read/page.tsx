@@ -57,8 +57,36 @@ const WRITER_NAMES: Record<string, string> = {
 const writerName = WRITER_NAMES[query.get('writer') ?? '']
 // `?title=`: the article's title, as the writer wrote it.
 const title = query.get('title')
+// `?credit=`: a text Quilltip put up itself. `library`, in the public domain
+// and shortened; `long`, with a long author and source; `sample`, written to
+// test the site.
+const CREDITS = {
+  library: {
+    kind: 'library',
+    author: 'Joseph Conrad',
+    work: 'The Mirror of the Sea',
+    book: 'The Mirror of the Sea',
+    year: 1906,
+    sourceName: 'Project Gutenberg',
+    sourceUrl: 'https://www.gutenberg.org/ebooks/1058',
+    shortened: true,
+  },
+  long: {
+    kind: 'library',
+    author: 'Robert Bontine Cunninghame Graham of Gartmore',
+    work: 'Success',
+    book: 'Success',
+    year: 1902,
+    sourceName: 'Project Gutenberg',
+    sourceUrl: 'https://www.gutenberg.org/ebooks/1058',
+    shortened: true,
+  },
+  sample: { kind: 'sample' },
+} as const
+const credit = CREDITS[query.get('credit') as keyof typeof CREDITS]
 const articleFixture = {
   ...ARTICLE,
+  ...(credit ? { credit } : {}),
   ...(title ? { title } : {}),
   ...(writerName ? { author: { ...ARTICLE.author, name: writerName } } : {}),
 }
@@ -272,6 +300,8 @@ function writerView() {
         avatarShown: null,
         href: read.writer.href,
         payTo: read.writer.payTo,
+        // `?sample=yes`: an account Quilltip made to test the site.
+        ...(query.get('sample') === 'yes' && { sample: true as const }),
       }}
       articles={[newest, ...older]}
       more={false}

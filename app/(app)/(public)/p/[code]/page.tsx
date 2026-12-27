@@ -22,6 +22,7 @@ import {
 } from '@/lib/share/landing'
 import { markSharedLine } from '@/lib/share/markSharedLine'
 import { readShare } from '@/lib/share/readShare'
+import { creditBy } from '@/lib/library/credit'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import {
   getPublishedArticle,
@@ -135,7 +136,10 @@ export async function generateMetadata({
       openGraph: { images: [] },
     }
   const article = loaded.article
-  const authorName = article.author.name || article.author.username
+  // Who wrote it, not who is paid.
+  const authorName = article.credit
+    ? creditBy(article.credit)
+    : article.author.name || article.author.username
   const description = shareDescription(
     loaded.landing,
     toMetaDescription(

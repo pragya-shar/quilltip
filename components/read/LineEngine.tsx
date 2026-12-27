@@ -32,7 +32,7 @@ import {
   readPlaces,
   savePlace,
 } from '@/hooks/read/readingPlace'
-import { READING_LINE } from '@/hooks/read/readingPosition'
+import { READING_LINE, positionIn } from '@/hooks/read/readingPosition'
 import type { TippedLine } from '@/hooks/read/tippedLines'
 import {
   nativeRange,
@@ -41,7 +41,9 @@ import {
   type SelectionActivation,
 } from '@/hooks/read/usePassageSelection'
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
+import type { ReadingPosition } from '@/lib/articles/readingProgress'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
+import { noteVisit } from '@/hooks/read/visit'
 import { takeLiveArrival } from './liveArrival'
 import { holdBandIn, loadMotion, type BandHold } from './bandHold'
 import {
@@ -60,7 +62,7 @@ import {
   markPut,
   markReader,
   movedFromPut,
-  placeSinceLanding,
+  placeOfVisit,
   staysPut,
 } from './landedBefore'
 import { readerMoved, readerReadOn } from './readingInput'
@@ -515,6 +517,10 @@ export function LineEngine({
   // Today's opening skips what this browser opened (`qt_opened`).
   useEffect(() => markOpened(article.id), [article.id])
 
+  // This visit has its name before a sheet opens over the page: the sheet's
+  // entry takes it along.
+  useEffect(() => noteVisit(), [article.id])
+
   // `?live=1` and the publish token are read once and cleared, for every
   // visitor; the arrival runs only for the author (see liveArrival.ts).
   useEffect(() => {
@@ -557,7 +563,7 @@ export function LineEngine({
     const onHash = () => {
       if (landedAt() === null) goToSentence()
     }
-    let moved = staysPut(article.id)
+    let moved = staysPut()
     if (!moved) goToSentence()
     // The reader had gone up to the title. As a reload ends, Safari can go to
     // the address's paragraph by itself and leave the page there.
@@ -729,10 +735,29 @@ export function LineEngine({
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [passage, clear, locked])
 
+  // Where the reader is now, for this visit; gives the sentence there.
+  const noteHere = useCallback(
+    ({ ratio, offset }: Pick<ReadingPosition, 'ratio' | 'offset'>) => {
+      const root = body()
+      const line = root
+        ? sentenceAtLine(root, window.innerHeight * READING_LINE)
+        : null
+      const at = line
+        ? { at: line.startOffset, gap: gapAbove(root!, line.startOffset) }
+        : {}
+      noteVisit({ place: { ratio, offset, ...at } })
+      return { ...at, sentence: line?.text ?? '' }
+    },
+    []
+  )
   // Back at the reader's place: a quiet tick beside that paragraph, and
-  // nothing chosen.
+  // nothing chosen. From an earlier visit's place, it is this one's too now.
   const onRestored = useCallback(() => {
     const root = body()
+    const now =
+      root &&
+      positionIn(article.id, root.getBoundingClientRect(), window.innerHeight)
+    if (now && !placeOfVisit()) noteHere(now)
     const frame = document.getElementById(READ_MARGIN_ID)
     if (!root || !frame) return
     const block = blockAtReadingLine(root)
@@ -744,34 +769,29 @@ export function LineEngine({
         ? current
         : { top: rect.top - origin.top, height: rect.height, kind: 'place' }
     )
-  }, [])
+  }, [article.id, noteHere])
   // Today's "Your place" reads this: the sentence, the share read, and
   // whether the reader reached the end.
   const onSave = useCallback(
-    (position: { ratio: number }) => {
-      const root = body()
-      const line = root
-        ? sentenceAtLine(root, window.innerHeight * READING_LINE)
-        : null
+    (position: ReadingPosition) => {
       savePlace({
         articleId: article.id,
         href: article.href,
         title: article.title,
-        sentence: line?.text ?? '',
-        ...(line
-          ? { at: line.startOffset, gap: gapAbove(root!, line.startOffset) }
-          : {}),
+        ...noteHere(position),
         percent: position.ratio,
         updatedAt: Date.now(),
         finished: position.ratio >= FINISHED_AT,
       })
     },
-    [article.href, article.id, article.title]
+    [article.href, article.id, article.title, noteHere]
   )
   // Back to the saved sentence, not a share of the scroll: the same line
-  // whatever the width, the font or the images above it.
+  // whatever the width, the font or the images above it. This visit's own,
+  // or on a new visit the article's.
   const savedPlace = useCallback(
-    () => readPlaces().find((p) => p.articleId === article.id),
+    () =>
+      placeOfVisit() ?? readPlaces().find((p) => p.articleId === article.id),
     [article.id]
   )
   const savedSentence = useCallback(() => {
@@ -803,8 +823,8 @@ export function LineEngine({
     held: () =>
       intentWaitsFor(location.pathname) ||
       leftAtTop() ||
-      (landing !== undefined && !placeSinceLanding(article.id)),
-    sameVisit: () => placeSinceLanding(article.id),
+      (landing !== undefined && !placeOfVisit()),
+    visited: placeOfVisit,
     onScrolled: (top, still) => {
       if (readerMoved(body()) || (still && movedFromPut()))
         markReader(top ? 'top' : 'text')
@@ -832,7 +852,7 @@ export function LineEngine({
       return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
-    const stay = staysPut(article.id) || readerReadOn(root)
+    const stay = staysPut() || readerReadOn(root)
     markLanded()
     if (!stay) {
       window.scrollBy({
@@ -899,7 +919,7 @@ export function LineEngine({
   useEffect(() => {
     if (landed.current || landing === undefined || locked) return
     landed.current = true
-    const stay = staysPut(article.id)
+    const stay = staysPut()
     markLanded()
     if (!landing) return
     const root = body()

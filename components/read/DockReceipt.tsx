@@ -159,7 +159,12 @@ export function DockReceipt({
       <div className="qt-tipped">
         <Icon icon={DoneIcon} size={20} />
         <span ref={row} tabIndex={-1}>
-          You tipped {line ? 'this line' : <bdi>{writer.firstName}</bdi>}{' '}
+          You tipped{' '}
+          {line && !article.credit ? (
+            'this line'
+          ) : (
+            <bdi>{writer.firstName}</bdi>
+          )}{' '}
           {amount}
         </span>
         <button type="button" onClick={() => onFold(false)}>
@@ -179,7 +184,14 @@ export function DockReceipt({
         </span>
       </h2>
       <p className="qt-receipt__facts">
-        97.5% goes to <bdi>{writer.firstName}</bdi>.
+        {article.credit ? (
+          // Quilltip put the text up itself, so all of the tip is its own.
+          'All of it goes to Quilltip.'
+        ) : (
+          <>
+            97.5% goes to <bdi>{writer.firstName}</bdi>.
+          </>
+        )}
         <span className="qt-receipt__small">
           {left ? `${left} left. ` : null}
           <span data-testnet="">{TESTNET_RECEIPT}</span>

@@ -16,6 +16,7 @@ import {
 } from './legacy'
 import type { PerfRoutes } from './types'
 import { routes as foundation } from './foundation'
+import { routes as library } from './library'
 import { routes as ops } from './ops'
 import { routes as pocket } from './pocket'
 import { routes as read } from './read'
@@ -37,6 +38,7 @@ export type {
 
 export const PERF_ROUTE_PACKAGES = {
   foundation,
+  library,
   ops,
   pocket,
   read,

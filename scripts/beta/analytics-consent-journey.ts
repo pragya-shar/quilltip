@@ -59,6 +59,7 @@ const COUNTED: readonly (readonly [url: string, kind: string])[] = [
   [`${FIXTURE_ARTICLE_PATH}?ref=private-words#s-1`, '/[writer]/[article]'],
   [`/${FIXTURE_WRITER}`, '/[writer]'],
   ['/search?q=private-words', '/search'],
+  ['/library', '/library'],
   ['/privacy', '/privacy'],
   ['/terms', '/terms'],
   ['/support', '/support'],

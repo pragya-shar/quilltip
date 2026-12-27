@@ -2641,12 +2641,7 @@ for (const { name, query, line } of NAMED) {
       const was = await offFromReadingLine(page)
 
       if (way === 'Back') {
-        await page.route(EXTERNAL, (route) =>
-          route.fulfill({
-            contentType: 'text/html',
-            body: '<!doctype html><title>Ledgers</title><p>Elsewhere.</p>',
-          })
-        )
+        await externalPage(page)
         await page.goto('https://example.org/ledgers')
         await page.goBack()
       } else await page.reload()
@@ -2683,9 +2678,272 @@ for (const { name, query, line } of NAMED) {
   })
 }
 
-/** The text takes other room on every visit after `wider` is set. */
-const textWiderLater = (page: Page) =>
-  page.addInitScript(() => {
+/** The external page, as a page of the browser's history. */
+const externalPage = (page: Page) =>
+  page.route(EXTERNAL, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><title>Ledgers</title><p>Elsewhere.</p>',
+    })
+  )
+
+/** The page is here again and its line code too (`clearCookies` came before),
+ * and the scroll holds. */
+async function linesBack(page: Page) {
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await linesLoaded(page)
+  await scrollQuiet(page)
+}
+
+// The sheet has an entry of its own in the browser's history, and the reader
+// reads on from it. Back leaves from it, and Forward comes to the entry below.
+for (const way of ['a reload', 'Back and Forward'] as const)
+  test(`a shared line's page: a reader who closed the Share sheet and read on is where they were after ${way}`, async ({
+    page,
+  }) => {
+    await externalPage(page)
+    await page.goto('https://example.org/ledgers')
+    await open(page, '&shared=line')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Share', exact: true })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    await expect(sheet).toBeVisible()
+    await sheetAtRest(sheet)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await readOnFrom(page, LINES.quote)
+    const was = await offFromReadingLine(page)
+
+    await page.context().clearCookies()
+    if (way === 'a reload') await page.reload()
+    else {
+      await page.evaluate(() => history.back())
+      await page.waitForURL(EXTERNAL)
+      await page.goForward()
+    }
+    await linesBack(page)
+    await backAtPlace(page, was)
+    expect(await topOf(page, LINES.quote)).toBeLessThan(0)
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.quote
+    )
+  })
+
+/** Where the page rests. WebKit can tell of the last pixels of a key's scroll
+ * much later, with the next frame it draws: this draws frames until the page
+ * stands still. */
+const scrolledTo = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((done) => {
+        let still = 0
+        let last = window.scrollY
+        const look = () => {
+          still = window.scrollY === last ? still + 1 : 0
+          last = window.scrollY
+          if (still === 10) done(last)
+          else requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      })
+  )
+
+/** The article in a tab of its own: no page of the browser's history is before
+ * it. A line of it is chosen: the one of the address, or one tapped. */
+async function inOwnTab(from: Page, query: string, baseURL: string) {
+  const context = from.context()
+  await context.route(VIDEO_HOST, (route) => route.abort())
+  await from.route(EXTERNAL, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><title>Ledgers</title><a target="_blank">Read</a>',
+    })
+  )
+  await from.goto('https://example.org/ledgers')
+  const [page] = await Promise.all([
+    context.waitForEvent('page'),
+    from.evaluate((href) => {
+      const link = document.querySelector('a')!
+      link.href = href
+      link.click()
+    }, `${baseURL}${ARTICLE_PATH}?run=${run}${query}`),
+  ])
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  if (query.startsWith('#')) await tapLine(page, 'rarely remembers')
+  return page
+}
+
+/** The Share sheet of the chosen line, open and at rest. */
+async function lineSheet(page: Page) {
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Share', exact: true })
+  )
+  const sheet = page.getByRole('dialog', { name: 'Share this line' })
+  await expect(sheet).toBeVisible()
+  await sheetAtRest(sheet)
+  return sheet
+}
+
+/** The browser's own Back, on this page, and the scroll it brings. */
+async function stepBack(page: Page) {
+  await page.evaluate(() => {
+    addEventListener('popstate', () => {
+      document.documentElement.dataset.stepped = ''
+    })
+    history.back()
+  })
+  await expect(page.locator('html[data-stepped]')).toBeAttached()
+  await scrollQuiet(page)
+}
+
+// With no page before this one, Back from the closed sheet's entry leaves the
+// reader on the page. The browser itself knows the paragraph of the second
+// address, and Safari goes to it before it says that there was a step.
+for (const { name, query } of [
+  { name: "a shared line's page", query: '&shared=line' },
+  { name: 'a link to a paragraph', query: '#s-2-0' },
+]) {
+  test(`${name} in a tab of its own: Back after the Share sheet was closed keeps the reader where they read on to`, async ({
+    page: from,
+    baseURL,
+  }) => {
+    const page = await inOwnTab(from, query, baseURL!)
+    const sheet = await lineSheet(page)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await readOnFrom(page, LINES.quote)
+    const was = await scrolledTo(page)
+    await stepBack(page)
+    expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(2)
+  })
+
+  // The second sheet takes the entry of the first: Back closes it, and the
+  // browser brings the scroll from before the first one.
+  for (const reducedMotion of ['no-preference', 'reduce'] as const)
+    test(`${name}, motion ${reducedMotion}: Back closes a second Share sheet and keeps the reader where they read on to`, async ({
+      page: from,
+      baseURL,
+    }) => {
+      const page = await inOwnTab(from, query, baseURL!)
+      await page.emulateMedia({ reducedMotion })
+      const first = await lineSheet(page)
+      await page.keyboard.press('Escape')
+      await expect(first).toBeHidden()
+      await readOnFrom(page, LINES.quote)
+      const was = await scrolledTo(page)
+      const second = await lineSheet(page)
+      await stepBack(page)
+      await expect(second).toBeHidden()
+      expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(2)
+    })
+}
+
+// The place holds for a moment after a load. The reader can leave it at once.
+for (const way of ['a wheel', 'the focus, with no key'] as const)
+  test(`after a reload, a reader who moves on at once with ${way} is not pulled back`, async ({
+    page,
+  }) => {
+    await oneFont(page)
+    await open(page, '&shared=line')
+    await linesLoaded(page)
+    await readOnFrom(page, LINES.quote)
+    const was = await scrolledTo(page)
+    await page.addInitScript((was) => {
+      const look = () => {
+        if (Math.abs(scrollY - was) > 2) return requestAnimationFrame(look)
+        setTimeout(() => {
+          document.documentElement.dataset.back = ''
+        }, 100)
+      }
+      look()
+    }, was)
+    await page.reload()
+    await page.locator('html[data-back]').waitFor({ state: 'attached' })
+    if (way === 'a wheel') await page.mouse.wheel(0, -400)
+    else await page.locator('.qt-read__writer').focus()
+    await expect.poll(() => scrolledTo(page)).toBeLessThan(was - 200)
+    await scrollQuiet(page, 1200)
+    expect(await scrolledTo(page)).toBeLessThan(was - 200)
+  })
+
+/** Both loads in one font, so one scroll is one place. */
+const oneFont = (page: Page) => page.route(/\.woff2/, (route) => route.abort())
+
+for (const { name, query } of [
+  ...NAMED,
+  // The browser itself knows this one, and can go to it as a reload ends.
+  { name: 'a link to a paragraph', query: '#s-2-0' },
+])
+  for (const way of ['a reload', 'Back'] as const)
+    test(`${name}: after ${way}, a reader who read to the end is at the end`, async ({
+      page,
+    }) => {
+      await oneFont(page)
+      await open(page, query)
+      await linesLoaded(page)
+      await scrollQuiet(page)
+      await page.keyboard.press('End')
+      await scrollQuiet(page)
+      const end = await scrolledTo(page)
+      expect(end).toBeGreaterThan(1000)
+      await page.context().clearCookies()
+      if (way === 'Back') {
+        await externalPage(page)
+        await page.goto('https://example.org/ledgers')
+        await page.goBack()
+      } else await page.reload()
+      await linesBack(page)
+      expect(Math.abs((await scrolledTo(page)) - end)).toBeLessThan(4)
+    })
+
+test('two links to one article, read on from both: Back is where the reader was on the first, and Forward on the second', async ({
+  page,
+}) => {
+  await oneFont(page)
+  await open(page, '&shared=line')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  await readOnFrom(page, LINES.quote)
+  const first = await scrolledTo(page)
+  await open(page, '#s-3-1')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  await readOnFrom(page, LINES.quote)
+  await page.keyboard.press('PageDown')
+  await scrollQuiet(page)
+  const second = await scrolledTo(page)
+  expect(second).toBeGreaterThan(first + 40)
+
+  await page.context().clearCookies()
+  await page.goBack()
+  await expect(page).toHaveURL(/shared=line/)
+  await linesBack(page)
+  expect(Math.abs((await scrolledTo(page)) - first)).toBeLessThan(4)
+  await page.context().clearCookies()
+  await page.goForward()
+  await expect(page).toHaveURL(/#s-3-1$/)
+  await linesBack(page)
+  expect(Math.abs((await scrolledTo(page)) - second)).toBeLessThan(4)
+})
+
+/** The text takes other room on every visit after `wider` is set. Both visits
+ * have one font: the reading font can come on one of them only, and moves the
+ * line by a row or two. */
+const textWiderLater = async (page: Page) => {
+  await oneFont(page)
+  await page.addInitScript(() => {
     if (!sessionStorage.getItem('wider')) return
     addEventListener('DOMContentLoaded', () => {
       const style = document.createElement('style')
@@ -2693,6 +2951,7 @@ const textWiderLater = (page: Page) =>
       document.head.append(style)
     })
   })
+}
 
 /** Reloads, and lets the page finish loading only once its line code is there
  * and the scroll holds: a picture at its foot comes late. */
@@ -2965,12 +3224,14 @@ test.describe('a reload by a reader who had gone up to the title', () => {
       )
       await scrollQuiet(page)
     }
-    const { scrollY, top } = await page.evaluate(() => ({
+    const { scrollY, visits } = await page.evaluate(() => ({
       scrollY: window.scrollY,
-      top: (history.state as Record<string, unknown>).qtReader,
+      visits: JSON.parse(
+        sessionStorage.getItem('quilltip:reading-visits:v1') ?? '[]'
+      ) as { reader?: string }[],
     }))
     expect(scrollY).toBeLessThanOrEqual(AT_TOP_PX)
-    expect(top).toBe('top')
+    expect(visits[0]?.reader).toBe('top')
     await page.reload()
     await page.waitForFunction(
       () => typeof window.mountReadFixtureLines === 'function'
@@ -3235,7 +3496,10 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
 }) => {
   await open(page)
   await linesLoaded(page)
-  // The middle of the article: a place is kept between 3% and 95% read.
+  // The middle of the article: a place is kept between 3% and 95% read. The
+  // scroll is the reader's own: with no input before it, the page takes it for
+  // the browser's where the font lays the text out again at that moment.
+  await page.evaluate(() => dispatchEvent(new WheelEvent('wheel')))
   await pointAt(page, 'Ten to the school')
   await placeHeld(page)
   const before = await page.evaluate(() => window.scrollY)
@@ -4725,6 +4989,88 @@ for (const { what, query, before, land } of SWAPS)
       await expect(receiptIn(page).getByRole('heading')).toBeVisible()
       expect((await server(page)).accepted).toHaveLength(1)
     })
+
+test('a press made in that second sends no tip when a busy page handles it later; one made after it sends one', async ({
+  page,
+}) => {
+  // Every click, when it was made and when the page came to it: noted before
+  // the page's own guards see it.
+  await page.addInitScript(() => {
+    const clicks: { made: number; handled: number }[] = []
+    Object.assign(window, { __clicks: clicks })
+    addEventListener(
+      'click',
+      (event) =>
+        clicks.push({ made: event.timeStamp, handled: performance.now() }),
+      true
+    )
+  })
+  /** A press on the tip button while the page is busy for `ms`; `first` runs
+   * right before. When the page became busy, and the press. */
+  const pressWhileBusy = async (ms: number, first?: '__moneyArrives') => {
+    const dock = page.locator('.qt-read__dock')
+    const box = (await dock
+      .getByRole('button', { name: /to tip \$1$|^Tip Tomás/ })
+      .boundingBox())!
+    await page.evaluate(
+      async ([ms, first]) => {
+        const w = window as unknown as Record<string, unknown>
+        ;(w.__clicks as object[]).length = 0
+        if (first) (w[first] as () => void)()
+        while (
+          !document.querySelector(
+            '.qt-read__dock [data-when="held"] .qt-tip__button'
+          )
+        )
+          await new Promise(requestAnimationFrame)
+        setTimeout(() => {
+          const from = (w.__busyFrom = performance.now())
+          while (performance.now() < from + ms);
+        }, 30)
+      },
+      [ms, first] as const
+    )
+    await page.waitForTimeout(60)
+    // Playwright's tap in WebKit is made only when the page comes to it.
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+    if (touch(page) && !isWebKit(page)) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    return page.evaluate(() => {
+      const w = window as unknown as {
+        __clicks: { made: number; handled: number }[]
+        __busyFrom: number
+      }
+      return { from: w.__busyFrom, ...w.__clicks[0]! }
+    })
+  }
+  const LATE = 300
+  // A machine so slow that the press comes after the second is asked again.
+  let held = false
+  for (let go = 0; go < 4 && !held; go++) {
+    await open(page, '&pay=no-balance')
+    await expect(
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Add money to tip $1' })
+    ).toBeVisible()
+    await settled(page)
+    const press = await pressWhileBusy(
+      SELF_CLOSE_HOLD_MS + LATE,
+      '__moneyArrives'
+    )
+    held =
+      press.made < press.from + SELF_CLOSE_HOLD_MS - LATE &&
+      press.handled >= press.from + SELF_CLOSE_HOLD_MS
+  }
+  expect(held, 'made in the second, handled after it').toBe(true)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
+  expect((await server(page)).requests).toBe(0)
+  const later = await pressWhileBusy(700)
+  expect(later.handled - later.made).toBeGreaterThan(100)
+  await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+  expect((await server(page)).accepted).toHaveLength(1)
+})
 
 test('while the tip button that came by itself takes no press, the line and the amounts do', async ({
   page,

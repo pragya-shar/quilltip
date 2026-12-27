@@ -109,7 +109,7 @@ test('no wallet yet: choose one, one approval, on its way, then arrived once ver
   page,
 }) => {
   await open(page)
-  await expect(action(page)).toHaveText('Tip $1 from wallet')
+  await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
   await stands(page, 'idle')
   // The testnet line shows beside the figures.
   await expect(dock(page)).toContainText('testnet')
@@ -146,7 +146,7 @@ test('the choice of a wallet closed: nothing is sent', async ({ page }) => {
   await expect(sheet(page)).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(sheet(page)).toHaveCount(0)
-  await expect(action(page)).toHaveText('Tip $1 from wallet')
+  await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
   expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
 })
 
@@ -611,7 +611,7 @@ for (const { width, height, text, wide } of [
         document.documentElement.style.fontSize = `${text}%`
       }, text)
       if (line) await tapLine(page, LINES.pesos)
-      const label = line ? 'Tip line $1 from wallet' : 'Tip $1 from wallet'
+      const label = 'Tip Tomás $1 from wallet'
       await expect(action(page)).toHaveText(label)
       const pressed = await stillBox(page, dock(page))
       const chosen = page.locator('.qt-read__tick[data-kind="chosen"]')
@@ -931,7 +931,7 @@ test('a reload before the check ends keeps the tip and never sends another', asy
   await verify(page)
   await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
   await page.keyboard.press('Escape')
-  await expect(action(page)).toHaveText('Tip $1 from wallet')
+  await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
 })
 
 test('a second tab is not held by the first tab’s open tip', async ({
@@ -944,7 +944,7 @@ test('a second tab is not held by the first tab’s open tip', async ({
 
   const second = await context.newPage()
   await open(second, '&wallet=connected')
-  await expect(action(second)).toHaveText('Tip $1 from wallet')
+  await expect(action(second)).toHaveText('Tip Tomás $1 from wallet')
   await tap(second, action(second))
   await stands(second, 'sending')
   expect((await wallet(second)).approvals).toBe(1)
@@ -960,7 +960,7 @@ test('a chosen line: inked from the press, marked once it has arrived', async ({
 }) => {
   await open(page, '&wallet=connected')
   await tapLine(page, LINES.pesos)
-  await expect(action(page)).toHaveText('Tip line $1 from wallet')
+  await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
   await tap(page, action(page))
   await stands(page, 'sending')
   await expect(ink(page)).toHaveCount(1)
@@ -1050,7 +1050,7 @@ for (const [font, wide] of FONTS)
       if (wide) await setInAWideFont(page)
       await page.setViewportSize({ width: 320, height: 568 })
       await tapLine(page, LINES.pesos)
-      await expect(action(page)).toHaveText('Tip line $1 from wallet')
+      await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
       await page.evaluate((text) => {
         document.documentElement.style.fontSize = `${text}%`
       }, text)
@@ -1730,4 +1730,173 @@ test('a passkey made for one line while the help shows another: the bar sends th
   const dock = page.locator('.qt-read__dock')
   await expect(dock).toContainText('Sending $1')
   await expect(dock).not.toContainText(LINES.gate)
+})
+
+/** The bar's names and money, as drawn: how much of the row's name and of the
+ * wallet button's shows, in percent, and each piece of the figure and of the
+ * button's "$1 from wallet" that is cut, or out of the screen. */
+const named = (page: Page) =>
+  dock(page).evaluate((bar) => {
+    /** The part of a piece of text that no box around it hides. */
+    const seen = (text: Text) => {
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      const all = range.getBoundingClientRect()
+      let [left, right] = [all.left, all.right]
+      for (let el = text.parentElement; el; el = el.parentElement) {
+        if (getComputedStyle(el).overflowX === 'visible') continue
+        const box = el.getBoundingClientRect()
+        left = Math.max(left, box.left)
+        right = Math.min(right, box.right)
+      }
+      left = Math.max(left, 0)
+      right = Math.min(right, innerWidth)
+      return { all: all.width, shown: Math.max(0, right - left), top: all.top }
+    }
+    const pieces = (root: Element | null | undefined) => {
+      const found: Text[] = []
+      if (!root || !root.checkVisibility()) return found
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode())
+        if (
+          node.textContent!.trim() &&
+          !node.parentElement!.closest('.qt-visually-hidden')
+        )
+          found.push(node as Text)
+      return found
+    }
+    const button = [...bar.querySelectorAll('[data-wallet-tip-action]')].find(
+      (el) => el.checkVisibility()
+    )
+    const cut = [
+      ...pieces(bar.querySelector('.qt-balance-caption .qt-money__figure')),
+      ...pieces(button?.querySelector('.qt-tip__first')),
+      ...pieces(button?.querySelector('.qt-tip__amount')),
+    ]
+      .filter((text) => {
+        const { all, shown, top } = seen(text)
+        return shown < all - 1 || top < 0 || top > innerHeight
+      })
+      .map((text) => text.textContent)
+    const share = (root: Element | null | undefined) => {
+      const text = pieces(root).map(seen)[0]
+      return text ? Math.round((text.shown / text.all) * 100) : 0
+    }
+    return {
+      cut,
+      name: share(bar.querySelector('.qt-read__by bdi')),
+      paid: share(button?.querySelector('.qt-tip__rest')),
+      button: button?.textContent,
+      sideways:
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    }
+  })
+
+for (const [who, query, first] of [
+  ['a writer', '', 'Tomás'],
+  ['a writer with a long name', '&writer=fifty', 'Wolfgangalexandrovic'],
+] as const)
+  for (const [width, height, text] of [
+    [320, 568, 100],
+    [390, 844, 100],
+    [1440, 900, 100],
+    [320, 568, 200],
+    [390, 844, 200],
+  ] as const)
+    test(`a line opened from its link, signed in with too little to tip, at ${width} and ${text}% text: the bar names ${who}, and no money is cut`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height })
+      if (text > 100)
+        await page.addInitScript(() =>
+          addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = '200%'
+          })
+        )
+      await page.goto(
+        `${ARTICLE_PATH}?run=${run}&pay=needs-funds${query}#s-2-0`
+      )
+      await expect(action(page)).toHaveText(`Tip ${first} $1 from wallet`)
+      await page.evaluate(() => document.fonts.ready)
+      await expect
+        .poll(() => named(page))
+        .toMatchObject({ cut: [], sideways: 0 })
+      const { name, paid } = await named(page)
+      // The button's name is whole: twenty letters too, but for the last one
+      // or two of them on a small phone at twice the text size.
+      expect(paid).toBeGreaterThanOrEqual(
+        query && width === 320 && text > 100 ? 75 : 100
+      )
+      // The row's name is whole from 390 px. A small phone may cut it, and at
+      // twice the text size it leaves the row: the wallet button has it whole.
+      if (text === 100 && !query && width >= 390) expect(name).toBe(100)
+      else if (text === 100)
+        expect(name).toBeGreaterThan(width >= 390 ? 25 : 15)
+      await expect(page.locator('.qt-read__by')).toHaveText(
+        query
+          ? 'By Wolfgangalexandrovic Featherstonehaugh-Montgomerys'
+          : 'By Tomás Reyes'
+      )
+    })
+
+for (const text of [100, 200])
+  test(`a balance of five figures, at 320 and ${text}% text: none of the money is cut`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await open(page)
+    await page.evaluate(
+      ({ text }) => {
+        document.documentElement.style.fontSize = `${text}%`
+        ;(
+          window as unknown as { __leavesToSpend: (cents: number) => void }
+        ).__leavesToSpend(1_234_567)
+      },
+      { text }
+    )
+    const figure = dock(page).locator('.qt-balance-caption .qt-money__figure')
+    // Its words for a screen reader follow it.
+    await expect(figure).toHaveText(/^≈\$12,345\.67about/)
+    await expect.poll(() => named(page)).toMatchObject({ cut: [], sideways: 0 })
+    // The row opens Balance: its sign for that is whole too.
+    const row = dock(page).locator('.qt-balance-caption')
+    const ends = await row.evaluate((el) => {
+      const { left, right } = el.getBoundingClientRect()
+      const sign = el.querySelector('svg')!.getBoundingClientRect()
+      return { left, right, sign: { from: sign.left, to: sign.right } }
+    })
+    expect(ends.left).toBeGreaterThanOrEqual(0)
+    expect(ends.right).toBeLessThanOrEqual(320)
+    expect(ends.sign.from).toBeGreaterThanOrEqual(ends.left)
+    expect(ends.sign.to).toBeLessThanOrEqual(ends.right)
+  })
+
+test('the name in the row stands in the same place before the balance comes', async ({
+  page,
+}) => {
+  await open(page)
+  const name = page.locator('.qt-read__by bdi')
+  await expect(name).toBeVisible()
+  const withFigure = await stillBox(page, name)
+  await page.addStyleTag({
+    content: '.qt-read__dock .qt-balance-caption { display: none !important }',
+  })
+  const without = await stillBox(page, name)
+  expect(without.x).toBe(withFigure.x)
+  // Its row takes the figure's line: up to a pixel lower.
+  expect(Math.abs(without.y - withFigure.y)).toBeLessThanOrEqual(1)
+})
+
+test('with a wallet connected, the button names the writer before the wallet is asked', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected')
+  await tapLine(page, LINES.pesos)
+  await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+  expect((await named(page)).cut).toEqual([])
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  expect((await wallet(page)).approvals).toBe(1)
 })

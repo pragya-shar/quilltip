@@ -9,7 +9,9 @@
  * 1. When any modal closes or unmounts, for any reason, at time T, a hold
  *    runs until T + PRESS_HOLD_MS.
  * 2. During a hold, a pointer click does nothing, anywhere on the page,
- *    unless its target is inside a modal that opened after T.
+ *    unless its target is inside a modal that opened after T. A click
+ *    belongs to the time the press was made (`pressedAt`): a busy page can
+ *    handle it after the hold, and it does nothing then either.
  * 3. Keyboard and assistive-technology clicks always work. A click is a
  *    pointer click when it has a pointer type, a click count (`detail`),
  *    or a pointer went down on its target just before (an engine that
@@ -45,7 +47,6 @@ let heldAt = 0
 let until = 0
 /** The end of a hold on keyboard and assistive clicks (rule 6). */
 let keysUntil = 0
-let installed = false
 const openedAt = new WeakMap<Element, number>()
 // The last pointer down and the last Enter or Space down, in the order they
 // happened (`step`, a counter: two events can share a time).
@@ -56,6 +57,8 @@ let pointerDown: {
   step: number
 } | null = null
 let keyDown: { target: EventTarget | null; step: number } | null = null
+/** When the last pointer went up. */
+let pointerUpAt: number | null = null
 
 const related = (a: EventTarget | null, b: EventTarget | null) =>
   a instanceof Node &&
@@ -67,6 +70,41 @@ const POINTER_DOWN_MS = 1000
 
 function now() {
   return performance.now()
+}
+
+/**
+ * The longest a press counts as one that waited for a busy page. The figure is
+ * a choice, not a measured one. A time further back is not taken for the
+ * press's own, and the press counts from now, as one with no time does: with
+ * an event clock that ran behind the page's, every press after a modal closed
+ * would do nothing for as long as the two were apart. A shorter wait would
+ * only judge more real presses from now, too late for the hold they were made
+ * in.
+ */
+const LONGEST_WAIT_MS = 5000
+
+/**
+ * When a press was made, on the page's clock (`performance.now()`): the
+ * event's own time, or now where that is no time a press can have. Safari on
+ * an iPhone gives a click the time the page handled it, so a pointer's click
+ * is no later than the last pointer up, wherever that was: a finger beside a
+ * button presses it too.
+ */
+export function pressedAt(
+  event: { timeStamp: number } & Partial<
+    Pick<PointerEvent, 'type' | 'target' | 'detail' | 'pointerType'>
+  >
+): number {
+  const at = now()
+  const possible = (made: number) =>
+    made > 0 && made < at && at - made <= LONGEST_WAIT_MS ? made : at
+  const made = possible(event.timeStamp)
+  const { type, target = null, detail = 0, pointerType } = event
+  return type === 'click' &&
+    pointerUpAt !== null &&
+    isPointerClick({ target, detail, pointerType }, at)
+    ? Math.min(made, possible(pointerUpAt))
+    : made
 }
 
 /** Whether a click was made with a pointer (mouse, touch, pen). */
@@ -108,7 +146,7 @@ export function clickPasses(
 }
 
 function swallow(event: MouseEvent) {
-  const at = now()
+  const at = pressedAt(event)
   const pointer = isPointerClick(
     {
       target: event.target,
@@ -122,14 +160,20 @@ function swallow(event: MouseEvent) {
   event.stopImmediatePropagation()
 }
 
-function install() {
-  if (installed || typeof window === 'undefined') return
-  installed = true
+// From the start: the press before the first hold counts too.
+if (typeof window !== 'undefined') {
   window.addEventListener('click', swallow, true)
   window.addEventListener(
     'pointerdown',
     (event) => {
       pointerDown = { target: event.target, at: now(), step: ++step }
+    },
+    true
+  )
+  window.addEventListener(
+    'pointerup',
+    (event) => {
+      pointerUpAt = pressedAt(event)
     },
     true
   )
@@ -149,7 +193,6 @@ export function holdPresses(
   ms = PRESS_HOLD_MS,
   options: { keyboard?: boolean } = {}
 ) {
-  install()
   heldAt = ++order
   until = Math.max(until, now() + ms)
   if (options.keyboard) keysUntil = Math.max(keysUntil, now() + ms)
@@ -157,7 +200,6 @@ export function holdPresses(
 
 /** A modal opened: its own clicks pass during a hold that began before. */
 export function noteModalOpened(modal: Element) {
-  install()
   openedAt.set(modal, ++order)
 }
 
@@ -172,5 +214,6 @@ export function resetPresses() {
   until = 0
   keysUntil = 0
   pointerDown = null
+  pointerUpAt = null
   keyDown = null
 }

@@ -1,6 +1,7 @@
 import { v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
+import { LIBRARY_TEXTS } from '../lib/library/texts'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { getReadingRoomIndexState, token } from './lib/readingRoomIndex'
@@ -11,6 +12,8 @@ import { firstSentence, openingOf } from './lib/todayOpening'
 export const SEARCH_LIMIT = 20
 /** The most writers one search returns. */
 export const WRITER_LIMIT = 3
+/** The most texts of the Quilltip Library one search returns. */
+export const LIBRARY_LIMIT = 3
 /** The most writer rows one search reads from each writer index. */
 export const WRITER_SCAN = 24
 /** The longest query text, in characters (the page sends no more). */
@@ -33,6 +36,12 @@ const articleValidator = v.object({
 const writerValidator = v.object({
   name: v.string(),
   username: v.string(),
+  href: v.string(),
+})
+
+const libraryValidator = v.object({
+  title: v.string(),
+  author: v.string(),
   href: v.string(),
 })
 
@@ -266,6 +275,32 @@ async function writersFor(
   })
 }
 
+const libraryWords = (text: string) =>
+  folded(text)
+    .replace(/æ/g, 'ae')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+const LIBRARY_INDEX = LIBRARY_TEXTS.map(({ title, author, handle, slug }) => ({
+  words: libraryWords(`${title} ${author}`),
+  text: { title, author, href: `/${handle}/${slug}` },
+}))
+
+/**
+ * Texts of the Quilltip Library whose title and author hold every word of
+ * the query, each from the start of a word. From the list alone: it reads
+ * nothing. These texts are in no other result: their accounts are not
+ * writers here.
+ */
+function libraryFor(q: string) {
+  const terms = libraryWords(q)
+  if (terms.length === 0) return []
+  return LIBRARY_INDEX.filter(({ words }) =>
+    terms.every((term) => words.some((word) => word.startsWith(term)))
+  )
+    .slice(0, LIBRARY_LIMIT)
+    .map(({ text }) => text)
+}
+
 /**
  * One search over writers and articles, for the search page and for
  * results as a person types (`searchQueryOf` shapes the query; an empty
@@ -279,11 +314,13 @@ export const find = query({
   returns: v.object({
     writers: v.array(writerValidator),
     articles: v.array(articleValidator),
+    /** Apart from the articles: nobody on Quilltip wrote these. */
+    library: v.array(libraryValidator),
     incomplete: v.boolean(),
   }),
   handler: async (ctx, args) => {
     const q = searchQueryOf(args.q)
-    if (!q) return { writers: [], articles: [], incomplete: false }
+    if (!q) return { writers: [], articles: [], library: [], incomplete: false }
     const indexed = (await getReadingRoomIndexState(ctx))?.complete === true
     const hidden = await loadTestAccountIds(ctx)
     return {
@@ -293,6 +330,7 @@ export const find = query({
         q.replace(/(^|\s)[@＠]+/g, '$1'),
         hidden
       ),
+      library: libraryFor(q),
       incomplete: !indexed,
     }
   },

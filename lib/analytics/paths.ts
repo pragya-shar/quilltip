@@ -12,6 +12,7 @@ import type { AnalyticsEvent } from './config'
 export const SAFE_PUBLIC_STATIC_PATHS: ReadonlySet<string> = new Set([
   '/',
   '/articles',
+  '/library',
   '/waitlist',
   '/privacy',
   '/terms',
