@@ -31,8 +31,7 @@ vi.mock('@simplewebauthn/browser', () => ({
 const { createCeremony } = await import('../../lib/passkey/ceremony')
 const { PASSKEY_PUBLISH_WORDS: W, passkeyPublishFailure } =
   await import('../../lib/drafts/passkeyPublish')
-const { passkeySignInFailure } =
-  await import('../../components/signin/PasskeyChoice')
+const { passkeySignInFailure } = await import('../../lib/passkey/signInFailure')
 const { AUTH_MESSAGES } = await import('../../lib/auth/authErrors')
 const { words: NEWCOMER_WORDS } =
   await import('../../components/newcomer/words')

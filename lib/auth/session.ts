@@ -6,7 +6,7 @@
  */
 export const CONFIRM_MS = 15_000
 
-import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
+import { forgetLostPasskey } from '@/lib/passkey/lostPasskeyClear'
 import { forgetRowsMemory } from './rowsMemoryKey'
 
 let signedInAt: number | null = null

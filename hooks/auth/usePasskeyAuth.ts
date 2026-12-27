@@ -8,19 +8,20 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { useConvex, useConvexAuth } from 'convex/react'
-import { ConvexHttpClient } from 'convex/browser'
 import { useSignIn } from './useSignIn'
-import type { PasskeyKind, PasskeyResult } from '@/lib/passkey/ceremony'
+import type { AuthFailure } from '@/lib/auth/authErrors'
+import type {
+  PasskeyFailure,
+  PasskeyKind,
+  PasskeyResult,
+} from '@/lib/passkey/ceremony'
 import { passkeysSupported } from '@/lib/passkey/support'
-import { clientRetired } from '@/lib/passkey/pageRetired'
-import {
-  startPasskeyLoader,
-  type FlowLoader,
-  type LoaderState,
-} from '@/lib/passkey/loader'
+import type { FlowLoader, LoaderState } from '@/lib/passkey/loader'
 
 const noLoader = () => () => {}
 const idle = (): LoaderState => 'idle'
+/** Same bound as `LOAD_TIMEOUT_MS` in `lib/passkey/loader.ts`. */
+const AUTH_LOAD_TIMEOUT_MS = 20_000
 
 /**
  * Creates an account with a passkey, or signs in with one, through Convex
@@ -68,62 +69,94 @@ export function usePasskeyAuth(
     signInRef.current = signIn
   })
   const [loader, setLoader] = useState<FlowLoader | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const failureOfRef = useRef<
+    ((failure: PasskeyFailure) => AuthFailure | null) | null
+  >(null)
 
   useEffect(() => {
-    if (!signedOut) return
-    let http: ConvexHttpClient | null = null
-    const started = startPasskeyLoader({
-      supported: passkeysSupported,
-      doc: document,
-      loadFlow: (onStale) =>
-        import('@/lib/passkey/flow').then(({ createPasskeyFlow }) =>
-          createPasskeyFlow(kind, {
-            // Made at the first fetch, inside it: with no client (a page
-            // without a backend) the fetch is refused and the tap tries
-            // again, and the screen still draws.
-            convex: {
-              mutation: async (fn, args) => {
-                http ??= new ConvexHttpClient(convex.url)
-                // A pass-through: the flow pairs each function with its args.
-                return http.mutation(fn, args as never)
-              },
-            },
-            signIn: (provider, params) => signInRef.current(provider, params),
-            // A renewal that failed: the button stops reading ready.
-            onStale,
-            // Creating: a page another account's session retired makes no
-            // passkey. The provider's client is the page's gate; a retired
-            // page holds a fresh client that is retired too.
-            retired: () => clientRetired(convex),
-          })
-        ),
-    })
-    if (!started) return
-    const made = started.loader
-    setLoader(made)
+    if (!signedOut || !passkeysSupported()) return
+    let gone = false
+    let failed = false
+    let stop: (() => void) | null = null
+    let made: FlowLoader | null = null
+    const timeout = setTimeout(() => {
+      if (gone || made) return
+      gone = true
+      failed = true
+      setLoadFailed(true)
+    }, AUTH_LOAD_TIMEOUT_MS)
+    void import('@/lib/passkey/authLoader')
+      .then(({ startAuthPasskeyLoader }) => {
+        clearTimeout(timeout)
+        if (gone) return
+        const started = startAuthPasskeyLoader({
+          kind,
+          convex,
+          doc: document,
+          signIn: (provider, params) => signInRef.current(provider, params),
+        })
+        if (!started) return
+        made = started.loader
+        stop = started.stop
+        failureOfRef.current = started.failureOf
+        setLoadFailed(false)
+        setLoader(made)
+      })
+      .catch(() => {
+        clearTimeout(timeout)
+        if (!gone) {
+          failed = true
+          setLoadFailed(true)
+        }
+      })
     return () => {
-      started.stop()
-      setLoader((current) => (current === made ? null : current))
+      clearTimeout(timeout)
+      gone = true
+      stop?.()
+      if (made) setLoader((current) => (current === made ? null : current))
+      if (failed) setLoadFailed(false)
     }
-  }, [signedOut, kind, convex])
+  }, [signedOut, kind, convex, retry])
 
-  const state = useSyncExternalStore(
+  const liveState = useSyncExternalStore(
     loader?.subscribe ?? noLoader,
     loader?.state ?? idle,
     idle
   )
+  const state: LoaderState = !signedOut
+    ? 'idle'
+    : loader
+      ? liveState
+      : loadFailed
+        ? 'failed'
+        : 'idle'
 
   /** Call from the tap handler, with nothing awaited before it. */
   const run = useCallback((): Promise<PasskeyResult> | null => {
+    if (!loader && loadFailed) {
+      setLoadFailed(false)
+      setRetry((n) => n + 1)
+      return null
+    }
     const started = loader?.run() ?? null
     if (!started) return null
     setPending(true)
     return started.finally(() => setPending(false))
-  }, [loader])
+  }, [loader, loadFailed])
 
   /** Closes the system sheet of the run under way, which then ends
    * `cancelled`; false once the device has answered. */
   const cancel = useCallback(() => loader?.cancel() ?? false, [loader])
 
-  return { run, cancel, pending, state }
+  /** Sign-in failure copy loaded alongside the flow, synchronously ready
+   * before the button leaves its busy state. */
+  const failureOf = useCallback(
+    (failure: PasskeyFailure): AuthFailure | null =>
+      failureOfRef.current ? failureOfRef.current(failure) : null,
+    []
+  )
+
+  return { run, cancel, pending, state, failureOf }
 }
