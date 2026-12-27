@@ -653,3 +653,28 @@ test('relay returns 502 and logs status only when upstream rejects or fails', as
     warn.mockRestore()
   }
 })
+
+test('relay compares the page with the address the browser asked for, not with the server’s own name', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  vi.stubEnv('ANALYTICS_POSTHOG_KEY', 'phc_test')
+  const { POST } = await loadRoute()
+  // `next start` puts its own name in the URL, whatever address was used.
+  const from = (origin: string) =>
+    POST(
+      new Request('http://localhost:3000/api/analytics', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'sec-fetch-site': 'same-origin',
+          host: 'quilltip.test',
+          origin,
+        },
+        body: JSON.stringify({ event: '$pageview', distinctId: ID, path: '/' }),
+      })
+    )
+  expect((await from('https://quilltip.test')).status).toBe(204)
+  expect(upstream).toHaveBeenCalledTimes(1)
+  expect((await from('http://localhost:3000')).status).toBe(403)
+  expect((await from('https://elsewhere.example')).status).toBe(403)
+  expect(upstream).toHaveBeenCalledTimes(1)
+})
