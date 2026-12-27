@@ -468,7 +468,7 @@ threshold and its token.
    new Tab contract needs a new `CHAIN_EPOCH`.
 4. Change the setting. Then turn the switch on again.
 
-One minute, the interval of the cron, is not enough for step 2: a run may start
+A shorter wait is not enough for step 2: a run may start
 checks of articles for up to 2 minutes, and its lease lasts 5 minutes. A run also
 reads every setting again before it signs, stores or sends, and stops the envelope
 when one has changed. That is a second line of defence and does not replace these

@@ -774,8 +774,9 @@ export const work = internalQuery({
  * Whether a run has work now: a tip the feeds have not read, a check asked
  * for, an open envelope or a job that may take a step. The cron's own run,
  * every half hour, finds the rest: the walk over every registered article, a
- * receipt stored behind the first read, a `counting` job whose wait is over
- * and a mint whose event never arrived.
+ * receipt stored behind the first read, a `counting` job whose wait is over,
+ * the 20 `counting` jobs checked longest ago and a mint whose event never
+ * arrived.
  */
 export async function mintIsDue(ctx: QueryCtx, now: number): Promise<boolean> {
   const config = autoMintConfig()

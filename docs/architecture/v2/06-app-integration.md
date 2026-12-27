@@ -249,10 +249,12 @@ total that it reads itself.
    - The rows of `chainArticles` in a cycle, 200 a run. A registered article
      whose Core total no check has counted yet is checked. That total is right in
      any order of the events, so an article is found however late its tips were
-     stored. A whole cycle takes one minute for every 200 rows.
+     stored. The run of every half hour does this when no tip starts one before,
+     so a whole cycle takes up to 30 minutes for every 200 rows.
 
-   A run also checks the 20 `counting` articles checked longest ago. No tip,
-   settlement or withdrawal path calls the worker.
+   A run also checks the 20 `counting` articles checked longest ago. With no new
+   tip, that takes up to 30 minutes for every 20 such articles: count them before
+   the switch goes on. No tip, settlement or withdrawal path calls the worker.
 
 3. **The sum** stops at the threshold, and at 2,000 receipts or 8 MiB. An
    article that is still short then is held (`sum_bound`). The attested total
