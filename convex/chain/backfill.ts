@@ -12,12 +12,14 @@
 import { v } from 'convex/values'
 import { internalMutation } from '../_generated/server'
 import { readChainEnv } from '../lib/chain/env'
+import { recordMoneyMove } from '../lib/chain/moneyMoves'
 import {
   accountReader,
   recordedEventId,
   TAB_EVENT_HANDLERS,
 } from '../lib/chain/tabEventHandlers'
 import { tabAccountForReader } from '../lib/chain/tabLedger'
+import { listedBalanceContract } from '../lib/chain/tokens'
 
 const DEFAULT_PAGE_SIZE = 200
 const MAX_PAGE_SIZE = 500
@@ -122,6 +124,96 @@ export const seedTabEventOrder = internalMutation({
       scanned: page.page.length,
       advancing,
       updated: args.apply ? advancing : 0,
+      isDone: page.isDone,
+      continueCursor: page.isDone ? null : page.continueCursor,
+    }
+  },
+})
+
+/**
+ * Writes the `moneyMoves` rows of events the index applied before that table
+ * existed, for the current epoch, 50 stored events a page:
+ *
+ *   bunx convex run chain/backfill:moneyMoves '{"kind":"added"}'
+ *   bunx convex run chain/backfill:moneyMoves '{"kind":"added","apply":true}'
+ *
+ * Then the same for `withdrawn`. Repeat with `continueCursor` until `isDone`.
+ * Without `apply` it writes nothing. It can run twice, and beside the live
+ * index: an event has one row at most. The answer holds counts only.
+ *
+ * It knows what the index stored: no `chainEvents` row is ever deleted.
+ * `fromLedger` is the oldest ledger of this page with such an event. A
+ * ledger the index missed, and a deposit a reconciliation found in the
+ * balance without its event, have no row.
+ */
+export const moneyMoves = internalMutation({
+  args: {
+    kind: v.union(v.literal('added'), v.literal('withdrawn')),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    apply: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    const applied = args.apply === true
+    const page = await ctx.db
+      .query('chainEvents')
+      .withIndex('by_type_ledger', (q) =>
+        q.eq('type', args.kind === 'added' ? 'deposited' : 'withdrawn')
+      )
+      .paginate({ cursor: args.cursor ?? null, numItems: 50 })
+    const count = {
+      /** Written, or what `apply` would write. */
+      new: 0,
+      already: 0,
+      practice: 0,
+      nothing: 0,
+      no_token: 0,
+    }
+    let otherEpoch = 0
+    let notApplied = 0
+    let noAccount = 0
+    let fromLedger: number | null = null
+    for (const doc of page.page) {
+      if (
+        doc.chainEpoch !== chain.chainEpoch ||
+        doc.network !== chain.network ||
+        !listedBalanceContract(doc.contractId)
+      ) {
+        otherEpoch++
+        continue
+      }
+      fromLedger = Math.min(fromLedger ?? doc.ledger, doc.ledger)
+      // The index writes the row itself when it applies this one.
+      if (doc.handled !== 'done') {
+        notApplied++
+        continue
+      }
+      const reader = accountReader(doc)
+      const account =
+        reader &&
+        (await tabAccountForReader(ctx, {
+          readerAddress: reader,
+          tabContractId: doc.contractId,
+          chainEpoch: doc.chainEpoch,
+        }))
+      if (!account) {
+        noAccount++
+        continue
+      }
+      count[await recordMoneyMove(ctx, account, doc, applied)]++
+    }
+    return {
+      applied,
+      scanned: page.page.length,
+      rows: count.new,
+      already: count.already,
+      practice: count.practice,
+      zero: count.nothing,
+      noToken: count.no_token,
+      noAccount,
+      notApplied,
+      otherEpoch,
+      fromLedger,
       isDone: page.isDone,
       continueCursor: page.isDone ? null : page.continueCursor,
     }
