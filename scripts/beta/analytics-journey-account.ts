@@ -6,11 +6,31 @@ export type JourneyAccount = 'reader' | 'test account' | 'no answer'
 const encode = (value: object) =>
   Buffer.from(JSON.stringify(value)).toString('base64url')
 
+const READER = 'journey-user'
+const STAFF = 'journey-staff'
+
+/** What the auth library stores for one signed-in account. */
+const sessionOf = (account: string, backendUrl: string) => {
+  const space = backendUrl.replace(/[^a-zA-Z0-9]/g, '')
+  return {
+    [`__convexAuthJWT_${space}`]: sessionToken(account),
+    [`__convexAuthRefreshToken_${space}`]: `${account}-refresh`,
+  } as Record<string, string>
+}
+
+/** The account a token or a refresh token belongs to. */
+const accountIn = (text: string) =>
+  [text, Buffer.from(text.split('.')[1] ?? '', 'base64url').toString()].some(
+    (part) => part.includes(STAFF)
+  )
+    ? STAFF
+    : READER
+
 /** A session token of the shape the app reads; nothing checks its signature. */
-function sessionToken() {
+function sessionToken(account: string) {
   const now = Math.floor(Date.now() / 1000)
   const claims = {
-    sub: 'journey-user|journey-session',
+    sub: `${account}|journey-session`,
     iat: now,
     exp: now + 3600,
   }
@@ -21,7 +41,8 @@ function sessionToken() {
  * Signs a browser in for analytics-consent-journey.ts: a held session, and
  * the live connection answered here. It confirms the session and answers
  * `users:getCurrentUser` only; every other read stays open. Returns what to
- * store in the browser and the number of reads of the account's row.
+ * store in the browser, the same for one of our test accounts (`staff`), and
+ * the number of reads of the account's row.
  */
 export async function signInForJourney(
   context: BrowserContext,
@@ -29,20 +50,26 @@ export async function signInForJourney(
   account: JourneyAccount
 ) {
   const reads = { count: 0 }
-  const token = sessionToken()
-  await context.route('**/api/action', (route) =>
-    route.fulfill({
+  await context.route('**/api/action', (route) => {
+    const account = accountIn(route.request().postData() ?? '')
+    return route.fulfill({
       headers: { 'access-control-allow-origin': '*' },
       json: {
         status: 'success',
-        value: { tokens: { token, refreshToken: 'journey-refresh' } },
+        value: {
+          tokens: {
+            token: sessionToken(account),
+            refreshToken: `${account}-refresh`,
+          },
+        },
         logLines: [],
       },
     })
-  )
+  })
   await context.routeWebSocket(/\/api\/[^/]+\/sync$/, (socket) => {
     let version = { querySet: 0, identity: 0, ts: 'AAAAAAAAAAA=' }
     let clock = 0
+    let who = READER
     const step = (next: Partial<typeof version>, modifications: object[]) => {
       const ts = Buffer.alloc(8)
       ts.writeUInt32LE(++clock)
@@ -61,12 +88,15 @@ export async function signInForJourney(
     socket.onMessage((raw) => {
       const message = JSON.parse(String(raw)) as {
         type: string
+        value?: string
         baseVersion: number
         newVersion: number
         modifications: { type: string; queryId: number; udfPath?: string }[]
       }
-      if (message.type === 'Authenticate')
+      if (message.type === 'Authenticate') {
+        who = accountIn(message.value ?? '')
         step({ identity: message.baseVersion + 1 }, [])
+      }
       if (message.type !== 'ModifyQuerySet') return
       const asked = message.modifications.filter(
         ({ type, udfPath }) =>
@@ -74,11 +104,13 @@ export async function signInForJourney(
       )
       reads.count += asked.length
       const row = {
-        _id: 'journey-user',
+        _id: who,
         _creationTime: 1,
         username: 'journey',
         passkeyAccount: false,
-        ...(account === 'test account' ? { isTestAccount: true } : {}),
+        ...(account === 'test account' || who === STAFF
+          ? { isTestAccount: true }
+          : {}),
       }
       step(
         { querySet: message.newVersion },
@@ -94,12 +126,9 @@ export async function signInForJourney(
       )
     })
   })
-  const space = backendUrl.replace(/[^a-zA-Z0-9]/g, '')
   return {
     reads,
-    storage: {
-      [`__convexAuthJWT_${space}`]: token,
-      [`__convexAuthRefreshToken_${space}`]: 'journey-refresh',
-    } as Record<string, string>,
+    storage: sessionOf(READER, backendUrl),
+    staff: sessionOf(STAFF, backendUrl),
   }
 }

@@ -244,7 +244,7 @@ async function visitor(
       },
     }
   )
-  return { context, outside, reads: session?.reads }
+  return { context, outside, reads: session?.reads, staff: session?.staff }
 }
 
 /**
@@ -437,6 +437,8 @@ async function main() {
       id: string
       /** Reads of the signed-in account's own row so far. */
       reads: () => number
+      /** What the browser stores when our test account signs in. */
+      staff: Record<string, string>
       app: Door
     }) => Promise<string | void>
   ) {
@@ -445,7 +447,7 @@ async function main() {
       const id = randomUUID()
       const door = await openDoor(app)
       const { sent } = door
-      const { context, outside, reads } = await visitor(
+      const { context, outside, reads, staff } = await visitor(
         browser,
         door,
         options,
@@ -464,6 +466,7 @@ async function main() {
           atProvider,
           id,
           reads: () => reads?.count ?? 0,
+          staff: staff ?? {},
           app: door,
         })
         assert(outside.size === 0, `reached ${[...outside].join(', ')}`)
@@ -842,6 +845,31 @@ async function main() {
         })
         await open(page, app, '/terms')
         expectQuiet(sent, 'after sign-out')
+      }
+    )
+    scenario(
+      'a test account that signs in from another tab stops the count in both',
+      { account: 'reader', allowedBefore: true },
+      async ({ context, page, sent, app, staff }) => {
+        await open(page, app, '/support')
+        const other = await context.newPage()
+        await open(other, app, '/terms')
+        assert(sent.length > 0, 'the reader was not counted before')
+        await other.evaluate((session) => {
+          for (const [key, value] of Object.entries(session))
+            localStorage.setItem(key, value)
+        }, staff)
+        const before = sent.length
+        await hide(other)
+        // The first tab hears of the change and loads itself again.
+        await page.waitForTimeout(2 * QUIET_MS)
+        await hide(page)
+        for (const tab of [page, other]) await open(tab, app, '/')
+        assert(sent.length === before, `then sent ${sent.at(-1)?.raw}`)
+        assert((await stored(page, ID_KEY)) === null, 'an identifier exists')
+        await open(other, app, '/privacy')
+        const line = await choiceLine(other).innerText()
+        assert(/is off for/.test(line), `the privacy page says "${line}"`)
       }
     )
     scenario(
