@@ -265,8 +265,11 @@ const noAmount = () =>
   scenario === 'signed-out' ||
   scenario === 'unavailable'
 
+/** A press taken whose "sending" is not published yet. */
+let taking = false
+
 async function tip(target: TipTarget) {
-  if (state.phase.phase === 'sending' || noAmount()) return
+  if (taking || state.phase.phase === 'sending' || noAmount()) return
   const amount = money(state.cents)
   if (!state.online) return set({ phase: { phase: 'offline', amount } })
   if (state.cents > state.available)
@@ -280,6 +283,15 @@ async function tip(target: TipTarget) {
   const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`
   const entry: Sent = { requestId, cents: state.cents, target }
   writeOutbox([...readOutbox(), entry])
+  // As the page's engine: the press is taken at once, and its state is
+  // published one task later. What is drawn between the two is seen.
+  taking = true
+  await new Promise<void>((next) => {
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = () => next()
+    port2.postMessage(null)
+  })
+  taking = false
   set({ phase: { phase: 'sending', requestId, amount } })
   if (scenario === 'pending-own')
     (

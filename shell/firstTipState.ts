@@ -61,6 +61,8 @@ export type FirstTipState =
       phase: 'handed'
       id: string
       articleId: string
+      /** The request the bar sends it under (`first`), until its phase shows. */
+      requestId?: string
       detail?: string
       about?: FirstTipAbout
     }

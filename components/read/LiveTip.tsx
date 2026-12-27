@@ -272,18 +272,24 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   }
   // A first tip this bar is about to send: the server may have made its row
   // inside the gift's call, and the read can bring that row before the gift's
-  // reply. It is this same request, so it never holds its own send. Any other
-  // open tip for this choice still does.
+  // reply. It is this same request, so it never holds its own send, nor the
+  // moment between the hand-over and "Sending". From then on it is a request
+  // this page used. Any other open tip for this choice still holds.
   const firstTip = useFirstTip(article.id)
   const handedOver =
-    firstTip.phase === 'ready' ? firstTip.first?.requestId : undefined
+    firstTip.phase === 'ready'
+      ? firstTip.first?.requestId
+      : firstTip.phase === 'handed'
+        ? firstTip.requestId
+        : undefined
   const holdTrack = useHeldChoice({
     recent,
     choice,
     idle: tip.state.phase === 'idle',
     session,
     own: usedByThisPage,
-    shown: (id) => id === handedOver || sentByThisPage(id),
+    shown: (id) =>
+      (id === handedOver && !usedByThisPage(id)) || sentByThisPage(id),
   })
   const onHeldEndRead = holdTrack.endRead
   const held = heldShown(
