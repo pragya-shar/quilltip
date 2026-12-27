@@ -153,7 +153,8 @@ import { moneyMoves } from './moves'
 //               the server lists, with older ones left out), `newer` (a
 //               newer server: a kind and an asset this page has no words
 //               for). Absent: a server that lists none.
-//   ?words=     the words the newest tip to the person was for
+//   ?words=     the words the newest tip to the person was for; past 160
+//               characters the row's are shortened, as the server does
 //   ?saved-tip  the reader's first tip is saved, not sent, as the server says
 //               it (shell/savedTip.ts), until `endSavedTip()`
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
@@ -283,7 +284,13 @@ if (words)
   base.writer = {
     ...base.writer,
     items: base.writer.items.map((item, index) =>
-      index === 0 ? { ...item, passage: words } : item
+      index === 0
+        ? {
+            ...item,
+            passage: words.length > 160 ? `${words.slice(0, 159)}…` : words,
+            ...(words.length > 160 ? { passageWhole: words } : {}),
+          }
+        : item
     ),
   }
 // `?no-record`: the reader's tips that arrived have no transaction of their

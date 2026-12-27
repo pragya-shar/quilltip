@@ -8697,14 +8697,20 @@ test.describe('review cases', () => {
             const link = li.querySelector('a')!.getBoundingClientRect()
             const row = li.getBoundingClientRect()
             const text = li.querySelector('.qt-activity__detail')!
+            const words = text.getBoundingClientRect()
+            const end = li
+              .querySelector('.qt-activity__end')!
+              .getBoundingClientRect()
             return {
               link: link.height,
               out: Math.max(0, link.right - row.right, row.left - link.left),
               cut: text.scrollWidth - text.clientWidth,
-              over:
-                text.getBoundingClientRect().right -
-                li.querySelector('.qt-activity__end')!.getBoundingClientRect()
-                  .left,
+              // Beside each other, or with large text one under the other.
+              over: Math.min(
+                words.right - end.left,
+                words.bottom - end.top,
+                end.bottom - words.top
+              ),
             }
           }),
         }
@@ -8735,8 +8741,7 @@ test.describe('review cases', () => {
   test('a tip to you shows the words it was for, over as many as three lines', async ({
     page,
   }) => {
-    const words =
-      'Two pesos went to the boy who held the rope, and he counted them twice before he let us go across.'
+    const words = 'He counted the coins twice before he let us go across.'
     await page.goto(`/pocket?scenario=ready&words=${encodeURIComponent(words)}`)
     const about = page
       .locator('[data-role="writer"] .qt-activity__about')
@@ -8767,6 +8772,37 @@ test.describe('review cases', () => {
         .first()
         .evaluate((el) => getComputedStyle(el).whiteSpace === 'nowrap')
     ).toBe(true)
+  })
+
+  test('a long passage is short in its row, and its receipt quotes all of it, with the thanks in reach', async ({
+    page,
+  }) => {
+    const words = `${'He counted the coins twice before he let us go across. '.repeat(12)}The last words are here.`
+    await page.goto(`/pocket?scenario=ready&words=${encodeURIComponent(words)}`)
+    const row = page.locator('[data-role="writer"] > li').first()
+    await expect(row).not.toContainText('The last words are here.')
+    await press(row.getByRole('button'))
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    const quote = receipt.locator('blockquote')
+    await expect(quote).toHaveText(words)
+    for (const px of [16, 32]) {
+      await page.evaluate((px) => {
+        document.documentElement.style.fontSize = `${px}px`
+      }, px)
+      expect(
+        await quote.evaluate((el) => [
+          el.scrollWidth - el.clientWidth,
+          el.scrollHeight - el.clientHeight,
+        ])
+      ).toEqual([0, 0])
+      for (const part of [
+        receipt.getByText('Your share', { exact: true }),
+        receipt.getByRole('button', { name: /^Thank/ }),
+      ]) {
+        await part.scrollIntoViewIfNeeded()
+        await expect(part).toBeInViewport({ ratio: 1 })
+      }
+    }
   })
 
   test('a sending tip’s receipt states no share or fee yet', async ({
