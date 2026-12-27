@@ -20,8 +20,14 @@ export function readerMoved(article: HTMLElement | null): boolean {
   return root?.qtReadingInputPath === location.pathname
 }
 
-/** The reader has read on: they touched the page, and it is no longer at its
- * top. A touch or a key alone is not reading on. */
+/** How far from the top is reading on: about two lines of the text (31 px
+ * each on a phone, 34 on a wide page). A finger that rests on the page while
+ * it loads moves it by a few px; so near the top there is nothing to leave.
+ * In px at every text size: the finger does not grow with the text. */
+export const READ_ON_PX = 64
+
+/** The reader has read on: they touched the page, and it is `READ_ON_PX` or
+ * more from its top. A touch, a key or a nudge is not reading on. */
 export function readerReadOn(article: HTMLElement | null): boolean {
-  return window.scrollY > 0 && readerMoved(article)
+  return window.scrollY >= READ_ON_PX && readerMoved(article)
 }

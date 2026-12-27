@@ -55,9 +55,10 @@ type Options = {
  * scrolling and on leaving; on open, the page scrolls back once the body
  * has its height, waits a bounded time for eager images to take their
  * space, and gives up the moment the reader scrolls, taps or presses a
- * scroll key. A reader who scrolled before this ran stays where they are,
- * and that place is saved. Nothing is chosen: `onRestored` is where the
- * view shows its quiet margin tick.
+ * scroll key. A reader who read on before this ran stays where they are.
+ * That place is saved at once only when there is none to return to: an
+ * older one is kept until they scroll again. Nothing is chosen:
+ * `onRestored` is where the view shows its quiet margin tick.
  */
 export function useReadingPosition(
   id: string,
@@ -68,6 +69,7 @@ export function useReadingPosition(
     const navigation = performance.getEntriesByType('navigation')[0] as
       | PerformanceNavigationTiming
       | undefined
+    const saved = readReadingProgress().find((entry) => entry.id === id)
     const position = shouldRestore({
       hash: location.hash,
       navigationType: navigation?.type,
@@ -75,10 +77,10 @@ export function useReadingPosition(
         new URLSearchParams(location.search).has('highlight') ||
         Boolean(held?.()),
     })
-      ? readReadingProgress().find((entry) => entry.id === id)
+      ? saved
       : undefined
-    const scrolled = Boolean(readOn?.())
-    let restoring = Boolean(position) && !scrolled
+    const further = Boolean(readOn?.())
+    let restoring = Boolean(position) && !further
     let frame = 0
     let saveTimer: ReturnType<typeof setTimeout> | undefined
     let pending: ReadingPosition | undefined
@@ -181,7 +183,7 @@ export function useReadingPosition(
     }
     window.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('pagehide', save)
-    if (scrolled) onScroll()
+    if (further && !saved) onScroll()
     return () => {
       save()
       clearTimeout(saveTimer)
