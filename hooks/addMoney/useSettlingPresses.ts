@@ -1,7 +1,11 @@
 'use client'
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
-import { SELF_CLOSE_HOLD_MS, isPointerClick } from '@/system/pressGuard'
+import {
+  SELF_CLOSE_HOLD_MS,
+  isPointerClick,
+  pressedAt,
+} from '@/system/pressGuard'
 
 /** How long pointer clicks on a sheet are held after it opens, or changes
  * its content, on the heels of a press. */
@@ -86,7 +90,8 @@ export function useSettlingPresses<T extends HTMLElement>(
       return event.target instanceof Node && !!region?.contains(event.target)
     }
     const swallow = (event: MouseEvent) => {
-      const at = performance.now()
+      // The press's own time: a busy page can handle it after the hold.
+      const at = pressedAt(event)
       if (at >= until.current || !inside(event)) return
       const pointer = isPointerClick(
         {

@@ -54,14 +54,21 @@ function pressBefore(at: number) {
   document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
 }
 
-/** A click on the sheet's button at `at`: a pointer's, or a key's. */
-function click(at: number, by: 'pointer' | 'key' = 'pointer') {
-  clock = at
-  host
-    .querySelector('button')!
-    .dispatchEvent(
-      new MouseEvent('click', { bubbles: true, detail: by === 'key' ? 0 : 1 })
-    )
+/** A click on the sheet's button made at `at`: a pointer's, or a key's. A
+ * busy page handles it later, at `handled`. */
+function click(
+  at: number,
+  by: 'pointer' | 'key' = 'pointer',
+  handled = at,
+  timeStamp = at
+) {
+  clock = handled
+  const event = new MouseEvent('click', {
+    bubbles: true,
+    detail: by === 'key' ? 0 : 1,
+  })
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+  host.querySelector('button')!.dispatchEvent(event)
 }
 
 beforeEach(() => {
@@ -129,6 +136,44 @@ describe('a sheet that opens by itself', () => {
     expect(pressed).toBe(0)
     click(50_020 + SETTLE_MS)
     expect(pressed).toBe(1)
+  })
+})
+
+describe('a busy page', () => {
+  const opened = 55_020
+  const end = opened + SETTLE_MS
+  beforeEach(async () => {
+    pressBefore(55_000)
+    await show('review', opened)
+  })
+
+  it('a press made in the hold does nothing, however late it is handled', () => {
+    click(opened + 100, 'pointer', end + 300)
+    click(end - 1, 'pointer', end + 2_000)
+    // Made before the sheet was there: it was meant for what was under it.
+    click(opened - 10, 'pointer', end + 1)
+    expect(pressed).toBe(0)
+  })
+
+  it('a press made after the hold works, handled at once or late', () => {
+    click(end, 'pointer', end + 1)
+    click(end + 50, 'pointer', end + 1_500)
+    expect(pressed).toBe(2)
+  })
+
+  it('a key press works, however late it is handled', () => {
+    click(opened + 100, 'key', end + 2_000)
+    expect(pressed).toBe(1)
+  })
+
+  it('a time no press can have counts as the time it is handled', () => {
+    for (const none of [0, end + 9_999]) {
+      click(end - 1, 'pointer', end - 1, none)
+      expect(pressed).toBe(0)
+      click(end, 'pointer', end, none)
+      expect(pressed).toBe(1)
+      pressed = 0
+    }
   })
 })
 

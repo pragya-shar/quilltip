@@ -59,12 +59,13 @@ function press(at: number) {
   button.dispatchEvent(new Event('pointerup', { bubbles: true }))
 }
 
-/** A pointer click on the button at `at` (a click count: a pointer's). */
-function tap(at: number) {
-  clock = at
-  host
-    .querySelector('button')!
-    .dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+/** A pointer click on the button made at `at` (a click count: a pointer's).
+ * A busy page handles it later, at `handled`. */
+function tap(at: number, handled = at, timeStamp = at) {
+  clock = handled
+  const event = new MouseEvent('click', { bubbles: true, detail: 1 })
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+  host.querySelector('button')!.dispatchEvent(event)
 }
 
 beforeEach(() => {
@@ -82,6 +83,26 @@ afterEach(() => {
 })
 
 describe('useSettlingPresses', () => {
+  it('judges a tap by the time it was made, not the time a busy page handles it', async () => {
+    clock = 5_000
+    await show('Publish')
+    press(5_000)
+    clock = 5_050
+    await show('Turn on tips')
+    const end = 5_000 + SETTLE_MS
+    tap(5_200, end + 700)
+    tap(end - 1, end + 1)
+    expect(pressed).toBe(0)
+    tap(end, end + 700)
+    expect(pressed).toBe(1)
+    // No time of its own, or one that is still to come: the clock decides.
+    tap(5_200, end - 1, 0)
+    tap(5_200, end - 1, end + 9_999)
+    expect(pressed).toBe(1)
+    tap(5_200, end, 0)
+    expect(pressed).toBe(2)
+  })
+
   it('a tap aimed at what a slow publish brought works at once', async () => {
     clock = 10_000
     await show('Publish')
