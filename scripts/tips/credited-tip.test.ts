@@ -3,17 +3,25 @@
  * A tip on a text that Quilltip put up itself. The reader's list, their one
  * receipt and the thanks say who is paid (Quilltip) apart from who wrote it
  * (the credit), and never name the account the text stands under. With no
- * credit nothing changes.
+ * credit nothing changes. The two old account pages say the same.
  */
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { WalletTipHistory } from '../../components/account/WalletTipHistory'
+import { TabTipHistory } from '../../components/tab/TabTipHistory'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { QueryCtx } from '../../convex/_generated/server'
 import type { ArticleCredit } from '../../convex/lib/articleCredit'
 import { creditsOnce } from '../../convex/lib/creditedPayee'
+import { normalizeTipActivity } from '../../lib/account/tipActivity'
 import { TIPPER } from '../chain/fixtures'
 import { TAB } from '../chain/tab-kit'
 import { EPOCH, as, loopWorld, tip, type LoopWorld } from './loop-kit'
+
+vi.mock('@/components/payments/payments.css', () => ({}))
+vi.mock('@/components/payments/testnet-label.css', () => ({}))
 
 beforeEach(() => {
   vi.stubEnv('CHAIN_EPOCH', EPOCH)
@@ -197,6 +205,108 @@ describe('with no credit', () => {
     expect(await everything(w)).not.toEqual(before)
     await uncredit(w)
     expect(await everything(w)).toEqual(before)
+  })
+})
+
+describe('the old account pages', () => {
+  /** The rows keep the account's name from when the tip was made, and one
+   * more tip went straight from a wallet. */
+  async function oldWorld() {
+    const w = await world()
+    await w.t.run(async (ctx) => {
+      for (const row of [
+        ...(await ctx.db.query('tips').collect()),
+        ...(await ctx.db.query('highlightTips').collect()),
+      ])
+        await ctx.db.patch(row._id, { authorName: 'Tomás Reyes' })
+      const row = (await ctx.db.query('tips').collect()).find(
+        (each) => each.articleId === w.articles[0]
+      )!
+      const { _id, _creationTime, tabReceiptId, ...direct } = row
+      await ctx.db.insert('tips', {
+        ...direct,
+        requestId: 'direct',
+        channel: 'direct',
+        status: 'CONFIRMED',
+        verifiedAt: 1,
+      })
+    })
+    return w
+  }
+  const rowsKept = (w: World) =>
+    w.t.run(async (ctx) => [
+      ...(await ctx.db.query('tips').collect()),
+      ...(await ctx.db.query('highlightTips').collect()),
+    ])
+  const names = (html: string) =>
+    [...html.matchAll(/<(?:h3|span)>(To [^<]+)</g)].map((each) => each[1])
+  /** `/dashboard/wallet` and `/dashboard/tab`, as this reader sees them. */
+  async function pages(w: World) {
+    const me = as(w.t, w.readers[0]!)
+    const items = normalizeTipActivity({
+      sentArticles: await me.query(api.tips.getUserSentTips, {}),
+      receivedArticles: await me.query(api.tips.getUserReceivedTips, {}),
+      sentPassages: await me.query(api.highlightTips.getByTipper, {}),
+      receivedPassages: await me.query(api.highlightTips.getByAuthor, {}),
+    })
+    const activity = await me.query(api.tabActivity.getMyTabTips, {})
+    return {
+      items,
+      activity,
+      wallet: renderToStaticMarkup(createElement(WalletTipHistory, { items })),
+      tab: renderToStaticMarkup(createElement(TabTipHistory, { activity })),
+    }
+  }
+
+  test('say that Quilltip is paid, and keep every other name and every row', async () => {
+    const w = await oldWorld()
+    const kept = await rowsKept(w)
+    const before = await pages(w)
+    expect(names(before.wallet)).toEqual(Array(4).fill('To Tomás Reyes'))
+    expect(names(before.tab)).toEqual(Array(3).fill('To Tomás Reyes'))
+
+    await credit(w, w.articles[0]!, library)
+    const after = await pages(w)
+    // The second article is its own account's. The line, the whole text and
+    // the wallet's tip are on the credited one.
+    const paid = (each: { counterpart: string }) => each.counterpart
+    expect(after.items.map(paid).sort()).toEqual([
+      'Quilltip',
+      'Quilltip',
+      'Quilltip',
+      'Tomás Reyes',
+    ])
+    expect(names(after.wallet).sort()).toEqual([
+      'To Quilltip',
+      'To Quilltip',
+      'To Quilltip',
+      'To Tomás Reyes',
+    ])
+    expect(names(after.tab)).toEqual([
+      'To Tomás Reyes',
+      'To Quilltip',
+      'To Quilltip',
+    ])
+    for (const html of [after.wallet, after.tab])
+      expect(html).not.toContain('Conrad')
+
+    // Only what is told changed: the names, and no stored tip.
+    const nameless = ({ items, activity }: typeof before) => [
+      items.map(({ counterpart: _, ...rest }) => rest),
+      activity!.tips.map(({ authorName: _, ...rest }) => rest),
+    ]
+    expect(nameless(after)).toEqual(nameless(before))
+    expect(await rowsKept(w)).toEqual(kept)
+  })
+
+  test('the writer’s side of them says nothing of it', async () => {
+    const w = await oldWorld()
+    const received = () =>
+      as(w.t, w.writer).query(api.tips.getUserReceivedTips, {})
+    const before = await received()
+    expect(before).not.toEqual([])
+    await credit(w, w.articles[0]!, library)
+    expect(await received()).toEqual(before)
   })
 })
 

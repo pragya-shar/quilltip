@@ -49,6 +49,8 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from './_generated/server'
+import { creditOf } from './lib/articleCredit'
+import { CREDITED_PAYEE } from './lib/creditedPayee'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { applyFailure, loadTipRows } from './lib/chain/submissionStore'
 import {
@@ -360,6 +362,7 @@ export type WalletTipReceipt = {
   payerAddress: string
   amountCents: number
   article: { id: Id<'articles'>; title: string; slug: string }
+  /** Who is paid: Quilltip for a text it put up itself. */
   writerName: string
   /** The tipped line's text, or null for the article. */
   line: string | null
@@ -411,7 +414,9 @@ export const receipt = query({
         title: row.articleTitle,
         slug: row.articleSlug,
       },
-      writerName: row.authorName ?? '',
+      writerName: (await creditOf(ctx, row.articleId))
+        ? CREDITED_PAYEE
+        : (row.authorName ?? ''),
       line:
         first.table === 'highlightTips'
           ? (row as Doc<'highlightTips'>).highlightText
