@@ -6970,23 +6970,23 @@ test.describe('the editor with the on-screen keyboard up', () => {
     await expect.poll(drawn).toBe(false)
   })
 
-  test('down a long draft with the caret in the text, one press on Publish opens its sheet, and one on Read it shows the article', async ({
-    page,
-  }, info) => {
+  const twoFrames = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
+
+  /** A long draft whose top bar loses the text's focus to a press as it does
+   * in Safari: the pressed button gets no focus, and the text has lost its own
+   * as the press begins. Here as there, in every engine. */
+  const startLongDraft = async (page: Page) => {
     await startDraft(page)
     await typeInBody(page, [...forty, ...forty].join('\n'))
-    const twoFrames = () =>
-      page.evaluate(
-        () =>
-          new Promise((done) =>
-            requestAnimationFrame(() => requestAnimationFrame(done))
-          )
-      )
     // The caret's line follows the last key in a later frame: the scrolls
-    // below come after it.
-    await twoFrames()
-    // Safari gives a pressed button no focus, and the text loses its own as
-    // the press begins. Here as there, in every engine.
+    // of a case come after it.
+    await twoFrames(page)
     await page.evaluate(() => {
       const onBar = (event: Event) =>
         !!(event.target as Element).closest('.qt-write__top')
@@ -7007,23 +7007,35 @@ test.describe('the editor with the on-screen keyboard up', () => {
         early
       )
     })
-    const header = page.locator('.qt-pushed__header')
+  }
+
+  /** The middle of a button of the top bar, with the caret in the text and
+   * the page scrolled down: only the text's focus keeps the bar drawn. */
+  const middleInHeldBar = async (page: Page, name: string) => {
+    await body(page).evaluate((node) => (node as HTMLElement).focus())
+    await twoFrames(page)
+    for (const top of [0, 400]) {
+      await page.evaluate(
+        (top) => window.scrollTo({ top, behavior: 'instant' }),
+        top
+      )
+      await twoFrames(page)
+    }
+    await expect(page.locator('.qt-pushed__header')).toHaveAttribute(
+      'data-hidden',
+      ''
+    )
+    const button = page.getByRole('button', { name, exact: true })
+    const { x, y, width, height } = (await settledBox(button))!
+    return [x + width / 2, y + height / 2] as const
+  }
+
+  test('down a long draft with the caret in the text, one press on Publish opens its sheet, and one on Read it shows the article', async ({
+    page,
+  }, info) => {
+    await startLongDraft(page)
     const pressOnce = async (name: string) => {
-      // In the text, and down the page: only the text's focus keeps the
-      // top bar drawn.
-      await body(page).evaluate((node) => (node as HTMLElement).focus())
-      await twoFrames()
-      for (const top of [0, 400]) {
-        await page.evaluate(
-          (top) => window.scrollTo({ top, behavior: 'instant' }),
-          top
-        )
-        await twoFrames()
-      }
-      await expect(header).toHaveAttribute('data-hidden', '')
-      const button = page.getByRole('button', { name, exact: true })
-      const { x, y, width, height } = (await settledBox(button))!
-      const at = [x + width / 2, y + height / 2] as const
+      const at = await middleInHeldBar(page, name)
       if (info.project.use.hasTouch) return page.touchscreen.tap(...at)
       // A press as long as a person's: a bar that slides away is gone.
       await page.mouse.move(...at)
@@ -7044,6 +7056,25 @@ test.describe('the editor with the on-screen keyboard up', () => {
     await expect(
       page.getByRole('button', { name: 'Edit', exact: true })
     ).toBeVisible()
+  })
+
+  test('a press on Publish still opens its sheet when the page scrolls itself down under the press, as a phone’s keyboard closing can', async ({
+    page,
+  }) => {
+    await startLongDraft(page)
+    const at = await middleInHeldBar(page, 'Publish')
+    await page.mouse.move(...at)
+    await page.mouse.down()
+    // The text has lost its focus; now the page moves under the held bar,
+    // further than any bar's height.
+    await page.evaluate(() =>
+      window.scrollBy({ top: 200, behavior: 'instant' })
+    )
+    await twoFrames(page)
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
+    await page.waitForTimeout(120)
+    await page.mouse.up()
+    await expect(page.getByRole('dialog', { name: 'Publish' })).toBeVisible()
   })
 
   test('after the Publish sheet, one tap on Close closes the editor, and a keyboard is still back on Publish', async ({
