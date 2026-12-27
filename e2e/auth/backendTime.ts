@@ -3,7 +3,7 @@
  * sign-in hashes a password: a slow CI machine can pass that limit while a
  * test is still being set up.
  */
-const TIMED_OUT =
+export const BACKEND_TIMED_OUT =
   /Function execution timed out \(maximum duration: \d+(\.\d+)?s\)/
 
 const TRIES = 3
@@ -25,7 +25,8 @@ export async function withinBackendTime<T>(
     try {
       return await call(attempt)
     } catch (error) {
-      const timedOut = error instanceof Error && TIMED_OUT.test(error.message)
+      const timedOut =
+        error instanceof Error && BACKEND_TIMED_OUT.test(error.message)
       if (!timedOut || attempt >= TRIES) throw error
     }
   }
