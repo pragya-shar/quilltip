@@ -1273,7 +1273,19 @@ test('a sheet whose code fails to load says so and tries again', async ({
 test('when auth hides the balance link that has focus, focus moves to the one shown', async ({
   page,
 }) => {
+  // The page arrives with a marker, and takes it away with its own first
+  // answer, signed out. Only then does the test set its own.
+  await page.route(/\/shelf\?balance=signed-out$/, async (route) => {
+    const response = await route.fetch()
+    const body = await response.text()
+    expect(body).toContain('<html lang="en">')
+    await route.fulfill({
+      response,
+      body: body.replace('<html', '<html data-session="held"'),
+    })
+  })
   await page.goto('/shelf?balance=signed-out')
+  await expect(page.locator('html')).not.toHaveAttribute('data-session')
   const signIn = nav(page).getByRole('link', { name: 'Sign in' })
   await signIn.focus()
   // Auth answers: the session marker shows the other link.

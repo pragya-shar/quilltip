@@ -2678,6 +2678,7 @@ test.describe('publishing', () => {
     context,
     page,
   }) => {
+    await page.clock.install()
     await signIn(context, 'u1')
     await readyDraft(page)
     await page.getByRole('button', { name: 'Publish' }).click()
@@ -2687,12 +2688,17 @@ test.describe('publishing', () => {
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(publish)
+    // The page's clock stands still between the presses but for 150 ms: a
+    // double tap, however long the browser takes to make the second one.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
     await page.mouse.click(at.x, at.y)
     await changed(
       page,
       `document.querySelector('dialog[open] .qt-write-live__title') !== null`
     )
+    await page.clock.runFor(150)
     await page.mouse.click(at.x, at.y)
+    await page.clock.resume()
     await page.waitForTimeout(600)
     expect(await presses(page)).toBe(1)
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
