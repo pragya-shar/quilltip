@@ -1298,7 +1298,8 @@
   }
   .qt-read__dock[data-tight] > .qt-read__keep-on {
     display: flex;
-    padding-inline: var(--qt-space-2);
+    /* Over and under its words only what 44 px leave them in large text. */
+    padding: 2px var(--qt-space-2);
     font-size: min(var(--qt-text-ui-l), 30px);
   }
   .qt-read__dock[data-tight]:has(> .qt-read__keep-on)
