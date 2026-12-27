@@ -39,6 +39,17 @@ const READING: {
     within: 'article[aria-labelledby="today-title"]',
     links: [{ name: 'Fixture Writer', href: '/fixture-writer' }],
   },
+  {
+    path: '/library',
+    heading: 'Quilltip Library',
+    text: 'texts in the public domain, chosen by Quilltip.',
+    links: [
+      {
+        name: 'Read more: The Royal Exchange',
+        href: '/farahbauer/the-royal-exchange',
+      },
+    ],
+  },
   // The resource pages: their first paragraph in the first response.
   {
     path: '/support',

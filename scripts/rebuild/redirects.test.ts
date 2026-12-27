@@ -46,7 +46,7 @@ describe('the redirect table', () => {
 
 describe('the lookup', () => {
   const table: Redirect[] = [
-    { from: '/library', to: '/shelf' },
+    { from: '/reading', to: '/shelf' },
     { from: '/login', to: '/signin', keepQuery: true },
     {
       from: '/write',
@@ -62,16 +62,16 @@ describe('the lookup', () => {
     lookup(new URL(path, 'https://q.test'))?.toString() ?? null
 
   it('answers an exact path, with or without a trailing slash', () => {
-    expect(at('/library')).toBe('https://q.test/shelf')
-    expect(at('/library/')).toBe('https://q.test/shelf')
-    expect(at('/library/kept')).toBeNull()
+    expect(at('/reading')).toBe('https://q.test/shelf')
+    expect(at('/reading/')).toBe('https://q.test/shelf')
+    expect(at('/reading/kept')).toBeNull()
   })
 
   it('keeps the query only when asked', () => {
     expect(at('/login?next=%2Fshelf')).toBe(
       'https://q.test/signin?next=%2Fshelf'
     )
-    expect(at('/library?x=1')).toBe('https://q.test/shelf')
+    expect(at('/reading?x=1')).toBe('https://q.test/shelf')
   })
 
   it('lets a function decide per request', () => {

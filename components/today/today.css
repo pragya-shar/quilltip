@@ -404,8 +404,9 @@
       grid-template-areas:
         'main more'
         'end more'
+        'library more'
         'note more';
-      grid-template-rows: auto auto 1fr;
+      grid-template-rows: auto auto auto 1fr;
       align-content: start;
       justify-content: center;
       column-gap: calc(var(--qt-space-8) + var(--qt-space-4));
@@ -422,6 +423,9 @@
     }
     .qt-today__end {
       grid-area: end;
+    }
+    .qt-today__library {
+      grid-area: library;
     }
     .qt-today__testnet {
       grid-area: note;
@@ -556,6 +560,17 @@
   }
   .qt-today__end > p {
     margin: 0 0 var(--qt-space-2);
+  }
+  /* The way to the Library: its own small row, under what people wrote. */
+  .qt-today__library {
+    display: grid;
+    justify-items: center;
+    margin: var(--qt-space-6) 0 0;
+    padding-block: var(--qt-space-3);
+    border-block: 1px solid var(--qt-line);
+    color: var(--qt-ink-3);
+    font-size: var(--qt-text-ui-s);
+    text-align: center;
   }
 
   /* Offline: a note over the top edge. It never pushes the text down. */

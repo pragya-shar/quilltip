@@ -72,6 +72,11 @@
     margin: 0 0 var(--qt-space-2);
     overflow-wrap: anywhere;
   }
+  .qt-search__more {
+    line-height: var(--qt-hit);
+    color: var(--qt-ink);
+    font-weight: var(--qt-weight-ui-strong);
+  }
   .qt-search__section + .qt-search__section {
     margin-block-start: var(--qt-space-6);
   }
@@ -198,6 +203,15 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-3);
     overflow-wrap: anywhere;
+  }
+  /* A Library text: its author is never cut. Read more moves under the name
+   * where both do not fit. */
+  .qt-search__library .qt-search__meta {
+    flex-wrap: wrap;
+  }
+  .qt-search__library .qt-search__by {
+    flex-basis: auto;
+    white-space: normal;
   }
 
   /* A writer: picture, name, handle on one row; a tap anywhere opens

@@ -6,7 +6,7 @@ export type SiteNavigationLink = { href: string; label: string }
 
 export const PRIMARY_NAVIGATION_LINKS: SiteNavigationLink[] = [
   { href: '/articles', label: 'Articles' },
-  { href: '/library', label: 'Your library' },
+  { href: '/shelf', label: 'Shelf' },
   { href: '/write', label: 'Writing desk' },
 ]
 

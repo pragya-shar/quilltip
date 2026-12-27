@@ -67,6 +67,16 @@ const WRITERS: SearchWriter[] = [
   writer('李', 'li'),
 ]
 
+/** The Quilltip Library's texts, as the search read gives them. */
+const LIBRARY = [
+  { title: 'Youth', author: 'Joseph Conrad', href: '/julian/youth' },
+  {
+    title: 'On Running After One’s Hat',
+    author: 'G. K. Chesterton',
+    href: '/dalia_mahlangu/on-running-after-ones-hat',
+  },
+]
+
 /** What a normalized query finds: every word must appear. While the index
  * is `building`, writers are found by the start of their handle only and
  * the answer says so. */
@@ -82,6 +92,7 @@ export function findFixture(q: string, building = false): SearchFound {
     ).slice(0, 3),
     articles: ARTICLES.filter((a) => has(`${a.title} ${a.first}`)),
     incomplete: building,
+    library: LIBRARY.filter((text) => has(`${text.title} ${text.author}`)),
   }
 }
 
