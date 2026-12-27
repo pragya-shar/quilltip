@@ -64,7 +64,8 @@ const WHY: Record<SavedTipEnd, string> = {
   dropped: 'It was dropped.',
   'article-gone': 'The article was taken down.',
   'text-changed': 'The article changed after you saved it.',
-  'payout-changed': 'The writer changed where tips are paid.',
+  // Who is paid is the writer or, on a text it put up itself, Quilltip.
+  'payout-changed': 'Where this tip is paid has changed.',
   price: 'The price of Lumens changed too much.',
   reset: 'Quilltip’s test contracts were replaced.',
   account: 'Your account changed after you saved it.',
