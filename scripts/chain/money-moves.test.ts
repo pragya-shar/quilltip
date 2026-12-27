@@ -18,6 +18,7 @@ import {
 } from '../../convex/lib/moneyViews'
 import schema from '../../convex/schema'
 import {
+  account,
   as,
   ev,
   i128,
@@ -28,6 +29,7 @@ import {
   seed,
   T0,
   tabEvent,
+  tip,
   u32,
   VALID_UNTIL,
   withTabEnv,
@@ -47,9 +49,14 @@ async function practice(
   t: T,
   s: Awaited<ReturnType<typeof seed>>,
   n: number,
-  o: { landed?: boolean; status?: 'pending' | 'sent'; first?: boolean } = {}
+  o: {
+    landed?: boolean
+    status?: 'pending' | 'sent'
+    first?: boolean
+    amount?: bigint
+  } = {}
 ) {
-  const amount = BigInt(33) * XLM + BigInt(n)
+  const amount = o.amount ?? BigInt(33) * XLM + BigInt(n)
   await t.run((ctx) =>
     ctx.db.insert('practiceGrants', {
       userId: s.readerId,
@@ -342,6 +349,44 @@ describe('money in and out besides tips', () => {
     expect((await movesOf(t, s.authorId)).unlisted).toBe(false)
     await raise(t, BigInt(-2))
     expect(await said()).toBe(false)
+  })
+
+  it('says nothing of the kind where only practice money came in, however much of it is spent', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const gift = await practice(t, s, 1, {
+      first: true,
+      amount: BigInt(2) * XLM,
+    })
+    // Untouched, half spent and all spent, by tips of $1 at 1 XLM.
+    for (const tips of [0, 1, 2]) {
+      const spent = BigInt(tips) * XLM
+      if (tips > 0) {
+        await tip(t, s, { cents: 100 })
+        // Accepted and not paid out yet: the balance still holds it.
+        expect((await movesOf(t, s.readerId)).unlisted).toBe(false)
+        await ingest(
+          t,
+          ev.tabSettled(
+            { cumulative: spent, paidAfter: spent, gross: XLM },
+            { ledger: LEDGER + 1 + tips, txHash: tx(1 + tips) }
+          )
+        )
+      }
+      const left = (gift - spent).toString()
+      expect(await account(t)).toMatchObject({
+        confirmedBalance: left,
+        gift: left,
+      })
+      const { newest, more, unlisted } = await movesOf(t, s.readerId)
+      expect(newest.map((m) => [m.kind, m.baseUnits])).toEqual([
+        ['practice', `${gift}`],
+      ])
+      expect({ more, unlisted }).toEqual({ more: false, unlisted: false })
+    }
+    // One unit that neither the gift nor a row explains is said, here too.
+    await raise(t, BigInt(1))
+    expect((await movesOf(t, s.readerId)).unlisted).toBe(true)
   })
 
   it('says neither while the balance cannot be compared', async () => {
