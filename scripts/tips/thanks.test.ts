@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import { SENTENCES } from '../counts/fixtures'
 import {
   EPOCH,
   as,
@@ -74,15 +75,22 @@ describe('say', () => {
   test('the writer thanks a line tip, and the reader sees it', async () => {
     const w = await loopWorld(1)
     const line = await tip(w, { reader: 0, sentence: 1 })
-    expect(await say(w, w.writer, line.receiptId)).toHaveProperty('thankedAt')
+    const { thankedAt } = await say(w, w.writer, line.receiptId)
     expect(await forReceipts(w, w.readers[0]!, [line.receiptId])).toEqual([
       {
         receiptId: line.receiptId,
         role: 'reader',
         thanked: true,
         writerName: 'Tomás Reyes',
+        thankedAt,
       },
     ])
+    // The same time as Today's notice has: seen in one is seen in both.
+    expect(
+      await w.t
+        .withIdentity({ subject: `${w.readers[0]!}|session` })
+        .query(api.thanks.received, {})
+    ).toMatchObject({ newestAt: thankedAt })
   })
 
   test('another writer, the reader and a signed-out caller are refused', async () => {
@@ -138,7 +146,7 @@ describe('forReceipts', () => {
     const w = await loopWorld(1)
     const a = await tip(w, { reader: 0 })
     const b = await tip(w, { reader: 0 })
-    await say(w, w.writer, a.receiptId)
+    const { thankedAt } = await say(w, w.writer, a.receiptId)
     expect(
       await forReceipts(w, w.readers[0]!, [a.receiptId, b.receiptId])
     ).toEqual([
@@ -147,12 +155,14 @@ describe('forReceipts', () => {
         role: 'reader',
         thanked: true,
         writerName: 'Tomás Reyes',
+        thankedAt,
       },
       {
         receiptId: b.receiptId,
         role: 'reader',
         thanked: false,
         writerName: null,
+        thankedAt: null,
       },
     ])
     expect(await forReceipts(w, w.writer, [a.receiptId, b.receiptId])).toEqual([
@@ -161,12 +171,14 @@ describe('forReceipts', () => {
         role: 'writer',
         thanked: true,
         writerName: null,
+        thankedAt: null,
       },
       {
         receiptId: b.receiptId,
         role: 'writer',
         thanked: false,
         writerName: null,
+        thankedAt: null,
       },
     ])
   })
@@ -198,6 +210,7 @@ describe('forReceipts', () => {
         role: 'reader',
         thanked: false,
         writerName: null,
+        thankedAt: null,
       },
     ])
   })
@@ -235,6 +248,7 @@ describe('pending: the writer’s notice', () => {
       count: 2,
       newestAt: accepted!.acceptedAt,
       article: { title: 'Title second', href: '/tomas/second' },
+      passage: null,
     })
     const text = JSON.stringify(notice)
     for (const mark of await readerMarks(w)) expect(text).not.toContain(mark)
@@ -250,9 +264,31 @@ describe('pending: the writer’s notice', () => {
       count: 1,
       newestAt: accepted!.acceptedAt,
       article: { title: 'Title first', href: '/tomas/first' },
+      passage: null,
     })
     await say(w, w.writer, a.receiptId)
     expect(await as(w.t, w.writer).query(api.thanks.pending, {})).toBeNull()
+  })
+
+  test('names the words the newest tip was for, and nobody who sent it', async () => {
+    const w = await loopWorld(2)
+    await tip(w, { reader: 0 })
+    const line = await tip(w, { reader: 1, sentence: 1 })
+    const listed = await as(w.t, w.writer).query(api.activity.mine, {
+      role: 'writer',
+      paginationOpts: { numItems: 1, cursor: null },
+    })
+    const notice = await as(w.t, w.writer).query(api.thanks.pending, {})
+    expect(notice?.passage).toBe(SENTENCES[1]!.text)
+    // The same words as its row in Balance.
+    expect(notice?.passage).toBe(listed.page[0]?.passage)
+    const text = JSON.stringify(notice)
+    for (const mark of await readerMarks(w)) expect(text).not.toContain(mark)
+    // Thanked, the notice goes to the earlier tip, for the whole article.
+    await say(w, w.writer, line.receiptId)
+    expect(
+      (await as(w.t, w.writer).query(api.thanks.pending, {}))?.passage
+    ).toBeNull()
   })
 
   test('tips that do not count, or of an earlier epoch, are left out', async () => {
@@ -334,6 +370,7 @@ describe('a thanks shows only while the tip counts', () => {
         role,
         thanked,
         writerName: thanked && role === 'reader' ? 'Tomás Reyes' : null,
+        thankedAt: thanked && role === 'reader' ? first.thankedAt : null,
       },
     ]
 

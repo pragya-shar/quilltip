@@ -13,6 +13,7 @@ import {
   readRowsMemory,
   writeRowsMemory,
 } from '../../components/today/rowsMemory'
+import { thanksSeenAt } from '../../components/today/thanksSeen'
 import { tipsSeenAt } from '../../components/today/tipsSeen'
 import { fakePayments } from '../../lib/payments/fake'
 import { paymentsStore } from '../../lib/payments/store'
@@ -61,16 +62,43 @@ const inView = (intersectionRatio = 1) =>
   })
 
 let root: Root
-const show = (reader: ActivityView, writer: ActivityView) =>
+const show = (
+  reader: ActivityView,
+  writer: ActivityView,
+  thanked: Record<string, number | null | undefined> = {}
+) =>
   act(() =>
     root.render(
       h(ActivitySection, {
         activity: activityLists(reader, writer),
-        thanks: { reader: NO_THANKS, writer: NO_THANKS },
+        thanks: {
+          reader: {
+            of: (id) =>
+              id in thanked
+                ? {
+                    thanked: true,
+                    writerName: 'Wen Hsu',
+                    thankedAt: thanked[id],
+                  }
+                : null,
+            settled: true,
+          },
+          writer: NO_THANKS,
+        },
         headingLevel: 2,
       })
     )
   )
+const NONE: ActivityView = { ...views.writerActivity, items: [] }
+/** Tips the person sent: newest first, by their own time. */
+const sent = (...at: number[]): ActivityView => ({
+  ...views.readerActivity,
+  items: at.map((time) => ({
+    ...views.readerActivity.items[0]!,
+    id: `sent${time}`,
+    at: time,
+  })),
+})
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -162,4 +190,38 @@ test('the tips a reader sent mark nothing', () => {
   show(views.readerActivity, { ...tips(), items: [] })
   inView()
   expect(tipsSeenAt('writer1')).toBeNull()
+})
+
+test('a writer’s thanks is seen once its own line is in view, by the time it was said', () => {
+  writeRowsMemory(localStorage, {
+    ...readRowsMemory(localStorage),
+    thanks: true,
+  })
+  // The older tip was thanked last: its row is the one that says it.
+  show(sent(900, 700, 500), NONE, { sent900: 1_000, sent700: 2_000 })
+  const [line] = [...watched.keys()]
+  expect(watched.size).toBe(1)
+  expect(line!.className).toBe('qt-activity__detail')
+  expect(line!.textContent).toBe('Wen thanked you')
+  expect(line!.closest('li')).toBe(
+    line!.closest('ul')!.querySelectorAll('li')[1]
+  )
+  inView(0.98)
+  expect(thanksSeenAt('writer1')).toBeNull()
+  inView()
+  expect(thanksSeenAt('writer1')).toBe(2_000)
+  // Today keeps no space for it, and the dock's dot is over; tips stay new.
+  expect(readRowsMemory(localStorage)).toMatchObject({
+    tips: true,
+    thanks: false,
+  })
+})
+
+test('a tip with no thanks, and a server that says no time, end nothing', () => {
+  show(sent(900, 700), NONE)
+  expect(watched.size).toBe(0)
+  show(sent(900, 700), NONE, { sent900: undefined, sent700: null })
+  expect(watched.size).toBe(0)
+  inView()
+  expect(thanksSeenAt('writer1')).toBeNull()
 })

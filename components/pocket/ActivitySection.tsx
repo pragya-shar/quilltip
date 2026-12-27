@@ -5,21 +5,27 @@ import { Heading } from '@/system/components/Heading'
 import { Skeleton } from '@/system/components/Skeleton'
 import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { thankedBy, type ThanksView } from '@/lib/payments/thanks'
+import type { MoneyMoves } from '@/lib/pocket/moves'
 import type { ActivityList, PocketActivity } from './activityModel'
+import { MoneyMovesList } from './MoneyMovesList'
 import { PocketActivityList } from './PocketActivityList'
 import { useNow } from '@/hooks/payments/useNow'
 
 /**
  * Money activity only: tips sent and tips received, newest first, paged by
- * the server. Each row opens its receipt as a sheet over the Pocket. Money
- * added, taken out and collected join here when the money layer has them.
+ * the server, and below them the money that came in and went out besides
+ * tips (`MoneyMovesList`). A tip's row opens its receipt as a sheet over the
+ * Pocket.
  */
 export function ActivitySection({
   activity,
+  moves,
   thanks,
   headingLevel,
 }: {
   activity: PocketActivity
+  /** Money in and out besides tips; null or absent while not known. */
+  moves?: MoneyMoves | null
   /** Whether the tips of each list were thanked. */
   thanks: Record<ActivityList['role'], ThanksView>
   headingLevel: 2 | 3
@@ -75,6 +81,9 @@ export function ActivitySection({
             now={now}
           />
         ))
+      )}
+      {activity.status === 'loading' ? null : (
+        <MoneyMovesList moves={moves} level={listLevel} now={now} />
       )}
       <ThanksNews
         tips={thankers}
