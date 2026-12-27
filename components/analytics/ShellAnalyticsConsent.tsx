@@ -20,8 +20,12 @@ import {
   observeRouteForVitals,
 } from '@/lib/analytics/pageState'
 import { safeAnalyticsPath } from '@/lib/analytics/paths'
-import { setAnalyticsVisitor, track } from '@/lib/analytics/track'
-import { isReaderAccount } from '@/lib/analytics/visitor'
+import {
+  holdsNoSession,
+  setAnalyticsVisitor,
+  track,
+} from '@/lib/analytics/track'
+import { isReaderAccount, storedAccount } from '@/lib/analytics/visitor'
 import './shellAnalytics.css'
 
 // Page-speed reporting loads only after a visitor allows analytics.
@@ -41,7 +45,9 @@ export function ShellAnalyticsConsent() {
   const pathname = usePathname()
   const convex = useConvex()
   const { isLoading, isAuthenticated } = useConvexAuth()
-  const [readerHere, setReaderHere] = useState(false)
+  // The account last found to be a reader's. It counts only while it is also
+  // the account signed in now.
+  const [reader, setReader] = useState<string | null>(null)
   const [consent, setConsent] = useState<Consent | null | undefined>(undefined)
   const [justChose, setJustChose] = useState<Consent | 'blocked' | null>(null)
   // Remember a storage-blocked choice in memory for this visit only so the
@@ -69,31 +75,37 @@ export function ShellAnalyticsConsent() {
     const stop = onConsentChange(onChange)
     return () => {
       stop()
-      setAnalyticsVisitor('unknown')
+      setAnalyticsVisitor(null)
       // Mark page-load vitals disabled on unmount in case the visitor moves to
       // an excluded page outside this shell and later returns in the same load.
       disableVitalsForPageLoad()
     }
   }, [])
 
-  // A signed-in account is asked for once, and only after consent; until it
-  // has answered, nobody is counted.
-  const mayCount = !isLoading && (!isAuthenticated || readerHere)
+  // Each signed-in account is asked for once, and only after consent; until
+  // the one signed in now has answered, nobody is counted.
+  const account = isAuthenticated ? storedAccount(convex) : null
+  const mayCount =
+    !isLoading && (!isAuthenticated || (account !== null && account === reader))
   useEffect(() => {
     setAnalyticsVisitor(
-      !mayCount ? 'unknown' : isAuthenticated ? 'reader' : 'signed-out'
+      !mayCount
+        ? null
+        : account === null
+          ? holdsNoSession
+          : () => storedAccount(convex) === account
     )
-  }, [mayCount, isAuthenticated])
+  }, [mayCount, account, convex])
   useEffect(() => {
-    if (!isAuthenticated || consent !== 'granted') return
+    if (account === null || consent !== 'granted') return
     let alive = true
-    void isReaderAccount(convex).then((reader) => {
-      if (alive) setReaderHere(reader)
+    void isReaderAccount(convex, account).then((yes) => {
+      if (alive && yes) setReader(account)
     })
     return () => {
       alive = false
     }
-  }, [convex, isAuthenticated, consent])
+  }, [convex, account, consent])
 
   // Clear the one-time confirmation line, re-check not-found state, and record
   // the route against this page load's initial page kind regardless of consent

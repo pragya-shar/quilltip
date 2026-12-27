@@ -4,19 +4,16 @@ import { resolveAnalyticsEventPath } from './paths'
 import { hasAuthToken } from '@/shell/prePaint'
 
 // Set by the consent prompt, which renders only when the deployment has both
-// the public flag and the server key. Until then nothing is sent.
-// - 'unknown': who is here is not known yet; nothing is sent or stored.
-// - 'signed-out': counts while this browser holds no session. Somebody who
-//   signs in is unknown again at once, before any page hears of it.
-// - 'reader': signed in, and not one of our test accounts.
-export type AnalyticsVisitor = 'unknown' | 'signed-out' | 'reader'
-let visitor: AnalyticsVisitor = 'unknown'
-export function setAnalyticsVisitor(next: AnalyticsVisitor) {
-  visitor = next
+// the public flag and the server key. Asked at every event, so an account that
+// changes under an open page stops counting at once, before the page hears of
+// it. Null while it is not known who is here: nothing is sent or stored.
+let mayCount: (() => boolean) | null = null
+export function setAnalyticsVisitor(next: (() => boolean) | null) {
+  mayCount = next
 }
 
-function mayCount(): boolean {
-  if (visitor !== 'signed-out') return visitor === 'reader'
+/** For a signed-out visitor: true while this browser holds no session. */
+export function holdsNoSession(): boolean {
   try {
     return !hasAuthToken(window.localStorage)
   } catch {
@@ -57,7 +54,7 @@ export function track(
   if (process.env.NEXT_PUBLIC_ANALYTICS_ENABLED !== 'true') return
   if (
     typeof window === 'undefined' ||
-    !mayCount() ||
+    !mayCount?.() ||
     typeof fetch !== 'function'
   ) {
     return

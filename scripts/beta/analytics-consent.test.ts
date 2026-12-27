@@ -323,7 +323,7 @@ test('withdrawing consent clears the stored identifier and stops sending at once
   const { setAnalyticsVisitor, track } =
     await import('../../lib/analytics/track')
   const { writeConsent } = await import('../../lib/analytics/consent')
-  setAnalyticsVisitor('signed-out')
+  setAnalyticsVisitor(() => true)
 
   writeConsent('granted')
   track('$pageview')
@@ -343,7 +343,7 @@ test('DNT or GPC enabled after opt-in clears the stored identifier and stops sen
     await import('../../lib/analytics/track')
   const { readConsent, writeConsent } =
     await import('../../lib/analytics/consent')
-  setAnalyticsVisitor('signed-out')
+  setAnalyticsVisitor(() => true)
 
   writeConsent('granted')
   track('$pageview')
@@ -376,7 +376,7 @@ test('private routes, free text, identities, wallets, and secrets never leave th
   const { setAnalyticsVisitor, track } =
     await import('../../lib/analytics/track')
   const { writeConsent } = await import('../../lib/analytics/consent')
-  setAnalyticsVisitor('signed-out')
+  setAnalyticsVisitor(() => true)
   writeConsent('granted')
 
   const privatePaths = [
@@ -563,7 +563,7 @@ test('track sends nothing when disabled or without consent, even when called', a
   vi.resetModules()
   let { setAnalyticsVisitor, track } = await import('../../lib/analytics/track')
   let { writeConsent } = await import('../../lib/analytics/consent')
-  setAnalyticsVisitor('signed-out')
+  setAnalyticsVisitor(() => true)
   writeConsent('granted')
   track('$pageview')
   expect(sent).toEqual([])
@@ -573,7 +573,7 @@ test('track sends nothing when disabled or without consent, even when called', a
   vi.resetModules()
   ;({ setAnalyticsVisitor, track } = await import('../../lib/analytics/track'))
   ;({ writeConsent } = await import('../../lib/analytics/consent'))
-  setAnalyticsVisitor('signed-out')
+  setAnalyticsVisitor(() => true)
   track('web_vital', { metric: 'LCP' })
   writeConsent('denied')
   track('web_vital', { metric: 'LCP' })
@@ -589,7 +589,7 @@ test('track skips analytics without fetch and never falls back to sendBeacon', a
   const { setAnalyticsVisitor, track } =
     await import('../../lib/analytics/track')
   const { writeConsent } = await import('../../lib/analytics/consent')
-  setAnalyticsVisitor('signed-out')
+  setAnalyticsVisitor(() => true)
   writeConsent('granted')
 
   const beaconSpy = vi.fn(() => true)
