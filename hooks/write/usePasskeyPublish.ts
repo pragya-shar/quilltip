@@ -105,6 +105,7 @@ export function usePasskeyPublish(
     (fields: { name: string; handle: string }) => {
       if (!hooks || pending || made) return
       hooks.keep(fields)
+      setNote(null)
       const started = run()
       if (!started) {
         // Not ready: the code or the challenge is loading again; the person
@@ -112,7 +113,6 @@ export function usePasskeyPublish(
         hooks.drop()
         return
       }
-      setNote(null)
       void started.then(
         (result) => {
           if (result.ok) {
@@ -152,8 +152,14 @@ export function usePasskeyPublish(
     busy: pending || made || state === 'idle' || state === 'loading',
     /** This network made enough accounts for now (the loader asks again). */
     limited: state === 'busy',
-    // A retired page asks for no challenge: said at once, before any press.
-    note: state === 'retired' ? PASSKEY_PUBLISH_WORDS.retired : note,
+    // A retired page or failed passkey load says so at once, before any press,
+    // unless no passkey button is offered here (spent or signedIn).
+    note:
+      state === 'retired'
+        ? PASSKEY_PUBLISH_WORDS.retired
+        : state === 'failed' && lost !== 'spent' && !signedInHere
+          ? PASSKEY_PUBLISH_WORDS.loadFailed
+          : note,
     /** A passkey was made but its answer was lost. */
     lost: lost !== 'none',
     /** The next tap sends that answer once more and makes no second

@@ -2,7 +2,7 @@
 /**
  * The tab settler (docs/architecture/v2/05-flows-and-admin.md, section
  * 5.7; 06-app-integration.md, section 6.3). An acceptance schedules a run;
- * the cron runs every minute as the fallback.
+ * a fallback run starts within a minute while anything still waits.
  *
  * Order of checks: `assertBackendTestnet()` (through `readChainEnv`), then
  * `SETTLEMENT_ENABLED=true` and `TAB_CONTRACT_ID`, and only then is
@@ -203,7 +203,7 @@ export function runDueRule(
 }
 
 /**
- * The fallback cron, every minute, and the run an acceptance schedules.
+ * The fallback run (`settleSchedule.ts`) and the run an acceptance schedules.
  * Does nothing unless settlement is enabled.
  */
 export const settleDue = internalAction({

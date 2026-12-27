@@ -265,6 +265,70 @@ describe('a page another account signed out (retired)', () => {
   })
 })
 
+describe('a passkey load or first challenge that failed', () => {
+  beforeEach(() => {
+    h.switchAnswer = { status: 'success', data: true }
+  })
+
+  it('says so before any press while keeping the passkey sheet offered and ready to retry', async () => {
+    h.state = 'failed'
+    await mount()
+    expect(last!.offer).toBe(true)
+    expect(last!.busy).toBe(false)
+    expect(last!.note).toBe(
+      'Passkeys did not load. Tap to try again, or use email instead.'
+    )
+  })
+
+  it('retrying after a failed renewal clears any stale earlier ceremony note', async () => {
+    h.run = () => Promise.resolve({ ok: false, failure: { kind: 'cancelled' } })
+    await mount()
+    await press()
+    expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.cancelled)
+
+    // Background renewal fails, then a tap reloads (run returns null).
+    h.state = 'failed'
+    h.run = () => null
+    await act(async () => {
+      root!.render(
+        createElement(function Page() {
+          last = usePasskeyPublish(true, hooks)
+          return null
+        })
+      )
+    })
+    expect(last!.note).toBe(
+      'Passkeys did not load. Tap to try again, or use email instead.'
+    )
+    await press()
+    expect(calls.slice(-2)).toEqual(['keep', 'drop'])
+
+    // Once the reload succeeds, the old cancelled note must not resurface.
+    h.state = 'ready'
+    await act(async () => {
+      root!.render(
+        createElement(function Page() {
+          last = usePasskeyPublish(true, hooks)
+          return null
+        })
+      )
+    })
+    expect(last!.note).toBeNull()
+  })
+
+  it('does not replace the spent or signed-in note when the button is hidden', async () => {
+    sessionLostStore().write({
+      credentialId: 'a'.repeat(22),
+      answerExpiresAt: Date.now() + CHALLENGE_LIFE_MS,
+      challengeId: null,
+    })
+    h.state = 'failed'
+    await mount()
+    expect(last!.spent).toBe(true)
+    expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.lost)
+  })
+})
+
 describe('a lost answer: one resend, then sign in with that passkey', () => {
   const lostAnswer = (): Promise<PasskeyResult> =>
     Promise.resolve({ ok: false, failure: { kind: 'unknown' } })

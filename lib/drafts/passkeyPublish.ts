@@ -37,6 +37,9 @@ export const PASSKEY_PUBLISH_WORDS = {
   busy: 'Passkeys are busy right now, so no passkey was made and nothing was published. You can use email instead, or try again in a few minutes.',
   notHere:
     'Passkeys are not available on this page, so nothing was published. You can use email instead.',
+  /** The passkey code or its first challenge did not load: shown before any
+   * press, and a press loads again. */
+  loadFailed: 'Passkeys did not load. Tap to try again, or use email instead.',
   failed: 'That did not work, so nothing was published. Try again.',
   /** Another account's session signed this page out, and it was not
    * loaded again: no passkey is made here. */

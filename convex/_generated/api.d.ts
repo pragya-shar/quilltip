@@ -43,6 +43,7 @@ import type * as handles from "../handles.js";
 import type * as highlightTips from "../highlightTips.js";
 import type * as highlights from "../highlights.js";
 import type * as http from "../http.js";
+import type * as idleLook from "../idleLook.js";
 import type * as lib_articleBrowseSort from "../lib/articleBrowseSort.js";
 import type * as lib_articleContent from "../lib/articleContent.js";
 import type * as lib_articleImages from "../lib/articleImages.js";
@@ -286,6 +287,7 @@ declare const fullApi: ApiFromModules<{
   highlightTips: typeof highlightTips;
   highlights: typeof highlights;
   http: typeof http;
+  idleLook: typeof idleLook;
   "lib/articleBrowseSort": typeof lib_articleBrowseSort;
   "lib/articleContent": typeof lib_articleContent;
   "lib/articleImages": typeof lib_articleImages;

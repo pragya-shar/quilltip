@@ -167,9 +167,9 @@ describe('a reader asks for a normal index poll after wallet confirmation', () =
     const { userId } = await reader(t, 0)
     const { page } = await signIn(t, userId)
     const poller = internal.chain.indexer
-    expect(
-      await t.mutation(poller.acquireIndexerLease, { holder: 'cron' })
-    ).toBe(true)
+    expect(await t.mutation(poller.beginRun, { holder: 'cron' })).toMatchObject(
+      { leased: true }
+    )
     const fetch = vi.fn(async () => {
       throw new Error('unexpected RPC')
     })
@@ -180,12 +180,12 @@ describe('a reader asks for a normal index poll after wallet confirmation', () =
       expect(fetch).not.toHaveBeenCalled()
       expect(await polls(t)).toHaveLength(1)
       expect(
-        await t.mutation(poller.acquireIndexerLease, { holder: 'another' })
-      ).toBe(false)
+        await t.mutation(poller.beginRun, { holder: 'another' })
+      ).toMatchObject({ leased: false })
       await t.mutation(poller.releaseIndexerLease, { holder: 'cron' })
       expect(
-        await t.mutation(poller.acquireIndexerLease, { holder: 'another' })
-      ).toBe(true)
+        await t.mutation(poller.beginRun, { holder: 'another' })
+      ).toMatchObject({ leased: true })
     } finally {
       vi.unstubAllGlobals()
     }

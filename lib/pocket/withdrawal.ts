@@ -23,9 +23,16 @@ export function withdrawalAccount(
     : null
 }
 
+/**
+ * The dollars the earnings state for a withdrawal of `amount`, or null when
+ * they are not of that amount: another amount than the one read, or a
+ * figure that also counts tips in another asset, which stay behind. The
+ * withdrawal then shows its token amount alone.
+ */
 export function withdrawalMoney(earnings: EarningsView, amount: string | null) {
   return amount !== null &&
     earnings.status === 'ready' &&
+    !earnings.availableMixed &&
     earnings.exact?.available === amount
     ? earnings.available
     : null
