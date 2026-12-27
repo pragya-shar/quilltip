@@ -128,6 +128,63 @@ it('stays where the person scrolled it, and only its own scroll counts', () => {
   expect(scrolled).not.toHaveBeenCalled()
 })
 
+/** What a browser tells the balance when something in it gets its height. */
+let grow = () => {}
+const measured = () =>
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(changed: () => void) {
+        grow = () => act(changed)
+      }
+      observe() {}
+      disconnect() {
+        grow = () => {}
+      }
+    }
+  )
+
+it('stays at the heading while what comes late above it pushes it down', () => {
+  measured()
+  ask()
+  draw(true)
+  pass(50)
+  expect(scrolled).toHaveBeenCalledTimes(1)
+  // The browser tells of that scroll a frame later: it is not the person's.
+  host.querySelector('.scroller')!.dispatchEvent(new Event('scroll'))
+  pass(500)
+  grow()
+  expect(scrolled).toHaveBeenCalledTimes(2)
+  expect(atTips()).toBe(true)
+  // Four seconds after the press it moves no more.
+  pass(4_000)
+  grow()
+  expect(scrolled).toHaveBeenCalledTimes(2)
+})
+
+it.each(['pointerdown', 'touchmove', 'keydown', 'wheel', 'scroll'])(
+  'follows no more once the person did a %s',
+  (act) => {
+    measured()
+    ask()
+    draw(true)
+    pass(500)
+    host.querySelector('.scroller')!.dispatchEvent(new Event(act))
+    grow()
+    expect(scrolled).toHaveBeenCalledTimes(1)
+  }
+)
+
+it('follows no more once something else has the focus', () => {
+  measured()
+  ask()
+  draw(true)
+  pass(500)
+  ;(document.activeElement as HTMLElement).blur()
+  grow()
+  expect(scrolled).toHaveBeenCalledTimes(1)
+})
+
 it('never goes to a heading outside its own balance', () => {
   const other = document.body.appendChild(document.createElement('h4'))
   other.id = TIPS_TO_YOU

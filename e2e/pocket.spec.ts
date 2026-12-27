@@ -7868,6 +7868,34 @@ test.describe('opened at the tips to you', () => {
       await expect(heading(page)).not.toBeFocused()
     })
 
+  test('a line that comes late above the tips does not push the new tip out of view', async ({
+    page,
+  }) => {
+    // Tall enough that the balance fits, so there is nothing to scroll yet.
+    await page.setViewportSize({ width: 390, height: 1100 })
+    await page.goto('/?scenario=ready&role=writer&cents=100&tips')
+    await press(row(page))
+    await expect(heading(page)).toBeFocused()
+    const tip = page.locator('[data-role="writer"] > li').first()
+    await expect(tip).toBeInViewport({ ratio: 1 })
+    const grow = () =>
+      page.evaluate(() => {
+        const line = document.createElement('p')
+        line.style.height = '300px'
+        document.querySelector('.qt-pocket')!.prepend(line)
+      })
+    await grow()
+    await expect(tip).toBeInViewport({ ratio: 1 })
+    // Not once the person has moved: they read what they went to.
+    await page.keyboard.press('Home')
+    await tip
+      .locator('xpath=ancestor::*[contains(@class, "qt-modal__body")]')
+      .evaluate((body) => body.scrollTo(0, 0))
+    await grow()
+    await page.waitForTimeout(300)
+    await expect(tip).not.toBeInViewport()
+  })
+
   test('a balance already open beside Today goes there', async ({ page }) => {
     test.skip(!wide(), 'The panel beside the page')
     await page.goto('/?scenario=ready&tips')

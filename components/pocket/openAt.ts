@@ -8,6 +8,8 @@ import { sheetStack } from '@/shell/sheetStack'
 /** Past this, from the press that asked, the balance stays where it opened:
  * a late move would take a person away from what they are reading. */
 const WAIT_MS = 4_000
+/** A browser tells of a scroll a frame or two after it. */
+const OWN_SCROLL_MS = 100
 const ACTS = [
   'pointerdown',
   'touchstart',
@@ -44,9 +46,10 @@ function scrollsIt(target: EventTarget | null, balance: HTMLElement): boolean {
 /**
  * Opens the balance at a heading when its opener named one (its props, or
  * the page's `#`): the heading in this balance scrolls into view and takes
- * focus, once the figures above it are `settled` and move it no more. The
- * balance opens as ever when it has no such heading, or the person has acted
- * or scrolled it since.
+ * focus, once the figures above it are `settled`. What still comes late (the
+ * wallet the earnings go to) pushes it down no more: it scrolls back into
+ * place as the balance grows. The balance opens as ever when it has no such
+ * heading, and is left alone once the person has acted or scrolled it.
  */
 export function useOpenAt(
   settled: boolean,
@@ -58,16 +61,24 @@ export function useOpenAt(
     askedByNobody
   )
   const waiting = useRef(false)
+  /** When the balance last scrolled to the heading; null: not there yet. */
+  const placed = useRef<number | null>(null)
   useEffect(() => {
     const left = asked ? asked.since + WAIT_MS - Date.now() : WAIT_MS
     waiting.current = left > 0
+    placed.current = null
     if (left <= 0) return
     const stop = () => {
       waiting.current = false
     }
-    // Nothing here scrolls the balance before it goes to the heading, so a
-    // scroll until then is the person's.
+    // Nothing here scrolls the balance but the way to the heading, so any
+    // other scroll is the person's.
     const onScroll = (event: Event) => {
+      if (
+        placed.current !== null &&
+        performance.now() - placed.current < OWN_SCROLL_MS
+      )
+        return
       if (balance.current && scrollsIt(event.target, balance.current)) stop()
     }
     const timer = setTimeout(stop, left)
@@ -82,18 +93,30 @@ export function useOpenAt(
   useEffect(() => {
     const at = asked?.at ?? window.location.hash.slice(1)
     if (!settled || !at) return
+    let growth: ResizeObserver | null = null
     // A frame later: the sheet or panel puts focus on its title first.
     const frame = requestAnimationFrame(() => {
-      const heading = balance.current?.querySelector<HTMLElement>(
-        `#${CSS.escape(at)}`
-      )
-      if (!waiting.current || !heading) return
-      waiting.current = false
-      // Focus first: on a short screen it may make the whole sheet the
-      // scroller (system/components/modalViewport.ts).
-      focusDestination(heading)
-      heading.scrollIntoView({ block: 'start' })
+      const own = balance.current
+      const heading = own?.querySelector<HTMLElement>(`#${CSS.escape(at)}`)
+      if (!waiting.current || !own || !heading) return
+      const go = () => {
+        placed.current = performance.now()
+        heading.scrollIntoView({ block: 'start' })
+      }
+      if (placed.current === null) {
+        // Focus first: on a short screen it may make the whole sheet the
+        // scroller (system/components/modalViewport.ts).
+        focusDestination(heading)
+        go()
+      }
+      growth = new ResizeObserver(() => {
+        if (waiting.current && document.activeElement === heading) go()
+      })
+      growth.observe(own)
     })
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      cancelAnimationFrame(frame)
+      growth?.disconnect()
+    }
   }, [asked, settled, balance])
 }
