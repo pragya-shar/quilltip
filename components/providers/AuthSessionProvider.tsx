@@ -11,7 +11,7 @@ import {
 import { usePathname } from 'next/navigation'
 import { useAuthToken } from '@convex-dev/auth/react'
 import { ConvexReactClient, useConvexAuth } from 'convex/react'
-import { makeFunctionReference } from 'convex/server'
+import type { FunctionReference } from 'convex/server'
 import {
   TOKEN_CONFIRMATION_TIMEOUT_MS,
   isTokenUnconfirmed,
@@ -22,8 +22,10 @@ import { TokenConfirmed } from '@/lib/auth/tokenConfirmed'
 import { heardSocket } from './heardSocket'
 import { hasAuthToken } from '@/shell/prePaint'
 
-/** A read that no server has: taken back before one could hear it. */
-const PROBE = makeFunctionReference<'query'>('connection:probe')
+/** A read that no server has: taken back before one could hear it. Its bare
+ * name, which Convex's client takes as well: `makeFunctionReference` brings
+ * all of `convex/server` into every page's first load. */
+const PROBE = 'connection:probe' as unknown as FunctionReference<'query'>
 
 export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
 
