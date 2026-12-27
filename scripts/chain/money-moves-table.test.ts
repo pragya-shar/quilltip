@@ -282,13 +282,45 @@ describe('practice money', () => {
     expect(rows.map((row) => row.eventId)).toEqual([own.id])
   })
 
-  it("leaves another person's deposit in the same transaction", async () => {
+  it.each([
+    ['the deposit first', false, false],
+    ['the grant first', true, false],
+    ['the grant first and on record', true, true],
+  ])(
+    "leaves another person's deposit in the same transaction: %s",
+    async (_, grantFirst, recorded) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const t = convexTest(schema, modules)
+      const s = await seed(t, { open: false })
+      if (recorded) await recordGrant(t, s.readerId, 'gift')
+      const other = ev.deposited(OTHER_WRITER, GIFT, GIFT, { txHash: GRANT_TX })
+      const grant = giftGranted(GIFT, GIFT, { txHash: GRANT_TX })
+      for (const event of grantFirst ? [grant, other] : [other, grant]) {
+        await ingest(t, event)
+      }
+      expect(await moves(t)).toEqual([added(GIFT, GRANT_TX)])
+    }
+  )
+
+  it("leaves the person's own deposit that follows the grant in it", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const t = convexTest(schema, modules)
     await seed(t, { open: false })
-    const other = ev.deposited(OTHER_WRITER, GIFT, GIFT, { txHash: GRANT_TX })
-    await ingest(t, other)
+    const [gift, ...grant] = grantEvents.gift()
+    const own = ev.deposited(READER, GIFT, GIFT + GIFT, { txHash: GRANT_TX })
+    await ingest(t, gift!, ...grant, own)
+    const rows = await t.run((ctx) => ctx.db.query('moneyMoves').collect())
+    expect(rows.map((row) => row.eventId)).toEqual([own.id])
+  })
+
+  it('of one epoch hides no deposit of the next', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const t = convexTest(schema, modules)
+    await seed(t, { open: false })
+    const own = ev.deposited(READER, GIFT, GIFT, { txHash: GRANT_TX })
     await ingest(t, giftGranted(GIFT, GIFT, { txHash: GRANT_TX }))
+    vi.stubEnv('CHAIN_EPOCH', NEXT_EPOCH)
+    await ingest(t, own)
     expect(await moves(t)).toEqual([added(GIFT, GRANT_TX)])
   })
 
@@ -369,7 +401,8 @@ describe('a second balance contract', () => {
     vi.stubEnv('TOKEN_CONTRACT_ID', XLM_SAC)
     vi.stubEnv('BALANCE_CONTRACTS', `usdc:${USDC_TAB},xlm:${TAB}`)
     const t = convexTest(schema, modules)
-    await seed(t, { open: false })
+    const s = await seed(t, { open: false })
+    await recordGrant(t, s.readerId, 'gift')
     await ingest(
       t,
       ev.deposited(READER, GIFT, GIFT, { txHash: GRANT_TX }),
