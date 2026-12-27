@@ -15,9 +15,9 @@ type Pending = {
 }
 
 /**
- * The row's words and article, or none when the newest tip with no thanks is one this
- * browser's Balance already showed (`seenAt`). It says no number: the
- * server counts tips not thanked, which a writer may have seen.
+ * The row's words and article, or none when the newest tip with no thanks is
+ * one this browser's Balance already showed (`seenAt`). It says no number:
+ * the server counts tips not thanked, which a writer may have seen.
  */
 export function tipsToShow(
   pending: Pending | null | undefined,
