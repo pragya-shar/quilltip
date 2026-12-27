@@ -11,6 +11,7 @@ import { PocketActivityRow } from '@/components/pocket/PocketActivityRow'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import { activityItemOf, type ActivityEntry } from '@/lib/payments/views'
 import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import { NO_ASSET_NAME } from '@/lib/tokens/exact'
 import { roundCents, tabShareCents } from '@/convex/lib/authorEarnings'
 import { unpaidCents } from '@/convex/lib/chain/balanceFigures'
 
@@ -281,11 +282,11 @@ describe('the exact amount of a receipt', () => {
     for (const role of ['reader', 'writer'] as const) {
       const known = exact(role)
       const unknown = exact(role, null)
-      expect(unknown.fact('Exact amount')).toBe('Unknown asset')
+      expect(unknown.fact('Exact amount')).toBe(NO_ASSET_NAME)
       expect(unknown.receiptText).not.toMatch(/XLM|USDC/)
       // Only that one line differs: the dollars, share and status stay.
       expect(unknown.receiptText).toBe(
-        known.receiptText.replace(known.fact('Exact amount')!, 'Unknown asset')
+        known.receiptText.replace(known.fact('Exact amount')!, NO_ASSET_NAME)
       )
       expect(unknown.rowLabel).toBe(known.rowLabel)
     }
