@@ -9,6 +9,10 @@
  */
 const SILENT_MS = 20_000
 
+/** With an action under way: Convex's own limit. An action ends with its
+ * connection, so on a slow network one late ping must not end it. */
+const SILENT_IN_ACTION_MS = 60_000
+
 /**
  * The page's WebSocket, which sends nothing on a connection that died
  * unnoticed.
@@ -21,12 +25,23 @@ const SILENT_MS = 20_000
  * with nothing heard for SILENT_MS fails here.
  *
  * `silent()`: whether nothing was heard for that long. A new connection is
- * heard when it opens, before anything is sent on it.
+ * heard when it opens, before anything is sent on it. `during()`: an action
+ * that was sent, until its answer.
  */
 export function heardSocket() {
   let heard = Infinity
-  const silent = () => Date.now() - heard > SILENT_MS
-  if (typeof WebSocket === 'undefined') return { silent }
+  let actions = 0
+  const silent = () =>
+    Date.now() - heard > (actions ? SILENT_IN_ACTION_MS : SILENT_MS)
+  const during = <T>(action: Promise<T>) => {
+    actions += 1
+    const end = () => {
+      actions -= 1
+    }
+    action.then(end, end)
+    return action
+  }
+  if (typeof WebSocket === 'undefined') return { silent, during }
   class HeardSocket extends WebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols)
@@ -42,5 +57,5 @@ export function heardSocket() {
       super.send(data)
     }
   }
-  return { silent, Socket: HeardSocket }
+  return { silent, during, Socket: HeardSocket }
 }

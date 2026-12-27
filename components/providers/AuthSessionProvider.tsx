@@ -22,6 +22,9 @@ import { TokenConfirmed } from '@/lib/auth/tokenConfirmed'
 import { heardSocket } from './heardSocket'
 import { hasAuthToken } from '@/shell/prePaint'
 
+/** A read that no server has: taken back before one could hear it. */
+const PROBE = makeFunctionReference<'query'>('connection:probe')
+
 export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
 
 /** Whether the page starts with no session stored in this browser. False
@@ -68,8 +71,8 @@ export class GatedConvexClient extends ConvexReactClient {
   declare retired?: boolean
   /** Answers once this client is closed. */
   declare retiring?: Promise<null>
-  /** Whether the server has not been heard for longer than it is silent. */
-  declare silent: () => boolean
+  /** What was heard of the server (./heardSocket.ts). */
+  declare heard: Pick<ReturnType<typeof heardSocket>, 'silent' | 'during'>
   /** What the provider last gave `setAuth`, to fetch again with. */
   declare config?: AuthConfig
   /** Puts another client in this one's place: the provider's state
@@ -85,14 +88,14 @@ export class GatedConvexClient extends ConvexReactClient {
     ...[url, options]: ConstructorParameters<typeof ConvexReactClient>
   ) {
     const keepsToken = startsSignedOut()
-    const { silent, Socket } = heardSocket()
+    const { Socket, ...heard } = heardSocket()
     super(url, {
       initialAuthTokenReuse: keepsToken,
       webSocketConstructor: Socket,
       ...options,
     })
     this.keepsToken = keepsToken
-    this.silent = silent
+    this.heard = heard
     if (typeof window !== 'undefined')
       window.addEventListener('storage', (event) => this.storage?.(event))
   }
@@ -104,11 +107,8 @@ export class GatedConvexClient extends ConvexReactClient {
    * and holds the action until it has.
    */
   override action: ConvexReactClient['action'] = (...call) => {
-    if (this.silent())
-      this.watchQuery(makeFunctionReference<'query'>('a:b')).onUpdate(
-        () => {}
-      )()
-    return super.action(...call)
+    if (this.heard.silent()) this.watchQuery(PROBE).onUpdate(() => {})()
+    return this.heard.during(super.action(...call))
   }
 
   override setAuth(...config: AuthConfig) {

@@ -135,11 +135,33 @@ describe('an ask whose connection ended', () => {
     expect(await press(lost)).toEqual({ ok: false, code: null })
   })
 
-  it("then reports the server's own answer", async () => {
-    expect(await press(refused('PRACTICE_INDEX_WAITING'))).toEqual({
-      ok: false,
-      code: 'PRACTICE_INDEX_WAITING',
+  it.each(['PRACTICE_PENDING', 'PRACTICE_INDEX_WAITING', 'PRACTICE_BUSY'])(
+    "then reports the server's own answer, %s",
+    async (code) => {
+      expect(await press(refused(code))).toEqual({ ok: false, code })
+    }
+  )
+
+  it('given, but not yet in the index', async () => {
+    expect(await press(() => Promise.resolve({ ready: false }))).toEqual({
+      ok: true,
+      ready: false,
     })
+  })
+
+  it('never after an answer of the server, whatever its words', async () => {
+    reply = () =>
+      Promise.reject(
+        new ConvexError({
+          code: 'PRACTICE_BUSY',
+          message: 'Connection lost while action was in flight',
+        })
+      )
+    expect(await ask!({ refillFor: 'one' })).toEqual({
+      ok: false,
+      code: 'PRACTICE_BUSY',
+    })
+    expect(calls).toHaveLength(1)
   })
 
   it('never says that nothing was added when the first ask may have been given', async () => {

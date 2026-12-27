@@ -19,7 +19,7 @@ export const PRACTICE_ASK_LIMIT_MS = 60_000
 /** What Convex ends an action with when it has to connect again: it never
  * sends one twice, whether or not the server heard it. So ends a press made
  * just after a phone slept past its session token's end. */
-const CONNECTION_LOST = 'Connection lost while action was in flight'
+export const CONNECTION_LOST = 'Connection lost while action was in flight'
 
 type Again = typeof import('@/components/newcomer/practiceAgain')
 
@@ -84,7 +84,8 @@ function useLivePracticeAsk(): RefillAsk | null {
       const grant = () => client.action(api.practice.grantDaily, { refillFor })
       const asked: Promise<RefillAnswer> = grant()
         .catch((error) => {
-          if (over || !String(error).includes(CONNECTION_LOST)) throw error
+          if (over || codeOf(error) || !String(error).includes(CONNECTION_LOST))
+            throw error
           return grant().catch((again) => {
             // The offer may have changed by the first ask itself: whether
             // this press brought the money is not known.

@@ -7,6 +7,7 @@
 import { makeFunctionReference } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
+import { CONNECTION_LOST } from '@/hooks/payments/usePracticeAsk'
 
 const mutation = makeFunctionReference<'mutation'>('tabs:prepareTip')
 const action = makeFunctionReference<'action'>('practice:grantDaily')
@@ -206,9 +207,7 @@ describe('a press after the connection died in a sleep', () => {
     // hooks/payments/usePracticeAsk.ts asks once more after exactly these.
     clock(-12)
     const asked = client.action(action, {})
-    const ended = expect(asked).rejects.toThrow(
-      'Connection lost while action was in flight'
-    )
+    const ended = expect(asked).rejects.toThrow(CONNECTION_LOST)
     clock(12)
     client.mutation(mutation, {}).catch(() => {})
     await vi.advanceTimersByTimeAsync(200)
@@ -223,7 +222,7 @@ describe('a press after the connection died in a sleep', () => {
       'ModifyQuerySet',
       'Action',
     ])
-    expect(JSON.stringify(heard)).not.toContain('a:b')
+    expect(JSON.stringify(heard)).not.toContain('connection:probe')
   })
 })
 
@@ -259,6 +258,45 @@ describe('a connection that lives', () => {
       await expect(asked).resolves.toBe('given')
     }
   )
+
+  it.each(['mutation', 'action'] as const)(
+    'whose ping is late keeps the action under way when a second %s is sent',
+    async (second) => {
+      const asked = client.action(action, {})
+      await vi.advanceTimersByTimeAsync(21_000)
+      const again = makeFunctionReference<typeof second>('any:press')
+      void (
+        second === 'action'
+          ? client.action(again as typeof action, {})
+          : client.mutation(again as typeof mutation, {})
+      ).catch(() => {})
+      await vi.advanceTimersByTimeAsync(200)
+      expect(sockets).toHaveLength(1)
+      expect(calls()).toHaveLength(2)
+      heard.pop()
+      answer('given')
+      await expect(asked).resolves.toBe('given')
+    }
+  )
+
+  it('is looked at as before once the action has its answer', async () => {
+    for (const success of [true, false]) {
+      const asked = client.action(action, {})
+      sockets.at(-1)!.say({
+        type: 'ActionResponse',
+        requestId: calls().at(-1)!.requestId,
+        success,
+        result: 'any',
+        logLines: [],
+      })
+      await asked.catch(() => {})
+    }
+    sockets[0]!.dead = true
+    await vi.advanceTimersByTimeAsync(21_000)
+    client.mutation(mutation, {}).catch(() => {})
+    await vi.advanceTimersByTimeAsync(200)
+    expect(calls().at(-1)).toMatchObject({ type: 'Mutation', on: 2 })
+  })
 })
 
 describe('the device clock', () => {
