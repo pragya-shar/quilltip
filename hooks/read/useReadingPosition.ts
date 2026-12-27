@@ -14,8 +14,11 @@ import {
   scrollDeltaFor,
   shouldRestore,
 } from './readingPosition'
+import { visit } from './visit'
 
 const IMAGE_LAYOUT_WAIT_MS = 2000
+/** How long the place holds against a scroll the browser brings back. */
+const HOLD_MS = 1000
 const SCROLL_KEYS = new Set([
   ' ',
   'ArrowDown',
@@ -126,6 +129,9 @@ export function useReadingPosition(
     let relaidFrame = 0
     let height: number | undefined
     let moved = false
+    let on = visit()?.id
+    let stay: (() => void) | undefined
+    let holdTimer: ReturnType<typeof setTimeout> | undefined
     const root = body()
 
     const save = () => {
@@ -138,9 +144,40 @@ export function useReadingPosition(
       moved = false
     }
 
+    // The browser brings back the scroll of the entry it comes to. Where the
+    // reader closed a sheet and read on from its entry, that is the scroll
+    // from before the sheet. It comes just after a step inside this visit,
+    // and in Safari sometimes a moment after a page that loaded again had put
+    // them back. For that moment their place holds, unless they move.
+    const hold = (back: () => void) => {
+      stay = back
+      clearTimeout(holdTimer)
+      holdTimer = setTimeout(letGo, HOLD_MS)
+    }
+    const letGo = () => {
+      stay = undefined
+    }
+    const onStep = () => {
+      clearTimeout(saveTimer)
+      save()
+      const from = on
+      on = visit()?.id
+      if (!on || on !== from) return letGo()
+      // Held already: a step onto a closed sheet's entry goes one further.
+      if (stay) return
+      const y = window.scrollY
+      hold(() => {
+        if (Math.abs(window.scrollY - y) <= 1) return
+        ownScroll()
+        window.scrollTo({ top: y, behavior: 'instant' })
+      })
+    }
+
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
       if (restoring || location.pathname !== path) return
+      if (moved) letGo()
+      if (stay) return stay()
       onScrolled?.(atTop(), false)
       clearTimeout(stopTimer)
       stopTimer = setTimeout(() => {
@@ -190,6 +227,9 @@ export function useReadingPosition(
       },
       passive
     )
+    window.addEventListener('keydown', letGo, passive)
+    window.addEventListener('pointerdown', letGo, passive)
+    window.addEventListener('popstate', onStep, passive)
 
     const resize = new ResizeObserver(() => restore())
     function stopObservingLayout() {
@@ -202,6 +242,12 @@ export function useReadingPosition(
       restoring = false
       if (!announced) {
         announced = true
+        if (here)
+          hold(() => {
+            if (there?.()) return
+            restoring = true
+            restore()
+          })
         onRestored?.()
       }
     }
@@ -279,6 +325,7 @@ export function useReadingPosition(
       save()
       clearTimeout(saveTimer)
       clearTimeout(stopTimer)
+      clearTimeout(holdTimer)
       cancelAnimationFrame(frame)
       cancelAnimationFrame(relaidFrame)
       layout.disconnect()

@@ -2698,11 +2698,13 @@ async function linesBack(page: Page) {
 }
 
 // The sheet has an entry of its own in the browser's history, and the reader
-// reads on from it.
-for (const way of ['a reload'] as const)
+// reads on from it. Back leaves from it, and Forward comes to the entry below.
+for (const way of ['a reload', 'Back and Forward'] as const)
   test(`a shared line's page: a reader who closed the Share sheet and read on is where they were after ${way}`, async ({
     page,
   }) => {
+    await externalPage(page)
+    await page.goto('https://example.org/ledgers')
     await open(page, '&shared=line')
     await linesLoaded(page)
     await scrollQuiet(page)
@@ -2721,7 +2723,12 @@ for (const way of ['a reload'] as const)
     const was = await offFromReadingLine(page)
 
     await page.context().clearCookies()
-    await page.reload()
+    if (way === 'a reload') await page.reload()
+    else {
+      await page.evaluate(() => history.back())
+      await page.waitForURL(EXTERNAL)
+      await page.goForward()
+    }
     await linesBack(page)
     await backAtPlace(page, was)
     expect(await topOf(page, LINES.quote)).toBeLessThan(0)
@@ -2729,6 +2736,55 @@ for (const way of ['a reload'] as const)
       LINES.quote
     )
   })
+
+// A link opened in a tab of its own: with no page before this one, Back from
+// the closed sheet's entry leaves the reader on the page.
+test("a shared line's page in a tab of its own: Back after the Share sheet was closed keeps the reader where they read on to", async ({
+  context,
+  page: from,
+  baseURL,
+}) => {
+  await context.route(VIDEO_HOST, (route) => route.abort())
+  await from.route(EXTERNAL, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><title>Ledgers</title><a target="_blank">Read</a>',
+    })
+  )
+  await from.goto('https://example.org/ledgers')
+  const [page] = await Promise.all([
+    context.waitForEvent('page'),
+    from.evaluate((href) => {
+      const link = document.querySelector('a')!
+      link.href = href
+      link.click()
+    }, `${baseURL}${ARTICLE_PATH}?run=${run}&shared=line`),
+  ])
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Share', exact: true })
+  )
+  const sheet = page.getByRole('dialog', { name: 'Share this line' })
+  await expect(sheet).toBeVisible()
+  await sheetAtRest(sheet)
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+  await readOnFrom(page, LINES.quote)
+  const was = await scrolledTo(page)
+  await page.evaluate(() => {
+    addEventListener('popstate', () => {
+      document.documentElement.dataset.stepped = ''
+    })
+    history.back()
+  })
+  await expect(page.locator('html[data-stepped]')).toBeAttached()
+  await scrollQuiet(page)
+  expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(2)
+})
 
 const scrolledTo = (page: Page) => page.evaluate(() => window.scrollY)
 /** Both loads in one font, so one scroll is one place. */
