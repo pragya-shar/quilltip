@@ -87,9 +87,7 @@ describe('say', () => {
     ])
     // The same time as Today's notice has: seen in one is seen in both.
     expect(
-      await w.t
-        .withIdentity({ subject: `${w.readers[0]!}|session` })
-        .query(api.thanks.received, {})
+      await as(w.t, w.readers[0]!).query(api.thanks.received, {})
     ).toMatchObject({ newestAt: thankedAt })
   })
 
