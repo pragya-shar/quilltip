@@ -22,6 +22,7 @@ import {
   query,
   type ActionCtx,
   type MutationCtx,
+  type QueryCtx,
 } from '../_generated/server'
 import { readChainEnv } from '../lib/chain/env'
 import { acquireLease, releaseLease } from '../lib/chain/lease'
@@ -517,32 +518,37 @@ export const verifySubmission = internalAction({
   },
 })
 
+export async function recheckCandidates(
+  ctx: QueryCtx,
+  now: number
+): Promise<Id<'chainSubmissions'>[]> {
+  const nowSeconds = Math.floor(now / 1000)
+  const out: Id<'chainSubmissions'>[] = []
+  for (const status of ['SUBMITTED', 'PREPARED'] as const) {
+    // Wallet tips are the sweep's (convex/walletTipSweep.ts): however many
+    // there are, they never fill this batch.
+    const rows = await ctx.db
+      .query('chainSubmissions')
+      .withIndex('by_payer_status_updated', (q) =>
+        q.eq('payerKind', undefined).eq('status', status)
+      )
+      .order('asc')
+      .take(RECHECK_BATCH * 4)
+    for (const row of rows) {
+      const due =
+        status === 'SUBMITTED'
+          ? nowSeconds > row.maxTime + VERIFY_WINDOW_AFTER_MAX_TIME_SECONDS
+          : nowSeconds > row.maxTime
+      if (due) out.push(row._id)
+      if (out.length >= RECHECK_BATCH) return out
+    }
+  }
+  return out
+}
+
 export const listRecheckCandidates = internalQuery({
   args: { now: v.number() },
-  handler: async (ctx, args) => {
-    const nowSeconds = Math.floor(args.now / 1000)
-    const out: Id<'chainSubmissions'>[] = []
-    for (const status of ['SUBMITTED', 'PREPARED'] as const) {
-      // Wallet tips are the sweep's (convex/walletTipSweep.ts): however many
-      // there are, they never fill this batch.
-      const rows = await ctx.db
-        .query('chainSubmissions')
-        .withIndex('by_payer_status_updated', (q) =>
-          q.eq('payerKind', undefined).eq('status', status)
-        )
-        .order('asc')
-        .take(RECHECK_BATCH * 4)
-      for (const row of rows) {
-        const due =
-          status === 'SUBMITTED'
-            ? nowSeconds > row.maxTime + VERIFY_WINDOW_AFTER_MAX_TIME_SECONDS
-            : nowSeconds > row.maxTime
-        if (due) out.push(row._id)
-        if (out.length >= RECHECK_BATCH) return out
-      }
-    }
-    return out
-  },
+  handler: (ctx, args) => recheckCandidates(ctx, args.now),
 })
 
 export const acquireRecheckLease = internalMutation({
@@ -567,7 +573,8 @@ export const releaseRecheckLease = internalMutation({
 })
 
 /**
- * Cron (every 2 minutes, under the `recheck` lease). For each due record:
+ * Started by `idleLook` when a record is due, and every half hour (under the
+ * `recheck` lease). For each due record:
  * a recorded hash is checked with RPC (rule (a)); a record RPC cannot find is
  * resolved from indexed events (rule (b)) or expires once the indexer covers
  * `maxTime`. Records still open near the RPC retention edge are flagged.

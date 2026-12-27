@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  permanentCopyLink,
   permanentCopyOffer,
   permanentCopyWords,
 } from '@/lib/drafts/permanentCopy'
@@ -28,17 +29,59 @@ describe('permanent copy', () => {
     }
   })
 
-  it('only announces stored after verification', () => {
+  it('says what Quilltip did with a finished copy, never that it is stored', () => {
     const pending = 'Your permanent copy is being stored.'
     expect(permanentCopyWords('pending')).toBe(pending)
     expect(permanentCopyWords('uploaded')).toBe(pending)
     expect(permanentCopyWords('verified')).toBe(
-      'Your permanent copy is stored.'
+      'We sent your permanent copy to Arweave.'
     )
     expect(permanentCopyWords('failed')).toBe(
       'We couldn’t confirm your permanent copy.'
     )
     expect(permanentCopyWords(undefined)).toBeNull()
     expect(permanentCopyWords('unknown')).toBeNull()
+  })
+
+  describe('its link', () => {
+    const id = 'aB3_-'.repeat(8) + 'xyz'
+    const hash = 'ab'.repeat(32)
+    const finished = {
+      arweaveStatus: 'verified',
+      arweaveTxId: id,
+      arweaveContentHash: hash,
+      contentHash: hash,
+      contentHashSchema: 'quilltip-article-v1',
+    }
+    const href = `https://arweave.net/${id}`
+
+    it('opens the copy that belongs to the article as it is now', () => {
+      expect(permanentCopyLink(finished)).toEqual({ href, current: true })
+    })
+
+    it('says when the copy is not known to be of the present edition', () => {
+      for (const row of [
+        { ...finished, contentHash: 'cd'.repeat(32) },
+        { ...finished, arweaveContentHash: undefined },
+        { ...finished, contentHashSchema: undefined },
+        { arweaveStatus: 'verified', arweaveTxId: id },
+      ])
+        expect(permanentCopyLink(row)).toEqual({ href, current: false })
+    })
+
+    it('is absent until the copy is finished and has a real number', () => {
+      for (const arweaveStatus of ['pending', 'uploaded', 'failed', undefined])
+        expect(permanentCopyLink({ ...finished, arweaveStatus })).toBeNull()
+      for (const arweaveTxId of [
+        undefined,
+        '',
+        id.slice(1),
+        `${id}x`,
+        `../${id.slice(3)}`,
+        `${id.slice(1)}?`,
+        ` ${id.slice(1)}`,
+      ])
+        expect(permanentCopyLink({ ...finished, arweaveTxId })).toBeNull()
+    })
   })
 })

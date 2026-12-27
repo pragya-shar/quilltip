@@ -9,8 +9,9 @@
 import { useId, useState } from 'react'
 import { ChevronDown, Clock } from 'lucide-react'
 import { TX_LINK, statusCopy, whenCopy } from '@/lib/payments/copy'
-import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import { formatMoney } from '@/lib/payments/money'
 import type { ActivityItem } from '@/lib/payments/types'
+import { formatExactAmount } from '@/lib/tokens/exact'
 
 export function ActivityRow({
   item,
@@ -91,8 +92,9 @@ export function ActivityRow({
               <>
                 <dt>Exact amount</dt>
                 <dd>
-                  {formatTokenAmount(
-                    reader ? item.exact.gross : item.exact.net
+                  {formatExactAmount(
+                    reader ? item.exact.gross : item.exact.net,
+                    item.exact.token
                   )}
                 </dd>
               </>

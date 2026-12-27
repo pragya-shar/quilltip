@@ -248,7 +248,7 @@ export const end = internalMutation({
 // ---------------------------------------------------------------------------
 
 /** Settled receipts after `from`, oldest change first. */
-async function settledAfter(ctx: QueryCtx, from: Mark) {
+async function settledAfter(ctx: QueryCtx, from: Mark, limit = FEED_PAGE) {
   const settled = () => ctx.db.query('tabReceipts')
   const same = await settled()
     .withIndex('by_status_updated', (q) =>
@@ -257,30 +257,30 @@ async function settledAfter(ctx: QueryCtx, from: Mark) {
         .eq('updatedAt', from.at)
         .gt('_creationTime', from.tie)
     )
-    .take(FEED_PAGE)
-  if (same.length === FEED_PAGE) return same
+    .take(limit)
+  if (same.length === limit) return same
   const later = await settled()
     .withIndex('by_status_updated', (q) =>
       q.eq('status', 'SETTLED').gt('updatedAt', from.at)
     )
-    .take(FEED_PAGE - same.length)
+    .take(limit - same.length)
   return [...same, ...later]
 }
 
 /** Stored `tipped` events after `from`, oldest ledger first. */
-async function tippedAfter(ctx: QueryCtx, from: Mark) {
+async function tippedAfter(ctx: QueryCtx, from: Mark, limit = FEED_PAGE) {
   const tipped = () => ctx.db.query('chainEvents')
   const same = await tipped()
     .withIndex('by_type_ledger', (q) =>
       q.eq('type', 'tipped').eq('ledger', from.at).gt('_creationTime', from.tie)
     )
-    .take(FEED_PAGE)
-  if (same.length === FEED_PAGE) return same
+    .take(limit)
+  if (same.length === limit) return same
   const later = await tipped()
     .withIndex('by_type_ledger', (q) =>
       q.eq('type', 'tipped').gt('ledger', from.at)
     )
-    .take(FEED_PAGE - same.length)
+    .take(limit - same.length)
   return [...same, ...later]
 }
 
@@ -629,6 +629,22 @@ async function checkJob(
   })
 }
 
+function checksDue(
+  ctx: QueryCtx,
+  chain: MintChain,
+  limit: number
+): Promise<NftAutoMint[]> {
+  return ctx.db
+    .query('nftAutoMints')
+    .withIndex('by_check_due', (q) =>
+      q
+        .eq('network', chain.network)
+        .eq('chainEpoch', chain.chainEpoch)
+        .eq('checkDue', true)
+    )
+    .take(limit)
+}
+
 /** The checks asked for, the jobs checked longest ago first. */
 export const dueChecks = internalQuery({
   args: {},
@@ -636,15 +652,7 @@ export const dueChecks = internalQuery({
     const config = autoMintConfig()
     if (!config.enabled) return []
     const { chain } = config
-    const due = await ctx.db
-      .query('nftAutoMints')
-      .withIndex('by_check_due', (q) =>
-        q
-          .eq('network', chain.network)
-          .eq('chainEpoch', chain.chainEpoch)
-          .eq('checkDue', true)
-      )
-      .take(CHECK_PAGE)
+    const due = await checksDue(ctx, chain, CHECK_PAGE)
     return due.map((job) => job._id)
   },
 })
@@ -715,46 +723,73 @@ function openEnvelopes(
     .take(2)
 }
 
+type Work = { open: NftAutoMint | null; ready: NftAutoMint[] }
+
 /** The open envelope to resolve first, and jobs that may take a step. */
+async function readWork(
+  ctx: QueryCtx,
+  chain: MintChain,
+  now: number
+): Promise<Work> {
+  const [open = null] = await openEnvelopes(ctx, chain.network)
+  if (open) return { open, ready: [] }
+  const inState = (state: NftAutoMint['state'], from: number) =>
+    ctx.db
+      .query('nftAutoMints')
+      .withIndex('by_state_retry', (q) =>
+        q
+          .eq('network', chain.network)
+          .eq('chainEpoch', chain.chainEpoch)
+          .eq('state', state)
+          .gte('retryAt', from)
+          .lte('retryAt', now)
+      )
+      .take(MINT_TRIES)
+  const threshold = await readThreshold(ctx, chain)
+  if (typeof threshold === 'string' || threshold.paused) {
+    return { open, ready: [] }
+  }
+  // A hold that waits for an operator has `retryAt` 0. The others go first
+  // once their wait is over, or new queued jobs could keep them waiting; but
+  // only a few, so that many holds do not keep the queued jobs waiting.
+  const holds = await inState('held', 1)
+  const jobs = [
+    ...holds.slice(0, HOLD_TURNS),
+    ...(await inState('queued', 0)),
+    ...holds.slice(HOLD_TURNS),
+  ]
+  return { open, ready: jobs.slice(0, MINT_TRIES) }
+}
+
 export const work = internalQuery({
   args: {},
-  handler: async (
-    ctx
-  ): Promise<{ open: NftAutoMint | null; ready: NftAutoMint[] }> => {
+  handler: async (ctx): Promise<Work> => {
     const config = autoMintConfig()
     if (!config.enabled) return { open: null, ready: [] }
-    const { chain } = config
-    const [open = null] = await openEnvelopes(ctx, chain.network)
-    if (open) return { open, ready: [] }
-    const now = Date.now()
-    const inState = (state: NftAutoMint['state'], from: number) =>
-      ctx.db
-        .query('nftAutoMints')
-        .withIndex('by_state_retry', (q) =>
-          q
-            .eq('network', chain.network)
-            .eq('chainEpoch', chain.chainEpoch)
-            .eq('state', state)
-            .gte('retryAt', from)
-            .lte('retryAt', now)
-        )
-        .take(MINT_TRIES)
-    const threshold = await readThreshold(ctx, chain)
-    if (typeof threshold === 'string' || threshold.paused) {
-      return { open, ready: [] }
-    }
-    // A hold that waits for an operator has `retryAt` 0. The others go first
-    // once their wait is over, or new queued jobs could keep them waiting; but
-    // only a few, so that many holds do not keep the queued jobs waiting.
-    const holds = await inState('held', 1)
-    const jobs = [
-      ...holds.slice(0, HOLD_TURNS),
-      ...(await inState('queued', 0)),
-      ...holds.slice(HOLD_TURNS),
-    ]
-    return { open, ready: jobs.slice(0, MINT_TRIES) }
+    return readWork(ctx, config.chain, Date.now())
   },
 })
+
+/**
+ * Whether a run has work now: a tip the feeds have not read, a check asked
+ * for, an open envelope or a job that may take a step. The cron's own run,
+ * every half hour, finds the rest: the walk over every registered article, a
+ * receipt stored behind the first read, a `counting` job whose wait is over,
+ * the 20 `counting` jobs checked longest ago and a mint whose event never
+ * arrived.
+ */
+export async function mintIsDue(ctx: QueryCtx, now: number): Promise<boolean> {
+  const config = autoMintConfig()
+  if (!config.enabled) return false
+  const { chain } = config
+  const run = await runRow(ctx, chain)
+  if (!run) return true
+  if ((await settledAfter(ctx, run.tab.head, 1)).length > 0) return true
+  if ((await tippedAfter(ctx, run.core, 1)).length > 0) return true
+  if ((await checksDue(ctx, chain, 1)).length > 0) return true
+  const { open, ready } = await readWork(ctx, chain, now)
+  return open !== null || ready.length > 0
+}
 
 /** The envelope a step is about, and how far it has come. */
 type EnvelopeStep = {

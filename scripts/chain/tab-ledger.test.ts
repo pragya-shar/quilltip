@@ -8697,10 +8697,8 @@ describe('tab activity not accepted here (#647)', () => {
     // A replay: the next run reads the same page again.
     await t.mutation(internal.chain.indexer.replayFrom, { fromLedger: LEDGER })
     expect(
-      await t.mutation(internal.chain.indexer.acquireIndexerLease, {
-        holder: 'replay',
-      })
-    ).toBe(true)
+      await t.mutation(internal.chain.indexer.beginRun, { holder: 'replay' })
+    ).toMatchObject({ leased: true })
     await t.mutation(internal.chain.indexer.ingestPage, {
       holder: 'replay',
       events: all,

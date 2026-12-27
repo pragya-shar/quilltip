@@ -33,6 +33,7 @@ import {
   addMoneyWay,
   PRACTICE_ON_ITS_WAY,
 } from '@/lib/pocket/addMoneyWay'
+import { formatExactAmount } from '@/lib/tokens/exact'
 
 export type ReceiptProps = { item: ActivityItem }
 
@@ -88,7 +89,12 @@ export default function ReceiptBody({
     () => [{ id: item.id, by: thanker, writer: item.counterparty.name }],
     [item.id, item.counterparty.name, thanker]
   )
-  const token = item.exact ? (reader ? item.exact.gross : item.exact.net) : null
+  const token = item.exact
+    ? formatExactAmount(
+        reader ? item.exact.gross : item.exact.net,
+        item.exact.token
+      )
+    : null
   return (
     <div className="qt-pocket__receipt">
       <div className="qt-pocket__slip">
@@ -181,7 +187,7 @@ export default function ReceiptBody({
                     : 'Your share in tokens if paid in full'
               }
             >
-              <span className="qt-pocket__token">{format.token(token)}</span>
+              <span className="qt-pocket__token">{token}</span>
             </Fact>
           ) : null}
           {/* The public record is the reader's own transaction: it names

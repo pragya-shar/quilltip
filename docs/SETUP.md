@@ -381,9 +381,10 @@ Tab's `acceptor_keys` (read by the hourly `refresh chain config` cron; a
 mismatch logs `TAB_ACCEPTOR_MISMATCH` and refuses acceptance).
 
 **Tab settler.** An accepted tab tip schedules one settler run
-(`tabSettler:settleDue`) 15 seconds later; the `settle due tab vouchers` cron
-runs the same action every minute as the fallback, for pairs older than 30
-seconds. No setting is needed.
+(`tabSettler:settleDue`) 15 seconds later. The same action is the fallback, for
+pairs older than 30 seconds: `idleLook:look` starts it every minute while
+anything waits, and the `settle due tab vouchers` cron every 10 minutes in any
+case. No setting is needed.
 
 A run holds the `settler` lease and submits at most one `Tab.settle` of up to
 32 vouchers, in this order: closing tabs first, then the soonest key window
@@ -432,8 +433,8 @@ Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and
 `tabs:voidResetEpoch` marks a closed epoch's unsettled receipts `VOID_RESET`
 after a testnet reset.
 
-**Automatic collectible.** The `mint eligible collectibles` cron runs
-`nftAutoMint:run` every minute. It mints an article's NFT on testnet when the
+**Automatic collectible.** `nftAutoMint:run` starts within a minute when it has
+work (`idleLook:look`), and every 30 minutes in any case. It mints an article's NFT on testnet when the
 article's direct tips plus its settled tab tips reach the NFT contract's
 threshold ([section 6.3](architecture/v2/06-app-integration.md#automatic-collectible)).
 Its Convex variables:
@@ -467,7 +468,7 @@ threshold and its token.
    new Tab contract needs a new `CHAIN_EPOCH`.
 4. Change the setting. Then turn the switch on again.
 
-One minute, the interval of the cron, is not enough for step 2: a run may start
+A shorter wait is not enough for step 2: a run may start
 checks of articles for up to 2 minutes, and its lease lasts 5 minutes. A run also
 reads every setting again before it signs, stores or sends, and stops the envelope
 when one has changed. That is a second line of defence and does not replace these
