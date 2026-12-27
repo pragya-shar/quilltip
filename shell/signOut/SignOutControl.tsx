@@ -156,7 +156,11 @@ export function SignOutControl({
           tone="failure"
           live
           className="qt-sign-out__notice"
-          title="Sign-out did not load."
+          title={
+            <>
+              <span className="qt-sign-out__word">Sign-out</span> did not load.
+            </>
+          }
           action={
             <Button
               variant="secondary"
