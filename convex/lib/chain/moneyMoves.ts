@@ -224,10 +224,15 @@ export type OwnMoney = 'equal' | 'higher' | 'lower' | 'not_comparable'
  *   `spentOnChain` has it and the balance does not. It ends by itself.
  * - The contract has no token setting, so its events have no rows.
  * - There are more rows or keys than one read takes.
+ *
+ * `read`: this account's newest rows, where the caller has them, and the
+ * limit it read them with. Fewer than the limit are all of them, and are not
+ * read again.
  */
 export async function compareOwnMoney(
   ctx: QueryCtx,
-  account: Doc<'tabAccounts'>
+  account: Doc<'tabAccounts'>,
+  read?: { rows: readonly Doc<'moneyMoves'>[]; limit: number }
 ): Promise<OwnMoney> {
   if (
     account.orderFence ||
@@ -237,10 +242,13 @@ export async function compareOwnMoney(
   ) {
     return 'not_comparable'
   }
-  const moves = await ctx.db
-    .query('moneyMoves')
-    .withIndex('by_account', (q) => q.eq('tabAccountId', account._id))
-    .take(COMPARED_MOVES + 1)
+  const moves =
+    read && read.rows.length < read.limit
+      ? read.rows
+      : await ctx.db
+          .query('moneyMoves')
+          .withIndex('by_account', (q) => q.eq('tabAccountId', account._id))
+          .take(COMPARED_MOVES + 1)
   const keys = await ctx.db
     .query('tabSessionKeys')
     .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))

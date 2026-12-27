@@ -13,6 +13,7 @@ mine.figures.walletCents = 0
 mine.isWriter = true
 mine.moves.more = false
 mine.moves.newest = []
+mine.moves.unlisted = false
 mine.notPaidCents = 0
 mine.notPaidCount = 0
 mine.oldestPendingAt = 1796212800001

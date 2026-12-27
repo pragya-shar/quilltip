@@ -11,8 +11,10 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { internal } from '../../convex/_generated/api'
+import type { QueryCtx } from '../../convex/_generated/server'
 import { redispatchPending } from '../../convex/lib/chain/indexerStore'
 import {
+  compareOwnMoney,
   COMPARED_KEYS,
   COMPARED_MOVES,
 } from '../../convex/lib/chain/moneyMoves'
@@ -780,5 +782,69 @@ describe('the count of balances their rows explain', () => {
       higher: 2,
       ...DONE,
     })
+  })
+})
+
+describe('the comparison with the rows a list has read', () => {
+  const LIMIT = 21
+
+  /** A balance with `count` rows, the one of its own deposit among them, and
+   * `off` more or less than they explain. */
+  async function holding(count: number, off: number) {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const { _id, confirmedBalance } = await account(t)
+    await t.run(async (ctx) => {
+      const {
+        _id: _,
+        _creationTime,
+        ...row
+      } = (await ctx.db.query('moneyMoves').first())!
+      for (let i = 1; i < count; i++)
+        await ctx.db.insert('moneyMoves', {
+          ...row,
+          eventId: `more-${i}`,
+          amount: '7',
+        })
+      await ctx.db.patch(_id, {
+        confirmedBalance: `${BigInt(confirmedBalance) + BigInt((count - 1) * 7 + off)}`,
+      })
+    })
+    return t
+  }
+
+  const answers = (t: T, only?: number) =>
+    t.run(async (raw) => {
+      const ctx = raw as unknown as QueryCtx
+      const of = (await ctx.db.query('tabAccounts').first())!
+      const rows = await ctx.db
+        .query('moneyMoves')
+        .withIndex('by_account', (q) => q.eq('tabAccountId', of._id))
+        .order('desc')
+        .take(only ?? LIMIT)
+      return [
+        await compareOwnMoney(ctx, of, { rows, limit: LIMIT }),
+        await compareOwnMoney(ctx, of),
+      ]
+    })
+
+  it.each([
+    [20, 0, 'equal'],
+    [20, 1, 'higher'],
+    [20, -1, 'lower'],
+    // A full read may be a part of them: 25 rows, 21 of them given.
+    [25, 0, 'equal'],
+    [25, 1, 'higher'],
+    [25, -1, 'lower'],
+  ])(
+    'answers for %i rows and %i beside them as it does on its own: %s',
+    async (count, off, answer) => {
+      expect(await answers(await holding(count, off))).toEqual([answer, answer])
+    }
+  )
+
+  it('takes fewer rows than the limit as all of them, and reads none again', async () => {
+    const [given, read] = await answers(await holding(20, 0), 19)
+    expect([given, read]).toEqual(['higher', 'equal'])
   })
 })

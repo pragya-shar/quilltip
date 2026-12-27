@@ -8986,26 +8986,27 @@ test.describe('review cases', () => {
   test('a person with no money in or out besides tips, and an older server, see no such list', async ({
     page,
   }) => {
-    await page.goto('/pocket?scenario=ready')
-    await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
-    await expect(
-      page.getByRole('heading', { name: 'Money in and out' })
-    ).toHaveCount(0)
+    for (const moves of ['', '&moves=none']) {
+      await page.goto(`/pocket?scenario=ready${moves}`)
+      await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
+      await expect(
+        page.getByRole('heading', { name: 'Money in and out' })
+      ).toHaveCount(0)
+      await expect(page.getByText(/not listed here/)).toHaveCount(0)
+    }
   })
 
-  const NOT_LISTED =
-    'Money you add from your wallet, or withdraw from your balance, is not listed here yet.'
-  // A balance with money, and one withdrawn to zero, which has no row.
+  const UNLISTED = 'Some money that came into your balance is not listed here.'
   for (const [address, title] of [
-    ['scenario=ready&moves=few', 1],
-    ['scenario=ready&moves=none', 0],
-    ['scenario=none&role=reader&moves=none', 0],
+    ['scenario=ready&moves=unlisted', 1],
+    ['scenario=ready&moves=only-unlisted', 0],
+    ['scenario=none&role=reader&moves=only-unlisted', 0],
   ] as const)
-    test(`own money that no record lists yet is said in one plain line, whole at 320 and 200% text (${address})`, async ({
+    test(`money that came in and has no record is said in one plain line, whole at 320 and 200% text (${address})`, async ({
       page,
     }) => {
       await page.goto(`/pocket?${address}`)
-      const line = page.getByText(NOT_LISTED, { exact: true })
+      const line = page.getByText(UNLISTED, { exact: true })
       await expect(line).toHaveCount(1)
       await expect(
         page.getByRole('heading', { name: 'Money in and out' })
@@ -9057,19 +9058,34 @@ test.describe('review cases', () => {
       }
     })
 
-  test('a passkey account, which no wallet can fund, reads no line about money from a wallet', async ({
+  test('a balance filled from a wallet and withdrawn to zero shows both moves, each with its record', async ({
     page,
   }) => {
     for (const address of [
-      'scenario=practice&role=reader&passkey&moves=none',
-      'scenario=practice&role=reader&passkey&moves=few',
-      'scenario=ready&passkey=loading&moves=none',
+      'scenario=ready&moves=own',
+      'scenario=none&role=reader&moves=own',
     ]) {
       await page.goto(`/pocket?${address}`)
-      await drawn(page)
+      const list = page.locator('section.qt-pocket__list', {
+        has: page.getByRole('heading', { name: 'Money in and out' }),
+      })
+      await expect(list.locator('li')).toHaveCount(2)
+      const [out, into] = [0, 1].map((n) => list.locator('li').nth(n))
+      await expect(out!).toContainText('Balance withdrawn')
+      await expect(out!).toContainText('99.9999993 XLM to your wallet')
+      await expect(out!).toContainText('1 h ago')
+      await expect(into!).toContainText('Money added')
+      await expect(into!).toContainText('100 XLM from your wallet')
+      // Never stated in dollars: no figure is made up.
+      await expect(list.locator('.qt-money__digits')).toHaveCount(0)
       await expect(
-        page.getByRole('heading', { name: 'Activity' })
-      ).toBeVisible()
+        list.getByRole('link', {
+          name: 'Public record of money added, 100 XLM',
+        })
+      ).toHaveAttribute(
+        'href',
+        `https://stellar.expert/explorer/testnet/tx/${'1'.padStart(64, '0')}`
+      )
       await expect(page.getByText(/not listed here/)).toHaveCount(0)
     }
   })

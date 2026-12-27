@@ -1,16 +1,21 @@
 /// <reference types="vite/client" />
 /**
  * Money in and out besides tips, as Balance lists it (`earnings.mine`,
- * `moves`): practice money given and earnings withdrawn, each once, exact,
- * with its day and its transaction, and only from an event the indexer
- * applied. A send with no event, another person's money and another chain
- * epoch are not in it, and the withdrawals add up to the collected figure.
+ * `moves`): practice money given, earnings withdrawn, and a person's own
+ * money added to and taken out of their balance, each once, exact, with its
+ * day and its transaction, and only from an event the indexer applied. A
+ * send with no event, another person's money and another chain epoch are not
+ * in it, and the withdrawals add up to the collected figure. Where money
+ * came into a balance without a record, it says that some is not listed.
  */
 import { convexTest } from 'convex-test'
 import { Keypair } from '@stellar/stellar-sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
-import { MONEY_MOVES_LIMIT } from '../../convex/lib/moneyViews'
+import {
+  COMPARED_ON_PAGE,
+  MONEY_MOVES_LIMIT,
+} from '../../convex/lib/moneyViews'
 import schema from '../../convex/schema'
 import {
   as,
@@ -21,6 +26,7 @@ import {
   modules,
   READER,
   seed,
+  T0,
   tabEvent,
   u32,
   VALID_UNTIL,
@@ -87,7 +93,11 @@ describe('money in and out besides tips', () => {
   it('lists practice money once it landed, with its dollars, exact amount, day and transaction', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t, { open: false })
-    expect(await movesOf(t, s.readerId)).toEqual({ newest: [], more: false })
+    expect(await movesOf(t, s.readerId)).toEqual({
+      newest: [],
+      more: false,
+      unlisted: false,
+    })
     const first = await practice(t, s, 1, { first: true })
     const again = await practice(t, s, 2)
     const { newest, more } = await movesOf(t, s.readerId)
@@ -147,8 +157,10 @@ describe('money in and out besides tips', () => {
     expect(
       newest.reduce((sum, move) => sum + BigInt(move.baseUnits), ZERO)
     ).toBe(BigInt(mine!.baseUnits.collected))
-    // Another person reads none of them.
-    expect((await movesOf(t, s.readerId)).newest).toEqual([])
+    // Another person reads none of them: only the money they added.
+    expect((await movesOf(t, s.readerId)).newest.map((m) => m.kind)).toEqual([
+      'added',
+    ])
     expect(await t.query(api.earnings.mine, {})).toBeNull()
   })
 
@@ -222,5 +234,195 @@ describe('money in and out besides tips', () => {
     const { newest, more } = await movesOf(t, s.readerId)
     expect(newest.map((move) => move.txHash)).toEqual([tx(last)])
     expect(more).toBe(true)
+  })
+
+  /** Money the reader adds themselves, or takes out, in ledger `LEDGER + n`,
+   * which closed 5 seconds after the one before it. `after` is the balance
+   * a deposit leaves. */
+  const own = (
+    kind: 'added' | 'withdrawn',
+    n: number,
+    amount: bigint,
+    after = amount
+  ) => {
+    const at = { ledger: LEDGER + n, txHash: tx(n) }
+    return {
+      ...(kind === 'added'
+        ? ev.deposited(READER, amount, after, at)
+        : ev.withdrawn(amount, at)),
+      ledgerClosedAt: new Date(T0 + n * 5_000).toISOString(),
+    }
+  }
+
+  it('lists their own money in and out once each, exact, beside practice money', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const gift = await practice(t, s, 1, { first: true })
+    const amount = BigInt(1_000_000_007)
+    const events = [own('added', 2, amount), own('withdrawn', 3, amount)]
+    await ingest(t, ...events)
+    // The same events again, as after a restart of the index.
+    await ingest(t, ...events)
+    const { newest, more } = await movesOf(t, s.readerId)
+    expect(more).toBe(false)
+    // The gift's own deposit is the practice row, never one more.
+    expect(newest.map((m) => [m.kind, m.baseUnits, m.token, m.cents])).toEqual([
+      ['withdrawn', `${amount}`, 'XLM', null],
+      ['added', `${amount}`, 'XLM', null],
+      ['practice', `${gift}`, 'XLM', 401],
+    ])
+    expect(newest.map((m) => m.txHash)).toEqual([tx(3), tx(2), tx(1)])
+    const closed = await t.run((ctx) => ctx.db.query('chainEvents').collect())
+    for (const move of newest)
+      expect(move.at).toBe(
+        closed.find((event) => event.txHash === move.txHash)!.ledgerCloseTime *
+          1_000
+      )
+    // No row names an account or a wallet, and nobody else reads one.
+    for (const move of newest)
+      expect(Object.keys(move).sort()).toEqual(
+        ['at', 'baseUnits', 'cents', 'id', 'kind', 'token', 'txHash'].sort()
+      )
+    expect((await movesOf(t, s.authorId)).newest).toEqual([])
+  })
+
+  it('shows a balance they opened with an earlier wallet, and none of an earlier chain epoch', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await ingest(t, own('added', 1, XLM))
+    await t.run((ctx) =>
+      ctx.db.patch(s.readerId, { stellarAddress: undefined })
+    )
+    expect((await movesOf(t, s.readerId)).newest.map((m) => m.kind)).toEqual([
+      'added',
+    ])
+    vi.stubEnv('CHAIN_EPOCH', 'testnet-after')
+    expect((await movesOf(t, s.readerId)).newest).toEqual([])
+  })
+
+  it('lists the newest of their own moves only, and says that older ones are left out', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    let balance = ZERO
+    const add = (n: number, amount: bigint) =>
+      ingest(t, own('added', n, amount, (balance += amount)))
+    for (let n = 1; n <= MONEY_MOVES_LIMIT; n++) await add(n, BigInt(n))
+    expect((await movesOf(t, s.readerId)).more).toBe(false)
+    await add(MONEY_MOVES_LIMIT + 1, XLM)
+    const { newest, more } = await movesOf(t, s.readerId)
+    expect(more).toBe(true)
+    expect(newest).toHaveLength(MONEY_MOVES_LIMIT)
+    expect(newest[0]!.baseUnits).toBe(`${XLM}`)
+    expect(newest.at(-1)!.baseUnits).toBe('2')
+    // All of them explain the balance, also those the list did not read.
+    await add(MONEY_MOVES_LIMIT + 2, XLM)
+    expect((await movesOf(t, s.readerId)).unlisted).toBe(false)
+  })
+
+  /** `by` more in the person's balance number `n` than its rows explain. */
+  const raise = (t: T, by: bigint, n = 0) =>
+    t.run(async (ctx) => {
+      const row = (await ctx.db.query('tabAccounts').collect())[n]!
+      await ctx.db.patch(row._id, {
+        confirmedBalance: `${BigInt(row.confirmedBalance) + by}`,
+      })
+    })
+
+  it('says that some is not listed only for a balance with money no record explains', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const said = async () => (await movesOf(t, s.readerId)).unlisted
+    await practice(t, s, 1, { first: true })
+    expect(await said()).toBe(false)
+    await ingest(t, own('added', 2, XLM), own('withdrawn', 3, XLM))
+    expect(await said()).toBe(false)
+    // One unit more than the rows explain, then one less.
+    await raise(t, BigInt(1))
+    expect(await said()).toBe(true)
+    expect((await movesOf(t, s.authorId)).unlisted).toBe(false)
+    await raise(t, BigInt(-2))
+    expect(await said()).toBe(false)
+  })
+
+  it('says neither while the balance cannot be compared', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await ingest(t, own('added', 1, XLM))
+    await raise(t, XLM)
+    await t.run(async (ctx) =>
+      ctx.db.patch((await ctx.db.query('tabAccounts').first())!._id, {
+        settledUnindexed: '1',
+      })
+    )
+    const { newest, unlisted } = await movesOf(t, s.readerId)
+    expect(unlisted).toBeNull()
+    expect(newest).toHaveLength(1)
+  })
+
+  it('compares a balance with 100 moves, and not one with 101', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await ingest(t, own('added', 1, XLM))
+    expect(COMPARED_ON_PAGE).toBe(100)
+    // `count` rows of one unit more, all in the balance.
+    const add = (count: number) =>
+      t.run(async (ctx) => {
+        const {
+          _id: _,
+          _creationTime,
+          ...row
+        } = (await ctx.db.query('moneyMoves').first())!
+        for (let i = 0; i < count; i++)
+          await ctx.db.insert('moneyMoves', {
+            ...row,
+            eventId: `${row.eventId}-${i}`,
+            amount: '1',
+          })
+      })
+    await add(99)
+    await raise(t, BigInt(99))
+    expect((await movesOf(t, s.readerId)).unlisted).toBe(false)
+    await raise(t, BigInt(1))
+    const compared = await movesOf(t, s.readerId)
+    expect(compared).toMatchObject({ more: true, unlisted: true })
+    expect(compared.newest).toHaveLength(MONEY_MOVES_LIMIT)
+    // One more: the page says that older ones are left out, and no more.
+    await add(1)
+    const beyond = await movesOf(t, s.readerId)
+    expect(beyond).toMatchObject({ more: true, unlisted: null })
+    expect(beyond.newest).toHaveLength(MONEY_MOVES_LIMIT)
+  })
+
+  it('compares each balance of a person with its own rows', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await ingest(t, own('added', 1, XLM))
+    // A second balance, opened with another wallet, and what it was filled with.
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...first } = (await ctx.db
+        .query('tabAccounts')
+        .first())!
+      const {
+        _id: _,
+        _creationTime: __,
+        ...row
+      } = (await ctx.db.query('moneyMoves').first())!
+      const tabAccountId = await ctx.db.insert('tabAccounts', {
+        ...first,
+        readerAddress: Keypair.random().publicKey(),
+        confirmedBalance: '9',
+      })
+      await ctx.db.insert('moneyMoves', {
+        ...row,
+        tabAccountId,
+        eventId: 'other',
+        amount: '9',
+      })
+    })
+    const said = async () => (await movesOf(t, s.readerId)).unlisted
+    expect((await movesOf(t, s.readerId)).newest).toHaveLength(2)
+    expect(await said()).toBe(false)
+    await raise(t, BigInt(1), 1)
+    expect(await said()).toBe(true)
   })
 })

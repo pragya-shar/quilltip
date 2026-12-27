@@ -26,7 +26,31 @@ export function moneyMoves(
     at,
     txHash: hash(n),
   })
+  const own = (
+    n: number,
+    kind: 'added' | 'withdrawn',
+    baseUnits: string,
+    at: number
+  ): MoneyMove => ({ ...earnings(n, baseUnits, at), id: `${kind}-${n}`, kind })
   switch (kind) {
+    // A wallet's balance, filled and withdrawn to zero.
+    case 'own':
+      return {
+        newest: [
+          own(2, 'withdrawn', '999999993', now - 3_600_000),
+          own(1, 'added', '1000000000', now - 4 * DAY),
+        ],
+        more: false,
+      }
+    // Money came in that no record lists: beside rows, and with none.
+    case 'unlisted':
+      return {
+        newest: [own(1, 'added', '1000000000', now - 4 * DAY)],
+        more: false,
+        unlisted: true,
+      }
+    case 'only-unlisted':
+      return { newest: [], more: false, unlisted: true }
     case 'few':
       return {
         newest: [
@@ -40,9 +64,16 @@ export function moneyMoves(
     case 'many':
       return {
         newest: Array.from({ length: 20 }, (_, n) =>
-          n % 2
+          n % 4 === 1
             ? practice(n + 1, now - n * DAY)
-            : earnings(n + 1, '123456789012345678', now - n * DAY)
+            : n % 4 === 3
+              ? own(
+                  n + 1,
+                  n % 8 === 3 ? 'added' : 'withdrawn',
+                  '123456789012345678',
+                  now - n * DAY
+                )
+              : earnings(n + 1, '123456789012345678', now - n * DAY)
         ),
         more: true,
       }
