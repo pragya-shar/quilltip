@@ -31,7 +31,7 @@
  * Off unless `FIRST_TIP_SAVED_ENABLED=true` (`savedTipsEnabled`). While off,
  * nothing is saved, signed or sent, and `pass` ends what still waits.
  */
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthSessionId, getAuthUserId } from './lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import { internal } from './_generated/api'
@@ -978,6 +978,7 @@ export const accept = internalMutation({
       return { status: 'wait', why: 'account' }
     const prepared = await prepareTabTip(ctx, {
       userId: row.userId,
+      sessionId: row.sessionId,
       requestId: row.requestId,
       articleId: row.articleId,
       keyId: HELD_KEY_ID,
@@ -993,6 +994,7 @@ export const accept = internalMutation({
       now,
     })
     const accepted = await submitTabTip(ctx, {
+      sessionId: row.sessionId,
       userId: row.userId,
       prepareId: prepared.prepareId,
       receipt: heldReceipt(row),

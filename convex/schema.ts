@@ -790,6 +790,13 @@ export default defineSchema({
     .index('by_hash', ['tokenHash'])
     .index('by_user', ['userId']),
 
+  // Originating session for each upload ticket (dedicated table so
+  // `uploadTickets` keeps its existing shape for clean rollbacks).
+  uploadTicketOrigins: defineTable({
+    ticketId: v.id('uploadTickets'),
+    sessionId: v.id('authSessions'),
+  }).index('by_ticket', ['ticketId']),
+
   uploadOwners: defineTable({
     storageId: v.id('_storage'),
     fileType: v.string(),

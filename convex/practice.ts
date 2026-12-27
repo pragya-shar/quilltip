@@ -44,7 +44,7 @@
  * the network. Errors reach the client as a code and a fixed sentence.
  * `PRACTICE_REFUSALS` lists the codes for the sheet.
  */
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import { liveIdentity } from './lib/liveSession'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import {
   Address,
@@ -276,11 +276,11 @@ function savesTips(
     : refused
 }
 
-async function requireUser(ctx: ActionCtx): Promise<Id<'users'>> {
-  const userId = await getAuthUserId(ctx)
-  if (!userId)
+async function requireCaller(ctx: ActionCtx) {
+  const identity = await liveIdentity(ctx)
+  if (!identity)
     throw new ConvexError({ code: 'NOT_SIGNED_IN', message: 'Sign in first.' })
-  return userId
+  return identity
 }
 
 /** The configured network's passphrase, or null with no chain configured. */
@@ -2612,19 +2612,20 @@ export const grantFirst = action({
     mark?.catch(() => {})
     let caller: [Id<'users'>, Id<'authSessions'> | null]
     try {
-      caller = await Promise.all([
-        requireUser(ctx).then((user) => {
-          noteStage('grant_user_known')
-          return user
-        }),
-        getAuthSessionId(ctx),
-      ])
+      const identity = await requireCaller(ctx)
+      noteStage('grant_user_known')
+      caller = [identity.userId, identity.sessionId]
       requireProtectedKey(args.extractable)
     } catch (error) {
       // A refused caller answers once its mark has: no mutation of this
       // ask outlives its answer (for a signed-out caller the mark reads
       // nothing and answers `no`).
       await mark?.catch(() => {})
+      if (error instanceof ConvexError && error.data?.code === 'SIGN_IN_AGAIN')
+        throw new ConvexError({
+          code: 'SIGN_IN_AGAIN',
+          message: 'Sign in again with your passkey.',
+        })
       throw error
     }
     const [userId, sessionId] = caller
@@ -2732,7 +2733,7 @@ export const grantDaily = action({
     extractable: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<GrantResult> => {
-    const userId = await requireUser(ctx)
+    const { userId, sessionId } = await requireCaller(ctx)
     if (args.devicePublicKey !== undefined)
       requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
@@ -2741,7 +2742,7 @@ export const grantDaily = action({
       ...(args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
-      sessionId: await getAuthSessionId(ctx),
+      sessionId,
     })
   },
 })
@@ -2775,14 +2776,14 @@ export const grantKey = action({
     renewOnly: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<GrantResult> => {
-    const userId = await requireUser(ctx)
+    const { userId, sessionId } = await requireCaller(ctx)
     requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
       kind: 'key',
       devicePublicKey: args.devicePublicKey,
       ...(args.renewal ? { renewal: args.renewal } : {}),
       ...(args.renewOnly ? { renewOnly: true } : {}),
-      sessionId: await getAuthSessionId(ctx),
+      sessionId,
     })
   },
 })

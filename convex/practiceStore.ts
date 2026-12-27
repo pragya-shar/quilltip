@@ -32,7 +32,12 @@
 import { ConvexError, v } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from './_generated/dataModel'
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import {
+  liveIdentity,
+  getAuthSessionId,
+  getAuthUserId,
+  originLive,
+} from './lib/liveSession'
 import {
   internalMutation,
   internalQuery,
@@ -1076,6 +1081,8 @@ export const reserve = internalMutation({
     | { alreadyFull: true }
   > => {
     const user = await ctx.db.get(args.userId)
+    if (!(await originLive(ctx, args)))
+      practiceError('SIGN_IN_AGAIN', 'Sign in again.')
     // The same browser asking again gets that grant, or "still pending",
     // before any rule below: another device key for the first grant is
     // refused further on.
@@ -1524,9 +1531,7 @@ export const reserve = internalMutation({
       ...(renews !== null ? { replaces: renews } : {}),
       ...(!deployed ? { beforeDeploy: true } : {}),
       // The session that consented to a new key, checked again at the send.
-      ...(keyCredentialId !== null && args.sessionId
-        ? { sessionId: args.sessionId }
-        : {}),
+      ...(args.sessionId ? { sessionId: args.sessionId } : {}),
       ...(keyCredentialId !== null ? { credentialId: keyCredentialId } : {}),
       ...(saved ? { savedTipId: saved._id } : {}),
       expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
@@ -1620,7 +1625,7 @@ export const claimToSign = internalMutation({
     }
     // A reader who signed out meanwhile has no device key left in that
     // browser; the gift comes with a new key at their next sign-in.
-    if (row.sessionId && (await ctx.db.get(row.sessionId)) === null) {
+    if (!(await originLive(ctx, row))) {
       return { ok: false, why: 'refused', code: 'SIGN_IN_AGAIN' }
     }
     if (await keyConsentEnded(ctx, row)) {
@@ -1685,6 +1690,8 @@ export const markSigned = internalMutation({
     if (!row || row.status !== 'pending' || row.txHash) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
+    if (!(await originLive(ctx, row)))
+      practiceError('SIGN_IN_AGAIN', 'Sign in again.')
     if (row.signClaim !== args.claim || (args.beforeSign && !args.claim)) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
@@ -1745,6 +1752,8 @@ export const finish = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
+    if (args.noSend && !(await originLive(ctx, row)))
+      practiceError('SIGN_IN_AGAIN', 'Sign in again.')
     if (!args.noSend && !args.txHash) {
       practiceError('PRACTICE_BAD_STATE', 'A sent grant needs its transaction.')
     }
@@ -1788,8 +1797,16 @@ export const prepareFirstTip = internalMutation({
     keyId: v.number(),
     ...tipFieldsValidator,
   },
-  handler: async (ctx, args) =>
-    prepareTabTip(ctx, { ...args, now: Date.now() }),
+  handler: async (ctx, args) => {
+    const caller = await liveIdentity(ctx)
+    if (!caller || caller.userId !== args.userId)
+      throw new Error('Not authenticated')
+    return prepareTabTip(ctx, {
+      ...args,
+      sessionId: caller.sessionId,
+      now: Date.now(),
+    })
+  },
 })
 
 async function ensurePracticeCents(
@@ -2238,17 +2255,15 @@ export const recordStartProven = internalMutation({
 })
 
 /**
- * False when the grant was asked from a session that no longer exists (the
- * reader signed out), or whose consent to a new key a stop from another
- * device ended; true otherwise, also when the grant records no session
- * (gifts and keys that need none).
+ * False when the grant's originating session is no longer live (missing,
+ * deleted, expired, or invalid binding), or when a stop from another device
+ * ended its consent to a new key; true otherwise.
  */
 export const grantSessionLive = internalQuery({
   args: { grantId: v.id('practiceGrants') },
   handler: async (ctx, args): Promise<boolean> => {
     const row = await ctx.db.get(args.grantId)
-    if (!row?.sessionId) return true
-    if ((await ctx.db.get(row.sessionId)) === null) return false
+    if (!row || !(await originLive(ctx, row))) return false
     return !(await keyConsentEnded(ctx, row))
   },
 })

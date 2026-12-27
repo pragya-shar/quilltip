@@ -14,7 +14,7 @@
  * records and verifies it, and the indexer's event confirms it (rule (b)).
  * Nothing here signs or sends a transaction.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { StrKey } from '@stellar/stellar-sdk'
 import { ConvexError, v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'

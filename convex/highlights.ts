@@ -6,7 +6,7 @@ import {
 } from './lib/profileCopies'
 import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { generateHighlightIdServer } from './lib/highlightHash'
 import { getPublishedArticle } from './lib/publishedArticle'
 import type { MutationCtx, QueryCtx } from './_generated/server'

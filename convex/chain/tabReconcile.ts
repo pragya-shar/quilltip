@@ -29,7 +29,7 @@
  * Every function here is internal except the operations read, which is
  * limited to `OPS_USER_IDS`.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { v } from 'convex/values'
 import {
   Account,

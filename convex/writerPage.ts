@@ -1,5 +1,5 @@
 import { v } from 'convex/values'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { query } from './_generated/server'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'

@@ -295,4 +295,11 @@ export const sponsorTables = {
     day: v.string(),
     spentStroops: v.string(),
   }).index('by_day', ['day']),
+
+  // Originating session for each reader-requested sponsored call (dedicated
+  // table so `sponsoredCalls` keeps its existing shape for clean rollbacks).
+  sponsoredCallOrigins: defineTable({
+    callId: v.id('sponsoredCalls'),
+    sessionId: v.id('authSessions'),
+  }).index('by_call', ['callId']),
 }

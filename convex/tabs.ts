@@ -9,7 +9,11 @@
  */
 import { recordShareSource } from './lib/counts/shareSource'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import {
+  liveIdentity,
+  getAuthSessionId,
+  getAuthUserId,
+} from './lib/liveSession'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { ConvexError, v } from 'convex/values'
 import { paginationOptsValidator, type PaginationOptions } from 'convex/server'
@@ -40,6 +44,7 @@ import {
   listedPairs,
   pairOutstanding,
   prepareTabTip,
+  requireOriginatingSession,
   releaseTabPrepare,
   tipRowByRequest,
   requireFreshPrice,
@@ -81,15 +86,19 @@ const receiptValidator = v.object({
 
 const MAX_PENDING_KEYS = 8
 
-async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
-  const userId = await getAuthUserId(ctx)
-  if (!userId) {
+async function requireCaller(ctx: QueryCtx) {
+  const identity = await liveIdentity(ctx)
+  if (!identity) {
     throw new ConvexError({
       code: 'UNAUTHENTICATED',
       message: 'Sign in first.',
     })
   }
-  return userId
+  return identity
+}
+
+async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
+  return (await requireCaller(ctx)).userId
 }
 
 // ---------------------------------------------------------------------------
@@ -114,7 +123,7 @@ export const prepareTip = mutation({
     highlight: v.optional(v.union(highlightValidator, v.null())),
   },
   handler: async (ctx, { expectedReader, ...args }) => {
-    const userId = await requireUserId(ctx)
+    const { userId, sessionId } = await requireCaller(ctx)
     // Key numbers repeat across balances. A delayed prepare would otherwise
     // block the new reader's identical choice even if nothing gets signed.
     if (
@@ -128,6 +137,7 @@ export const prepareTip = mutation({
       tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
     const prepared = await prepareTabTip(ctx, {
       ...args,
+      sessionId,
       userId,
       now: Date.now(),
     })
@@ -149,10 +159,12 @@ export const releasePrepare = mutation({
     prepareId: v.union(v.id('tips'), v.id('highlightTips')),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx)
+    const { userId, sessionId } = await requireCaller(ctx)
     const row = await tipRowByRequest(ctx, args.requestId)
     if (!row || row._id !== args.prepareId || row.tipperId !== userId)
       return false
+    if (row.status === 'PREPARED')
+      await requireOriginatingSession(ctx, row._id, sessionId)
     return releaseTabPrepare(ctx, row)
   },
 })
@@ -176,7 +188,7 @@ export const submitTip = mutation({
     shareCode: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx)
+    const { userId, sessionId } = await requireCaller(ctx)
     const now = Date.now()
     const { shareCode, ...tip } = args
     // Before acceptance, so the counts see the source when they first count
@@ -186,7 +198,12 @@ export const submitTip = mutation({
       userId,
       shareCode,
     })
-    const accepted = await submitTabTip(ctx, { ...tip, userId, now })
+    const accepted = await submitTabTip(ctx, {
+      ...tip,
+      sessionId,
+      userId,
+      now,
+    })
     // Settle soon after acceptance when the deployment asks for it
     // (`TAB_SETTLE_AFTER_ACCEPT_MS`); otherwise the cron's due rules apply.
     if (!accepted.alreadyAccepted) await requestSettlement(ctx, now)
@@ -201,7 +218,7 @@ export const submitTip = mutation({
 
 /**
  * Best effort after the wallet's transaction succeeds. A call proves nothing
- * about a payment. Only the regular indexer can apply an event. All callers
+ * about a payment. Only the regular indexer can apply an event. Live callers
  * get the same answer, including when another reader just requested a poll.
  */
 export const refreshAfterWalletConfirmation = mutation({
@@ -209,13 +226,9 @@ export const refreshAfterWalletConfirmation = mutation({
   returns: v.null(),
   handler: async (ctx): Promise<null> => {
     const now = Date.now()
-    const userId = await getAuthUserId(ctx)
-    const raw = await getAuthSessionId(ctx)
-    if (!userId || !raw) return null
-    const sessionId = ctx.db.normalizeId('authSessions', raw)
-    const session = sessionId && (await ctx.db.get(sessionId))
-    if (!session || session.userId !== userId || session.expirationTime <= now)
-      return null
+    const identity = await liveIdentity(ctx)
+    if (!identity) return null
+    const { userId } = identity
 
     const chain = readChainEnv()
     if (!chain.tabContractId || !chain.coreContractId) return null
@@ -547,8 +560,10 @@ async function verifiedAddressOf(
 export const recentTipOutcomes = query({
   args: { articleId: v.optional(v.id('articles')) },
   handler: async (ctx, { articleId }) => {
-    const userId = await getAuthUserId(ctx)
-    return userId ? recentOutcomes(ctx, userId, articleId) : null
+    const caller = await liveIdentity(ctx)
+    return caller
+      ? recentOutcomes(ctx, caller.userId, articleId, caller.sessionId)
+      : null
   },
 })
 

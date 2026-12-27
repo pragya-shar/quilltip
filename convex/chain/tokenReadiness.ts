@@ -4,7 +4,7 @@
  * only; nothing on the tip path reads it yet: today's tips use the single
  * contract's readiness (`chain/tabReadiness`).
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { internalQuery, query, type QueryCtx } from '../_generated/server'
 import { readChainEnv } from '../lib/chain/env'
 import { heldDeploymentTokens, type HeldToken } from '../lib/chain/tokens'

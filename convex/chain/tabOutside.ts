@@ -4,7 +4,7 @@
  * (`convex/lib/chain/tabOutside.ts`). What to do is in
  * docs/operations/chain-runbook.md, "Tab activity not accepted here".
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import type { Doc } from '../_generated/dataModel'
 import {

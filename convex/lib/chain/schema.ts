@@ -203,6 +203,11 @@ export const tabOutsideKindValidator = v.union(
 export type TabOutsideKind = Infer<typeof tabOutsideKindValidator>
 
 export const tabTables = {
+  // Session IDs never enter tip rows returned to a writer or reader.
+  tabPrepareOwners: defineTable({
+    prepareId: v.union(v.id('tips'), v.id('highlightTips')),
+    sessionId: v.id('authSessions'),
+  }).index('by_prepare', ['prepareId']),
   tabAccounts: defineTable({
     network: chainNetworkValidator,
     chainEpoch: v.string(),

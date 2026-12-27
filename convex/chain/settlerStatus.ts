@@ -5,7 +5,7 @@
  * `settler` lease row (`recordSettlerRun`). What to do is in
  * docs/operations/chain-runbook.md, "Settler not running".
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { internalQuery, query, type QueryCtx } from '../_generated/server'
 import {
   SETTLER_STALE_ALERT_MS,

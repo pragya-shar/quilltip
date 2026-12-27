@@ -9,7 +9,7 @@
  * on-chain values next to the expected ones. Flagged rows stay out of public
  * counts and earnings until an operator resolves them.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import { internalMutation, query } from '../_generated/server'

@@ -8,7 +8,7 @@
  * the switch and, after `begin`, the `minter` lease. `end` needs neither: it
  * only releases its own lease.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import {
