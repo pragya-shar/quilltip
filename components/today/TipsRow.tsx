@@ -17,9 +17,9 @@ const warm = () => {
 }
 
 /** The writer's tips they have not seen, by the words the newest one was for
- * (the article's title for a tip on the whole article). A press opens Balance over Today,
- * at the tips they received, where a thanks is said; with a modifier key it
- * is a plain link. */
+ * (the article's title for a tip on the whole article). A press opens Balance
+ * over Today, at the tips they received, where a thanks is said; with a
+ * modifier key it is a plain link. */
 export function TipsRow({ tips }: { tips: TipsSummary }) {
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
