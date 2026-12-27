@@ -8934,7 +8934,8 @@ test.describe('review cases', () => {
             if (width * height > 1) after += 1
           }
           return {
-            sideways: wide.scrollWidth - wide.clientWidth,
+            // Less than none where the scrollbar has room of its own.
+            sideways: Math.max(0, wide.scrollWidth - wide.clientWidth),
             cut: Math.max(
               el.scrollWidth - el.clientWidth,
               el.scrollHeight - el.clientHeight
