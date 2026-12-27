@@ -15,7 +15,7 @@ export const READING_INPUT_SCRIPT = `
   });
 })();`
 
-export function readerMoved(article: HTMLElement | null): boolean {
+function readerMoved(article: HTMLElement | null): boolean {
   const root = article as (HTMLElement & { qtReadingInputPath?: string }) | null
   return root?.qtReadingInputPath === location.pathname
 }
@@ -27,7 +27,9 @@ export function readerMoved(article: HTMLElement | null): boolean {
 export const READ_ON_PX = 64
 
 /** The reader has read on: they touched the page, and it is `READ_ON_PX` or
- * more from its top. A touch, a key or a nudge is not reading on. */
-export function readerReadOn(article: HTMLElement | null): boolean {
-  return window.scrollY >= READ_ON_PX && readerMoved(article)
+ * more from its top, or from where the page was put (`from`). A touch, a key
+ * or a nudge is not reading on. Above its top (iOS stretches it) is its top. */
+export function readerReadOn(article: HTMLElement | null, from = 0): boolean {
+  const moved = Math.abs(Math.max(0, window.scrollY) - from)
+  return moved >= READ_ON_PX && readerMoved(article)
 }
