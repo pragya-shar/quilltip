@@ -2664,6 +2664,31 @@ for (const { name, query, line } of NAMED) {
     expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
   })
 
+  test(`${name}: reloaded before the reader moves, with the text set another way, it is at the line and not at the old scroll`, async ({
+    page,
+  }) => {
+    // The reading font came on one of the two visits only: the text above
+    // the line takes more rows, and the line stands lower in the page.
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem('wider')) return
+      addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style')
+        style.textContent = '#read-body { letter-spacing: 0.12em !important }'
+        document.head.append(style)
+      })
+    })
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const landed = await topOf(page, line)
+    const was = await y(page)
+    await page.evaluate(() => sessionStorage.setItem('wider', '1'))
+    await reload(page)
+    expect((await y(page)) - was).toBeGreaterThan(60)
+    expect(Math.abs((await topOf(page, line)) - landed)).toBeLessThan(4)
+  })
+
   test(`${name}: a reader who went up above the line, or to the title, is there after a reload`, async ({
     page,
   }) => {

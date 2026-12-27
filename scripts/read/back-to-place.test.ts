@@ -13,7 +13,8 @@ const LINE = window.innerHeight / 3
 let y = 0
 
 /** The article, with the page at `from` and the saved sentence `sentenceAt` px
- * into the text. Gives what it was told of where the page came to rest. */
+ * into the text. Gives what it was told of each scroll: whether the page is
+ * at its top, and whether it is at rest. */
 async function open(from: number, sentenceAt: number, held = false) {
   y = from
   const body = document.createElement('div')
@@ -22,7 +23,7 @@ async function open(from: number, sentenceAt: number, held = false) {
   const box = () => ({ top: sentenceAt - y, height: 40 })
   sentence.getBoundingClientRect = () => box() as DOMRect
   const done = vi.fn()
-  const tops: boolean[] = []
+  const told: [top: boolean, still: boolean][] = []
   function View() {
     useReadingPosition(ARTICLE, {
       body: () => body,
@@ -30,14 +31,14 @@ async function open(from: number, sentenceAt: number, held = false) {
       there: () => box().top <= LINE && box().top + box().height > LINE,
       held: () => held,
       onRestored: done,
-      onStop: (top) => tops.push(top),
+      onScrolled: (top, still) => told.push([top, still]),
     })
     return null
   }
   root = createRoot(document.createElement('div'))
   await act(async () => root!.render(createElement(View)))
   if (!held) await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1))
-  return tops
+  return told
 }
 
 beforeEach(() => {
@@ -86,15 +87,21 @@ describe('back at a saved place', () => {
   })
 })
 
-describe('where the page comes to rest', () => {
-  it('is told once it stops: at the top, and below it again', async () => {
-    const tops = await open(900, 0, true)
+describe('where the page is as it scrolls', () => {
+  it('is told with each scroll, and once more when it comes to rest: at the top, or below it', async () => {
+    const scrolled = await open(900, 0, true)
     y = 0
     window.dispatchEvent(new Event('scroll'))
-    expect(tops).toEqual([])
-    await vi.waitFor(() => expect(tops).toEqual([true]))
+    expect(scrolled).toEqual([[true, false]])
+    await vi.waitFor(() => expect(scrolled.at(-1)).toEqual([true, true]))
     y = 300
     window.dispatchEvent(new Event('scroll'))
-    await vi.waitFor(() => expect(tops).toEqual([true, false]))
+    window.dispatchEvent(new Event('scroll'))
+    expect(scrolled.slice(2)).toEqual([
+      [false, false],
+      [false, false],
+    ])
+    await vi.waitFor(() => expect(scrolled.at(-1)).toEqual([false, true]))
+    expect(scrolled).toHaveLength(5)
   })
 })

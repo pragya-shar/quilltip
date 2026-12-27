@@ -54,8 +54,9 @@ type Options = {
    * it then wins over the line or section the address names.
    */
   sameVisit?: () => boolean
-  /** Called as the page comes to rest: at its top, or below it. */
-  onStop?: (top: boolean) => void
+  /** Called with each scroll, and once more (`still`) as the page comes to
+   * rest: at its top, or below it. */
+  onScrolled?: (top: boolean, still: boolean) => void
   /**
    * Whether the reader has read on before this ran: the text can be read,
    * and scrolled, before the view's own code has loaded.
@@ -84,7 +85,7 @@ export function useReadingPosition(
     there,
     held,
     sameVisit,
-    onStop,
+    onScrolled,
     readOn,
   }: Options
 ) {
@@ -126,9 +127,10 @@ export function useReadingPosition(
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
       if (restoring || location.pathname !== path) return
+      onScrolled?.(window.scrollY <= 0, false)
       clearTimeout(stopTimer)
       stopTimer = setTimeout(() => {
-        if (location.pathname === path) onStop?.(window.scrollY <= 0)
+        if (location.pathname === path) onScrolled?.(window.scrollY <= 0, true)
       }, 150)
       if (window.scrollY <= 0) return
       const bounds = body()?.getBoundingClientRect()

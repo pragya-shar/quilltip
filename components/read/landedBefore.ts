@@ -5,6 +5,10 @@ import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
  * the title or into the text. Not there while it is only where it landed. */
 const READER_FIELD = 'qtReader'
 
+/** On the entry's state: the scroll the page last put itself at, for its
+ * line. */
+const PUT_FIELD = 'qtPut'
+
 const field = (name: string): unknown =>
   (history.state as Record<string, unknown> | null)?.[name]
 
@@ -34,6 +38,23 @@ export function markLanded(now = Date.now()) {
   history.replaceState({ ...history.state, [LANDED_FIELD]: now }, '')
 }
 
+/** Notes the scroll the page put itself at: on its line, or clear of the
+ * bar for it. Only on an entry that landed. */
+export function markPut(y = window.scrollY) {
+  if (landedAt() === null || field(PUT_FIELD) === y) return
+  history.replaceState({ ...history.state, [PUT_FIELD]: y }, '')
+}
+
+/** Whether the page is at rest away from where it put itself: a scroll no
+ * input told of (the drag of an overlay scrollbar, find in page). */
+export function movedFromPut(): boolean {
+  const put = field(PUT_FIELD)
+  const end = document.documentElement.scrollHeight - window.innerHeight
+  return (
+    typeof put === 'number' && Math.abs(window.scrollY - Math.min(put, end)) > 2
+  )
+}
+
 /** Notes on this entry where the reader took the page. */
 export function markReader(where: 'top' | 'text') {
   if (!history.state || field(READER_FIELD) === where) return
@@ -61,11 +82,15 @@ export function placeSinceLanding(articleId: string): boolean {
  * Whether the page stays where the reader left it, so nothing lands: they are
  * back on an entry that landed before, and their place or the browser puts
  * them there. At the top, with no place since and no word that they went up
- * there, neither did: the page lands.
+ * there, neither did: the page lands. It lands too where nobody took the page
+ * since it put itself on its line: the browser brings back that scroll, and
+ * the line can stand elsewhere now (the reading font was there on one of the
+ * two visits only).
  */
 export function staysPut(articleId: string): boolean {
-  return (
-    landedAt() !== null &&
-    (placeSinceLanding(articleId) || window.scrollY > 0 || leftAtTop())
-  )
+  if (landedAt() === null) return false
+  if (placeSinceLanding(articleId) || leftAtTop()) return true
+  const untaken =
+    field(PUT_FIELD) !== undefined && field(READER_FIELD) === undefined
+  return window.scrollY > 0 && !untaken
 }

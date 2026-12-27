@@ -56,7 +56,9 @@ import {
   landedAt,
   leftAtTop,
   markLanded,
+  markPut,
   markReader,
+  movedFromPut,
   placeSinceLanding,
   staysPut,
 } from './landedBefore'
@@ -196,6 +198,7 @@ export function keepInView(span: PaintedSpan, now = false) {
   if (!delta) return
   const from = window.scrollY
   const to = from + delta
+  markPut(to)
   if (instant) {
     dropCheck()
     window.scrollTo({ top: to, behavior: 'instant' })
@@ -348,11 +351,13 @@ export function bringBack(
   top: number,
   still: () => boolean
 ) {
-  const place = (mark: Element) =>
+  const place = (mark: Element) => {
     window.scrollBy({
       top: mark.getBoundingClientRect().top - top,
       behavior: 'instant',
     })
+    markPut()
+  }
   const textAbove = (mark: Element) =>
     mark.getBoundingClientRect().top - root.getBoundingClientRect().top
   const mark = root.querySelector(CHOSEN_MARK)
@@ -530,6 +535,7 @@ export function LineEngine({
       }
       window.scrollBy({ top: top - anchorTop(block), behavior: 'instant' })
       markLanded()
+      markPut()
     }
     // Back on an entry that landed before, the reader stays where they were;
     // that goes for Back and Forward inside the page too.
@@ -764,8 +770,9 @@ export function LineEngine({
       leftAtTop() ||
       (landing !== undefined && !placeSinceLanding(article.id)),
     sameVisit: () => placeSinceLanding(article.id),
-    onStop: (top) => {
-      if (readerMoved(body())) markReader(top ? 'top' : 'text')
+    onScrolled: (top, still) => {
+      if (readerMoved(body()) || (still && movedFromPut()))
+        markReader(top ? 'top' : 'text')
     },
     readOn: () => readerReadOn(body()),
   })
@@ -790,12 +797,15 @@ export function LineEngine({
       return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
-    if (!staysPut(article.id) && !readerReadOn(root))
+    const stay = staysPut(article.id) || readerReadOn(root)
+    markLanded()
+    if (!stay) {
       window.scrollBy({
         top: rect.top - window.innerHeight * READING_LINE,
         behavior: 'instant',
       })
-    markLanded()
+      markPut()
+    }
     const at = passagePlacement(range, frame)
     if (at) setTick({ ...at, kind: 'place' })
   }, [keptOnServer, article.id])

@@ -4,7 +4,9 @@ import {
   landedAt,
   leftAtTop,
   markLanded,
+  markPut,
   markReader,
+  movedFromPut,
   placeSinceLanding,
   staysPut,
 } from '@/components/read/landedBefore'
@@ -86,10 +88,55 @@ describe('whether the page stays where the reader left it', () => {
     expect(staysPut(ARTICLE)).toBe(true)
   })
 
+  it('does not where nobody took the page since it put itself on its line', () => {
+    markPut(861)
+    // Nothing on an entry that did not land.
+    expect(history.state).toEqual({ __NA: true })
+    markLanded(100)
+    markPut(861)
+    // The browser's own way back: the same scroll, or near the same text.
+    for (const y of [861, 827, 0]) {
+      at(y)
+      expect(staysPut(ARTICLE)).toBe(false)
+    }
+    markReader('text')
+    at(827)
+    expect(staysPut(ARTICLE)).toBe(true)
+  })
+
   it('does not on a first visit, wherever the page is', () => {
     at(1818)
     place(101)
     expect(staysPut(ARTICLE)).toBe(false)
+  })
+})
+
+describe('a scroll no input told of', () => {
+  const end = (px: number) =>
+    Object.defineProperty(document.documentElement, 'scrollHeight', {
+      value: px + window.innerHeight,
+      configurable: true,
+    })
+
+  it('is one that rests away from where the page put itself', () => {
+    end(3000)
+    at(900)
+    // The page put itself nowhere: not known.
+    expect(movedFromPut()).toBe(false)
+    markLanded(100)
+    expect(movedFromPut()).toBe(false)
+    markPut(899.4)
+    expect(movedFromPut()).toBe(false)
+    at(960)
+    expect(movedFromPut()).toBe(true)
+  })
+
+  it('is not one where a short page stops at its end', () => {
+    end(827)
+    markLanded(100)
+    markPut(861)
+    at(827)
+    expect(movedFromPut()).toBe(false)
   })
 })
 
