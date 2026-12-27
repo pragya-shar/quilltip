@@ -1844,6 +1844,9 @@ test('Keep and Share that do not load are said once, with Try again, and come ba
 }) => {
   test.skip(touch(page), 'Keyboard on the desktop projects')
   await open(page, '&line-acts=fail')
+  // The keys choose a line once the lines' code is there: before it, they
+  // only scroll.
+  await linesLoaded(page)
   await page.locator('#read-body').focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
@@ -2631,13 +2634,13 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
 /** A finger that rests on the page while it loads: a few px, no reading. */
 async function nudge(page: Page) {
   const { width, height } = page.viewportSize()!
+  const at = () => page.evaluate(() => window.scrollY)
+  const from = await at()
   await page.mouse.move(width / 2, height / 2)
   await page.mouse.wheel(0, 6)
-  await expect
-    .poll(() => page.evaluate(() => window.scrollY))
-    .toBeGreaterThan(0)
+  await expect.poll(at).toBeGreaterThan(from)
   await scrollQuiet(page)
-  expect(await page.evaluate(() => window.scrollY)).toBeLessThan(20)
+  expect(await at()).toBeLessThan(from + 20)
 }
 
 /** Opens the article with its lines still loading, and reads one page on. */
@@ -5858,10 +5861,13 @@ test('back from sign-in, the line is chosen again where the reader left it', asy
   expect((await server(page)).requests).toBe(0)
 })
 
-for (const scrolled of [false, true])
-  test(`back from sign-in, a late reading font ${scrolled ? 'does not take back a reader who has scrolled' : 'leaves the line where the reader left it'}`, async ({
-    page,
-  }) => {
+for (const [reader, does] of [
+  ['still', 'leaves the line where the reader left it'],
+  ['nudged', 'brings back the line of a reader who only nudged the page'],
+  ['scrolled', 'does not take back a reader who has scrolled'],
+] as const)
+  test(`back from sign-in, a late reading font ${does}`, async ({ page }) => {
+    const scrolled = reader === 'scrolled'
     test.skip(
       !touch(page),
       'On a wide page this text breaks alike in both fonts'
@@ -5916,6 +5922,7 @@ for (const scrolled of [false, true])
       await scrollQuiet(page)
       expect(await moved()).toBeGreaterThan(200)
     }
+    if (reader === 'nudged') await nudge(page)
     const early = await line()
     // The fonts come, and the text breaks into other lines.
     send()

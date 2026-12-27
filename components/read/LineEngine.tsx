@@ -52,7 +52,7 @@ import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
-import { readerMoved, readerReadOn } from './readingInput'
+import { readerReadOn } from './readingInput'
 import { SHARED_LINE_ATTR } from '@/lib/share/sharedLinePlace'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
@@ -310,7 +310,7 @@ const CHOSEN_MARK = 'mark.qt-mark[data-state="chosen"]'
  * Brings the returning line back to `top`, its place on the screen as the
  * reader left. The reading font can arrive just after that, and the text
  * above then breaks into other lines: the line comes back once more, while
- * it is `still` the chosen line and the reader has not moved.
+ * it is `still` the chosen line and the reader has not read on from there.
  */
 export function bringBack(
   root: HTMLElement,
@@ -328,9 +328,10 @@ export function bringBack(
   const mark = root.querySelector(CHOSEN_MARK)
   if (!mark) return
   place(mark)
+  const put = window.scrollY
   const before = textAbove(mark)
   void document.fonts?.ready.then(() => {
-    if (!root.isConnected || readerMoved(root) || !still()) return
+    if (!root.isConnected || readerReadOn(root, put) || !still()) return
     const now = root.querySelector(CHOSEN_MARK)
     if (!now || Math.abs(textAbove(now) - before) < 1) return
     place(now)
