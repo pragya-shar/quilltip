@@ -494,11 +494,18 @@ async function main() {
       scenario(
         `off, ${who}: no page asks or sends`,
         { allowedBefore },
-        async ({ page, sent, app }) => {
+        async ({ page, sent, app, id }) => {
           for (const url of everyPage) {
             await open(page, app, url)
             assert((await question(page).count()) === 0, `${url} asks`)
             expectQuiet(sent, url)
+            // An earlier choice stays as it was, for when it counts again.
+            if (allowedBefore)
+              assert(
+                (await stored(page, CONSENT_KEY)) === 'granted' &&
+                  (await stored(page, ID_KEY)) === id,
+                `${url} changed the earlier choice`
+              )
             if (!allowedBefore)
               assert((await analyticsKeys(page)).length === 0, `${url} stored`)
           }
@@ -571,7 +578,10 @@ async function main() {
       async ({ page, sent, app }) => {
         await open(page, app, FIXTURE_ARTICLE_PATH)
         await page.getByRole('button', { name: 'No thanks' }).click()
-        for (const [url] of COUNTED) await open(page, app, url)
+        for (const [url] of COUNTED) {
+          await open(page, app, url)
+          assert((await question(page).count()) === 0, `${url} asks again`)
+        }
         await hide(page)
         assert((await stored(page, CONSENT_KEY)) === 'denied', 'not stored')
         assert((await stored(page, ID_KEY)) === null, 'an identifier exists')
@@ -601,6 +611,7 @@ async function main() {
         for (const [url, kind] of COUNTED) {
           const before = sent.length
           const loaded = await open(page, app, url)
+          assert((await question(page).count()) === 0, `${url} asks again`)
           const views = sent
             .slice(before)
             .filter((s) => s.body.event === '$pageview')
