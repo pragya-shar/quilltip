@@ -24,8 +24,16 @@ const receivedVitalsCallbacks: ((metric: {
 
 vi.mock('../../components/analytics/shellAnalytics.css', () => ({}))
 vi.mock('next/navigation', () => ({ usePathname: () => currentPathname }))
+// Who is signed in, and what their own account row says when it is read.
 let session = { isLoading: false, isAuthenticated: false }
-vi.mock('convex/react', () => ({ useConvexAuth: () => session }))
+const readAccount = vi.fn(
+  async (): Promise<{ isTestAccount?: boolean } | null> => ({})
+)
+const convexClient = { query: readAccount }
+vi.mock('convex/react', () => ({
+  useConvex: () => convexClient,
+  useConvexAuth: () => session,
+}))
 vi.mock('next/link', () => import('../../e2e/fixtures/system/link'))
 vi.mock('next/dynamic', () => ({
   default: (load: () => Promise<React.ComponentType>) =>
@@ -162,6 +170,7 @@ function button(name: string): HTMLButtonElement {
 
 beforeEach(() => {
   session = { isLoading: false, isAuthenticated: false }
+  readAccount.mockReset().mockImplementation(async () => ({}))
   currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
   sent.length = 0
   sentRequests.length = 0
@@ -1342,21 +1351,123 @@ test('an automated browser is not asked, and an earlier Allow there counts for n
   expect(sent).toEqual([])
 })
 
-test('a signed-in visitor is not counted', async () => {
+test('a signed-in reader is counted only after the account has answered, with one read', async () => {
+  let answer!: (row: { isTestAccount?: boolean }) => void
+  readAccount.mockImplementation(
+    () => new Promise((resolve) => (answer = resolve))
+  )
   session = { isLoading: false, isAuthenticated: true }
-  window.localStorage.setItem(CONSENT, 'granted')
-  await renderShellConsent()
+  window.localStorage.setItem(TOKEN, 'held')
+  const Shell = await renderShellConsent()
+  expect(readAccount).not.toHaveBeenCalled()
+
+  await act(async () => button('Allow').click())
   await settle()
+  expect(readAccount).toHaveBeenCalledTimes(1)
   expect(sent).toEqual([])
+  expect(reporterMounts).not.toHaveBeenCalled()
   expect(window.localStorage.getItem(ID)).toBeNull()
+
+  await act(async () => answer({}))
+  await settle()
+  expect(sent.map((e) => e.event)).toContain('$pageview')
+
+  currentPathname = '/'
+  window.history.pushState(null, '', '/')
+  await act(async () => root!.render(createElement(Shell)))
+  await settle()
+  expect(readAccount).toHaveBeenCalledTimes(1)
 })
 
-test('while the session is not settled, nobody is counted', async () => {
+test('a test account refuses this browser, also after sign-out', async () => {
+  readAccount.mockImplementation(async () => ({ isTestAccount: true }))
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, 'held')
+  window.localStorage.setItem(CONSENT, 'granted')
+  window.localStorage.setItem(ID, '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80')
+  await renderShellConsent()
+  await settle()
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  expect(sent).toEqual([])
+
+  await unmountMounted()
+  session = { isLoading: false, isAuthenticated: false }
+  window.localStorage.removeItem(TOKEN)
+  await renderShellConsent()
+  await settle()
+  expect(container!.textContent).toBe('')
+  expect(sent).toEqual([])
+
+  // Even an Allow pressed on the privacy page is a refusal, and says so.
+  const { readConsent, writeConsent } =
+    await import('../../lib/analytics/consent')
+  writeConsent('granted')
+  expect(readConsent()).toBe('denied')
+})
+
+test('a failed or missing account answer refuses this page load only', async () => {
+  for (const failure of [
+    async () => {
+      throw new Error('offline')
+    },
+    async () => null,
+  ]) {
+    readAccount.mockReset().mockImplementation(failure)
+    session = { isLoading: false, isAuthenticated: true }
+    window.localStorage.setItem(TOKEN, 'held')
+    window.localStorage.setItem(CONSENT, 'granted')
+    await renderShellConsent()
+    await settle()
+    expect(sent).toEqual([])
+    expect(window.localStorage.getItem(ID)).toBeNull()
+    expect(window.localStorage.getItem(CONSENT)).toBe('granted')
+    await unmountMounted()
+
+    // The next page load asks again.
+    readAccount.mockReset().mockImplementation(async () => ({}))
+    await renderShellConsent()
+    await settle()
+    expect(sent.map((e) => e.event)).toContain('$pageview')
+    await unmountMounted()
+    sent.length = 0
+    window.localStorage.clear()
+  }
+})
+
+test('a slow account answer refuses this page load, and a late test account is still kept out', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  try {
+    const { isReaderAccount, VISITOR_LIMIT_MS } =
+      await import('../../lib/analytics/visitor')
+    const { readConsent } = await import('../../lib/analytics/consent')
+    window.localStorage.setItem(CONSENT, 'granted')
+    let answer!: (row: { isTestAccount: boolean }) => void
+    readAccount.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve))
+    )
+    const client = convexClient as unknown as Parameters<
+      typeof isReaderAccount
+    >[0]
+    const reader = isReaderAccount(client)
+    await vi.advanceTimersByTimeAsync(VISITOR_LIMIT_MS)
+    expect(await reader).toBe(false)
+    expect(readConsent()).toBe('granted')
+    answer({ isTestAccount: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(readConsent()).toBe('denied')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('while the session is not settled, nobody is counted and no account is read', async () => {
   session = { isLoading: true, isAuthenticated: false }
   window.localStorage.setItem(TOKEN, 'held')
   window.localStorage.setItem(CONSENT, 'granted')
   await renderShellConsent()
   await settle()
+  expect(readAccount).not.toHaveBeenCalled()
   expect(sent).toEqual([])
   expect(window.localStorage.getItem(ID)).toBeNull()
 })
@@ -1373,7 +1484,49 @@ test('somebody who signs in here is no longer counted as signed out, before any 
   expect(sent).toHaveLength(before)
 })
 
-test('the privacy page follows a choice made in another tab', async () => {
+test('a page view waits for the session to settle and is then counted once', async () => {
+  session = { isLoading: true, isAuthenticated: false }
+  window.localStorage.setItem(TOKEN, 'held')
+  window.localStorage.setItem(CONSENT, 'granted')
+  const Shell = await renderShellConsent()
+  await settle()
+  expect(sent).toEqual([])
+  session = { isLoading: false, isAuthenticated: true }
+  await act(async () => root!.render(createElement(Shell)))
+  await settle()
+  expect(sent.filter((e) => e.event === '$pageview')).toHaveLength(1)
+})
+
+test('a second mount in the same page load does not read the account again', async () => {
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, 'held')
+  window.localStorage.setItem(CONSENT, 'granted')
+  const Shell = await renderShellConsent()
+  await settle()
+  await act(async () => root!.render(null))
+  await act(async () => root!.render(createElement(Shell)))
+  await settle()
+  expect(readAccount).toHaveBeenCalledTimes(1)
+})
+
+test('a test account is no reader, also when its mark cannot be kept', async () => {
+  vi.resetModules()
+  const { isReaderAccount } = await import('../../lib/analytics/visitor')
+  vi.stubGlobal('localStorage', {
+    getItem: () => null,
+    setItem: () => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    },
+    removeItem: () => {},
+  })
+  readAccount.mockImplementation(async () => ({ isTestAccount: true }))
+  const client = convexClient as unknown as Parameters<
+    typeof isReaderAccount
+  >[0]
+  expect(await isReaderAccount(client)).toBe(false)
+})
+
+test('the privacy page follows a choice made in another tab, and says off for a test browser', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   window.localStorage.setItem(CONSENT, 'granted')
   vi.resetModules()
@@ -1391,4 +1544,7 @@ test('the privacy page follows a choice made in another tab', async () => {
   expect(line()).toBe('Product analytics is off for this browser.')
   await inAnotherTab(CONSENT, 'granted')
   expect(line()).toBe('Product analytics is on for this browser.')
+  const { refuseTestBrowser } = await import('../../lib/analytics/consent')
+  await act(async () => refuseTestBrowser())
+  expect(line()).toBe('Product analytics is off for this browser.')
 })

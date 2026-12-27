@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
-import { useConvexAuth } from 'convex/react'
+import { useConvex, useConvexAuth } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { TextLink } from '@/system/components/TextLink'
@@ -21,6 +21,7 @@ import {
 } from '@/lib/analytics/pageState'
 import { safeAnalyticsPath } from '@/lib/analytics/paths'
 import { setAnalyticsVisitor, track } from '@/lib/analytics/track'
+import { isReaderAccount } from '@/lib/analytics/visitor'
 import './shellAnalytics.css'
 
 // Page-speed reporting loads only after a visitor allows analytics.
@@ -38,7 +39,9 @@ const WebVitalsReporter = dynamic(
  */
 export function ShellAnalyticsConsent() {
   const pathname = usePathname()
+  const convex = useConvex()
   const { isLoading, isAuthenticated } = useConvexAuth()
+  const [readerHere, setReaderHere] = useState(false)
   const [consent, setConsent] = useState<Consent | null | undefined>(undefined)
   const [justChose, setJustChose] = useState<Consent | 'blocked' | null>(null)
   // Remember a storage-blocked choice in memory for this visit only so the
@@ -73,12 +76,24 @@ export function ShellAnalyticsConsent() {
     }
   }, [])
 
-  // Whether a signed-in account is one of our own is not known here, so nobody
-  // signed in is counted.
-  const mayCount = !isLoading && !isAuthenticated
+  // A signed-in account is asked for once, and only after consent; until it
+  // has answered, nobody is counted.
+  const mayCount = !isLoading && (!isAuthenticated || readerHere)
   useEffect(() => {
-    setAnalyticsVisitor(mayCount ? 'signed-out' : 'unknown')
-  }, [mayCount])
+    setAnalyticsVisitor(
+      !mayCount ? 'unknown' : isAuthenticated ? 'reader' : 'signed-out'
+    )
+  }, [mayCount, isAuthenticated])
+  useEffect(() => {
+    if (!isAuthenticated || consent !== 'granted') return
+    let alive = true
+    void isReaderAccount(convex).then((reader) => {
+      if (alive) setReaderHere(reader)
+    })
+    return () => {
+      alive = false
+    }
+  }, [convex, isAuthenticated, consent])
 
   // Clear the one-time confirmation line, re-check not-found state, and record
   // the route against this page load's initial page kind regardless of consent

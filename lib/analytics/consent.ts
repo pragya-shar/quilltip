@@ -7,6 +7,8 @@ export type AnalyticsConsent = 'granted' | 'denied'
 
 const CONSENT_KEY = 'quilltip.analytics-consent'
 const ID_KEY = 'quilltip.analytics-id'
+// Kept only in a browser where one of our own test accounts signed in.
+const TEST_KEY = 'quilltip.analytics-test-browser'
 export const CONSENT_EVENT = 'quilltip:analytics-consent'
 
 /** Do Not Track or Global Privacy Control count as a refusal. */
@@ -30,11 +32,30 @@ export function browserOptsOut(): boolean {
 }
 
 /**
- * Our own checks are not readers: a browser driven by automation counts as a
- * refusal.
+ * Our own checks are not readers: a browser driven by automation, and one
+ * where a test account has signed in, count as a refusal.
  */
 function isOurOwnCheck(): boolean {
-  return typeof navigator !== 'undefined' && navigator.webdriver === true
+  if (typeof navigator === 'undefined') return false
+  if (navigator.webdriver) return true
+  try {
+    return window.localStorage.getItem(TEST_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** A test account is signed in: this browser is refused from now on, also
+ * after sign-out, and its identifier goes. */
+export function refuseTestBrowser() {
+  try {
+    window.localStorage.setItem(TEST_KEY, '1')
+  } catch {
+    // Storage blocked: no choice or identifier can be stored either.
+  }
+  clearAnalyticsId()
+  disableVitalsForPageLoad()
+  window.dispatchEvent(new CustomEvent(CONSENT_EVENT))
 }
 
 /** Removes any stored analytics identifier from this browser. */
@@ -92,7 +113,7 @@ export function writeConsent(value: AnalyticsConsent): boolean {
  */
 export function onConsentChange(listener: () => void): () => void {
   const onStorage = ({ key }: StorageEvent) => {
-    if (key === null || key === CONSENT_KEY) listener()
+    if (key === null || key === CONSENT_KEY || key === TEST_KEY) listener()
   }
   const onVisible = () => {
     if (document.visibilityState === 'visible') listener()

@@ -12,14 +12,15 @@ import { hasAuthToken } from '@/shell/prePaint'
 // - 'unknown': who is here is not known yet; nothing is sent or stored.
 // - 'signed-out': counts while this browser holds no session. Somebody who
 //   signs in is unknown again at once, before any page hears of it.
-export type AnalyticsVisitor = 'unknown' | 'signed-out'
+// - 'reader': signed in, and not one of our test accounts.
+export type AnalyticsVisitor = 'unknown' | 'signed-out' | 'reader'
 let visitor: AnalyticsVisitor = 'unknown'
 export function setAnalyticsVisitor(next: AnalyticsVisitor) {
   visitor = next
 }
 
 function mayCount(): boolean {
-  if (visitor !== 'signed-out') return false
+  if (visitor !== 'signed-out') return visitor === 'reader'
   try {
     return !hasAuthToken(window.localStorage)
   } catch {
