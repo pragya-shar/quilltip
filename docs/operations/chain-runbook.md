@@ -915,6 +915,34 @@ the row by its id, and find the tip or claim that the units are from.
 The token of the deployment's own balance contract is fixed: a change needs a
 new deployment, or a migration that is built for it.
 
+## Money a person added or took out
+
+`moneyMoves` lists a person's own money in and out of their balance for the
+page: one row for each `Deposited` that no grant made, and one for each
+`Withdrawn` above 0. The indexer writes it where it applies the event. No
+balance and no total is read from it.
+
+Events applied before the table existed get their rows once, by hand:
+
+1. Run `chain/backfill:moneyMoves '{"kind":"added"}'`. It is a dry run and
+   answers with counts only. Follow `continueCursor` until `isDone`.
+2. Start again with `"apply":true` on every page.
+3. Do both for `{"kind":"withdrawn"}`.
+4. A last dry run of each kind answers `rows: 0` on every page.
+
+It can run beside the indexer and more than once. `practice` counts deposits
+that were gifts, `notApplied` events the indexer still has to apply (it writes
+their rows itself), `noAccount` events of an address nobody here uses, and
+`noToken` events of a contract without a token setting. `fromLedger` is the
+oldest ledger of the page with such an event. Two things have no row: a ledger
+the indexer missed, and a deposit that a reconciliation found in the balance
+without its event.
+
+`CHAIN_MONEY_MOVE_GRANT_AMOUNT` in the log means that a grant and the deposit
+of its transaction name different amounts. The contract publishes no such
+pair. The deposit keeps its row; compare the transaction with the contract's
+code before anything else.
+
 ## Tab activity not accepted here
 
 `/ops/chain` shows a count above 0 under "Tab activity not accepted here",
