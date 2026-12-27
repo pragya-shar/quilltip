@@ -24,6 +24,7 @@ import {
   noteIncluded,
   runSettlementCycle,
   type ContractCycle,
+  type CycleResult,
   type DueRule,
   type RunState,
   type SettlementLedger,
@@ -203,6 +204,14 @@ export function runDueRule(
 }
 
 /**
+ * Whether a settlement confirmed in this run paid a pair, on any contract. The
+ * status does not tell: a run can confirm the settlement of an earlier run and
+ * leave its own open, and one can confirm with every voucher in it skipped.
+ */
+const paidAnyone = ({ settled, extras = [] }: CycleResult) =>
+  settled > 0 || extras.some((contract) => contract.settled > 0)
+
+/**
  * The fallback run (`settleSchedule.ts`) and the run an acceptance schedules.
  * Does nothing unless settlement is enabled.
  */
@@ -286,9 +295,21 @@ export const settleDue = internalAction({
         args.withdrawalWake !== true &&
         settleAfterAcceptMs() !== null,
     })
-    // The run has ended and released its lease. A full batch that left
-    // pairs due starts the next run at once; a requested run that met
-    // another run asks again after the delay (`nextRun`).
+    // The run has ended and released its lease. A payment it confirmed counts
+    // as arrived once the index has read it: ask the index now rather than at
+    // its next minute, which stays the fallback.
+    if (paidAnyone(result)) {
+      await ctx.scheduler
+        .runAfter(0, internal.chain.indexer.pollEvents, {})
+        .catch((error) =>
+          log('TAB_SETTLER_INDEX_NOT_ASKED', {
+            message: error instanceof Error ? error.message : String(error),
+          })
+        )
+    }
+    // A full batch that left pairs due starts the next run at once; a
+    // requested run that met another run asks again after the delay
+    // (`nextRun`).
     const followUp = args.followUp ?? 0
     const next = nextRun(result, { requested, followUp })
     if (next === 'drain') {

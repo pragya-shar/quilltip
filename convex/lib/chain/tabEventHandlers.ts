@@ -35,6 +35,7 @@ import { readChainEnv } from './env'
 import { fundingAppliedOf } from './fundingApplied'
 import { isHexOfLength } from './ids'
 import type { ChainEventHandler, IndexedEvent } from './indexerStore'
+import { dropGrantedMove, recordMoneyMove } from './moneyMoves'
 import { recordOutsideEvent, settledHere } from './tabOutside'
 import type { DebitBudget } from './tabLedger'
 import {
@@ -359,6 +360,7 @@ const deposited: ChainEventHandler = async (ctx, event) => {
     statusChange(account, event.doc.eventId, 'OPEN', undefined)
   )
   await unblockAccountPairs(ctx, account._id, event.now, event.doc.eventId)
+  await recordMoneyMove(ctx, account, event.doc)
   return 'done'
 }
 
@@ -415,6 +417,7 @@ const withdrawn: ChainEventHandler = async (ctx, event) => {
     { balanceFromGiftEventId: event.doc.eventId }
   )
   await resolveUnpaidPairs(ctx, account._id, event.doc.ledger, event.now)
+  await recordMoneyMove(ctx, account, event.doc)
   return 'done'
 }
 
@@ -864,6 +867,7 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
   if (!account) return 'orphan'
   await markGrantSeen(ctx, account, event.now)
   await setGiftFromEvent(ctx, account, event, giftAfter)
+  await dropGrantedMove(ctx, account, event.doc)
   const key = await tabKey(ctx, account._id, keyId)
   // `KeyRegistered` comes first in the same transaction, so in chain order
   // the row exists. Without it the key cannot be marked: fence the account
@@ -890,6 +894,7 @@ const giftGranted: ChainEventHandler = async (ctx, event) => {
   if (!account) return 'orphan'
   await markGrantSeen(ctx, account, event.now)
   await setGiftFromEvent(ctx, account, event, giftAfter)
+  await dropGrantedMove(ctx, account, event.doc)
   return 'done'
 }
 
