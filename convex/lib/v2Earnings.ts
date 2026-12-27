@@ -32,7 +32,7 @@ import {
   walletNetworkPassphrase,
 } from './walletVerification'
 import type { Doc, Id } from '../_generated/dataModel'
-import type { MutationCtx } from '../_generated/server'
+import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { BPS_DENOMINATOR } from './chain/fees'
 import { creditAuthorEarnings, roundCents } from './authorEarnings'
 import { contractVersionOf } from './tipReads'
@@ -280,6 +280,28 @@ const SYNC_SOURCES: Array<{
   { table: 'highlightTips', paidStatus: 'MISMATCH' },
 ]
 
+/** The v2 paid rows of one source that the sync has not handled yet. */
+const uncredited = (
+  db: QueryCtx['db'],
+  { table, paidStatus }: (typeof SYNC_SOURCES)[number]
+) =>
+  db
+    .query(table)
+    .withIndex('by_version_status_earnings', (q) =>
+      q
+        .eq('contractVersion', 'v2')
+        .eq('status', paidStatus)
+        .eq('earningsAppliedAt', undefined)
+    )
+
+/** Whether the sync has a row to handle. */
+export async function hasV2TipsToCredit(ctx: QueryCtx): Promise<boolean> {
+  for (const source of SYNC_SOURCES) {
+    if (await uncredited(ctx.db, source).first()) return true
+  }
+  return false
+}
+
 /**
  * One bounded pass over v2 paid rows that the sync has not handled yet,
  * through the `by_version_status_earnings` index. Handling a row sets
@@ -295,15 +317,7 @@ export async function syncV2TipEarningsBatch(
   let credited = 0
   let more = false
   for (const source of SYNC_SOURCES) {
-    const rows = await ctx.db
-      .query(source.table)
-      .withIndex('by_version_status_earnings', (q) =>
-        q
-          .eq('contractVersion', 'v2')
-          .eq('status', source.paidStatus)
-          .eq('earningsAppliedAt', undefined)
-      )
-      .take(SYNC_BATCH)
+    const rows = await uncredited(ctx.db, source).take(SYNC_BATCH)
     for (const row of rows) {
       const result = await applyV2TipEarnings(ctx, source.table, row._id, now)
       if (result === 'credited') credited += 1

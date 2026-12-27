@@ -926,9 +926,7 @@ describe('a stored page', () => {
         events: DEPOSITS,
       })
     await expect(page('nobody')).rejects.toThrow(/lease/)
-    await t.mutation(internal.chain.indexer.acquireIndexerLease, {
-      holder: 'me',
-    })
+    await t.mutation(internal.chain.indexer.beginRun, { holder: 'me' })
     expect(await page('me')).toMatchObject({ stored: 1, skipped: 2 })
     expect((await state(t)).accounts).toEqual([
       ['usdc', (XLM + XLM).toString()],
@@ -937,8 +935,8 @@ describe('a stored page', () => {
 
   it('needs a lease that holds for 90 seconds, and then goes to another run', async () => {
     const t = await seeded()
-    const acquire = (holder: string) =>
-      t.mutation(internal.chain.indexer.acquireIndexerLease, { holder })
+    const acquire = async (holder: string) =>
+      (await t.mutation(internal.chain.indexer.beginRun, { holder })).leased
     vi.setSystemTime(T0)
     expect(await acquire('me')).toBe(true)
     vi.setSystemTime(T0 + 89_000)

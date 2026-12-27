@@ -8,6 +8,7 @@
 import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
+import type { AmountAsset } from '@/lib/tokens/exact'
 
 /** Integer US cents (running figures may carry 1/10,000 of a cent). */
 export type Cents = number
@@ -356,8 +357,10 @@ export type ActivityItem = {
    * line, a plain title (`KEPT_TITLE`). */
   kept?: true
   txHash: string | null
-  /** The exact token amounts, for the detail view. */
-  exact: { token: 'XLM' | 'USDC'; gross: string; net: string } | null
+  /** The exact token amounts, for the detail view. A null `token` is an
+   * asset the server does not know: its amount is never shown as another's
+   * (`formatExactAmount`). */
+  exact: { token: AmountAsset; gross: string; net: string } | null
 }
 
 export type ActivityView = {
@@ -402,6 +405,9 @@ export type EarningsView = {
    */
   oldestPendingAt?: number | null
   exact: { token: 'XLM'; available: string; collected: string } | null
+  /** `available` also counts tips in another asset than that of `exact`, so
+   * those dollars are not what `exact.available` is worth. */
+  availableMixed?: boolean
   /**
    * The wallets the writer's articles pay (`convex/earnings.ts`,
    * `walletsOf`): `earlier`, a wallet the writer changed from that some

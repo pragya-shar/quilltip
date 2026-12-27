@@ -171,13 +171,9 @@ export function utcDay(now: number): string {
  */
 export const INDEX_WAIT_MS = 30 * 60_000
 
-/** Open alerts: unexplained grant events, and sent grants never indexed. */
-export async function openAlerts(ctx: QueryCtx, now: number) {
-  const unexplained = await ctx.db
-    .query('practiceUnexplained')
-    .withIndex('by_acknowledged', (q) => q.eq('acknowledgedAt', undefined))
-    .take(20)
-  const unindexed = await ctx.db
+/** Sent grants whose event the indexer has not stored in time. */
+export const unindexedGrants = (ctx: QueryCtx, now: number) =>
+  ctx.db
     .query('practiceGrants')
     .withIndex('by_status_indexed', (q) =>
       q
@@ -187,7 +183,14 @@ export async function openAlerts(ctx: QueryCtx, now: number) {
         .lt('updatedAt', now - INDEX_WAIT_MS)
     )
     .take(20)
-  return { unexplained, unindexed }
+
+/** Open alerts: unexplained grant events, and sent grants never indexed. */
+export async function openAlerts(ctx: QueryCtx, now: number) {
+  const unexplained = await ctx.db
+    .query('practiceUnexplained')
+    .withIndex('by_acknowledged', (q) => q.eq('acknowledgedAt', undefined))
+    .take(20)
+  return { unexplained, unindexed: await unindexedGrants(ctx, now) }
 }
 
 /** Practice calls per user that may reach the network, per hour and per day. */
@@ -1898,15 +1901,21 @@ async function failGrant(
 }
 
 /** Pending grants older than `olderThanMs`, oldest first, from any day. */
+export const readOpenGrants = (
+  ctx: QueryCtx,
+  args: { now: number; olderThanMs: number }
+) =>
+  ctx.db
+    .query('practiceGrants')
+    .withIndex('by_status_updated', (q) =>
+      q.eq('status', 'pending').lt('updatedAt', args.now - args.olderThanMs)
+    )
+    .take(50)
+
 export const openGrants = internalQuery({
   args: { now: v.number(), olderThanMs: v.number() },
   handler: async (ctx, args) => {
-    const rows = await ctx.db
-      .query('practiceGrants')
-      .withIndex('by_status_updated', (q) =>
-        q.eq('status', 'pending').lt('updatedAt', args.now - args.olderThanMs)
-      )
-      .take(50)
+    const rows = await readOpenGrants(ctx, args)
     return rows.map((r) => ({
       grantId: r._id,
       kind: r.kind,

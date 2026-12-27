@@ -448,7 +448,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
                   retry asks for the passkey again, keep that note's room so
                   the button does not move up under a second tap. */}
               {passkeyNote ? (
-                <p className="qt-write-publish__note" role="status">
+                <p
+                  id="write-publish-passkey-note"
+                  className="qt-write-publish__note"
+                  role="status"
+                >
                   {passkeyNote}
                 </p>
               ) : heldNote ? (
@@ -472,6 +476,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
                   unavailable={
                     notReady ??
                     (passkey.limited ? PASSKEY_PUBLISH_WORDS.busy : undefined)
+                  }
+                  aria-describedby={
+                    passkeyNote ? 'write-publish-passkey-note' : undefined
                   }
                   onClick={createWithPasskey}
                 >

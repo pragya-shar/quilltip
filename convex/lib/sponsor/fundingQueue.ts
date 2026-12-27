@@ -10,7 +10,6 @@ type Reason = NonNullable<Row['fundingParked']>
 // the action's limit before allowing another worker to reclaim a crash.
 const MINUTE = 60_000
 export const FUNDING_CHECK = {
-  sweepMinutes: 1,
   firstDelay: 10_000,
   batch: 4,
   reads: 24,

@@ -795,11 +795,34 @@ describe('the automatic collectible', () => {
     expect(await w.jobs()).toHaveLength(1)
   })
 
-  it('runs every minute', () => {
+  it('runs within the minute for a tip, a check, an open envelope or a queued job, and else every half hour', async () => {
     expect(crons.crons['mint eligible collectibles']!.schedule).toEqual({
       type: 'interval',
-      minutes: 1,
+      minutes: 30,
     })
+    const looked = (w: World) =>
+      w.t
+        .mutation(internal.idleLook.look, {})
+        .then((started) => started.includes('mint eligible collectibles'))
+    const w = await world()
+    await w.article()
+    chain(w)
+    // No run yet.
+    expect(await looked(w)).toBe(true)
+    await w.run()
+    expect(await looked(w)).toBe(false)
+    // A settled tip the feeds have not read.
+    await w.receipts(ONE)
+    expect(await looked(w)).toBe(true)
+    await w.run()
+    expect(await looked(w)).toBe(false)
+    // Over the threshold: a run signs and sends, and the next one follows.
+    await w.receipts(THRESHOLD)
+    expect(await looked(w)).toBe(true)
+    await w.run()
+    expect(await looked(w)).toBe(true)
+    vi.stubEnv('NFT_AUTO_MINT_ENABLED', '')
+    expect(await looked(w)).toBe(false)
   })
 })
 

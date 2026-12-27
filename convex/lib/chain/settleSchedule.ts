@@ -12,8 +12,9 @@
  * - A run that paid at least one pair and left pairs due starts the next
  *   run at once (`requestDrain`), up to `MAX_DRAIN_RUNS` more: a chain is
  *   at most 21 runs and 672 vouchers.
- * - The cron (`SETTLE_CRON_MINUTES`) is the fallback: it settles what a
- *   lost run left, by the due rules (`settler.ts`).
+ * - The fallback run settles what a lost run left, by the due rules
+ *   (`settler.ts`). While anything waits (`settlementWaits`) one starts every
+ *   `SETTLE_CRON_MINUTES`; while nothing does, every `SETTLE_IDLE_MINUTES`.
  * - `TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The
  *   value `off` holds settlement: no run follows an acceptance, and the
  *   cron settles only closing tabs and keys near the end of their window
@@ -38,8 +39,14 @@ export const MIN_SETTLE_AFTER_MS = 1_000
 export const MAX_SETTLE_AFTER_MS = 10 * 60 * 1000
 /** The value of `TAB_SETTLE_AFTER_ACCEPT_MS` that holds settlement. */
 export const SETTLE_HOLD = 'off'
-/** Minutes between fallback runs of the settler cron. */
+/** Minutes between fallback runs while anything waits for the settler. */
 export const SETTLE_CRON_MINUTES = 1
+/**
+ * Minutes between fallback runs while nothing waits. Such a run closes parked
+ * pairs whose window ended, reads the settler's balance and records that the
+ * settler still runs.
+ */
+export const SETTLE_IDLE_MINUTES = 10
 /** Follow-up runs when a requested run finds a settlement still open. */
 export const MAX_SETTLE_FOLLOW_UPS = 5
 /**

@@ -49,8 +49,8 @@ batch, tab operations, claim and NFT.
      [section 6.4](#64-server-side-verification-details). The result is
      `CONFIRMED` or `MISMATCH`.
    - Retries back off at 2, 4, 8 … 60 s, up to `maxTime + 10 min`. After that,
-     the `recheckPending` cron takes over. It runs every 2 minutes, for at most
-     the RPC retention window.
+     the `recheckPending` job takes over. It starts within a minute of a due
+     record, for at most the RPC retention window.
 
 **Confirmation rule.** A payment record becomes `CONFIRMED` or `MISMATCH` only
 when at least one of these holds:
@@ -202,12 +202,12 @@ New modules:
 | `convex/lib/chain/lease.ts`            | Single-flight leases on `chainLeases` for the indexer, settler and recheck crons                                                                                                                                                                             |
 | `convex/chain/config.ts`               | `getChainConfig` (public query: network, contract IDs, `minTip`, pause state); `refreshChainConfig` (internal action, hourly cron)                                                                                                                           |
 | `convex/chain/articles.ts`             | `prepareRegistration`, `prepareContentUpdate`, `prepareAuthorProposal`, `prepareAuthorAccept`, `getRegistration` (query)                                                                                                                                     |
-| `convex/chain/submissions.ts`          | `recordSubmitted`, `getSubmissionStatus` (query), internal `verifySubmission`, and the `recheckPending` cron with the expiry rule of [section 6.1](#61-transaction-lifecycle)                                                                                |
+| `convex/chain/submissions.ts`          | `recordSubmitted`, `getSubmissionStatus` (query), internal `verifySubmission`, and the `recheckPending` job with the expiry rule of [section 6.1](#61-transaction-lifecycle)                                                                                 |
 | `convex/chain/indexer.ts`              | Internal `pollEvents` (cron, every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                  |
 | `convex/tipsV2.ts`                     | `prepareDirectTip`, `prepareHighlightTip`, `prepareBatch`, `recordSubmitted`, `getTipStatus`                                                                                                                                                                 |
 | `convex/tabs.ts`                       | `getMyTab`, `prepareOpen`, `prepareDeposit`, `prepareRegisterKey`, `prepareRevokeKey`, `prepareWithdrawStart`, `prepareWithdraw`, `prepareTip`, `submitTip`, `getWriterPending`, `getLatestVouchersForWriter` (countersigned; no page asks for vouchers yet) |
-| `convex/tabSettler.ts` (`"use node"`)  | Internal `settleDue` (scheduled 15 s after an acceptance, and a cron every minute, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                         |
-| `convex/nftAutoMint.ts` (`"use node"`) | Internal `run` (cron, every minute, under the `minter` lease, only when `NFT_AUTO_MINT_ENABLED=true`): the [automatic collectible](#automatic-collectible)                                                                                                   |
+| `convex/tabSettler.ts` (`"use node"`)  | Internal `settleDue` (scheduled 15 s after an acceptance, and started by `idleLook`, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                       |
+| `convex/nftAutoMint.ts` (`"use node"`) | Internal `run` (started by `idleLook`, under the `minter` lease, only when `NFT_AUTO_MINT_ENABLED=true`): the [automatic collectible](#automatic-collectible)                                                                                                |
 | `convex/nftAutoMintStore.ts`           | Its feeds, its sum, the steps of a mint, and `deskStatus` (query, for the article's author only)                                                                                                                                                             |
 | `convex/nftsV2.ts`                     | `getMintEligibility` (live from Core), `prepareMint`, `prepareTransfer`, and the metadata query for `/api/nft/[id]`                                                                                                                                          |
 
@@ -249,10 +249,12 @@ total that it reads itself.
    - The rows of `chainArticles` in a cycle, 200 a run. A registered article
      whose Core total no check has counted yet is checked. That total is right in
      any order of the events, so an article is found however late its tips were
-     stored. A whole cycle takes one minute for every 200 rows.
+     stored. The run of every half hour does this when no tip starts one before,
+     so a whole cycle takes up to 30 minutes for every 200 rows.
 
-   A run also checks the 20 `counting` articles checked longest ago. No tip,
-   settlement or withdrawal path calls the worker.
+   A run also checks the 20 `counting` articles checked longest ago. With no new
+   tip, that takes up to 30 minutes for every 20 such articles: count them before
+   the switch goes on. No tip, settlement or withdrawal path calls the worker.
 
 3. **The sum** stops at the threshold, and at 2,000 receipts or 8 MiB. An
    article that is still short then is held (`sum_bound`). The attested total
@@ -348,8 +350,10 @@ total that it reads itself.
   `canonicalArticleBytes`.
 - **`convex/arweave.ts`.** Uploads `canonicalArticleBytes` as the body. The
   upload time moves to a tag.
-- **`convex/crons.ts`.** Adds `pollEvents` (1 min), `recheckPending` (2 min),
-  `settleDue` (1 min) and `refreshChainConfig` (1 h).
+- **`convex/crons.ts`.** Adds `pollEvents` (1 min), `refreshChainConfig`
+  (1 h) and `idleLook:look` (1 min). The look asks in one transaction which of
+  eight jobs have work, `settleDue` and `recheckPending` among them, and starts
+  those. `settleDue` also runs every 10 minutes on its own, the others every 30.
 
 **Removed after cutover** ([section 8.6](08-testing-and-deployment.md#86-removal-after-cutover)):
 
@@ -417,7 +421,8 @@ no_event` and `needsReview = true`. No retry is offered either.
 ## 6.5 Event indexer
 
 1. **Lease.** `pollEvents` runs every minute and takes the `indexer` lease
-   first, so the cursor never moves backwards.
+   first, so the cursor never moves backwards. The same transaction reads the
+   cursor, and the one that stores the last page gives the lease back.
 2. **Request.** It calls `getEvents` with:
    - `filters: [{type: 'contract', contractIds: [core, tab, nft]}]`
    - `limit: 1000`

@@ -1,0 +1,131 @@
+/**
+ * One look a minute for the timed jobs that mostly find nothing to do.
+ *
+ * Every run of a timed job, and every query and mutation inside it, counts as
+ * a function call, also when nobody uses Quilltip. This look asks each job's
+ * own first question in one mutation and starts the jobs that have work, so
+ * work waits at most a minute and a quiet minute costs one call for all jobs.
+ *
+ * Each job also keeps a slow schedule of its own (convex/crons.ts). It finds
+ * what no first question can see, and if this look ever fails, work is late but
+ * not lost. Each job still checks its own switches, lease and rows: the look
+ * decides only whether to start it.
+ *
+ * A question that throws starts its job, which then fails or not on its own,
+ * and never stops the other questions.
+ */
+import { internal } from './_generated/api'
+import {
+  internalMutation,
+  type MutationCtx,
+  type QueryCtx,
+} from './_generated/server'
+import { recheckCandidates } from './chain/submissions'
+import { settlementWaits } from './lib/chain/settlementStore'
+import { due as fundingDue } from './lib/sponsor/fundingQueue'
+import { hasV2TipsToCredit } from './lib/v2Earnings'
+import { mintIsDue } from './nftAutoMintStore'
+import { readOpenGrants, unindexedGrants } from './practiceStore'
+import { readOpenRows } from './sponsorStore'
+import { sweepIsDue } from './walletTipSweep'
+
+/** How long a sent request may wait before the reconcilers ask for it. */
+const RECONCILE_AFTER_MS = 30_000
+
+type Job = {
+  name: string
+  isDue: (ctx: QueryCtx, now: number) => Promise<boolean>
+  start: (ctx: MutationCtx) => Promise<unknown>
+}
+
+const JOBS: readonly Job[] = [
+  {
+    // Settles what the run of an acceptance left, and carries on with an open
+    // settlement or a withdrawal.
+    name: 'settle due tab vouchers',
+    isDue: settlementWaits,
+    start: (ctx) =>
+      ctx.scheduler.runAfter(0, internal.tabSettler.settleDue, {}),
+  },
+  {
+    // Credits paid direct and batch tips to `authorEarnings`, each once.
+    name: 'sync v2 tip earnings',
+    isDue: (ctx) => hasV2TipsToCredit(ctx),
+    start: (ctx) =>
+      ctx.scheduler.runAfter(0, internal.tipEarnings.syncV2TipEarnings, {}),
+  },
+  {
+    // Finds paid wallet tips, and ends and deletes unsent ones.
+    name: 'sweep wallet tips',
+    isDue: sweepIsDue,
+    start: (ctx) => ctx.scheduler.runAfter(0, internal.walletTipSweep.run, {}),
+  },
+  {
+    // Resolves submissions whose verification window has passed.
+    name: 'recheck pending chain submissions',
+    isDue: async (ctx, now) => (await recheckCandidates(ctx, now)).length > 0,
+    start: (ctx) =>
+      ctx.scheduler.runAfter(0, internal.chain.submissions.recheckPending, {}),
+  },
+  {
+    // Closes sponsored calls from the network's answer, also while the
+    // sponsor is off.
+    name: 'reconcile sponsored calls',
+    isDue: async (ctx, now) => {
+      const open = await readOpenRows(ctx, {
+        now,
+        olderThanMs: RECONCILE_AFTER_MS,
+      })
+      return open.pending.length + open.abandoned.length > 0
+    },
+    start: (ctx) => ctx.scheduler.runAfter(0, internal.sponsor.reconcile, {}),
+  },
+  {
+    // Recovers interrupted funding checks and late answers, also when the
+    // sponsor stops accepting new adds.
+    name: 'recover checked adds',
+    isDue: async (ctx) => (await fundingDue(ctx)).length > 0,
+    start: (ctx) =>
+      ctx.scheduler.runAfter(0, internal.sponsorStore.sweepFunding, {}),
+  },
+  {
+    // Closes practice grants from the network's answer, also while grants are
+    // off, and reports a sent grant that was never indexed.
+    name: 'reconcile practice grants',
+    isDue: async (ctx, now) =>
+      (await readOpenGrants(ctx, { now, olderThanMs: RECONCILE_AFTER_MS }))
+        .length > 0 || (await unindexedGrants(ctx, now)).length > 0,
+    start: (ctx) => ctx.scheduler.runAfter(0, internal.practice.reconcile, {}),
+  },
+  {
+    // Mints the collectible of an article whose settled tips reach the
+    // threshold, on testnet.
+    name: 'mint eligible collectibles',
+    isDue: mintIsDue,
+    start: (ctx) => ctx.scheduler.runAfter(0, internal.nftAutoMint.run, {}),
+  },
+]
+
+/** Cron, every minute. Returns the names of the jobs it started. */
+export const look = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<string[]> => {
+    const now = Date.now()
+    const started: string[] = []
+    for (const job of JOBS) {
+      let isDue = true
+      try {
+        isDue = await job.isDue(ctx, now)
+      } catch (error) {
+        console.warn(
+          `The look for "${job.name}" failed; the job starts`,
+          error instanceof Error ? error.message : String(error)
+        )
+      }
+      if (!isDue) continue
+      await job.start(ctx)
+      started.push(job.name)
+    }
+    return started
+  },
+})

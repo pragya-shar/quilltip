@@ -2889,8 +2889,33 @@ test.describe('publishing', () => {
     await expect(status).toHaveText('Your permanent copy is being stored.')
     await control(`/__permanent-status?id=${article._id}&status=uploaded`)
     await expect(status).toHaveText('Your permanent copy is being stored.')
+    // Quilltip has not read the copy back: the row says what it did, and the
+    // writer can open the copy. Nothing is loaded from Arweave by itself.
+    const asked: string[] = []
+    page.on('request', (r) => {
+      if (new URL(r.url()).hostname.endsWith('arweave.net')) asked.push(r.url())
+    })
+    const link = details.getByRole('link', { name: 'Open the copy on Arweave' })
+    await expect(link).toHaveCount(0)
     await control(`/__permanent-status?id=${article._id}&status=verified`)
-    await expect(status).toHaveText('Your permanent copy is stored.')
+    await expect(status).toHaveText('We sent your permanent copy to Arweave.')
+    await expect(link).toHaveCount(0)
+    const tx = 'aB3_-'.repeat(8) + 'xyz'
+    const copy = (hash: string) =>
+      control(
+        `/__permanent-status?id=${article._id}&status=verified&tx=${tx}&hash=${hash}`
+      )
+    await copy('ab'.repeat(32))
+    await expect(link).toHaveAttribute('href', `https://arweave.net/${tx}`)
+    await expect(link).toHaveAttribute('target', '_blank')
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    await expect(status).toHaveText('We sent your permanent copy to Arweave.')
+    await copy('cd'.repeat(32))
+    await expect(status).toHaveText(
+      'We sent your permanent copy to Arweave. It may differ from your article as it is now.'
+    )
+    await expect(link).toBeVisible()
+    expect(asked).toEqual([])
     await expect(
       details.getByRole('link', { name: 'Read more' })
     ).toHaveAttribute('href', /\/kim\//)
@@ -5382,6 +5407,106 @@ test.describe('a newcomer publishes with one press', () => {
         page.getByRole('button', { name: 'Create an account' })
       ).toHaveCount(0)
     })
+
+  test('when the first passkey challenge fails to load, the sheet says so before any press and retrying keeps the button in place', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.addInitScript(passkeysOffered)
+    await page.addInitScript(() => {
+      const w = window as unknown as { __createCalls?: number }
+      w.__createCalls = 0
+      const no = () => {
+        w.__createCalls = (w.__createCalls ?? 0) + 1
+        return Promise.reject(new DOMException('refused', 'NotAllowedError'))
+      }
+      Object.defineProperty(navigator, 'credentials', {
+        configurable: true,
+        value: { create: no, get: no },
+      })
+    })
+    let requests = 0
+    let releaseRetry!: () => void
+    const retryHeld = new Promise<void>((resolve) => {
+      releaseRetry = resolve
+    })
+    await page.route('**/api/passkey/registration', async (route) => {
+      requests += 1
+      if (requests === 1) {
+        await route.abort('failed')
+        return
+      }
+      if (requests === 2) await retryHeld
+      await route.fulfill({
+        json: {
+          ok: true,
+          begun: {
+            challengeId: `c-${Date.now()}`,
+            expiresAt: Date.now() + 300_000,
+            options: {
+              challenge: 'AAAA',
+              rp: { name: 'Quilltip' },
+              user: { id: 'AAAA', name: 'reader', displayName: 'reader' },
+              pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+            },
+          },
+        },
+      })
+    })
+    await control('/__passkey?registration=1')
+    const sheet = await signedOutSheet(page)
+    const button = sheet.getByRole('button', {
+      name: 'Create a passkey and publish',
+      exact: true,
+    })
+    const note = sheet.getByText(
+      'Passkeys did not load. Tap to try again, or use email instead.'
+    )
+    // Shown before any press, while the button is no longer busy.
+    await expect(note).toBeVisible()
+    await expect(button).not.toHaveAttribute('data-loading')
+    await expect(button).toHaveAttribute(
+      'aria-describedby',
+      /\bwrite-publish-passkey-note\b/
+    )
+    expect(requests).toBe(1)
+
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await settle(page)
+    await button.scrollIntoViewIfNeeded()
+    const beforeBox = await button.boundingBox()
+
+    // Tap once to retry loading: button becomes busy, keeps its exact y
+    // position (room held for the note), and opens no system sheet yet.
+    await button.click()
+    await expect.poll(() => requests).toBe(2)
+    await expect(button).toHaveAttribute('data-loading', 'true')
+    const duringBox = await button.boundingBox()
+    expect(
+      Math.abs((duringBox?.y ?? 0) - (beforeBox?.y ?? 0))
+    ).toBeLessThanOrEqual(1)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __createCalls?: number }).__createCalls
+      )
+    ).toBe(0)
+
+    // Once the retry challenge lands, the note clears, the button is ready,
+    // and the next tap opens the passkey prompt.
+    releaseRetry()
+    await expect(note).toHaveCount(0)
+    await expect(button).not.toHaveAttribute('data-loading')
+    await settle(page)
+    await button.click()
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { __createCalls?: number }).__createCalls
+        )
+      )
+      .toBe(1)
+  })
 
   test('in a browser that cannot make passkeys, the sheet is the email one, also with the switch open', async ({
     page,

@@ -285,6 +285,13 @@ Bun.serve({
       )
         return json({ ok: false }, 400)
       article.arweaveStatus = status
+      const tx = url.searchParams.get('tx')
+      if (tx) {
+        article.arweaveTxId = tx
+        article.arweaveContentHash = url.searchParams.get('hash')
+        article.contentHash = 'ab'.repeat(32)
+        article.contentHashSchema = 'quilltip-article-v1'
+      }
       return json({ ok: true })
     }
     if (url.pathname === '/__state')

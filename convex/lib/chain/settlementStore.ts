@@ -191,6 +191,55 @@ export async function everyOpenSettlement(
   return out
 }
 
+/**
+ * Whether a fallback run has something to do now: an open settlement, a pair in
+ * the queue of any balance contract, a parked pair whose time has come, or a
+ * withdrawal. It asks no due rule, so it says yes to every pair a run would
+ * look at. Parked pairs past their window it does not see: the idle run
+ * (`SETTLE_IDLE_MINUTES`) closes those.
+ */
+export async function settlementWaits(
+  ctx: QueryCtx,
+  now: number
+): Promise<boolean> {
+  if (process.env.SETTLEMENT_ENABLED?.trim() !== 'true') return false
+  const { chainEpoch, tabContractId } = readChainEnv()
+  if (!tabContractId) return false
+  const ready = await ctx.db
+    .query('tabVouchers')
+    .withIndex('by_queue_age', (q) => q.eq('settleQueue', 'ready'))
+    .first()
+  if (ready) return true
+  for (const status of ['PREPARED', 'SUBMITTED'] as const) {
+    const open = await ctx.db
+      .query('tabSettlements')
+      .withIndex('by_status', (q) => q.eq('status', status))
+      .first()
+    if (open) return true
+  }
+  for (const state of ['queued', 'prepared'] as const) {
+    const withdrawal = await ctx.db
+      .query('tabWithdrawals')
+      .withIndex('by_state_updated', (q) => q.eq('state', state))
+      .first()
+    if (withdrawal) return true
+  }
+  for (const id of [tabContractId, ...extraBalanceContracts().contracts]) {
+    const parked = await ctx.db
+      .query('tabVouchers')
+      .withIndex('by_contract_parked_retry', (q) =>
+        q
+          .eq('tabContractId', id)
+          .eq('chainEpoch', chainEpoch)
+          .gt('parked.retryAt', 0)
+          .lte('parked.retryAt', now)
+      )
+      .first()
+    if (parked) return true
+  }
+  return false
+}
+
 /** No ledger is this early: for work that knows no ledger close time. */
 const NO_LEDGER = { closeTime: 0 }
 

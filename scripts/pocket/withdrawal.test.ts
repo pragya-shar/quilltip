@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { fakePayments } from '../../lib/payments/fake'
 import {
   shortenWithdrawalAddress,
+  walletCollect,
   withdrawalAccount,
   withdrawalMoney,
   withdrawalView,
@@ -130,4 +131,24 @@ it('uses the balance figure only for the same exact token amount', () => {
   )
   expect(withdrawalMoney(earnings, '1')).toBeNull()
   expect(withdrawalMoney(earnings, null)).toBeNull()
+})
+
+it('has no dollars for a withdrawal while they also count another asset', () => {
+  const { earnings } = fakePayments('ready')
+  const amount = earnings.exact!.available
+  const mixed = { ...earnings, availableMixed: true }
+  expect(withdrawalMoney(mixed, amount)).toBeNull()
+  expect(withdrawalMoney({ ...earnings, availableMixed: false }, amount)).toBe(
+    earnings.available
+  )
+  // It can still be withdrawn: only the dollars beside it are left out.
+  const offered = (e: typeof earnings) =>
+    walletCollect({
+      latest: { state: 'off' },
+      walletAddress: address,
+      passkey: false,
+      earnings: e,
+    })
+  expect(offered(mixed)).toBe('collect')
+  expect(offered(mixed)).toBe(offered(earnings))
 })

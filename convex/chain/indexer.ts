@@ -27,6 +27,7 @@ import {
   internalQuery,
   query,
   type ActionCtx,
+  type QueryCtx,
 } from '../_generated/server'
 import { readChainEnv, type ChainEnv } from '../lib/chain/env'
 import { acquireLease, releaseLease } from '../lib/chain/lease'
@@ -149,11 +150,17 @@ export function trimEvent(event: RawRpcEvent): RawRpcEvent {
   }
 }
 
-export const acquireIndexerLease = internalMutation({
+/** Starts a run: takes the lease and reads the stored position, in one call. */
+export const beginRun = internalMutation({
   args: { holder: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<
+    { leased: false } | { leased: true; cursor: Doc<'chainCursor'> | null }
+  > => {
     const chain = readChainEnv()
-    return acquireLease(ctx, {
+    const leased = await acquireLease(ctx, {
       name: 'indexer',
       holder: args.holder,
       ttlMs: INDEXER_LEASE_TTL_MS,
@@ -161,6 +168,8 @@ export const acquireIndexerLease = internalMutation({
       network: chain.network,
       chainEpoch: chain.chainEpoch,
     })
+    if (!leased) return { leased: false }
+    return { leased: true, cursor: await mainCursorOf(ctx, chain.network) }
   },
 })
 
@@ -169,6 +178,17 @@ export const releaseIndexerLease = internalMutation({
   handler: async (ctx, args) =>
     releaseLease(ctx, { name: 'indexer', holder: args.holder }),
 })
+
+/** The stored position of `TAB_CONTRACT_ID`, Core and NFT. */
+function mainCursorOf(
+  ctx: QueryCtx,
+  network: ChainEnv['network']
+): Promise<Doc<'chainCursor'> | null> {
+  return ctx.db
+    .query('chainCursor')
+    .withIndex('by_network', (q) => q.eq('network', network))
+    .first()
+}
 
 /**
  * The stored position: of `TAB_CONTRACT_ID`, Core and NFT, or of the named
@@ -182,10 +202,7 @@ export const readCursor = internalQuery({
     if (tabContractId !== undefined && tabContractId !== chain.tabContractId) {
       return contractCursor(ctx, { ...chain, tabContractId })
     }
-    return ctx.db
-      .query('chainCursor')
-      .withIndex('by_network', (q) => q.eq('network', chain.network))
-      .first()
+    return mainCursorOf(ctx, chain.network)
   },
 })
 
@@ -206,7 +223,7 @@ async function holdsLease(
  * cursor; it is saved in the same transaction as those events. Refused
  * unless the caller still holds the indexer lease. `tabContractId` names a
  * contract with its own position: only its events are stored and only that
- * position moves.
+ * position moves. With `release` the run ends here and gives the lease back.
  */
 export const ingestPage = internalMutation({
   args: {
@@ -222,6 +239,7 @@ export const ingestPage = internalMutation({
         oldestLedger: v.number(),
       })
     ),
+    release: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
@@ -249,6 +267,9 @@ export const ingestPage = internalMutation({
       }
       if (own) await saveContractCursor(ctx, { ...update, tabContractId: own })
       else await saveCursor(ctx, update)
+    }
+    if (args.release) {
+      await releaseLease(ctx, { name: 'indexer', holder: args.holder })
     }
     return result
   },
@@ -419,10 +440,17 @@ type PagesRead = {
   lastLedger: number | null
 }
 
+type PagesResult = PagesRead & {
+  /** The last page gave the lease back (`releaseAtEnd`). */
+  released: boolean
+}
+
 /**
  * Reads pages of events of `contractIds` from `resumeCursor`, or from
  * `firstLedger` without one, and stores each with its position. Ends at the
- * latest ledger, at `maxPages`, or when `mayAsk` says no.
+ * latest ledger, at `maxPages`, or when `mayAsk` says no. With `releaseAtEnd`
+ * the page that reaches the latest ledger also gives the lease back, so a
+ * quiet minute ends without a call of its own for that.
  */
 async function readPages(
   ctx: ActionCtx,
@@ -438,14 +466,16 @@ async function readPages(
     pageLimit: number
     maxPages: number
     mayAsk: () => boolean
+    releaseAtEnd?: boolean
   }
-): Promise<PagesRead> {
+): Promise<PagesResult> {
   const { holder, contractIds, firstLedger, pageLimit } = args
   let pageCursor = args.resumeCursor
   let pages = 0
   let stored = 0
   let duplicates = 0
   let lastLedger: number | null = null
+  let released = false
   while (pages < args.maxPages && args.mayAsk()) {
     const params: GetEventsParams = {
       filters: [{ type: 'contract', contractIds }],
@@ -502,6 +532,7 @@ async function readPages(
     if (chunks.length === 0) chunks.push([])
     for (const [index, chunk] of chunks.entries()) {
       const last = index === chunks.length - 1
+      const release = last && finalPage && args.releaseAtEnd === true
       const result = await ctx.runMutation(internal.chain.indexer.ingestPage, {
         holder,
         ...(args.tabContractId ? { tabContractId: args.tabContractId } : {}),
@@ -523,7 +554,9 @@ async function readPages(
               },
             }
           : {}),
+        ...(release ? { release } : {}),
       })
+      released ||= release
       stored += result.stored
       duplicates += result.duplicates
     }
@@ -536,7 +569,7 @@ async function readPages(
     )
       break
   }
-  return { pages, stored, duplicates, lastLedger }
+  return { pages, stored, duplicates, lastLedger, released }
 }
 
 /**
@@ -666,20 +699,18 @@ export const pollEvents = internalAction({
       return { status: 'skipped', reason: 'not_configured' }
     }
     const holder = crypto.randomUUID()
-    if (
-      !(await ctx.runMutation(internal.chain.indexer.acquireIndexerLease, {
-        holder,
-      }))
-    ) {
-      return { status: 'skipped', reason: 'lease_held' }
-    }
+    const begun = await ctx.runMutation(internal.chain.indexer.beginRun, {
+      holder,
+    })
+    if (!begun.leased) return { status: 'skipped', reason: 'lease_held' }
+    const { cursor } = begun
 
     const started = Date.now()
     const rpc = createBackendRpcClient()
     /** Set once the network itself is checked: no reset, and RPC answers. */
     let network: GetHealthResult | null = null
+    let released = false
     try {
-      const cursor = await ctx.runQuery(internal.chain.indexer.readCursor, {})
       const sameEpoch = cursor?.chainEpoch === chain.chainEpoch
       if (sameEpoch && cursor?.status === 'RESET_DETECTED') {
         return { status: 'stopped', reason: 'reset_detected' }
@@ -744,7 +775,9 @@ export const pollEvents = internalAction({
         args.maxPages ?? INDEXER_MAX_PAGES,
         INDEXER_MAX_PAGES
       )
-      const read = await readPages(ctx, rpc, {
+      const { released: ended, ...read } = await readPages(ctx, rpc, {
+        // Listed balance contracts are read after these pages, under the lease.
+        releaseAtEnd: !extraBalanceContracts().listed,
         holder,
         contractIds,
         resumeCursor,
@@ -754,6 +787,7 @@ export const pollEvents = internalAction({
         maxPages,
         mayAsk: () => Date.now() - started < INDEXER_RUN_BUDGET_MS,
       })
+      released = ended
       return { status: 'ok', ...read }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -768,9 +802,11 @@ export const pollEvents = internalAction({
     } finally {
       // After the run's own pages, whatever became of them.
       await afterOwnPages(ctx, rpc, { holder, started, health: network })
-      await ctx.runMutation(internal.chain.indexer.releaseIndexerLease, {
-        holder,
-      })
+      if (!released) {
+        await ctx.runMutation(internal.chain.indexer.releaseIndexerLease, {
+          holder,
+        })
+      }
     }
   },
 })
