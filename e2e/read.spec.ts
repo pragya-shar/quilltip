@@ -2451,6 +2451,35 @@ test('a shared line taller than the screen starts under the header, its first wo
   expect(box.y).toBeLessThan(under + 60)
 })
 
+// At 548 px the line has no room beside the header, and the header leaves.
+for (const height of [600, 568, 548])
+  test(`a shared line with little room, ${height} px high at large text, is whole between the header and the bar`, async ({
+    page,
+  }) => {
+    await textSize(page, 200)
+    await page.setViewportSize({ width: 320, height })
+    await open(page, '&shared=pesos')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const header = page.locator('.qt-pushed__header')
+    if (height === 548) await expect(header).toHaveAttribute('data-hidden', '')
+    const { line, head, bar } = await page.evaluate(() => {
+      const box = (selector: string) =>
+        document.querySelector(selector)?.getBoundingClientRect()
+      const line = box('mark.qt-mark[data-state="chosen"]')!
+      return {
+        line: { top: line.top, bottom: line.bottom },
+        head: box('.qt-pushed__header:not([data-hidden])')?.bottom ?? 0,
+        bar: box('.qt-read__dock')!.top,
+      }
+    })
+    expect(line.top).toBeGreaterThanOrEqual(head)
+    expect(line.bottom).toBeLessThanOrEqual(bar)
+    // The reader's own scroll up brings the header back.
+    await page.keyboard.press('ArrowUp')
+    await expect(header).not.toHaveAttribute('data-hidden')
+  })
+
 test("a shared line's page never moves a reader who scrolled before the line engine came", async ({
   page,
 }) => {

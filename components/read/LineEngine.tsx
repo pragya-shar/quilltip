@@ -62,6 +62,7 @@ import {
 } from './landedBefore'
 import { readerMoved, readerReadOn } from './readingInput'
 import { SHARED_LINE_ATTR } from '@/lib/share/sharedLinePlace'
+import { takeHeaderRoom } from '@/shell/headerRoom'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
 
@@ -104,24 +105,31 @@ const body = () => document.getElementById(READ_BODY_ID)
  */
 function anchorTop(block: Element): number {
   const margin = parseFloat(getComputedStyle(block).scrollMarginTop) || 0
-  const padding =
-    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
-  return margin + padding
+  return margin + scrollPadding()
 }
 
+const scrollPadding = () =>
+  parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+
 /**
- * Where the page's clear room begins: its scroll padding, and never above
- * the foot of the header while that shows. WebKit can keep the padding it
- * worked out for the usual text size when the text is larger, and the header
- * would then cover the first row of a line.
+ * Where a line `tall` px high may begin, over `bottom`: below the page's
+ * scroll padding, and never above the foot of the header while that shows.
+ * (WebKit can keep the padding it worked out for the usual text size when
+ * the text is larger, and the header would cover the line's first row.) A
+ * line with no room there begins close under the header; with none there
+ * either, the header leaves, where that makes the room.
  */
-function clearTop(): number {
-  const padding =
-    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+function clearTop(tall: number, bottom: number): number {
   const header = document.querySelector('.qt-pushed__header:not([data-hidden])')
-  return header
-    ? Math.max(padding, header.getBoundingClientRect().bottom + BESIDE_PX)
-    : padding
+  if (!header) return scrollPadding()
+  const box = header.getBoundingClientRect()
+  const close = box.bottom + BESIDE_PX
+  const top = Math.max(scrollPadding(), close)
+  if (tall <= bottom - top) return top
+  if (tall <= bottom - close) return close
+  return tall <= bottom - close + box.height && takeHeaderRoom()
+    ? scrollPadding()
+    : top
 }
 
 /**
@@ -167,7 +175,7 @@ export function keepInView(span: PaintedSpan, now = false) {
           window.innerHeight
         )
       : window.innerHeight) - BESIDE_PX
-  const top = clearTop()
+  const top = clearTop(rect.height, bottom)
   // A line taller than the room between the header and the bar (a long
   // sentence on a short view) cannot all be seen: its start goes under the
   // header's room, so the reader sees where it begins and reads on.

@@ -7,7 +7,8 @@
  * - A scroll down of more than DOWN_PX hides it (past its own height). The
  *   page's own scroll before any input of the reader's (it opens at a shared
  *   line, or at their place) does not: over a page that opened down in the
- *   text, the header is what says whose it is.
+ *   text, the header is what says whose it is. It leaves all the same when
+ *   a chosen line needs its room (`takeHeaderRoom`): the line goes first.
  * - A scroll up shows it during a gesture of the reader's: from their own
  *   input (a wheel, a touch move, a scrolling key) until that scroll ends,
  *   however late the scroll events arrive on a busy page. A gesture ends
@@ -27,7 +28,7 @@
  *   next scroll, so the press reaches its control.
  */
 
-import { writeHeaderRoom } from './headerRoom'
+import { HEADER_ROOM_NEEDED, writeHeaderRoom } from './headerRoom'
 export const DOWN_PX = 8
 /** With no `scrollend` event: how long the page must stay still after a
  * scroll event for the reader's gesture to end. */
@@ -87,6 +88,13 @@ export function createHeaderOnScroll(y = 0) {
     },
     focus(on: boolean) {
       focused = on
+    },
+    /** A line of the page needs the header's room. Returns whether it has
+     * it now. */
+    giveRoom({ y, height }: Pick<HeaderScroll, 'y' | 'height'>): boolean {
+      if (focused) return false
+      if (y > height) shown = false
+      return !shown
     },
     scroll({ y, max, height }: HeaderScroll): boolean {
       const step = Math.sign(y - seenY)
@@ -370,6 +378,16 @@ export function watchHeader(
       // landed, so the press reaches its control. The next scroll decides.
       if (pressedHeader) return
       onScroll()
+    },
+    { signal: stop.signal }
+  )
+  node.addEventListener(
+    HEADER_ROOM_NEEDED,
+    (event) => {
+      const at = { y: window.scrollY, height: node.offsetHeight }
+      if (!model.giveRoom(at)) return
+      publish(false)
+      event.preventDefault()
     },
     { signal: stop.signal }
   )

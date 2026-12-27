@@ -150,4 +150,20 @@ describe('the pushed header on scroll', () => {
     h.focus(false)
     expect(h.shown()).toBe(false)
   })
+
+  it('gives its room to a line that needs it, down in the text and not while focus is in it', () => {
+    const h = createHeaderOnScroll()
+    expect(h.giveRoom({ y: 40, height: 56 })).toBe(false)
+    expect(h.shown()).toBe(true)
+    h.focus(true)
+    expect(h.giveRoom({ y: 900, height: 56 })).toBe(false)
+    h.focus(false)
+    expect(h.shown()).toBe(true)
+    expect(h.giveRoom({ y: 900, height: 56 })).toBe(true)
+    expect(h.shown()).toBe(false)
+    // The page's own scroll does not bring it back; the reader's does.
+    expect(h.scroll({ ...page, y: 890 })).toBe(false)
+    h.input(-1)
+    expect(h.scroll({ ...page, y: 850 })).toBe(true)
+  })
 })

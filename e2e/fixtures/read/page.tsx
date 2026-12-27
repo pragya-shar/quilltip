@@ -145,7 +145,7 @@ const tipTerms =
 // space in the shared text (as `shares.resolve` normalises it); `stale`:
 // the same offsets with text the body no longer reads; `changed`: the line
 // changed since it was shared; `long`: a sentence that fills a small phone's
-// screen at large text. Offsets are found in the rendered body's
+// screen at large text, and `pesos` one that has just the room there. Offsets are found in the rendered body's
 // text, as the kept line's are (convex-react.ts). The line is drawn in the
 // body and placed before the first paint, as the server page does.
 const sharedKind = query.get('shared')
@@ -157,13 +157,14 @@ if (sharedKind === 'nbsp')
 function sharedLanding(): SharedLanding | undefined {
   const kind = sharedKind
   if (kind === 'changed') return { kind: 'changed', code: 'k7m2p9qa' }
-  if (!['line', 'stale', 'nbsp', 'long'].includes(kind ?? '')) return undefined
+  if (!['line', 'stale', 'nbsp', 'long', 'pesos'].includes(kind ?? ''))
+    return undefined
   const body = document.createElement('div')
   body.innerHTML = window.__READ_BODY__
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
   const text =
-    kind === 'long'
-      ? LINES.long
+    kind === 'long' || kind === 'pesos'
+      ? LINES[kind]
       : kind === 'nbsp'
         ? 'It rarely\u00a0remembers anyone.'
         : 'It rarely remembers anyone.'
