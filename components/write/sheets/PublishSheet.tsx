@@ -143,6 +143,14 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   // Every tag that is published is shown: past the first few, behind a
   // count the writer opens.
   const [allTags, setAllTags] = useState(false)
+  // After a passkey refusal, keep that note's room while a retry asks for
+  // the passkey again so the button below does not move up under a second tap.
+  const passkeyNote =
+    passkey.note ?? (passkey.limited ? PASSKEY_PUBLISH_WORDS.busy : null)
+  const [heldNote, setHeldNote] = useState<string | null>(null)
+  if (passkeyNote !== null && heldNote !== passkeyNote) setHeldNote(passkeyNote)
+  else if (!passkey.busy && passkeyNote === null && heldNote !== null)
+    setHeldNote(null)
   // A second tap never presses what a result put in the first one's place.
   const settle = useSettlingPresses<HTMLDivElement>(
     [
@@ -436,11 +444,19 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             </Button>
           ) : (
             <>
-              {/* After a choice, its note goes above the actions. */}
-              {passkey.note || passkey.limited ? (
+              {/* After a choice, its note goes above the actions; while a
+                  retry asks for the passkey again, keep that note's room so
+                  the button does not move up under a second tap. */}
+              {passkeyNote ? (
                 <p className="qt-write-publish__note" role="status">
-                  {passkey.note ?? PASSKEY_PUBLISH_WORDS.busy}
+                  {passkeyNote}
                 </p>
+              ) : heldNote ? (
+                <p
+                  className="qt-write-publish__note qt-write-details__room"
+                  aria-hidden="true"
+                  data-words={heldNote}
+                />
               ) : null}
               {/* Once the lost answer cannot be sent again, or the press was
                   refused as signed in, no tap here can publish: I have an

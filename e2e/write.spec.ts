@@ -5283,15 +5283,19 @@ test.describe('a newcomer publishes with one press', () => {
     ).toBeVisible()
   })
 
-  for (const gap of [120, 300] as const)
+  for (const gap of [120, 300, 450] as const)
     test(`a double tap (${gap} ms) on Create a passkey and publish after a refusal never presses I have an account`, async ({
       page,
     }, info) => {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.addInitScript(passkeysOffered)
       await page.addInitScript(() => {
-        const no = () =>
-          Promise.reject(new DOMException('refused', 'NotAllowedError'))
+        const w = window as unknown as { __createCalls?: number }
+        w.__createCalls = 0
+        const no = () => {
+          w.__createCalls = (w.__createCalls ?? 0) + 1
+          return Promise.reject(new DOMException('refused', 'NotAllowedError'))
+        }
         Object.defineProperty(navigator, 'credentials', {
           configurable: true,
           value: { create: no, get: no },
@@ -5342,17 +5346,37 @@ test.describe('a newcomer publishes with one press', () => {
       await expect(note).toBeVisible()
       await expect(button).not.toHaveAttribute('data-loading')
       await settle(page)
-      // On the second try the note leaves during the 500 ms press and "I have
-      // an account" moves up under the finger; the guard holds the second tap.
+      // On the second try the note's room stays during the 500 ms press so the
+      // button does not move up and "I have an account" never slides under the
+      // finger, even past the 400 ms settling guard.
       await button.scrollIntoViewIfNeeded()
       const at = await centre(button)
+      const beforeBox = await button.boundingBox()
       await countPresses(page)
       await tapAt(at.x, at.y)
       await page.waitForTimeout(gap)
+      const duringBox = await button.boundingBox()
+      expect(
+        Math.abs((duringBox?.y ?? 0) - (beforeBox?.y ?? 0))
+      ).toBeLessThanOrEqual(1)
+      const hitLabel = await page.evaluate(
+        ([x, y]) =>
+          document
+            .elementFromPoint(x, y)
+            ?.closest('button')
+            ?.textContent?.trim() ?? '',
+        [at.x, at.y] as const
+      )
+      expect(hitLabel).toBe('Create a passkey and publish')
       await tapAt(at.x, at.y)
       await expect(note).toBeVisible()
       await expect(button).not.toHaveAttribute('data-loading')
-      expect(await presses(page)).toBe(1)
+      if (gap < 400) expect(await presses(page)).toBe(1)
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { __createCalls?: number }).__createCalls
+        )
+      ).toBe(2)
       await expect(sheet).toBeVisible()
       await expect(
         page.getByRole('button', { name: 'Create an account' })
@@ -5796,7 +5820,7 @@ test.describe('a passkey writer turns tips on', () => {
     await expect(unused).toHaveCount(0)
   })
 
-  for (const gap of [120, 300] as const)
+  for (const gap of [120, 300, 450] as const)
     test(`a double tap (${gap} ms) on Approve with passkey after a refusal never presses Go to your article`, async ({
       context,
       page,
@@ -5838,17 +5862,35 @@ test.describe('a passkey writer turns tips on', () => {
       await expect(unused).toBeVisible()
       await expect(button).toBeVisible()
       await settle(page)
-      // On the second try the row shortens for 500 ms and "Go to your article"
-      // moves up under the finger; the guard holds the second tap.
+      // On the second try the row keeps its room during the 500 ms press so
+      // "Go to your article" never slides up under the finger, even past the
+      // 400 ms settling guard.
       await button.scrollIntoViewIfNeeded()
       const at = await centre(button)
+      const goButton = sheet.getByRole('button', {
+        name: 'Go to your article',
+        exact: true,
+      })
+      const goBefore = await goButton.boundingBox()
       await countPresses(page)
       await tapAt(at.x, at.y)
       await page.waitForTimeout(gap)
+      const goDuring = await goButton.boundingBox()
+      expect((goDuring?.y ?? 0) - (goBefore?.y ?? 0)).toBeGreaterThanOrEqual(-1)
+      const hitLabel = await page.evaluate(
+        ([x, y]) =>
+          document
+            .elementFromPoint(x, y)
+            ?.closest('button')
+            ?.textContent?.trim() ?? '',
+        [at.x, at.y] as const
+      )
+      expect(hitLabel).toBe('Approve with passkey')
       await tapAt(at.x, at.y)
       await expect(unused).toBeVisible()
       await expect(button).toBeVisible()
-      expect(await presses(page)).toBe(1)
+      if (gap < 400) expect(await presses(page)).toBe(1)
+      expect((await store(page)).runs).toBe(2)
       await expect(page).toHaveURL(/\/write\//)
       await expect(sheet).toBeVisible()
     })

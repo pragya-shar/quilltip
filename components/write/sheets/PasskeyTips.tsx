@@ -124,6 +124,25 @@ export function PasskeyTips({
   })
   // A second tap never presses what the answer put in the first one's place.
   const settle = useSettlingPresses<HTMLDivElement>(tips.state)
+  // While the passkey is asked for again, keep the earlier line's room and
+  // button label so nothing moves up under a second tap.
+  const [lastWords, setLastWords] = useState<string | null>(null)
+  const [heldWords, setHeldWords] = useState<string | null>(null)
+  const [lastLabel, setLastLabel] = useState<string | null>(null)
+  const [heldLabel, setHeldLabel] = useState<string | null>(null)
+  if (tips.state !== 'approving') {
+    if (heldWords !== null) setHeldWords(null)
+    if (heldLabel !== null) setHeldLabel(null)
+    if (view?.words && view.words !== lastWords) setLastWords(view.words)
+    const readyLabel =
+      view?.action?.kind === 'turn-on' && !view.action.waits
+        ? view.action.label
+        : null
+    if (readyLabel !== lastLabel) setLastLabel(readyLabel)
+  } else {
+    if (heldWords === null && lastWords !== null) setHeldWords(lastWords)
+    if (heldLabel === null && lastLabel !== null) setHeldLabel(lastLabel)
+  }
   if (!view || view.words === null) return null
   const foot = passkeyTipsFoot(view)
 
@@ -157,7 +176,16 @@ export function PasskeyTips({
       <div ref={settle} className="qt-write-publish__rows">
         <div className="qt-write-publish__row" aria-live="polite">
           <span className="qt-write-publish__row-title">Tips</span>
-          <span className="qt-write-publish__row-text">{view.words}</span>
+          <span className="qt-write-publish__row-text qt-write-publish__row-room">
+            <span>{view.words}</span>
+            {heldWords ? (
+              <span
+                className="qt-write-details__room"
+                aria-hidden="true"
+                data-words={heldWords}
+              />
+            ) : null}
+          </span>
         </div>
       </div>
       {/* The share, or the offer to turn tips on, with the network it is on. */}
@@ -172,7 +200,10 @@ export function PasskeyTips({
             unavailable={view.action?.kind === 'turn-on' && view.action.waits}
             onClick={press}
           >
-            {view.action?.label ?? 'Turn on tips'}
+            {view.action?.label ??
+              (tips.state === 'approving' && heldLabel
+                ? heldLabel
+                : 'Turn on tips')}
           </Button>
         </div>
       ) : null}
