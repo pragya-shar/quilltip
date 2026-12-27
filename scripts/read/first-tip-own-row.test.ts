@@ -50,18 +50,23 @@ const backend = vi.hoisted(() => ({
   phase: { phase: 'idle' } as Record<string, unknown>,
   sends: [] as unknown[],
 }))
-vi.mock('convex/react', () => ({
-  useMutation: () => vi.fn(),
-  useAction: () => vi.fn(),
-  useConvex: () => ({}),
-  useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
-  useQuery: (ref: never, args: unknown) => {
+vi.mock('convex/react', async () => {
+  const { answeredBy } = await import('../write/query-answers')
+  const useQuery = (ref: never, args: unknown) => {
     if (args === 'skip') return undefined
     const name = getFunctionName(ref)
     if (name === 'users:getCurrentUser') return ME
     return name === 'tabs:recentTipOutcomes' ? backend.recent : undefined
-  },
-}))
+  }
+  return {
+    useMutation: () => vi.fn(),
+    useAction: () => vi.fn(),
+    useConvex: () => ({}),
+    useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
+    useQuery,
+    useQuery_experimental: answeredBy(useQuery),
+  }
+})
 vi.mock('@/hooks/read/payments', async (original) => {
   const { useMemo } = await import('react')
   const money = (cents: number) => ({
