@@ -298,6 +298,17 @@ const textSize = (page: Page, scale: number) =>
 const chosenTick = (page: Page) =>
   page.locator('.qt-read__tick[data-kind="chosen"]')
 
+/**
+ * Waits until the lines have loaded on this browser's first visit: only then
+ * does the page save a place. A scroll made by the test itself before that
+ * is no reader's, and is not saved.
+ */
+async function linesLoaded(page: Page) {
+  await expect
+    .poll(() => page.evaluate(() => document.cookie))
+    .toContain('qt_opened=')
+}
+
 /** Waits until the scroll and the saved place both hold. */
 async function placeHeld(page: Page) {
   await settled(page)
@@ -2587,6 +2598,7 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
   page,
 }) => {
   await open(page)
+  await linesLoaded(page)
   // The middle of the article: a place is kept between 3% and 95% read.
   await pointAt(page, 'Ten to the school')
   await placeHeld(page)
@@ -2616,6 +2628,99 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
+/** A finger that rests on the page while it loads: a few px, no reading. */
+async function nudge(page: Page) {
+  const { width, height } = page.viewportSize()!
+  await page.mouse.move(width / 2, height / 2)
+  await page.mouse.wheel(0, 6)
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(0)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBeLessThan(20)
+}
+
+/** Opens the article with its lines still loading, and reads one page on. */
+async function readOnBeforeLines(page: Page, query = '') {
+  await open(page, `&hold-lines${query}`)
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await page.keyboard.press('PageDown')
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(0)
+  await scrollQuiet(page)
+  return page.evaluate(() => window.scrollY)
+}
+/** When the place was saved, and how much was read; null with no place. */
+const savedPlace = (page: Page) =>
+  page.evaluate(() => {
+    const [place] = JSON.parse(
+      localStorage.getItem('quilltip:reading-position:v2') ?? '[]'
+    ) as { updatedAt: number; percent: number }[]
+    return place ? { when: place.updatedAt, read: place.percent } : null
+  })
+
+test('a reader who scrolls before the lines load, and no more, comes back to that place', async ({
+  page,
+}) => {
+  const left = await readOnBeforeLines(page)
+  expect(await savedPlace(page)).toBeNull()
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await expect.poll(() => savedPlace(page)).not.toBeNull()
+  expect(await page.evaluate(() => window.scrollY)).toBe(left)
+  await open(page)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
+  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+})
+
+test('a returning reader who scrolls before the lines load stays where they are, and keeps the old place until they scroll again', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  await pointAt(page, 'Read about the ledger tradition')
+  await placeHeld(page)
+  const old = (await savedPlace(page))!
+  await page.context().clearCookies()
+  const now = await readOnBeforeLines(page)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBe(now)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(0)
+  expect(await savedPlace(page)).toEqual(old)
+  // Reading on from here is the new place.
+  await page.keyboard.press('ArrowDown')
+  await expect
+    .poll(async () => (await savedPlace(page))!.when)
+    .toBeGreaterThan(old.when)
+  expect((await savedPlace(page))!.read).toBeLessThan(old.read)
+})
+
+test('a returning reader who only nudges the page before the lines load still goes to their place', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  await pointAt(page, 'Read about the ledger tradition')
+  await placeHeld(page)
+  const old = (await savedPlace(page))!
+  await open(page, '&hold-lines')
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  await nudge(page)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
+  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  await placeHeld(page)
+  expect(Math.abs((await savedPlace(page))!.read - old.read)).toBeLessThan(0.1)
+})
+
 test('an external link opens in place, and Back returns to the same passage', async ({
   page,
 }) => {
@@ -2639,6 +2744,7 @@ test('an external link opens in place, and Back returns to the same passage', as
   expect(await link.getAttribute('rel')).toBe(
     'noopener noreferrer nofollow ugc'
   )
+  await linesLoaded(page)
   // Midway down: the link's paragraph, as a reader reaches it.
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
@@ -2684,6 +2790,7 @@ test('a page shown again from the back-forward cache keeps the reader where they
   page,
 }) => {
   await open(page)
+  await linesLoaded(page)
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const place = () =>
@@ -3572,6 +3679,52 @@ test('kept lines come back on open, and ?highlight= lands on one with nothing ch
     'true'
   )
 })
+
+test('?highlight= marks the kept line, and leaves a reader who already read on where they are', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  await pointAt(page, 'Read about the ledger tradition')
+  await placeHeld(page)
+  const old = await savedPlace(page)
+  const now = await readOnBeforeLines(page, '&kept=1&highlight=hk1')
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await expect(page.locator('mark.qt-mark[data-state="kept"]')).toHaveText(
+    LINES.quote
+  )
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBe(now)
+  // Their older place in the article is kept too.
+  expect(await savedPlace(page)).toEqual(old)
+})
+
+for (const only of ['touched', 'nudged'])
+  test(`?highlight= still lands on the kept line for a reader who only ${only} the page`, async ({
+    page,
+  }) => {
+    await open(page, '&hold-lines&kept=1&highlight=hk1')
+    await page.waitForFunction(
+      () => typeof window.mountReadFixtureLines === 'function'
+    )
+    // A tap that scrolls nothing, on the headline, and a key alone.
+    const title = page.getByRole('heading', { level: 1, name: TITLE })
+    await press(page, title)
+    await page.keyboard.press('Shift')
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    if (only === 'nudged') await nudge(page)
+    await page.evaluate(() => window.mountReadFixtureLines!())
+    const kept = page.locator('mark.qt-mark[data-state="kept"]')
+    await expect(kept).toHaveText(LINES.quote)
+    await expect
+      .poll(() => page.evaluate(() => window.scrollY))
+      .toBeGreaterThan(100)
+    await scrollQuiet(page)
+    const top = await kept.evaluate((el) => el.getBoundingClientRect().top)
+    expect(top).toBeGreaterThan(0)
+    expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+  })
 
 test('a kept row whose words have changed is not drawn, and Keep is not shown as pressed', async ({
   page,
@@ -5823,6 +5976,43 @@ test('back from sign-in, a reader who scrolled before the lines arrived stays wh
     Math.abs((await page.evaluate(() => window.scrollY)) - after)
   ).toBeLessThanOrEqual(2)
 })
+
+for (const only of ['touched', 'nudged'])
+  test(`back from sign-in, a reader who only ${only} the page before the lines arrived is brought back to their line`, async ({
+    page,
+  }) => {
+    await open(page, '&pay=signed-out&offer=high')
+    await tapLine(page, 'person next to')
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('link', { name: 'Tip this line $1', exact: true })
+    )
+    await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+    await signedIn(page)
+    await page.goto(
+      `${ARTICLE_PATH}?run=${run}&auth=delay-1500&hold-return-lines`
+    )
+    const title = page.getByRole('heading', { level: 1, name: TITLE })
+    await expect(title).toBeVisible()
+    await page.waitForFunction(
+      () => typeof window.mountReadFixtureLines === 'function'
+    )
+    // A tap that scrolls nothing.
+    await press(page, title)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    if (only === 'nudged') await nudge(page)
+    await page.evaluate(() => window.mountReadFixtureLines!())
+    const chosen = page.locator('mark.qt-mark[data-state="chosen"]')
+    await expect(chosen).toHaveText(LINES.gate, { timeout: 5000 })
+    await scrollQuiet(page)
+    // In view, clear of the bar at the foot.
+    const line = (await chosen.boundingBox())!
+    const bar = (await page.locator('.qt-read__dock').boundingBox())!
+    expect(line.y).toBeGreaterThan(0)
+    expect(line.y + line.height).toBeLessThan(bar.y)
+  })
 
 test('tips paused: one quiet line in the bar, nothing to press', async ({
   page,

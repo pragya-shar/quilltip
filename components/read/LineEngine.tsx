@@ -52,7 +52,7 @@ import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
-import { readerMoved } from './readingInput'
+import { readerMoved, readerReadOn } from './readingInput'
 import { SHARED_LINE_ATTR } from '@/lib/share/sharedLinePlace'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
@@ -593,7 +593,7 @@ export function LineEngine({
       // The engine's own mark is drawn: the server's goes, unseen.
       adoptSharedLine(root)
       const mark = root.querySelector(CHOSEN_MARK)
-      if (mark && !readerMoved(root)) {
+      if (mark && !readerReadOn(root)) {
         if (saved.top !== null) {
           placedOnReturn = true
           bringBack(
@@ -713,10 +713,12 @@ export function LineEngine({
     sentence: savedSentence,
     // Back from sign-in or a set-up, the line comes back; the place does not.
     held: () => landing !== undefined || intentWaitsFor(location.pathname),
+    readOn: () => readerReadOn(body()),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
-  // with a quiet tick and nothing chosen.
+  // with a quiet tick and nothing chosen. A reader who already read on
+  // stays where they are; the tick still marks the line.
   const aimed = useRef(false)
   useEffect(() => {
     if (aimed.current || !keptOnServer) return
@@ -733,10 +735,11 @@ export function LineEngine({
       return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
-    window.scrollBy({
-      top: rect.top - window.innerHeight * READING_LINE,
-      behavior: 'instant',
-    })
+    if (!readerReadOn(root))
+      window.scrollBy({
+        top: rect.top - window.innerHeight * READING_LINE,
+        behavior: 'instant',
+      })
     const at = passagePlacement(range, frame)
     if (at) setTick({ ...at, kind: 'place' })
   }, [keptOnServer])
