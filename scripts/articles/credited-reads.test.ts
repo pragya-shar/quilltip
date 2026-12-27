@@ -28,7 +28,7 @@ const library: ArticleCredit = {
   author: 'Joseph Conrad',
   work: 'Landfalls and Departures',
   book: 'The Mirror of the Sea',
-  year: 1906,
+  year: 1905,
   shortened: true,
   sourceName: 'Wikisource',
   sourceUrl: 'https://en.wikisource.org/wiki/The_Mirror_of_the_Sea/Chapter_I',

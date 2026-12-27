@@ -55,7 +55,7 @@ const library: ArticleCredit = {
   author: 'Joseph Conrad',
   work: 'Landfalls and Departures',
   book: 'The Mirror of the Sea',
-  year: 1906,
+  year: 1905,
   shortened: true,
   sourceName: 'Wikisource',
   sourceUrl: 'https://en.wikisource.org/wiki/The_Mirror_of_the_Sea/Chapter_I',
@@ -102,7 +102,7 @@ describe('the page of a text in the public domain', () => {
     expect(words(html).match(/Joseph Conrad/g)).toHaveLength(2)
   })
   it('says when it was written, whose list it is in, and what a tip does', () => {
-    expect(words(html)).toContain('1906 · Quilltip Library · 8 min read')
+    expect(words(html)).toContain('1905 · Quilltip Library · 8 min read')
     expect(words(html)).toContain(
       'This text is in the public domain. Tips go to Quilltip, not to the author. Shortened by Quilltip. Source: Wikisource'
     )
