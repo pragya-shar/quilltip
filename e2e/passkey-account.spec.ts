@@ -388,14 +388,21 @@ test.describe('passkey account', () => {
         }
         const create = () => refuse()
         const existing = navigator.credentials
-        if (existing) {
+        const proto = existing ? Object.getPrototypeOf(existing) : null
+        // Patch CredentialsContainer.prototype rather than the wrapper
+        // instance: on macOS WebKit, JSC GC can collect an unreferenced
+        // navigator.credentials wrapper during page load and allocate a fresh
+        // wrapper that falls back to the native prototype methods.
+        if (proto && proto !== Object.prototype) {
           try {
-            Object.defineProperty(existing, 'get', {
+            Object.defineProperty(proto, 'get', {
               configurable: true,
+              writable: true,
               value: get,
             })
-            Object.defineProperty(existing, 'create', {
+            Object.defineProperty(proto, 'create', {
               configurable: true,
+              writable: true,
               value: create,
             })
             return
