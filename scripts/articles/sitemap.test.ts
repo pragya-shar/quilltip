@@ -58,6 +58,8 @@ test('sitemap falls back to static public pages without data', () => {
   expect(urls).toContain('https://www.quilltip.me')
   // /articles redirects to Today: a redirect is never listed.
   expect(urls).not.toContain('https://www.quilltip.me/articles')
+  // The older practice page stays open by its links, but is not listed.
+  expect(urls).not.toContain('https://www.quilltip.me/wallet/practice')
 })
 
 test('sitemap URLs are absolute and encoded', () => {
