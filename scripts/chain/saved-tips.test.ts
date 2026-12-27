@@ -1041,6 +1041,55 @@ describe('saving and signing', () => {
     expect((await offerFor(w)).mode).toBe('save')
   })
 
+  it('on a text Quilltip put up itself, Quilltip is who is paid, to the end', async () => {
+    const { w, r } = await highWorld()
+    const other = await newcomer(w)
+    await w.t.run((ctx) =>
+      ctx.db.insert('articleCredits', {
+        kind: 'library',
+        author: 'Joseph Conrad',
+        work: 'Landfalls and Departures',
+        book: 'The Mirror of the Sea',
+        year: 1906,
+        shortened: true,
+        sourceName: 'Wikisource',
+        sourceUrl: 'https://en.wikisource.org/wiki/The_Mirror_of_the_Sea',
+        articleId: w.articleId,
+      })
+    )
+    const credited = await saved(w, r)
+    const ordinary = await saved(w, other, { articleId: w.otherArticleId })
+    // The money goes where it went: only the name is another.
+    expect([credited.writer, ordinary.writer]).toEqual([WRITER, WRITER])
+    const told = async () => [await mine(w, r), await mine(w, other)]
+    expect(await told()).toMatchObject([
+      { state: 'saved', writer: 'Quilltip' },
+      { state: 'saved', writer: 'A Writer' },
+    ])
+    expect((await rowOf(w, credited.requestId)).writerName).toBe('Quilltip')
+    expect((await rowOf(w, ordinary.requestId)).writerName).toBe('A Writer')
+
+    await feesLow(w)
+    for (let i = 0; i < 2; i++) {
+      await pass(w)
+      vi.advanceTimersByTime(10 * MINUTE)
+      await checks(w)
+    }
+    expect(await told()).toMatchObject([
+      { state: 'sent', writer: 'Quilltip' },
+      { state: 'sent', writer: 'A Writer' },
+    ])
+    // With the article gone, the same: from the credit, and from the row.
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(w.articleId, { published: false })
+      await ctx.db.patch(w.otherArticleId, { published: false })
+    })
+    expect(await told()).toMatchObject([
+      { path: null, writer: 'Quilltip' },
+      { path: null, writer: 'A Writer' },
+    ])
+  })
+
   it('the same press again is the same tip: a lost answer never makes a second', async () => {
     const { w, r } = await highWorld()
     const requestId = nextPress()
