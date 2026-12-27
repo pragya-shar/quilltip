@@ -213,7 +213,10 @@ async function main() {
         ANALYTICS_POSTHOG_KEY: 'phc_fixture_local_only',
       },
     })
-    browser = await chromium.launch()
+    // A browser that says it is automated counts as a refusal, so say nothing.
+    browser = await chromium.launch({
+      args: ['--disable-blink-features=AutomationControlled'],
+    })
 
     // 1. Word and button-box fit at 320, 375, and 390 px, 200% text, usual and wide font.
     for (const width of [320, 375, 390] as const) {
