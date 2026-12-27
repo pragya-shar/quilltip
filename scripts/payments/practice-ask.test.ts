@@ -2,7 +2,8 @@
 /**
  * The live ask for practice money again (hooks/payments/usePracticeAsk.ts):
  * it always sends the offer that was pressed, reports the server's code or
- * no answer, and is another function for another sign-in.
+ * no answer, asks once more when the connection ended under the ask, and is
+ * another function for another sign-in.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -97,6 +98,108 @@ describe('the ask', () => {
     await vi.advanceTimersByTimeAsync(PRACTICE_ASK_LIMIT_MS)
     expect(await slow).toEqual({ ok: false, code: null })
     expect(calls).toHaveLength(2)
+  })
+})
+
+describe('an ask whose connection ended', () => {
+  /** As Convex's client says it (scripts/auth/heard-socket.test.ts). */
+  const lost = () =>
+    Promise.reject(
+      new Error(
+        '[CONVEX A(practice:grantDaily)] Connection lost while action was in flight\n  Called by client'
+      )
+    )
+  const refused = (code: string) => () =>
+    Promise.reject(new ConvexError({ code, message: 'No.' }))
+  const press = async (second: () => Promise<unknown>) => {
+    const replies = [lost, second]
+    reply = () => replies.shift()!()
+    const answer = await ask!({ refillFor: 'one' })
+    expect(calls).toEqual(
+      Array(2).fill({
+        name: 'practice:grantDaily',
+        args: { refillFor: 'one' },
+      })
+    )
+    return answer
+  }
+
+  it('is made once more, for the same offer', async () => {
+    expect(await press(() => Promise.resolve({ ready: true }))).toEqual({
+      ok: true,
+      ready: true,
+    })
+  })
+
+  it('is made once more, not again and again', async () => {
+    expect(await press(lost)).toEqual({ ok: false, code: null })
+  })
+
+  it.each(['PRACTICE_PENDING', 'PRACTICE_INDEX_WAITING', 'PRACTICE_BUSY'])(
+    "then reports the server's own answer, %s",
+    async (code) => {
+      expect(await press(refused(code))).toEqual({ ok: false, code })
+    }
+  )
+
+  it('given, but not yet in the index', async () => {
+    expect(await press(() => Promise.resolve({ ready: false }))).toEqual({
+      ok: true,
+      ready: false,
+    })
+  })
+
+  it('never after an answer of the server, whatever its words', async () => {
+    reply = () =>
+      Promise.reject(
+        new ConvexError({
+          code: 'PRACTICE_BUSY',
+          message: 'Connection lost while action was in flight',
+        })
+      )
+    expect(await ask!({ refillFor: 'one' })).toEqual({
+      ok: false,
+      code: 'PRACTICE_BUSY',
+    })
+    expect(calls).toHaveLength(1)
+  })
+
+  it('never says that nothing was added when the first ask may have been given', async () => {
+    expect(await press(refused('PRACTICE_REFILL_CHANGED'))).toEqual({
+      ok: false,
+      code: null,
+    })
+  })
+
+  it('is not made once more after its limit: the press was answered', async () => {
+    vi.useFakeTimers()
+    let end = (_: unknown) => {}
+    reply = () => new Promise((_, no) => (end = no))
+    const asked = ask!({ refillFor: 'one' })
+    await vi.advanceTimersByTimeAsync(PRACTICE_ASK_LIMIT_MS)
+    expect(await asked).toEqual({ ok: false, code: null })
+    await lost().catch(end)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('has one limit for both', async () => {
+    vi.useFakeTimers()
+    const replies = [
+      () =>
+        new Promise((_, end) =>
+          setTimeout(() => lost().catch(end), PRACTICE_ASK_LIMIT_MS - 1000)
+        ),
+      () => new Promise(() => {}),
+    ]
+    reply = () => replies.shift()!()
+    let answer: unknown
+    void ask!({ refillFor: 'one' }).then((given) => (answer = given))
+    await vi.advanceTimersByTimeAsync(PRACTICE_ASK_LIMIT_MS - 1)
+    expect(answer).toBeUndefined()
+    expect(calls).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(answer).toEqual({ ok: false, code: null })
   })
 })
 
