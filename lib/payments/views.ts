@@ -612,8 +612,6 @@ const movesOf = (e: NonNullable<EarningsRead>): MoneyMoves | null =>
 export function earningsViewOf(input: {
   signedIn: boolean
   earnings: EarningsRead | undefined
-  /** The newest page of the writer's list, for the lag notice. */
-  entries: ActivityEntry[]
   now: number
   asOf?: number | null
 }): EarningsView {

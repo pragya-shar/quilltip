@@ -9,6 +9,7 @@ import { countsTables } from './schema/counts'
 import { firstTipTables } from './schema/firstTips'
 import { savedTipTables } from './schema/savedTips'
 import { loopTables } from './schema/loop'
+import { moneyMovesTables } from './schema/moneyMoves'
 import { nftAutoMintTables } from './schema/nftAutoMints'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
@@ -936,6 +937,7 @@ export default defineSchema({
   ...confirmationTables,
   ...countsTables,
   ...loopTables,
+  ...moneyMovesTables,
   ...sponsorTables,
   ...practiceTables,
   ...firstTipTables,

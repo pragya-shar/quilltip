@@ -454,7 +454,6 @@ describe('a claim', () => {
       const view = earningsViewOf({
         signedIn: true,
         earnings: await w.mine(),
-        entries: [],
         now: Date.now(),
       })
       const xlm = (await w.net('xlm')).toString()
