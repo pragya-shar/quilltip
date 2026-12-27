@@ -47,7 +47,6 @@ let heldAt = 0
 let until = 0
 /** The end of a hold on keyboard and assistive clicks (rule 6). */
 let keysUntil = 0
-let installed = false
 const openedAt = new WeakMap<Element, number>()
 // The last pointer down and the last Enter or Space down, in the order they
 // happened (`step`, a counter: two events can share a time).
@@ -58,6 +57,8 @@ let pointerDown: {
   step: number
 } | null = null
 let keyDown: { target: EventTarget | null; step: number } | null = null
+/** When the last pointer went up. */
+let pointerUpAt: number | null = null
 
 const related = (a: EventTarget | null, b: EventTarget | null) =>
   a instanceof Node &&
@@ -72,21 +73,38 @@ function now() {
 }
 
 /**
- * The longest a press can have waited for a busy page. A time further back
- * is not the press's own: the clock of the events has drifted from the
- * page's (Safari on a Mac, on a page that stays open), and every press after
- * a modal closed would do nothing for as long as the two are apart.
+ * The longest a press counts as one that waited for a busy page. The figure is
+ * a choice, not a measured one. A time further back is not taken for the
+ * press's own, and the press counts from now, as one with no time does: with
+ * an event clock that ran behind the page's, every press after a modal closed
+ * would do nothing for as long as the two were apart. A shorter wait would
+ * only judge more real presses from now, too late for the hold they were made
+ * in.
  */
 const LONGEST_WAIT_MS = 5000
 
 /**
  * When a press was made, on the page's clock (`performance.now()`): the
- * event's own time, or now where that is no time a press can have.
+ * event's own time, or now where that is no time a press can have. Safari on
+ * an iPhone gives a click the time the page handled it, so a pointer's click
+ * is no later than the last pointer up, wherever that was: a finger beside a
+ * button presses it too.
  */
-export function pressedAt(event: { timeStamp: number }): number {
+export function pressedAt(
+  event: { timeStamp: number } & Partial<
+    Pick<PointerEvent, 'type' | 'target' | 'detail' | 'pointerType'>
+  >
+): number {
   const at = now()
-  const made = event.timeStamp
-  return made > 0 && made < at && at - made <= LONGEST_WAIT_MS ? made : at
+  const possible = (made: number) =>
+    made > 0 && made < at && at - made <= LONGEST_WAIT_MS ? made : at
+  const made = possible(event.timeStamp)
+  const { type, target = null, detail = 0, pointerType } = event
+  return type === 'click' &&
+    pointerUpAt !== null &&
+    isPointerClick({ target, detail, pointerType }, at)
+    ? Math.min(made, possible(pointerUpAt))
+    : made
 }
 
 /** Whether a click was made with a pointer (mouse, touch, pen). */
@@ -142,18 +160,20 @@ function swallow(event: MouseEvent) {
   event.stopImmediatePropagation()
 }
 
-function install() {
-  if (installed || typeof window === 'undefined') return
-  installed = true
+// From the start: the press before the first hold counts too.
+if (typeof window !== 'undefined') {
   window.addEventListener('click', swallow, true)
   window.addEventListener(
     'pointerdown',
     (event) => {
-      pointerDown = {
-        target: event.target,
-        at: pressedAt(event),
-        step: ++step,
-      }
+      pointerDown = { target: event.target, at: now(), step: ++step }
+    },
+    true
+  )
+  window.addEventListener(
+    'pointerup',
+    (event) => {
+      pointerUpAt = pressedAt(event)
     },
     true
   )
@@ -173,7 +193,6 @@ export function holdPresses(
   ms = PRESS_HOLD_MS,
   options: { keyboard?: boolean } = {}
 ) {
-  install()
   heldAt = ++order
   until = Math.max(until, now() + ms)
   if (options.keyboard) keysUntil = Math.max(keysUntil, now() + ms)
@@ -181,7 +200,6 @@ export function holdPresses(
 
 /** A modal opened: its own clicks pass during a hold that began before. */
 export function noteModalOpened(modal: Element) {
-  install()
   openedAt.set(modal, ++order)
 }
 
@@ -196,5 +214,6 @@ export function resetPresses() {
   until = 0
   keysUntil = 0
   pointerDown = null
+  pointerUpAt = null
   keyDown = null
 }

@@ -63,9 +63,11 @@ function press(at: number) {
  * A busy page handles it later, at `handled`. */
 function tap(at: number, handled = at, timeStamp = at) {
   clock = handled
-  const event = new MouseEvent('click', { bubbles: true, detail: 1 })
-  Object.defineProperty(event, 'timeStamp', { value: timeStamp })
-  host.querySelector('button')!.dispatchEvent(event)
+  for (const type of ['pointerup', 'click']) {
+    const event = new MouseEvent(type, { bubbles: true, detail: 1 })
+    Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+    host.querySelector('button')!.dispatchEvent(event)
+  }
 }
 
 beforeEach(() => {
@@ -153,6 +155,11 @@ describe('useSettlingPresses', () => {
     clock = 50_050
     await show('Turn on tips')
     clock = 50_100
+    host
+      .querySelector('button')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      )
     host
       .querySelector('button')!
       .dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
