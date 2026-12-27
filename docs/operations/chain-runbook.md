@@ -938,6 +938,18 @@ oldest ledger of the page with such an event. Two things have no row: a ledger
 the indexer missed, and a deposit that a reconciliation found in the balance
 without its event.
 
+After it, `chain/backfill:moneyMovesCheck '{}'` counts the accounts whose rows
+explain their balance: what the person added, less what they took out, less
+the tips their own keys paid, against the balance without the unspent gift.
+It only reads. Follow `continueCursor` until `isDone`.
+
+| Count           | Meaning                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------- |
+| `equal`         | The rows explain the balance                                                                      |
+| `higher`        | Money came in without a row, such as a deposit the indexer missed                                 |
+| `lower`         | Money went out without a row: a withdrawal, or a tip this site never accepted                     |
+| `notComparable` | The balance waits for a reconciliation or a payment's event, or its contract has no token setting |
+
 `CHAIN_MONEY_MOVE_GRANT_AMOUNT` in the log means that a grant and the deposit
 of its transaction name different amounts. The contract publishes no such
 pair. The deposit keeps its row; compare the transaction with the contract's

@@ -14,7 +14,7 @@
  * of an event: the handlers have checked it.
  */
 import type { Doc } from '../../_generated/dataModel'
-import type { MutationCtx } from '../../_generated/server'
+import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import { holdsPracticeMoney } from './practiceMatch'
 import { listedBalanceContract } from './tokens'
 
@@ -193,4 +193,69 @@ export async function dropGrantedMove(
       await ctx.db.delete(row._id)
     }
   }
+}
+
+/** The most rows, and the most keys, one account's comparison reads. */
+export const COMPARED_MOVES = 1_000
+export const COMPARED_KEYS = 200
+
+const ZERO = BigInt(0)
+
+/** `higher` and `lower` say where the balance is against its rows. */
+export type OwnMoney = 'equal' | 'higher' | 'lower' | 'not_comparable'
+
+/**
+ * Whether the rows explain the person's own part of a balance:
+ *
+ *   confirmedBalance − gift = added − withdrawn − paid by their own keys
+ *
+ * A granted key spends the gift only, so practice money is on neither side.
+ * A tip accepted and still waiting is on neither side too: the balance goes
+ * down, and `spentOnChain` up, when it settles.
+ *
+ * `higher`: money came in without a row, such as a deposit the index missed
+ * or one that a reconciliation found. `lower`: money went out without one,
+ * a withdrawal or a tip this site never accepted (`settled_no_voucher`).
+ *
+ * Not comparable:
+ * - The index itself does not vouch for the balance until a reconciliation
+ *   (`orderFence`, `reconcileRequired`).
+ * - A payment is proven and its event not applied yet (`settledUnindexed`):
+ *   `spentOnChain` has it and the balance does not. It ends by itself.
+ * - The contract has no token setting, so its events have no rows.
+ * - There are more rows or keys than one read takes.
+ */
+export async function compareOwnMoney(
+  ctx: QueryCtx,
+  account: Doc<'tabAccounts'>
+): Promise<OwnMoney> {
+  if (
+    account.orderFence ||
+    account.reconcileRequired ||
+    BigInt(account.settledUnindexed ?? '0') !== ZERO ||
+    !listedBalanceContract(account.tabContractId)?.tokenContractId
+  ) {
+    return 'not_comparable'
+  }
+  const moves = await ctx.db
+    .query('moneyMoves')
+    .withIndex('by_account', (q) => q.eq('tabAccountId', account._id))
+    .take(COMPARED_MOVES + 1)
+  const keys = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
+    .take(COMPARED_KEYS + 1)
+  if (moves.length > COMPARED_MOVES || keys.length > COMPARED_KEYS) {
+    return 'not_comparable'
+  }
+  let unexplained =
+    BigInt(account.confirmedBalance) - BigInt(account.gift ?? '0')
+  for (const { kind, amount } of moves) {
+    unexplained += kind === 'added' ? -BigInt(amount) : BigInt(amount)
+  }
+  for (const key of keys) {
+    if (!key.granted) unexplained += BigInt(key.spentOnChain)
+  }
+  if (unexplained === ZERO) return 'equal'
+  return unexplained > ZERO ? 'higher' : 'lower'
 }

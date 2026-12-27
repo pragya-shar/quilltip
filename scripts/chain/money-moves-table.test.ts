@@ -12,7 +12,12 @@ import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { internal } from '../../convex/_generated/api'
 import { redispatchPending } from '../../convex/lib/chain/indexerStore'
+import {
+  COMPARED_KEYS,
+  COMPARED_MOVES,
+} from '../../convex/lib/chain/moneyMoves'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
+import { applyPairSettlement } from '../../convex/lib/chain/tabLedger'
 import {
   EPOCH,
   LEDGER,
@@ -30,7 +35,9 @@ import {
   modules,
   seed,
   tabEvent,
+  tip,
   u32,
+  voucherRow,
   withTabEnv,
   type EventOptions,
   type T,
@@ -546,6 +553,229 @@ describe('the operator step for events from before the table', () => {
       rows: 0,
       otherEpoch: 3,
       fromLedger: null,
+    })
+  })
+})
+
+describe('the count of balances their rows explain', () => {
+  const NONE = { equal: 0, higher: 0, lower: 0, notComparable: 0 }
+  const check = (t: T, cursor?: string | null) =>
+    t.query(internal.chain.backfill.moneyMovesCheck, { cursor })
+  const DONE = { isDone: true, continueCursor: null }
+  const one = (kind: keyof typeof NONE) => ({
+    accounts: 1,
+    ...NONE,
+    [kind]: 1,
+    ...DONE,
+  })
+  const forget = (t: T, kind: 'added' | 'withdrawn') =>
+    t.run(async (ctx) => {
+      for (const row of await ctx.db.query('moneyMoves').collect()) {
+        if (row.kind === kind) await ctx.db.delete(row._id)
+      }
+    })
+  const TIP = XLM / BigInt(10)
+
+  it('is equal through a deposit, a tip in each of its steps and a withdrawal', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    expect(await check(t)).toEqual(one('equal'))
+
+    // Accepted, not sent: on neither side.
+    await tip(t, s)
+    expect((await account(t)).outstanding).toBe(TIP.toString())
+    expect(await check(t)).toEqual(one('equal'))
+
+    // Proven by the settler, its event not read yet.
+    const voucherId = (await voucherRow(t))._id
+    await t.run((ctx) =>
+      applyPairSettlement(ctx as never, {
+        voucherId,
+        paidAfter: TIP,
+        cumulative: TIP,
+        sourceLedger: LEDGER,
+        now: Date.now(),
+      })
+    )
+    expect(await check(t)).toEqual(one('notComparable'))
+
+    await ingest(
+      t,
+      ev.tabSettled({ cumulative: TIP, paidAfter: TIP, gross: TIP })
+    )
+    expect(await check(t)).toEqual(one('equal'))
+
+    await ingest(t, ev.withdrawn(BigInt(10) * XLM - TIP, { txHash: OUT_TX }))
+    expect((await account(t)).confirmedBalance).toBe('0')
+    expect(await check(t)).toEqual(one('equal'))
+  })
+
+  it('is higher for a deposit without a row, and equal after the operator step', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await forget(t, 'added')
+    expect(await check(t)).toEqual(one('higher'))
+    await t.mutation(internal.chain.backfill.moneyMoves, {
+      kind: 'added',
+      apply: true,
+    })
+    expect(await check(t)).toEqual(one('equal'))
+  })
+
+  it('is higher for a deposit that a reconciliation found', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    // The index says itself that it may have missed an event.
+    const { _id, confirmedBalance } = await account(t)
+    await t.run((ctx) =>
+      ctx.db.patch(_id, { orderFence: { since: T0, reason: 'out_of_order' } })
+    )
+    expect(await check(t)).toEqual(one('notComparable'))
+
+    const snap = (await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    }))!
+    const found = (BigInt(confirmedBalance) + OWN).toString()
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcile, {
+        tabAccountId: snap.tabAccountId,
+        digest: snap.digest,
+        pairs: snap.pairs,
+        chain: {
+          ledger: LEDGER,
+          balance: found,
+          gift: '0',
+          granted: [],
+          marksRead: [0],
+          paid: [],
+        },
+        apply: true,
+      })
+    ).toMatchObject({ status: 'applied' })
+    expect(await account(t)).toMatchObject({ confirmedBalance: found })
+    expect((await account(t)).orderFence).toBeUndefined()
+    expect(await check(t)).toEqual(one('higher'))
+  })
+
+  it('is lower for money that went out without a row', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const t = convexTest(schema, modules)
+    await seed(t)
+    // A tip that was never accepted here.
+    await ingest(
+      t,
+      ev.tabSettled({ cumulative: TIP, paidAfter: TIP, gross: TIP })
+    )
+    expect(await check(t)).toEqual(one('lower'))
+  })
+
+  it('is lower for a withdrawal without a row', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await ingest(t, ev.withdrawn(BigInt(10) * XLM, { txHash: OUT_TX }))
+    await forget(t, 'withdrawn')
+    expect(await check(t)).toEqual(one('lower'))
+  })
+
+  it('is equal while a gift is partly spent, with own money beside it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await recordGrant(t, s.readerId, 'session')
+    await ingest(t, ...grantEvents.session())
+    expect(await check(t)).toEqual(one('equal'))
+
+    await tip(t, s)
+    await ingest(
+      t,
+      ev.tabSettled({ cumulative: TIP, paidAfter: TIP, gross: TIP })
+    )
+    expect(await account(t)).toMatchObject({
+      confirmedBalance: (GIFT - TIP).toString(),
+      gift: (GIFT - TIP).toString(),
+    })
+    expect((await voucherRow(t)).paidOnChain).toBe(TIP.toString())
+    expect(await check(t)).toEqual(one('equal'))
+
+    await ingest(
+      t,
+      ev.deposited(READER, OWN, GIFT - TIP + OWN, { txHash: OWN_TX })
+    )
+    expect(await check(t)).toEqual(one('equal'))
+    await forget(t, 'added')
+    expect(await check(t)).toEqual(one('higher'))
+  })
+
+  it.each([
+    ['a balance that waits for a reconciliation', 'reconcile'],
+    ['a contract without a token setting', 'token'],
+    ['more rows than one read takes', 'rows'],
+    ['more keys than one read takes', 'keys'],
+  ])('compares nothing for %s', async (_, why) => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const { _id } = await account(t)
+    if (why === 'reconcile') {
+      await t.run((ctx) =>
+        ctx.db.patch(_id, {
+          reconcileRequired: { eventId: 'e', ledger: LEDGER, since: T0 },
+        })
+      )
+    } else if (why === 'token') {
+      vi.stubEnv('TOKEN_CONTRACT_ID', '')
+    } else if (why === 'keys') {
+      await t.run(async (ctx) => {
+        const {
+          _id: _,
+          _creationTime,
+          ...key
+        } = (await ctx.db.query('tabSessionKeys').first())!
+        for (let i = 1; i <= COMPARED_KEYS; i++) {
+          await ctx.db.insert('tabSessionKeys', { ...key, keyId: i })
+        }
+      })
+    } else {
+      await t.run(async (ctx) => {
+        const {
+          _id: _,
+          _creationTime,
+          ...row
+        } = (await ctx.db.query('moneyMoves').first())!
+        for (let i = 0; i < COMPARED_MOVES; i++) {
+          await ctx.db.insert('moneyMoves', { ...row, eventId: `more-${i}` })
+        }
+      })
+    }
+    expect(await check(t)).toEqual(one('notComparable'))
+  })
+
+  it('goes through every page of its own epoch, and names no one', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const { _id } = await account(t)
+    await t.run(async (ctx) => {
+      const { _id: _, _creationTime, ...row } = (await ctx.db.get(_id))!
+      // Eleven more, each with a balance and no row.
+      for (let i = 0; i < 11; i++) {
+        await ctx.db.insert('tabAccounts', { ...row, readerAddress: `G${i}` })
+      }
+      await ctx.db.insert('tabAccounts', { ...row, chainEpoch: NEXT_EPOCH })
+    })
+    const first = await check(t)
+    expect(first).toMatchObject({
+      accounts: 10,
+      ...NONE,
+      equal: 1,
+      higher: 9,
+      isDone: false,
+    })
+    const { continueCursor, ...counts } = first
+    expect(JSON.stringify(counts)).not.toMatch(/[A-Z]{3}|[0-9]{4}/)
+    expect(await check(t, continueCursor)).toEqual({
+      accounts: 2,
+      ...NONE,
+      higher: 2,
+      ...DONE,
     })
   })
 })

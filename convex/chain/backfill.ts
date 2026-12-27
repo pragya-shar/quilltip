@@ -10,9 +10,9 @@
  * Repeat with the returned `continueCursor` until `isDone`.
  */
 import { v } from 'convex/values'
-import { internalMutation } from '../_generated/server'
+import { internalMutation, internalQuery } from '../_generated/server'
 import { readChainEnv } from '../lib/chain/env'
-import { recordMoneyMove } from '../lib/chain/moneyMoves'
+import { compareOwnMoney, recordMoneyMove } from '../lib/chain/moneyMoves'
 import {
   accountReader,
   recordedEventId,
@@ -214,6 +214,46 @@ export const moneyMoves = internalMutation({
       notApplied,
       otherEpoch,
       fromLedger,
+      isDone: page.isDone,
+      continueCursor: page.isDone ? null : page.continueCursor,
+    }
+  },
+})
+
+/**
+ * Counts the accounts of the current epoch whose `moneyMoves` rows explain
+ * their balance (`compareOwnMoney`), 10 stored accounts a page:
+ *
+ *   bunx convex run chain/backfill:moneyMovesCheck '{}'
+ *
+ * Repeat with `continueCursor` until `isDone`, after the backfill above. It
+ * only reads, and the answer holds counts only. An account can be not
+ * comparable for a moment, while a payment settles: run it again.
+ */
+export const moneyMovesCheck = internalQuery({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    const page = await ctx.db
+      .query('tabAccounts')
+      .paginate({ cursor: args.cursor ?? null, numItems: 10 })
+    const count = { equal: 0, higher: 0, lower: 0, not_comparable: 0 }
+    let accounts = 0
+    for (const account of page.page) {
+      if (
+        account.chainEpoch !== chain.chainEpoch ||
+        account.network !== chain.network
+      )
+        continue
+      accounts++
+      count[await compareOwnMoney(ctx, account)]++
+    }
+    return {
+      accounts,
+      equal: count.equal,
+      higher: count.higher,
+      lower: count.lower,
+      notComparable: count.not_comparable,
       isDone: page.isDone,
       continueCursor: page.isDone ? null : page.continueCursor,
     }
