@@ -427,16 +427,17 @@ test.describe('passkey account', () => {
       await expect(
         sibling.getByRole('button', { name: 'Sign out', exact: true })
       ).toBeVisible()
+      // Let sibling's initial startup token refresh settle before signing out,
+      // so the counter below measures only the post-signOut refusal.
+      await sibling.waitForLoadState('networkidle')
       const client = new ConvexHttpClient(CONVEX_URL!)
       client.setAuth(await tokenOf(page))
       expect(await client.query(api.confirm.sessionIsFresh, {})).toBe(true)
-      await client.action(api.auth.signOut, {})
-      expect(await client.query(api.confirm.sessionIsFresh, {})).toBe(false)
       let refusals = 0
       const challenges = countChallengeRequests(page)
       const siblingChallenges = countChallengeRequests(sibling)
       const calls = sentCalls(page)
-      await page.route(endpoint.href, async (route) => {
+      await context.route(endpoint.href, async (route) => {
         const request = route.request()
         const body = request.postData() ?? ''
         if (
@@ -447,12 +448,19 @@ test.describe('passkey account', () => {
           refusals++
         await route.continue()
       })
-      await page.goto(onLocalhost('/you'))
+      await client.action(api.auth.signOut, {})
+      await expect(
+        client.query(api.confirm.sessionIsFresh, {})
+      ).rejects.toThrow('SESSION_RETIRED')
+      // Wait for the live session-end refresh to settle before navigating
+      // `page` away from /terms so the navigation cannot abort an in-flight
+      // refresh mid-lock.
       await expect.poll(() => refusals).toBe(1)
-      const signedOut = page.getByText('Sign in to see your account.')
-      await expect(signedOut).toBeVisible()
       await expect(siblingOut).toBeVisible()
       await expect.poll(presence).toEqual([false, false])
+      await page.goto(onLocalhost('/you'))
+      const signedOut = page.getByText('Sign in to see your account.')
+      await expect(signedOut).toBeVisible()
       expect(siblingChallenges()).toBe(0)
       await page.reload({ waitUntil: 'networkidle' })
       await expect(signedOut).toBeVisible()
@@ -462,7 +470,7 @@ test.describe('passkey account', () => {
       await peer.reload({ waitUntil: 'networkidle' })
       expect(await userIdOn(peer)).toBe(account)
 
-      await page.unroute(endpoint.href)
+      await context.unroute(endpoint.href)
       // These virtual devices copy rather than sync credentials. Bring the
       // same credential's sign counter back from its most recent use.
       const ids = await auth.credentialIds()
