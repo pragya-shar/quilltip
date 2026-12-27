@@ -2682,6 +2682,41 @@ test('a place beside the video is the same part of it after a reload, with more 
   expect(Math.abs((await offFromReadingLine(page)) - was)).toBeLessThan(4)
 })
 
+// Chromium lays the text out again in a font that came late as the page is
+// left, and scrolls the page itself. The reader has not moved. WebKit does not
+// scroll it here.
+test('the place stays as the reader left it where the text is laid out again under them', async ({
+  page,
+}) => {
+  await open(page, '&hold-lines')
+  await mountLines(page)
+  await linesLoaded(page)
+  await readOnFrom(page, LINES.quote)
+  const stored = () =>
+    page.evaluate(() => {
+      const [first] = JSON.parse(
+        localStorage.getItem('quilltip:reading-progress:v1')!
+      )
+      const [second] = JSON.parse(
+        localStorage.getItem('quilltip:reading-position:v2')!
+      )
+      return { first, at: second.at, gap: second.gap }
+    })
+  const before = await stored()
+  const from = await page.evaluate(() => window.scrollY)
+  await page.addStyleTag({
+    content:
+      '#read-body { letter-spacing: 0.3em !important } h1 { padding-bottom: 34px }',
+  })
+  await page.waitForTimeout(600)
+  if (test.info().project.name.startsWith('chromium'))
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(from)
+  expect(await stored()).toEqual(before)
+  // The reader's next scroll counts again.
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(stored).not.toEqual(before)
+})
+
 for (const { name, query, line } of NAMED) {
   const y = (page: Page) => page.evaluate(() => window.scrollY)
   /** The article again on the same history entry, its lines mounted. */

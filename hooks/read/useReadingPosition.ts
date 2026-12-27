@@ -70,7 +70,8 @@ type Options = {
 /**
  * Keeps the reader's place in an article and returns them to it on the
  * next open (extracted from the legacy reader). The place is saved while
- * scrolling and on leaving; on open, the page scrolls back once the body
+ * scrolling and on leaving, where the reader scrolled and not the browser as
+ * the text was laid out again; on open, the page scrolls back once the body
  * has its height, waits a bounded time for eager images to take their
  * space, and gives up the moment the reader scrolls, taps or presses a
  * scroll key. A reader who read on before this ran stays where they are.
@@ -118,6 +119,10 @@ export function useReadingPosition(
     let imageWaitExpired = false
     let restoredWhileWaiting = false
     let announced = false
+    let relaid = false
+    let relaidFrame = 0
+    let height: number | undefined
+    let moved = false
     const root = body()
 
     const save = () => {
@@ -126,6 +131,7 @@ export function useReadingPosition(
         onSave?.(pending)
       }
       pending = undefined
+      moved = false
     }
 
     let stopTimer: ReturnType<typeof setTimeout> | undefined
@@ -137,14 +143,49 @@ export function useReadingPosition(
         if (location.pathname === path) onScrolled?.(window.scrollY <= 0, true)
       }, 150)
       if (window.scrollY <= 0) return
-      const bounds = body()?.getBoundingClientRect()
+      const node = body()
+      const bounds = node?.getBoundingClientRect()
       if (!bounds) return
+      const other =
+        node === root && Math.abs(bounds.height - (height ?? bounds.height)) > 1
+      if ((relaid || other) && !moved) return
       const next = positionIn(id, bounds, window.innerHeight)
       if (!next) return
       pending = next
       clearTimeout(saveTimer)
       saveTimer = setTimeout(save, 150)
     }
+
+    // Where the text takes other room (a font that came late, a picture), the
+    // browser scrolls the page itself, and says so before this observer runs
+    // or with the next frame. The place stays as the reader left it, unless
+    // they have scrolled since it was saved. Chromium does this as a page is
+    // left, when the reading font missed its first paint.
+    const layout = new ResizeObserver(() => {
+      const first = height === undefined
+      height = root?.getBoundingClientRect().height
+      if (first) return
+      relaid = true
+      cancelAnimationFrame(relaidFrame)
+      relaidFrame = requestAnimationFrame(() => {
+        relaid = false
+      })
+    })
+    if (root) layout.observe(root)
+    const off = new AbortController()
+    const passive = { passive: true, signal: off.signal }
+    const onMove = () => {
+      moved = true
+    }
+    window.addEventListener('wheel', onMove, passive)
+    window.addEventListener('touchmove', onMove, passive)
+    window.addEventListener(
+      'keydown',
+      (event) => {
+        if (SCROLL_KEYS.has(event.key)) moved = true
+      },
+      passive
+    )
 
     const resize = new ResizeObserver(() => restore())
     function stopObservingLayout() {
@@ -234,6 +275,9 @@ export function useReadingPosition(
       clearTimeout(saveTimer)
       clearTimeout(stopTimer)
       cancelAnimationFrame(frame)
+      cancelAnimationFrame(relaidFrame)
+      layout.disconnect()
+      off.abort()
       stopObservingLayout()
       window.removeEventListener('wheel', cancelRestore)
       window.removeEventListener('touchmove', cancelRestore)

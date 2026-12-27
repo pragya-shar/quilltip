@@ -3,7 +3,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
-import { saveReadingProgress } from '@/lib/articles/readingProgress'
+import {
+  readReadingProgress,
+  saveReadingProgress,
+} from '@/lib/articles/readingProgress'
 
 const ARTICLE = 'k57rdfxtrartc1e0000000000000000001'
 let root: Root | null = null
@@ -11,6 +14,9 @@ let moves: number[] = []
 
 const LINE = window.innerHeight / 3
 let y = 0
+
+let height = 4000
+let laidOut: () => void = () => {}
 
 /** The article, with the page at `from` and the saved sentence `sentenceAt` px
  * into the text; it began `gap` px below the reading line. Gives what it was
@@ -23,7 +29,7 @@ async function open(
 ) {
   y = from
   const body = document.createElement('div')
-  body.getBoundingClientRect = () => ({ top: -y, height: 4000 }) as DOMRect
+  body.getBoundingClientRect = () => ({ top: -y, height }) as DOMRect
   const sentence = document.createRange()
   const box = () => ({ top: sentenceAt - y, height: 40 })
   sentence.getBoundingClientRect = () => box() as DOMRect
@@ -55,6 +61,20 @@ beforeEach(() => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear()
+  height = 4000
+  // The first observer is the one that lives as long as the page.
+  const callbacks: (() => void)[] = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        callbacks.push(callback)
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  laidOut = () => callbacks[0]!()
   Object.defineProperty(window, 'scrollY', {
     configurable: true,
     get: () => y,
@@ -71,6 +91,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('back at a saved place', () => {
@@ -122,5 +143,53 @@ describe('where the page is as it scrolls', () => {
     ])
     await vi.waitFor(() => expect(scrolled.at(-1)).toEqual([false, true]))
     expect(scrolled).toHaveLength(5)
+  })
+})
+
+describe('the place saved', () => {
+  const place = () => readReadingProgress().find(({ id }) => id === ARTICLE)
+  const scrollTo = (to: number) => {
+    y = to
+    window.dispatchEvent(new Event('scroll'))
+  }
+  const frame = () => new Promise((done) => requestAnimationFrame(done))
+
+  it('is where the reader scrolled', async () => {
+    await open(900, 0, { held: true })
+    laidOut()
+    await frame()
+    scrollTo(1000)
+    await vi.waitFor(() => expect(place()?.offset).toBe(0.25))
+  })
+
+  it('stays as it was where the text is laid out again and the browser scrolls the page', async () => {
+    await open(900, 0, { held: true })
+    laidOut()
+    await frame()
+    scrollTo(1000)
+    await vi.waitFor(() => expect(place()?.offset).toBe(0.25))
+    const before = place()
+    // Said before the observer runs, and with the frame after it.
+    height = 5000
+    scrollTo(1034)
+    laidOut()
+    scrollTo(1035)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(place()).toEqual(before)
+    // The reader's next scroll counts, in the new layout.
+    await frame()
+    scrollTo(1500)
+    await vi.waitFor(() => expect(place()?.offset).toBe(0.3))
+  })
+
+  it('is where the reader scrolled as the text was laid out again', async () => {
+    await open(900, 0, { held: true })
+    laidOut()
+    height = 5000
+    window.dispatchEvent(new Event('wheel'))
+    scrollTo(1500)
+    laidOut()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(place()?.offset).toBe(0.3)
   })
 })
