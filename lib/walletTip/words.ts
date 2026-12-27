@@ -1,7 +1,7 @@
 /**
  * The words of Tip from wallet. The reader never sees "contract", "intent",
- * "client reference" or "observer": their wallet, the writer, the line,
- * testnet.
+ * "client reference" or "observer": their wallet, who is paid by name, the
+ * line, testnet.
  */
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
@@ -20,10 +20,12 @@ export function amountLine(display: string): string {
 
 export const TESTNET = TESTNET_NOTE_SHORT
 
+/** Who is paid is on the button and in the sheet, and is Quilltip for a text
+ * it put up itself: no sentence here calls them "the writer". */
 export const WORDS = {
   choose: 'Choose your wallet',
   chooseNote:
-    'Your wallet pays the writer directly, with one approval. No Quilltip account needed.',
+    'Your wallet pays directly, with one approval. No Quilltip account needed.',
   noWalletHeading: 'No wallet yet',
   whatIsAWallet:
     'A Stellar wallet is an app or website that holds your XLM and approves each payment you make.',
@@ -49,7 +51,7 @@ export const WORDS = {
   /** The writer changed their wallet while the tip was on its way: paid in
    * full to the new one, and nobody reviews it (history: "Sent to updated
    * address"). */
-  paidElsewhere: 'Your tip was paid to the writer’s updated address.',
+  paidElsewhere: 'Your tip was paid to the updated address.',
   tryAgain: 'Try again',
   anotherWallet: 'Choose another wallet',
   keepReading: 'Keep reading',
@@ -65,7 +67,7 @@ export const WORDS = {
   offline: 'You are offline. Nothing was sent.',
   failed: 'The tip did not go through. Nothing was sent.',
   unconfirmed:
-    'We could not confirm this tip in time. If your wallet sent it, the writer still receives it. You can tip again now.',
+    'We could not confirm this tip in time. If your wallet sent it, it still arrives. You can tip again now.',
 } as const
 
 /** The one thing that helps after a tip that ended without being sent, or

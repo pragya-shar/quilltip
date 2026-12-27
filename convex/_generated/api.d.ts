@@ -119,6 +119,7 @@ import type * as lib_counts_public from "../lib/counts/public.js";
 import type * as lib_counts_shareSource from "../lib/counts/shareSource.js";
 import type * as lib_counts_sync from "../lib/counts/sync.js";
 import type * as lib_coverCopy from "../lib/coverCopy.js";
+import type * as lib_creditedPayee from "../lib/creditedPayee.js";
 import type * as lib_email from "../lib/email.js";
 import type * as lib_enrich from "../lib/enrich.js";
 import type * as lib_feeWait from "../lib/feeWait.js";
@@ -377,6 +378,7 @@ declare const fullApi: ApiFromModules<{
   "lib/counts/shareSource": typeof lib_counts_shareSource;
   "lib/counts/sync": typeof lib_counts_sync;
   "lib/coverCopy": typeof lib_coverCopy;
+  "lib/creditedPayee": typeof lib_creditedPayee;
   "lib/email": typeof lib_email;
   "lib/enrich": typeof lib_enrich;
   "lib/feeWait": typeof lib_feeWait;

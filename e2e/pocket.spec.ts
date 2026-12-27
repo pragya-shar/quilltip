@@ -9124,6 +9124,77 @@ test.describe('review cases', () => {
     }
   })
 
+  test('a tip on a library text says who is paid apart from who wrote it', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=ready&credit=library&thanks=said&supporter=12'
+    )
+    const sent = page.locator('[data-role="reader"]')
+    await expect(sent).toContainText('Quilltip thanked you')
+    await expect(sent).not.toContainText('Conrad')
+    // The tip that arrived: it has a public record.
+    for (const each of await sent.getByRole('button').all()) {
+      await press(each)
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      await expect(receipt).toBeVisible()
+      if ((await receipt.getByText('Public record').count()) > 0) break
+      await page.keyboard.press('Escape')
+      await expect(receipt).toBeHidden()
+    }
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText(
+      /to Quilltip for (a line|the article) by Joseph Conrad/
+    )
+    await expect(receipt).toContainText('Quilltip thanked you.')
+    await expect(receipt).toContainText('It reached Quilltip.')
+    await expect(receipt).toContainText(
+      'This text is in the public domain. Tips go to Quilltip, not to the author.'
+    )
+    // Its amount and its record stay; no share of it is a writer's.
+    await expect(receipt.getByText('Exact amount')).toBeVisible()
+    await expect(receipt.getByRole('link', { name: 'View' })).toHaveAttribute(
+      'href',
+      /stellar\.expert\/explorer\/testnet\/tx\//
+    )
+    await expect(receipt).not.toContainText(/writer|supporter/i)
+  })
+
+  for (const text of [16, 32])
+    test(`a library text by a long name fits a 320 wide receipt (text ${text}px)`, async ({
+      page,
+    }) => {
+      test.skip(wide(), 'phone widths')
+      await page.setViewportSize({ width: 320, height: 568 })
+      const author =
+        'Wolfgangalexandrovichius Maximilianopolis-Featherstonehaugh the Younger'
+      await page.goto(
+        `/pocket?scenario=ready&credit=library&author=${encodeURIComponent(author)}`
+      )
+      await page.evaluate((px) => {
+        document.documentElement.style.fontSize = `${px}px`
+      }, text)
+      await press(page.getByRole('button', { name: 'Quilltip' }).last())
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      const label = receipt.getByText(author)
+      await expect(label).toBeVisible()
+      expect(await pastTheEdge(page)).toEqual([])
+      expect(
+        await receipt.evaluate((sheet) =>
+          [...sheet.querySelectorAll('p, bdi, dt, dd')]
+            .filter((el) => {
+              const style = getComputedStyle(el)
+              return (
+                style.overflow !== 'visible' &&
+                (el.scrollWidth > el.clientWidth + 1 ||
+                  el.scrollHeight > el.clientHeight + 1)
+              )
+            })
+            .map((el) => el.textContent)
+        )
+      ).toEqual([])
+    })
+
   test('money of a kind or in an asset this page does not know is not called something else', async ({
     page,
   }) => {
