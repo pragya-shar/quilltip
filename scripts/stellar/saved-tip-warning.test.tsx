@@ -12,7 +12,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const link = vi.hoisted(() => ({ now: null as unknown }))
-vi.mock('convex/react', () => ({ useQuery: () => link.now }))
+vi.mock('convex/react', () => ({
+  useQuery: () => link.now,
+  useQuery_experimental: () =>
+    link.now === undefined
+      ? { status: 'pending' }
+      : { status: 'success', data: link.now },
+}))
 vi.mock('@/components/providers/WalletProvider', () => ({
   useWallet: () => ({
     isConnected: false,

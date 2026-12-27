@@ -162,6 +162,66 @@ const store = (t: T): Promise<Store> =>
     return all
   })
 
+// Keep the historical trace and every job result intact. convex-test uses
+// one deterministic insertion sequence across all tables. Setting up two
+// accepted tips now allocates a login plus two transient prepare owners.
+// Only renumber those fixture offsets, including references in job output.
+function historicalSeed(initial: Store) {
+  const sessions = Object.values(initial.authSessions ?? {})
+  const withdrawals = Object.values(initial.tabWithdrawals ?? {})
+  if (withdrawals.length) {
+    if (
+      sessions.length !== 1 ||
+      withdrawals.some(
+        (w) =>
+          w.sessionId !== sessions[0]!._id || w.userId !== sessions[0]!.userId
+      )
+    )
+      throw Error('Unexpected withdrawal session')
+    // Only its starting shape predates the session field. Deltas stay exact.
+    for (const w of withdrawals) delete w.sessionId
+    return (value: unknown) => value
+  }
+  if (!sessions.length) return (value: unknown) => value
+  const login = sessions[0]!
+  const tips = Object.values(initial.tips ?? {})
+  if (
+    sessions.length !== 1 ||
+    tips.length !== 2 ||
+    tips.some((t) => t.tipperId !== login.userId) ||
+    initial.tabPrepareOwners
+  )
+    throw Error('Unexpected two-tip seed')
+  const serial = (row: Row) => parseInt(String(row._id), 10)
+  const inserted = [serial(login), ...tips.map((t) => serial(t) + 1)]
+  const offset = (n: number) => inserted.filter((id) => id <= n).length
+  delete initial.authSessions
+  // One fake-clock insert tick is 1/1024 ms at this fixture's date.
+  for (const table of Object.values(initial))
+    for (const row of Object.values(table)) {
+      const n = serial(row)
+      if (n > inserted[0]! && n <= inserted[2]! + 6)
+        row._creationTime = Number(row._creationTime) - offset(n) / 1024
+    }
+  return (value: unknown): unknown =>
+    JSON.parse(
+      JSON.stringify(value).replace(
+        /\b(0{5,}1\d{4})([a-zA-Z_]+)\b/g,
+        (whole: string, id: string, table: string) => {
+          if (
+            whole.length !== 32 ||
+            (table !== '_scheduled_functions' && !(table in schema.tables))
+          )
+            return whole
+          return (
+            String(Number(id) - offset(Number(id))).padStart(id.length, '0') +
+            table
+          )
+        }
+      )
+    )
+}
+
 /** Each row that is new or gone, and each changed field as `[from, to]`. */
 function changes(before: Store, after: Store): RunTrace['rows'] {
   const out: RunTrace['rows'] = {}
@@ -544,8 +604,10 @@ async function traced(
   const digests = countDigests()
   const runs: RunTrace[] = []
   let before = await store(t)
+  const initial = structuredClone(before)
+  const historical = historicalSeed(initial)
   const start = Object.fromEntries(
-    Object.entries(before).map(([table, rows]) => [
+    Object.entries(historical(initial) as Store).map(([table, rows]) => [
       table,
       `${Object.keys(rows).length} ${digest(JSON.stringify(rows))}`,
     ])
@@ -586,7 +648,7 @@ async function traced(
       })
     },
   })
-  return { start, runs }
+  return { start, runs: historical(runs) as RunTrace[] }
 }
 
 function parsed(line: unknown): unknown {

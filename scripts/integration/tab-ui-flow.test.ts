@@ -34,6 +34,7 @@
 import { join } from 'path'
 
 import { convexTest } from 'convex-test'
+import { testReader } from '../chain/fixtures/liveCaller'
 import { IDBFactory } from 'fake-indexeddb'
 import { Keypair, TransactionBuilder, rpc } from '@stellar/stellar-sdk'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -373,8 +374,8 @@ describe('tab screens on a local network', () => {
       })
       return { readerId, writerId, articleId }
     })
-    const asReader = t.withIdentity({ subject: `${ids.readerId}|s` })
-    const asWriter = t.withIdentity({ subject: `${ids.writerId}|s` })
+    const asReader = testReader(t, ids.readerId)
+    const asWriter = testReader(t, ids.writerId)
     async function ingest() {
       {
         const health = await localRpc.getHealth()
@@ -551,7 +552,15 @@ describe('tab screens on a local network', () => {
     expect(tab?.outstanding).toBe(cumulative.toString())
     expect(tab?.available).toBe((deposit - cumulative).toString())
     // Another device knows neither the request ids nor the browser ledger.
-    const reopened = t.withIdentity({ subject: `${ids.readerId}|another` })
+    const otherSession = await t.run((ctx) =>
+      ctx.db.insert('authSessions', {
+        userId: ids.readerId,
+        expirationTime: Date.now() + 86400000,
+      })
+    )
+    const reopened = t.withIdentity({
+      subject: `${ids.readerId}|${otherSession}`,
+    })
     const outcomes = async () =>
       (await reopened.query(api.tabs.recentTipOutcomes, {
         articleId: ids.articleId,

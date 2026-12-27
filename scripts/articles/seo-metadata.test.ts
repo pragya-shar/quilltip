@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -36,9 +37,10 @@ test.each([false, true])(
     })
     const args = { username: 'writer', slug: 'words-to-keep' }
     const anonymous = await t.query(api.articles.getArticleBySlug, args)
-    const asAuthor = await t
-      .withIdentity({ subject: `${authorId}|session` })
-      .query(api.articles.getArticleBySlug, args)
+    const asAuthor = await testReader(t, authorId).query(
+      api.articles.getArticleBySlug,
+      args
+    )
     if (published) {
       expect(anonymous?.title).toBe('Words to keep')
     } else {

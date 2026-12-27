@@ -216,3 +216,27 @@ describe('while the bar shows its own phase', () => {
     })
   })
 })
+
+it('holds a prior session preparation as checking until released or paid', () => {
+  const wait = tip({ priorSession: true, blocksForMs: 1 })
+  const held = steps({ recent: [wait] })
+  expect(words(held)).toEqual({
+    face: 'checking',
+    said: 'Quilltip is still checking an earlier try at this tip. This can take up to six minutes. If it did not go through, you can tip again then.',
+    end: null,
+  })
+  expect(
+    followHold(held, { ...base, recent: [{ ...wait, blocksForMs: 0 }] }).holder
+  ).toBeNull()
+  const paid = followHold(held, {
+    ...base,
+    recent: [tip({ state: 'accepted' })],
+  })
+  expect(words(paid)).toMatchObject({
+    face: 'sent',
+    end: 'Your earlier tip was sent.',
+  })
+  expect(
+    words(steps({ recent: [tip({ state: 'uncertain' })] })).said
+  ).not.toContain('six minutes')
+})

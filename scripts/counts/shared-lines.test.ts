@@ -7,6 +7,7 @@
  * most `MAX_SHARED_LINES` rows and `MAX_SHARED_LINE_ARTICLES` articles; no
  * amounts, times or names of those who tipped.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { describe, expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -91,7 +92,7 @@ async function world() {
     })
     return passageId
   }
-  const as = (id: Id<'users'>) => t.withIdentity({ subject: `${id}|session` })
+  const as = (id: Id<'users'>) => testReader(t, id)
   return { t, ids, article, shared, as }
 }
 

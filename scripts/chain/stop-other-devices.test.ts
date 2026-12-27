@@ -262,10 +262,16 @@ async function world(o: { liveKeys?: boolean } = {}) {
   const live = (grantId: Id<'practiceGrants'>) =>
     t.query(internal.practiceStore.grantSessionLive, { grantId })
   /** The proof that a browser held `old`, for its next key. */
-  const renewal = async (old: Keypair, replaces: number, newKey: string) => {
-    const { nonce } = await t
-      .withIdentity({ subject: `${userId}|any` })
-      .mutation(api.practiceStore.renewalChallenge, {})
+  const renewal = async (
+    sessionId: Session,
+    old: Keypair,
+    replaces: number,
+    newKey: string
+  ) => {
+    const { nonce } = await from(sessionId).mutation(
+      api.practiceStore.renewalChallenge,
+      {}
+    )
     const message = renewalMessage({
       passphrase: PASSPHRASE,
       reader: READER,
@@ -572,9 +578,9 @@ describe("this browser's own live key", () => {
           await ctx.db.patch(g._id, { validUntil: LEDGER + 30 })
     })
     const next = newDevice()
-    const renewed = await w.reserve('key', undefined, {
+    const renewed = await w.reserve('key', laptop, {
       devicePublicKey: next,
-      renewal: await w.renewal(w.laptop, LAPTOP, next),
+      renewal: await w.renewal(laptop, w.laptop, LAPTOP, next),
       renewOnly: true,
     })
     expect(renewed).toMatchObject({ newKey: true })
@@ -582,9 +588,9 @@ describe("this browser's own live key", () => {
     // The stopped phone's key does not.
     const lost = newDevice()
     expect(
-      await w.reserve('key', undefined, {
+      await w.reserve('key', laptop, {
         devicePublicKey: lost,
-        renewal: await w.renewal(w.phone, PHONE, lost),
+        renewal: await w.renewal(laptop, w.phone, PHONE, lost),
         renewOnly: true,
       })
     ).toEqual({ refused: 'PRACTICE_NOT_RENEWABLE' })

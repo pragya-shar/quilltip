@@ -108,13 +108,14 @@ describe('a reader asks for a normal index poll after wallet confirmation', () =
     const ended = await signIn(t, userId)
     await t.run(({ db }) => db.delete(ended.id))
     expect(await t.mutation(wake, {})).toBeNull()
-    for (const client of [
-      expired.page,
-      ended.page,
-      t.withIdentity({ subject: other.userId + '|' + id }),
-      t.withIdentity({ subject: userId + '|invalid' }),
-    ])
-      expect(await client.mutation(wake, {})).toBeNull()
+    const rejected = [
+      [expired.page, 'SESSION_EXPIRED'],
+      [ended.page, 'SESSION_RETIRED'],
+      [t.withIdentity({ subject: other.userId + '|' + id }), 'NOT_SIGNED_IN'],
+      [t.withIdentity({ subject: userId + '|invalid' }), 'SIGN_IN_AGAIN'],
+    ] as const
+    for (const [client, reason] of rejected)
+      await expect(client.mutation(wake, {})).rejects.toThrow(reason)
     expect(await polls(t)).toEqual([])
     expect(await page.mutation(wake, {})).toBeNull()
     expect(await polls(t)).toHaveLength(1)

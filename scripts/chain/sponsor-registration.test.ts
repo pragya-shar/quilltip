@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { signedInFixture } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -393,7 +394,7 @@ async function setup(
   const id = await addWriter(t, 'writer', o.writer)
   const articleId = await addArticle(t, id)
   builtRef = await articleRefHex(articleId)
-  return { t, id, articleId, as: t.withIdentity({ subject: `${id}|s1` }) }
+  return { t, id, articleId, as: await signedInFixture(t, id) }
 }
 
 async function outcome<V>(p: Promise<V>) {
@@ -900,7 +901,7 @@ describe("W5: only the caller's own published article", () => {
     )
     // The store's own refusal, before the client's words replace it.
     const store = await outcome(
-      t.mutation(internal.sponsorStore.reserveRegistration, {
+      as.mutation(internal.sponsorStore.reserveRegistration, {
         userId: id,
         articleId,
         contentVersion: 1,
@@ -947,7 +948,7 @@ describe('W6: replay and double submit', () => {
     const { t, as, articleId } = await setup()
     const p = await prepared(as, articleId)
     const other = await addWriter(t, 'other', { address: STRANGER })
-    const r = await submit(t.withIdentity({ subject: `${other}|s2` }), p)
+    const r = await submit(await signedInFixture(t, other), p)
     expect(r.code).toBe('SPONSOR_UNKNOWN_REQUEST')
     void as
   })
@@ -1364,14 +1365,14 @@ describe('the article is read again before signing', () => {
 describe('the hash is recorded only on a submission awaiting it', () => {
   async function claimed(t: T, id: Id<'users'>, as: As, a: Id<'articles'>) {
     const p = await prepared(as, a)
-    await t.mutation(internal.sponsorStore.claim, {
+    await as.mutation(internal.sponsorStore.claim, {
       requestId: p.requestId,
       userId: id,
       kind: 'register_article',
     })
     return p
   }
-  const record = (t: T, requestId: string, txHash: string) =>
+  const record = (t: As, requestId: string, txHash: string) =>
     outcome(
       t.mutation(internal.sponsorStore.markSigned, {
         requestId,
@@ -1389,7 +1390,7 @@ describe('the hash is recorded only on a submission awaiting it', () => {
       for (const s of await ctx.db.query('chainSubmissions').collect())
         await ctx.db.patch(s._id, { status: 'FAILED' })
     })
-    expect((await record(t, p.requestId, 'cd'.repeat(32))).code).toBe(
+    expect((await record(as, p.requestId, 'cd'.repeat(32))).code).toBe(
       'SPONSOR_BAD_STATE'
     )
   })
@@ -1402,7 +1403,7 @@ describe('the hash is recorded only on a submission awaiting it', () => {
     const used = (await submissions(t)).find((s) => s.txHash)!.txHash!
     const second = await addArticle(t, id, { slug: 'second' })
     const p = await claimed(t, id, as, second)
-    expect((await record(t, p.requestId, used)).code).toBe('SPONSOR_BAD_STATE')
+    expect((await record(as, p.requestId, used)).code).toBe('SPONSOR_BAD_STATE')
   })
 })
 

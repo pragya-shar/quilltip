@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import type { Doc } from '../../convex/_generated/dataModel'
@@ -38,8 +39,8 @@ async function setup(overrides: Partial<Doc<'articles'>> = {}) {
     })
     return { author, other, article }
   })
-  const author = t.withIdentity({ subject: `${ids.author}|session` })
-  const other = t.withIdentity({ subject: `${ids.other}|session` })
+  const author = testReader(t, ids.author)
+  const other = testReader(t, ids.other)
   const highlight = await author.mutation(api.highlights.createHighlight, {
     articleId: ids.article,
     text: 'Words to keep',

@@ -6,6 +6,7 @@
  * contract's `settle` rules (03-tab-contract.md, section 3.2) and returns the
  * same `TabSettled` and `VoucherSkipped` events.
  */
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Buffer } from 'buffer'
@@ -2119,9 +2120,10 @@ describe('settlement soon after acceptance, by default', () => {
     const writerId = await run(t, async (ctx) =>
       userIn(ctx, writer, Date.now())
     )
-    const earnings = await t
-      .withIdentity({ subject: `${writerId}|session` })
-      .query(api.tabActivity.getMyTabEarnings, {})
+    const earnings = await testReader(t, writerId).query(
+      api.tabActivity.getMyTabEarnings,
+      {}
+    )
     expect(earnings).toMatchObject({
       parkedPairs: 1,
       oldestParkedAt: firstParkedAt,
@@ -2135,9 +2137,10 @@ describe('settlement soon after acceptance, by default', () => {
       (await voucher(t, short.voucherId)).pendingNet
     )
     // The writer can still fetch the voucher of the parked pair.
-    const own = await t
-      .withIdentity({ subject: `${writerId}|session` })
-      .query(api.tabs.getLatestVouchersForWriter, {})
+    const own = await testReader(t, writerId).query(
+      api.tabs.getLatestVouchersForWriter,
+      {}
+    )
     expect(own!.vouchers.map((v) => v.reader).sort()).toEqual(
       [early.reader, short.reader].sort()
     )
@@ -2973,9 +2976,10 @@ describe('settler freshness (#647)', () => {
     const otherId = await run(t, (ctx) => userIn(ctx, newAddress(), T0))
     vi.stubEnv('OPS_USER_IDS', String(opsId))
     const read = (userId: Id<'users'>) =>
-      t
-        .withIdentity({ subject: `${userId}|session` })
-        .query(api.chain.settlerStatus.getSettlerFreshness, {})
+      testReader(t, userId).query(
+        api.chain.settlerStatus.getSettlerFreshness,
+        {}
+      )
     expect(await t.query(api.chain.settlerStatus.getSettlerFreshness, {})).toBe(
       null
     )

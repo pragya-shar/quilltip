@@ -4,6 +4,7 @@
  * before `published: true` was refused: every field of the article row and
  * its desk row is listed here.
  */
+import { signedInFixture } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -34,6 +35,7 @@ const content = {
 }
 
 async function setup() {
+  vi.setSystemTime(NOW - 10)
   const t = convexTest(schema, modules)
   const authorId = await t.run((ctx) =>
     ctx.db.insert('users', {
@@ -45,10 +47,12 @@ async function setup() {
       updatedAt: 1,
     })
   )
+  const writer = await signedInFixture(t, authorId)
+  vi.setSystemTime(NOW)
   return {
     t,
     authorId,
-    writer: t.withIdentity({ subject: `${authorId}|session` }),
+    writer,
   }
 }
 

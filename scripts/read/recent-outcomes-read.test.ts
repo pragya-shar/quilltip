@@ -20,11 +20,13 @@ vi.mock('convex/react', () => ({
     isLoading: false,
     isAuthenticated: backend.signedIn,
   }),
-  useQuery: (ref: never, args: unknown) => {
-    const name = getFunctionName(ref)
+  useQuery_experimental: ({ query, args }: { query: never; args: unknown }) => {
+    const name = getFunctionName(query)
     backend.asked.push([name, args])
-    if (args === 'skip') return undefined
-    return name === 'users:getCurrentUser' ? backend.me : backend.recent
+    const data = name === 'users:getCurrentUser' ? backend.me : backend.recent
+    return args === 'skip' || data === undefined
+      ? { status: 'pending' }
+      : { status: 'success', data }
   },
 }))
 

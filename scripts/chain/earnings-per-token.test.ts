@@ -694,8 +694,12 @@ describe('a row of one token', () => {
       const told: string[] = []
       let before = new Map<string, string>()
       const step = async (what: string) => {
+        const row = (await w.row()) ?? null
+        // Two fixture inserts before the earnings row (SDK session and
+        // prepare owner) each advance convex-test's frozen clock one tick.
+        if (row) row._creationTime -= 2 / 1024
         const now = flat({
-          row: (await w.row()) ?? null,
+          row,
           mine: await w.mine(),
           summary: await as(w.t, w.s.authorId).query(
             api.tips.getMyEarningsSummary,

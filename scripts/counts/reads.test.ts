@@ -8,6 +8,7 @@
  * contributors, and "readers" is offered only when every counted tip there
  * is from a known reader.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -701,9 +702,7 @@ describe("a sharer's lines", () => {
       return tip
     }
     const shown = () =>
-      w.t
-        .withIdentity({ subject: `${sharer}|session` })
-        .query(api.counts.mySharedLines, {})
+      testReader(w.t, sharer).query(api.counts.mySharedLines, {})
     const stored = () =>
       w.t.run(async (ctx) =>
         (await ctx.db.query('shareLineSnapshots').collect()).map((r) => [

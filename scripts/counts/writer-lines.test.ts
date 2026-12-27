@@ -6,6 +6,7 @@
  * a time or an amount; a figure moves only with the daily copy; the order
  * does not follow time; and the public reads stay as they are.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -64,8 +65,7 @@ function nextDay() {
   vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000)
 }
 
-const as = (w: World, userId: Id<'users'>) =>
-  w.t.withIdentity({ subject: `${userId}|session` })
+const as = (w: World, userId: Id<'users'>) => testReader(w.t, userId)
 const own = (w: World, articleId = w.articles[0]!, userId = w.writer) =>
   as(w, userId).query(api.writerLines.forArticle, { articleId })
 const mine = (

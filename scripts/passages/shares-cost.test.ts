@@ -6,6 +6,7 @@
  * sentence work. The work is counted (`passageWork`), not timed, so a loaded
  * machine cannot fail it.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -79,7 +80,7 @@ async function setup(content: unknown) {
   return {
     t,
     ids,
-    reader: t.withIdentity({ subject: `${ids.reader}|session` }),
+    reader: testReader(t, ids.reader),
   }
 }
 

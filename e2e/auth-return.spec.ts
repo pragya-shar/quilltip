@@ -1037,14 +1037,14 @@ const claimsOf = (jwt: string) =>
  * The same claims, signed with the backend's key, expiring `expiresIn`
  * seconds from now (negative: already expired).
  */
-function resigned(jwt: string, expiresIn: number): string {
+function resigned(jwt: string, expiresIn: number, issuedAgo = 7200): string {
   const now = Math.floor(Date.now() / 1000)
   const encode = (value: object) =>
     Buffer.from(JSON.stringify(value)).toString('base64url')
   const head = encode({ alg: 'RS256' })
   const body = encode({
     ...claimsOf(jwt),
-    iat: now - 7200,
+    iat: now - issuedAgo,
     exp: now + expiresIn,
   })
   const signature = createSign('RSA-SHA256')
@@ -1193,6 +1193,136 @@ test.describe('a returning reader with an expired token', () => {
     await expect(PROTECTED[0]!.signedIn(tabs[0]!)).toBeVisible({
       timeout: TOKEN_CONFIRMATION_TIMEOUT_MS,
     })
+  })
+
+  test('an open tab past real token expiry stays unmarked while offline and re-authenticates the open socket when online', async ({
+    context,
+  }) => {
+    test.setTimeout(60_000)
+    await countLoads(context)
+    await returningReader(context, 3600)
+    const page = await context.newPage()
+
+    const sentAuthTokens: string[] = []
+    const sentAfterOnline: string[] = []
+    const errorsAfterOnline: string[] = []
+    let afterOnline = false
+    page.on('websocket', (ws) => {
+      ws.on('framesent', ({ payload }) => {
+        if (typeof payload !== 'string' || !payload.includes('"Authenticate"'))
+          return
+        const message = JSON.parse(payload) as {
+          type?: string
+          value?: string
+        }
+        if (
+          message.type === 'Authenticate' &&
+          typeof message.value === 'string'
+        ) {
+          sentAuthTokens.push(message.value)
+          if (afterOnline) sentAfterOnline.push(message.value)
+        }
+      })
+      ws.on('framereceived', ({ payload }) => {
+        if (typeof payload !== 'string' || !payload.includes('"AuthError"'))
+          return
+        const message = JSON.parse(payload) as {
+          type?: string
+          error?: string
+        }
+        if (message.type === 'AuthError' && afterOnline)
+          errorsAfterOnline.push(message.error ?? '')
+      })
+    })
+
+    let shortToken = ''
+    let shortIssuedAt = 0
+    let offline = false
+    let abortsAfterOverdue = 0
+    let lastAbortAt = 0
+    await page.route('**/api/action', async (route) => {
+      const request = route.request()
+      if (!isRefresh(request.url(), request.postData())) return route.continue()
+      if (offline) {
+        const now = Date.now()
+        if (shortIssuedAt > 0 && now >= shortIssuedAt + 10_000) {
+          abortsAfterOverdue++
+          lastAbortAt = now
+        }
+        return route.abort('failed')
+      }
+      if (!shortToken) {
+        const response = await route.fetch()
+        const json = (await response.json()) as {
+          status?: string
+          value?: { tokens?: { token?: string; refreshToken?: string } }
+        }
+        const realToken = json.value?.tokens?.token
+        if (typeof realToken === 'string') {
+          shortToken = resigned(realToken, 5, 0)
+          shortIssuedAt = Date.now()
+          json.value!.tokens!.token = shortToken
+          offline = true
+          return route.fulfill({ response, json })
+        }
+        return route.fulfill({ response })
+      }
+      return route.continue()
+    })
+
+    await page.goto('/dashboard/stats')
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    await expect
+      .poll(() => shortToken !== '' && sentAuthTokens.includes(shortToken), {
+        timeout: 15_000,
+      })
+      .toBe(true)
+
+    // Wait for shortToken (5 s lifetime) to genuinely expire on the local
+    // backend and for sessionClock (exp + 10 s) to fire while offline.
+    await expect(PROTECTED[0]!.signedIn(page)).toBeHidden({ timeout: 25_000 })
+    await expect
+      .poll(
+        () =>
+          abortsAfterOverdue >= 3 ||
+          (abortsAfterOverdue >= 1 && Date.now() - lastAbortAt >= 2_500),
+        { timeout: 12_000 }
+      )
+      .toBe(true)
+    await page.waitForTimeout(150)
+
+    // Network failure leaves quilltip:shell:signed-in intact (never 'retired').
+    expect(
+      await page.evaluate(() =>
+        localStorage.getItem('quilltip:shell:signed-in')
+      )
+    ).toBe('1')
+    await expect(PROTECTED[0]!.signedIn(page)).toBeHidden()
+
+    // Reconnect: the open tab silently refreshes, pushes the new JWT onto the
+    // open WebSocket via setAuth, and opens private views once confirmed.
+    afterOnline = true
+    offline = false
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    expect(await loadsOf(page)).toBe(1)
+    expect(
+      await page.evaluate(() =>
+        localStorage.getItem('quilltip:shell:signed-in')
+      )
+    ).toBe('1')
+    expect(
+      sentAfterOnline.some(
+        (token) =>
+          token !== shortToken && claimsOf(token).exp > Date.now() / 1000 + 60
+      ),
+      'open WebSocket sent Authenticate with the freshly refreshed token'
+    ).toBe(true)
+    expect(errorsAfterOnline).toEqual([])
+    const finalToken = await storedToken(page)
+    expect(finalToken).not.toBeNull()
+    expect(finalToken === shortToken).toBe(false)
+    expect(claimsOf(finalToken!).exp).toBeGreaterThan(Date.now() / 1000 + 60)
   })
 })
 

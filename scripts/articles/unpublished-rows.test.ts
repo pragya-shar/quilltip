@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
@@ -53,8 +54,7 @@ async function seed() {
     return { author, reader, article }
   })
   const { author, reader, article } = ids
-  const as = (user: typeof reader) =>
-    t.withIdentity({ subject: `${user}|fixture` })
+  const as = (user: typeof reader) => testReader(t, user)
 
   async function addRows(articleId: typeof article) {
     await t.run(async (ctx) => {

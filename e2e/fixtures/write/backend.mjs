@@ -360,6 +360,8 @@ const queries = {
     if (!stage || stage === 'none') return null
     return {
       backedUp: true,
+      // No birth proof in this fixture, even for a ready account.
+      signer: null,
       account:
         stage === 'wallet'
           ? null
@@ -367,6 +369,7 @@ const queries = {
               contractId: stage === 'ready' ? 'CFIXTURE' : null,
               stage,
               birth: null,
+              keyScope: null,
             },
     }
   },

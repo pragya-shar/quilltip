@@ -5,6 +5,7 @@
  * link whose article is unpublished or deleted, or whose row is gone, is
  * indistinguishable from an unknown code; and a stale quote is not kept.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -111,8 +112,8 @@ async function setup(content: unknown = ORIGINAL) {
   return {
     t,
     ids,
-    author: t.withIdentity({ subject: `${ids.author}|session` }),
-    reader: t.withIdentity({ subject: `${ids.reader}|session` }),
+    author: testReader(t, ids.author),
+    reader: testReader(t, ids.reader),
   }
 }
 

@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -62,8 +63,8 @@ async function setup() {
     t,
     own,
     other,
-    author: t.withIdentity({ subject: `${authorId}|session` }),
-    reader: t.withIdentity({ subject: `${readerId}|session` }),
+    author: testReader(t, authorId),
+    reader: testReader(t, readerId),
   }
 }
 

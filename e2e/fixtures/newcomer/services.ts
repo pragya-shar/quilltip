@@ -1,3 +1,5 @@
+import type { FunctionReturnType } from 'convex/server'
+import type { api } from '../../../convex/_generated/api'
 import {
   NewcomerError,
   detectSupport,
@@ -115,13 +117,18 @@ const liveServicesHere = () =>
         const name = getFunctionName(fn as never)
         if (name === 'passkeys:myPasskey')
           return {
+            backedUp: false,
+            signer: null,
             account: {
+              stage: 'setting-up',
+              birth: null,
+              contractId: null,
               keyScope: {
                 network: 'Test SDF Network ; September 2015',
                 contractId: READER_ADDRESS,
               },
             },
-          }
+          } satisfies FunctionReturnType<typeof api.passkeys.myPasskey>
         if (name === 'balance:session') return { devices: [], ledger: null }
         return null
       },

@@ -4,6 +4,7 @@
  * only available, taken or invalid; a reserved name answers taken; the
  * caller is counted before anything is read; sign-up's own rules decide.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -136,7 +137,7 @@ describe('the answer', () => {
 
   it('ignores who is signed in: a writer’s own link is taken here', async () => {
     const { t, ids } = await setup()
-    const jess = t.withIdentity({ subject: `${ids.jess}|session` })
+    const jess = testReader(t, ids.jess)
     expect(
       await jess.mutation(api.handles.checkHandleSignedOut, { handle: 'Jess' })
     ).toEqual({ status: 'taken' })

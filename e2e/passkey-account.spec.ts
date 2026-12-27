@@ -36,6 +36,7 @@ type Authenticator = {
   /** Every credential with its private key (a synced passkey). */
   exportAll(): Promise<unknown[]>
   importAll(credentials: unknown[]): Promise<void>
+  clear(): Promise<void>
   /** The next ceremony fails (the person cancels the system sheet). */
   refuseNext(): Promise<void>
 }
@@ -68,6 +69,9 @@ async function cdpAuthenticator(
       )
     },
     exportAll: list,
+    async clear() {
+      await cdp.send('WebAuthn.clearCredentials', { authenticatorId })
+    },
     async importAll(credentials) {
       for (const credential of credentials) {
         await cdp.send('WebAuthn.addCredential', {
@@ -89,6 +93,11 @@ async function playwrightAuthenticator(
   context: BrowserContext
 ): Promise<Authenticator> {
   await context.credentials.install()
+  async function clear() {
+    for (const c of await context.credentials.get()) {
+      await context.credentials.delete(c.id)
+    }
+  }
   return {
     async credentialIds() {
       return (await context.credentials.get()).map((c) => c.id)
@@ -107,13 +116,9 @@ async function playwrightAuthenticator(
         })
       }
     },
-    async refuseNext() {
-      // No verification switch here: with no credential to use, the page
-      // meets the same NotAllowedError as a dismissed sheet.
-      for (const c of await context.credentials.get()) {
-        await context.credentials.delete(c.id)
-      }
-    },
+    clear,
+    // Without a credential WebKit returns the same error as cancellation.
+    refuseNext: clear,
   }
 }
 
@@ -349,7 +354,15 @@ test.describe('passkey account', () => {
     await here.click()
     await page.waitForURL(/\/terms$/, { timeout: 20_000 })
     expect(await userIdOn(page)).toBe(account)
-    expect((await myPasskey(page))?.account).not.toBeNull()
+    const mine = await myPasskey(page)
+    expect(mine?.account).toBeTruthy()
+    const birth = mine?.account?.birth
+    // A one-key account discloses its signer only alongside the birth proof.
+    expect(mine?.signer === null).toBe(!birth)
+    if (birth) {
+      expect(mine?.signer?.credentialId === birth.credentialId).toBe(true)
+      expect(mine?.signer?.publicKey === birth.publicKey).toBe(true)
+    }
 
     // Another device with the same (synced) passkey.
     const other = await browser.newContext({
@@ -366,6 +379,156 @@ test.describe('passkey account', () => {
     } finally {
       await other.close()
     }
+  })
+
+  test('a refused passkey refresh signs out once and leaves another device alone', async ({
+    browser,
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    test.setTimeout(90_000)
+    const endpoint = new URL('/api/action', CONVEX_URL!)
+    expect(['localhost', '127.0.0.1']).toContain(endpoint.hostname)
+    const auth = await authenticatorFor(browserName, context, page)
+    await createAccountOnPage(page)
+    await (await openSignIn(page, 'sign-in')).click()
+    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+    const account = await userIdOn(page)
+    expect(account).toBeTruthy()
+    const presence = () =>
+      page.evaluate(
+        (key) => [
+          localStorage.getItem(key) !== null,
+          localStorage.getItem(
+            key.replace('__convexAuthJWT_', '__convexAuthRefreshToken_')
+          ) !== null,
+        ],
+        tokenKeyHere()
+      )
+    await expect.poll(presence).toEqual([true, true])
+
+    const other = await browser.newContext()
+    try {
+      const peer = await other.newPage()
+      const synced = await authenticatorFor(browserName, other, peer)
+      await synced.importAll(await auth.exportAll())
+      await (await openSignIn(peer, 'sign-in')).click()
+      await peer.waitForURL(/\/terms$/, { timeout: 20_000 })
+      expect(await userIdOn(peer)).toBe(account)
+
+      // Retire just this session on the anonymous backend. No browser
+      // state edits and no mocked refresh response. Conversion (all devices)
+      // is tested separately in the transactional fixture.
+      const sibling = await context.newPage()
+      await sibling.goto(onLocalhost('/you'))
+      const siblingOut = sibling.getByText('Sign in to see your account.')
+      await expect(
+        sibling.getByRole('button', { name: 'Sign out', exact: true })
+      ).toBeVisible()
+      const client = new ConvexHttpClient(CONVEX_URL!)
+      client.setAuth(await tokenOf(page))
+      expect(await client.query(api.confirm.sessionIsFresh, {})).toBe(true)
+      await client.action(api.auth.signOut, {})
+      expect(await client.query(api.confirm.sessionIsFresh, {})).toBe(false)
+      let refusals = 0
+      const challenges = countChallengeRequests(page)
+      const siblingChallenges = countChallengeRequests(sibling)
+      const calls = sentCalls(page)
+      await page.route(endpoint.href, async (route) => {
+        const request = route.request()
+        const body = request.postData() ?? ''
+        if (
+          request.method() === 'POST' &&
+          body.includes('auth:signIn') &&
+          body.includes('refreshToken')
+        )
+          refusals++
+        await route.continue()
+      })
+      await page.goto(onLocalhost('/you'))
+      await expect.poll(() => refusals).toBe(1)
+      const signedOut = page.getByText('Sign in to see your account.')
+      await expect(signedOut).toBeVisible()
+      await expect(siblingOut).toBeVisible()
+      await expect.poll(presence).toEqual([false, false])
+      expect(siblingChallenges()).toBe(0)
+      await page.reload({ waitUntil: 'networkidle' })
+      await expect(signedOut).toBeVisible()
+      expect(refusals).toBe(1)
+      expect(challenges()).toBe(0)
+      expect(calls('write:publish')).toBe(0)
+      await peer.reload({ waitUntil: 'networkidle' })
+      expect(await userIdOn(peer)).toBe(account)
+
+      await page.unroute(endpoint.href)
+      // These virtual devices copy rather than sync credentials. Bring the
+      // same credential's sign counter back from its most recent use.
+      const ids = await auth.credentialIds()
+      expect(await synced.credentialIds()).toEqual(ids)
+      await auth.clear()
+      await auth.importAll(await synced.exportAll())
+      expect(await auth.credentialIds()).toEqual(ids)
+      await (await openSignIn(page, 'sign-in')).click()
+      await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+      expect(await userIdOn(page)).toBe(account)
+    } finally {
+      await other.close()
+    }
+  })
+
+  test('a generic refresh error does not retire a passkey session', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const endpoint = new URL('/api/action', CONVEX_URL!)
+    expect(['localhost', '127.0.0.1']).toContain(endpoint.hostname)
+    await authenticatorFor(browserName, context, page)
+    await createAccountOnPage(page)
+    await (await openSignIn(page, 'sign-in')).click()
+    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+    const account = await userIdOn(page)
+    expect(account).toBeTruthy()
+    let refusals = 0
+    await page.route(endpoint.href, async (route) => {
+      const request = route.request()
+      const body = request.postData() ?? ''
+      if (
+        request.method() !== 'POST' ||
+        !body.includes('auth:signIn') ||
+        !body.includes('refreshToken')
+      )
+        return route.continue()
+      refusals++
+      await route.fulfill({
+        status: 560,
+        headers: { 'access-control-allow-origin': '*' },
+        json: {
+          status: 'error',
+          errorMessage: 'SIGN_IN_AGAIN',
+          errorData: 'SIGN_IN_AGAIN',
+          logLines: [],
+        },
+      })
+    })
+    await page.goto(onLocalhost('/you'), { waitUntil: 'networkidle' })
+    expect(refusals).toBe(1)
+    expect(await userIdOn(page)).toBe(account)
+    expect(
+      await page.evaluate(
+        (key) =>
+          !!localStorage.getItem(
+            key.replace('__convexAuthJWT_', '__convexAuthRefreshToken_')
+          ),
+        tokenKeyHere()
+      )
+    ).toBe(true)
+    await page.unroute(endpoint.href)
+    await page.reload({ waitUntil: 'networkidle' })
+    expect(await userIdOn(page)).toBe(account)
   })
 
   test('a passkey sign-in marks the kept intent as its own, as a password does', async ({

@@ -2,6 +2,7 @@
 // Runs under vitest (`bun run test:reader`, scripts/articles/convex.config.mts):
 // convex-test loads the functions through `import.meta.glob`, which plain
 // `bun test` does not provide.
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
@@ -746,9 +747,7 @@ describe('today.latestDraft', () => {
       return { me, other, latest }
     })
     expect(await t.query(api.today.latestDraft, {})).toBeNull()
-    const mine = await t
-      .withIdentity({ subject: `${ids.me}|session` })
-      .query(api.today.latestDraft, {})
+    const mine = await testReader(t, ids.me).query(api.today.latestDraft, {})
     expect(mine).toEqual({
       id: ids.latest,
       title: 'The year I stopped buying books',
@@ -756,9 +755,7 @@ describe('today.latestDraft', () => {
     })
     const nobody = await t.run(async (ctx) => writer(ctx, 'nobody'))
     expect(
-      await t
-        .withIdentity({ subject: `${nobody}|session` })
-        .query(api.today.latestDraft, {})
+      await testReader(t, nobody).query(api.today.latestDraft, {})
     ).toBeNull()
   })
 })

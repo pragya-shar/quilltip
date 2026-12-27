@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -36,7 +37,7 @@ async function setup(name = 'Anaïs O’Neil') {
     })
     return { writer, other }
   })
-  const writer = t.withIdentity({ subject: `${ids.writer}|session` })
+  const writer = testReader(t, ids.writer)
   return { t, ids, writer }
 }
 

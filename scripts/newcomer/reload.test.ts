@@ -1332,3 +1332,24 @@ describe(
     })
   }
 )
+
+it('the real retirement cleanups keep the practice key and its account mark', async () => {
+  const after = await page('reader-1')
+  after.firstTip.setEnabled(true)
+  const { giftMark } = await import('@/components/newcomer/giftMark')
+  const services = await import('@/components/newcomer/services')
+  const forgetGiftKey = vi.fn(async () => {})
+  services.installNewcomerServices({ forgetGiftKey } as never)
+  const { runSignOutCleanups } = await import('@/shell/signOut')
+  giftMark.set('owner')
+  try {
+    await runSignOutCleanups(undefined, { retired: true, unfinished: [] })
+    expect(giftMark.had('owner')).toBe(true)
+    expect(forgetGiftKey).not.toHaveBeenCalled()
+    await runSignOutCleanups()
+    expect(giftMark.had('owner')).toBe(false)
+    expect(forgetGiftKey).toHaveBeenCalledOnce()
+  } finally {
+    services.installNewcomerServices(null)
+  }
+})

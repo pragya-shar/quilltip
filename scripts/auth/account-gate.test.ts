@@ -1007,3 +1007,30 @@ describe('a sign-out that ended', () => {
     expect(reloads).not.toHaveBeenCalled()
   })
 })
+
+it('connects both write observers before the first authenticated call', async () => {
+  const { gate } = await client()
+  const failure = { data: 'SESSION_RETIRED' }
+  const reject = async () => {
+    throw failure
+  }
+  gate.action = reject
+  gate.mutation = reject
+  const { sessions } = await import('@/lib/auth/tokenConfirmed')
+  const report = vi.spyOn(sessions!, 'report').mockImplementation(() => {})
+  try {
+    await signedIn(gate, 'reader|connected')
+    await expect(
+      gate.action(makeFunctionReference<'action'>('fixture:action'), {})
+    ).rejects.toBe(failure)
+    await expect(
+      gate.mutation(makeFunctionReference<'mutation'>('fixture:mutation'), {})
+    ).rejects.toBe(failure)
+    expect(report.mock.calls).toEqual([
+      ['reader|connected'],
+      ['reader|connected'],
+    ])
+  } finally {
+    await gate.close()
+  }
+})

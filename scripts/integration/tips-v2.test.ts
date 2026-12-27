@@ -29,6 +29,7 @@ import { join } from 'path'
 
 import { Keypair, rpc } from '@stellar/stellar-sdk'
 import { convexTest } from 'convex-test'
+import { testReader } from '../chain/fixtures/liveCaller'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import schema from '../../convex/schema'
@@ -100,7 +101,7 @@ function stubConvexEnv() {
 }
 
 function asTipper() {
-  return t.withIdentity({ subject: `${ids.tipperId}|session` })
+  return testReader(t, ids.tipperId)
 }
 
 async function waitForTransaction(hash: string) {
