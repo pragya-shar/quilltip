@@ -83,7 +83,7 @@ function centsByTokenOf(
   network: TokenNetwork
 ):
   | {
-      token: TipTokenCode
+      token: TipTokenCode | null
       settledCents: number
       collectedCents: number
       availableCents: number
@@ -103,7 +103,7 @@ function centsByTokenOf(
     const settledCents = tokenCents(settled, token, primary)
     const collectedCents = tokenCents(collected, token, primary)
     return {
-      token: tokenCodeOf(network, token),
+      token: tokenCodeOf(network, token, primary),
       settledCents,
       collectedCents,
       availableCents: Math.max(0, roundCents(settledCents - collectedCents)),
