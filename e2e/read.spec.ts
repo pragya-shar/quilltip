@@ -6258,6 +6258,7 @@ test('back from sign-in, the line is chosen again where the reader left it', asy
   page,
 }) => {
   await open(page, '&pay=signed-out&offer=high')
+  await linesLoaded(page)
   await tapLine(page, 'person next to')
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
@@ -6310,6 +6311,7 @@ for (const [reader, does] of [
       'On a wide page this text breaks alike in both fonts'
     )
     await open(page, '&pay=signed-out&offer=high')
+    await linesLoaded(page)
     await tapLine(page, 'person next to')
     await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
       LINES.gate
