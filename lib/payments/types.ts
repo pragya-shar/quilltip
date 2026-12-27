@@ -5,6 +5,7 @@
  * the wallet kit or `lib/stellar` directly. Type-only imports, so this file
  * adds nothing to a bundle.
  */
+import type { MoneyMoves } from '@/lib/pocket/moves'
 import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
@@ -326,7 +327,10 @@ export type ActivityItem = {
   /** `id`: the article's id, so a screen can find this reader's tips on
    * it; null where the server gave none. */
   article: { id: string | null; title: string; href: string | null }
+  /** The tipped line as a list row shows it; null for the article. */
   passage: string | null
+  /** All of the tipped line, only where `passage` is shortened. */
+  passageWhole?: string
   /** The tip as chosen, in dollars at tip time. */
   amount: Money
   /** The writer's share; null while sending (unknown until accepted). */
@@ -420,6 +424,9 @@ export type EarningsView = {
     current: boolean
     complete: boolean
   } | null
+  /** Money in and out besides tips, for a writer and for a reader who never
+   * wrote. Null while not read, and from a server that does not list it. */
+  moves?: MoneyMoves | null
   /** As `BalanceView.asOf`. */
   asOf?: number | null
 }

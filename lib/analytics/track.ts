@@ -1,16 +1,24 @@
-import {
-  ANALYTICS_ENABLED,
-  cleanEventProperties,
-  type AnalyticsEvent,
-} from './config'
+import { cleanEventProperties, type AnalyticsEvent } from './config'
 import { analyticsId } from './consent'
 import { resolveAnalyticsEventPath } from './paths'
+import { hasAuthToken } from '@/shell/prePaint'
 
 // Set by the consent prompt, which renders only when the deployment has both
-// the public flag and the server key. Until then nothing is sent.
-let active = false
-export function activateAnalytics() {
-  active = true
+// the public flag and the server key. Asked at every event, so an account that
+// changes under an open page stops counting at once, before the page hears of
+// it. Null while it is not known who is here: nothing is sent or stored.
+let mayCount: (() => boolean) | null = null
+export function setAnalyticsVisitor(next: (() => boolean) | null) {
+  mayCount = next
+}
+
+/** For a signed-out visitor: true while this browser holds no session. */
+export function holdsNoSession(): boolean {
+  try {
+    return !hasAuthToken(window.localStorage)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -41,10 +49,12 @@ export function track(
   event: AnalyticsEvent,
   properties: Record<string, string | number | boolean> = {}
 ) {
+  // Read here, not through a constant of another file, so a build with
+  // analytics off leaves the rest out.
+  if (process.env.NEXT_PUBLIC_ANALYTICS_ENABLED !== 'true') return
   if (
-    !ANALYTICS_ENABLED ||
-    !active ||
     typeof window === 'undefined' ||
+    !mayCount?.() ||
     typeof fetch !== 'function'
   ) {
     return

@@ -166,6 +166,8 @@ const tips = (page: Page) =>
   page.getByRole('main').getByRole('link', { name: /Open balance$/ })
 /** When the fixture's newest tip came (state.ts, TIPS_AT). */
 const TIPS_AT = Date.UTC(2026, 10, 28, 7)
+/** The sentence that tip was for (state.ts, TIPPED_LINE). */
+const TIPPED_LINE = 'The rye keeps the shape of the wind for an hour.'
 
 test.describe('first visit, signed out', () => {
   test('opens on the article: title, byline, a sentence, Read more', async ({
@@ -1351,12 +1353,62 @@ test.describe('tips the writer has not seen', () => {
     await still(page)
   })
 
-  for (const width of [320, 390])
-    test(`a long title stays in the row at ${width}`, async ({ page }) => {
+  test('the first visit after a tip: a dot on Balance in place of a row, and nothing moves', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, places: [PLACE] })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&tips=one&delay=300')
+    await hydrated(page)
+    const item = page.locator('[data-balance]:visible')
+    const dot = item.locator('.qt-balance-news')
+    await expect(dot).toBeVisible()
+    await expect(item).toHaveAccessibleName(/New tips to you\. Open balance$/)
+    await expect(tips(page)).toHaveCount(0)
+    await still(page)
+    await item.click()
+    await expect(
+      page.getByRole('heading', { name: 'Tips to you', exact: true })
+    ).toBeFocused()
+    await expect.poll(() => seenTips(page)).toEqual({ reader1: TIPS_AT })
+    await expect(dot).toHaveCount(0)
+    await page.reload()
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(tips(page)).toHaveCount(0)
+    await expect(dot).toHaveCount(0)
+  })
+
+  test('a tip on one sentence shows the sentence; the name says its article too', async ({
+    page,
+  }) => {
+    await seed(page, { token: true, places: [PLACE], memory })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&tips=line&delay=500')
+    await hydrated(page)
+    const row = tips(page)
+    await expect(row).toBeVisible()
+    await expect(row).toHaveAccessibleName(
+      `A reader tipped “${TIPPED_LINE}” in “A field of rye”. Open balance`
+    )
+    await expect(
+      row.getByText(`“${TIPPED_LINE}”`, { exact: true })
+    ).toBeVisible()
+    await expect(row).not.toContainText('A field of rye')
+    await still(page)
+  })
+
+  for (const [what, value, width] of [
+    ['title', 'long', 320],
+    ['title', 'long', 390],
+    ['sentence', 'line', 320],
+    ['sentence', 'line', 390],
+  ] as const)
+    test(`a long ${what} stays in the row at ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 844 })
       await seed(page, { token: true, places: [PLACE], memory })
       await watchShifts(page)
-      await page.goto('/?auth=signed-in&tips=long')
+      await page.goto(`/?auth=signed-in&tips=${value}`)
       await hydrated(page)
       await expect(tips(page)).toBeVisible()
       const box = (await tips(page).boundingBox())!

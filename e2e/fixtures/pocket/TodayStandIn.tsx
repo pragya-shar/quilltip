@@ -18,7 +18,7 @@ export function TodayStandIn() {
         Today
       </Heading>
       {new URLSearchParams(location.search).has('tips') ? (
-        <TipsRow tips={{ title: 'A field of rye' }} />
+        <TipsRow tips={{ title: 'A field of rye', passage: null }} />
       ) : null}
       {paragraphs.map((text, i) => (
         <p key={i} id={`p-${i + 1}`}>

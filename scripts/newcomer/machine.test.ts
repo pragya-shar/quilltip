@@ -654,6 +654,31 @@ describe("the press's price goes with the ready tip", () => {
   })
 })
 
+describe('a page loaded again after a passkey whose answer was lost', () => {
+  it('has the challenge of its sign-in asked for as the sheet opens, before any tap', async () => {
+    const readySignIn = vi.fn()
+    const signInWithPasskey = vi.fn(async () => ({ account: 'acct' }))
+    const r = rig({
+      prepare: vi.fn(
+        async (): Promise<Prepared> => ({
+          create: 'challenge-1',
+          mode: 'grant',
+          gift,
+          perTip: gift,
+          lost: { passkey: { lost: 'cred-1' } },
+        })
+      ),
+      readySignIn,
+      signInWithPasskey,
+    })
+    r.flow.open(one)
+    for (let i = 0; i < 2; i++) await flush()
+    expect(r.flow.retrySignsIn()).toBe(true)
+    expect(readySignIn.mock.calls).toEqual([['cred-1']])
+    expect(signInWithPasskey).not.toHaveBeenCalled()
+  })
+})
+
 describe('the waits and their races', () => {
   it('the bar ends the opening tip (tipping went off there): the run writes no more of it, the slow words and ready included', async () => {
     const oa = manual<OpenedAccount>()

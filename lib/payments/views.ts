@@ -9,6 +9,7 @@
  */
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
+import type { MoneyMoves } from '@/lib/pocket/moves'
 import { withdrawUnlock } from './format'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
 import { NO_ANSWER_MS, type OutboxEntry } from './outbox'
@@ -529,6 +530,7 @@ export function activityItemOf(
       href: articleHref(entry),
     },
     passage: entry.passage,
+    ...(entry.passageWhole ? { passageWhole: entry.passageWhole } : {}),
     amount: money(entry.amountCents),
     net: money(entry.netCents),
     paid: money(entry.paidCents),
@@ -603,6 +605,10 @@ export function readerItemsOf(input: {
   return [...sending, ...input.entries.map((e) => activityItemOf(e, input.now))]
 }
 
+/** Money in and out besides tips; null from a server that does not say. */
+const movesOf = (e: NonNullable<EarningsRead>): MoneyMoves | null =>
+  'moves' in e ? e.moves : null
+
 export function earningsViewOf(input: {
   signedIn: boolean
   earnings: EarningsRead | undefined
@@ -635,6 +641,7 @@ export function earningsViewOf(input: {
       status: 'none',
       isWriter: false,
       asOf: input.asOf ?? null,
+      moves: movesOf(e),
     }
   return {
     status: 'ready',
@@ -668,6 +675,7 @@ export function earningsViewOf(input: {
       e.byToken[0]?.availableCents !== e.availableCents,
     // An older server's answer has no `wallets`: nothing is said about them.
     wallets: 'wallets' in e ? e.wallets : null,
+    moves: movesOf(e),
   }
 }
 

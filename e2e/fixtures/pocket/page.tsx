@@ -65,6 +65,7 @@ import { chainView } from './closingSessions'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
+import { moneyMoves } from './moves'
 
 // The balance inside the real application shell, on the money layer's own
 // fake scenarios (./scenarios), with no backend: what
@@ -147,6 +148,13 @@ import { holdReceipts } from './convex-react'
 //   ?no-record  the reader's tips that arrived have no public record yet
 //   ?live-tip   one tip in the server's list that `moveLiveTip()` moves
 //               between arrived and sent while the page is open
+//   ?moves=     money in and out besides tips (./moves): `few` (practice
+//               money and two withdrawals), `many` (as long and as many as
+//               the server lists, with older ones left out), `newer` (a
+//               newer server: a kind and an asset this page has no words
+//               for). Absent: a server that lists none.
+//   ?words=     the words the newest tip to the person was for; past 160
+//               characters the row's are shortened, as the server does
 //   ?saved-tip  the reader's first tip is saved, not sent, as the server says
 //               it (shell/savedTip.ts), until `endSavedTip()`
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
@@ -267,6 +275,20 @@ if (params.has('waiting-tip'))
             waiting: true as const,
             requestId: item.requestId ?? 'request-waiting',
             amount: money(100),
+          }
+        : item
+    ),
+  }
+const words = params.get('words')
+if (words)
+  base.writer = {
+    ...base.writer,
+    items: base.writer.items.map((item, index) =>
+      index === 0
+        ? {
+            ...item,
+            passage: words.length > 160 ? `${words.slice(0, 159)}…` : words,
+            ...(words.length > 160 ? { passageWhole: words } : {}),
           }
         : item
     ),
@@ -395,11 +417,14 @@ const earlierWallets = {
 } as const
 const earlier = params.get('earlier') as keyof typeof earlierWallets | null
 
+const moves = moneyMoves(params.get('moves'), Date.now())
+
 function useEarningsState(given: EarningsView): EarningsView {
-  const view =
+  const known =
     earlier && earlierWallets[earlier] && given.status === 'ready'
       ? { ...given, wallets: earlierWallets[earlier] }
       : given
+  const view = moves ? { ...known, moves } : known
   const later = params.get('earnings-later')
   const [fallen, setFallen] = useState(false)
   useEffect(() => {

@@ -17,6 +17,7 @@ import {
   SHORT_WHEN_PAID,
   whenLong,
 } from '../copy'
+import { useItemNow } from '../itemNow'
 import { LargeMoney } from '../LargeMoney'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount, shareReadsZero } from '../rowAmount'
@@ -39,9 +40,10 @@ export type ReceiptProps = { item: ActivityItem }
 
 /**
  * One tip's receipt, over the balance (declared in shell/sheets/pocket.ts,
- * loaded when it first opens). The figure is what the row showed. The
- * exact share and Quilltip's fee are stated once, below, and only once the
- * tip is accepted. A tip received never names the reader.
+ * loaded when it first opens). The figure is what the row shows, and the
+ * receipt follows the row while it is open (`useItemNow`). The exact share
+ * and Quilltip's fee are stated once, below, and only once the tip is
+ * accepted. A tip received never names the reader.
  */
 export default function ReceiptBody({
   props,
@@ -55,7 +57,9 @@ export default function ReceiptBody({
   // How this account can add money (`addMoneyWay`): the wallet's page only
   // for an account a wallet funds.
   const way = addMoneyWay(balance, passkey)
-  const item = props.item
+  // Open while the tip arrives, it says so: the list the balance under it
+  // already reads, so nothing more is asked of the server.
+  const item = useItemNow(props.item, source.useActivity(props.item.role).items)
   const reader = item.role === 'reader'
   const words = rowWords(item)
   // What arrived and what did not, in this side's terms: the tip for the
@@ -133,13 +137,17 @@ export default function ReceiptBody({
         ) : null}
         {reader ? <ThanksNews tips={thankers} /> : null}
         {item.passage && !item.kept ? (
-          <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
+          <blockquote className="qt-pocket__quote">
+            {item.passageWhole ?? item.passage}
+          </blockquote>
         ) : null}
         <dl className="qt-pocket__facts">
           {/* "Arrived" only for a tip that reached the writer: a part paid
           whose share reads $0.00 still says what its row says. */}
           <Fact label="Status">
-            {item.status === 'on-chain' ? 'Arrived' : words.short}
+            <span aria-live="polite">
+              {item.status === 'on-chain' ? 'Arrived' : words.short}
+            </span>
           </Fact>
           {rest ? (
             <Fact label={reader ? 'Paid so far' : 'Arrived so far'}>

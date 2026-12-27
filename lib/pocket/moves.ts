@@ -1,0 +1,26 @@
+import type { AmountAsset } from '@/lib/tokens/exact'
+
+/**
+ * A move of a person's own money that is not a tip, as the server lists it
+ * (`earnings.mine`, `moves`): only from a record of a transaction that the
+ * ledger shows. `kind` is open: a server newer than this page can list one
+ * that has no words here, and it is not drawn.
+ */
+export type MoneyMove = {
+  id: string
+  /** `practice`: practice money given to their balance. `earnings`: their
+   * earnings, paid out to their wallet. */
+  kind: 'practice' | 'earnings' | (string & {})
+  /** Exact, in `token`. */
+  baseUnits: string
+  token: AmountAsset
+  /** The dollars practice money was given as; null for a move that was
+   * never stated in dollars. */
+  cents: number | null
+  /** When its ledger closed; null where that is not known any more. */
+  at: number | null
+  txHash: string
+}
+
+/** The newest moves, newest first, and whether older ones are left out. */
+export type MoneyMoves = { newest: MoneyMove[]; more: boolean }

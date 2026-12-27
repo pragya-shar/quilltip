@@ -10,6 +10,9 @@ export type Thanks = {
   thanked: boolean
   /** For the reader, once thanked: the writer's public name. Else null. */
   writerName: string | null
+  /** For the reader, once thanked: when it was said. Null else, and absent
+   * from a server that does not say. */
+  thankedAt?: number | null
 }
 
 export type ThanksView = {
@@ -81,8 +84,17 @@ export function thanksViewOf(
     const answer = answers[index]
     if (Array.isArray(answer)) {
       for (const id of receiptIds) told.set(id, null)
-      for (const { receiptId, thanked, writerName } of answer as Answer[])
-        told.set(receiptId, { thanked, writerName })
+      for (const {
+        receiptId,
+        thanked,
+        writerName,
+        thankedAt,
+      } of answer as Answer[])
+        told.set(receiptId, {
+          thanked,
+          writerName,
+          ...(thankedAt === undefined ? {} : { thankedAt }),
+        })
     } else {
       if (answer === undefined && !receiptIds.every((id) => last.has(id)))
         settled = false

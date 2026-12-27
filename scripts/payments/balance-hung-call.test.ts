@@ -271,6 +271,179 @@ describe('a submit that never answers', () => {
   })
 })
 
+/** A server that holds its answers while the connection is down and gives
+ * them, in the order asked, when it is back. It keeps one unsigned prepare
+ * for the choice, as the real one does (convex/lib/chain/tabLedger.ts). */
+function heldServer() {
+  let down = true
+  const waiting: Array<() => void> = []
+  const rows = new Map<string, 'prepared' | 'dropped' | 'sent'>()
+  const calls: string[] = []
+  const open = () => [...rows].find(([, state]) => state === 'prepared')?.[0]
+  const answer = <R>(run: () => R) =>
+    new Promise<R>((resolve, reject) => {
+      const give = () => {
+        try {
+          resolve(run())
+        } catch (error) {
+          reject(error)
+        }
+      }
+      if (down) waiting.push(give)
+      else setTimeout(give, 1)
+    })
+  return {
+    rows,
+    calls,
+    back() {
+      down = false
+      for (const give of waiting.splice(0)) give()
+    },
+    convex: {
+      prepareTip: ((args: { requestId: string }) =>
+        answer(() => {
+          calls.push(`prepare ${args.requestId}`)
+          const earlier = open()
+          if (earlier && earlier !== args.requestId)
+            throw Object.assign(new Error('refused'), {
+              data: {
+                code: 'TAB_TIP_PENDING',
+                message: 'Checking the earlier tip.',
+                earlierRequestId: earlier,
+              },
+            })
+          rows.set(args.requestId, 'prepared')
+          return { prepareId: args.requestId }
+        })) as never,
+      releasePrepare: ((args: { requestId: string; prepareId: string }) =>
+        answer(() => {
+          calls.push(`release ${args.requestId}`)
+          if (rows.get(args.prepareId) !== 'prepared') return false
+          rows.set(args.prepareId, 'dropped')
+          return true
+        })) as never,
+      submitTip: ((args: SignedSubmit) =>
+        answer(() => {
+          calls.push(`submit ${args.prepareId}`)
+          rows.set(args.prepareId, 'sent')
+          return {
+            receiptId: `r-${args.prepareId}`,
+            receipt: SIGNED.receipt,
+            voucher: { writer: 'GWRITER' },
+            alreadyAccepted: false,
+            leafHashes: [],
+          }
+        })) as never,
+    },
+  }
+}
+
+describe('a prepare given up on, answered when the connection is back', () => {
+  function world(user = () => A) {
+    const server = heldServer()
+    const outbox = createOutbox(memoryStore())
+    const reports: Array<[string, JobStatus]> = []
+    const signs: string[] = []
+    const queue = createSendQueue(A, {
+      context: () => ({
+        binding: user(),
+        signer: {
+          scope: { readerAddress: user().readerAddress },
+          send: (e, keyId, deps) =>
+            sendBalanceTip(e, keyId, {
+              ...deps,
+              sign: async (prepared) => {
+                signs.push(e.requestId)
+                const { prepareId } = prepared as unknown as SignedSubmit
+                return {
+                  kind: 'signed',
+                  submit: { ...SIGNED, prepareId },
+                } as never
+              },
+              commit: async () => {},
+              sleep: async () => {},
+            }),
+        },
+        keyId: 0,
+      }),
+      outbox,
+      convex: server.convex,
+      newRequestId: () => `fresh-${++seq}`,
+      report: (id, job) => reports.push([id, job]),
+      noAnswerMs: LIMIT,
+    })
+    const press = () => {
+      const tip = entry()
+      outbox.put(tip)
+      queue.enqueue(tip)
+      return tip.requestId
+    }
+    return { server, reports, signs, queue, press }
+  }
+  const notSent = { status: 'failed', code: 'NOT_SENT' }
+
+  it('is dropped, so the reader’s next press goes out, once', async () => {
+    const { server, reports, signs, queue, press } = world()
+    const lost = press()
+    await queue.idle()
+    expect(last(reports, lost)).toEqual(notSent)
+    server.back()
+    await wait(10)
+    expect(server.rows).toEqual(new Map([[lost, 'dropped']]))
+    const again = press()
+    await queue.idle()
+    expect(last(reports, again)).toEqual({ status: 'sent' })
+    expect(last(reports, lost)).toEqual(notSent)
+    expect(signs).toEqual([again])
+    expect(server.rows).toEqual(
+      new Map([
+        [lost, 'dropped'],
+        [again, 'sent'],
+      ])
+    )
+  })
+
+  it('is dropped first when the next press was made with the connection still down', async () => {
+    const { server, reports, signs, queue, press } = world()
+    press()
+    await queue.idle()
+    const again = press()
+    await wait(LIMIT / 4)
+    server.back()
+    await queue.idle()
+    expect(last(reports, again)).toEqual({ status: 'sent' })
+    expect(signs).toEqual([again])
+    expect([...server.rows.values()]).toEqual(['dropped', 'sent'])
+  })
+
+  it('and a second press given up on leaves nothing prepared either', async () => {
+    const { server, reports, signs, queue, press } = world()
+    const lost = [press()]
+    await queue.idle()
+    lost.push(press())
+    await queue.idle()
+    server.back()
+    await wait(20)
+    for (const id of lost) expect(last(reports, id)).toEqual(notSent)
+    expect(signs).toEqual([])
+    expect([...server.rows.values()]).toEqual(['dropped'])
+    const again = press()
+    await queue.idle()
+    expect(last(reports, again)).toEqual({ status: 'sent' })
+  })
+
+  it('is left alone once the session names another reader', async () => {
+    let user = A
+    const { server, queue, press } = world(() => user)
+    press()
+    await queue.idle()
+    user = B
+    server.back()
+    await wait(10)
+    expect(server.calls.filter((c) => c.startsWith('release'))).toEqual([])
+  })
+})
+
 describe('the end of a tip after a reconnect', () => {
   it('reaches its reader while the engine briefly lets no call start', async () => {
     let starting = true

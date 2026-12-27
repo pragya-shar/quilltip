@@ -44,6 +44,21 @@ let unseen: Sender | null | undefined
 export const changeUnseen = (now: Sender | null) => {
   unseen = now
 }
+/** While set, a prepared request is not answered yet. */
+let held: Promise<void> | null = null
+/** Holds back the answer to every request from now on, until the returned
+ * call: no new review can show meanwhile, however slow the machine is. */
+const holdRequests = () => {
+  let go = () => {}
+  held = new Promise((answer) => {
+    go = answer
+  })
+  return () =>
+    act(async () => {
+      held = null
+      go()
+    })
+}
 const listeners = new Set<() => void>()
 export const read = (reading: typeof instead) =>
   act(async () => {
@@ -64,6 +79,7 @@ export const log = {
 beforeEach(() => {
   instead = null
   unseen = undefined
+  held = null
   Object.assign(log, {
     prepared: [],
     asked: [],
@@ -176,6 +192,7 @@ export async function open(
     async prepare(op, address) {
       log.prepared.push(address)
       const prepared = await emulatedServices.prepare(op, address)
+      await held
       return { ...prepared, requestId: `request ${log.prepared.length}` }
     },
     approve(prepared, address, consent) {
@@ -286,9 +303,13 @@ export function oneReaderCases(sheet: Sheet) {
       it(`${what}, before the press: the old review is gone at once`, async () => {
         await open(sheet)
         const { address } = await reader()
+        // The new review may read the same, so none can come yet: a button
+        // that asks the wallet would be the old one.
+        const answerRequests = holdRequests()
         await read(change)
         // Not one paint with the old review.
         if (!sheet.ends) expect(button(sheet.confirm)).toBeUndefined()
+        await answerRequests()
         await startsAgain(sheet, change.address ?? address)
         expect(log.asked).toEqual([])
         expect(log.stopped).toEqual([])

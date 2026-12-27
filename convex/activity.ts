@@ -28,7 +28,7 @@ import {
   indexedPair,
   receiptDisplayStatus,
   moneyStateOf,
-  passagePreview,
+  passageParts,
   receiptCents,
   receiptShareCents,
   settledTxHash,
@@ -49,7 +49,10 @@ export type ActivityEntry = {
     slug: string
     authorUsername: string | null
   }
+  /** The tipped line, shortened for a list row; null for the article. */
   passage: string | null
+  /** All of the tipped line, only where `passage` is shortened. */
+  passageWhole?: string
   /** The tip as the reader chose it, in whole US cents (exact). */
   amountCents: number
   /**
@@ -146,7 +149,7 @@ async function entryOf(
       slug: row?.articleSlug ?? '',
       authorUsername: author?.username ?? null,
     },
-    passage: passagePreview(row),
+    ...passageParts(row),
     amountCents: cents,
     netCents: share,
     paidCents,
@@ -352,7 +355,7 @@ function directEntryOf(
       slug: row.articleSlug,
       authorUsername,
     },
-    passage: passagePreview(row),
+    ...passageParts(row),
     amountCents: cents,
     netCents,
     paidCents: cents,

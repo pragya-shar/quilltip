@@ -19,7 +19,20 @@ describe('what the tips row says', () => {
     for (const count of [1, 3, 20])
       expect(tipsToShow(pending(count), null)).toEqual({
         title: 'A field of rye',
+        passage: null,
       })
+  })
+
+  test('it has the words the tip was for, when the server says them', () => {
+    const passage = 'The rye stood as high as the horse.'
+    expect(tipsToShow({ ...pending(1), passage }, null)).toEqual({
+      title: 'A field of rye',
+      passage,
+    })
+    expect(tipsToShow({ ...pending(1), passage: null }, null)).toHaveProperty(
+      'passage',
+      null
+    )
   })
 
   test('it shows only for a tip later than the last one seen', () => {
