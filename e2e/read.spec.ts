@@ -2366,6 +2366,32 @@ test("a shared line's page draws and places its line before the page's code, and
   ).toBeLessThan(4)
 })
 
+test("a shared line's page names its article in the header above the line, before any scroll of the reader's", async ({
+  page,
+}) => {
+  // The page places its line before its code comes, so the header's watch
+  // never sees that scroll.
+  await page.addInitScript(() =>
+    window.addEventListener(
+      'scroll',
+      (event) => event.stopImmediatePropagation(),
+      true
+    )
+  )
+  // Short, so the line is always well down the page.
+  await page.setViewportSize({ ...page.viewportSize()!, height: 480 })
+  await open(page, '&shared=line')
+  await expect(page.locator('.qt-pushed__header')).toHaveAttribute(
+    'data-watching',
+    ''
+  )
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(140)
+  await expect(page.locator('.qt-pushed__title')).toBeVisible()
+  await expect(page.locator('.qt-pushed__title')).toHaveText(
+    `Tomás Reyes · ${TITLE}`
+  )
+})
+
 test("a shared line's page never moves a reader who scrolled before the line engine came", async ({
   page,
 }) => {

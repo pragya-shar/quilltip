@@ -262,6 +262,9 @@ export function watchHeader(
     model.selecting(false)
   }
   publish(true)
+  // A page that opened down at a shared line carries its title at once,
+  // not from the first scroll on.
+  report.titled(window.scrollY > TITLE_AFTER_PX)
   window.addEventListener('scroll', onScroll, passive)
   if (hasScrollEnd) window.addEventListener('scrollend', settled, passive)
   // An input that cannot scroll the page (up at the top, down at the end,
