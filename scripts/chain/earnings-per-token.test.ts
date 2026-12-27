@@ -2174,7 +2174,7 @@ describe('the token of an activity row', () => {
     ])
   })
 
-  it('is XLM for a token contract the registry does not know', async () => {
+  it('is XLM for the own token contract, listed in the registry or not', async () => {
     vi.stubEnv('TOKEN_CONTRACT_ID', TOKEN)
     vi.stubEnv('BALANCE_CONTRACTS', '')
     const t = convexTest(schema, modules)
@@ -2185,9 +2185,59 @@ describe('the token of an activity row', () => {
       paginationOpts: { numItems: 10, cursor: null },
     })
     expect(page.map((e) => e.baseUnits.token)).toEqual(['XLM'])
-    expect(tokenCodeOf('TESTNET', TOKEN)).toBe('XLM')
-    expect(tokenCodeOf('TESTNET', undefined)).toBe('XLM')
-    expect(tokenCodeOf('TESTNET', USDC_SAC)).toBe('USDC')
-    expect(tokenCodeOf('MAINNET', USDC_SAC)).toBe('XLM')
+    for (const own of [TOKEN, XLM_SAC, USDC_SAC, null]) {
+      expect(tokenCodeOf('TESTNET', XLM_SAC, own)).toBe('XLM')
+      expect(tokenCodeOf('TESTNET', USDC_SAC, own)).toBe('USDC')
+      expect(tokenCodeOf('TESTNET', undefined, own)).toBe('XLM')
+    }
+    expect(tokenCodeOf('TESTNET', TOKEN, TOKEN)).toBe('XLM')
+  })
+
+  it('is not known for a contract the row names and nobody lists', async () => {
+    const w = await world()
+    await w.tip('xlm', 10)
+    vi.setSystemTime(Date.now() + 1_000)
+    await w.tip('usdc', 30)
+    // The USDC pair as if it had held a token this deployment never knew.
+    await w.t.run(async (ctx) => {
+      for (const pair of await ctx.db.query('tabVouchers').collect())
+        if (pair.tokenContractId === USDC_SAC)
+          await ctx.db.patch(pair._id, { tokenContractId: TOKEN })
+    })
+    const { page } = await as(w.t, w.s.authorId).query(api.activity.mine, {
+      role: 'writer',
+      paginationOpts: { numItems: 10, cursor: null },
+    })
+    expect(page.map((e) => [e.amountCents, e.baseUnits.token])).toEqual([
+      [30, null],
+      [10, 'XLM'],
+    ])
+    // Its amounts are still the row's own.
+    expect(page[0]!.baseUnits.gross).toBe(
+      await w.t.run(
+        async (ctx) =>
+          (await ctx.db.query('tabReceipts').collect()).find(
+            (r) => r._id === page[0]!.id
+          )!.amount
+      )
+    )
+    // A mainnet row that names a token: this registry lists none there.
+    expect(tokenCodeOf('MAINNET', USDC_SAC, XLM_SAC)).toBeNull()
+    expect(tokenCodeOf('MAINNET', undefined, XLM_SAC)).toBe('XLM')
+  })
+
+  it('reads no setting, so a malformed one changes and stops no label', () => {
+    for (const [key, value] of [
+      ['TOKEN_CONTRACT_ID', 'not-a-contract'],
+      ['TAB_CONTRACT_ID', 'not-a-contract'],
+      ['BALANCE_CONTRACTS', 'usdc'],
+      ['STELLAR_NETWORK', 'nowhere'],
+    ] as const)
+      vi.stubEnv(key, value)
+    expect(() => primaryToken()).toThrow()
+    expect(tokenCodeOf('TESTNET', XLM_SAC, null)).toBe('XLM')
+    expect(tokenCodeOf('TESTNET', USDC_SAC, null)).toBe('USDC')
+    expect(tokenCodeOf('TESTNET', undefined, null)).toBe('XLM')
+    expect(tokenCodeOf('TESTNET', TOKEN, null)).toBeNull()
   })
 })

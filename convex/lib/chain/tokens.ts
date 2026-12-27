@@ -254,18 +254,26 @@ export function listedBalanceContract(
 export type TipTokenCode = 'XLM' | 'USDC'
 
 /**
- * The asset code of a token contract a ledger row names, from the registry
- * alone: no setting is read, so a malformed list changes no label. A token
- * contract the registry does not know is the native asset of its network
- * (`deploymentTokens` accepts no other), so it reads XLM.
+ * The asset code of a token contract a ledger row names, or null for one
+ * nobody here knows: its amount must never read as an amount of XLM. No
+ * setting is read, so none can change or stop a label.
+ *
+ * - A contract of the registry has the registry's code.
+ * - `own`, the deployment's own token contract as the caller read it, is
+ *   the native asset where the registry does not list it, as on a local
+ *   network (`deploymentTokens` accepts no other).
+ * - A row that names no token is from a deployment of one token: XLM.
  */
 export function tokenCodeOf(
   network: TokenNetwork | 'MAINNET',
-  tokenContractId: string | undefined
-): TipTokenCode {
+  tokenContractId: string | undefined,
+  own: string | null
+): TipTokenCode | null {
+  if (tokenContractId === undefined) return 'XLM'
   const known = network === 'MAINNET' ? [] : registryFor(network)
-  const entry = known.find((t) => t.sac === tokenContractId)
-  return entry?.code === 'USDC' ? 'USDC' : 'XLM'
+  const code = known.find((t) => t.sac === tokenContractId)?.code
+  if (code === 'XLM' || code === 'USDC') return code
+  return tokenContractId === own ? 'XLM' : null
 }
 
 /**
