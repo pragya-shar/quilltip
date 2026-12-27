@@ -46,6 +46,7 @@ import type { QueryCtx } from '../_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { readChainEnv } from './chain/env'
 import type { TabReceiptStatus } from './chain/schema'
+import { tokenCodeOf, type TipTokenCode } from './chain/tokens'
 import {
   SETTLE_CRON_MINUTES,
   settleAfterAcceptMs,
@@ -58,7 +59,6 @@ import {
   receiptIsIndexed,
   tabReceiptEvidence,
 } from './chain/tabLedger'
-import { tokenCodeOf, type TipTokenCode } from './chain/tokens'
 import { verifiedStellarAddress } from './walletVerification'
 
 type EnvLike = Record<string, string | undefined>
