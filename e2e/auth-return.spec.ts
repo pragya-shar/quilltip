@@ -1324,6 +1324,137 @@ test.describe('a returning reader with an expired token', () => {
     expect(finalToken === shortToken).toBe(false)
     expect(claimsOf(finalToken!).exp).toBeGreaterThan(Date.now() / 1000 + 60)
   })
+
+  test('an open tab whose token expires during more than 20 s of network silence reconnects and opens private views in one load', async ({
+    context,
+  }) => {
+    test.setTimeout(90_000)
+    await countLoads(context)
+    await returningReader(context, 3600)
+    const page = await context.newPage()
+
+    const sentAuthTokens: string[] = []
+    const sentAfterOnline: string[] = []
+    const errorsAfterOnline: string[] = []
+    let socketCount = 0
+    let blockRefresh = false
+    let blackholeWs = false
+    let afterOnline = false
+
+    await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+      socketCount += 1
+      const server = ws.connectToServer()
+      ws.onMessage((message) => {
+        if (blackholeWs) return
+        if (typeof message === 'string' && message.includes('"Authenticate"')) {
+          const parsed = JSON.parse(message) as {
+            type?: string
+            value?: string
+          }
+          if (
+            parsed.type === 'Authenticate' &&
+            typeof parsed.value === 'string'
+          ) {
+            sentAuthTokens.push(parsed.value)
+            if (afterOnline) sentAfterOnline.push(parsed.value)
+          }
+        }
+        server.send(message)
+      })
+      server.onMessage((message) => {
+        if (blackholeWs) return
+        if (
+          afterOnline &&
+          typeof message === 'string' &&
+          message.includes('"AuthError"')
+        ) {
+          const parsed = JSON.parse(message) as {
+            type?: string
+            error?: string
+          }
+          if (parsed.type === 'AuthError')
+            errorsAfterOnline.push(parsed.error ?? '')
+        }
+        ws.send(message)
+      })
+    })
+
+    let shortToken = ''
+    await page.route('**/api/action', async (route) => {
+      const request = route.request()
+      if (!isRefresh(request.url(), request.postData())) return route.continue()
+      if (blockRefresh) return route.abort('failed')
+      if (!shortToken) {
+        const response = await route.fetch()
+        const json = (await response.json()) as {
+          status?: string
+          value?: { tokens?: { token?: string; refreshToken?: string } }
+        }
+        const realToken = json.value?.tokens?.token
+        if (typeof realToken === 'string') {
+          shortToken = resigned(realToken, 5, 0)
+          json.value!.tokens!.token = shortToken
+          // Block any immediate proactive refresh before shortToken expires.
+          blockRefresh = true
+          return route.fulfill({ response, json })
+        }
+        return route.fulfill({ response })
+      }
+      return route.continue()
+    })
+
+    await page.goto('/dashboard/stats')
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    await expect
+      .poll(() => shortToken !== '' && sentAuthTokens.includes(shortToken), {
+        timeout: 15_000,
+      })
+      .toBe(true)
+
+    // Cut WebSocket frames for > 20 s (while refreshes stay blocked) so
+    // shortToken expires AND heardSocket's 20 s silent-socket guard triggers.
+    blackholeWs = true
+    const offlineAt = Date.now()
+    await expect(PROTECTED[0]!.signedIn(page)).toBeHidden({ timeout: 25_000 })
+    const remainingSilenceMs = 21_500 - (Date.now() - offlineAt)
+    if (remainingSilenceMs > 0) await page.waitForTimeout(remainingSilenceMs)
+
+    expect(
+      await page.evaluate(() =>
+        localStorage.getItem('quilltip:shell:signed-in')
+      )
+    ).toBe('1')
+    await expect(PROTECTED[0]!.signedIn(page)).toBeHidden()
+
+    const socketsBeforeOnline = socketCount
+    afterOnline = true
+    blockRefresh = false
+    blackholeWs = false
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 20_000 })
+    expect(await loadsOf(page)).toBe(1)
+    expect(
+      await page.evaluate(() =>
+        localStorage.getItem('quilltip:shell:signed-in')
+      )
+    ).toBe('1')
+    expect(
+      socketCount,
+      'silent socket over 20 s forced a fresh WebSocket reconnect'
+    ).toBeGreaterThan(socketsBeforeOnline)
+    expect(
+      sentAfterOnline.some(
+        (token) =>
+          token !== shortToken && claimsOf(token).exp > Date.now() / 1000 + 60
+      ),
+      'freshly refreshed token reached the server'
+    ).toBe(true)
+    expect(errorsAfterOnline).toEqual([])
+    const finalToken = await storedToken(page)
+    expect(finalToken).not.toBeNull()
+    expect(finalToken === shortToken).toBe(false)
+    expect(claimsOf(finalToken!).exp).toBeGreaterThan(Date.now() / 1000 + 60)
+  })
 })
 
 // The token still has most of its hour, so the backend takes it. Only the

@@ -525,3 +525,21 @@ it('online arriving mid-flight during a failing offline refresh queues one follo
     vi.useRealTimers()
   }
 })
+
+it('installed ConvexReactClient exposes sync.webSocketManager.tryRestart', async () => {
+  const { ConvexReactClient } = await import('convex/react')
+  const client = new ConvexReactClient(
+    'https://try-restart-guard.convex.cloud',
+    { unsavedChangesWarning: false }
+  )
+  try {
+    const sync = (
+      client as unknown as {
+        sync?: { webSocketManager?: { tryRestart?: unknown } }
+      }
+    ).sync
+    expect(typeof sync?.webSocketManager?.tryRestart).toBe('function')
+  } finally {
+    await client.close()
+  }
+})
