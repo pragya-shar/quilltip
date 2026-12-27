@@ -170,6 +170,8 @@ export type ReadingRoomFilters = {
   tag?: string
   category?: string
   bookmarkIds?: string[]
+  /** Writers whose articles this list leaves out. */
+  hidden?: ReadonlySet<Id<'users'>>
 }
 
 export function readingRoomTerms(search: string) {
@@ -351,7 +353,7 @@ export async function matchReadingRoomRows(
   ctx: QueryCtx,
   candidates: MatchSource[],
   terms: string[],
-  { authorId, tag, category, bookmarkIds }: ReadingRoomFilters,
+  { authorId, tag, category, bookmarkIds, hidden }: ReadingRoomFilters,
   authors = new Map<Id<'users'>, Awaited<ReturnType<typeof enrichWithUser>>>(),
   bounded = true
 ) {
@@ -360,6 +362,7 @@ export async function matchReadingRoomRows(
   const writerTerms = new Map<Id<'users'>, string[]>()
   for (const row of candidates) {
     if (authorId && row.authorId !== authorId) continue
+    if (hidden?.has(row.authorId)) continue
     if (bookmarks && !bookmarks.has(row.articleId)) continue
     if (tag && bookmarks && !row.tags?.includes(tag)) continue
     if (category && articleCategory(row.tags) !== category) continue

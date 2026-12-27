@@ -48,6 +48,9 @@ export const page = query({
         /** The small copy of the photo, where there is one. */
         avatarSmall: v.union(v.string(), v.null()),
         payTo: v.union(v.string(), v.null()),
+        /** Set for a test account: the page opens from its link, and asks
+         * search engines to leave it out. */
+        unlisted: v.optional(v.literal(true)),
       }),
       articles: v.array(rowValidator),
       /** More published articles exist past `limit`. */
@@ -110,6 +113,7 @@ export const page = query({
         avatar: user.avatar ?? null,
         avatarSmall: await smallPhoto(ctx, user),
         payTo: verifiedStellarAddress(user),
+        ...(user.isTestAccount ? { unlisted: true as const } : {}),
       },
       articles: rows.slice(0, limit),
       more: docs.length > limit,

@@ -229,6 +229,28 @@ describe('the article route and hostile addresses', () => {
     expect(html).not.toMatch(/href="\/\//)
   })
 
+  it('opens a test article from its link, and asks not to be indexed', async () => {
+    const article = {
+      _id: 'k57rdfxtrartc1e0000000000000000001',
+      slug: 'ledger',
+      title: 'Ledger',
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'One.' }] },
+        ],
+      },
+      author: { name: 'Tomás Reyes', username: 'tomas' },
+    }
+    reads.article.mockResolvedValue({ ...article, unlisted: true })
+    expect(renderToStaticMarkup(await ArticlePage(args))).toContain('One.')
+    const metadata = await generateMetadata(args)
+    expect(metadata.title).toBe('Ledger')
+    expect(metadata.robots).toEqual({ index: false })
+    reads.article.mockResolvedValue(article)
+    expect(await generateMetadata(args)).not.toHaveProperty('robots')
+  })
+
   it("draws a writer's avatar only under the image rule, and sends no referrer", async () => {
     tipState.articleTippable.mockResolvedValue(null)
     reads.article.mockResolvedValue({

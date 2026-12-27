@@ -456,6 +456,7 @@ test('only waitlist join and feedback submit are callable from clients', async (
     'betaMetrics:countPage': 'internal',
     'betaMetrics:getUsageMetrics': 'internal',
     'testAccounts:setTestAccount': 'internal',
+    'testAccounts:setTestAccountByHandle': 'internal',
     'testAccounts:listTestAccounts': 'internal',
     'testAccounts:backfillInternalAccountsByDomain': 'internal',
   })
