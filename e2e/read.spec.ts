@@ -2641,12 +2641,7 @@ for (const { name, query, line } of NAMED) {
       const was = await offFromReadingLine(page)
 
       if (way === 'Back') {
-        await page.route(EXTERNAL, (route) =>
-          route.fulfill({
-            contentType: 'text/html',
-            body: '<!doctype html><title>Ledgers</title><p>Elsewhere.</p>',
-          })
-        )
+        await externalPage(page)
         await page.goto('https://example.org/ledgers')
         await page.goBack()
       } else await page.reload()
@@ -2682,6 +2677,51 @@ for (const { name, query, line } of NAMED) {
     expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
   })
 }
+
+/** The external page, as a page of the browser's history. */
+const externalPage = (page: Page) =>
+  page.route(EXTERNAL, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><title>Ledgers</title><p>Elsewhere.</p>',
+    })
+  )
+
+// The sheet has an entry of its own in the browser's history, and the reader
+// reads on from it.
+for (const way of ['a reload'] as const)
+  test(`a shared line's page: a reader who closed the Share sheet and read on is where they were after ${way}`, async ({
+    page,
+  }) => {
+    await open(page, '&shared=line')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Share', exact: true })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    await expect(sheet).toBeVisible()
+    await sheetAtRest(sheet)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await readOnFrom(page, LINES.quote)
+    const was = await offFromReadingLine(page)
+
+    await page.reload()
+    await expect(
+      page.getByRole('heading', { level: 1, name: TITLE })
+    ).toBeVisible()
+    await backAtPlace(page, was)
+    await scrollQuiet(page)
+    await backAtPlace(page, was)
+    expect(await topOf(page, LINES.quote)).toBeLessThan(0)
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.quote
+    )
+  })
 
 /** The text takes other room on every visit after `wider` is set. */
 const textWiderLater = (page: Page) =>
@@ -2965,12 +3005,14 @@ test.describe('a reload by a reader who had gone up to the title', () => {
       )
       await scrollQuiet(page)
     }
-    const { scrollY, top } = await page.evaluate(() => ({
+    const { scrollY, visits } = await page.evaluate(() => ({
       scrollY: window.scrollY,
-      top: (history.state as Record<string, unknown>).qtReader,
+      visits: JSON.parse(
+        sessionStorage.getItem('quilltip:reading-visits:v1') ?? '[]'
+      ) as { reader?: string }[],
     }))
     expect(scrollY).toBeLessThanOrEqual(AT_TOP_PX)
-    expect(top).toBe('top')
+    expect(visits[0]?.reader).toBe('top')
     await page.reload()
     await page.waitForFunction(
       () => typeof window.mountReadFixtureLines === 'function'

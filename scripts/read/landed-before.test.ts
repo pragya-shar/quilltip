@@ -11,11 +11,14 @@ import {
   staysPut,
 } from '@/components/read/landedBefore'
 import { savePlace } from '@/hooks/read/readingPlace'
+import { VISITS_KEY, noteVisit, visit } from '@/hooks/read/visit'
 import {
   LANDED_FIELD,
   SHARED_LINE_ID,
   SHARED_LINE_PLACE_SCRIPT,
 } from '@/lib/share/sharedLinePlace'
+import { MODAL_DEPTH, VISIT_FIELD } from '@/system/modalHistory'
+import { createModalHistory } from '@/system/modalHistorySteps'
 
 const ARTICLE = 'k57rdfxtrartc1e0000000000000000001'
 const place = (updatedAt: number) =>
@@ -32,9 +35,22 @@ const at = (y: number) =>
 
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
   history.replaceState({ __NA: true }, '')
   at(0)
 })
+
+/** A sheet over the page: its entry, which the reader stays on after a close
+ * (`system/modalHistorySteps.ts`). */
+const openSheet = () =>
+  createModalHistory({
+    state: () => history.state,
+    push: (state) => history.pushState({ __NA: true, ...state }, ''),
+    replace: (state) => history.replaceState(state, ''),
+    back: () => {},
+    href: () => location.href,
+    active: () => true,
+  }).opened({}, () => {})
 
 describe('the mark on the history entry', () => {
   it('is not there on a link just opened', () => {
@@ -50,6 +66,7 @@ describe('the mark on the history entry', () => {
       __NA: true,
       tree: 'x',
       [LANDED_FIELD]: 100,
+      [VISIT_FIELD]: visit()!.id,
     })
     expect(landedAt()).toBe(100)
   })
@@ -90,8 +107,8 @@ describe('whether the page stays where the reader left it', () => {
 
   it('does not where nobody took the page since it put itself on its line', () => {
     markPut(861)
-    // Nothing on an entry that did not land.
-    expect(history.state).toEqual({ __NA: true })
+    // Nothing for a visit that did not land.
+    expect(visit()).toBeNull()
     markLanded(100)
     markPut(861)
     // The browser's own way back: the same scroll, or near the same text.
@@ -177,6 +194,96 @@ describe('a reader who went up to the title', () => {
     history.replaceState(null, '')
     markReader('top')
     expect(history.state).toBeNull()
+  })
+})
+
+describe('a sheet opened over the page', () => {
+  it('is the same visit: the reader reads on from its entry', () => {
+    markLanded(100)
+    markPut(861)
+    openSheet()
+    expect(history.state[MODAL_DEPTH]).toBe(1)
+    expect(landedAt()).toBe(100)
+    // The script before paint leaves the page alone there too.
+    expect(history.state[LANDED_FIELD]).toBe(100)
+    markReader('text')
+    place(101)
+    expect(staysPut(ARTICLE)).toBe(true)
+  })
+
+  it('leaves the page’s own entry no older than the reader’s last move', () => {
+    markLanded(100)
+    markReader('top')
+    const page = history.state
+    openSheet()
+    markReader('text')
+    place(101)
+    markPut(1200)
+    // Back, to the entry below the sheet.
+    history.replaceState(page, '')
+    expect(leftAtTop()).toBe(false)
+    expect(visit()).toMatchObject({ reader: 'text', put: 1200 })
+    expect(staysPut(ARTICLE)).toBe(true)
+  })
+
+  it('that came before the landing leaves it marked on both entries', () => {
+    noteVisit()
+    const page = history.state
+    openSheet()
+    markLanded(100)
+    history.replaceState(page, '')
+    expect(landedAt()).toBe(100)
+    markLanded(200)
+    expect(history.state[LANDED_FIELD]).toBe(100)
+  })
+})
+
+describe('what the tab keeps of a visit', () => {
+  it('is one record for each visit, and only its name is on the entry', () => {
+    markLanded(100)
+    const first = history.state
+    history.pushState({ __NA: true }, '')
+    expect(landedAt()).toBeNull()
+    markLanded(200)
+    markReader('text')
+    expect(history.state[VISIT_FIELD]).not.toBe(first[VISIT_FIELD])
+    history.replaceState(first, '')
+    expect(landedAt()).toBe(100)
+    expect(visit()?.reader).toBeUndefined()
+  })
+
+  it('ends with the 20 latest; an older one still knows that it landed', () => {
+    markLanded(100)
+    const first = history.state
+    for (let i = 0; i < 20; i += 1) {
+      history.pushState({ __NA: true }, '')
+      noteVisit()
+    }
+    expect(JSON.parse(sessionStorage.getItem(VISITS_KEY)!)).toHaveLength(20)
+    history.replaceState(first, '')
+    at(1818)
+    expect(landedAt()).toBe(100)
+    expect(staysPut(ARTICLE)).toBe(true)
+  })
+
+  it('is on the entry itself where storage is blocked', () => {
+    const no = () => {
+      throw new DOMException('blocked', 'SecurityError')
+    }
+    vi.stubGlobal('sessionStorage', { getItem: no, setItem: no })
+    markLanded(100)
+    markReader('text')
+    expect(history.state[VISIT_FIELD]).toMatchObject({
+      landed: 100,
+      reader: 'text',
+    })
+    const page = history.state
+    openSheet()
+    markReader('top')
+    expect(history.state[VISIT_FIELD]).toMatchObject({ reader: 'top' })
+    history.replaceState(page, '')
+    expect(visit()).toMatchObject({ landed: 100, reader: 'top' })
+    vi.unstubAllGlobals()
   })
 })
 

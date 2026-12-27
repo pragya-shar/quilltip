@@ -42,6 +42,7 @@ import {
 } from '@/hooks/read/usePassageSelection'
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
+import { noteVisit } from '@/hooks/read/visit'
 import { takeLiveArrival } from './liveArrival'
 import { holdBandIn, loadMotion, type BandHold } from './bandHold'
 import {
@@ -514,6 +515,10 @@ export function LineEngine({
 
   // Today's opening skips what this browser opened (`qt_opened`).
   useEffect(() => markOpened(article.id), [article.id])
+
+  // This visit has its name before a sheet opens over the page: the sheet's
+  // entry takes it along.
+  useEffect(() => noteVisit(), [article.id])
 
   // `?live=1` and the publish token are read once and cleared, for every
   // visitor; the arrival runs only for the author (see liveArrival.ts).
