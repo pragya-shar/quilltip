@@ -241,6 +241,33 @@ test('the lists of articles, topics and writers count no test article', async ()
   )
 })
 
+test.each(['its text', 'its topic'])(
+  "a word that only a test article's index has, in %s, does not end the search early",
+  async (where) => {
+    const t = newTest()
+    await t.run(async (ctx) => {
+      const tester = await writer(ctx, 'kettle', { isTestAccount: true })
+      const articleId = await article(ctx, tester, 'kettle', 'test-0', NOW, {
+        searchContent: where === 'its text' ? 'lamp' : 'other words',
+      })
+      if (where === 'its topic')
+        await ctx.db.insert('articleTagLinks', {
+          articleId,
+          tag: 'lamp',
+          authorId: tester,
+          publishedAt: NOW,
+        })
+      // An older row, from before articles stored their search text.
+      const noor = await writer(ctx, 'noor')
+      await article(ctx, noor, 'noor', 'real-0', NOW, {
+        searchContent: undefined,
+      })
+    })
+    const list = await t.query(api.articles.listArticles, { search: 'lamp' })
+    expect(list.articles.map((row) => row.slug)).toEqual(['real-0'])
+  }
+)
+
 test.each([false, true])(
   'the search over writers and titles leaves test accounts out (index built: %s)',
   async (built) => {
