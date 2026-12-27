@@ -24,8 +24,8 @@ export function ActivitySection({
   headingLevel,
 }: {
   activity: PocketActivity
-  /** Money in and out besides tips; null while not known. */
-  moves: MoneyMoves | null | undefined
+  /** Money in and out besides tips; null or absent while not known. */
+  moves?: MoneyMoves | null
   /** Whether the tips of each list were thanked. */
   thanks: Record<ActivityList['role'], ThanksView>
   headingLevel: 2 | 3

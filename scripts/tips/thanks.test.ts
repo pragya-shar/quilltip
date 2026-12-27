@@ -75,15 +75,22 @@ describe('say', () => {
   test('the writer thanks a line tip, and the reader sees it', async () => {
     const w = await loopWorld(1)
     const line = await tip(w, { reader: 0, sentence: 1 })
-    expect(await say(w, w.writer, line.receiptId)).toHaveProperty('thankedAt')
+    const { thankedAt } = await say(w, w.writer, line.receiptId)
     expect(await forReceipts(w, w.readers[0]!, [line.receiptId])).toEqual([
       {
         receiptId: line.receiptId,
         role: 'reader',
         thanked: true,
         writerName: 'Tomás Reyes',
+        thankedAt,
       },
     ])
+    // The same time as Today's notice has: seen in one is seen in both.
+    expect(
+      await w.t
+        .withIdentity({ subject: `${w.readers[0]!}|session` })
+        .query(api.thanks.received, {})
+    ).toMatchObject({ newestAt: thankedAt })
   })
 
   test('another writer, the reader and a signed-out caller are refused', async () => {
@@ -139,7 +146,7 @@ describe('forReceipts', () => {
     const w = await loopWorld(1)
     const a = await tip(w, { reader: 0 })
     const b = await tip(w, { reader: 0 })
-    await say(w, w.writer, a.receiptId)
+    const { thankedAt } = await say(w, w.writer, a.receiptId)
     expect(
       await forReceipts(w, w.readers[0]!, [a.receiptId, b.receiptId])
     ).toEqual([
@@ -148,12 +155,14 @@ describe('forReceipts', () => {
         role: 'reader',
         thanked: true,
         writerName: 'Tomás Reyes',
+        thankedAt,
       },
       {
         receiptId: b.receiptId,
         role: 'reader',
         thanked: false,
         writerName: null,
+        thankedAt: null,
       },
     ])
     expect(await forReceipts(w, w.writer, [a.receiptId, b.receiptId])).toEqual([
@@ -162,12 +171,14 @@ describe('forReceipts', () => {
         role: 'writer',
         thanked: true,
         writerName: null,
+        thankedAt: null,
       },
       {
         receiptId: b.receiptId,
         role: 'writer',
         thanked: false,
         writerName: null,
+        thankedAt: null,
       },
     ])
   })
@@ -199,6 +210,7 @@ describe('forReceipts', () => {
         role: 'reader',
         thanked: false,
         writerName: null,
+        thankedAt: null,
       },
     ])
   })
@@ -358,6 +370,7 @@ describe('a thanks shows only while the tip counts', () => {
         role,
         thanked,
         writerName: thanked && role === 'reader' ? 'Tomás Reyes' : null,
+        thankedAt: thanked && role === 'reader' ? first.thankedAt : null,
       },
     ]
 

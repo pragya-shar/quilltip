@@ -73,6 +73,7 @@ function forReceipts({
         // The writer's name goes to the reader only, once thanked.
         writerName:
           said && receipt.role === 'reader' ? receipt.writerName : null,
+        thankedAt: said && receipt.role === 'reader' ? thanked.get(id)! : null,
       },
     ]
   })

@@ -91,6 +91,9 @@ const thanksAnswerValidator = v.object({
    * else their username). The web shows its first word. Null otherwise.
    */
   writerName: v.union(v.string(), v.null()),
+  /** For the reader, once thanked: when it was said, as `received` gives
+   * it, so a thanks seen in Balance is over on Today too. Null otherwise. */
+  thankedAt: v.union(v.number(), v.null()),
 })
 
 /**
@@ -125,15 +128,16 @@ export const forReceipts = query({
             ? ('writer' as const)
             : null
       if (!role) continue
-      const thanked =
-        !!(await thanksOf(ctx, receiptId)) &&
-        (await receiptCounted(ctx, receipt))
+      const said = await thanksOf(ctx, receiptId)
+      const thanked = !!said && (await receiptCounted(ctx, receipt))
       let writerName: string | null = null
+      let thankedAt: number | null = null
       if (thanked && role === 'reader') {
         const writer = await ctx.db.get(receipt.authorId)
         writerName = writer ? writerDisplayName(writer) : null
+        thankedAt = said.createdAt
       }
-      answers.push({ receiptId, role, thanked, writerName })
+      answers.push({ receiptId, role, thanked, writerName, thankedAt })
     }
     return answers
   },
