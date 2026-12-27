@@ -1093,10 +1093,13 @@ test.describe('Follow on the receipt', () => {
 
     await press(page, following(card))
     await expect(follow(card)).toBeVisible()
-    expect(await asked(page)).toEqual([
-      { writerId: ARTICLE.author.id, on: true },
-      { writerId: ARTICLE.author.id, on: false },
-    ])
+    // The button turns at the press; its request can come a moment later.
+    await expect
+      .poll(() => asked(page))
+      .toEqual([
+        { writerId: ARTICLE.author.id, on: true },
+        { writerId: ARTICLE.author.id, on: false },
+      ])
     await expect(card).toBeVisible()
   })
 
@@ -2667,13 +2670,14 @@ for (const { name, query, line } of NAMED) {
   test(`${name}: reloaded before the reader moves, with the text set another way, it is at the line and not at the old scroll`, async ({
     page,
   }) => {
-    // The reading font came on one of the two visits only: the text above
-    // the line takes more rows, and the line stands lower in the page.
+    // The reading font can come on one of the two visits only. Here the text
+    // above the line takes many more rows on the second, at every width, so
+    // the line stands lower in the page.
     await page.addInitScript(() => {
       if (!sessionStorage.getItem('wider')) return
       addEventListener('DOMContentLoaded', () => {
         const style = document.createElement('style')
-        style.textContent = '#read-body { letter-spacing: 0.12em !important }'
+        style.textContent = '#read-body { letter-spacing: 0.3em !important }'
         document.head.append(style)
       })
     })
