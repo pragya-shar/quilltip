@@ -42,6 +42,15 @@ export function moneyMoves(
         ],
         more: false,
       }
+    // Money came in that no record lists: beside rows, and with none.
+    case 'unlisted':
+      return {
+        newest: [own(1, 'added', '1000000000', now - 4 * DAY)],
+        more: false,
+        unlisted: true,
+      }
+    case 'only-unlisted':
+      return { newest: [], more: false, unlisted: true }
     case 'few':
       return {
         newest: [

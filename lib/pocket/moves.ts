@@ -23,5 +23,11 @@ export type MoneyMove = {
   txHash: string
 }
 
-/** The newest moves, newest first, and whether older ones are left out. */
-export type MoneyMoves = { newest: MoneyMove[]; more: boolean }
+/** The newest moves, newest first, and whether older ones are left out.
+ * `unlisted`: the server compared the balance with its records, and money
+ * came in that none of them explains; null while it cannot tell. */
+export type MoneyMoves = {
+  newest: MoneyMove[]
+  more: boolean
+  unlisted?: boolean | null
+}

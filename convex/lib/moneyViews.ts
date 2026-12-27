@@ -45,6 +45,7 @@ import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { readChainEnv } from './chain/env'
+import { compareOwnMoney, type OwnMoney } from './chain/moneyMoves'
 import type { TabReceiptStatus } from './chain/schema'
 import { tokenCodeOf, type TipTokenCode } from './chain/tokens'
 import {
@@ -354,6 +355,12 @@ export function passageParts(row: TipRow): {
 /** At most this many moves are listed, the newest. */
 export const MONEY_MOVES_LIMIT = 20
 
+/** A balance with more of its own moves than this is not compared with them:
+ * the query runs again on each tip while Balance is open, and reads them all
+ * each time (about 40 KB for this many). The list then says that older ones
+ * are left out. */
+export const COMPARED_ON_PAGE = 100
+
 /**
  * One move of a person's own money that is not a tip, from a record of a
  * transaction the indexer applied. Nothing is listed without one: an event
@@ -376,8 +383,9 @@ export type MoneyMove = {
   txHash: string
 }
 
-/** The moves one table gave, and whether it holds rows older than those read. */
-type MovesRead = { moves: MoneyMove[]; cut: boolean }
+/** The moves one table gave, and whether it holds rows older than those read.
+ * `own`: for a balance, whether its rows explain it. */
+type MovesRead = { moves: MoneyMove[]; cut: boolean; own?: OwnMoney }
 
 const GRANT_EVENTS: ReadonlySet<string> = new Set([
   'session_granted',
@@ -458,7 +466,9 @@ async function earningsMoves(
 }
 
 /** The person's own money into and out of their balances in the current
- * chain epoch: also a balance they opened with an earlier wallet. */
+ * chain epoch: also a balance they opened with an earlier wallet. Each
+ * balance is compared with its rows, so that the list can say when money
+ * came in that it does not hold. */
 async function ownMoves(ctx: QueryCtx, me: Caller): Promise<MovesRead[]> {
   const accounts = await ctx.db
     .query('tabAccounts')
@@ -471,13 +481,14 @@ async function ownMoves(ctx: QueryCtx, me: Caller): Promise<MovesRead[]> {
           network === me.chain.network && chainEpoch === me.chain.chainEpoch
       )
       .map(async (account) => {
+        const limit = COMPARED_ON_PAGE + 1
         const rows = await ctx.db
           .query('moneyMoves')
           .withIndex('by_account', (q) => q.eq('tabAccountId', account._id))
           .order('desc')
-          .take(MONEY_MOVES_LIMIT + 1)
+          .take(limit)
         return {
-          moves: rows.map((row) => ({
+          moves: rows.slice(0, MONEY_MOVES_LIMIT).map((row) => ({
             id: row._id,
             kind: row.kind,
             baseUnits: row.amount,
@@ -491,14 +502,20 @@ async function ownMoves(ctx: QueryCtx, me: Caller): Promise<MovesRead[]> {
             txHash: row.txHash,
           })),
           cut: rows.length > MONEY_MOVES_LIMIT,
+          own:
+            rows.length > COMPARED_ON_PAGE
+              ? 'not_comparable'
+              : await compareOwnMoney(ctx, account, { rows, limit }),
         }
       })
   )
 }
 
 /**
- * The person's newest money moves besides tips, and whether older ones are
- * left out. `collected` are the token contracts the writer withdrew earnings
+ * The person's newest money moves besides tips, whether older ones are left
+ * out, and whether money came into their balance that no row explains
+ * (`unlisted`; null while that cannot be told, as for a moment after each
+ * settled tip). `collected` are the token contracts the writer withdrew earnings
  * in (the keys of `authorEarnings.collectedBaseUnits`, which every record of
  * a withdrawal adds to).
  */
@@ -506,14 +523,20 @@ export async function moneyMovesOf(
   ctx: QueryCtx,
   me: Caller,
   collected: string[]
-): Promise<{ newest: MoneyMove[]; more: boolean }> {
+): Promise<{
+  newest: MoneyMove[]
+  more: boolean
+  unlisted: boolean | null
+}> {
   const reads = [await practiceMoves(ctx, me), ...(await ownMoves(ctx, me))]
   for (const token of collected) reads.push(await earningsMoves(ctx, me, token))
+  const said = (answer: OwnMoney) => reads.some(({ own }) => own === answer)
   const all = reads
     .flatMap(({ moves }) => moves)
     .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
   return {
     newest: all.slice(0, MONEY_MOVES_LIMIT),
     more: all.length > MONEY_MOVES_LIMIT || reads.some(({ cut }) => cut),
+    unlisted: said('higher') || (said('not_comparable') ? null : false),
   }
 }

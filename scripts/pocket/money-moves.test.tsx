@@ -4,8 +4,8 @@
  * it never says, and where it comes from (`earnings.mine`, through
  * `earningsViewOf`), for a writer and for a reader who never wrote.
  */
-import { act, createElement as h, type ReactElement } from 'react'
-import { createRoot } from 'react-dom/client'
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MoneyMovesList } from '@/components/pocket/MoneyMovesList'
 import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
@@ -40,37 +40,38 @@ const earnings: MoneyMove = {
 }
 
 let host: HTMLElement
-let unmount = () => {}
+let root: Root | null = null
+const unmount = () => {
+  root?.unmount()
+  root = null
+}
 beforeEach(() => {
   host = document.body.appendChild(document.createElement('div'))
 })
 afterEach(() => {
-  act(() => unmount())
+  act(unmount)
   host.remove()
 })
-/** Drawn for a passkey account, unless the test says another (null: not
- * known yet). */
-function draw(
-  moves: MoneyMoves | null | undefined,
-  passkey: boolean | null = true
-) {
-  show(h(MoneyMovesList, { moves, level: 3, now: NOW }), passkey)
-  return [...host.querySelectorAll('li')].map((li) => li.textContent ?? '')
-}
-function show(what: ReactElement, passkey: boolean | null) {
-  const root = createRoot(host)
-  unmount = () => root.unmount()
+/** Draws the list, or draws it again with other moves while it is open. */
+function draw(moves: MoneyMoves | null | undefined) {
   const source = {
     ...unwiredSource,
-    usePasskeyAccount: () => passkey,
     format: {
       money: (cents: number) => formatMoney(cents),
       token: (base: string) => formatTokenAmount(base),
     },
   }
+  root ??= createRoot(host)
   act(() =>
-    root.render(h(PocketSourceContext.Provider, { value: source }, what))
+    root!.render(
+      h(
+        PocketSourceContext.Provider,
+        { value: source },
+        h(MoneyMovesList, { moves, level: 3, now: NOW })
+      )
+    )
   )
+  return [...host.querySelectorAll('li')].map((li) => li.textContent ?? '')
 }
 
 describe('money in and out besides tips', () => {
@@ -104,7 +105,7 @@ describe('money in and out besides tips', () => {
   it('says when older ones are left out, and only then', () => {
     draw({ newest: [practice], more: false })
     expect(host.textContent).not.toContain('Older ones')
-    act(() => unmount())
+    act(unmount)
     draw({ newest: [practice], more: true })
     expect(host.textContent).toContain('Older ones are not listed here.')
   })
@@ -118,7 +119,7 @@ describe('money in and out besides tips', () => {
     ]) {
       expect(draw(moves)).toEqual([])
       expect(host.textContent).toBe('')
-      act(() => unmount())
+      act(unmount)
     }
   })
 })
@@ -128,7 +129,7 @@ describe('a person’s own money in and out', () => {
   const withdrawn = { ...added, id: 'w1', kind: 'withdrawn' }
 
   it('says the way it went, exactly, when, with its public record and no dollars', () => {
-    const rows = draw({ newest: [withdrawn, added], more: false }, false)
+    const rows = draw({ newest: [withdrawn, added], more: false })
     expect(rows).toHaveLength(2)
     expect(rows[0]).toContain('Balance withdrawn')
     expect(rows[0]).toContain('25.2992664 XLM to your wallet')
@@ -150,12 +151,51 @@ describe('a person’s own money in and out', () => {
     expect(row).not.toMatch(/XLM|from your wallet/)
   })
 
-  it('leaves no line that says such money is not listed', () => {
-    for (const moves of [null, undefined, { newest: [added], more: true }]) {
-      draw(moves, false)
-      expect(host.textContent).not.toContain('not listed here yet')
-      act(() => unmount())
+  const LINE = 'Some money that came into your balance is not listed here.'
+
+  it('says that some is not listed only where the server says so: under the rows, or alone', () => {
+    for (const moves of [
+      null,
+      undefined,
+      { newest: [added], more: true },
+      { newest: [added], more: false, unlisted: false },
+      { newest: [], more: false, unlisted: false },
+    ]) {
+      draw(moves)
+      expect(host.textContent).not.toContain(LINE)
+      act(unmount)
     }
+    draw({ newest: [added], more: true, unlisted: true })
+    const fine = [...host.querySelectorAll('section > p')]
+    expect(fine.map((p) => p.textContent)).toEqual([
+      'Older ones are not listed here.',
+      LINE,
+    ])
+    expect(fine[1]!.children).toHaveLength(0)
+    act(unmount)
+    expect(draw({ newest: [], more: false, unlisted: true })).toEqual([])
+    expect(host.textContent).toBe(LINE)
+    expect(host.querySelectorAll('h3, svg, a, button')).toHaveLength(0)
+  })
+
+  it('keeps that line as it was while the server cannot tell, and adds none to an open list', () => {
+    const says = (unlisted: boolean | null | undefined) => {
+      draw({ newest: [added], more: false, unlisted })
+      return host.textContent!.includes(LINE)
+    }
+    // Cannot be told yet, then told; then not for a moment, as after a tip.
+    expect([null, true, null, undefined, true].map(says)).toEqual([
+      false,
+      true,
+      true,
+      true,
+      true,
+    ])
+    // Its record came: it goes, and does not come back in the same list.
+    expect([false, null, true].map(says)).toEqual([false, false, false])
+    // Another list, as after another sign-in, starts from nothing.
+    draw(undefined)
+    expect([null, true].map(says)).toEqual([false, true])
   })
 })
 

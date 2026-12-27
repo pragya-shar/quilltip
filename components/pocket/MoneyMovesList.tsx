@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { ActivityRow } from '@/system/components/ActivityRow'
 import { Icon } from '@/system/components/Icon'
 import { TextLink } from '@/system/components/TextLink'
@@ -40,11 +41,30 @@ const kindOf = (move: MoneyMove) =>
     : null
 
 /**
+ * Whether the open list says that some money is not listed. The server
+ * cannot tell for a moment after each settled tip, and can find money a
+ * moment before its record: the line neither goes and comes back then, nor
+ * appears in a list that opened without it. A list without it gets it when
+ * it is opened again.
+ */
+function useUnlisted(moves: MoneyMoves | null | undefined): boolean {
+  const [said, setSaid] = useState<boolean | null>(null)
+  const now = moves?.unlisted ?? null
+  let next = said
+  if (!moves) next = null
+  else if (now !== null && said !== false) next = now
+  if (next !== said) setSaid(next)
+  return next === true
+}
+
+/**
  * Money that came into the balance, and what went from it and from earnings
  * to the wallet, below the tips and apart from them. Each line is one
  * transaction with its exact amount, its day and its public record, so there
  * is no second receipt to open. Dollars are stated only where the money was
- * given in dollars. With no rows there is no title either.
+ * given in dollars. Where money came into the balance that no record lists,
+ * one line says so: under the rows, or alone, under no title, when there are
+ * none.
  */
 export function MoneyMovesList({
   moves,
@@ -57,11 +77,17 @@ export function MoneyMovesList({
   now: number
 }) {
   const { format } = usePocketSource()
+  const someUnlisted = useUnlisted(moves)
   const rows = (moves?.newest ?? []).flatMap((move) => {
     const kind = kindOf(move)
     return kind ? [{ move, kind }] : []
   })
-  if (rows.length === 0) return null
+  const unlisted = someUnlisted ? (
+    <p className="qt-pocket__fine">
+      Some money that came into your balance is not listed here.
+    </p>
+  ) : null
+  if (rows.length === 0) return unlisted
   const Title = level === 3 ? 'h3' : 'h4'
   return (
     <section className="qt-pocket__list" aria-labelledby={ID}>
@@ -112,6 +138,7 @@ export function MoneyMovesList({
       {moves?.more ? (
         <p className="qt-pocket__fine">Older ones are not listed here.</p>
       ) : null}
+      {unlisted}
     </section>
   )
 }

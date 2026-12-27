@@ -8905,6 +8905,68 @@ test.describe('review cases', () => {
     }
   })
 
+  const UNLISTED = 'Some money that came into your balance is not listed here.'
+  for (const [address, title] of [
+    ['scenario=ready&moves=unlisted', 1],
+    ['scenario=ready&moves=only-unlisted', 0],
+    ['scenario=none&role=reader&moves=only-unlisted', 0],
+  ] as const)
+    test(`money that came in and has no record is said in one plain line, whole at 320 and 200% text (${address})`, async ({
+      page,
+    }) => {
+      await page.goto(`/pocket?${address}`)
+      const line = page.getByText(UNLISTED, { exact: true })
+      await expect(line).toHaveCount(1)
+      await expect(
+        page.getByRole('heading', { name: 'Money in and out' })
+      ).toHaveCount(title)
+      const measured = () =>
+        line.evaluate((el) => {
+          const wide = document.documentElement
+          const box = el.getBoundingClientRect()
+          const above = el.previousElementSibling!.getBoundingClientRect()
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          const words = range.getBoundingClientRect()
+          // What stands after it and is drawn: more than a hidden pixel.
+          let after = 0
+          for (let to = el.nextElementSibling; to; to = to.nextElementSibling) {
+            const { width, height } = to.getBoundingClientRect()
+            if (width * height > 1) after += 1
+          }
+          return {
+            // Less than none where the scrollbar has room of its own.
+            sideways: Math.max(0, wide.scrollWidth - wide.clientWidth),
+            cut: Math.max(
+              el.scrollWidth - el.clientWidth,
+              el.scrollHeight - el.clientHeight
+            ),
+            out: Math.max(box.left - words.left, words.right - box.right, 0),
+            over: above.bottom - box.top,
+            inside: el.children.length,
+            after,
+          }
+        })
+      const width = page.viewportSize()!.width
+      for (const [to, px] of [
+        [width, 16],
+        [320, 32],
+      ] as const) {
+        await page.setViewportSize({ width: to, height: 800 })
+        await page.evaluate((px) => {
+          document.documentElement.style.fontSize = `${px}px`
+        }, px)
+        const drawnAt = await measured()
+        // Text alone: no icon, no link, no button. Under all the rows.
+        expect(drawnAt).toMatchObject({ sideways: 0, inside: 0, after: 0 })
+        expect(drawnAt.cut).toBeLessThanOrEqual(0)
+        expect(drawnAt.out).toBeLessThan(1)
+        expect(drawnAt.over).toBeLessThanOrEqual(0)
+        await line.scrollIntoViewIfNeeded()
+        await expect(line).toBeInViewport({ ratio: 1 })
+      }
+    })
+
   test('a balance filled from a wallet and withdrawn to zero shows both moves, each with its record', async ({
     page,
   }) => {
