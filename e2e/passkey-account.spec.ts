@@ -416,7 +416,7 @@ test.describe('passkey account', () => {
     page,
   }) => {
     const unusedLine =
-      'The passkey was not used, so you are not signed in. Tap to try again, or use your email.'
+      'No passkey was used, so you are not signed in. Tap to try again, or use your email.'
     await stubInstantRefusal(page, 'NotAllowedError')
     const signIn = await openSignIn(page, 'sign-in')
     await signIn.focus()
@@ -492,6 +492,19 @@ test.describe('passkey account', () => {
       )
       .toEqual(['idle:note', 'busy:clear', 'idle:note'])
     await expect(signIn).toBeFocused()
+
+    // Following "or use your email": typing keeps the line so fields do not
+    // move under the finger; submitting clears it and leaves only the form's
+    // message on a wrong password.
+    await page.getByLabel('Email').fill('nobody-passkey-note@example.test')
+    await page.getByLabel('Password', { exact: true }).fill('WrongPass1!')
+    await expect(page.locator('#signin-passkey-note')).toHaveText(unusedLine)
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
+    await expect(
+      page.getByText(/Check your email and password\./)
+    ).toBeVisible()
+    await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
   })
 
   test('a real passkey prompt closed by the reader on /signin stays silent under the button', async ({

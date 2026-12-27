@@ -12,7 +12,7 @@ import { INSTANT_REFUSAL_MS } from '@/lib/passkey/promptSeen'
 import { PROMPT_SEEN_MS } from '@/lib/passkey/promptWait'
 
 const UNUSED_LINE =
-  'The passkey was not used, so you are not signed in. Tap to try again, or use your email.'
+  'No passkey was used, so you are not signed in. Tap to try again, or use your email.'
 
 const h = vi.hoisted(() => ({
   convex: { url: 'http://127.0.0.1:3316' },
@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   browserSupports: true,
   signIn: vi.fn(async () => ({})),
   issued: 0,
+  beginImpl: null as null | (() => Promise<unknown>),
 }))
 
 vi.mock('@simplewebauthn/browser', () => ({
@@ -38,11 +39,14 @@ vi.mock('convex/react', () => ({
 
 vi.mock('convex/browser', () => ({
   ConvexHttpClient: class {
-    mutation = vi.fn(async () => ({
-      challengeId: `c${++h.issued}`,
-      expiresAt: Date.now() + 5 * 60_000,
-      options: { challenge: `ch${h.issued}` },
-    }))
+    mutation = vi.fn(async () => {
+      if (h.beginImpl) return h.beginImpl()
+      return {
+        challengeId: `c${++h.issued}`,
+        expiresAt: Date.now() + 5 * 60_000,
+        options: { challenge: `ch${h.issued}` },
+      }
+    })
   },
 }))
 
@@ -70,6 +74,7 @@ const onFailure = vi.fn()
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   h.issued = 0
+  h.beginImpl = null
   h.browserSupports = true
   h.startAuthentication.mockReset()
   h.startAuthentication.mockResolvedValue({ id: 'cred-1', rawId: 'cred-1' })
@@ -284,5 +289,114 @@ describe('PasskeyChoice press-seen wait', () => {
     })
     expect(onSignedIn).toHaveBeenCalledOnce()
     expect(onFailure).toHaveBeenCalledExactlyOnceWith(null)
+  })
+
+  it('a press that reloads a stale challenge clears the old under-button line immediately', async () => {
+    const button = await mountReady()
+    h.startAuthentication.mockRejectedValueOnce(
+      Object.assign(new Error('refused'), { name: 'NotAllowedError' })
+    )
+    // The challenge fetched right after the first refusal is already expired,
+    // so the button returns to idle/ready with !hasFresh(): the next press
+    // cannot start WebAuthn and instead reloads the challenge (run() === null).
+    h.beginImpl = async () => ({
+      challengeId: `c${++h.issued}`,
+      expiresAt: Date.now() - 1_000,
+      options: { challenge: `ch${h.issued}` },
+    })
+
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+    })
+    // Wait for the post-run refresh to settle into ready with the stale challenge.
+    for (let i = 0; i < 10 && button.getAttribute('aria-busy') !== null; i++) {
+      await act(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      })
+    }
+    expect(button.getAttribute('aria-busy')).toBeNull()
+    expect(host.querySelector('#signin-passkey-note')?.textContent).toBe(
+      UNUSED_LINE
+    )
+
+    // Hold the reload triggered by the next press so we inspect both during
+    // loading and once the fresh challenge lands.
+    let finishReload!: (value: unknown) => void
+    h.beginImpl = () =>
+      new Promise((resolve) => {
+        finishReload = resolve
+      })
+    await act(async () => {
+      button.click()
+    })
+    // run() returned null and moved the loader into 'loading'; the old line
+    // must be gone right away, not left behind while reloading.
+    expect(h.startAuthentication).toHaveBeenCalledTimes(1)
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+
+    await act(async () => {
+      finishReload({
+        challengeId: `c${++h.issued}`,
+        expiresAt: Date.now() + 5 * 60_000,
+        options: { challenge: `ch${h.issued}` },
+      })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    })
+    expect(button.getAttribute('aria-busy')).toBeNull()
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+  })
+
+  it('a retry tap after challenge renewal fails clears the old under-button line', async () => {
+    const button = await mountReady()
+    h.startAuthentication.mockRejectedValueOnce(
+      Object.assign(new Error('refused'), { name: 'NotAllowedError' })
+    )
+    // Post-refusal renewal fails, moving the loader to 'failed'.
+    h.beginImpl = async () => {
+      throw new Error('network down')
+    }
+
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
+    })
+    for (let i = 0; i < 10 && button.getAttribute('aria-busy') !== null; i++) {
+      await act(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      })
+    }
+    expect(host.querySelector('#signin-passkey-note')?.textContent).toContain(
+      'Passkeys did not load.'
+    )
+
+    // Tap to retry loading: run() returns null and restarts loading. Once ready,
+    // the stale unused line from before the failure must not resurface.
+    let finishReload!: (value: unknown) => void
+    h.beginImpl = () =>
+      new Promise((resolve) => {
+        finishReload = resolve
+      })
+    await act(async () => {
+      button.click()
+    })
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
+
+    await act(async () => {
+      finishReload({
+        challengeId: `c${++h.issued}`,
+        expiresAt: Date.now() + 5 * 60_000,
+        options: { challenge: `ch${h.issued}` },
+      })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    })
+    expect(button.getAttribute('aria-busy')).toBeNull()
+    expect(host.querySelector('#signin-passkey-note')).toBeNull()
   })
 })
