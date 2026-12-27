@@ -15,6 +15,12 @@ import { query, type QueryCtx } from './_generated/server'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
 import { walletTipsEnabled } from './lib/chain/tipPrepare'
 import { unpaidCents } from './lib/chain/balanceFigures'
+import {
+  CREDITED_PAYEE,
+  creditsOnce,
+  tipCreditOf,
+  type TipCredit,
+} from './lib/creditedPayee'
 import { receiptArticlePublication } from './lib/publishedArticle'
 import { receiptReader } from './lib/receiptParties'
 import {
@@ -43,7 +49,11 @@ export type ActivityEntry = {
   /** Reader-only reconciliation key. Writers identify their entries by id. */
   requestId: string | null
   role: 'reader' | 'writer'
+  /** For the reader, who is paid. */
   counterparty: { name: string; username: string | null }
+  /** Reader only, and only for a text Quilltip put up itself: what it is and
+   * who wrote it. `counterparty` is then Quilltip, which is paid. */
+  credit?: TipCredit
   article: {
     id: string
     title: string
@@ -180,6 +190,17 @@ async function activityPage(
   const page = []
   for (const receipt of receipts)
     page.push(await entryOf(ctx, receipt, role, ownToken))
+
+  // The writer of a credited article is Quilltip's own account: only the
+  // reader is told who is paid. Read before the links below, which stop
+  // when the query has little left to read.
+  const credits = creditsOnce(ctx)
+  for (const [index, receipt] of role === 'reader' ? receipts.entries() : []) {
+    const credit = await credits(receipt.articleId)
+    if (!credit) continue
+    page[index]!.counterparty = { name: CREDITED_PAYEE, username: null }
+    page[index]!.credit = tipCreditOf(credit)
+  }
 
   const published = receiptArticlePublication(ctx)
   for (const [index, receipt] of receipts.entries()) {
