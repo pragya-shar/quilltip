@@ -44,4 +44,16 @@ describe('reading position', () => {
       shouldRestore({ hash: '', navigationType: 'navigate', aimed: true })
     ).toBe(false)
   })
+
+  it('restores over a named place once the reader read on in this visit', () => {
+    expect(
+      shouldRestore({
+        hash: '#s-1-0',
+        navigationType: 'reload',
+        sameVisit: true,
+      })
+    ).toBe(true)
+    expect(shouldRestore({ hash: '', aimed: true, sameVisit: true })).toBe(true)
+    expect(shouldRestore({ hash: '#s-1-0', sameVisit: false })).toBe(false)
+  })
 })

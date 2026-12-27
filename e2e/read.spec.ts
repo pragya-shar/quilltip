@@ -2415,6 +2415,148 @@ test("a shared line's page chooses nothing when the text no longer reads the lin
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
 })
 
+/** Mounts the lines a `&hold-lines` page keeps back, as late code would. */
+async function mountLines(page: Page) {
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  await page.evaluate(() => document.fonts.ready)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+}
+
+/** Reads on by the keys until `line` has left the screen, and the place is
+ * saved: one is kept between 3% and 95% of the article. */
+async function readOnFrom(page: Page, line: string) {
+  await scrollQuiet(page)
+  for (let screens = 0; screens < 3; screens++) {
+    if ((await topOf(page, line)) < 0) break
+    await page.keyboard.press('PageDown')
+    await scrollQuiet(page, 300)
+  }
+  expect(await topOf(page, line)).toBeLessThan(0)
+  await placeHeld(page)
+}
+
+// Each address names a line of the article.
+const NAMED = [
+  { name: "a shared line's page", query: '&shared=line', line: LINES.quote },
+  { name: 'a link to a sentence', query: '#s-3-1', line: LINES.quote },
+  {
+    name: 'a link to a kept line',
+    query: '&kept=1&highlight=hk1',
+    line: LINES.quote,
+  },
+] as const
+
+/** The top of the words on the screen, wherever a mark splits the text. */
+const topOf = (page: Page, words: string) =>
+  page.evaluate((words) => {
+    const walker = document.createTreeWalker(
+      document.getElementById('read-body')!,
+      NodeFilter.SHOW_TEXT
+    )
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf(words)
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, at + words.length)
+      return range.getBoundingClientRect().top
+    }
+    return Infinity
+  }, words)
+
+for (const { name, query, line } of NAMED) {
+  for (const way of ['a reload', 'Back'] as const)
+    test(`${name}: after ${way}, a reader who read on is where they were, not at the line`, async ({
+      page,
+    }) => {
+      await open(page, `&hold-lines${query}`)
+      await mountLines(page)
+      await linesLoaded(page)
+      await scrollQuiet(page)
+      const landed = await topOf(page, line)
+      expect(landed).toBeGreaterThanOrEqual(0)
+      expect(landed).toBeLessThan(page.viewportSize()!.height * 0.6)
+      await readOnFrom(page, line)
+
+      if (way === 'Back') {
+        await page.route(EXTERNAL, (route) =>
+          route.fulfill({
+            contentType: 'text/html',
+            body: '<!doctype html><title>Ledgers</title><p>Elsewhere.</p>',
+          })
+        )
+        await page.goto('https://example.org/ledgers')
+        await page.goBack()
+      } else await page.reload()
+      await expect(
+        page.getByRole('heading', { level: 1, name: TITLE })
+      ).toBeVisible()
+      await mountLines(page)
+      await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+      await scrollQuiet(page)
+      expect(await offFromReadingLine(page)).toBeLessThan(60)
+      expect(await topOf(page, line)).toBeLessThan(0)
+      if (query === '&shared=line') {
+        // The line is still the chosen one, ready to tip, keep and share.
+        await expect(
+          page.locator('mark.qt-mark[data-state="chosen"]')
+        ).toHaveText(line)
+        await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+      } else await expect(chosenTick(page)).toHaveCount(0)
+    })
+
+  test(`${name}: opened again after reading on, it goes to the line`, async ({
+    page,
+  }) => {
+    await open(page, query)
+    await linesLoaded(page)
+    await readOnFrom(page, line)
+    await page.goto('about:blank')
+    await open(page, query)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const top = await topOf(page, line)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+  })
+}
+
+test('Back from a link inside the page returns to where the reader was', async ({
+  page,
+}) => {
+  await open(page, '#s-1-1')
+  await linesLoaded(page)
+  await readOnFrom(page, LINES.bus)
+  const left = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => {
+    location.hash = '#s-3-1'
+  })
+  await scrollQuiet(page)
+  const top = await topOf(page, LINES.quote)
+  expect(top).toBeGreaterThanOrEqual(0)
+  expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+  await page.goBack()
+  await scrollQuiet(page)
+  expect(
+    Math.abs((await page.evaluate(() => window.scrollY)) - left)
+  ).toBeLessThan(4)
+})
+
+test("a shared line's page reloaded before the reader moves stays at the line", async ({
+  page,
+}) => {
+  await open(page, '&shared=line')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  const top = await topOf(page, LINES.quote)
+  await page.reload()
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await scrollQuiet(page)
+  expect(Math.abs((await topOf(page, LINES.quote)) - top)).toBeLessThan(60)
+})
+
 test('a failed tip says nothing was charged and takes focus', async ({
   page,
 }) => {

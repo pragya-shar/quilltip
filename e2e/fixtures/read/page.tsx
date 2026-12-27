@@ -37,6 +37,9 @@ declare global {
   }
 }
 
+// The app's router writes a state on the entry of every page it draws.
+history.replaceState(history.state ?? { __NA: true }, '')
+
 const query = new URLSearchParams(location.search)
 // `?writer=`: the writer's name in other lengths. `longest` has the longest
 // first name a tip's words show (20 letters), `over` one past it (24

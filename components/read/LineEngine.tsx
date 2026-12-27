@@ -52,6 +52,12 @@ import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
+import {
+  landedAt,
+  markLanded,
+  placeSinceLanding,
+  staysPut,
+} from './landedBefore'
 import { readerReadOn } from './readingInput'
 import { SHARED_LINE_ATTR } from '@/lib/share/sharedLinePlace'
 
@@ -404,9 +410,11 @@ export function LineEngine({
   const unpaint = useRef<(() => void) | null>(null)
   useEffect(() => () => unpaint.current?.(), [])
 
+  // `top`: its place on the screen; null keeps it clear of the bar; `stay`
+  // moves nothing.
   const returning = useRef<{
     passage: ChosenPassage
-    top: number | null
+    top: number | null | 'stay'
   } | null>(null)
   const onChoose = useCallback((chosen: ChosenPassage) => {
     // A returning line is placed once its mark has been drawn.
@@ -497,12 +505,18 @@ export function LineEngine({
         ).getBoundingClientRect().top
       }
       window.scrollBy({ top: top - anchorTop(block), behavior: 'instant' })
+      markLanded()
     }
-    goToSentence()
-    window.addEventListener('hashchange', goToSentence)
+    // Back on an entry that landed before, the reader stays where they were;
+    // that goes for Back and Forward inside the page too.
+    const onHash = () => {
+      if (landedAt() === null) goToSentence()
+    }
+    let moved = staysPut(article.id)
+    if (!moved) goToSentence()
+    window.addEventListener('hashchange', onHash)
     // The fonts can reflow the text after the browser looked: land again
     // once they are in, unless the reader has moved by then.
-    let moved = false
     const onMove = () => {
       moved = true
     }
@@ -531,10 +545,10 @@ export function LineEngine({
     return () => {
       live = false
       onPadding.disconnect()
-      window.removeEventListener('hashchange', goToSentence)
+      window.removeEventListener('hashchange', onHash)
       for (const type of MOVES) window.removeEventListener(type, onMove)
     }
-  }, [])
+  }, [article.id])
 
   // The margin layer is server HTML beside the body.
   useEffect(() => setMargin(document.getElementById(READ_MARGIN_ID)), [])
@@ -594,7 +608,7 @@ export function LineEngine({
       // The engine's own mark is drawn: the server's goes, unseen.
       adoptSharedLine(root)
       const mark = root.querySelector(CHOSEN_MARK)
-      if (mark && !readerReadOn(root)) {
+      if (mark && saved.top !== 'stay' && !readerReadOn(root)) {
         if (saved.top !== null) {
           placedOnReturn = true
           bringBack(
@@ -713,13 +727,18 @@ export function LineEngine({
     onSave,
     sentence: savedSentence,
     // Back from sign-in or a set-up, the line comes back; the place does not.
-    held: () => landing !== undefined || intentWaitsFor(location.pathname),
+    // On a shared line's page the line does too, until the reader reads on.
+    held: () =>
+      intentWaitsFor(location.pathname) ||
+      (landing !== undefined && !placeSinceLanding(article.id)),
+    sameVisit: () => placeSinceLanding(article.id),
     readOn: () => readerReadOn(body()),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
-  // with a quiet tick and nothing chosen. A reader who already read on
-  // stays where they are; the tick still marks the line.
+  // with a quiet tick and nothing chosen. A reader who already read on, or
+  // is back on this page, stays where they are; the tick still marks the
+  // line.
   const aimed = useRef(false)
   useEffect(() => {
     if (aimed.current || !keptOnServer) return
@@ -736,14 +755,15 @@ export function LineEngine({
       return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
-    if (!readerReadOn(root))
+    if (!staysPut(article.id) && !readerReadOn(root))
       window.scrollBy({
         top: rect.top - window.innerHeight * READING_LINE,
         behavior: 'instant',
       })
+    markLanded()
     const at = passagePlacement(range, frame)
     if (at) setTick({ ...at, kind: 'place' })
-  }, [keptOnServer])
+  }, [keptOnServer, article.id])
 
   // After sign-in, on this page, once (the sign-in contract's resume): the
   // line the reader had chosen is chosen again, only where the text still
@@ -758,7 +778,7 @@ export function LineEngine({
   const chooseLine = useCallback(
     (
       line: IntentPassage,
-      top: number | null = takeReturnTop(location.pathname)
+      top: number | null | 'stay' = takeReturnTop(location.pathname)
     ): ChosenPassage | null => {
       const root = body()
       if (!root || lockedNow.current) return null
@@ -792,17 +812,22 @@ export function LineEngine({
     onResumeCeiling(resumedTip.amount.cents)
   }, [resumedTip, article.id, chooseLine, onResumeCeiling, locked])
   // A shared line's page: its line once, once lines may change, at the
-  // reading line. A resumed intent (back from sign-in) wins.
+  // reading line; back on the page after reading on, the line is chosen and
+  // the reader stays where they are. A resumed intent (back from sign-in)
+  // wins.
   const landed = useRef(false)
   useEffect(() => {
-    if (landed.current || !landing || locked) return
+    if (landed.current || landing === undefined || locked) return
     landed.current = true
+    const stay = staysPut(article.id)
+    markLanded()
+    if (!landing) return
     const root = body()
     const chosen =
       (resumedTip?.passage && resumedTip.articleId === article.id) ||
       resumedKeep?.articleId === article.id
         ? null
-        : chooseLine(landing, window.innerHeight * READING_LINE)
+        : chooseLine(landing, stay ? 'stay' : window.innerHeight * READING_LINE)
     // Not chosen here (a resumed intent wins, or the text no longer reads
     // the line): the server's mark goes now.
     if (!chosen && root) adoptSharedLine(root)

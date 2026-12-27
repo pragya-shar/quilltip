@@ -43,6 +43,11 @@ type Options = {
    */
   held?: () => boolean
   /**
+   * Whether the place was saved in this same visit, before a reload or Back:
+   * it then wins over the line or section the address names.
+   */
+  sameVisit?: () => boolean
+  /**
    * Whether the reader has read on before this ran: the text can be read,
    * and scrolled, before the view's own code has loaded.
    */
@@ -62,7 +67,7 @@ type Options = {
  */
 export function useReadingPosition(
   id: string,
-  { body, onRestored, onSave, sentence, held, readOn }: Options
+  { body, onRestored, onSave, sentence, held, sameVisit, readOn }: Options
 ) {
   useEffect(() => {
     const path = location.pathname
@@ -70,15 +75,16 @@ export function useReadingPosition(
       | PerformanceNavigationTiming
       | undefined
     const saved = readReadingProgress().find((entry) => entry.id === id)
-    const position = shouldRestore({
-      hash: location.hash,
-      navigationType: navigation?.type,
-      aimed:
-        new URLSearchParams(location.search).has('highlight') ||
-        Boolean(held?.()),
-    })
-      ? saved
-      : undefined
+    const position =
+      !held?.() &&
+      shouldRestore({
+        hash: location.hash,
+        navigationType: navigation?.type,
+        aimed: new URLSearchParams(location.search).has('highlight'),
+        sameVisit: sameVisit?.(),
+      })
+        ? saved
+        : undefined
     const further = Boolean(readOn?.())
     let restoring = Boolean(position) && !further
     let frame = 0

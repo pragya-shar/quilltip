@@ -1,0 +1,110 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  landedAt,
+  markLanded,
+  placeSinceLanding,
+  staysPut,
+} from '@/components/read/landedBefore'
+import { savePlace } from '@/hooks/read/readingPlace'
+import {
+  LANDED_FIELD,
+  SHARED_LINE_ID,
+  SHARED_LINE_PLACE_SCRIPT,
+} from '@/lib/share/sharedLinePlace'
+
+const ARTICLE = 'k57rdfxtrartc1e0000000000000000001'
+const place = (updatedAt: number) =>
+  savePlace({
+    articleId: ARTICLE,
+    href: '/tomas/what-the-ledger-kept',
+    title: 'The ledger',
+    sentence: 'A line.',
+    percent: 0.4,
+    updatedAt,
+  })
+const at = (y: number) =>
+  Object.defineProperty(window, 'scrollY', { value: y, configurable: true })
+
+beforeEach(() => {
+  localStorage.clear()
+  history.replaceState({ __NA: true }, '')
+  at(0)
+})
+
+describe('the mark on the history entry', () => {
+  it('is not there on a link just opened', () => {
+    expect(landedAt()).toBeNull()
+    expect(staysPut(ARTICLE)).toBe(false)
+  })
+
+  it('is set once, and keeps the state the router put there', () => {
+    history.replaceState({ __NA: true, tree: 'x' }, '')
+    markLanded(100)
+    markLanded(200)
+    expect(history.state).toEqual({
+      __NA: true,
+      tree: 'x',
+      [LANDED_FIELD]: 100,
+    })
+    expect(landedAt()).toBe(100)
+  })
+
+  it('leaves an entry the router did not write as it is', () => {
+    history.replaceState(null, '')
+    markLanded(100)
+    expect(history.state).toBeNull()
+  })
+})
+
+describe('whether the page stays where the reader left it', () => {
+  it('does with a place saved since the landing', () => {
+    markLanded(100)
+    place(101)
+    expect(placeSinceLanding(ARTICLE)).toBe(true)
+    expect(staysPut(ARTICLE)).toBe(true)
+  })
+
+  it('does not go by a place from an older visit, or another article', () => {
+    place(99)
+    markLanded(100)
+    expect(placeSinceLanding(ARTICLE)).toBe(false)
+    expect(staysPut(ARTICLE)).toBe(false)
+    place(101)
+    expect(staysPut('k57another00000000000000000000000')).toBe(false)
+  })
+
+  it('does where the browser put the scroll back', () => {
+    markLanded(100)
+    at(1818)
+    expect(staysPut(ARTICLE)).toBe(true)
+  })
+
+  it('does not on a first visit, wherever the page is', () => {
+    at(1818)
+    place(101)
+    expect(staysPut(ARTICLE)).toBe(false)
+  })
+})
+
+describe('the script that places a shared line before paint', () => {
+  const run = () => {
+    document.body.innerHTML = `<div id="read-body"><mark id="${SHARED_LINE_ID}">A line.</mark></div>`
+    document.getElementById(SHARED_LINE_ID)!.getBoundingClientRect = () =>
+      ({ top: 900 }) as DOMRect
+    const move = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    new Function(SHARED_LINE_PLACE_SCRIPT)()
+    const calls = move.mock.calls.length
+    move.mockRestore()
+    return calls
+  }
+
+  it('moves a page just opened to its line', () => {
+    expect(run()).toBe(1)
+  })
+
+  it('leaves a page that landed before to the browser', () => {
+    markLanded(100)
+    expect(run()).toBe(0)
+  })
+})
