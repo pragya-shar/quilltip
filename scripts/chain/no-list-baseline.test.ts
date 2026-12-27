@@ -18,7 +18,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CycleResult } from '../../convex/lib/chain/settler'
 import { OTHER_CONTRACT } from './fixtures'
 import { READER, withTabEnv } from './tab-kit'
@@ -29,6 +29,18 @@ import {
   scenarioEnv,
   scenarios,
 } from './no-list-scenarios'
+
+/**
+ * The handlers ask for a `moneyMoves` row, which the code the traces are from
+ * did not. A row more moves the ids and times of all later rows, so the ask
+ * is noted here and writes nothing.
+ */
+const asked = vi.hoisted(() => ({ moves: [] as string[] }))
+vi.mock('../../convex/lib/chain/moneyMoves', () => ({
+  recordMoneyMove: async (...of: [unknown, unknown, { eventId: string }]) => {
+    asked.moves.push(of[2].eventId)
+  },
+}))
 
 const FILE = join(__dirname, 'fixtures', 'no-list-baseline.json')
 const capture = process.env.NO_LIST_CAPTURE
@@ -50,6 +62,7 @@ function paidAnyone(value: unknown): boolean {
 }
 
 async function trace(name: string): Promise<Outline> {
+  asked.moves = []
   const whole = await all[name]!()
   // A run stores the end of a hold on the row of a signed transaction of
   // another contract that is open past its time, and on no other row. The
@@ -62,6 +75,9 @@ async function trace(name: string): Promise<Outline> {
   expect(whole.asks).toEqual(
     whole.runs.map((of) => (!capture && paidAnyone(of.result.value) ? 1 : 0))
   )
+  // Each deposit and withdrawal that was applied asks for its row, once, and
+  // nothing else does.
+  expect(asked.moves.sort()).toEqual(capture ? [] : whole.moved)
   if (full) {
     mkdirSync(full, { recursive: true })
     const file = `${name.replace(/[^a-z0-9]+/gi, '-')}.json`

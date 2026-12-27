@@ -85,6 +85,8 @@ export type Trace = {
   runs: RunTrace[]
   /** How often each run asked the index to read (`settle`). */
   asks: number[]
+  /** The deposits and withdrawals that were applied, by event id. */
+  moved: string[]
 }
 
 // ---------------------------------------------------------------------------
@@ -116,7 +118,7 @@ export function plain(value: unknown): unknown {
  * A trace as it is committed: each run in outline, to read, and a digest of
  * everything in it, to compare.
  */
-export function outline({ start, runs }: Omit<Trace, 'asks'>) {
+export function outline({ start, runs }: Pick<Trace, 'start' | 'runs'>) {
   return {
     start: digest(JSON.stringify(start)),
     runs: runs.map((of) => ({
@@ -600,7 +602,16 @@ async function traced(
       })
     },
   })
-  return { start, runs, asks }
+  const moved = await run(t, async ({ db }) =>
+    (await db.query('chainEvents').collect())
+      .filter(
+        (of) =>
+          ['deposited', 'withdrawn'].includes(of.type) && of.handled === 'done'
+      )
+      .map((of) => of.eventId)
+      .sort()
+  )
+  return { start, runs, asks, moved }
 }
 
 function parsed(line: unknown): unknown {
