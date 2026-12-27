@@ -717,7 +717,8 @@ export function LineEngine({
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
-  // with a quiet tick and nothing chosen.
+  // with a quiet tick and nothing chosen. A reader who already read on
+  // stays where they are; the tick still marks the line.
   const aimed = useRef(false)
   useEffect(() => {
     if (aimed.current || !keptOnServer) return
@@ -734,10 +735,11 @@ export function LineEngine({
       return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
-    window.scrollBy({
-      top: rect.top - window.innerHeight * READING_LINE,
-      behavior: 'instant',
-    })
+    if (!readerMoved(root))
+      window.scrollBy({
+        top: rect.top - window.innerHeight * READING_LINE,
+        behavior: 'instant',
+      })
     const at = passagePlacement(range, frame)
     if (at) setTick({ ...at, kind: 'place' })
   }, [keptOnServer])

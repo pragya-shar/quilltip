@@ -2629,8 +2629,8 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
 })
 
 /** Opens the article with its lines still loading, and reads one page on. */
-async function readOnBeforeLines(page: Page) {
-  await open(page, '&hold-lines')
+async function readOnBeforeLines(page: Page, query = '') {
+  await open(page, `&hold-lines${query}`)
   await page.waitForFunction(
     () => typeof window.mountReadFixtureLines === 'function'
   )
@@ -3642,6 +3642,19 @@ test('kept lines come back on open, and ?highlight= lands on one with nothing ch
     'aria-pressed',
     'true'
   )
+})
+
+test('?highlight= marks the kept line, and leaves a reader who already read on where they are', async ({
+  page,
+}) => {
+  const now = await readOnBeforeLines(page, '&kept=1&highlight=hk1')
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await expect(page.locator('mark.qt-mark[data-state="kept"]')).toHaveText(
+    LINES.quote
+  )
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBe(now)
 })
 
 test('a kept row whose words have changed is not drawn, and Keep is not shown as pressed', async ({
