@@ -250,6 +250,12 @@ the article will be stored permanently.
   `http://127.0.0.1:<port>` host.) Nothing is sent until a visitor allows
   analytics, and Do Not Track or Global Privacy Control count as a refusal on
   both the browser (clearing any stored identifier) and the server relay.
+  Our own checks count as a refusal too: a browser driven by automation, and
+  one where an account with `isTestAccount` has signed in, also after it signs
+  out. A signed-in visitor is counted only after one read of their own account
+  row, made after they allow analytics, has answered. To check every consent
+  state in real browsers against a local receiver, run
+  `scripts/beta/analytics-consent-journey.ts` (its header has the steps).
   Events go through `/api/analytics` with same-origin header verification so
   visitor IP addresses are not shared with PostHog. Same-origin header
   verification stops third-party pages in a browser, not a forged request from
@@ -264,7 +270,8 @@ the article will be stored permanently.
   excluded; `feedback_sent` carries only `category` and no page path;
   `web_vital` carries `metric`, `rating`, `band`, and `route`, with no device
   class). Upstream rejections return `502` and log status and region only.
-  - **Before enabling collection on a live deployment:** confirm the PostHog
+  - **Before enabling collection on a live deployment:** set the test mark on
+    every staff and QA account (`testAccounts:setTestAccount`), and confirm the PostHog
     EU project settings (event retention period matching the privacy page,
     "Discard client IP data" on, GeoIP enrichment off, session recording off,
     autocapture off, person profiles "identified only", and Data Processing
