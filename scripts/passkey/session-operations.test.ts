@@ -150,6 +150,7 @@ const typed = {
   'articles/listBrowseTags': true,
   'articles/listBrowseAuthors': true,
   'articles/getContinueReadingArticle': true,
+  'articleCredits/libraryOpen': true,
   'articles/getArticleVersion': true,
   'articles/getArticleBySlug': true,
   'articles/listSitemapEntries': true,
