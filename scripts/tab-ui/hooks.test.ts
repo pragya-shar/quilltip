@@ -1230,6 +1230,10 @@ function OperationScreen(props: {
 }
 
 const SCOPE = { tabContractId: TAB, readerAddress: READER }
+/**
+ * Only for a step that must not end by itself. A loaded machine can take
+ * longer than this to make a key, so every other step has the page's limit.
+ */
 const LIMIT_MS = 150
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -1347,6 +1351,7 @@ describe('the device key step has a time limit (#700)', () => {
     expect(world.calls).toEqual([])
     expect(await keysIn(real)).toEqual([])
 
+    services.keyStepLimitMs = undefined
     act(() => out.op!.retry())
     await until(() => world.calls.length === 1)
     expect(slow.calls().generateCalls).toBe(2)
@@ -1386,6 +1391,7 @@ describe('the device key step has a time limit (#700)', () => {
         )
         expect(slow.late.removed).toBe(false)
       }
+      services.keyStepLimitMs = undefined
       act(() => out.op!.retry())
       await until(() => world.calls.length === 1)
       await until(() => slow.late.removed, 3_000)
@@ -1404,7 +1410,6 @@ describe('the device key step has a time limit (#700)', () => {
     const real = createSessionKeyStore(db)
     const slow = slowStore(real, { read: 'hang' })
     const services = makeServices(world, slow.store)
-    services.keyStepLimitMs = LIMIT_MS
     const out: { op?: Op; device?: DeviceKey } = {}
     render(services, createElement(OperationProbe, { services, world, out }))
     await until(() => out.device?.localKeys !== undefined)
@@ -1412,21 +1417,24 @@ describe('the device key step has a time limit (#700)', () => {
     await act(async () => {
       await out.op!.start({ flow: 'tab-new-key' })
     })
+    expect(out.op!.view).toMatchObject({ source: { declined: true } })
     const pending = await keysIn(real)
     expect(pending).toHaveLength(1)
     await until(() => out.device?.localKeys?.length === 1)
 
     // Its read hangs: the limit stops the attempt, and the key stays.
     world.send = 'sent'
+    services.keyStepLimitMs = LIMIT_MS
     await act(async () => {
       await out.op!.start({ flow: 'tab-new-key' })
     })
-    expect(failureOf(out.op!)?.failure).toEqual(FAILURE_COPY.keyTimedOut)
     expect(slow.calls()).toEqual({ generateCalls: 1, readCalls: 1 })
+    expect(failureOf(out.op!)?.failure).toEqual(FAILURE_COPY.keyTimedOut)
     await wait(LIMIT_MS)
     expect(await keysIn(real)).toEqual(pending)
 
     // The retry reads it again and reuses it.
+    services.keyStepLimitMs = undefined
     act(() => out.op!.retry())
     await until(() => world.calls.length === 2)
     expect(slow.calls()).toEqual({ generateCalls: 1, readCalls: 2 })
@@ -1438,7 +1446,8 @@ describe('the device key step has a time limit (#700)', () => {
     const real = createSessionKeyStore(db)
     const slow = slowStore(real, { list: 'hang-once' })
     const services = makeServices(world, slow.store)
-    services.keyStepLimitMs = LIMIT_MS
+    // The key itself is made within it.
+    services.keyStepLimitMs = 2_000
     const out: { op?: Op; device?: DeviceKey } = {}
     render(services, createElement(OperationProbe, { services, world, out }))
     await until(() => out.device?.localKeys !== undefined)
@@ -1450,6 +1459,7 @@ describe('the device key step has a time limit (#700)', () => {
     await until(() => slow.removed.length === 1)
     expect(await keysIn(real)).toEqual([])
 
+    services.keyStepLimitMs = undefined
     act(() => out.op!.retry())
     await until(() => world.calls.length === 1)
     expect(world.prepared).toHaveLength(1)
@@ -1481,6 +1491,7 @@ describe('the device key step has a time limit (#700)', () => {
     expect(slow.removed).toEqual([])
     expect(await keysIn(real)).toEqual([pending])
 
+    services.keyStepLimitMs = undefined
     act(() => out.op!.retry())
     await until(() => world.calls.length === 1)
     expect(world.prepared).toEqual([pending])
@@ -1569,7 +1580,6 @@ describe('the device key step has a time limit (#700)', () => {
     const world = newWorld(openTab())
     const slow = slowStore(real, {})
     const services = makeServices(world, slow.store)
-    services.keyStepLimitMs = LIMIT_MS
     const out: { op?: Op; device?: DeviceKey } = {}
     render(services, createElement(OperationProbe, { services, world, out }))
     await until(() => out.device?.localKeys?.length === 1)
