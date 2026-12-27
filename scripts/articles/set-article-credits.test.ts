@@ -2,7 +2,7 @@
 // The step that writes who wrote each text Quilltip put up itself.
 import { convexTest } from 'convex-test'
 import { makeFunctionReference } from 'convex/server'
-import { expect, test } from 'vitest'
+import { describe, expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { creditOf } from '../../convex/lib/articleCredit'
 import {
@@ -16,7 +16,12 @@ const modules = import.meta.glob('../../convex/**/*.ts')
 const setCredits = makeFunctionReference<
   'mutation',
   { apply?: boolean; remove?: boolean },
-  { matched: number; changed: number; applied: boolean }
+  {
+    matched: number
+    changed: number
+    applied: boolean
+    permanentCopies: number
+  }
 >('articleCredits:setCredits')
 const ALL = [...LIBRARY_TEXTS, ...SAMPLE_PIECES]
 
@@ -90,7 +95,12 @@ test('the list: 26 texts and 16 pieces, each at an address of its own', () => {
 
 test('a dry run says what it would write, and writes nothing', async () => {
   const { set, rows } = await site()
-  expect(await set({})).toEqual({ matched: 42, changed: 42, applied: false })
+  expect(await set({})).toEqual({
+    matched: 42,
+    changed: 42,
+    applied: false,
+    permanentCopies: 0,
+  })
   expect(await rows()).toEqual([])
 })
 
@@ -102,6 +112,7 @@ test('writes one credit for each, once, and takes them off again', async () => {
     matched: 42,
     changed: 42,
     applied: true,
+    permanentCopies: 0,
   })
   expect(await rows()).toHaveLength(42)
   const credit = (slug: string) =>
@@ -126,6 +137,7 @@ test('writes one credit for each, once, and takes them off again', async () => {
     matched: 42,
     changed: 42,
     applied: false,
+    permanentCopies: 0,
   })
   expect(await rows()).toHaveLength(42)
   await set({ remove: true, apply: true })
@@ -148,4 +160,37 @@ test('refuses the whole list when one address has no article', async () => {
   const { set, rows } = await site('the-apple')
   await expect(set({ apply: true })).rejects.toThrow(/the-apple/)
   expect(await rows()).toEqual([])
+})
+
+// A permanent copy names the account, and cannot be changed.
+describe('one text with a permanent copy', () => {
+  const copied = async () => {
+    const all = await site()
+    const copy = () =>
+      all.t.run((ctx) =>
+        ctx.db.patch(all.ids['the-apple'] as never, { arweaveTxId: 'a-copy' })
+      )
+    return { ...all, copy }
+  }
+
+  test('is counted in a dry run', async () => {
+    const { set, copy } = await copied()
+    await copy()
+    expect(await set({})).toMatchObject({ matched: 42, permanentCopies: 1 })
+  })
+
+  test('stops the whole list', async () => {
+    const { set, rows, copy } = await copied()
+    await copy()
+    await expect(set({ apply: true })).rejects.toThrow(/1 of them/)
+    expect(await rows()).toEqual([])
+  })
+
+  test('does not stop the credits from coming off', async () => {
+    const { set, rows, copy } = await copied()
+    await set({ apply: true })
+    await copy()
+    await set({ remove: true, apply: true })
+    expect(await rows()).toEqual([])
+  })
 })

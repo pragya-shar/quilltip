@@ -64,6 +64,10 @@ const same = (row: Doc<'articleCredits'>, credit: ArticleCredit) =>
  * answer says which it was. Refuses the whole list unless each entry names
  * exactly one article. Writes only the credit table: no article, account,
  * wallet or address changes. `remove: true` takes the credits off again.
+ *
+ * `permanentCopies` is how many of them have a permanent copy on Arweave. Such
+ * a copy names the account and cannot change, so a credit beside it would say
+ * something else: with one or more, nothing is written.
  *   bunx convex run articleCredits:setCredits '{}'
  */
 export const setCredits = internalMutation({
@@ -72,6 +76,7 @@ export const setCredits = internalMutation({
     matched: v.number(),
     changed: v.number(),
     applied: v.boolean(),
+    permanentCopies: v.number(),
   }),
   handler: async (ctx, args) => {
     const applied = args.apply === true
@@ -86,6 +91,13 @@ export const setCredits = internalMutation({
     if (missing.length)
       throw new ConvexError(
         `Not one article each for: ${missing.map(({ slug }) => slug).join(', ')}. Nothing changed`
+      )
+    const permanentCopies = articles.filter(
+      ({ article }) => article!.arweaveTxId
+    ).length
+    if (applied && !args.remove && permanentCopies)
+      throw new ConvexError(
+        `${permanentCopies} of them have a permanent copy. Nothing changed`
       )
     let changed = 0
     for (const { article, credit } of articles) {
@@ -104,6 +116,6 @@ export const setCredits = internalMutation({
       if (!args.remove)
         await ctx.db.insert('articleCredits', { ...credit, articleId })
     }
-    return { matched: articles.length, changed, applied }
+    return { matched: articles.length, changed, applied, permanentCopies }
   },
 })
