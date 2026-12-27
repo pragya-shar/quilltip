@@ -355,6 +355,155 @@ test.describe('passkey account', () => {
     await expect(page.getByLabel('Email')).toBeVisible()
   })
 
+  async function stubInstantRefusal(page: Page, errorName: string) {
+    // Runs in both Chromium and WebKit (including Linux WebKit) by stubbing
+    // WebAuthn with an immediate rejection so the real /signin button, loader,
+    // flow, and ceremony execute end to end.
+    await page.addInitScript((name: string) => {
+      if (typeof window.PublicKeyCredential !== 'function') {
+        Object.defineProperty(window, 'PublicKeyCredential', {
+          configurable: true,
+          writable: true,
+          value: function PublicKeyCredential() {},
+        })
+      }
+      const get = () => {
+        const w = window as unknown as { __passkeyGetCalls?: number }
+        w.__passkeyGetCalls = (w.__passkeyGetCalls ?? 0) + 1
+        return Promise.reject(new DOMException('refused', name))
+      }
+      const create = () => Promise.reject(new DOMException('refused', name))
+      const existing = navigator.credentials
+      if (existing) {
+        try {
+          Object.defineProperty(existing, 'get', {
+            configurable: true,
+            value: get,
+          })
+          Object.defineProperty(existing, 'create', {
+            configurable: true,
+            value: create,
+          })
+          return
+        } catch {
+          // Fall through to defining navigator.credentials directly.
+        }
+      }
+      Object.defineProperty(navigator, 'credentials', {
+        configurable: true,
+        value: { get, create },
+      })
+    }, errorName)
+  }
+
+  test('instant browser refusal on /signin holds the passkey button busy for PROMPT_SEEN_MS', async ({
+    page,
+  }) => {
+    await stubInstantRefusal(page, 'NotAllowedError')
+    const signIn = await openSignIn(page, 'sign-in')
+    await page.evaluate(() => {
+      const trace: { t: number; busy: boolean }[] = []
+      const states: string[] = []
+      Object.assign(window, { __pressTrace: trace, __pressStates: states })
+      const look = () => {
+        const button = Array.from(document.querySelectorAll('button')).find(
+          (el) => el.textContent?.includes('Sign in with a passkey')
+        )
+        const busy = button?.getAttribute('aria-busy') === 'true'
+        const label = busy ? 'busy' : 'idle'
+        if (states.at(-1) !== label) states.push(label)
+        trace.push({ t: performance.now(), busy })
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await signIn.click()
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { __pressStates: string[] }).__pressStates
+        )
+      )
+      .toEqual(['idle', 'busy', 'idle'])
+    const metrics = await page.evaluate(() => {
+      const w = window as unknown as {
+        __passkeyGetCalls?: number
+        __pressTrace: { t: number; busy: boolean }[]
+      }
+      const busyStart = w.__pressTrace.find((s) => s.busy)?.t ?? 0
+      const idleAfter =
+        w.__pressTrace.find((s) => !s.busy && s.t > busyStart)?.t ?? 0
+      return {
+        calls: w.__passkeyGetCalls ?? 0,
+        busyMs: idleAfter - busyStart,
+      }
+    })
+    expect(metrics.calls).toBe(1)
+    expect(metrics.busyMs).toBeGreaterThanOrEqual(400)
+    await expect(page).toHaveURL(/\/signin/)
+    await expect(page.locator('.qt-signin__notice')).toHaveCount(0)
+    await expect(page.getByLabel('Email')).toBeVisible()
+  })
+
+  test('instant NotSupportedError on /signin clears and restores the notice around a PROMPT_SEEN_MS press', async ({
+    page,
+  }) => {
+    await stubInstantRefusal(page, 'NotSupportedError')
+    const signIn = await openSignIn(page, 'sign-in')
+    await signIn.click()
+    await expect(page.locator('.qt-signin__notice')).toContainText(
+      /cannot use passkeys/i
+    )
+    await expect(signIn).not.toHaveAttribute('aria-busy')
+
+    // Second press while the notice is already on screen: the notice clears
+    // while the button is drawn busy for PROMPT_SEEN_MS, then returns.
+    await page.evaluate(() => {
+      const trace: { t: number; state: string }[] = []
+      const states: string[] = []
+      Object.assign(window, { __pressTrace2: trace, __pressStates2: states })
+      const look = () => {
+        const button = Array.from(document.querySelectorAll('button')).find(
+          (el) => el.textContent?.includes('Sign in with a passkey')
+        )
+        const busy = button?.getAttribute('aria-busy') === 'true'
+        const hasNotice = document.querySelector('.qt-signin__notice') !== null
+        const state = `${busy ? 'busy' : 'idle'}:${hasNotice ? 'notice' : 'clear'}`
+        if (states.at(-1) !== state) states.push(state)
+        trace.push({ t: performance.now(), state })
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await signIn.click()
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __pressStates2: string[] }).__pressStates2
+        )
+      )
+      .toEqual(['idle:notice', 'busy:clear', 'idle:notice'])
+    const metrics = await page.evaluate(() => {
+      const w = window as unknown as {
+        __passkeyGetCalls?: number
+        __pressTrace2: { t: number; state: string }[]
+      }
+      const busyStart =
+        w.__pressTrace2.find((s) => s.state === 'busy:clear')?.t ?? 0
+      const idleAfter =
+        w.__pressTrace2.find(
+          (s) => s.state === 'idle:notice' && s.t > busyStart
+        )?.t ?? 0
+      return {
+        calls: w.__passkeyGetCalls ?? 0,
+        busyMs: idleAfter - busyStart,
+      }
+    })
+    expect(metrics.calls).toBe(2)
+    expect(metrics.busyMs).toBeGreaterThanOrEqual(400)
+  })
+
   test('the passkey button and the email fields fit a phone', async ({
     browserName,
     page,

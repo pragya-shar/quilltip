@@ -43,6 +43,7 @@ import { atTime } from '@/lib/scheduling/atTime'
 import { passkeysSupported } from './support'
 import { PAGE_RETIRED } from './pageRetired'
 import { ALREADY_SIGNED_IN } from './alreadySignedIn'
+import { startPromptSeen } from './promptWait'
 
 import {
   CHALLENGE_LIFE_MS,
@@ -362,6 +363,8 @@ export function createCeremony(
 
   /** Ends the device's step of the run under way; null with none open. */
   let endDevice: (() => void) | null = null
+  /** Ends the current press's prompt-seen timer on teardown. */
+  let endSeen: (() => void) | null = null
 
   // After dispose nothing more is fetched or scheduled: a fetch or a run
   // that ends later must not start renewals no screen is waiting for.
@@ -608,7 +611,14 @@ export function createCeremony(
     // where it says no (WebKit on Linux, whose PublicKeyCredential is an
     // object), this is the same answer as no passkeys, never a failure.
     if (!passkeysSupported() || !browserSupportsWebAuthn()) {
-      return Promise.resolve({ ok: false, failure: { kind: 'unsupported' } })
+      running = true
+      const seen = startPromptSeen()
+      endSeen = seen.end
+      return seen.wait().then((): PasskeyResult => {
+        if (endSeen === seen.end) endSeen = null
+        running = false
+        return { ok: false, failure: { kind: 'unsupported' } }
+      })
     }
     if (!usable(held)) {
       fetchAhead()
@@ -618,18 +628,26 @@ export function createCeremony(
     held = null
     // WebAuthn starts here, inside the tap.
     running = true
+    let cancelled = false
+    const device = start(ready)
+    const seen = startPromptSeen()
+    endSeen = seen.end
     const ended = new Promise<never>((_, reject) => {
       endDevice = () => {
         endDevice = null
+        cancelled = true
+        seen.end()
         // The browser closes its sheet; the run ends here even where it
         // does not answer. A later answer of the device is not sent.
         WebAuthnAbortService.cancelCeremony()
         reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }))
       }
     })
-    return Promise.race([start(ready), ended]).then(
+    return Promise.race([device, ended]).then(
       (r): PasskeyResult | Promise<PasskeyResult> => {
         endDevice = null
+        seen.end()
+        if (endSeen === seen.end) endSeen = null
         // Let go while the device answered (a sign-out): the answer is not
         // sent, so no account and no session come of it, in any tab. Limit:
         // once `send` has started, the sign-in goes on, and every tab of
@@ -652,14 +670,23 @@ export function createCeremony(
           false
         )
       },
-      (error: unknown): PasskeyResult => {
+      (error: unknown): PasskeyResult | Promise<PasskeyResult> => {
         endDevice = null
-        running = false
         fetchAhead()
-        return {
+        const result: PasskeyResult = {
           ok: false,
           failure: kind === 'add' ? addFailureOf(error) : failureOf(error),
         }
+        if (cancelled) {
+          if (endSeen === seen.end) endSeen = null
+          running = false
+          return result
+        }
+        return seen.wait().then(() => {
+          if (endSeen === seen.end) endSeen = null
+          running = false
+          return result
+        })
       }
     )
   }
@@ -668,6 +695,8 @@ export function createCeremony(
     disposed = true
     endWait?.()
     endWait = null
+    endSeen?.()
+    endSeen = null
   }
 
   return {

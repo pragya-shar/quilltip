@@ -56,6 +56,7 @@ const { createAddFlow, verdictOf, ADD_NOTE_KEY, FINISH_TIMEOUT_MS } =
   await import('../../lib/passkey/addFlow')
 type AddFlow = ReturnType<typeof createAddFlow>
 const { RESEND_MARGIN_MS } = await import('../../lib/passkey/ceremony')
+const { PROMPT_SEEN_MS } = await import('../../lib/passkey/promptWait')
 const { ADD_WORDS, addLine, ADD_CODES } =
   await import('../../lib/passkey/addWords')
 const { PASSKEY_MESSAGES } = await import('../../convex/lib/passkey/messages')
@@ -192,6 +193,11 @@ function deferred<T>() {
 
 const settle = async () => {
   for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0))
+}
+/** Waits past an instant device refusal's PROMPT_SEEN_MS pressed window. */
+const settlePrompt = async () => {
+  await new Promise((r) => setTimeout(r, PROMPT_SEEN_MS + 20))
+  await settle()
 }
 
 const refused = (code: string) => ({ error: { code, message: code } })
@@ -1094,7 +1100,7 @@ describe('a listener, or a failure, on the way', () => {
     startRegistration.mockRejectedValueOnce(new TypeError('bad response'))
     const flow = await toCreate()
     expect(flow.create()).toBe(true)
-    await settle()
+    await settlePrompt()
     expect(flow.state()).toEqual({
       step: 'create',
       ready: true,
@@ -1115,7 +1121,7 @@ describe('a listener, or a failure, on the way', () => {
     )
     const flow = await toCreate()
     flow.create()
-    await settle()
+    await settlePrompt()
     expect(flow.state()).toMatchObject({ notice: { code: 'ADD_UNSUPPORTED' } })
     expectNoPassword(flow)
   })
@@ -1185,7 +1191,7 @@ describe('a listener, or a failure, on the way', () => {
     flow.subscribe(() => shown.push(flow.state().step))
     local.map.set(TOKEN_KEY, token('u1', 's2'))
     sheet.resolve(null)
-    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
     expect(flow.state()).toMatchObject({ notice: { code: 'SESSION_CHANGED' } })
     expect(shown).not.toContain('create')
     expect(count('route')).toBe(2)
@@ -1247,12 +1253,17 @@ describe('a listener, or a failure, on the way', () => {
       ['a bad character', raw('InvalidCharacterError'), UNSURE],
       ['no answer', new Error('Registration was not completed'), UNSURE],
     ]
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     for (const [, error, code] of cases) {
       startRegistration.mockRejectedValueOnce(error)
       field = { value: PW }
-      const flow = await toCreate()
+      const flow = makeFlow()
+      flow.start()
+      await vi.advanceTimersByTimeAsync(0)
+      flow.confirm(field)
+      await vi.advanceTimersByTimeAsync(0)
       expect(flow.create()).toBe(true)
-      await settle()
+      await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS)
       expect(flow.state()).toMatchObject({ step: 'create', notice: { code } })
       flow.dispose()
     }
@@ -1620,7 +1631,7 @@ describe('one creation at a time', () => {
     )
     const flow = await toCreate()
     expect(flow.create()).toBe(true)
-    await settle()
+    await settlePrompt()
     expect(flow.state()).toEqual({
       step: 'create',
       ready: true,
