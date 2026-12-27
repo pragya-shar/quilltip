@@ -488,6 +488,15 @@ test('region table keeps privacy copy and relay host aligned on EU only', async 
   expect(onCopy).toContain('without individual article links, writer handles')
   expect(onCopy).toContain('sign-in, and contact routes')
   expect(onCopy).toContain('hosted in the EU')
+  // How long events are kept, word for word. It stands before the choice.
+  expect(offCopy).toContain(
+    'PostHog would keep these events for 1 year and then delete them in monthly cleanups, so an event could stay up to about two months longer. Deleted events would stay in backups for about two weeks more. If you allow it,'
+  )
+  expect(onCopy).toContain(
+    'PostHog keeps these events for 1 year and then deletes them in monthly cleanups, so an event can stay up to about two months longer. Deleted events stay in backups for about two weeks more. If you allow it,'
+  )
+  expect(offCopy).not.toContain('PostHog keeps these events')
+  expect(onCopy).not.toContain('PostHog would keep')
 
   // The privacy page renders through the shared region and dynamic copy helpers,
   // and the policy sections no longer claim Vercel Analytics.

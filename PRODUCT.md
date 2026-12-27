@@ -8,12 +8,13 @@ web
 
 ## Users
 
-Quilltip serves readers and writers, with emphasis on readers.
+Readers and writers deserve equal care. Reading comes first.
 
 - **Readers** read articles for free, on a phone first, and tip the sentence
-  or the article that moved them. The reader's main action is the tip.
-- **Writers** publish articles, turn on tips for them, and see what their
-  writing earns.
+  or the article that moved them. Choosing a line never sends money.
+- **Writers** publish articles, turn on tips for them, and see which lines mattered,
+  how much they earned and when they can collect. They can thank a reader
+  privately.
 
 ## Product Purpose
 
@@ -34,7 +35,8 @@ read or to write.
 - The phone is the first screen. Desktop has the same places, with a rail in
   place of the bar.
 - **Today** (`/`) opens on real text: one article, then a short stream. **Read
-  more** continues the article at the paragraph where Today stopped.
+  more** opens the full article from its title. A shared line should open
+  directly on the words, with the writer and recipient clear.
 - **The article** (`/{username}/{slug}`) has a tip bar. Tapping a sentence
   chooses it as a line; the bar then offers **Keep**, **Share** and **Clear**,
   the amount, and **Tip this line $1**. A tap on text never pays; only the tip
@@ -86,12 +88,12 @@ read or to write.
 - **Permanent copies.** A writer can choose to store a permanent copy of an
   article on Arweave at publish. It is off by default and cannot be deleted
   afterwards.
-- **Not built yet:**
-  - A passkey account for newcomers: a first tip with one system prompt and $5
-    of testnet practice money from Quilltip, with no wallet, and practice money
-    again once a day. When it ships, it becomes the default way to a first tip
-    on a phone, and a wallet becomes the second way to add money.
-  - Following writers.
+- **Practice money.** Where available, a newcomer can use a passkey to
+  make an account and tip from $5 of practice money on Stellar testnet.
+  The tip button must name the amount and make the payment intent clear.
+  A practice refill alone must never send a tip. Adding the reader's own
+  funds and recovering access are separate capabilities.
+- **Following.** A reader can follow a writer from the writer's page.
 - **Terminology.** Published content is **articles**; article links say
   **Read more**. A chosen sentence is a **line**. Use **tip**, not
   "micro-tip". The reader sees **Balance**, never "Pocket" or "Tab". These
@@ -125,7 +127,9 @@ read or to write.
 
 1. Reading comes first. Nothing moves the words under the reader, and every
    money act happens in a sheet over the text and returns to the same place.
-2. The tip is the main action: one tap on a button that states its amount.
+2. A funded reader with valid approval can tip in one deliberate press.
+   Show the amount and who receives it before the press. Keep the line in
+   view after sending. Let the reader carry on reading.
 3. Tell the truth about money: exact figures, "≈" only on converted figures,
    nothing shown as sent before it is accepted, and testnet said as testnet.
 4. Each approval allows exactly what its label says, and its limit and end are
