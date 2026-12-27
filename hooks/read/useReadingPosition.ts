@@ -37,6 +37,12 @@ type Options = {
    */
   sentence?: () => Range | null
   /**
+   * Whether that sentence is at the reading line already. On a scrolled page
+   * the browser then put the reader back itself, to the pixel, and the page
+   * is not moved.
+   */
+  there?: () => boolean
+  /**
    * Whether this open returns to a line the view chooses itself (an intent
    * kept across sign-in or a set-up): then the place is not restored, and
    * the page stays where the browser put it.
@@ -67,7 +73,16 @@ type Options = {
  */
 export function useReadingPosition(
   id: string,
-  { body, onRestored, onSave, sentence, held, sameVisit, readOn }: Options
+  {
+    body,
+    onRestored,
+    onSave,
+    sentence,
+    there,
+    held,
+    sameVisit,
+    readOn,
+  }: Options
 ) {
   useEffect(() => {
     const path = location.pathname
@@ -166,7 +181,8 @@ export function useReadingPosition(
         const delta = line?.height
           ? line.top - window.innerHeight * READING_LINE
           : scrollDeltaFor(position, bounds, window.innerHeight)
-        window.scrollTo({ top: window.scrollY + delta, behavior: 'instant' })
+        if (window.scrollY <= 0 || !there?.())
+          window.scrollTo({ top: window.scrollY + delta, behavior: 'instant' })
         // Correct once more when the remaining eager images settle, unless
         // the reader starts scrolling first.
         if (!waiting)

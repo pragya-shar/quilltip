@@ -721,11 +721,18 @@ export function LineEngine({
     const range = rangeAt(root, at, at + 1)
     return root.contains(range.startContainer) ? range : null
   }, [article.id])
+  const atSavedSentence = useCallback(() => {
+    const root = body()
+    const at = readPlaces().find((p) => p.articleId === article.id)?.at
+    const line = root && sentenceAtLine(root, window.innerHeight * READING_LINE)
+    return at !== undefined && line?.startOffset === at
+  }, [article.id])
   useReadingPosition(article.id, {
     body,
     onRestored,
     onSave,
     sentence: savedSentence,
+    there: atSavedSentence,
     // Back from sign-in or a set-up, the line comes back; the place does not.
     // On a shared line's page the line does too, until the reader reads on.
     held: () =>
