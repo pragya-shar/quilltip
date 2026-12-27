@@ -38,6 +38,8 @@ import type {
   GatedConvexClient,
 } from '@/components/providers/AuthSessionProvider'
 import { refuseSessionWrites } from './retiredSessionWrites'
+import { leaveWhenQuiet, wouldWarn } from './leaveWhenQuiet'
+import { deferReload } from './reloadHold'
 import { tokenAccount, tokenSubject } from './tokenSubject'
 
 export { tokenAccount } from './tokenSubject'
@@ -133,16 +135,22 @@ function retire(gate: Gate, move: string, load = true): Promise<null> {
   const fresh = new Client(gate.url, (gate as { options?: unknown }).options)
   fresh.retired = true
   fresh.bound = gate.bound
-  flushSync(() => gate.swap?.(fresh))
-  void gate.close()
-  closed(null)
   // On /signin, reload its own address (keeping returnTo) as soon as the
   // page turns out to be signed out; keep /signin/reset (never reload over
   // its confirmation) and /signin with another account stored as before.
   const skipLoad =
+    typeof window !== 'undefined' &&
     onSignInPage() &&
     (window.location.pathname !== '/signin' || storedToken(gate) !== '')
-  if (load && typeof window !== 'undefined' && !skipLoad) reloadOnce(move)
+  const wantsLoad = load && typeof window !== 'undefined' && !skipLoad
+  // Ask any active draft editor before swapping clients so it can keep the
+  // writing surface mounted only while typing finishes (never delaying
+  // closing the old connection or stopping sync).
+  const deferred = wantsLoad && deferReload(() => reloadOnce(move))
+  flushSync(() => gate.swap?.(fresh))
+  void gate.close()
+  closed(null)
+  if (wantsLoad && !deferred) reloadOnce(move)
   return gate.retiring
 }
 
@@ -159,6 +167,19 @@ export function reloadFreshSignIn(): boolean {
   const previous = reloadingPath
   reloading = true
   reloadingPath = path
+  // Wait briefly if a page-level beforeunload guard (such as Convex Auth's
+  // in-flight token refresh) is still active so reloading /signin never
+  // triggers a spurious "Leave page?" dialog.
+  if (typeof window !== 'undefined' && wouldWarn(window)) {
+    void leaveWhenQuiet(() => {
+      try {
+        window.location.reload()
+      } catch {
+        reloadingPath = previous
+      }
+    })
+    return true
+  }
   try {
     window.location.reload()
   } catch {
