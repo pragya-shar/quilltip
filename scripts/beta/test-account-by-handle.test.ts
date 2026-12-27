@@ -53,20 +53,32 @@ test('an account leaves the lists when it is marked, and comes back when the mar
 
   expect(await onToday()).toBe('Title landing')
   // A dry run says what it would do, and does nothing.
-  expect(await mark({ handle: 'kettle' })).toEqual({ matched: 1, changed: 1 })
+  expect(await mark({ handle: 'kettle' })).toEqual({
+    matched: 1,
+    changed: 1,
+    applied: false,
+  })
   expect(await onToday()).toBe('Title landing')
   expect(await mark({ handle: 'kettle', apply: true })).toEqual({
     matched: 1,
     changed: 1,
+    applied: true,
   })
   expect(await onToday()).toBeNull()
+  // Marked already: a dry run and a write both have nothing to change.
+  expect(await mark({ handle: 'kettle' })).toEqual({
+    matched: 1,
+    changed: 0,
+    applied: false,
+  })
   expect(await mark({ handle: 'kettle', apply: true })).toEqual({
     matched: 1,
     changed: 0,
+    applied: true,
   })
   expect(
     await mark({ handle: 'kettle', apply: true, isTestAccount: false })
-  ).toEqual({ matched: 1, changed: 1 })
+  ).toEqual({ matched: 1, changed: 1, applied: true })
   expect(await onToday()).toBe('Title landing')
 })
 

@@ -62,8 +62,8 @@ export const setTestAccount = internalMutation({
 /**
  * Sets the flag on the one account with this exact handle, for accounts that
  * have no email address (a passkey account). A dry run unless `apply` is
- * true. Refuses when no account or more than one has the handle. Returns
- * counts only, never the account.
+ * true, and `applied` in the answer says which it was. Refuses when no account
+ * or more than one has the handle. Returns counts only, never the account.
  *   bunx convex run testAccounts:setTestAccountByHandle '{"handle":"qa_writer"}'
  * `isTestAccount: false` takes the flag off again.
  */
@@ -73,7 +73,11 @@ export const setTestAccountByHandle = internalMutation({
     isTestAccount: v.optional(v.boolean()),
     apply: v.optional(v.boolean()),
   },
-  returns: v.object({ matched: v.number(), changed: v.number() }),
+  returns: v.object({
+    matched: v.number(),
+    changed: v.number(),
+    applied: v.boolean(),
+  }),
   handler: async (ctx, args) => {
     const [user, another] = await ctx.db
       .query('users')
@@ -85,14 +89,15 @@ export const setTestAccountByHandle = internalMutation({
         'More than one account has this handle; nothing changed. Pass the userId to setTestAccount'
       )
     const wanted = args.isTestAccount ?? true
+    const applied = args.apply === true
     if ((user.isTestAccount === true) === wanted)
-      return { matched: 1, changed: 0 }
-    if (args.apply === true)
+      return { matched: 1, changed: 0, applied }
+    if (applied)
       await ctx.db.patch(user._id, {
         isTestAccount: wanted,
         updatedAt: Date.now(),
       })
-    return { matched: 1, changed: 1 }
+    return { matched: 1, changed: 1, applied }
   },
 })
 
