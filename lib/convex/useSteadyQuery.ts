@@ -264,14 +264,23 @@ const nameOf = (query: FunctionReference<'query'>): string =>
 export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   query: Query,
   args: FunctionArgs<Query> | 'skip',
-  { lasting = 'keep' }: { lasting?: 'keep' | 'throw' } = {}
+  {
+    lasting = 'keep',
+    callerIndependent = false,
+  }: { lasting?: 'keep' | 'throw'; callerIndependent?: boolean } = {}
 ): FunctionReturnType<Query> | undefined {
   const client = useConvex()
-  const account = tokenSubject(useAuthToken())
-  const confirmed = useTokenConfirmed()
+  const rawAccount = tokenSubject(useAuthToken())
+  const tokenConfirmed = useTokenConfirmed()
   const visibility = useContext(PrivateView)
+  const account =
+    callerIndependent || visibility === 'signed-out' ? null : rawAccount
+  const confirmed =
+    callerIndependent || visibility === 'signed-out' ? true : tokenConfirmed
   const blocked =
-    account !== null && (visibility !== 'current' || sessions?.has(account))
+    !callerIndependent &&
+    account !== null &&
+    (visibility === 'checking' || sessions?.has(account))
   const key =
     blocked || args === 'skip'
       ? null
@@ -296,17 +305,21 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
     () => read?.resting ?? false,
     () => false
   )
-  const state = useQueryState(query, blocked || resting ? 'skip' : args)
+  const state = useQueryState(
+    query,
+    blocked || resting ? 'skip' : args,
+    callerIndependent ? { callerIndependent: true } : undefined
+  )
 
   useEffect(() => {
     if (!read) return
     read.readUnder(account, confirmed)
-    if (resting || sessions?.has(account)) return
+    if (resting || (!callerIndependent && sessions?.has(account))) return
     if (state.status === 'success') read.answered(state.data)
     else if (state.status === 'error') read.failed()
   })
 
-  if (!read || sessions?.has(account)) return undefined
+  if (!read || (!callerIndependent && sessions?.has(account))) return undefined
   if (state.status === 'success') return state.data
   const answer = read.answer?.account === account ? read.answer : null
   if (

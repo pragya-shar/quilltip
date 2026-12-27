@@ -8,7 +8,10 @@ import {
   useRef,
   useState,
 } from 'react'
-import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
+import {
+  usePublicQuery,
+  useVisibleQuery as useQuery,
+} from '@/lib/convex/useQueryState'
 import { useAction, useMutation } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { api } from '@/convex/_generated/api'
@@ -82,7 +85,7 @@ export function useArticleNftV2({
   authorId,
   currentUserId,
 }: UseArticleNftV2Args) {
-  const config = useQuery(api.chain.config.getChainConfig, {})
+  const config = usePublicQuery(api.chain.config.getChainConfig, {})
   const v2 = config?.v2Enabled === true
   const progress = useQuery(
     api.nftsV2.getMintProgress,

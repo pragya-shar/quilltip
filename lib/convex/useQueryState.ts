@@ -29,18 +29,29 @@ export type QueryState<T> =
  */
 export function useQueryState<Query extends FunctionReference<'query'>>(
   query: Query,
-  args: FunctionArgs<Query> | 'skip'
+  args: FunctionArgs<Query> | 'skip',
+  options?: { callerIndependent?: boolean }
 ): QueryState<FunctionReturnType<Query>> {
   const pair = useContext(VisiblePair)
   const visibility = useContext(PrivateView)
+  // Caller-independent reads never depend on auth and must not stall on token
+  // confirmation or revert to pending when another tab stores a session. Once
+  // the server rejects a stored token (`visibility === 'signed-out'`), reads
+  // go out as signed out instead of staying blocked.
   const blocked =
-    pair !== null && pair !== undefined && visibility !== 'current'
+    !options?.callerIndependent &&
+    pair !== null &&
+    pair !== undefined &&
+    visibility === 'checking'
   const state = useQuery_experimental({
     query,
     args: blocked ? 'skip' : args,
     throwOnError: false,
   })
-  const ended = state.status === 'error' && sessions?.sessionEnd(state.error)
+  const ended =
+    !options?.callerIndependent &&
+    state.status === 'error' &&
+    sessions?.sessionEnd(state.error)
   useLayoutEffect(() => {
     if (pair && ended) sessions?.report(pair)
   }, [pair, ended])
@@ -54,6 +65,21 @@ export function useVisibleQuery<Q extends FunctionReference<'query'>>(
   ...[args]: OptionalRestArgsOrSkip<Q>
 ): FunctionReturnType<Q> | undefined {
   const result = useQueryState(query, (args ?? {}) as FunctionArgs<Q> | 'skip')
+  if (result.status === 'error') throw result.error
+  return result.status === 'success' ? result.data : undefined
+}
+
+// Caller-independent public read: subscribes immediately and keeps its answer
+// while a session token is being verified or rejected.
+export function usePublicQuery<Q extends FunctionReference<'query'>>(
+  query: Q,
+  ...[args]: OptionalRestArgsOrSkip<Q>
+): FunctionReturnType<Q> | undefined {
+  const result = useQueryState(
+    query,
+    (args ?? {}) as FunctionArgs<Q> | 'skip',
+    { callerIndependent: true }
+  )
   if (result.status === 'error') throw result.error
   return result.status === 'success' ? result.data : undefined
 }

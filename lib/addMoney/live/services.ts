@@ -700,7 +700,7 @@ function useLiveReading(
   const passkey = useSteadyQuery(
     api.sponsorStore.passkeyTipAvailable,
     {},
-    { lasting: 'throw' }
+    { lasting: 'throw', callerIndependent: true }
   )
   const address = session?.wallet?.address ?? null
   const ledger = session?.ledger ?? null
