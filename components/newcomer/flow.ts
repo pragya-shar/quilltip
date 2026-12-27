@@ -822,6 +822,10 @@ export function createFlow(deps: Deps) {
       passkey = prepared.lost
       accountUnknown = true
       resent = true
+      // Its challenge is asked for now, so "Sign in and tip" opens the
+      // prompt in its first tap.
+      const { lost } = passkey.passkey as { lost?: string }
+      if (lost) void services.readySignIn?.(lost)
       set({ name: 'account-failed', reason: 'unknown' })
       return
     }
