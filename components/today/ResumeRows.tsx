@@ -139,7 +139,8 @@ export function ResumeRows() {
   const latestId = latest && latest.articleId
   const hasDraft = draft && true
   const hasTips = tips && true
-  const hasThanks = thanks && true
+  const thanksAt = thanks && thanks.newestAt
+  const thanksTip = thanks?.tip ?? null
   useEffect(() => {
     // Auth can read "signed out" for a moment and take it back, so that
     // clears nothing here: a completed sign-out does (shell/signOut/today.ts).
@@ -150,14 +151,17 @@ export function ResumeRows() {
         latestId === undefined &&
         hasDraft === undefined &&
         hasTips === undefined &&
-        hasThanks === undefined
+        thanksAt === undefined
       )
         return
       writeRowsMemory(localStorage, {
         account,
         latest: latestId === undefined ? last.latest : latestId,
         tips: hasTips === undefined ? last.tips : hasTips !== null,
-        thanks: hasThanks === undefined ? last.thanks : hasThanks !== null,
+        thanks:
+          thanksAt === undefined
+            ? last.thanks
+            : thanksAt !== null && { at: thanksAt, tip: thanksTip },
         draft: hasDraft === undefined ? last.draft : hasDraft !== null,
         // Nothing to show for the follow: no space is held for it.
         followed: latestId === null ? null : last.followed,
@@ -165,7 +169,7 @@ export function ResumeRows() {
     } catch {
       // Storage blocked.
     }
-  }, [account, latestId, hasDraft, hasTips, hasThanks])
+  }, [account, latestId, hasDraft, hasTips, thanksAt, thanksTip])
 
   const showPlace = Boolean(reserved?.place && place)
   const showOwn = Boolean(reserved?.own && own)

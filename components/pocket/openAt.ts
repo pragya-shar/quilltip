@@ -1,9 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
-import { focusDestination } from '@/system/inputModality'
-import type { PocketProps } from '@/shell/pocket/tipsToYou'
+import { useEffect, useRef, type RefObject } from 'react'
+import { focusDestination, forgetPress } from '@/system/inputModality'
 import { sheetStack } from '@/shell/sheetStack'
+import type { ActivityItem } from '@/lib/pocket/types'
+import { useAsked } from './asked'
+import { RECEIPT_SHEET } from './sheetIds'
 
 /** Past this, from the press that asked, the balance stays where it opened:
  * a late move would take a person away from what they are reading. */
@@ -18,10 +20,9 @@ const ACTS = [
   'wheel',
 ] as const
 
-const askedBySheet = () =>
-  (sheetStack.get().find((entry) => entry.id === 'pocket' && entry.open)
-    ?.props as PocketProps | undefined) ?? null
-const askedByNobody = () => null
+/** The tips whose receipt opened by itself since this page loaded: once each,
+ * so a person who closes it finds their balance at the next press. */
+const openedByItself = new Set<string>()
 
 /** Whether a person can scroll it. A sheet that slides in scrolls its own
  * clipped box, which no person can. */
@@ -43,6 +44,34 @@ function scrollsIt(target: EventTarget | null, balance: HTMLElement): boolean {
   return true
 }
 
+/** Whether `row` is whole on the screen of a balance that is at `heading`.
+ * By their distance, so a sheet still sliding in counts as in its place. */
+function onScreenAt(heading: Element, row: Element) {
+  let box = heading.parentElement
+  while (box && !canScroll(box)) box = box.parentElement
+  const room = (box ?? document.documentElement).clientHeight
+  return (
+    row.getBoundingClientRect().bottom - heading.getBoundingClientRect().top <=
+    room
+  )
+}
+
+/** The receipt of the tip the balance was opened for, over the balance, where
+ * its row is not on the screen the balance opened at. */
+function openWhereNotShown(
+  tip: ActivityItem,
+  balance: HTMLElement,
+  heading: Element | null
+) {
+  if (openedByItself.has(tip.id)) return
+  const row = balance.querySelector(`[data-tip="${CSS.escape(tip.id)}"]`)
+  if (row && heading && onScreenAt(heading, row)) return
+  openedByItself.add(tip.id)
+  // Closed, it gives focus back to the heading.
+  forgetPress()
+  sheetStack.open(RECEIPT_SHEET, { item: tip })
+}
+
 /**
  * Opens the balance at a heading when its opener named one (its props, or
  * the page's `#`): the heading in this balance scrolls into view and takes
@@ -50,16 +79,17 @@ function scrollsIt(target: EventTarget | null, balance: HTMLElement): boolean {
  * wallet the earnings go to) pushes it down no more: it scrolls back into
  * place as the balance grows. The balance opens as ever when it has no such
  * heading, and is left alone once the person has acted or scrolled it.
+ *
+ * `tip`: the tip the balance was opened for (./askedTip), once it is known.
+ * Its receipt opens over the balance, once, where its row is not on the
+ * screen; closed, it leaves the balance at the heading.
  */
 export function useOpenAt(
   settled: boolean,
-  balance: RefObject<HTMLElement | null>
+  balance: RefObject<HTMLElement | null>,
+  tip: ActivityItem | null
 ) {
-  const asked = useSyncExternalStore(
-    sheetStack.subscribe,
-    askedBySheet,
-    askedByNobody
-  )
+  const asked = useAsked()
   const waiting = useRef(false)
   /** When the balance last scrolled to the heading; null: not there yet. */
   const placed = useRef<number | null>(null)
@@ -119,4 +149,18 @@ export function useOpenAt(
       growth?.disconnect()
     }
   }, [asked, settled, balance])
+  /** The press whose tip was looked at: one press opens nothing later. */
+  const looked = useRef<typeof asked>(null)
+  useEffect(() => {
+    if (!settled || !tip || !asked || looked.current === asked) return
+    // After the frame that goes to the heading.
+    const frame = requestAnimationFrame(() => {
+      const own = balance.current
+      if (!waiting.current || !own) return
+      looked.current = asked
+      const heading = own.querySelector(`#${CSS.escape(asked.at)}`)
+      openWhereNotShown(tip, own, heading)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [asked, settled, tip, balance])
 }

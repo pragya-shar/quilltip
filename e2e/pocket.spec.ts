@@ -8659,6 +8659,204 @@ test.describe('review cases', () => {
       ).toBeNull()
     })
 
+  test.describe('a dot for one thanked tip', () => {
+    type Fixture = {
+      thankedAt: Record<string, number>
+      tipAsks: string[]
+      answerTip: () => void
+    }
+    const LINE = 'Wen thanked you.'
+    const receipt = (page: Page) =>
+      page.getByRole('dialog', { name: 'Receipt' })
+    const dot = (page: Page) => balanceItem(page).locator('.qt-balance-news')
+    const yourTips = (page: Page) =>
+      pocket(page).getByRole('heading', { name: 'Your tips', exact: true })
+    const asks = (page: Page) =>
+      page.evaluate(() => (window as unknown as Fixture).tipAsks)
+    const answerTip = (page: Page) =>
+      page.evaluate(() => (window as unknown as Fixture).answerTip())
+    /** Whether the last thanks this browser showed is the one on `tip`. */
+    const lastSeenIs = (page: Page, tip: string) =>
+      page.evaluate((tip) => {
+        const seen = JSON.parse(
+          localStorage.getItem('quilltip:thanks-seen:v1') ?? '{}'
+        )
+        return seen.person1 === (window as unknown as Fixture).thankedAt[tip]
+      }, tip)
+
+    /** Today, with a dot for the thanks on `tip`, as its answers leave it. */
+    const withDot = async (page: Page, query: string, tip: string) => {
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(String(error)))
+      await page.goto(`/?scenario=ready&${query}`)
+      await drawn(page)
+      await page.evaluate((tip) => {
+        const at = (window as unknown as Fixture).thankedAt[tip]
+        localStorage.setItem(
+          'quilltip:today-rows:v1',
+          JSON.stringify({ account: 'person1', thanks: { at, tip } })
+        )
+        window.dispatchEvent(new Event('storage'))
+      }, tip)
+      await expect(dot(page)).toBeVisible()
+      return errors
+    }
+    /** At the tips, with nothing over them, and it stays so. */
+    const atYourTips = async (page: Page) => {
+      await expect(receipt(page)).toHaveCount(0)
+      await expect(yourTips(page)).toBeFocused()
+      await expect(yourTips(page)).toBeInViewport({ ratio: 1 })
+      await page.waitForTimeout(600)
+      await expect(receipt(page)).toHaveCount(0)
+      await expect(yourTips(page)).toBeFocused()
+    }
+    const closeBalance = async (page: Page) => {
+      await page.keyboard.press('Escape')
+      await expect(yourTips(page)).toHaveCount(0)
+      // Past the hold after a close.
+      await page.waitForTimeout(450)
+    }
+
+    for (const by of ['Close', 'Escape', 'Back'])
+      test(`opens the receipt of a tip the list does not hold; ${by} leaves the balance at Your tips, and it opens once`, async ({
+        page,
+      }) => {
+        const errors = await withDot(page, 'sent=21&thanked=21', 'sent-21')
+        await openFromBar(page)
+        await expect(
+          receipt(page).getByText(LINE, { exact: true })
+        ).toBeInViewport({ ratio: 1 })
+        expect(await asks(page)).toEqual(['sent-21'])
+        await expect.poll(() => lastSeenIs(page, 'sent-21')).toBe(true)
+        await expect(dot(page)).toHaveCount(0)
+        await settled(page)
+        if (by === 'Escape') await page.keyboard.press('Escape')
+        else if (by === 'Back') await page.goBack()
+        else await press(receipt(page).getByRole('button', { name: 'Close' }))
+        await atYourTips(page)
+        await closeBalance(page)
+        await openFromBar(page)
+        await page.waitForTimeout(600)
+        await expect(receipt(page)).toHaveCount(0)
+        expect(await asks(page)).toEqual(['sent-21'])
+        expect(errors).toEqual([])
+      })
+
+    test('closed before its line was in view, it does not come back in this visit, and the dot stays', async ({
+      page,
+    }) => {
+      // The read of who thanked them has no answer yet: no line to see.
+      await withDot(page, 'thanks=held&sent=21&thanked=21', 'sent-21')
+      await openFromBar(page)
+      await expect(receipt(page)).toBeVisible()
+      await expect(receipt(page).getByText(LINE)).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await atYourTips(page)
+      await expect(dot(page)).toHaveCount(1)
+      await closeBalance(page)
+      await openFromBar(page)
+      await atYourTips(page)
+      expect(await lastSeenIs(page, 'sent-21')).toBe(false)
+      await expect(dot(page)).toHaveCount(1)
+    })
+
+    test('opens the receipt of a listed tip that is below the screen, with nothing asked', async ({
+      page,
+    }) => {
+      await withDot(page, 'sent=20&thanked=20', 'sent-20')
+      await openFromBar(page)
+      await expect(
+        receipt(page).getByText(LINE, { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+      expect(await asks(page)).toEqual([])
+      await page.keyboard.press('Escape')
+      await atYourTips(page)
+      await expect(dot(page)).toHaveCount(0)
+    })
+
+    test('opens no receipt for a tip on the screen the balance opens at', async ({
+      page,
+    }) => {
+      await withDot(page, 'sent=21&thanked=2', 'sent-2')
+      await openFromBar(page)
+      await expect(
+        pocket(page).getByText('Wen thanked you', { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+      await atYourTips(page)
+      expect(await asks(page)).toEqual([])
+      await expect.poll(() => lastSeenIs(page, 'sent-2')).toBe(true)
+      await expect(dot(page)).toHaveCount(0)
+    })
+
+    test('a tip that cannot be read opens the balance as ever; an older thanks there leaves the dot', async ({
+      page,
+    }) => {
+      const errors = await withDot(
+        page,
+        'ask=fails&sent=21&thanked=21,1',
+        'sent-21'
+      )
+      await openFromBar(page)
+      await atYourTips(page)
+      expect(await asks(page)).toEqual(['sent-21'])
+      await expect(
+        pocket(page).getByText('Wen thanked you', { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+      expect(await lastSeenIs(page, 'sent-1')).toBe(true)
+      await expect(dot(page)).toHaveCount(1)
+      expect(errors).toEqual([])
+    })
+
+    test('a slow answer: the balance is at Your tips at once, and the receipt follows', async ({
+      page,
+    }) => {
+      await withDot(page, 'ask=slow&sent=21&thanked=21', 'sent-21')
+      await openFromBar(page)
+      await atYourTips(page)
+      await answerTip(page)
+      await expect(
+        receipt(page).getByText(LINE, { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+    })
+
+    for (const after of ['the person acted', 'four seconds'])
+      test(`a slow answer after ${after} opens nothing`, async ({ page }) => {
+        await withDot(page, 'ask=slow&sent=21&thanked=21', 'sent-21')
+        await openFromBar(page)
+        await atYourTips(page)
+        if (after === 'four seconds') await page.waitForTimeout(4_000)
+        else await page.keyboard.press('Shift')
+        await answerTip(page)
+        await atYourTips(page)
+        await expect(dot(page)).toHaveCount(1)
+      })
+
+    test('fits a 320 wide phone at 200% text, and gives the balance back', async ({
+      page,
+    }) => {
+      test.skip(wide() || !hasTouch(), 'A phone')
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.addInitScript(() => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = '200%'
+        })
+      })
+      await withDot(page, 'sent=21&thanked=21', 'sent-21')
+      await openFromBar(page)
+      const line = receipt(page).getByText(LINE, { exact: true })
+      await expect(line).toBeVisible()
+      await line.scrollIntoViewIfNeeded()
+      await expect.poll(() => lastSeenIs(page, 'sent-21')).toBe(true)
+      expect(
+        await receipt(page).evaluate((el) => el.scrollWidth - el.clientWidth)
+      ).toBeLessThanOrEqual(0)
+      await page.keyboard.press('Escape')
+      await expect(receipt(page)).toHaveCount(0)
+      await expect(yourTips(page)).toBeFocused()
+      await expect(yourTips(page)).toBeInViewport({ ratio: 1 })
+    })
+  })
+
   test('money in and out besides tips has its own list, exact, with its public record and no second receipt', async ({
     page,
   }) => {

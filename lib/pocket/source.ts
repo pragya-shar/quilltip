@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from 'react'
 import type { ThanksView } from '@/lib/payments/thanks'
+import type { AskTip } from './askTip'
 import type { ClaimServices } from './claim'
 import { liveSource } from './liveSource'
 import type { RefillAsk } from './practiceRefill'
@@ -55,6 +56,9 @@ export type PocketSource = {
   useBalance(): BalanceView
   useEarnings(): EarningsView
   useActivity(role: 'reader' | 'writer'): ActivityView
+  /** Reads one tip the reader sent, by its receipt's id, for one their list
+   * does not hold. Absent: it opens at the list. */
+  useAskTip?(): AskTip
   /** Adding testnet money from a wallet; null until the money layer can. */
   useAddMoney(): MoneyAct | null
   /** Collecting a writer's earnings to their wallet. */

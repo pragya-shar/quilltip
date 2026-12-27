@@ -56,6 +56,12 @@ export function recentlyPressed(withinMs = 2000): HTMLElement | null {
   return pressed.el.isConnected ? pressed.el : null
 }
 
+/** A modal that opens by itself has no pressed opener: focus returns from it
+ * to what has focus now, not to the last control pressed. */
+export function forgetPress() {
+  pressed = null
+}
+
 /** Starts listening early, before the first press that opens anything. */
 export function watchInputModality() {
   listen()

@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOpenAt } from '@/components/pocket/openAt'
-import { TIPS_TO_YOU } from '@/shell/pocket/tipsToYou'
+import { RECEIPT_SHEET } from '@/components/pocket/sheetIds'
+import { fakePayments } from '@/lib/payments/fake'
+import type { ActivityItem } from '@/lib/pocket/types'
+import { TIPS_TO_YOU, YOUR_TIPS } from '@/shell/pocket/tipsToYou'
 import { sheetStack } from '@/shell/sheetStack'
 
 // The balance opens at a heading only while that is what the person asked
@@ -15,7 +18,7 @@ const scrolled = vi.fn()
 
 function Balance({ settled, tips }: { settled: boolean; tips: boolean }) {
   const own = useRef<HTMLDivElement>(null)
-  useOpenAt(settled, own)
+  useOpenAt(settled, own, null)
   return createElement(
     'div',
     { className: 'scroller', style: { overflowY: 'auto' } },
@@ -226,4 +229,129 @@ it('follows the # of its own page', () => {
   draw(true)
   pass(50)
   expect(atTips()).toBe(true)
+})
+
+// A press for one tip: its receipt opens over the balance where the balance
+// does not show its row, once, and never late.
+describe('opened for one tip', () => {
+  /** The room under the heading, and where the tip's row ends below it. */
+  const ROOM = 600
+  const wanted = (id: string): ActivityItem => ({
+    ...fakePayments('ready').readerActivity.items[0]!,
+    id,
+  })
+  function List({
+    tip,
+    row,
+    heading = true,
+  }: {
+    tip: ActivityItem | null
+    row?: number
+    heading?: boolean
+  }) {
+    const own = useRef<HTMLDivElement>(null)
+    useOpenAt(true, own, tip)
+    const measured = (box: HTMLElement | null) => {
+      if (box) box.getBoundingClientRect = () => new DOMRect(0, 40, 300, row)
+    }
+    return createElement(
+      'div',
+      { className: 'scroller', style: { overflowY: 'auto' } },
+      createElement(
+        'div',
+        { ref: own },
+        heading
+          ? createElement('h4', { id: YOUR_TIPS, tabIndex: -1 }, 'Your tips')
+          : null,
+        tip && row !== undefined
+          ? createElement('li', { 'data-tip': tip.id, ref: measured })
+          : null
+      )
+    )
+  }
+  const show = (props: Parameters<typeof List>[0]) => {
+    act(() => root.render(createElement(List, props)))
+    const scroller = host.querySelector('.scroller')!
+    Object.defineProperty(scroller, 'clientHeight', { value: ROOM })
+    const heading = host.querySelector<HTMLElement>(`#${YOUR_TIPS}`)
+    if (heading)
+      heading.getBoundingClientRect = () => new DOMRect(0, 40, 300, 20)
+    pass(50)
+  }
+  const press = (tip: string) =>
+    act(
+      () =>
+        void sheetStack.open('pocket', {
+          at: YOUR_TIPS,
+          since: Date.now(),
+          tip,
+        })
+    )
+  const receipts = () =>
+    sheetStack
+      .get()
+      .filter((entry) => entry.id === RECEIPT_SHEET && entry.open)
+      .map((entry) => (entry.props as { item: ActivityItem }).item.id)
+
+  it('leaves the receipt closed while the row is whole on the screen', () => {
+    press('here')
+    show({ tip: wanted('here'), row: ROOM })
+    expect(document.activeElement?.id).toBe(YOUR_TIPS)
+    expect(receipts()).toEqual([])
+  })
+
+  it.each([
+    ['ends below the screen', { row: ROOM + 1 }],
+    ['is not in the list', {}],
+    ['has no list at all', { heading: false }],
+  ])('opens the receipt when the row %s', (why, props) => {
+    const tip = wanted(why)
+    press(tip.id)
+    show({ tip, ...props })
+    expect(receipts()).toEqual([tip.id])
+  })
+
+  it('goes to the heading at once, and opens the receipt when the tip is known', () => {
+    const tip = wanted('asked')
+    press(tip.id)
+    show({ tip: null })
+    expect(document.activeElement?.id).toBe(YOUR_TIPS)
+    expect(scrolled).toHaveBeenCalledTimes(1)
+    expect(receipts()).toEqual([])
+    pass(3_000)
+    show({ tip })
+    expect(receipts()).toEqual([tip.id])
+    expect(scrolled).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens nothing later for a row that was on the screen and moved', () => {
+    press('moved')
+    show({ tip: wanted('moved'), row: 100 })
+    show({ tip: wanted('moved'), row: ROOM + 1 })
+    expect(receipts()).toEqual([])
+  })
+
+  it.each([
+    ['the person acted', () => window.dispatchEvent(new Event('pointerdown'))],
+    ['four seconds went by', () => pass(4_100)],
+  ])('stays closed when the tip is known only after %s', (why, before) => {
+    press(why)
+    show({ tip: null })
+    before()
+    show({ tip: wanted(why) })
+    expect(receipts()).toEqual([])
+  })
+
+  it('opens once in a visit, also when it was closed at once and the balance is asked again', () => {
+    const tip = wanted('once')
+    press('once')
+    show({ tip })
+    expect(receipts()).toEqual(['once'])
+    act(() => sheetStack.close(RECEIPT_SHEET))
+    show({ tip })
+    press('once')
+    show({ tip })
+    expect(receipts()).toEqual([])
+    expect(document.activeElement?.id).toBe(YOUR_TIPS)
+  })
 })

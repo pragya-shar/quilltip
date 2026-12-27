@@ -1,12 +1,13 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import '../pocket.css'
 import { Button } from '@/system/components/Button'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { labelAmount } from '@/system/money/tip'
 import { sheetStack } from '@/shell/sheetStack'
+import { noteThanksSeen } from '@/components/today/thanksSeen'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { ActivityItem } from '@/lib/pocket/types'
@@ -28,6 +29,7 @@ import { SupporterLine } from '@/components/payments/SupporterLine'
 import { ThankedYou } from '@/components/payments/ThankedYou'
 import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { ThankAction } from '../ThankAction'
+import { useSeen } from '../useSeen'
 import { AddMoneyLink } from '../money/AddMoneyLink'
 import {
   ADD_MONEY_LATER,
@@ -89,6 +91,15 @@ export default function ReceiptBody({
   // A thanks not known when the receipt opens has one line held for it, for
   // as long as the receipt is open. The list under it usually knows.
   const [thanksHeld] = useState(reader && !read.settled)
+  // Read here, it no longer waits: the balance's dot and Today's row.
+  const slip = useRef<HTMLDivElement>(null)
+  const said = thanker ? thanks?.thankedAt : null
+  useSeen(
+    slip,
+    said ? { id: item.id, at: said } : undefined,
+    '.qt-pocket__thanker',
+    noteThanksSeen
+  )
   const thankers = useMemo(
     () => [{ id: item.id, by: thanker, writer: item.counterparty.name }],
     [item.id, item.counterparty.name, thanker]
@@ -101,7 +112,7 @@ export default function ReceiptBody({
     : null
   return (
     <div className="qt-pocket__receipt">
-      <div className="qt-pocket__slip">
+      <div className="qt-pocket__slip" ref={slip}>
         {zero ? (
           <p className="qt-pocket__fine">
             {`A tip from a reader, for ${item.passage ? 'this line' : 'your article'}`}

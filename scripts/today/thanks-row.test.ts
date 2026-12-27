@@ -8,6 +8,7 @@ import {
   reserveScript,
   ROWS_MEMORY_KEY,
   writeRowsMemory,
+  type ThanksWaiting,
 } from '../../components/today/rowsMemory'
 import {
   THANKS_SHOW_MS,
@@ -26,6 +27,7 @@ const AT = NOW - 60_000
 
 const received = (over: object = {}) => ({
   newestAt: AT,
+  receiptId: 'receipt1',
   writerName: 'Tomás Reyes',
   article: { title: 'A field of rye', href: '/tomas/a-field-of-rye' },
   ...over,
@@ -88,7 +90,12 @@ describe('what the thanks row says', () => {
       title: 'A field of rye',
       href: '/tomas/a-field-of-rye',
       newestAt: AT,
+      tip: 'receipt1',
     })
+    // A server from before it said which receipt.
+    expect(
+      thanksToShow(received({ receiptId: undefined }), null, NOW)?.tip
+    ).toBeNull()
     expect(
       thanksToShow(
         received({ writerName: 'Wilhelmina-Alexandra-Josephine Okonkwo' }),
@@ -162,15 +169,19 @@ describe('the seen time on this device', () => {
     ).toHaveLength(TIPS_SEEN_ACCOUNTS)
   })
 
-  test('a press tells this page and ends the space the next visit holds', () => {
+  /** Today left a thanks that waits. */
+  const waits = (thanks: ThanksWaiting) =>
     writeRowsMemory(localStorage, {
       account: 'reader1',
       draft: false,
       latest: null,
       tips: false,
-      thanks: true,
+      thanks,
       followed: null,
     })
+
+  test('a press tells this page and ends the space the next visit holds', () => {
+    waits({ at: AT, tip: 'receipt1' })
     let told = 0
     const stop = onThanksSeen(() => told++)
     noteThanksSeen('reader1', AT)
@@ -178,6 +189,51 @@ describe('the seen time on this device', () => {
     expect(told).toBe(1)
     expect(readRowsMemory(localStorage).thanks).toBe(false)
     expect(localStorage.getItem(ROWS_MEMORY_KEY)).toBeNull()
+  })
+
+  test('only the thanks that waits, or a later one, ends the wait', () => {
+    const newest = { at: AT, tip: 'receipt21' }
+    waits(newest)
+    noteThanksSeen('reader1', AT - 1)
+    expect(thanksSeenAt('reader1')).toBe(AT - 1)
+    expect(readRowsMemory(localStorage).thanks).toEqual(newest)
+    // Today shows it at the next visit: it is later than the one seen.
+    expect(thanksToShow(received(), thanksSeenAt('reader1'), NOW)).not.toBe(
+      null
+    )
+    noteThanksSeen('reader1', AT + 1)
+    expect(readRowsMemory(localStorage).thanks).toBe(false)
+  })
+
+  test('a record from before it kept the time ends with any thanks', () => {
+    localStorage.setItem(
+      ROWS_MEMORY_KEY,
+      JSON.stringify({ account: 'reader1', thanks: true })
+    )
+    expect(readRowsMemory(localStorage).thanks).toEqual({ at: 0, tip: null })
+    noteThanksSeen('reader1', 1)
+    expect(readRowsMemory(localStorage).thanks).toBe(false)
+  })
+
+  test.each([
+    [false, false],
+    [null, false],
+    ['receipt1', false],
+    [7, false],
+    [{ tip: 'receipt1' }, false],
+    [{ at: '5', tip: 'receipt1' }, false],
+    [{ at: 5 }, { at: 5, tip: null }],
+    [
+      { at: 5, tip: 9 },
+      { at: 5, tip: null },
+    ],
+    [
+      { at: 5, tip: 'receipt1', more: 1 },
+      { at: 5, tip: 'receipt1' },
+    ],
+  ])('a stored %j reads as %j', (stored, read) => {
+    localStorage.setItem(ROWS_MEMORY_KEY, JSON.stringify({ thanks: stored }))
+    expect(readRowsMemory(localStorage).thanks).toEqual(read)
   })
 
   test('a stored record that is not ours reads as nothing seen', () => {
@@ -209,14 +265,25 @@ describe('the space the next visit holds for a thanks', () => {
 
   beforeEach(() => localStorage.clear())
 
-  test('a remembered thanks holds the space, in the script and the island', () => {
-    expect(scriptReserves({ account: 'reader1', thanks: true })).toBe(true)
-    expect(scriptReserves({ account: 'reader1', thanks: false })).toBe(false)
-    localStorage.setItem(
-      ROWS_MEMORY_KEY,
-      JSON.stringify({ account: 'reader1', thanks: true })
-    )
-    expect(reservation(true, localStorage, false, '').own).toBe(true)
-    expect(reservation(false, localStorage, false, '').own).toBe(false)
-  })
+  test.each([
+    [{ at: AT, tip: 'receipt1' }, true],
+    [{ at: AT }, true],
+    // From before it kept the time.
+    [true, true],
+    [false, false],
+    [undefined, false],
+    [null, false],
+    [{ tip: 'receipt1' }, false],
+    [{ at: 'x' }, false],
+    [7, false],
+  ])(
+    'a remembered thanks of %j holds the space: %s, in the script and the island',
+    (thanks, holds) => {
+      const memory = { account: 'reader1', thanks }
+      expect(scriptReserves(memory)).toBe(holds)
+      localStorage.setItem(ROWS_MEMORY_KEY, JSON.stringify(memory))
+      expect(reservation(true, localStorage, false, '').own).toBe(holds)
+      expect(reservation(false, localStorage, false, '').own).toBe(false)
+    }
+  )
 })
