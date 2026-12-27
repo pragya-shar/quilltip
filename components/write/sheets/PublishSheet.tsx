@@ -151,6 +151,8 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       publish.failure ?? '',
       publish.alreadyLive ?? '',
       publish.published ? 'published' : '',
+      passkey.busy,
+      passkey.note ?? '',
     ].join('|')
   )
   // Every step sits in one element, so the guard follows the sheet.
