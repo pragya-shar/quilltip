@@ -9,7 +9,9 @@
  * 1. When any modal closes or unmounts, for any reason, at time T, a hold
  *    runs until T + PRESS_HOLD_MS.
  * 2. During a hold, a pointer click does nothing, anywhere on the page,
- *    unless its target is inside a modal that opened after T.
+ *    unless its target is inside a modal that opened after T. A click
+ *    belongs to the time the press was made (`pressedAt`): a busy page can
+ *    handle it after the hold, and it does nothing then either.
  * 3. Keyboard and assistive-technology clicks always work. A click is a
  *    pointer click when it has a pointer type, a click count (`detail`),
  *    or a pointer went down on its target just before (an engine that
@@ -69,6 +71,24 @@ function now() {
   return performance.now()
 }
 
+/**
+ * The longest a press can have waited for a busy page. A time further back
+ * is not the press's own: the clock of the events has drifted from the
+ * page's (Safari on a Mac, on a page that stays open), and every press after
+ * a modal closed would do nothing for as long as the two are apart.
+ */
+const LONGEST_WAIT_MS = 5000
+
+/**
+ * When a press was made, on the page's clock (`performance.now()`): the
+ * event's own time, or now where that is no time a press can have.
+ */
+export function pressedAt(event: { timeStamp: number }): number {
+  const at = now()
+  const made = event.timeStamp
+  return made > 0 && made < at && at - made <= LONGEST_WAIT_MS ? made : at
+}
+
 /** Whether a click was made with a pointer (mouse, touch, pen). */
 export function isPointerClick(
   event: {
@@ -108,7 +128,7 @@ export function clickPasses(
 }
 
 function swallow(event: MouseEvent) {
-  const at = now()
+  const at = pressedAt(event)
   const pointer = isPointerClick(
     {
       target: event.target,
@@ -129,7 +149,11 @@ function install() {
   window.addEventListener(
     'pointerdown',
     (event) => {
-      pointerDown = { target: event.target, at: now(), step: ++step }
+      pointerDown = {
+        target: event.target,
+        at: pressedAt(event),
+        step: ++step,
+      }
     },
     true
   )

@@ -17,7 +17,7 @@ import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
 import { watchFocusSlot } from '@/system/focusSlot'
-import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
+import { SELF_CLOSE_HOLD_MS, pressedAt } from '@/system/pressGuard'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn } from '@/shell/openSignIn'
@@ -1432,7 +1432,7 @@ export function TipBar({
       const dock = event.currentTarget.closest<HTMLElement>('.qt-read__dock')
       const until = Math.max(from.current, +(dock?.dataset.tipsFrom ?? 0))
       return (
-        performance.now() < until &&
+        pressedAt(event) < until &&
         !!(event.target as Element).closest('.qt-tip__button, [data-tips]')
       )
     }

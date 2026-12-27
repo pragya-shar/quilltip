@@ -6454,6 +6454,97 @@ test.describe('receipts and money sheets', () => {
     await expect(receipt.getByRole('link', { name: /Add/ })).toHaveCount(0)
   })
 
+  test('a second press on a sheet that closed does nothing when a busy page handles it after the hold', async ({
+    page,
+    browserName,
+  }) => {
+    // Every click, when it was made and when the page came to it, and
+    // whether the page under the sheet got it.
+    await page.addInitScript(() => {
+      type Click = { made: number; handled: number; under: boolean }
+      const clicks: Click[] = []
+      Object.assign(window, { __clicks: clicks })
+      addEventListener(
+        'click',
+        (event) =>
+          clicks.push({
+            made: event.timeStamp,
+            handled: performance.now(),
+            under: false,
+          }),
+        true
+      )
+      document.addEventListener('click', () => (clicks.at(-1)!.under = true), {
+        capture: true,
+      })
+    })
+    /** The receipt's Close, then the same place again after `wait` ms, with
+     * the page busy for `busy` ms from the moment the receipt closes. */
+    const twice = async (busy: number, wait: number) => {
+      await page.goto('/pocket?scenario=ready&role=both&withdraw=ready')
+      await press(page.getByRole('button', { name: /Wen Hsu/ }).first())
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      await expect(receipt).toBeVisible()
+      await receipt.evaluate((el) =>
+        Promise.all(
+          (el.querySelector('.qt-modal__panel')?.getAnimations() ?? []).map(
+            (animation) => animation.finished.catch(() => undefined)
+          )
+        )
+      )
+      const box = (await receipt
+        .getByRole('button', { name: /^Close/ })
+        .boundingBox())!
+      const at = () => {
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+        // Playwright's tap in WebKit is made only when the page comes to it.
+        return hasTouch() && browserName === 'chromium'
+          ? page.touchscreen.tap(x, y)
+          : page.mouse.click(x, y)
+      }
+      await page.evaluate((busy) => {
+        const w = window as unknown as { __clicks: object[]; __closed: number }
+        w.__clicks.length = 0
+        new MutationObserver((_, own) => {
+          if (document.querySelector('dialog[open]:not([data-closing])')) return
+          own.disconnect()
+          w.__closed = performance.now()
+          if (busy)
+            setTimeout(() => {
+              while (performance.now() < w.__closed + busy);
+            }, 20)
+        }).observe(document.documentElement, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+        })
+      }, busy)
+      await at()
+      await page.waitForTimeout(wait)
+      await at()
+      return page.evaluate(() => {
+        const w = window as unknown as {
+          __clicks: { made: number; handled: number; under: boolean }[]
+          __closed: number
+        }
+        return { closed: w.__closed, ...w.__clicks.at(-1)! }
+      })
+    }
+
+    // A machine so slow that the press comes after the hold is asked again.
+    let second = await twice(PRESS_HOLD_MS + 300, 60)
+    for (let go = 0; go < 4; go++) {
+      if (second.made < second.closed + PRESS_HOLD_MS - 50) break
+      second = await twice(PRESS_HOLD_MS + 300, 60)
+    }
+    expect(second.made).toBeLessThan(second.closed + PRESS_HOLD_MS)
+    expect(second.handled).toBeGreaterThan(second.closed + PRESS_HOLD_MS)
+    expect(second.under).toBe(false)
+
+    // On a page that is not busy, a press made after the hold works.
+    expect((await twice(0, PRESS_HOLD_MS + 100)).under).toBe(true)
+  })
+
   test('a double press that closes a sheet never presses the page under it; a press 500 ms later works', async ({
     page,
   }) => {

@@ -6,6 +6,7 @@ import {
   isPointerClick,
   holdPresses,
   noteModalOpened,
+  pressedAt,
   pressesHeld,
   resetPresses,
 } from '@/system/pressGuard'
@@ -195,5 +196,81 @@ describe('a sheet that closes by itself', () => {
     holdPresses()
     expect(clickPasses(page, 1950, false)).toBe(false)
     expect(clickPasses(page, 2000, false)).toBe(true)
+  })
+})
+
+describe('a busy page', () => {
+  /** Made at `made`, handled at `handled`. */
+  const click = (made: number, handled: number, detail = 1) => {
+    at(handled)
+    const event = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      detail,
+    })
+    Object.defineProperty(event, 'timeStamp', { value: made })
+    let pressed = false
+    const onClick = () => (pressed = true)
+    document.body.addEventListener('click', onClick)
+    document.body.dispatchEvent(event)
+    document.body.removeEventListener('click', onClick)
+    return pressed
+  }
+  const closedAt = (ms: number, ...hold: Parameters<typeof holdPresses>) => {
+    at(ms)
+    holdPresses(...hold)
+  }
+
+  it('a press made during the hold does nothing, however late it is handled', () => {
+    closedAt(1000)
+    expect(click(1100, 1101)).toBe(false)
+    expect(click(1100, 1750)).toBe(false)
+    expect(click(1399, 5000)).toBe(false)
+  })
+
+  it('nor does one made before the modal closed', () => {
+    closedAt(1000)
+    expect(click(950, 1750)).toBe(false)
+  })
+
+  it('a press made after the hold works, at once or late', () => {
+    closedAt(1000)
+    expect(click(1400, 1400)).toBe(true)
+    expect(click(1500, 1501)).toBe(true)
+    expect(click(1500, 2900)).toBe(true)
+  })
+
+  it('a key works, but not under a sheet that closed by itself', () => {
+    closedAt(1000)
+    expect(click(1100, 1101, 0)).toBe(true)
+    closedAt(2000, 1000, { keyboard: true })
+    expect(click(2100, 3500, 0)).toBe(false)
+    expect(click(3000, 3500, 0)).toBe(true)
+  })
+
+  it('a time no press can have is not used: the clock is', () => {
+    at(9000)
+    // None, not a number, later than now, and from a clock that drifted.
+    for (const timeStamp of [0, -5, NaN, Infinity, 9001, 1.7e12, 3999])
+      expect(pressedAt({ timeStamp })).toBe(9000)
+    expect(pressedAt({ timeStamp: 8300 })).toBe(8300)
+    expect(pressedAt({ timeStamp: 4000 })).toBe(4000)
+    // So a clock that stood still for minutes makes no press do nothing.
+    closedAt(600_000)
+    expect(click(120_000, 600_100)).toBe(false)
+    expect(click(120_300, 600_400)).toBe(true)
+  })
+
+  it('a tap with no count is still one when both its events come late', () => {
+    const t = document.createElement('button')
+    document.body.append(t)
+    closedAt(1000)
+    at(3000)
+    const down = new Event('pointerdown', { bubbles: true })
+    Object.defineProperty(down, 'timeStamp', { value: 1050 })
+    t.dispatchEvent(down)
+    const tap = { target: t, detail: 0, pointerType: '' }
+    expect(isPointerClick(tap, pressedAt({ timeStamp: 1120 }))).toBe(true)
+    t.remove()
   })
 })

@@ -4726,6 +4726,88 @@ for (const { what, query, before, land } of SWAPS)
       expect((await server(page)).accepted).toHaveLength(1)
     })
 
+test('a press made in that second sends no tip when a busy page handles it later; one made after it sends one', async ({
+  page,
+}) => {
+  // Every click, when it was made and when the page came to it: noted before
+  // the page's own guards see it.
+  await page.addInitScript(() => {
+    const clicks: { made: number; handled: number }[] = []
+    Object.assign(window, { __clicks: clicks })
+    addEventListener(
+      'click',
+      (event) =>
+        clicks.push({ made: event.timeStamp, handled: performance.now() }),
+      true
+    )
+  })
+  /** A press on the tip button while the page is busy for `ms`; `first` runs
+   * right before. When the page became busy, and the press. */
+  const pressWhileBusy = async (ms: number, first?: '__moneyArrives') => {
+    const dock = page.locator('.qt-read__dock')
+    const box = (await dock
+      .getByRole('button', { name: /to tip \$1$|^Tip Tomás/ })
+      .boundingBox())!
+    await page.evaluate(
+      async ([ms, first]) => {
+        const w = window as unknown as Record<string, unknown>
+        ;(w.__clicks as object[]).length = 0
+        if (first) (w[first] as () => void)()
+        while (
+          !document.querySelector(
+            '.qt-read__dock [data-when="held"] .qt-tip__button'
+          )
+        )
+          await new Promise(requestAnimationFrame)
+        setTimeout(() => {
+          const from = (w.__busyFrom = performance.now())
+          while (performance.now() < from + ms);
+        }, 30)
+      },
+      [ms, first] as const
+    )
+    await page.waitForTimeout(60)
+    // Playwright's tap in WebKit is made only when the page comes to it.
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+    if (touch(page) && !isWebKit(page)) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    return page.evaluate(() => {
+      const w = window as unknown as {
+        __clicks: { made: number; handled: number }[]
+        __busyFrom: number
+      }
+      return { from: w.__busyFrom, ...w.__clicks[0]! }
+    })
+  }
+  const LATE = 300
+  // A machine so slow that the press comes after the second is asked again.
+  let held = false
+  for (let go = 0; go < 4 && !held; go++) {
+    await open(page, '&pay=no-balance')
+    await expect(
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Add money to tip $1' })
+    ).toBeVisible()
+    await settled(page)
+    const press = await pressWhileBusy(
+      SELF_CLOSE_HOLD_MS + LATE,
+      '__moneyArrives'
+    )
+    held =
+      press.made < press.from + SELF_CLOSE_HOLD_MS - LATE &&
+      press.handled >= press.from + SELF_CLOSE_HOLD_MS
+  }
+  expect(held, 'made in the second, handled after it').toBe(true)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
+  expect((await server(page)).requests).toBe(0)
+  const later = await pressWhileBusy(700)
+  expect(later.handled - later.made).toBeGreaterThan(100)
+  await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+  expect((await server(page)).accepted).toHaveLength(1)
+})
+
 test('while the tip button that came by itself takes no press, the line and the amounts do', async ({
   page,
 }) => {
