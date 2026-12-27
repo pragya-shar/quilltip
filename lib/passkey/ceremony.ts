@@ -396,19 +396,20 @@ export function createCeremony(
 
   /** When each held challenge ends by this page's clock. */
   const endsHere = new WeakMap<Prepared, number>()
+  const endOf = (p: Prepared) => endsHere.get(p) ?? p.expiresAt
 
   /** No renewal needed yet. */
   const fresh = (p: Prepared | null): p is Prepared =>
-    p !== null && p.expiresAt - now() > RENEW_BEFORE_MS
+    p !== null && endOf(p) - now() > RENEW_BEFORE_MS
   /** Good for a tap now. */
   const usable = (p: Prepared | null): p is Prepared =>
-    p !== null && p.expiresAt - now() > USE_MARGIN_MS
+    p !== null && endOf(p) - now() > USE_MARGIN_MS
 
   function schedule(p: Prepared) {
     // After a lost answer no challenge is ever used again: no renewals.
     if (disposed || lost) return
     endWait?.()
-    const due = Math.max(now() + 1_000, p.expiresAt - RENEW_BEFORE_MS)
+    const due = Math.max(now() + 1_000, endOf(p) - RENEW_BEFORE_MS)
     // The old challenge stays held, and usable, until the new one arrives.
     // A hidden page renews nothing: it asks again when it is shown
     // (`startPasskeyLoader`), so screens left open in the background do not
@@ -444,10 +445,13 @@ export function createCeremony(
     if (lost) return Promise.resolve(lostPrepared ?? NO_CHALLENGE)
     if (fresh(held)) return Promise.resolve(held)
     if (fetching) return fetching
+    const started = now()
     fetching = withTimeout(deps.begin(window.location.origin), BEGIN_TIMEOUT_MS)
       .then((p) => {
-        // It was issued before it arrived: it ends at most its life from now.
-        endsHere.set(p, now() + CHALLENGE_LIFE_MS)
+        // Issued at or after `started`: bound its end by this page's clock so
+        // clock skew between the device and the server never loops renewals or
+        // hides a usable challenge.
+        endsHere.set(p, started + CHALLENGE_LIFE_MS)
         held = p
         schedule(p)
         return p
@@ -599,7 +603,7 @@ export function createCeremony(
     }
     if (kind === 'register' && lost) {
       const a = lost.answer
-      if (a && a.p.expiresAt - now() > RESEND_MARGIN_MS) {
+      if (a && endOf(a.p) - now() > RESEND_MARGIN_MS) {
         lost.answer = null
         return send(a, true)
       }
