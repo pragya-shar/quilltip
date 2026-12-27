@@ -5,6 +5,7 @@
  * the wallet kit or `lib/stellar` directly. Type-only imports, so this file
  * adds nothing to a bundle.
  */
+import type { MoneyMoves } from '@/lib/pocket/moves'
 import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
@@ -420,6 +421,9 @@ export type EarningsView = {
     current: boolean
     complete: boolean
   } | null
+  /** Money in and out besides tips, for a writer and for a reader who never
+   * wrote. Null while not read, and from a server that does not list it. */
+  moves?: MoneyMoves | null
   /** As `BalanceView.asOf`. */
   asOf?: number | null
 }
