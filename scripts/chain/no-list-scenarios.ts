@@ -162,47 +162,11 @@ const store = (t: T): Promise<Store> =>
     return all
   })
 
-// Keep the historical trace and every job result intact. convex-test uses
-// one deterministic insertion sequence across all tables. Setting up two
-// accepted tips now allocates a login plus two transient prepare owners.
-// Only renumber those fixture offsets, including references in job output.
-function historicalSeed(initial: Store) {
-  const sessions = Object.values(initial.authSessions ?? {})
-  const withdrawals = Object.values(initial.tabWithdrawals ?? {})
-  if (withdrawals.length) {
-    if (
-      sessions.length !== 1 ||
-      withdrawals.some(
-        (w) =>
-          w.sessionId !== sessions[0]!._id || w.userId !== sessions[0]!.userId
-      )
-    )
-      throw Error('Unexpected withdrawal session')
-    // Only its starting shape predates the session field. Deltas stay exact.
-    for (const w of withdrawals) delete w.sessionId
-    return (value: unknown) => value
-  }
-  if (!sessions.length) return (value: unknown) => value
-  const login = sessions[0]!
-  const tips = Object.values(initial.tips ?? {})
-  if (
-    sessions.length !== 1 ||
-    tips.length !== 2 ||
-    tips.some((t) => t.tipperId !== login.userId) ||
-    initial.tabPrepareOwners
-  )
-    throw Error('Unexpected two-tip seed')
-  const serial = (row: Row) => parseInt(String(row._id), 10)
-  const inserted = [serial(login), ...tips.map((t) => serial(t) + 1)]
+const serial = (row: Row) => parseInt(String(row._id), 10)
+
+/** Ids as they were before the rows with the ids `inserted` were added. */
+function renumbered(inserted: number[]) {
   const offset = (n: number) => inserted.filter((id) => id <= n).length
-  delete initial.authSessions
-  // One fake-clock insert tick is 1/1024 ms at this fixture's date.
-  for (const table of Object.values(initial))
-    for (const row of Object.values(table)) {
-      const n = serial(row)
-      if (n > inserted[0]! && n <= inserted[2]! + 6)
-        row._creationTime = Number(row._creationTime) - offset(n) / 1024
-    }
   return (value: unknown): unknown =>
     JSON.parse(
       JSON.stringify(value).replace(
@@ -220,6 +184,74 @@ function historicalSeed(initial: Store) {
         }
       )
     )
+}
+
+// Keep the historical trace and every job result intact. convex-test uses
+// one deterministic insertion sequence across all tables. Setting up two
+// accepted tips now allocates a login plus two transient prepare owners.
+// Only renumber those fixture offsets, including references in job output.
+function historicalSeed(initial: Store) {
+  const sessions = Object.values(initial.authSessions ?? {})
+  const withdrawals = Object.values(initial.tabWithdrawals ?? {})
+  const origins = Object.values(initial.tabWithdrawalOrigins ?? {})
+  if (withdrawals.length) {
+    if (
+      sessions.length !== 1 ||
+      withdrawals.length !== 1 ||
+      origins.length !== 1 ||
+      withdrawals.some(
+        (w) =>
+          w.userId !== sessions[0]!.userId ||
+          !origins.some(
+            (o) => o.withdrawalId === w._id && o.sessionId === sessions[0]!._id
+          )
+      )
+    )
+      throw Error('Unexpected withdrawal session')
+    // The traces predate the table of origins. Its row took one insert tick
+    // of the fake clock (1/1024 ms) from the later rows of the same instant.
+    delete initial.tabWithdrawalOrigins
+    const [origin] = origins
+    const number = renumbered([serial(origin!)])
+    const instant = Math.floor(Number(origin!._creationTime))
+    const earlier = (value: unknown): unknown =>
+      Array.isArray(value)
+        ? value.map(earlier)
+        : value && typeof value === 'object'
+          ? Object.fromEntries(
+              Object.entries(value).map(([key, of]) => [
+                key,
+                key === '_creationTime' &&
+                Math.floor(Number(of)) === instant &&
+                Number(of) > Number(origin!._creationTime)
+                  ? Number(of) - 1 / 1024
+                  : earlier(of),
+              ])
+            )
+          : value
+    return (value: unknown) => number(earlier(value))
+  }
+  if (!sessions.length) return (value: unknown) => value
+  const login = sessions[0]!
+  const tips = Object.values(initial.tips ?? {})
+  if (
+    sessions.length !== 1 ||
+    tips.length !== 2 ||
+    tips.some((t) => t.tipperId !== login.userId) ||
+    initial.tabPrepareOwners
+  )
+    throw Error('Unexpected two-tip seed')
+  const inserted = [serial(login), ...tips.map((t) => serial(t) + 1)]
+  const offset = (n: number) => inserted.filter((id) => id <= n).length
+  delete initial.authSessions
+  // One fake-clock insert tick is 1/1024 ms at this fixture's date.
+  for (const table of Object.values(initial))
+    for (const row of Object.values(table)) {
+      const n = serial(row)
+      if (n > inserted[0]! && n <= inserted[2]! + 6)
+        row._creationTime = Number(row._creationTime) - offset(n) / 1024
+    }
+  return renumbered(inserted)
 }
 
 /** Each row that is new or gone, and each changed field as `[from, to]`. */
