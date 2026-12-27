@@ -185,6 +185,8 @@ test.describe('over what the person is doing', () => {
   test('opens over an article and gives it back', async ({ page }) => {
     await page.goto('/article?scenario=ready')
     await drawn(page)
+    // Long enough to scroll on a tablet too, which holds all of the sample.
+    await page.addStyleTag({ content: 'main { min-height: 200vh; }' })
     await page.evaluate(() => window.scrollTo(0, 600))
     const before = await page.evaluate(() => window.scrollY)
     expect(before).toBeGreaterThan(0)
