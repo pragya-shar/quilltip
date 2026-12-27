@@ -161,6 +161,7 @@ export function SignInForm({
   // A passkey sign-in on its way: the email form and the mode switch wait
   // for it, as the passkey waits for them.
   const [passkeyPending, setPasskeyPending] = useState(false)
+  const [emailSubmit, setEmailSubmit] = useState(0)
   const pending = emailPending || passkeyPending
   const passkeyChoice =
     mode === 'sign-in' ? (
@@ -170,6 +171,7 @@ export function SignInForm({
         // While an email sign-in or create is on its way, no other sign-in
         // may start: its account would get what this one was for.
         blocked={emailPending}
+        clearNote={emailSubmit}
         onPending={setPasskeyPending}
         onSignedIn={() => {
           if (interrupted.current) return
@@ -294,6 +296,7 @@ export function SignInForm({
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!open || pending || waiting) return
+    setEmailSubmit((n) => n + 1)
     const values = {
       email: email.current?.value ?? '',
       password: password.current?.value ?? '',

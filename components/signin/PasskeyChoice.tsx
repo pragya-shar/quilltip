@@ -82,6 +82,7 @@ export function PasskeyChoice({
   onFailure,
   hidden,
   blocked,
+  clearNote,
   onPending,
 }: {
   /** Above the email form as the primary button; else quiet, under it. */
@@ -92,6 +93,9 @@ export function PasskeyChoice({
   hidden?: boolean
   /** Another sign-in is on its way: shown, but a press does nothing. */
   blocked?: boolean
+  /** Increments when the email form is submitted, clearing any earlier line
+   * even when client validation stops the submit before `blocked` turns true. */
+  clearNote?: number
   /** Told when this passkey sign-in starts and ends waiting. */
   onPending?: (pending: boolean) => void
 }) {
@@ -104,6 +108,12 @@ export function PasskeyChoice({
   const [late, setLate] = useState(false)
   // Refused at once with no prompt to see: said under the button, no focus move.
   const [unused, setUnused] = useState(false)
+  const [seenClear, setSeenClear] = useState(clearNote)
+  if (clearNote !== seenClear) {
+    setSeenClear(clearNote)
+    if (unused) setUnused(false)
+  }
+  if (blocked && unused) setUnused(false)
   useEffect(() => {
     if (!pending) return
     const timer = setTimeout(() => setLate(true), PASSKEY_HINT_MS)
@@ -122,9 +132,9 @@ export function PasskeyChoice({
     // first. After a failed load the press loads it again (and returns
     // null); the person taps once more when it is ready.
     const started = run()
+    setUnused(false)
     if (!started) return
     onFailure(null)
-    setUnused(false)
     void started.then((result) => {
       if (result.ok) onSignedIn()
       else if (result.instant) setUnused(true)
@@ -142,7 +152,7 @@ export function PasskeyChoice({
     : state === 'failed'
       ? 'Passkeys did not load. Tap to try again, or use your email.'
       : unused
-        ? 'The passkey was not used, so you are not signed in. Tap to try again, or use your email.'
+        ? 'No passkey was used, so you are not signed in. Tap to try again, or use your email.'
         : null
   return (
     <div
