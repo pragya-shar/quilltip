@@ -2682,6 +2682,62 @@ for (const { name, query, line } of NAMED) {
   })
 }
 
+/** The text takes other room on every visit after `wider` is set. */
+const textWiderLater = (page: Page) =>
+  page.addInitScript(() => {
+    if (!sessionStorage.getItem('wider')) return
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent = '#read-body { letter-spacing: 0.3em !important }'
+      document.head.append(style)
+    })
+  })
+
+/** Reloads, and lets the page finish loading only once its line code is there
+ * and the scroll holds: a picture at its foot comes late. */
+async function reloadedLate(page: Page) {
+  let come = () => {}
+  const late = new Promise<void>((done) => (come = done))
+  await page.route('**/late-picture.png', async (route) => {
+    await late
+    await route.abort()
+  })
+  await page.addInitScript(() =>
+    addEventListener('DOMContentLoaded', () => {
+      const picture = new Image()
+      picture.src = '/late-picture.png'
+      document.body.append(picture)
+    })
+  )
+  await page.context().clearCookies()
+  await page.reload({ waitUntil: 'commit' })
+  // Not `linesLoaded`: a busy machine can take longer than its five seconds
+  // from the first byte.
+  await expect
+    .poll(() => page.evaluate(() => document.cookie), { timeout: 15_000 })
+    .toContain('qt_opened=')
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => document.readyState)).toBe('interactive')
+  come()
+  await page.waitForLoadState('load')
+  await scrollQuiet(page)
+}
+
+test('a place in the text is the same after a reload with the text set another way, when the page has loaded after its code', async ({
+  page,
+}) => {
+  await textWiderLater(page)
+  await open(page)
+  await linesLoaded(page)
+  await readOnFrom(page, LINES.quote)
+  const was = await offFromReadingLine(page)
+  const from = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => sessionStorage.setItem('wider', '1'))
+  await reloadedLate(page)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(from + 60)
+  expect(Math.abs((await offFromReadingLine(page)) - was)).toBeLessThan(4)
+})
+
 // Beside the video the saved sentence is the next one, and so it is anywhere
 // along the video: how far off it was is the reader's place there. What stands
 // above can take more room on one of two visits, as with the other font; here
@@ -2784,20 +2840,13 @@ for (const { name, query, line } of NAMED) {
     expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
   })
 
+  // The reading font can come on one of the two visits only. Here the text
+  // above the line takes many more rows on the second, at every width, so the
+  // line stands lower in the page.
   test(`${name}: reloaded before the reader moves, with the text set another way, it is at the line and not at the old scroll`, async ({
     page,
   }) => {
-    // The reading font can come on one of the two visits only. Here the text
-    // above the line takes many more rows on the second, at every width, so
-    // the line stands lower in the page.
-    await page.addInitScript(() => {
-      if (!sessionStorage.getItem('wider')) return
-      addEventListener('DOMContentLoaded', () => {
-        const style = document.createElement('style')
-        style.textContent = '#read-body { letter-spacing: 0.3em !important }'
-        document.head.append(style)
-      })
-    })
+    await textWiderLater(page)
     await open(page, `&hold-lines${query}`)
     await mountLines(page)
     await linesLoaded(page)
@@ -2808,6 +2857,23 @@ for (const { name, query, line } of NAMED) {
     await reload(page)
     expect((await y(page)) - was).toBeGreaterThan(60)
     expect(Math.abs((await topOf(page, line)) - landed)).toBeLessThan(4)
+  })
+
+  // Chromium goes to the old scroll once more as the page has loaded.
+  test(`${name}: with the text set another way, it is at the line when the page has loaded after its code`, async ({
+    page,
+  }) => {
+    await textWiderLater(page)
+    await open(page, query)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const landed = await topOf(page, line)
+    const was = await y(page)
+    await page.evaluate(() => sessionStorage.setItem('wider', '1'))
+    await reloadedLate(page)
+    expect((await y(page)) - was).toBeGreaterThan(60)
+    expect(Math.abs((await topOf(page, line)) - landed)).toBeLessThan(4)
+    expect(await page.evaluate(() => history.scrollRestoration)).toBe('auto')
   })
 
   test(`${name}: a reader who went up above the line, or to the title, is there after a reload`, async ({

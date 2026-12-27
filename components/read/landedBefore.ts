@@ -1,3 +1,4 @@
+import { ownScroll } from '@/hooks/read/ownScroll'
 import { readPlaces } from '@/hooks/read/readingPlace'
 import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
 
@@ -39,9 +40,11 @@ export function markLanded(now = Date.now()) {
 }
 
 /** Notes the scroll the page put itself at: on its line, or clear of the
- * bar for it. Only on an entry that landed. */
+ * bar for it. The browser leaves it there. Only on an entry that landed. */
 export function markPut(y = window.scrollY) {
-  if (landedAt() === null || field(PUT_FIELD) === y) return
+  if (landedAt() === null) return
+  ownScroll()
+  if (field(PUT_FIELD) === y) return
   history.replaceState({ ...history.state, [PUT_FIELD]: y }, '')
 }
 

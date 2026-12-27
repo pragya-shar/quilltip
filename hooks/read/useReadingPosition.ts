@@ -6,6 +6,7 @@ import {
   saveReadingProgress,
   type ReadingPosition,
 } from '@/lib/articles/readingProgress'
+import { ownScroll } from './ownScroll'
 import {
   READING_LINE,
   positionIn,
@@ -237,6 +238,7 @@ export function useReadingPosition(
         // is no longer where it was, its start goes to the line, or as far
         // below it as it began.
         if (window.scrollY <= 0 || !there?.()) {
+          ownScroll()
           const by = (delta: number) =>
             window.scrollTo({
               top: window.scrollY + delta,
