@@ -60,6 +60,7 @@ import {
   receiptIsIndexed,
   tabReceiptEvidence,
 } from './chain/tabLedger'
+import { CREDITED_PAYEE, creditsOnce } from './creditedPayee'
 import { verifiedStellarAddress } from './walletVerification'
 
 type EnvLike = Record<string, string | undefined>
@@ -234,14 +235,21 @@ export function receiptDisplayStatus(
     : receipt.status
 }
 
-/** Project a wallet history page only. Never change the rows used for totals. */
+/**
+ * Project a wallet history page only. Never change the rows used for totals.
+ * A sent tip on a text that Quilltip put up itself names Quilltip, who is
+ * paid, and not the account's name that the row keeps.
+ */
 export async function historyTips<T extends Tip>(
   ctx: QueryCtx,
   rows: T[],
   side: 'sent' | 'received'
 ): Promise<T[]> {
+  const credits = creditsOnce(ctx)
   const visible = await Promise.all(
     rows.map(async (tip) => {
+      if (side === 'sent' && (await credits(tip.articleId)))
+        tip = { ...tip, authorName: CREDITED_PAYEE }
       if (tip.channel !== 'tab') return tip
       // This field belongs to direct tips. A tab links through the receipt
       // in reader activity only, never through a cached row or to a writer.

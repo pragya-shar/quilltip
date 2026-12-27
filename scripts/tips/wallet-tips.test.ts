@@ -322,6 +322,21 @@ describe('observer', () => {
     ).toBeNull()
   })
 
+  it('is told that Quilltip is paid on a text it put up itself', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await t.run((ctx) =>
+      ctx.db.insert('articleCredits', {
+        kind: 'sample',
+        articleId: s.articleId,
+      })
+    )
+    const credited = await prepare(t, s.articleId)
+    const ordinary = await prepare(t, s.splitId)
+    expect((await receipt(t, credited))?.writerName).toBe('Quilltip')
+    expect((await receipt(t, ordinary))?.writerName).toBe('writer')
+  })
+
   it('a cancelled approval spends nothing and says so', async () => {
     const t = newWorld()
     const s = await seed(t)

@@ -45,6 +45,7 @@ import {
 } from './_generated/server'
 import { currentAnchor } from './chain/articles'
 import { holdReceiptState, notFirstTip } from './firstTips'
+import { creditOf } from './lib/articleCredit'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { isHexOfLength, newClientRefHex } from './lib/chain/ids'
 import { verifyEd25519 } from './lib/chain/voucher'
@@ -94,6 +95,7 @@ import { checkSavedTip } from './lib/chain/savedChecks'
 import { readerEnded, settledSavedTip } from './lib/chain/savedReader'
 import { firstGate, localDeployment } from './lib/practiceConnection'
 import { openGate } from './lib/passkey/callerGate'
+import { CREDITED_PAYEE } from './lib/creditedPayee'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
 import {
@@ -430,7 +432,11 @@ export const save = mutation({
       tabContractId: chain.tabContractId,
       articleId: article._id,
       articleTitle: article.title,
-      writerName: author.name || author.username,
+      // Who is paid, as the reader is told it: Quilltip for a text it put up
+      // itself.
+      writerName: (await creditOf(ctx, article._id))
+        ? CREDITED_PAYEE
+        : author.name || author.username,
       writerAddress,
       amountCents: args.amountCents,
       amount: amount.toString(),
@@ -633,7 +639,12 @@ export const mine = query({
       /** Null when the article is not there to open. */
       path: article && author ? `/${author.username}/${article.slug}` : null,
       title: article && author ? article.title : row.articleTitle,
-      writer: author ? author.name || author.username : row.writerName,
+      /** Who is paid. */
+      writer: (await creditOf(ctx, row.articleId))
+        ? CREDITED_PAYEE
+        : author
+          ? author.name || author.username
+          : row.writerName,
       highlight: row.highlight ?? null,
       amountCents: row.amountCents,
       amount: row.amount,
