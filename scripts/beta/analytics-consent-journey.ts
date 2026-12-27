@@ -247,11 +247,29 @@ async function visitor(
   return { context, outside, reads: session?.reads }
 }
 
+/**
+ * Some pages send the visitor on by themselves, on a busy machine later than
+ * the wait. A step that such a move interrupts is done again on the new page.
+ */
+async function steady<T>(page: Page, step: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await step()
+    } catch (error) {
+      const moved =
+        /ERR_ABORTED|interrupted by another navigation|context was destroyed/
+      if (tries === 3 || !moved.test((error as Error).message)) throw error
+      await page.waitForLoadState('load')
+    }
+  }
+}
 const stored = (page: Page, key: string) =>
-  page.evaluate((name) => localStorage.getItem(name), key)
+  steady(page, () => page.evaluate((name) => localStorage.getItem(name), key))
 const analyticsKeys = (page: Page) =>
-  page.evaluate(() =>
-    Object.keys(localStorage).filter((key) => /analytics/i.test(key))
+  steady(page, () =>
+    page.evaluate(() =>
+      Object.keys(localStorage).filter((key) => /analytics/i.test(key))
+    )
   )
 const question = (page: Page) =>
   page.getByRole('heading', {
@@ -262,7 +280,9 @@ const choiceLine = (page: Page) =>
 
 /** Opens a page and waits until the late consent code has had its time. */
 async function open(page: Page, app: Door, url: string) {
-  await page.goto(`${app.baseUrl}${url}`, { waitUntil: 'load' })
+  await steady(page, () =>
+    page.goto(`${app.baseUrl}${url}`, { waitUntil: 'load' })
+  )
   const loaded = Date.now()
   await page.waitForTimeout(QUIET_MS)
   return loaded
@@ -283,13 +303,15 @@ async function follow(page: Page, href: string) {
 
 /** Tells the page it was hidden, so waiting page-speed values are reported. */
 async function hide(page: Page) {
-  await page.evaluate(() => {
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      get: () => 'hidden',
+  await steady(page, () =>
+    page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      })
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
     })
-    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
-  })
+  )
   await page.waitForTimeout(300)
 }
 
