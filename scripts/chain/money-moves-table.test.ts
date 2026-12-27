@@ -403,13 +403,16 @@ describe('a second balance contract', () => {
     contractId,
   })
 
-  it("gives a row its own token, and an unlisted contract's event none", async () => {
+  it.each([
+    ['on record', true],
+    ['not on record', false],
+  ])('gives a row its own token, beside a grant %s', async (_, recorded) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.stubEnv('TOKEN_CONTRACT_ID', XLM_SAC)
     vi.stubEnv('BALANCE_CONTRACTS', `usdc:${USDC_TAB},xlm:${TAB}`)
     const t = convexTest(schema, modules)
     const s = await seed(t, { open: false })
-    await recordGrant(t, s.readerId, 'gift')
+    if (recorded) await recordGrant(t, s.readerId, 'gift')
     await ingest(
       t,
       ev.deposited(READER, GIFT, GIFT, { txHash: GRANT_TX }),
@@ -417,7 +420,8 @@ describe('a second balance contract', () => {
       of(UNLISTED, ev.deposited(READER, GIFT, GIFT, { txHash: GRANT_TX })),
       giftGranted(GIFT, GIFT, { txHash: GRANT_TX })
     )
-    // The grant is of the first contract, so only that deposit was a gift.
+    // The grant is of the first contract, so only that deposit was a gift. An
+    // unlisted contract's deposit has no row.
     const rows = await t.run((ctx) => ctx.db.query('moneyMoves').collect())
     expect(rows.map((row) => row.token)).toEqual([USDC_SAC])
   })
@@ -752,9 +756,8 @@ describe('the count of balances their rows explain', () => {
   it('goes through every page of its own epoch, and names no one', async () => {
     const t = convexTest(schema, modules)
     await seed(t)
-    const { _id } = await account(t)
+    const { _id: _, _creationTime, ...row } = await account(t)
     await t.run(async (ctx) => {
-      const { _id: _, _creationTime, ...row } = (await ctx.db.get(_id))!
       // Eleven more, each with a balance and no row.
       for (let i = 0; i < 11; i++) {
         await ctx.db.insert('tabAccounts', { ...row, readerAddress: `G${i}` })
