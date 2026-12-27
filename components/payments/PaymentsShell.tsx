@@ -27,15 +27,16 @@
  * A page that reads signed out, with a session token stored and no refresh
  * token beside it, removes that token (lib/auth/rejectedToken.ts).
  */
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentType,
 } from 'react'
 import { usePathname } from 'next/navigation'
-import { useConvexAuth } from 'convex/react'
 import {
   dropRejectedToken,
   REJECTED_TOKEN_WAIT_MS,
@@ -54,7 +55,7 @@ export const engineCode = {
 }
 
 export function PaymentsShell() {
-  const { isAuthenticated, isLoading } = useConvexAuth()
+  const { isAuthenticated, isLoading } = useVisibleAuth()
   const pathname = usePathname()
   const [Engine, setEngine] = useState<ComponentType | null>(null)
   const [wanted, setWanted] = useState(false)
@@ -107,7 +108,7 @@ export function PaymentsShell() {
     paymentsStore.onEngineWanted(() => setWanted(true))
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     paymentsStore.readSession()
     paymentsStore.setAuth(
       isLoading ? 'loading' : isAuthenticated ? 'signed-in' : 'signed-out'

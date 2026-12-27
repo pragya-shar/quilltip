@@ -1,7 +1,8 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useSyncExternalStore } from 'react'
-import { useConvexAuth, useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { api } from '@/lib/convex/api'
 import {
   pendingProfile,
@@ -25,7 +26,7 @@ export type ProfileView =
 
 /** The signed-in person's own profile (`users.getCurrentUser`). */
 export function useProfile(): ProfileView {
-  const { isLoading, isAuthenticated } = useConvexAuth()
+  const { isLoading, isAuthenticated } = useVisibleAuth()
   const user = useQuery(api.users.getCurrentUser, isAuthenticated ? {} : 'skip')
   const edits = useSyncExternalStore(
     pendingProfile.subscribe,

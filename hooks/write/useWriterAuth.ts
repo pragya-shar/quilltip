@@ -1,7 +1,7 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useEffect } from 'react'
-import { useConvexAuth } from 'convex/react'
 import { api } from '@/lib/convex/api'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { setCurrentWriter } from '@/lib/drafts/currentWriter'
@@ -11,7 +11,7 @@ import { setCurrentWriter } from '@/lib/drafts/currentWriter'
  * signed in, the account has answered. `userId` is null signed out.
  */
 export function useWriterAuth() {
-  const { isLoading, isAuthenticated } = useConvexAuth()
+  const { isLoading, isAuthenticated } = useVisibleAuth()
   const user = useSteadyQuery(
     api.users.getCurrentUser,
     isAuthenticated ? {} : 'skip'

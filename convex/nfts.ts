@@ -1,7 +1,7 @@
 import { v } from 'convex/values'
 import { verifiedTipFilter } from './lib/verifiedTips'
 import { query } from './_generated/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { enrichWithUser } from './lib/enrich'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import type { Doc, Id } from './_generated/dataModel'

@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 // Runs under vitest (`bun run test:reader`): convex-test loads the
 // functions through `import.meta.glob`.
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -93,9 +94,7 @@ test('only the caller’s own lines, newest first, never removed ones or lines o
     isDone: true,
     continueCursor: '',
   })
-  const mine = await t
-    .withIdentity({ subject: `${ids.me}|session` })
-    .query(api.shelf.keptLines, first)
+  const mine = await testReader(t, ids.me).query(api.shelf.keptLines, first)
   expect(mine.page).toEqual([
     {
       id: ids.newer,
@@ -127,7 +126,7 @@ test(`a page reads at most ${KEPT_PAGE_LIMIT} lines, and the next page goes on f
       await keep(ctx, me, live, `Line ${i}.`, i)
     return me
   })
-  const asMe = t.withIdentity({ subject: `${me}|session` })
+  const asMe = testReader(t, me)
   const big = await asMe.query(api.shelf.keptLines, {
     paginationOpts: { numItems: 1000, cursor: null },
   })
@@ -164,14 +163,12 @@ test('the way to You reads the caller’s own name and avatar, and nothing else'
     }),
   ])
   expect(await t.query(api.shelf.you, {})).toBeNull()
-  expect(
-    await t
-      .withIdentity({ subject: `${named}|session` })
-      .query(api.shelf.you, {})
-  ).toEqual({ name: 'Priya Lambert', avatar: '/avatars/priya.png' })
-  expect(
-    await t
-      .withIdentity({ subject: `${unnamed}|session` })
-      .query(api.shelf.you, {})
-  ).toEqual({ name: null, avatar: null })
+  expect(await testReader(t, named).query(api.shelf.you, {})).toEqual({
+    name: 'Priya Lambert',
+    avatar: '/avatars/priya.png',
+  })
+  expect(await testReader(t, unnamed).query(api.shelf.you, {})).toEqual({
+    name: null,
+    avatar: null,
+  })
 })

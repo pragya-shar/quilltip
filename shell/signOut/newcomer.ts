@@ -5,7 +5,8 @@ import type { SignOutCleanup, SignOutWarning } from './types'
 export const cleanups: readonly SignOutCleanup[] = [
   {
     name: 'first tip',
-    run: () => import('./newcomerClear').then((m) => m.clearNewcomer()),
+    run: ({ retired }) =>
+      import('./newcomerClear').then((m) => m.clearNewcomer(retired)),
   },
 ]
 

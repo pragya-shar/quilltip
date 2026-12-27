@@ -671,6 +671,9 @@
     padding-block: var(--qt-space-1);
     white-space: normal;
   }
+  .qt-sign-out__word {
+    white-space: nowrap;
+  }
 
   /* A place a surface has not built yet. */
   .qt-placeholder {

@@ -1,8 +1,19 @@
-import type { RegisteredMutation } from 'convex/server'
+import type { convexAuth } from '@convex-dev/auth/server'
+import type {
+  ApiFromModules,
+  FunctionArgs,
+  FunctionReturnType,
+  RegisteredMutation,
+} from 'convex/server'
 import { ConvexError } from 'convex/values'
-import { bindingIsCurrent, sessionBinding } from './liveSession'
+import { bindingIsCurrent, bindingStatus, sessionBinding } from './liveSession'
 import type { Doc, Id } from '../_generated/dataModel'
-import { internalMutation, type MutationCtx } from '../_generated/server'
+import {
+  action,
+  type ActionCtx,
+  internalMutation,
+  type MutationCtx,
+} from '../_generated/server'
 import { isStorableHandle } from '../../lib/profile/handleRules'
 import {
   cleanProfileText,
@@ -207,8 +218,10 @@ async function checkRefreshedSession(ctx: MutationCtx, result: unknown) {
   )
   if (!sessionId) throw new ConvexError('SIGN_IN_AGAIN')
   const binding = await sessionBinding(ctx, sessionId)
-  if (binding && !(await bindingIsCurrent(ctx, binding)))
-    throw new ConvexError('SIGN_IN_AGAIN')
+  if (!binding) return
+  const status = await bindingStatus(ctx, binding)
+  if (status === 'retired') throw new ConvexError('SESSION_RETIRED')
+  if (status !== 'current') throw new ConvexError('SIGN_IN_AGAIN')
 }
 
 /**
@@ -280,6 +293,46 @@ export function guardAuthStore<
     )
   })
   return Object.assign(store, {
+    exportArgs: runtime.exportArgs,
+    exportReturns: runtime.exportReturns,
+  })
+}
+
+// As for the store above, retain the SDK's validators and handler. Translate
+// only after the mutation has thrown and rolled back its token rotation.
+type SignIn = ReturnType<typeof convexAuth>['signIn']
+type SignInRef = ApiFromModules<{ auth: { signIn: SignIn } }>['auth']['signIn']
+type SignInArgs = FunctionArgs<SignInRef>
+export function guardSignIn(sdk: SignIn): SignIn {
+  const runtime = sdk as SignIn & {
+    _handler: (
+      ctx: ActionCtx,
+      input: SignInArgs
+    ) => Promise<FunctionReturnType<SignInRef>>
+    exportArgs: () => string
+    exportReturns: () => string
+  }
+  if (
+    typeof runtime._handler !== 'function' ||
+    typeof runtime.exportArgs !== 'function' ||
+    typeof runtime.exportReturns !== 'function'
+  )
+    throw new Error('The authentication action runtime is incompatible.')
+  const wrapped = action(async (ctx, input: SignInArgs) => {
+    try {
+      return await runtime._handler(ctx, input)
+    } catch (error) {
+      if (
+        input.provider === undefined &&
+        input.refreshToken &&
+        error instanceof ConvexError &&
+        error.data === 'SESSION_RETIRED'
+      )
+        return { tokens: null }
+      throw error
+    }
+  })
+  return Object.assign(wrapped, {
     exportArgs: runtime.exportArgs,
     exportReturns: runtime.exportReturns,
   })

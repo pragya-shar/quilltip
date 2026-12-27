@@ -2179,16 +2179,15 @@ describe(
       }
       const head = await timeline(true)
       const without = await timeline(false)
-      // From the ask's start (ms): marked at 120, reserved (with the replay
-      // and the price read inside) and the send started at 250; the early
-      // reads end at 570, so the send waits 320 ms for them. Without them it
-      // waits the whole 450 ms, until 700.
+      // One 40 ms live-caller query precedes reservation. It runs alongside
+      // the mark. The early reads still finish at 570 ms, with no extra
+      // delay to that path. The control without early reads pays the 40 ms.
       expect(head.marked).toBe(120)
-      expect(head.reserved).toBe(250)
-      expect(head.sendStart).toBe(250)
+      expect(head.reserved).toBe(290)
+      expect(head.sendStart).toBe(290)
       expect(head.earlyRead).toBe(570)
       expect(head.read).toBe(570)
-      expect(without.read).toBe(700)
+      expect(without.read).toBe(740)
       expect(head.marked).toBeDefined()
       expect(head.earlyRead).toBeDefined()
       // The send's reads are the early ones: the send waits only for the

@@ -38,6 +38,7 @@
  * cases cover the public publish paths, with storage on: no upload without
  * `permanentCopy: true`.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -490,7 +491,7 @@ async function setup() {
       updatedAt: 1,
     })
   )
-  const author = t.withIdentity({ subject: `${authorId}|session` })
+  const author = testReader(t, authorId)
   const scheduledArweaveJobs = () =>
     t.run(async (ctx) =>
       (await ctx.db.system.query('_scheduled_functions').collect()).filter(

@@ -8,6 +8,7 @@
  * plus available equal to the net of the tips that have not failed; a failed
  * payout never increasing available. Fixtures: `tab-kit.ts`.
  */
+import { signedInFixture } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -2041,6 +2042,8 @@ describe('settlement soon after acceptance', () => {
     vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
     const t = convexTest(schema, modules)
     const s = await seed(t)
+    // Sign in before advancing to the exact freshness boundary.
+    await signedInFixture(t, s.readerId)
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     const stale = () =>
       errors.mock.calls

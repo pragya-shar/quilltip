@@ -38,7 +38,7 @@
  *   and the clean-up paths leave its shares as they are.
  */
 import { ConvexError, v } from 'convex/values'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {

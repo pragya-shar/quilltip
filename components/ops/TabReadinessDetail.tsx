@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { api } from '@/convex/_generated/api'
 
 /** What each cause means, for the operator; never a key or a secret. */

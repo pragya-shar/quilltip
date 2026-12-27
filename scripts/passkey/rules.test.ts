@@ -131,11 +131,15 @@ async function finish(
   })
 }
 
-function convertFixture(t: T, row: Doc<'passkeyCredentials'>) {
+function convertFixture(
+  t: T,
+  row: Doc<'passkeyCredentials'>,
+  parentId = row._id
+) {
   return t.run(async (ctx) => {
-    await ctx.db.patch(row._id, { convertedGeneration: 1 })
+    await ctx.db.patch(parentId, { convertedGeneration: 1 })
     return ctx.db.insert('passkeySigners', {
-      parentId: row._id,
+      parentId,
       credentialId: row.credentialId,
       publicKey: row.publicKey,
       publicKeyRaw: row.publicKeyRaw,
@@ -172,6 +176,7 @@ describe('passkey rules', () => {
     })
     const before = await read()
     expect(accountGeneration(row)).toBe(0)
+    expect(before.mine?.account?.birth).toBeNull()
     expect(before.mine?.signer).toBeNull()
     expect(await t.run((ctx) => soleSigner(ctx, row))).toEqual(row)
     expect(before.address?.contractId).toBe(row.account!.contractId)
@@ -215,11 +220,39 @@ describe('passkey rules', () => {
       birthConstructorArgsHash: 'ef'.repeat(32),
     })
     const ready = await as.query(api.passkeys.myPasskey, {})
+    expect(ready?.account?.birth).toEqual({
+      credentialId: row.credentialId,
+      publicKey: row.publicKeyRaw,
+      contractId: row.account!.contractId,
+      birthWasmHash: 'cd'.repeat(32),
+      birthConstructorArgsHash: 'ef'.repeat(32),
+      creationTransactionHash: 'ab'.repeat(32),
+      creationLedger: 100,
+    })
     expect(ready?.signer).toEqual({
       credentialId: row.credentialId,
       publicKey: row.publicKeyRaw,
     })
+    // Source a distinct synthetic key from an independent fixture. No
+    // second original or second account is added to this database.
+    const separate = newTest()
+    const next = (await rowOf(
+      separate,
+      (await createAccount(separate)).userId
+    ))!
+    expect(next.credentialId).not.toBe(row.credentialId)
+    const replacement = await convertFixture(t, next, row._id)
+    const ambiguous = await as.query(api.passkeys.myPasskey, {})
+    expect(ambiguous?.signer).toBeNull()
+    expect(ambiguous?.account?.birth).toEqual(ready?.account?.birth)
     await t.run((ctx) => ctx.db.patch(id, { state: 'retired' }))
+    const changed = await as.query(api.passkeys.myPasskey, {})
+    expect(changed?.signer).toEqual({
+      credentialId: next.credentialId,
+      publicKey: next.publicKeyRaw,
+    })
+    expect(changed?.account).toEqual(ready?.account)
+    await t.run((ctx) => ctx.db.patch(replacement, { state: 'retired' }))
     const retired = await as.query(api.passkeys.myPasskey, {})
     expect(retired?.signer).toBeNull()
     expect(retired?.account).toEqual(ready?.account)

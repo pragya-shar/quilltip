@@ -2,7 +2,8 @@
 
 /**
  * The fixture's passkey tips hooks. The writer's account stage is the real
- * hook (the fixture account answers `passkeys.myPasskey`). Availability and
+ * hook (backend.mjs answers `passkeys.myPasskey` with null birth and
+ * signer). This hook does not simulate signer selection. Availability and
  * the turning-on request are played here and driven by the tests:
  * - availability: cookie `qt_passkey_tips` = `on` | `off` (default) |
  *   `loading`;

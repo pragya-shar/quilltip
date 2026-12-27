@@ -20,7 +20,7 @@ import {
   tipperKey,
 } from './lib/tipReads'
 import { v } from 'convex/values'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 /**

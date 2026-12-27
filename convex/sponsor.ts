@@ -55,7 +55,7 @@ import {
 } from './lib/sponsor/fundingCheckArgs'
 import { asAdd, type Add } from './lib/sponsor/fundingStore'
 import { readAdd } from './lib/sponsor/fundingRun'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import {
   Keypair,
   Operation,

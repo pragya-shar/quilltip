@@ -21,7 +21,7 @@ function clearRenewalStarts() {
   }
 }
 
-export async function clearNewcomer(): Promise<void> {
+export async function clearNewcomer(retired = false): Promise<void> {
   const { firstTipState } = await import('@/shell/firstTipState')
   if (!firstTipState.enabled()) return
   const [store, flow, mark, services, here] = await Promise.all([
@@ -41,7 +41,7 @@ export async function clearNewcomer(): Promise<void> {
   flow.resetPageFlow()
   // This browser's practice money key, and the mark that it held one, speak
   // only for the account that signs out.
-  mark.giftMark.clear()
+  if (!retired) mark.giftMark.clear()
   // Key requests still out, and their answers, were that account's.
   here.resetKeyAsks()
   // The quiet renewal's stored starts name that user and a time: they go.
@@ -50,6 +50,7 @@ export async function clearNewcomer(): Promise<void> {
   clearRenewalStarts()
   // A build with the first tip off has no live services, so no key of
   // theirs to forget: the rest of the sign-out goes on.
+  if (retired) return
   const live = await services.newcomerServices().catch(() => null)
   await live?.forgetGiftKey()
 }

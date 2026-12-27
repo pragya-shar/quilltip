@@ -21,48 +21,24 @@
  */
 export const TOKEN_CONFIRMATION_TIMEOUT_MS = 15_000
 
-/** `useConvexAuth()` from `convex/react`. */
-export type ConvexAuthSnapshot = {
-  isLoading: boolean
-  isAuthenticated: boolean
-}
+// This is the backend answer before any local privacy filter.
+export type Answer = 'checking' | 'current' | 'signed-out'
 
-/**
- * The held token the backend answered "signed out" for, after a render.
- * It becomes the current token when `useConvexAuth()` changes to signed out,
- * and stays as it was otherwise.
- */
-export function nextAnsweredToken(input: {
-  previous: ConvexAuthSnapshot
-  current: ConvexAuthSnapshot
-  token: string | null
+export function nextAnsweredToken(
+  previous: Answer,
+  current: Answer,
+  token: string | null,
   answered: string | null
-}): string | null {
-  const { previous, current } = input
-  const changed =
-    previous.isLoading !== current.isLoading ||
-    previous.isAuthenticated !== current.isAuthenticated
-  if (changed && !current.isLoading && !current.isAuthenticated) {
-    return input.token
-  }
-  return input.answered
+) {
+  return previous !== current && current === 'signed-out' ? token : answered
 }
 
-/** A held token waits for the backend's first answer in this page. */
-export function isTokenUnconfirmed(input: {
-  convexLoading: boolean
-  convexAuthenticated: boolean
-  /** `useAuthToken()` from `@convex-dev/auth/react`. */
-  token: string | null
-  /** From `nextAnsweredToken`. */
-  answeredToken: string | null
-}): boolean {
-  return (
-    input.token !== null &&
-    input.token !== input.answeredToken &&
-    !input.convexLoading &&
-    !input.convexAuthenticated
-  )
+export function isTokenUnconfirmed(
+  current: Answer,
+  token: string | null,
+  answered: string | null
+) {
+  return current === 'signed-out' && token !== null && token !== answered
 }
 
 export function authGate(input: {

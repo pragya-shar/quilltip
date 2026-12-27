@@ -22,7 +22,7 @@
  *
  * Nothing here signs or sends a transaction.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { Address, StrKey, nativeToScVal } from '@stellar/stellar-sdk'
 import { ConvexError, v, type Infer } from 'convex/values'
 import { internal } from './_generated/api'

@@ -6,31 +6,15 @@ import {
   nextAnsweredToken,
 } from '@/lib/auth/sessionConfirmation'
 
-const loading = { isLoading: true, isAuthenticated: false }
-const signedOut = { isLoading: false, isAuthenticated: false }
-const signedIn = { isLoading: false, isAuthenticated: true }
-
-const unconfirmed = (
-  convex: typeof signedOut,
-  token: string | null,
-  answeredToken: string | null
-) =>
-  isTokenUnconfirmed({
-    convexLoading: convex.isLoading,
-    convexAuthenticated: convex.isAuthenticated,
-    token,
-    answeredToken,
-  })
+const loading = 'checking'
+const signedOut = 'signed-out'
+const signedIn = 'current'
+const unconfirmed = isTokenUnconfirmed
 
 describe('auth gate for protected routes (issue #575)', () => {
   it('waits for a token that signIn just stored', () => {
     // useConvexAuth() keeps the signed-out answer until the backend replies.
-    const answered = nextAnsweredToken({
-      previous: signedOut,
-      current: signedOut,
-      token: 'new',
-      answered: null,
-    })
+    const answered = nextAnsweredToken(signedOut, signedOut, 'new', null)
     expect(answered).toBeNull()
     expect(unconfirmed(signedOut, 'new', answered)).toBe(true)
     expect(
@@ -45,23 +29,13 @@ describe('auth gate for protected routes (issue #575)', () => {
 
   it('does not wait for a token the backend rejected in this page', () => {
     // A stored token with no refresh token: Convex Auth keeps it.
-    const answered = nextAnsweredToken({
-      previous: loading,
-      current: signedOut,
-      token: 'rejected',
-      answered: null,
-    })
+    const answered = nextAnsweredToken(loading, signedOut, 'rejected', null)
     expect(answered).toBe('rejected')
     expect(unconfirmed(signedOut, 'rejected', answered)).toBe(false)
   })
 
   it('does not wait for a token rejected after it was confirmed', () => {
-    const answered = nextAnsweredToken({
-      previous: signedIn,
-      current: signedOut,
-      token: 'expired',
-      answered: null,
-    })
+    const answered = nextAnsweredToken(signedIn, signedOut, 'expired', null)
     expect(unconfirmed(signedOut, 'expired', answered)).toBe(false)
   })
 
@@ -70,22 +44,12 @@ describe('auth gate for protected routes (issue #575)', () => {
   })
 
   it('keeps the recorded answer while useConvexAuth() does not change', () => {
-    expect(
-      nextAnsweredToken({
-        previous: signedOut,
-        current: signedOut,
-        token: 'new',
-        answered: 'rejected',
-      })
-    ).toBe('rejected')
-    expect(
-      nextAnsweredToken({
-        previous: signedOut,
-        current: signedIn,
-        token: 'new',
-        answered: 'rejected',
-      })
-    ).toBe('rejected')
+    expect(nextAnsweredToken(signedOut, signedOut, 'new', 'rejected')).toBe(
+      'rejected'
+    )
+    expect(nextAnsweredToken(signedOut, signedIn, 'new', 'rejected')).toBe(
+      'rejected'
+    )
   })
 
   it('reports signed out when there is no token', () => {

@@ -8,7 +8,8 @@
  * never in the article page's first load: it imports the wallet and RPC code.
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
-import { useMutation, useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
+import { useMutation } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { PreparedTip } from '@/convex/tipsV2'

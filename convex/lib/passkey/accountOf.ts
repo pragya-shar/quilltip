@@ -1,4 +1,5 @@
-import type { QueryCtx } from '../../_generated/server'
+import type { MutationCtx, QueryCtx } from '../../_generated/server'
+import { internal } from '../../_generated/api'
 import type { Doc, Id } from '../../_generated/dataModel'
 import { isStellarAddressVerified } from '../walletVerification'
 import { NOT_OUR_CREATION, OUR_CREATION_DIFFERS } from './deploy'
@@ -148,4 +149,64 @@ export async function passkeyAccountOf(
       : {}),
     createdAt: row.createdAt,
   }
+}
+
+// Half the largest joint fixture verified locally, leaving room for the
+// bounded preflight and the rest of a conversion. Never truncate revocation.
+export const MAX_CONVERSION_SESSIONS = 32
+export const MAX_CONVERSION_GRANTS = 256
+
+// Only for the future conversion mutation. Do not expose this as an endpoint.
+// The generation write, SDK session deletion and grant cleanup commit together.
+export async function advanceAccountGeneration(
+  ctx: MutationCtx,
+  parentId: Id<'passkeyCredentials'>
+) {
+  const row = await ctx.db.get(parentId)
+  if (!row || (await originalCredential(ctx, row.userId))?._id !== parentId)
+    throw new Error('Expected a unique passkey account')
+  const sessions = await ctx.db
+    .query('authSessions')
+    .withIndex('userId', (q) => q.eq('userId', row.userId))
+    .take(MAX_CONVERSION_SESSIONS + 1)
+  if (sessions.length > MAX_CONVERSION_SESSIONS)
+    throw new Error('Too many sessions to convert')
+  let remaining = MAX_CONVERSION_GRANTS
+  const cleanup: (
+    | Id<'passkeySessionBindings'>
+    | Id<'passkeySessionIssuances'>
+  )[] = []
+  for (const session of sessions) {
+    const grants = await ctx.db
+      .query('authRefreshTokens')
+      .withIndex('sessionId', (q) => q.eq('sessionId', session._id))
+      .take(remaining + 1)
+    remaining -= grants.length
+    if (remaining < 0) throw new Error('Too many refresh grants to convert')
+    const binding = await ctx.db
+      .query('passkeySessionBindings')
+      .withIndex('by_session', (q) => q.eq('sessionId', session._id))
+      .unique()
+    const permit = await ctx.db
+      .query('passkeySessionIssuances')
+      .withIndex('by_session', (q) => q.eq('sessionId', session._id))
+      .unique()
+    if (
+      (binding &&
+        (binding.parentId !== parentId ||
+          binding.userId !== row.userId ||
+          binding.expiresAt !== session.expirationTime)) ||
+      (permit && permit.bindingId !== binding?._id)
+    )
+      throw new Error('Inconsistent session binding')
+    if (permit) cleanup.push(permit._id)
+    if (binding) cleanup.push(binding._id)
+  }
+  await ctx.runMutation(internal.auth.store, {
+    args: { type: 'invalidateSessions', userId: row.userId },
+  })
+  for (const id of cleanup) await ctx.db.delete(id)
+  await ctx.db.patch(parentId, {
+    convertedGeneration: accountGeneration(row) + 1,
+  })
 }

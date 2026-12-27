@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -168,12 +169,13 @@ async function verifyWith(
     'fetch',
     fakeRpcFetch(() => reply)
   )
-  await t
-    .withIdentity({ subject: `${s.readerId}|session` })
-    .mutation(api.chain.submissions.recordSubmitted, {
+  await testReader(t, s.readerId).mutation(
+    api.chain.submissions.recordSubmitted,
+    {
       submissionId,
       txHash: HASH,
-    })
+    }
+  )
   await t.finishAllScheduledFunctions(() => vi.runAllTimers())
 }
 
@@ -188,9 +190,7 @@ async function row(t: T, prepared: Awaited<ReturnType<typeof prepare>>) {
 
 async function flagged(t: T, s: Seeded) {
   vi.stubEnv('OPS_USER_IDS', s.opsId)
-  return t
-    .withIdentity({ subject: `${s.opsId}|session` })
-    .query(api.chain.review.getFlaggedTips, {})
+  return testReader(t, s.opsId).query(api.chain.review.getFlaggedTips, {})
 }
 
 async function articleStats(t: T, s: Seeded) {
@@ -390,12 +390,13 @@ describe('flagged rows keep the decoded on-chain values', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const prepared = await prepare(t, s)
-    await t
-      .withIdentity({ subject: `${s.readerId}|session` })
-      .mutation(api.chain.submissions.recordSendFailed, {
+    await testReader(t, s.readerId).mutation(
+      api.chain.submissions.recordSendFailed,
+      {
         submissionId: prepared.submissionId,
         reason: 'send_error',
-      })
+      }
+    )
     const result = await t.run((ctx) =>
       applyStoredTippedEvent(ctx, {
         contractId: CORE,
@@ -479,12 +480,13 @@ describe('resolving a flagged row', () => {
     const s = await seed(t)
     // A FAILED row flagged because its payment landed after all.
     const prepared = await prepare(t, s)
-    await t
-      .withIdentity({ subject: `${s.readerId}|session` })
-      .mutation(api.chain.submissions.recordSendFailed, {
+    await testReader(t, s.readerId).mutation(
+      api.chain.submissions.recordSendFailed,
+      {
         submissionId: prepared.submissionId,
         reason: 'send_error',
-      })
+      }
+    )
     await t.run((ctx) =>
       applyStoredTippedEvent(ctx, {
         contractId: CORE,
@@ -686,9 +688,7 @@ describe('operations access', () => {
     )
     expect(await t.query(api.chain.review.getFlaggedTips, {})).toBeNull()
     expect(
-      await t
-        .withIdentity({ subject: `${s.readerId}|session` })
-        .query(api.chain.review.getFlaggedTips, {})
+      await testReader(t, s.readerId).query(api.chain.review.getFlaggedTips, {})
     ).toBeNull()
     expect(await flagged(t, s)).toEqual({ rows: [], sampleLimit: 400 })
   })

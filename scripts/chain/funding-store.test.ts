@@ -301,7 +301,7 @@ describe('one reader and one review', () => {
     await expect(send(row.requestId)).rejects.toThrow()
   })
   it('refuses changed terms, missing cancellation consent, a wider key and older clients', async () => {
-    const { first, begin, start, rows, userId, t } = await setup()
+    const { first, begin, start, rows, userId } = await setup()
     await expect(start({ ...choice, expectedUnlock: 1024 })).rejects.toThrow()
     await expect(
       start({
@@ -313,7 +313,7 @@ describe('one reader and one review', () => {
       const args = { call: c.call, amount: c.amount, key: c.key, keyId: null }
       await expect(first.action(api.sponsor.prepare, args)).rejects.toThrow()
       await expect(
-        t.mutation(internal.sponsorStore.reserve, {
+        first.mutation(internal.sponsorStore.reserve, {
           ...args,
           userId,
           passphrase: PASSPHRASE,
@@ -331,7 +331,7 @@ describe('one reader and one review', () => {
     )
   })
   it('keeps a prior unscoped deposit under review and fences an old prepared submission', async () => {
-    const { t, first, userId, start, policy, rows } = await setup()
+    const { first, userId, start, policy, rows } = await setup()
     const now = Date.now()
     const old = {
       userId,
@@ -345,8 +345,11 @@ describe('one reader and one review', () => {
     }
     vi.stubEnv('CHECKED_TAB_FUNDING', 'false')
     await expect(start()).rejects.toThrow()
-    const { requestId } = await t.mutation(internal.sponsorStore.reserve, old)
-    await t.mutation(internal.sponsorStore.recordPrepared, {
+    const { requestId } = await first.mutation(
+      internal.sponsorStore.reserve,
+      old
+    )
+    await first.mutation(internal.sponsorStore.recordPrepared, {
       requestId,
       entries: [],
       maxExpiration: 2000,
@@ -356,7 +359,7 @@ describe('one reader and one review', () => {
     })
     vi.stubEnv('CHECKED_TAB_FUNDING', 'true')
     await expect(
-      t.mutation(internal.sponsorStore.claim, {
+      first.mutation(internal.sponsorStore.claim, {
         requestId,
         userId,
         kind: 'balance',
@@ -370,13 +373,13 @@ describe('one reader and one review', () => {
     expect(await rows()).toHaveLength(1)
   })
   it('holds new and legacy approvals on rollback without losing a receipt', async () => {
-    const { t, first, userId, start, policy, begin, publish } = await setup()
+    const { first, userId, start, policy, begin, publish } = await setup()
     const row = await begin()
     for (const mode of ['hold', 'false', undefined]) {
       vi.stubEnv('CHECKED_TAB_FUNDING', mode)
       await expect(publish(row.requestId)).rejects.toThrow()
       await expect(
-        t.mutation(internal.sponsorStore.reserve, {
+        first.mutation(internal.sponsorStore.reserve, {
           userId,
           call: 'deposit',
           amount: '1',
@@ -400,7 +403,7 @@ describe('one reader and one review', () => {
     for (const mode of ['false', undefined]) {
       vi.stubEnv('CHECKED_TAB_FUNDING', mode)
       await expect(
-        t.mutation(internal.sponsorStore.reserve, {
+        first.mutation(internal.sponsorStore.reserve, {
           userId,
           call: 'deposit',
           amount: '1',
@@ -2820,7 +2823,7 @@ describe('funding record boundaries', () => {
       now,
       commitStroops: '400100',
     })
-    const regular = await t.mutation(db.reserve, {
+    const regular = await first.mutation(db.reserve, {
       userId,
       call: 'revoke_key',
       amount: '0',
@@ -2830,7 +2833,7 @@ describe('funding record boundaries', () => {
       dailyBudgetStroops,
       now,
     })
-    await t.mutation(db.recordPrepared, {
+    await first.mutation(db.recordPrepared, {
       requestId: regular.requestId,
       entries: ['entry'],
       maxExpiration: LEDGER + 1,
@@ -2854,7 +2857,7 @@ describe('funding record boundaries', () => {
         updatedAt: now,
       })
     )
-    const registration = await t.mutation(db.reserveRegistration, {
+    const registration = await first.mutation(db.reserveRegistration, {
       userId,
       articleId,
       contentVersion: 1,
@@ -2980,7 +2983,7 @@ describe('funding record boundaries', () => {
   it('treats only the canonical zero as empty in earlier decimal amounts', async () => {
     const { t, first, userId, policy } = await setup()
     vi.stubEnv('CHECKED_TAB_FUNDING', 'false')
-    const { requestId } = await t.mutation(internal.sponsorStore.reserve, {
+    const { requestId } = await first.mutation(internal.sponsorStore.reserve, {
       userId,
       call: 'deposit',
       amount: '1',

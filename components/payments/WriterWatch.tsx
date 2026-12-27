@@ -1,7 +1,8 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useEffect, useMemo } from 'react'
-import { useConvexAuth, usePaginatedQuery } from 'convex/react'
+import { usePaginatedQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { paymentsStore } from '@/lib/payments/store'
 import {
@@ -36,7 +37,7 @@ export function WriterWatch({
    * it a tip is delayed past the rule's minimum. */
   settlement?: SettlementTerms | null
 }) {
-  const { isAuthenticated } = useConvexAuth()
+  const { isAuthenticated } = useVisibleAuth()
   const writer = usePaginatedQuery(
     api.activity.mine,
     isAuthenticated ? { role: 'writer' } : 'skip',

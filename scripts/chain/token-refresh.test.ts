@@ -5,6 +5,7 @@
  * readiness per token (`chain/tokenReadiness`), and with one contract
  * nothing read twice and today's readiness unchanged.
  */
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Buffer } from 'buffer'
@@ -566,7 +567,7 @@ describe('the refresh with two balance contracts', () => {
     const opsId = await user('operator')
     const readerId = await user('reader')
     vi.stubEnv('OPS_USER_IDS', String(opsId))
-    const as = (id: Id<'users'>) => t.withIdentity({ subject: `${id}|session` })
+    const as = (id: Id<'users'>) => testReader(t, id)
     expect(
       await t.query(api.chain.tokenReadiness.getTokenReadiness, {})
     ).toBeNull()

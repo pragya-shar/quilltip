@@ -31,6 +31,7 @@ import {
   PRACTICE_ASK_LIMIT_MS,
   usePracticeAsk,
 } from '@/hooks/payments/usePracticeAsk'
+import { PrivateView } from '@/lib/auth/privateView'
 import { holdFigures } from '@/lib/payments/sameReader'
 import { paymentsStore } from '@/lib/payments/store'
 import type { RefillAsk } from '@/lib/pocket/practiceRefill'
@@ -256,6 +257,13 @@ describe('whose ask it is', () => {
     backend.client = null
     root = createRoot(document.createElement('div'))
     await act(async () => root.render(h(Probe)))
+    expect(ask).toBeNull()
+  })
+
+  it('none while private views are hidden', async () => {
+    await act(async () =>
+      root.render(h(PrivateView.Provider, { value: 'checking' }, h(Probe)))
+    )
     expect(ask).toBeNull()
   })
 })

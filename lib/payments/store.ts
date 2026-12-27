@@ -18,6 +18,7 @@
  * seconds after the reader moved on. Nothing here imports Convex, the outbox, the tip machine or the
  * signer.
  */
+import { tokenSubject } from '../auth/tokenSubject'
 import type {
   ActivityView,
   BalanceView,
@@ -61,14 +62,7 @@ export function tokenPair(storage?: Storage): string | null {
   try {
     const key = tokenKey()
     if (!key) return null
-    const token = (storage ?? window.localStorage).getItem(key) ?? ''
-    const payload = token.split('.')[1]
-    if (!payload) return null
-    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'))
-    const sub = (JSON.parse(json) as { sub?: unknown }).sub
-    if (typeof sub !== 'string') return null
-    const [userId, sessionId, ...rest] = sub.split('|')
-    return userId && sessionId && rest.length === 0 ? sub : null
+    return tokenSubject((storage ?? window.localStorage).getItem(key))
   } catch {
     // No storage or an unreadable token: unknown.
     return null

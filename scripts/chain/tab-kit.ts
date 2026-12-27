@@ -5,6 +5,7 @@
  * receipts from `contracts/shared/test-vectors.json`, Tab events in the RPC
  * shape, a seeded deployment, and the prepare, sign and submit steps.
  */
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { Buffer } from 'buffer'
@@ -479,8 +480,7 @@ export async function seed(
 
 export type Seeded = Awaited<ReturnType<typeof seed>>
 
-export const as = (t: T, userId: Id<'users'>) =>
-  t.withIdentity({ subject: `${userId}|session` })
+export const as = (t: T, userId: Id<'users'>) => testReader(t, userId)
 
 /** Makes `newClientRefHex` return the vector client refs in order. */
 export function useVectorClientRefs() {
@@ -574,8 +574,15 @@ export async function errorCode(promise: Promise<unknown>): Promise<string> {
     await promise
   } catch (error) {
     const data = (error as { data?: unknown }).data
-    const parsed = typeof data === 'string' ? JSON.parse(data) : data
-    return (parsed as { code?: string })?.code ?? String(error)
+    if (typeof data === 'string') {
+      try {
+        const parsed = JSON.parse(data)
+        return (parsed as { code?: string })?.code ?? String(parsed)
+      } catch {
+        return data
+      }
+    }
+    return (data as { code?: string })?.code ?? String(error)
   }
   return 'no error'
 }

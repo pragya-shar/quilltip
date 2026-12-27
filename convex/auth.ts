@@ -25,6 +25,7 @@ import { classifyNewAccount } from './lib/internalAccounts'
 import { deliveryEmail, emailKey } from './lib/email'
 import {
   guardAuthStore,
+  guardSignIn,
   SIGN_UP_NAME_TOO_LONG,
   validatedSignUpEmail,
 } from './lib/authUserWrites'
@@ -33,7 +34,11 @@ import {
   PROFILE_NAME_MAX_LENGTH,
 } from '../lib/profile/profileRules'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
-import { callerSignedIn } from './lib/liveSession'
+import {
+  callerSignedIn,
+  liveIdentity,
+  type LiveIdentity,
+} from './lib/liveSession'
 import { passwordMeetsRule as meetsSharedRule } from '../lib/validations/password-rules'
 import {
   RESET_UNAVAILABLE,
@@ -181,6 +186,12 @@ export async function findPasswordAccount(
     overCap: false,
   }
 }
+
+// Actions have no database reader. Resolve their own authenticated context.
+export const liveCaller = internalQuery({
+  args: {},
+  handler: (ctx): Promise<LiveIdentity | null> => liveIdentity(ctx, true),
+})
 
 /** Whether the caller is signed in now (`callerSignedIn`), for sign-up,
  * which runs in an action. */
@@ -602,7 +613,7 @@ const config: ConvexAuthConfig = {
 }
 const {
   auth,
-  signIn,
+  signIn: sdkSignIn,
   signOut,
   store: authStore,
   isAuthenticated,
@@ -635,7 +646,8 @@ export const preparedStore = guardAuthStore(authStore, ({ args }) => {
     },
   }
 })
-export { auth, signIn, signOut, isAuthenticated }
+export { auth, signOut, isAuthenticated }
+export const signIn = guardSignIn(sdkSignIn)
 export const store = guardAuthStore(authStore)
 
 /**

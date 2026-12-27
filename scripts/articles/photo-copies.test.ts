@@ -2,6 +2,7 @@
 // The small copy of a profile photo (convex/photoCopies.ts, #405): it shows
 // only for the photo it was made from, goes away with that photo, and is
 // written once, never over a photo that changed meanwhile.
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
@@ -83,7 +84,7 @@ async function setup(avatar: string | undefined = PHOTO) {
     shown,
     kept,
     store,
-    me: t.withIdentity({ subject: `${userId}|session` }),
+    me: testReader(t, userId),
   }
 }
 

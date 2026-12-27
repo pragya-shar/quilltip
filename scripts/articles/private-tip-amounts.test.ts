@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 // Readers see that an article was tipped, never how much: the public reads
 // carry counts of verified tips and no amount, except a user's own total.
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -81,9 +82,10 @@ test('a signed-out read of an article by its slug gets the tip count and no amou
 
 test("the writer's own read by slug carries no amount either", async () => {
   const { t, author } = await tippedArticle()
-  const own = await t
-    .withIdentity({ subject: `${author}|session` })
-    .query(api.articles.getArticleBySlug, args)
+  const own = await testReader(t, author).query(
+    api.articles.getArticleBySlug,
+    args
+  )
   expect(own?.tipStats).toEqual({ count: 2 })
   expect(keysOf(own).filter((k) => AMOUNT_KEYS.includes(k))).toEqual([])
 })
@@ -202,14 +204,14 @@ test('article passage amounts are refused for a stranger, tipper and another wri
   const args = { articleId: article, window: 'all', asOfHour: 0 } as const
   expect(await t.query(ownerPassages, args)).toBeNull()
   for (const viewer of [stranger, tipper, otherWriter]) {
-    const client = t.withIdentity({ subject: `${viewer}|session` })
+    const client = testReader(t, viewer)
     expect(await client.query(ownerPassages, args)).toBeNull()
   }
 })
 
 test('the owner sees repeat tips grouped and ranked by paid amount in each time window', async () => {
   const { t, article, author } = await passageTips()
-  const client = t.withIdentity({ subject: `${author}|session` })
+  const client = testReader(t, author)
   const asOfHour = Math.floor(Date.now() / (DAY_MS / 24))
   const all = await client.query(ownerPassages, {
     articleId: article,
@@ -258,7 +260,7 @@ test('the owner sees repeat tips grouped and ranked by paid amount in each time 
 
 test('the passage window uses the server hour even when the client clock is wrong', async () => {
   const { t, article, author } = await passageTips()
-  const client = t.withIdentity({ subject: `${author}|session` })
+  const client = testReader(t, author)
   const args = { articleId: article, window: '7d' } as const
   const trueHour = Math.floor(Date.now() / (DAY_MS / 24))
   const expected = await client.query(ownerPassages, {
@@ -302,7 +304,7 @@ test('credited wallet tips use decoded cents only for the passage they paid', as
       await ctx.db.insert('highlightTips', { ...mismatch, onChainHighlightKey })
     }
   })
-  const client = t.withIdentity({ subject: `${author}|session` })
+  const client = testReader(t, author)
   expect(
     await client.query(ownerPassages, {
       articleId: article,
@@ -321,7 +323,7 @@ test('credited wallet tips use decoded cents only for the passage they paid', as
 
 test('the owner gets no passage stats after unpublishing or deleting', async () => {
   const { t, article, author } = await passageTips()
-  const client = t.withIdentity({ subject: `${author}|session` })
+  const client = testReader(t, author)
   const args = { articleId: article, window: 'all', asOfHour: 0 } as const
   await t.run(async (ctx) => ctx.db.patch(article, { published: false }))
   expect(await client.query(ownerPassages, args)).toBeNull()
@@ -340,7 +342,7 @@ test('passage totals and ranking stop at the newest 2000 rows', async () => {
     })
     for (let i = 0; i < 2_000; i++) await ctx.db.insert('highlightTips', row)
   })
-  const client = t.withIdentity({ subject: `${author}|session` })
+  const client = testReader(t, author)
   expect(
     await client.query(ownerPassages, {
       articleId: article,
@@ -368,27 +370,25 @@ test('a user’s stats signed out and as someone else carry counts and no amount
   )
   const signedOut = await t.query(api.users.getUserStats, { userId: author })
   expect(signedOut).toEqual({ articleCount: 0, tipsReceivedCount: 2 })
-  const other = await t
-    .withIdentity({ subject: `${reader}|session` })
-    .query(api.users.getUserStats, { userId: author })
+  const other = await testReader(t, reader).query(api.users.getUserStats, {
+    userId: author,
+  })
   expect(other).toEqual({ articleCount: 0, tipsReceivedCount: 2 })
   for (const read of [signedOut, other]) {
     expect(keysOf(read).filter((k) => /earn|amount|total/i.test(k))).toEqual([])
   }
-  const own = await t
-    .withIdentity({ subject: `${author}|session` })
-    .query(api.users.getUserStats, { userId: author })
+  const own = await testReader(t, author).query(api.users.getUserStats, {
+    userId: author,
+  })
   expect(own).toEqual({
     articleCount: 0,
     tipsReceivedCount: 2,
     totalEarnings: 7.5,
   })
   // With no id, the caller's own stats; signed out, nothing.
-  expect(
-    await t
-      .withIdentity({ subject: `${author}|session` })
-      .query(api.users.getUserStats, {})
-  ).toEqual(own)
+  expect(await testReader(t, author).query(api.users.getUserStats, {})).toEqual(
+    own
+  )
   expect(await t.query(api.users.getUserStats, {})).toBeNull()
 })
 
@@ -448,7 +448,7 @@ test('the NFT reads, signed out and as someone else, carry no amount', async () 
   const s = await withNftAndCopy()
   const callers = [
     ['signed out', s.t],
-    ['someone else', s.t.withIdentity({ subject: `${s.reader}|session` })],
+    ['someone else', testReader(s.t, s.reader)],
   ] as const
   // Not minted yet: eligibility, no total.
   for (const [, as] of callers) {
@@ -494,10 +494,7 @@ test('counts.article, signed out and as someone else, gives the count and no dol
       day: '2026-11-30',
     })
   )
-  for (const as of [
-    s.t,
-    s.t.withIdentity({ subject: `${s.reader}|session` }),
-  ]) {
+  for (const as of [s.t, testReader(s.t, s.reader)]) {
     expect(
       await as.query(api.counts.article, { articleId: s.article })
     ).toEqual({ label: 'readers', count: 2 })
@@ -509,14 +506,12 @@ test("a minted NFT's rarity, a band of the article's tip total, goes to the arti
   await addLegacyNft(s.t, s)
   const read = (as: Pick<typeof s.t, 'query'>) =>
     as.query(api.nfts.getNFTByArticle, { articleId: s.article })
-  for (const as of [
-    s.t,
-    s.t.withIdentity({ subject: `${s.reader}|session` }),
-  ]) {
+  for (const as of [s.t, testReader(s.t, s.reader)]) {
     expect(await read(as)).toMatchObject({ isMinted: true, rarity: null })
   }
   // $15 of tips at mint: the author sees its band.
-  expect(
-    await read(s.t.withIdentity({ subject: `${s.author}|session` }))
-  ).toMatchObject({ isMinted: true, rarity: 'uncommon' })
+  expect(await read(testReader(s.t, s.author))).toMatchObject({
+    isMinted: true,
+    rarity: 'uncommon',
+  })
 })

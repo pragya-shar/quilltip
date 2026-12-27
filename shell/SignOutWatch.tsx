@@ -1,7 +1,7 @@
 'use client'
 
 import { lazy, Suspense, useEffect } from 'react'
-import { useConvexAuth } from 'convex/react'
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { markSignedIn } from './signOut/state'
 
 /** The quiet key renewal, only with the first tip on: the switch is a build
@@ -26,7 +26,7 @@ const storage = () => {
  * That work loads only then, after the first paint. Renders nothing.
  */
 export function SignOutWatch() {
-  const { isAuthenticated, isLoading } = useConvexAuth()
+  const { isAuthenticated, isLoading } = useVisibleAuth()
   useEffect(() => {
     if (isLoading) return
     if (isAuthenticated) {

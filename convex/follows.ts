@@ -5,7 +5,7 @@
  * count table; `set` writes or deletes one `follows` row.
  */
 import { ConvexError, v } from 'convex/values'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import type { Id } from './_generated/dataModel'
 import { mutation, query, type QueryCtx } from './_generated/server'
 

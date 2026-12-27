@@ -488,3 +488,21 @@ network options. Confirm signer, network, initialization, and resulting contract
 ID before updating configuration. Record the deployment and check the relevant
 wallet-to-ledger-to-Convex flow; see the
 [testnet deployment record](contracts/v2-testnet-deployment.md).
+
+### Rolling back live session checks
+
+Keep the expanded schema throughout rollback. Older validators reject rows
+with `sessionId` in `tabWithdrawals`, `sponsoredCalls` and `uploadTickets`.
+Keep `tabPrepareOwners` and its index, including while old requests settle.
+
+1. Stop new conversions and keep passkey additions closed. Inventory pending
+   approvals and dispatched hashes without logging account data.
+2. Before rollback, test the candidate against a populated local copy using
+   synthetic rows of both shapes. Verify schema validation succeeds unchanged,
+   retired sessions remain refused and dispatched work still reconciles once.
+3. Roll back the UI first. Only roll back functions to a compatible version
+   retaining the expanded schema and session checks. Otherwise keep the
+   backend in place and roll forward. Verify reads and reconciliation again.
+
+Do not restore deleted sessions, strip fields, replay sends or restore an old
+database. Keep deployment output filtered to avoid printing row contents.

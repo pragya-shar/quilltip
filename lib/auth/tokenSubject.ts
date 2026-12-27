@@ -7,12 +7,11 @@
 
 /** The token's `<userId>|<sessionId>` subject, or null. */
 export function tokenSubject(token: string | null | undefined): string | null {
+  if (!token) return null
   try {
-    const payload = token!.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')
+    const payload = token.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')
     const { sub } = JSON.parse(atob(payload)) as { sub?: unknown }
-    if (typeof sub !== 'string') return null
-    const [userId, sessionId, ...rest] = sub.split('|')
-    return userId && sessionId && rest.length === 0 ? sub : null
+    return typeof sub === 'string' && /^[^|]+\|[^|]+$/.test(sub) ? sub : null
   } catch {
     return null
   }

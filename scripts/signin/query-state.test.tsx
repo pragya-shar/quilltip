@@ -6,7 +6,12 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ConvexProvider, type ConvexReactClient } from 'convex/react'
+import { api } from '@/convex/_generated/api'
+import {
+  ConvexProvider,
+  type ConvexReactClient,
+  usePaginatedQuery,
+} from 'convex/react'
 import { makeFunctionReference } from 'convex/server'
 import { useQueryState, type QueryState } from '@/lib/convex/useQueryState'
 
@@ -79,4 +84,72 @@ describe('useQueryState', () => {
     expect(seen.at(-1)).toEqual({ status: 'pending' })
     expect(watchQuery).not.toHaveBeenCalled()
   })
+})
+
+it('suppresses blocked reads and reports session end without a payments engine', async () => {
+  const { PrivateView, VisiblePair } = await import('@/lib/auth/privateView')
+  const { sessionEnds } = await import('@/lib/auth/sessionEnd')
+  const pair = 'reader|isolated'
+  const draw = (value: 'checking' | 'current') =>
+    act(() =>
+      root.render(
+        createElement(
+          ConvexProvider,
+          { client },
+          createElement(
+            VisiblePair.Provider,
+            { value: pair },
+            createElement(
+              PrivateView.Provider,
+              { value },
+              createElement(Reader)
+            )
+          )
+        )
+      )
+    )
+  answer = () => true
+  draw('checking')
+  expect(watchQuery).not.toHaveBeenCalled()
+  expect(seen.at(-1)?.status).toBe('pending')
+  answer = () => {
+    throw Object.assign(new Error('ended'), { data: 'SESSION_RETIRED' })
+  }
+  draw('current')
+  expect(seen.at(-1)?.status).toBe('pending')
+  expect(sessionEnds.has(pair)).toBe(true)
+})
+
+it('a paginated read reports expiry without any other subscriber', async () => {
+  const { watchPages } = await import('@/lib/auth/sessionClock')
+  const { sessionEnds } = await import('@/lib/auth/sessionEnd')
+  const pair = 'reader|only-page'
+  const local = { watchQuery } as unknown as ConvexReactClient
+  watchPages(local, () => pair)
+  function Lines() {
+    const page = usePaginatedQuery(
+      api.writerLines.mine,
+      {},
+      { initialNumItems: 8 }
+    )
+    return page.status
+  }
+  answer = () => {
+    throw Object.assign(new Error('ended'), { data: 'SESSION_EXPIRED' })
+  }
+  act(() =>
+    root.render(
+      createElement(ConvexProvider, { client: local }, createElement(Lines))
+    )
+  )
+  expect(container.textContent).toBe('LoadingFirstPage')
+  await Promise.resolve()
+  expect(sessionEnds.has(pair)).toBe(true)
+  answer = () => {
+    throw new Error('other')
+  }
+  const watch = local.watchQuery(api.writerLines.mine, {
+    paginationOpts: { numItems: 8, cursor: null },
+  })
+  expect(() => watch.localQueryResult()).toThrow('other')
 })

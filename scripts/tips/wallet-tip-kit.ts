@@ -2,6 +2,7 @@
 // The world the Tip from wallet tests share: a writer with a verified
 // payout address, a plain and a split article registered on Core, a fresh
 // XLM price, and helpers to prepare, send, verify and read a wallet tip.
+import { testReader } from '../chain/fixtures/liveCaller'
 import { xdr } from '@stellar/stellar-sdk'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
@@ -155,7 +156,7 @@ let seq = 0
 export const rid = () => `wt-${++seq}`
 
 export function as(t: T, userId: Id<'users'>) {
-  return t.withIdentity({ subject: `${userId}|session` })
+  return testReader(t, userId)
 }
 
 export async function prepare(

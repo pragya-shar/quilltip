@@ -737,16 +737,17 @@ describe('a change of the receiving address needs a fresh session', () => {
       t.withIdentity({ subject: `${writer}` }),
       t.withIdentity({ subject: `${writer}|session` }),
     ]
-    for (const caller of attempts) {
+    for (const [index, caller] of attempts.entries()) {
+      const reason = index === 0 ? 'NOT_SIGNED_IN' : SIGN_IN_AGAIN
       await expect(
         caller.mutation(api.walletLink.createWalletChallenge, {
           address,
           origin: ORIGIN,
         })
-      ).rejects.toThrow(SIGN_IN_AGAIN)
+      ).rejects.toThrow(reason)
       await expect(
         caller.mutation(api.users.updateProfile, { stellarAddress: null })
-      ).rejects.toThrow(SIGN_IN_AGAIN)
+      ).rejects.toThrow(reason)
     }
     // A signed-out session (its row deleted) is never fresh.
     const own = as(t, writer)
@@ -756,7 +757,7 @@ describe('a change of the receiving address needs a fresh session', () => {
         address,
         origin: ORIGIN,
       })
-    ).rejects.toThrow(SIGN_IN_AGAIN)
+    ).rejects.toThrow('SESSION_RETIRED')
   })
 })
 

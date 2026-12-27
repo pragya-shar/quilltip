@@ -3,6 +3,7 @@
 // (docs/architecture/v2/05-flows-and-admin.md, sections 5.2 to 5.4;
 // 06-app-integration.md, sections 6.1 to 6.4; 07-security-and-recovery.md,
 // I-21, I-24 and section 7.3).
+import { testReader } from '../chain/fixtures/liveCaller'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { convexTest } from 'convex-test'
@@ -211,7 +212,7 @@ async function seed(t: T) {
 type Seeded = Awaited<ReturnType<typeof seed>>
 
 function as(t: T, userId: Id<'users'>) {
-  return t.withIdentity({ subject: `${userId}|session` })
+  return testReader(t, userId)
 }
 
 async function errorData(promise: Promise<unknown>) {
@@ -790,7 +791,7 @@ describe('prepareDirectTip', () => {
     expect(limited.retryAfterMs).toBeLessThanOrEqual(60_000)
     // Another reader is not affected; the window reopens after a minute.
     await direct(t, s.reader2Id, s.articleId)
-    vi.setSystemTime(T0 + 60_000)
+    vi.setSystemTime(T0 + 60_001) // One commit tick for the fixture session.
     await direct(t, s.readerId, s.articleId)
   }, 30_000)
 })

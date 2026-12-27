@@ -1,4 +1,5 @@
-import { usePaginatedQuery, useQueries, useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
+import { usePaginatedQuery, useQueries } from 'convex/react'
 import type { FunctionArgs, FunctionReference } from 'convex/server'
 import { useEffect, useMemo } from 'react'
 import { rankReadingRoomWriters } from '@/convex/lib/articleBrowseSort'

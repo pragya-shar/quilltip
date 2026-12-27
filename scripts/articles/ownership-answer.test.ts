@@ -5,6 +5,7 @@
  * names one that does not exist: the same error class, the same text and the
  * same data, and no table changes. The owner's call works as before.
  */
+import { signedInFixture } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -86,8 +87,8 @@ async function setup() {
   return {
     t,
     ids,
-    author: t.withIdentity({ subject: `${ids.author}|session` }),
-    other: t.withIdentity({ subject: `${ids.other}|session` }),
+    author: await signedInFixture(t, ids.author),
+    other: await signedInFixture(t, ids.other),
   }
 }
 

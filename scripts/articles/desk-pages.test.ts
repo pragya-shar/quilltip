@@ -7,6 +7,7 @@
  * rows never appear; each published row carries its tips state; a page
  * reads only small rows; and the backfill run twice changes nothing.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { getDocumentSize } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -82,8 +83,8 @@ async function setup() {
   return {
     t,
     ids,
-    writer: t.withIdentity({ subject: `${ids.writer}|session` }),
-    other: t.withIdentity({ subject: `${ids.other}|session` }),
+    writer: testReader(t, ids.writer),
+    other: testReader(t, ids.other),
   }
 }
 type World = Awaited<ReturnType<typeof setup>>
@@ -845,7 +846,7 @@ describe('what one call reads', () => {
           slug: `big-${i}`,
         })
       })
-    const client = t.withIdentity({ subject: `${writer}|session` })
+    const client = testReader(t, writer)
     const page = await client.query(api.write.deskDrafts, {
       paginationOpts: { numItems: DESK_PAGE_MAX, cursor: null },
     })
