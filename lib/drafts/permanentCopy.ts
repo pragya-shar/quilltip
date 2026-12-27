@@ -1,3 +1,8 @@
+import {
+  CANONICAL_ARTICLE_SCHEMA,
+  type TipsArticleRow,
+} from '@/lib/passkey/tipsArticle'
+
 type CopyEdition = {
   _id: string
   authorId: string
@@ -30,10 +35,43 @@ export function permanentCopyWords(status: string | undefined): string | null {
     case 'uploaded':
       return 'Your permanent copy is being stored.'
     case 'verified':
-      return 'Your permanent copy is stored.'
+      // Only what Quilltip did: a gateway answered for the copy's number, and
+      // nobody has read its bytes back.
+      return 'We sent your permanent copy to Arweave.'
     case 'failed':
       return 'We couldn’t confirm your permanent copy.'
     default:
       return null
+  }
+}
+
+/**
+ * Where the writer can open a finished copy, or null while there is none.
+ * `current` is false for a copy that is not known to be of the article as it
+ * is now: of an earlier edition, or stored before copies carried their hash.
+ */
+export function permanentCopyLink(
+  row: Pick<
+    TipsArticleRow,
+    | 'arweaveStatus'
+    | 'arweaveTxId'
+    | 'arweaveContentHash'
+    | 'contentHash'
+    | 'contentHashSchema'
+  >
+): { href: string; current: boolean } | null {
+  const id = row.arweaveTxId
+  if (
+    row.arweaveStatus !== 'verified' ||
+    !id ||
+    !/^[A-Za-z0-9_-]{43}$/.test(id)
+  )
+    return null
+  return {
+    href: `https://arweave.net/${id}`,
+    current:
+      row.contentHashSchema === CANONICAL_ARTICLE_SCHEMA &&
+      !!row.contentHash &&
+      row.arweaveContentHash === row.contentHash,
   }
 }

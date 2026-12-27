@@ -4,12 +4,16 @@ import { api } from '@/lib/convex/api'
 import { useQueryState } from '@/lib/convex/useQueryState'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
-import { permanentCopyWords } from '@/lib/drafts/permanentCopy'
+import {
+  permanentCopyLink,
+  permanentCopyWords,
+} from '@/lib/drafts/permanentCopy'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { Skeleton } from '@/system/components/Skeleton'
+import { TextLink } from '@/system/components/TextLink'
 import { CollectibleRow } from './CollectibleRow'
 
 export default function ArticleDetails({
@@ -40,6 +44,8 @@ export default function ArticleDetails({
     return <p role="status">Article details are unavailable.</p>
   }
 
+  const copy = permanentCopyLink(row)
+
   return (
     <div className="qt-write-publish">
       <Heading level={3} className="qt-write-details__title">
@@ -50,7 +56,15 @@ export default function ArticleDetails({
         <p className="qt-write-publish__note" role="status">
           {permanentCopyWords(row.arweaveStatus) ??
             'No permanent copy status is available.'}
+          {copy && !copy.current
+            ? ' It may differ from your article as it is now.'
+            : null}
         </p>
+        {copy ? (
+          <TextLink href={copy.href} variant="standalone" external>
+            Open the copy on Arweave
+          </TextLink>
+        ) : null}
       </div>
       <CollectibleRow
         articleId={props.id}
