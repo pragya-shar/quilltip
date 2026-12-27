@@ -9,27 +9,35 @@ const ARTICLE = 'k57rdfxtrartc1e0000000000000000001'
 let root: Root | null = null
 let moves: number[] = []
 
-/** The article, with the page at `y` and the saved sentence at the reading
- * line or not. Gives the places the page was moved to. */
-async function open(y: number, there: boolean) {
-  Object.defineProperty(window, 'scrollY', { value: y, configurable: true })
+const LINE = window.innerHeight / 3
+let y = 0
+
+/** The article, with the page at `from` and the saved sentence `sentenceAt` px
+ * into the text. Gives what it was told of where the page came to rest. */
+async function open(from: number, sentenceAt: number, held = false) {
+  y = from
   const body = document.createElement('div')
   body.getBoundingClientRect = () => ({ top: -y, height: 4000 }) as DOMRect
   const sentence = document.createRange()
-  sentence.getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect
-  const restored = vi.fn()
+  const box = () => ({ top: sentenceAt - y, height: 40 })
+  sentence.getBoundingClientRect = () => box() as DOMRect
+  const done = vi.fn()
+  const tops: boolean[] = []
   function View() {
     useReadingPosition(ARTICLE, {
       body: () => body,
       sentence: () => sentence,
-      there: () => there,
-      onRestored: restored,
+      there: () => box().top <= LINE && box().top + box().height > LINE,
+      held: () => held,
+      onRestored: done,
+      onStop: (top) => tops.push(top),
     })
     return null
   }
   root = createRoot(document.createElement('div'))
   await act(async () => root!.render(createElement(View)))
-  await vi.waitFor(() => expect(restored).toHaveBeenCalledTimes(1))
+  if (!held) await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1))
+  return tops
 }
 
 beforeEach(() => {
@@ -37,10 +45,15 @@ beforeEach(() => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear()
+  Object.defineProperty(window, 'scrollY', {
+    configurable: true,
+    get: () => y,
+  })
   saveReadingProgress({ id: ARTICLE, ratio: 0.5, offset: 0.4 })
   moves = []
   vi.spyOn(window, 'scrollTo').mockImplementation(((to: ScrollToOptions) => {
-    moves.push(Math.round(to.top!))
+    y = to.top!
+    moves.push(Math.round(y))
   }) as typeof window.scrollTo)
 })
 
@@ -52,17 +65,36 @@ afterEach(async () => {
 
 describe('back at a saved place', () => {
   it('does not move a page the browser already put back', async () => {
-    await open(1500, true)
+    await open(1590, 1590 + LINE - 10)
     expect(moves).toEqual([])
   })
 
-  it('moves a scrolled page whose text no longer has the sentence there', async () => {
-    await open(1500, false)
-    expect(moves).toEqual([Math.round(1500 + 100 - window.innerHeight / 3)])
+  it('goes back to the very place, partway through the sentence', async () => {
+    // Saved with the page at 1600 px: 0.4 of the text's 4000.
+    await open(0, 1600 + LINE - 25)
+    expect(moves).toEqual([1600])
   })
 
-  it('moves a page still at its top', async () => {
-    await open(0, true)
-    expect(moves).toEqual([Math.round(100 - window.innerHeight / 3)])
+  it('brings the sentence to the reading line where the text has moved', async () => {
+    await open(0, 2400)
+    expect(moves.at(-1)).toBe(Math.round(2400 - LINE))
+  })
+
+  it('moves a scrolled page whose text no longer has the sentence there', async () => {
+    await open(1500, 2400)
+    expect(moves.at(-1)).toBe(Math.round(2400 - LINE))
+  })
+})
+
+describe('where the page comes to rest', () => {
+  it('is told once it stops: at the top, and below it again', async () => {
+    const tops = await open(900, 0, true)
+    y = 0
+    window.dispatchEvent(new Event('scroll'))
+    expect(tops).toEqual([])
+    await vi.waitFor(() => expect(tops).toEqual([true]))
+    y = 300
+    window.dispatchEvent(new Event('scroll'))
+    await vi.waitFor(() => expect(tops).toEqual([true, false]))
   })
 })

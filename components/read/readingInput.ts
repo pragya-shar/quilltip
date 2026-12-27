@@ -15,7 +15,8 @@ export const READING_INPUT_SCRIPT = `
   });
 })();`
 
-function readerMoved(article: HTMLElement | null): boolean {
+/** The reader has touched the page: a scroll before that is its own. */
+export function readerMoved(article: HTMLElement | null): boolean {
   const root = article as (HTMLElement & { qtReadingInputPath?: string }) | null
   return root?.qtReadingInputPath === location.pathname
 }

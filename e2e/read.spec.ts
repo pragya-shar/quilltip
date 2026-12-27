@@ -332,8 +332,10 @@ async function placeHeld(page: Page) {
 }
 
 /**
- * How far the saved sentence sits from the reading line, a third down. The
- * saved offset counts the body's text as the view does, without captions.
+ * How far the saved sentence is from the reading line, a third down: 0 while
+ * it is on it, more where a picture or a gap is there and the sentence is the
+ * next one. The saved offset counts the body's text as the view does, without
+ * captions.
  */
 async function offFromReadingLine(page: Page) {
   return page.evaluate((skip) => {
@@ -342,20 +344,34 @@ async function offFromReadingLine(page: Page) {
     )
     const body = document.getElementById('read-body')!
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
     let seen = 0
+    let words = ''
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.parentElement?.closest(skip)) continue
-      const length = node.textContent!.length
-      if (seen + length > place.at) {
-        const range = document.createRange()
-        range.setStart(node, place.at - seen)
-        range.setEnd(node, place.at - seen + 1)
-        return Math.abs(range.getBoundingClientRect().top - innerHeight / 3)
-      }
-      seen += length
+      const text = node.textContent!
+      const from = Math.max(0, place.at - seen)
+      seen += text.length
+      if (seen <= place.at) continue
+      if (!words) range.setStart(node, from)
+      const rest = text.slice(from)
+      // The end of the sentence, or of its paragraph.
+      const end = rest.search(/[.?!][”’)]?(\s|$)/)
+      words += rest
+      range.setEnd(node, end < 0 ? text.length : from + end + 1)
+      if (end >= 0) break
     }
-    return Infinity
+    if (!words) return Infinity
+    const box = range.getBoundingClientRect()
+    const line = innerHeight / 3
+    return Math.max(0, box.top - line, line - box.bottom)
   }, SKIP_SELECTOR)
+}
+
+/** The reader is back where they were: the saved sentence is no further from
+ * the reading line than it was as they left (`was`). */
+async function backAtPlace(page: Page, was: number) {
+  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(was + 60)
 }
 
 /** The external page an article links to, served by the suite. */
@@ -2454,7 +2470,7 @@ async function mountLines(page: Page) {
  * saved: one is kept between 3% and 95% of the article. */
 async function readOnFrom(page: Page, line: string) {
   await scrollQuiet(page)
-  for (let screens = 0; screens < 3; screens++) {
+  for (let screens = 0; screens < 5; screens++) {
     if ((await topOf(page, line)) < 0) break
     await page.keyboard.press('PageDown')
     await scrollQuiet(page, 300)
@@ -2505,6 +2521,7 @@ for (const { name, query, line } of NAMED) {
       expect(landed).toBeGreaterThanOrEqual(0)
       expect(landed).toBeLessThan(page.viewportSize()!.height * 0.6)
       await readOnFrom(page, line)
+      const was = await offFromReadingLine(page)
 
       if (way === 'Back') {
         await page.route(EXTERNAL, (route) =>
@@ -2520,9 +2537,9 @@ for (const { name, query, line } of NAMED) {
         page.getByRole('heading', { level: 1, name: TITLE })
       ).toBeVisible()
       await mountLines(page)
-      await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+      await backAtPlace(page, was)
       await scrollQuiet(page)
-      expect(await offFromReadingLine(page)).toBeLessThan(60)
+      await backAtPlace(page, was)
       expect(await topOf(page, line)).toBeLessThan(0)
       if (query === '&shared=line') {
         // The line is still the chosen one, ready to tip, keep and share.
@@ -2549,6 +2566,101 @@ for (const { name, query, line } of NAMED) {
   })
 }
 
+for (const { name, query, line } of NAMED) {
+  const y = (page: Page) => page.evaluate(() => window.scrollY)
+  /** The article again on the same history entry, its lines mounted. */
+  const reload = async (page: Page) => {
+    await page.reload()
+    await expect(
+      page.getByRole('heading', { level: 1, name: TITLE })
+    ).toBeVisible()
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+  }
+
+  test(`${name}: reloaded before the reader moves, it is still at the line`, async ({
+    page,
+  }) => {
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    await reload(page)
+    const top = await topOf(page, line)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+  })
+
+  test(`${name}: a reader who went up above the line, or to the title, is there after a reload`, async ({
+    page,
+  }) => {
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const landed = await topOf(page, line)
+    for (let step = 0; step < 12; step++) {
+      if ((await topOf(page, line)) > landed + 100) break
+      await page.keyboard.press('ArrowUp')
+      await scrollQuiet(page, 200)
+    }
+    expect(await topOf(page, line)).toBeGreaterThan(landed + 60)
+    await placeHeld(page)
+    const was = await offFromReadingLine(page)
+    await reload(page)
+    await backAtPlace(page, was)
+    expect(await topOf(page, line)).toBeGreaterThan(landed + 60)
+
+    await page.keyboard.press('Home')
+    await scrollQuiet(page, 300)
+    expect(await y(page)).toBe(0)
+    await reload(page)
+    expect(await y(page)).toBe(0)
+  })
+
+  test(`${name}: it goes to the line over a place from an older visit, and a reload then keeps the new place`, async ({
+    page,
+  }) => {
+    await open(page)
+    await linesLoaded(page)
+    await readOnFrom(page, line)
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const top = await topOf(page, line)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+    await readOnFrom(page, line)
+    const was = await offFromReadingLine(page)
+    await reload(page)
+    await backAtPlace(page, was)
+    expect(await topOf(page, line)).toBeLessThan(0)
+  })
+
+  test(`${name}: after a reload, a reader who scrolls before the page's code comes is not moved`, async ({
+    page,
+  }) => {
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await readOnFrom(page, line)
+    await page.reload()
+    await page.waitForFunction(
+      () => typeof window.mountReadFixtureLines === 'function'
+    )
+    await page.keyboard.press('PageDown')
+    await scrollQuiet(page)
+    const moved = await y(page)
+    expect(moved).toBeGreaterThan(0)
+    await page.evaluate(() => window.mountReadFixtureLines!())
+    await linesLoaded(page)
+    await page.waitForTimeout(400)
+    expect(Math.abs((await y(page)) - moved)).toBeLessThan(4)
+  })
+}
+
 test('Back from a link inside the page returns to where the reader was', async ({
   page,
 }) => {
@@ -2568,19 +2680,6 @@ test('Back from a link inside the page returns to where the reader was', async (
   expect(
     Math.abs((await page.evaluate(() => window.scrollY)) - left)
   ).toBeLessThan(4)
-})
-
-test("a shared line's page reloaded before the reader moves stays at the line", async ({
-  page,
-}) => {
-  await open(page, '&shared=line')
-  await linesLoaded(page)
-  await scrollQuiet(page)
-  const top = await topOf(page, LINES.quote)
-  await page.reload()
-  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
-  await scrollQuiet(page)
-  expect(Math.abs((await topOf(page, LINES.quote)) - top)).toBeLessThan(60)
 })
 
 test('a failed tip says nothing was charged and takes focus', async ({
@@ -2775,6 +2874,7 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
   await placeHeld(page)
   const before = await page.evaluate(() => window.scrollY)
   expect(before).toBeGreaterThan(400)
+  const was = await offFromReadingLine(page)
   // Today's "Your place" reads the sentence and the share read from here.
   const [saved] = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('quilltip:reading-position:v2') ?? '[]')
@@ -2791,9 +2891,9 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  // The saved sentence, not a share of the scroll, sits at the reading line
-  // (a third down), wherever the reader had it on the screen.
-  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  // The saved sentence is at the reading line (a third down) as it was,
+  // whatever the text above it does.
+  await backAtPlace(page, was)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(400)
   await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
@@ -2842,9 +2942,10 @@ test('a reader who scrolls before the lines load, and no more, comes back to tha
   await page.evaluate(() => window.mountReadFixtureLines!())
   await expect.poll(() => savedPlace(page)).not.toBeNull()
   expect(await page.evaluate(() => window.scrollY)).toBe(left)
+  const was = await offFromReadingLine(page)
   await open(page)
   await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
-  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  await backAtPlace(page, was)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
 })
 
@@ -2880,6 +2981,7 @@ test('a returning reader who only nudges the page before the lines load still go
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const old = (await savedPlace(page))!
+  const was = await offFromReadingLine(page)
   await open(page, '&hold-lines')
   await page.waitForFunction(
     () => typeof window.mountReadFixtureLines === 'function'
@@ -2887,7 +2989,7 @@ test('a returning reader who only nudges the page before the lines load still go
   await nudge(page)
   await page.evaluate(() => window.mountReadFixtureLines!())
   await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
-  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  await backAtPlace(page, was)
   await placeHeld(page)
   expect(Math.abs((await savedPlace(page))!.read - old.read)).toBeLessThan(0.1)
 })
@@ -2921,6 +3023,7 @@ test('an external link opens in place, and Back returns to the same passage', as
   await placeHeld(page)
   const before = await page.evaluate(() => window.scrollY)
   expect(before).toBeGreaterThan(400)
+  const was = await offFromReadingLine(page)
   const pages = page.context().pages().length
   // An inline link can wrap. The middle of its bounding box can be plain
   // paragraph text between the two fragments. Press a letter in the link.
@@ -2950,7 +3053,7 @@ test('an external link opens in place, and Back returns to the same passage', as
     description: restored === 'true' ? 'back-forward cache' : 'loaded again',
   })
   // The passage the reader left, at the reading line.
-  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  await backAtPlace(page, was)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(400)
   // Back is a return, not a choice: nothing chosen, nothing sent.
   await expect(chosenTick(page)).toHaveCount(0)

@@ -32,12 +32,13 @@ type Options = {
   /** Called with each place saved, for stores beside this one. */
   onSave?: (position: ReadingPosition) => void
   /**
-   * The saved sentence to return to, when there is one: the view puts it at
-   * the reading line. Without it, the saved scroll share is used.
+   * The saved sentence to return to, when there is one: it is on the reading
+   * line after the return, whatever the width, the font or the images above
+   * it. Without it, the saved scroll share is used alone.
    */
   sentence?: () => Range | null
   /**
-   * Whether that sentence is at the reading line already. On a scrolled page
+   * Whether that sentence is on the reading line already. On a scrolled page
    * the browser then put the reader back itself, to the pixel, and the page
    * is not moved.
    */
@@ -53,6 +54,8 @@ type Options = {
    * it then wins over the line or section the address names.
    */
   sameVisit?: () => boolean
+  /** Called as the page comes to rest: at its top, or below it. */
+  onStop?: (top: boolean) => void
   /**
    * Whether the reader has read on before this ran: the text can be read,
    * and scrolled, before the view's own code has loaded.
@@ -81,6 +84,7 @@ export function useReadingPosition(
     there,
     held,
     sameVisit,
+    onStop,
     readOn,
   }: Options
 ) {
@@ -119,8 +123,14 @@ export function useReadingPosition(
       pending = undefined
     }
 
+    let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
-      if (restoring || location.pathname !== path || window.scrollY <= 0) return
+      if (restoring || location.pathname !== path) return
+      clearTimeout(stopTimer)
+      stopTimer = setTimeout(() => {
+        if (location.pathname === path) onStop?.(window.scrollY <= 0)
+      }, 150)
+      if (window.scrollY <= 0) return
       const bounds = body()?.getBoundingClientRect()
       if (!bounds) return
       const next = positionIn(id, bounds, window.innerHeight)
@@ -175,14 +185,20 @@ export function useReadingPosition(
         if (waiting && restoredWhileWaiting) return
         restoredWhileWaiting = waiting
         if (!waiting) stopObservingLayout()
-        // To the saved sentence at the reading line when there is one; the
-        // saved share of the body otherwise.
-        const line = sentence?.()?.getBoundingClientRect()
-        const delta = line?.height
-          ? line.top - window.innerHeight * READING_LINE
-          : scrollDeltaFor(position, bounds, window.innerHeight)
-        if (window.scrollY <= 0 || !there?.())
-          window.scrollTo({ top: window.scrollY + delta, behavior: 'instant' })
+        // To the saved share of the body, which is the very place while the
+        // text is as it was. Where the text has moved, and the saved sentence
+        // is no longer on the reading line there, its start goes to the line.
+        if (window.scrollY <= 0 || !there?.()) {
+          const by = (delta: number) =>
+            window.scrollTo({
+              top: window.scrollY + delta,
+              behavior: 'instant',
+            })
+          by(scrollDeltaFor(position, bounds, window.innerHeight))
+          const line = sentence?.()?.getBoundingClientRect()
+          if (line?.height && !there?.())
+            by(line.top - window.innerHeight * READING_LINE)
+        }
         // Correct once more when the remaining eager images settle, unless
         // the reader starts scrolling first.
         if (!waiting)
@@ -209,6 +225,7 @@ export function useReadingPosition(
     return () => {
       save()
       clearTimeout(saveTimer)
+      clearTimeout(stopTimer)
       cancelAnimationFrame(frame)
       stopObservingLayout()
       window.removeEventListener('wheel', cancelRestore)

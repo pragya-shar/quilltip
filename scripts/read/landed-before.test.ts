@@ -2,7 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   landedAt,
+  leftAtTop,
   markLanded,
+  markReader,
   placeSinceLanding,
   staysPut,
 } from '@/components/read/landedBefore'
@@ -58,9 +60,12 @@ describe('the mark on the history entry', () => {
 })
 
 describe('whether the page stays where the reader left it', () => {
-  it('does with a place saved since the landing', () => {
+  it('does with a place saved since the landing, once the reader read on', () => {
     markLanded(100)
+    // The landing's own scroll is saved too: that is no reading on.
     place(101)
+    expect(staysPut(ARTICLE)).toBe(false)
+    markReader('text')
     expect(placeSinceLanding(ARTICLE)).toBe(true)
     expect(staysPut(ARTICLE)).toBe(true)
   })
@@ -68,6 +73,7 @@ describe('whether the page stays where the reader left it', () => {
   it('does not go by a place from an older visit, or another article', () => {
     place(99)
     markLanded(100)
+    markReader('text')
     expect(placeSinceLanding(ARTICLE)).toBe(false)
     expect(staysPut(ARTICLE)).toBe(false)
     place(101)
@@ -84,6 +90,31 @@ describe('whether the page stays where the reader left it', () => {
     at(1818)
     place(101)
     expect(staysPut(ARTICLE)).toBe(false)
+  })
+})
+
+describe('a reader who went up to the title', () => {
+  it('is back at the top, not at the last place below it', () => {
+    markLanded(100)
+    place(101)
+    markReader('top')
+    expect(leftAtTop()).toBe(true)
+    expect(placeSinceLanding(ARTICLE)).toBe(false)
+    expect(staysPut(ARTICLE)).toBe(true)
+    markReader('text')
+    expect(placeSinceLanding(ARTICLE)).toBe(true)
+  })
+
+  it('is written once, beside the router’s state, and never on an entry without one', () => {
+    const write = vi.spyOn(history, 'replaceState')
+    markReader('top')
+    markReader('top')
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(history.state).toMatchObject({ __NA: true })
+    write.mockRestore()
+    history.replaceState(null, '')
+    markReader('top')
+    expect(history.state).toBeNull()
   })
 })
 

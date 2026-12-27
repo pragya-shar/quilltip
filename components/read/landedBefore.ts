@@ -1,6 +1,13 @@
 import { readPlaces } from '@/hooks/read/readingPlace'
 import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
 
+/** On the entry's state: where the reader last took the page themselves, up to
+ * the title or into the text. Not there while it is only where it landed. */
+const READER_FIELD = 'qtReader'
+
+const field = (name: string): unknown =>
+  (history.state as Record<string, unknown> | null)?.[name]
+
 /**
  * Whether this visit has already landed on the line its address names: a
  * shared line, a sentence (`#s-{p}-{k}`) or a kept line (`?highlight=`).
@@ -11,7 +18,7 @@ import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
  * new entry with no mark, and lands on its line.
  */
 export function landedAt(): number | null {
-  const at = (history.state as Record<string, unknown> | null)?.[LANDED_FIELD]
+  const at = field(LANDED_FIELD)
   return typeof at === 'number' ? at : null
 }
 
@@ -27,21 +34,38 @@ export function markLanded(now = Date.now()) {
   history.replaceState({ ...history.state, [LANDED_FIELD]: now }, '')
 }
 
-/** The reader's place in the article was saved after this entry landed: it is
- * from this visit, where an older one is not. */
+/** Notes on this entry where the reader took the page. */
+export function markReader(where: 'top' | 'text') {
+  if (!history.state || field(READER_FIELD) === where) return
+  history.replaceState({ ...history.state, [READER_FIELD]: where }, '')
+}
+
+/** Whether the reader, back on this entry, had gone up to the title: the top
+ * is where they were, not the last place saved below it. */
+export const leftAtTop = (): boolean => field(READER_FIELD) === 'top'
+
+/** The reader read on after this entry landed, and their place was saved: it
+ * is from this visit, where an older one, or the landing's own, is not. */
 export function placeSinceLanding(articleId: string): boolean {
   const at = landedAt()
   const place = readPlaces().find((p) => p.articleId === articleId)
-  return at !== null && place !== undefined && place.updatedAt > at
+  return (
+    at !== null &&
+    field(READER_FIELD) === 'text' &&
+    place !== undefined &&
+    place.updatedAt > at
+  )
 }
 
 /**
  * Whether the page stays where the reader left it, so nothing lands: they are
  * back on an entry that landed before, and their place or the browser puts
- * them there. At the top with no place since, neither did: the page lands.
+ * them there. At the top, with no place since and no word that they went up
+ * there, neither did: the page lands.
  */
 export function staysPut(articleId: string): boolean {
   return (
-    landedAt() !== null && (placeSinceLanding(articleId) || window.scrollY > 0)
+    landedAt() !== null &&
+    (placeSinceLanding(articleId) || window.scrollY > 0 || leftAtTop())
   )
 }

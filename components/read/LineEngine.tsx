@@ -54,11 +54,13 @@ import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
 import {
   landedAt,
+  leftAtTop,
   markLanded,
+  markReader,
   placeSinceLanding,
   staysPut,
 } from './landedBefore'
-import { readerReadOn } from './readingInput'
+import { readerMoved, readerReadOn } from './readingInput'
 import { SHARED_LINE_ATTR } from '@/lib/share/sharedLinePlace'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
@@ -737,8 +739,12 @@ export function LineEngine({
     // On a shared line's page the line does too, until the reader reads on.
     held: () =>
       intentWaitsFor(location.pathname) ||
+      leftAtTop() ||
       (landing !== undefined && !placeSinceLanding(article.id)),
     sameVisit: () => placeSinceLanding(article.id),
+    onStop: (top) => {
+      if (readerMoved(body())) markReader(top ? 'top' : 'text')
+    },
     readOn: () => readerReadOn(body()),
   })
 
