@@ -137,7 +137,9 @@ export default function ReceiptBody({
         ) : null}
         {reader ? <ThanksNews tips={thankers} /> : null}
         {item.passage && !item.kept ? (
-          <blockquote className="qt-pocket__quote">{item.passage}</blockquote>
+          <blockquote className="qt-pocket__quote">
+            {item.passageWhole ?? item.passage}
+          </blockquote>
         ) : null}
         <dl className="qt-pocket__facts">
           {/* "Arrived" only for a tip that reached the writer: a part paid

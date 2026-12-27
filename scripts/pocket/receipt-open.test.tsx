@@ -276,6 +276,25 @@ describe('one receipt after another', () => {
   })
 })
 
+describe('the words a receipt quotes', () => {
+  for (const role of ['reader', 'writer'] as const)
+    it(`are all of them, where the list shortens them, on the ${role}’s side`, () => {
+      const passage = 'It came with the…'
+      open({ ...tip(role, 'on-chain'), passage })
+      expect(host.querySelector('blockquote')?.textContent).toBe(passage)
+      listed(role, [
+        {
+          ...tip(role, 'on-chain'),
+          passage,
+          passageWhole: 'It came with the house.',
+        },
+      ])
+      expect(host.querySelector('blockquote')?.textContent).toBe(
+        'It came with the house.'
+      )
+    })
+})
+
 describe('the writer’s list under a receipt', () => {
   const watching = () => paymentsStore.get().watches.writer
   const live = { ...source, useActivity: shellRuntime.useActivity }

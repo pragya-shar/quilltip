@@ -316,15 +316,36 @@ export async function settledTxHash(
 
 export const PASSAGE_PREVIEW_CHARS = 160
 
-/** The passage of a highlight tip, shortened for a list row. */
-export function passagePreview(
-  row: Doc<'tips'> | Doc<'highlightTips'> | null
-): string | null {
+type TipRow = Doc<'tips'> | Doc<'highlightTips'> | null
+
+/** The whole passage of a highlight tip, on one line. */
+function passageOf(row: TipRow): string | null {
   if (!row || !('highlightText' in row) || !row.highlightText) return null
-  const text = row.highlightText.replace(/\s+/g, ' ').trim()
-  return text.length > PASSAGE_PREVIEW_CHARS
+  return row.highlightText.replace(/\s+/g, ' ').trim()
+}
+
+/** The passage of a highlight tip, shortened for a list row. */
+export function passagePreview(row: TipRow): string | null {
+  const text = passageOf(row)
+  return text && text.length > PASSAGE_PREVIEW_CHARS
     ? `${text.slice(0, PASSAGE_PREVIEW_CHARS - 1).trimEnd()}…`
     : text
+}
+
+/**
+ * A tip's passage as its list row and its receipt show it. The whole text
+ * goes along only where the row's is shortened, so a common tip sends its
+ * words once.
+ */
+export function passageParts(row: TipRow): {
+  passage: string | null
+  passageWhole?: string
+} {
+  const passage = passagePreview(row)
+  const whole = passageOf(row)
+  return whole && whole !== passage
+    ? { passage, passageWhole: whole }
+    : { passage }
 }
 
 // ---------------------------------------------------------------------------

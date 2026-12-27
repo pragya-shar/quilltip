@@ -530,6 +530,7 @@ export function activityItemOf(
       href: articleHref(entry),
     },
     passage: entry.passage,
+    ...(entry.passageWhole ? { passageWhole: entry.passageWhole } : {}),
     amount: money(entry.amountCents),
     net: money(entry.netCents),
     paid: money(entry.paidCents),

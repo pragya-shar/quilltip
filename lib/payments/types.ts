@@ -327,7 +327,10 @@ export type ActivityItem = {
   /** `id`: the article's id, so a screen can find this reader's tips on
    * it; null where the server gave none. */
   article: { id: string | null; title: string; href: string | null }
+  /** The tipped line as a list row shows it; null for the article. */
   passage: string | null
+  /** All of the tipped line, only where `passage` is shortened. */
+  passageWhole?: string
   /** The tip as chosen, in dollars at tip time. */
   amount: Money
   /** The writer's share; null while sending (unknown until accepted). */
