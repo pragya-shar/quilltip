@@ -92,8 +92,8 @@ export type LineEngineApi = {
   holdBand(span: PaintedSpan, options?: { ms?: number }): BandHold | null
 }
 
-/** The space kept between a line and the top of the tip bar. */
-const ABOVE_BAR_PX = 8
+/** The space kept between a line and the tip bar, or the header. */
+const BESIDE_PX = 8
 
 const body = () => document.getElementById(READ_BODY_ID)
 
@@ -107,6 +107,21 @@ function anchorTop(block: Element): number {
   const padding =
     parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
   return margin + padding
+}
+
+/**
+ * Where the page's clear room begins: its scroll padding, and never above
+ * the foot of the header while that shows. WebKit can keep the padding it
+ * worked out for the usual text size when the text is larger, and the header
+ * would then cover the first row of a line.
+ */
+function clearTop(): number {
+  const padding =
+    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+  const header = document.querySelector('.qt-pushed__header:not([data-hidden])')
+  return header
+    ? Math.max(padding, header.getBoundingClientRect().bottom + BESIDE_PX)
+    : padding
 }
 
 /**
@@ -151,9 +166,8 @@ export function keepInView(span: PaintedSpan, now = false) {
           receipt ? bar.bottom - receipt.offsetHeight : bar.top,
           window.innerHeight
         )
-      : window.innerHeight) - ABOVE_BAR_PX
-  const top =
-    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+      : window.innerHeight) - BESIDE_PX
+  const top = clearTop()
   // A line taller than the room between the header and the bar (a long
   // sentence on a short view) cannot all be seen: its start goes under the
   // header's room, so the reader sees where it begins and reads on.

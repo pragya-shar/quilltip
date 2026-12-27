@@ -2430,6 +2430,27 @@ for (const text of ['usual', 'large'] as const)
     await expect(header).toHaveAttribute('data-hidden', '')
   })
 
+test('a shared line taller than the screen starts under the header, its first words in sight (large text, a small phone)', async ({
+  page,
+}) => {
+  await textSize(page, 200)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await open(page, '&shared=long')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  const line = page.locator('mark.qt-mark[data-state="chosen"]').first()
+  const box = (await line.boundingBox())!
+  expect(box.height).toBeGreaterThan(400)
+  const under = await page
+    .locator('.qt-pushed__header')
+    .evaluate((node) =>
+      node.hasAttribute('data-hidden') ? 0 : node.getBoundingClientRect().bottom
+    )
+  expect(under).toBeGreaterThan(0)
+  expect(box.y).toBeGreaterThanOrEqual(under)
+  expect(box.y).toBeLessThan(under + 60)
+})
+
 test("a shared line's page never moves a reader who scrolled before the line engine came", async ({
   page,
 }) => {
