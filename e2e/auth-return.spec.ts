@@ -662,6 +662,10 @@ async function watchSignOutFlow(page: Page, blocked: () => boolean) {
 }
 
 test.describe('Sign out on You never does nothing', () => {
+  // The page can still be fetching chunks when a test ends. The watch then
+  // reads a response that is gone, which must not fail a test that passed.
+  test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
+
   test('with its code blocked, the press says so, Try again asks again, and it still signs out with the server', async ({
     page,
   }) => {
