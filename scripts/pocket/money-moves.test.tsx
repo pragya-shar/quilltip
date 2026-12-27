@@ -192,7 +192,6 @@ describe('where the list comes from', () => {
     earningsViewOf({
       signedIn: true,
       earnings: answer as EarningsRead | undefined,
-      entries: [],
       now: NOW,
     }).moves
 
