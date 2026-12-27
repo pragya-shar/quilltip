@@ -514,6 +514,8 @@ export type PaymentsRuntime = {
 export type TipMeta = {
   articleTitle: string
   writerName: string
+  /** For a text that Quilltip put up itself, as on an accepted tip. */
+  credit?: ActivityItem['credit']
   href: string | null
   /** The share code of the link the reader arrived by (`/p/<code>`): sent
    * with the tip so the sharer's count sees it. Never changes the tip. */

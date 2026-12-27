@@ -20,6 +20,7 @@ import {
   type TipTarget,
   type UnavailableReason,
 } from '@/hooks/read/payments'
+import { creditOnTip } from '@/lib/payments/credit'
 import { targetKey } from '@/lib/payments/target'
 import { paymentsStore } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
@@ -226,15 +227,24 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       ) as TipTarget,
     [article.id, passage]
   )
+  // Set only for a text that Quilltip put up itself.
+  const credit = useMemo(() => creditOnTip(article), [article])
   const meta = useMemo<TipMeta>(
     () => ({
       articleTitle: article.title,
       writerName: article.writer.name,
+      ...(credit ? { credit } : {}),
       href: article.href,
       // The only writer the browser will sign this tip to.
       ...(article.writer.payTo ? { payTo: article.writer.payTo } : {}),
     }),
-    [article.title, article.writer.name, article.href, article.writer.payTo]
+    [
+      article.title,
+      article.writer.name,
+      credit,
+      article.href,
+      article.writer.payTo,
+    ]
   )
   // One control id per target, kept across a remount of this code (after a
   // throw and Try again), so a tip on its way keeps its phase.

@@ -551,6 +551,7 @@ export function activityItemOf(
 /** A tip of this browser the server has not answered yet. */
 
 export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
+  const { credit } = entry.meta
   const kept = !entry.meta.articleTitle && !entry.meta.writerName
   return {
     id: `sending:${entry.requestId}`,
@@ -558,7 +559,11 @@ export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
     role: 'reader',
     // A tip kept through a sign-out keeps no words of its own: a plain
     // title, and no writer.
-    counterparty: { name: entry.meta.writerName, username: null },
+    counterparty: {
+      name: credit ? 'Quilltip' : entry.meta.writerName,
+      username: null,
+    },
+    ...(credit ? { credit } : {}),
     article: {
       id: entry.articleId,
       title: entry.meta.articleTitle,
