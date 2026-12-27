@@ -2641,6 +2641,47 @@ for (const { name, query, line } of NAMED) {
   })
 }
 
+// Beside the video the saved sentence is the next one, and so it is anywhere
+// along the video: how far off it was is the reader's place there. What stands
+// above can take more room on one of two visits, as with the other font; here
+// both visits have the same font, so that only the room added counts.
+test('a place beside the video is the same part of it after a reload, with more room taken above it', async ({
+  page,
+}) => {
+  await page.route(/\.woff2/, (route) => route.abort())
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('taller')) return
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent =
+        '#read-body > p:first-of-type { padding-bottom: 80px }'
+      document.head.append(style)
+    })
+  })
+  await open(page, '&hold-lines')
+  await mountLines(page)
+  await linesLoaded(page)
+  await page.evaluate(() => {
+    const video = document.querySelector('#read-body iframe')!
+    const { top, height } = video.getBoundingClientRect()
+    window.scrollBy({
+      top: top + height / 2 - innerHeight / 3,
+      behavior: 'instant',
+    })
+  })
+  await placeHeld(page)
+  const was = await offFromReadingLine(page)
+  expect(was).toBeGreaterThan(60)
+  const from = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => sessionStorage.setItem('taller', '1'))
+  await page.reload()
+  await mountLines(page)
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(from + 60)
+  expect(Math.abs((await offFromReadingLine(page)) - was)).toBeLessThan(4)
+})
+
 for (const { name, query, line } of NAMED) {
   const y = (page: Page) => page.evaluate(() => window.scrollY)
   /** The article again on the same history entry, its lines mounted. */

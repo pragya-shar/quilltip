@@ -13,9 +13,14 @@ const LINE = window.innerHeight / 3
 let y = 0
 
 /** The article, with the page at `from` and the saved sentence `sentenceAt` px
- * into the text. Gives what it was told of each scroll: whether the page is
- * at its top, and whether it is at rest. */
-async function open(from: number, sentenceAt: number, held = false) {
+ * into the text; it began `gap` px below the reading line. Gives what it was
+ * told of each scroll: whether the page is at its top, and whether it is at
+ * rest. */
+async function open(
+  from: number,
+  sentenceAt: number,
+  { held = false, gap = 0 } = {}
+) {
   y = from
   const body = document.createElement('div')
   body.getBoundingClientRect = () => ({ top: -y, height: 4000 }) as DOMRect
@@ -28,7 +33,11 @@ async function open(from: number, sentenceAt: number, held = false) {
     useReadingPosition(ARTICLE, {
       body: () => body,
       sentence: () => sentence,
-      there: () => box().top <= LINE && box().top + box().height > LINE,
+      gap: () => gap,
+      there: () =>
+        gap
+          ? Math.abs(box().top - LINE - gap) <= 2
+          : box().top <= LINE && box().top + box().height > LINE,
       held: () => held,
       onRestored: done,
       onScrolled: (top, still) => told.push([top, still]),
@@ -85,11 +94,21 @@ describe('back at a saved place', () => {
     await open(1500, 2400)
     expect(moves.at(-1)).toBe(Math.round(2400 - LINE))
   })
+
+  it('beside a picture, stays where the browser put it back', async () => {
+    await open(1590, 1590 + LINE + 120, { gap: 120 })
+    expect(moves).toEqual([])
+  })
+
+  it('beside a picture, goes to the same part of it where the text has moved', async () => {
+    await open(1500, 2400, { gap: 120 })
+    expect(moves.at(-1)).toBe(Math.round(2400 - LINE - 120))
+  })
 })
 
 describe('where the page is as it scrolls', () => {
   it('is told with each scroll, and once more when it comes to rest: at the top, or below it', async () => {
-    const scrolled = await open(900, 0, true)
+    const scrolled = await open(900, 0, { held: true })
     y = 0
     window.dispatchEvent(new Event('scroll'))
     expect(scrolled).toEqual([[true, false]])

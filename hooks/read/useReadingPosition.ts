@@ -37,8 +37,11 @@ type Options = {
    * it. Without it, the saved scroll share is used alone.
    */
   sentence?: () => Range | null
+  /** How far below the reading line that sentence began: beside a picture, the
+   * reader's place is the picture and the sentence is the next one. */
+  gap?: () => number
   /**
-   * Whether that sentence is on the reading line already. On a scrolled page
+   * Whether that sentence is where it was already. On a scrolled page
    * the browser then put the reader back itself, to the pixel, and the page
    * is not moved.
    */
@@ -82,6 +85,7 @@ export function useReadingPosition(
     onRestored,
     onSave,
     sentence,
+    gap,
     there,
     held,
     sameVisit,
@@ -189,7 +193,8 @@ export function useReadingPosition(
         if (!waiting) stopObservingLayout()
         // To the saved share of the body, which is the very place while the
         // text is as it was. Where the text has moved, and the saved sentence
-        // is no longer on the reading line there, its start goes to the line.
+        // is no longer where it was, its start goes to the line, or as far
+        // below it as it began.
         if (window.scrollY <= 0 || !there?.()) {
           const by = (delta: number) =>
             window.scrollTo({
@@ -199,7 +204,7 @@ export function useReadingPosition(
           by(scrollDeltaFor(position, bounds, window.innerHeight))
           const line = sentence?.()?.getBoundingClientRect()
           if (line?.height && !there?.())
-            by(line.top - window.innerHeight * READING_LINE)
+            by(line.top - window.innerHeight * READING_LINE - (gap?.() ?? 0))
         }
         // Correct once more when the remaining eager images settle, unless
         // the reader starts scrolling first.

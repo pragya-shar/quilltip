@@ -374,6 +374,13 @@ export function bringBack(
   })
 }
 
+/** How far below the reading line the sentence at `at` begins, in whole px: 0
+ * while it is on the line. */
+function gapAbove(root: HTMLElement, at: number): number {
+  const { top } = rangeAt(root, at, at + 1).getBoundingClientRect()
+  return Math.max(0, Math.round(top - window.innerHeight * READING_LINE))
+}
+
 /** The block at the reading line, for the place tick. */
 function blockAtReadingLine(root: HTMLElement): HTMLElement | null {
   const line = window.innerHeight * READING_LINE
@@ -743,7 +750,9 @@ export function LineEngine({
         href: article.href,
         title: article.title,
         sentence: line?.text ?? '',
-        ...(line ? { at: line.startOffset } : {}),
+        ...(line
+          ? { at: line.startOffset, gap: gapAbove(root!, line.startOffset) }
+          : {}),
         percent: position.ratio,
         updatedAt: Date.now(),
         finished: position.ratio >= FINISHED_AT,
@@ -753,24 +762,33 @@ export function LineEngine({
   )
   // Back to the saved sentence, not a share of the scroll: the same line
   // whatever the width, the font or the images above it.
+  const savedPlace = useCallback(
+    () => readPlaces().find((p) => p.articleId === article.id),
+    [article.id]
+  )
   const savedSentence = useCallback(() => {
     const root = body()
-    const at = readPlaces().find((p) => p.articleId === article.id)?.at
+    const at = savedPlace()?.at
     if (!root || at === undefined) return null
     const range = rangeAt(root, at, at + 1)
     return root.contains(range.startContainer) ? range : null
-  }, [article.id])
+  }, [savedPlace])
+  // Beside a picture the saved sentence is the next one, and so it is
+  // anywhere along that picture: how far off it was counts as well.
+  const savedGap = useCallback(() => savedPlace()?.gap ?? 0, [savedPlace])
   const atSavedSentence = useCallback(() => {
     const root = body()
-    const at = readPlaces().find((p) => p.articleId === article.id)?.at
+    const { at, gap } = savedPlace() ?? {}
     const line = root && sentenceAtLine(root, window.innerHeight * READING_LINE)
-    return at !== undefined && line?.startOffset === at
-  }, [article.id])
+    if (at === undefined || line?.startOffset !== at) return false
+    return gap === undefined || Math.abs(gapAbove(root!, at) - gap) <= 2
+  }, [savedPlace])
   useReadingPosition(article.id, {
     body,
     onRestored,
     onSave,
     sentence: savedSentence,
+    gap: savedGap,
     there: atSavedSentence,
     // Back from sign-in or a set-up, the line comes back; the place does not.
     // On a shared line's page the line does too, until the reader reads on.
