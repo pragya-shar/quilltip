@@ -38,7 +38,8 @@ export function scrollDeltaFor(
 
 /**
  * Whether to return the reader to their place on this open. Always, unless
- * the address names a place (`#section`) or a line (`?highlight=`). That
+ * the address names a place (`#section`) or a line (`?highlight=`) and the
+ * reader has not read on from there in this visit (`sameVisit`). That
  * includes Back from another site: the article often loads again then,
  * and not every engine puts the scroll back on that load. A page the
  * back-forward cache keeps comes back as it was and runs nothing again.
@@ -49,8 +50,10 @@ export function shouldRestore(input: {
   navigationType?: string
   /** The address names a line (`?highlight=`): that wins over the place. */
   aimed?: boolean
+  /** The place was saved after this visit landed: the reader read on. */
+  sameVisit?: boolean
 }): boolean {
-  return !input.hash && !input.aimed
+  return Boolean(input.sameVisit) || (!input.hash && !input.aimed)
 }
 
 /** The block at the reading line (a third down the screen), for the tick. */

@@ -202,7 +202,11 @@ export function BalanceItem({ className }: { className: string }) {
           event.preventDefault()
           // With something new, at the place that shows it.
           if (news && !open)
-            sheetStack.open('pocket', { at: news.at, since: Date.now() })
+            sheetStack.open('pocket', {
+              at: news.at,
+              since: Date.now(),
+              tip: news.tip,
+            })
           else sheetStack.toggle('pocket')
         }}
       >

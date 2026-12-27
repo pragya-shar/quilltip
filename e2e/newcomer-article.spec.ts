@@ -1595,8 +1595,13 @@ for (const [width, height] of [
         const button = (await tip(page).boundingBox())!
         expect(button.y).toBeGreaterThanOrEqual(barTop - 0.5)
         expect(button.y + button.height).toBeLessThanOrEqual(height + 0.5)
+        // The sentence begins at the page's room from the top, or as much
+        // nearer to it as it needs to end 8px over the bar.
         const line = await chosenLine(page)
-        expect(line.top).toBeGreaterThanOrEqual(line.room - 1)
+        const start = barTop - 8 - (line.bottom - line.top)
+        expect(line.top).toBeGreaterThanOrEqual(
+          (start < 0 ? line.room : Math.min(line.room, start)) - 1
+        )
         expect(line.top).toBeLessThan(barTop)
 
         // "Use a wallet" is in reach: in view, or a scroll inside the bar

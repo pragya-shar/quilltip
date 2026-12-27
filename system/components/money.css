@@ -171,6 +171,23 @@
     -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
+  /* "$0.25" is wider than "$1". On the button's row the amounts then take
+   * the room to spare first, as far as they need it, and are set smaller on
+   * a narrow phone; on a row of their own they stay as large as fits. */
+  .qt-tip__picks[data-cents] {
+    flex-grow: 12;
+    max-width: max(
+      calc(var(--qt-picks) * 3.875rem),
+      min(100%, (17rem - 100vw) * 9999)
+    );
+  }
+  .qt-tip__picks[data-cents] label {
+    font-size: min(
+      var(--qt-text-ui),
+      max(4.4vw, (17rem - 100vw) * 9999),
+      6.8vw
+    );
+  }
   .qt-tip__picks label:has(:checked) {
     color: var(--qt-ink);
   }
@@ -286,6 +303,9 @@
   .qt-tip__picks + .qt-tip__button .qt-tip__rest {
     max-width: max(0px, (100vw - 24rem) * 9999, (17rem - 100vw) * 9999);
     overflow: hidden;
+  }
+  .qt-tip__picks[data-cents] + .qt-tip__button .qt-tip__rest {
+    max-width: max(0px, (100vw - 27rem) * 9999, (17rem - 100vw) * 9999);
   }
   .qt-tip__amount {
     flex-shrink: 0;

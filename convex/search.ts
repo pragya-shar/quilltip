@@ -4,6 +4,7 @@ import { query, type QueryCtx } from './_generated/server'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { getReadingRoomIndexState, token } from './lib/readingRoomIndex'
+import { loadTestAccountIds, withoutWriters } from './lib/testAccounts'
 import { firstSentence, openingOf } from './lib/todayOpening'
 
 /** The most articles one search returns (and reads from the index). */
@@ -65,17 +66,23 @@ function folded(text: string): string {
  * full-text index over title, excerpt, body and tags (`search_listing`;
  * the last word matches as a prefix), at most SEARCH_LIMIT rows, plus one
  * writer read per row. A refused read (a query the index cannot take)
- * finds nothing.
+ * finds nothing. Articles of `hidden` writers take none of the places.
  */
-async function articlesFor(ctx: QueryCtx, q: string) {
+async function articlesFor(
+  ctx: QueryCtx,
+  q: string,
+  hidden: ReadonlySet<Id<'users'>>
+) {
   let rows: Doc<'articles'>[]
   try {
-    rows = await ctx.db
-      .query('articles')
-      .withSearchIndex('search_listing', (s) =>
-        s.search('searchContent', q).eq('published', true)
-      )
-      .take(SEARCH_LIMIT)
+    rows = await withoutWriters(
+      ctx.db
+        .query('articles')
+        .withSearchIndex('search_listing', (s) =>
+          s.search('searchContent', q).eq('published', true)
+        ),
+      hidden
+    ).take(SEARCH_LIMIT)
   } catch {
     return []
   }
@@ -180,9 +187,15 @@ async function publishes(ctx: QueryCtx, id: Id<'users'>, indexed: boolean) {
  * by every 3-character piece of the longest word, as typed and without
  * accents, at most WRITER_SCAN rows. Always: handles that start with the
  * longest word (`users.by_username_lower`), at most WRITER_SCAN, each
- * checked for a listable article. A leading "@" is ignored.
+ * checked for a listable article. A leading "@" is ignored. Test accounts
+ * (`hidden` holds their ids) are left out of both reads.
  */
-async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
+async function writersFor(
+  ctx: QueryCtx,
+  q: string,
+  indexed: boolean,
+  hidden: ReadonlySet<Id<'users'>>
+) {
   const terms = folded(q)
     .split(' ')
     .map((term) => term.replace(/^[@＠]+/, ''))
@@ -204,12 +217,14 @@ async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
     // WRITER_SCAN writers can miss one; their handle still finds them.
     try {
       for (const pieces of writerSearchTermsOf(raw)) {
-        const rows = await ctx.db
-          .query('readingRoomWriters')
-          .withSearchIndex('by_grams', (s) =>
-            s.search('grams', pieces.join(' '))
-          )
-          .take(WRITER_SCAN)
+        const rows = await withoutWriters(
+          ctx.db
+            .query('readingRoomWriters')
+            .withSearchIndex('by_grams', (s) =>
+              s.search('grams', pieces.join(' '))
+            ),
+          hidden
+        ).take(WRITER_SCAN)
         for (const row of rows) candidates.set(row.authorId, true)
       }
     } catch {
@@ -225,6 +240,7 @@ async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
     .withIndex('by_username_lower', (r) =>
       r.gte('usernameLower', longest).lt('usernameLower', `${longest}\uffff`)
     )
+    .filter((r) => r.neq(r.field('isTestAccount'), true))
     .take(WRITER_SCAN)
   for (const user of byHandle)
     if (!candidates.has(user._id)) candidates.set(user._id, false)
@@ -255,7 +271,8 @@ async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
  * results as a person types (`searchQueryOf` shapes the query; an empty
  * one reads nothing). `incomplete`: the reading index is still being
  * built, so writers are found by handle only and the page says Search is
- * not fully ready when it finds nothing.
+ * not fully ready when it finds nothing. Test accounts and their articles
+ * are never found.
  */
 export const find = query({
   args: { q: v.string() },
@@ -268,9 +285,14 @@ export const find = query({
     const q = searchQueryOf(args.q)
     if (!q) return { writers: [], articles: [], incomplete: false }
     const indexed = (await getReadingRoomIndexState(ctx))?.complete === true
+    const hidden = await loadTestAccountIds(ctx)
     return {
-      writers: await writersFor(ctx, q, indexed),
-      articles: await articlesFor(ctx, q.replace(/(^|\s)[@＠]+/g, '$1')),
+      writers: await writersFor(ctx, q, indexed, hidden),
+      articles: await articlesFor(
+        ctx,
+        q.replace(/(^|\s)[@＠]+/g, '$1'),
+        hidden
+      ),
       incomplete: !indexed,
     }
   },

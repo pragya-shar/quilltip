@@ -203,10 +203,10 @@ export const pending = query({
  * The reader's notice: among the newest RECEIVED_SCAN thanks for their tips,
  * the newest whose receipt is of the current epoch, whose tip counts now (by
  * the rule `forReceipts` and `pending` use) and whose article has a public
- * link now. Returns when it was said, its writer's public name and its
- * article; null when there is none or the caller is signed out. When the
- * reader last looked is kept on their device, not here. No amount, no
- * count and no receipt id.
+ * link now. Returns when it was said, the reader's own receipt it was said
+ * for (`activity.sent` answers it), its writer's public name and its article;
+ * null when there is none or the caller is signed out. When the reader last
+ * looked is kept on their device, not here. No amount and no count.
  */
 export const received = query({
   args: {},
@@ -214,6 +214,7 @@ export const received = query({
     v.null(),
     v.object({
       newestAt: v.number(),
+      receiptId: v.id('tabReceipts'),
       /** The writer's public name (their name, else their username). The
        * web shows its first word. */
       writerName: v.string(),
@@ -240,6 +241,7 @@ export const received = query({
       if (!article || !writer || !href) continue
       return {
         newestAt: row.createdAt,
+        receiptId: receipt._id,
         writerName: writerDisplayName(writer),
         article: { title: article.title.trim() || 'Article', href },
       }

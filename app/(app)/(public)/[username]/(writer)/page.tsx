@@ -125,6 +125,8 @@ export async function generateMetadata({
     // Images on this page send no referrer, as on the article.
     referrer: 'no-referrer',
     description,
+    // A test account's page opens from its link only.
+    ...(load.page.writer.unlisted ? { robots: { index: false } } : {}),
     alternates: { canonical: url },
     openGraph: {
       type: 'profile',

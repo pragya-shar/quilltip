@@ -195,7 +195,7 @@ test('the tips a reader sent mark nothing', () => {
 test('a writer’s thanks is seen once its own line is in view, by the time it was said', () => {
   writeRowsMemory(localStorage, {
     ...readRowsMemory(localStorage),
-    thanks: true,
+    thanks: { at: 2_000, tip: 'sent700' },
   })
   // The older tip was thanked last: its row is the one that says it.
   show(sent(900, 700, 500), NONE, { sent900: 1_000, sent700: 2_000 })
@@ -215,6 +215,18 @@ test('a writer’s thanks is seen once its own line is in view, by the time it w
     tips: true,
     thanks: false,
   })
+})
+
+test('an older thanks in view ends nothing while a later one waits off the list', () => {
+  const later = { at: 3_000, tip: 'sent1' }
+  writeRowsMemory(localStorage, {
+    ...readRowsMemory(localStorage),
+    thanks: later,
+  })
+  show(sent(900, 700, 500), NONE, { sent900: 1_000, sent700: 2_000 })
+  inView()
+  expect(thanksSeenAt('writer1')).toBe(2_000)
+  expect(readRowsMemory(localStorage).thanks).toEqual(later)
 })
 
 test('a tip with no thanks, and a server that says no time, end nothing', () => {

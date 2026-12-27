@@ -55,6 +55,8 @@ export function moneyMoves(
         ],
         more: false,
       }
+    case 'none':
+      return { newest: [], more: false }
     default:
       return null
   }

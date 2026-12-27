@@ -2,8 +2,8 @@
 /**
  * The reader's notice of a writer's thanks (`thanks.received`): only the
  * reader's own thanks, for tips of the current epoch that count now, the
- * newest whose article is public now; no amount, count, receipt id or reader
- * id in the answer.
+ * newest whose article is public now. It names the reader's own receipt, and
+ * no amount, count or reader id.
  */
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
@@ -51,19 +51,20 @@ describe('received: the reader’s notice', () => {
     expect(await received(w, w.readers[0]!)).toBeNull()
   })
 
-  test('one thanks names the writer and the article, and nothing more', async () => {
+  test('one thanks names the writer, the article and the reader’s own receipt, and nothing more', async () => {
     const w = await loopWorld(1)
     const a = await tip(w, { reader: 0 })
     await thank(w, a.receiptId, 5_000)
     const answer = await received(w, w.readers[0]!)
     expect(answer).toEqual({
       newestAt: 5_000,
+      receiptId: a.receiptId,
       writerName: 'Tomás Reyes',
       article: { title: 'Title first', href: '/tomas/first' },
     })
     const text = JSON.stringify(answer)
-    for (const mark of [a.receiptId, a.rowId, w.readers[0]!, '25', '2500000'])
-      expect(text).not.toContain(mark)
+    for (const mark of [a.rowId, w.readers[0]!, '25', '2500000'])
+      expect(text.replace(a.receiptId, '')).not.toContain(mark)
   })
 
   test('a thanks whose tip no longer counts is left out', async () => {
@@ -115,6 +116,7 @@ describe('received: the reader’s notice', () => {
     await thank(w, third.receiptId, 9_000)
     expect(await received(w, w.readers[0]!)).toEqual({
       newestAt: 9_000,
+      receiptId: third.receiptId,
       writerName: 'Tomás Reyes',
       article: { title: 'Title second', href: '/tomas/second' },
     })
@@ -122,6 +124,7 @@ describe('received: the reader’s notice', () => {
     await setStatus(w, third.receiptId, 'REJECTED')
     expect(await received(w, w.readers[0]!)).toEqual({
       newestAt: 7_000,
+      receiptId: second.receiptId,
       writerName: 'Mara Ito',
       article: { title: 'Title elsewhere', href: '/mara/elsewhere' },
     })
@@ -135,6 +138,7 @@ describe('received: the reader’s notice', () => {
     await thank(w, newer.receiptId, 9_000)
     const olderAnswer = {
       newestAt: 5_000,
+      receiptId: older.receiptId,
       writerName: 'Tomás Reyes',
       article: { title: 'Title second', href: '/tomas/second' },
     }

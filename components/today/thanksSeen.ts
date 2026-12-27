@@ -42,9 +42,10 @@ export function thanksSeenAt(
   }
 }
 
-/** Today showed the reader the row for the thanks said at `at`. The row
- * stays for this visit and is over after it, so the next visit holds no
- * space for it. */
+/** The reader was shown the thanks said at `at`: Today's row, a tip in the
+ * balance, or its receipt. Today's row stays for this visit and is over after
+ * it, so the next visit holds no space for it. A thanks said later still
+ * waits: the balance's dot and that space stay for it. */
 export function noteThanksSeen(account: string, at: number) {
   if (at <= (thanksSeenAt(account) ?? -1)) return
   try {
@@ -60,10 +61,9 @@ export function noteThanksSeen(account: string, at: number) {
       THANKS_SEEN_KEY,
       JSON.stringify(Object.fromEntries([...seen].slice(-TIPS_SEEN_ACCOUNTS)))
     )
-    writeRowsMemory(localStorage, {
-      ...rowsMemoryOf(localStorage, account),
-      thanks: false,
-    })
+    const memory = rowsMemoryOf(localStorage, account)
+    if (memory.thanks && memory.thanks.at <= at)
+      writeRowsMemory(localStorage, { ...memory, thanks: false })
   } catch {
     // Storage blocked: the row shows again at the next load.
   }
