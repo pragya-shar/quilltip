@@ -26,6 +26,7 @@ import {
 import { CONVEX_MUTATION_TIMEOUT_MS } from '@/lib/convexMutationWithTimeout'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { isLeaving, whenSettled } from '@/shell/address'
+import { hasAuthToken } from '@/shell/prePaint'
 import { replaceAddressInView } from '@/shell/renameAddress'
 import { UNLOAD_PROBE } from '@/lib/auth/leaveWhenQuiet'
 import { registerReloadHold } from '@/lib/auth/reloadHold'
@@ -38,10 +39,36 @@ export type DraftAddress =
   | { kind: 'local'; localId: string }
   | { kind: 'account'; serverId: string }
 
-/** How long an open draft waits after the last keystroke or edit before
- * allowing an automatic retirement reload to proceed. Every edit resets this
- * wait with no cutoff so active typing never loses words. */
+/** How long an open draft waits after the last edit before allowing an
+ * automatic retirement reload to proceed. Every edit resets this wait so
+ * active typing never loses words. */
 export const RELOAD_QUIET_MS = 1_000
+
+/** Upper bound on waiting for a stalled device store to flush after typing
+ * pauses during a retirement hold: past this, show the not-saved notice and
+ * never silently reload over unsaved words. */
+export const FLUSH_WAIT_MS = 2_500
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false
+  const el = target as {
+    tagName?: string
+    isContentEditable?: boolean
+    readOnly?: boolean
+    disabled?: boolean
+  }
+  if (el.disabled || el.readOnly) return false
+  if (el.isContentEditable) return true
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
+}
+
+function isStorageEmpty(): boolean {
+  try {
+    return !hasAuthToken(window.localStorage)
+  } catch {
+    return false
+  }
+}
 
 /** The address of a draft, as the editor writes it. */
 export function draftPath(session: {
@@ -62,6 +89,9 @@ export type DraftHandle = {
   /** True only while an automatic retirement reload is deferred until active
    * typing pauses and the words are stored on this device. */
   holdingTyping: boolean
+  /** True when a deferred flush timed out with words still unsaved on this
+   * device, so the signed-out notice warns instead of reloading silently. */
+  saveStalled: boolean
   /** The draft is not open after `OPEN_SLOW_MS`: the device store has not
    * answered (another page of this browser may hold it). The open goes on;
    * the screen says so and offers a way on. */
@@ -146,6 +176,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   const [session, setSession] = useState<DraftSession | null>(null)
   const [version, setVersion] = useState(0)
   const [holdingTyping, setHoldingTyping] = useState(false)
+  const [saveStalled, setSaveStalled] = useState(false)
   const holdingRef = useRef(false)
   const replaceRef = useRef<(doc: JSONContent, title: string) => void>(() => {})
   const sessionRef = useRef<DraftSession | null>(null)
@@ -264,7 +295,10 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     let flushingReload = false
     let pendingReload: (() => void) | null = null
     let reloadTimer: number | null = null
+    let flushTimer: number | null = null
+    let flushSeq = 0
     let lastRev = session.record?.rev ?? 0
+    let lastEditAt = 0
 
     const clearReloadTimer = () => {
       if (reloadTimer !== null) {
@@ -273,18 +307,32 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
       }
     }
 
-    const finishHold = (proceed: () => void) => {
+    const clearFlushTimer = () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer)
+        flushTimer = null
+      }
+      flushSeq += 1
+      flushingReload = false
+    }
+
+    const finishHold = (proceed: (() => void) | null, stalled = false) => {
       holdingRef.current = false
       try {
-        flushSync(() => setHoldingTyping(false))
+        flushSync(() => {
+          if (stalled) setSaveStalled(true)
+          setHoldingTyping(false)
+        })
       } catch {
+        if (stalled) setSaveStalled(true)
         setHoldingTyping(false)
       }
-      proceed()
+      proceed?.()
     }
 
     const scheduleDeferredReload = () => {
       clearReloadTimer()
+      clearFlushTimer()
       if (!pendingReload || composing || unmounted) return
       reloadTimer = window.setTimeout(() => {
         reloadTimer = null
@@ -298,27 +346,53 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
         }
         if (flushingReload) return
         flushingReload = true
-        void session.flushDevice().finally(() => {
-          flushingReload = false
-          if (unmounted || !pendingReload || composing || reloadTimer !== null)
+        const seq = ++flushSeq
+        const settleFlush = () => {
+          if (
+            seq !== flushSeq ||
+            unmounted ||
+            !pendingReload ||
+            composing ||
+            reloadTimer !== null
+          )
             return
+          clearFlushTimer()
+          const nowSafe = session.pageHidden() || !session.needsLeaveGuard
           const proceed = pendingReload
           pendingReload = null
-          session.pageHidden()
-          finishHold(proceed)
-        })
+          if (nowSafe) {
+            finishHold(proceed)
+            return
+          }
+          // Device store did not confirm these words within the bounded wait:
+          // leave the hold and show the not-saved notice without reloading
+          // silently over unsaved words.
+          finishHold(null, true)
+        }
+        flushTimer = window.setTimeout(settleFlush, FLUSH_WAIT_MS)
+        void session.flushDevice().finally(settleFlush)
       }, RELOAD_QUIET_MS)
     }
 
-    const noteActivity = () => {
+    const noteEdit = () => {
+      lastEditAt = Date.now()
       if (pendingReload) scheduleDeferredReload()
+    }
+    const onInputEvent = (event: Event) => {
+      if (isEditableTarget(event.target)) noteEdit()
     }
     const onCompositionStart = () => {
       composing = true
+      lastEditAt = Date.now()
       clearReloadTimer()
+      clearFlushTimer()
+    }
+    const onCompositionUpdate = () => {
+      lastEditAt = Date.now()
     }
     const onCompositionEnd = () => {
       composing = false
+      lastEditAt = Date.now()
       if (pendingReload) scheduleDeferredReload()
     }
     const unsubscribe =
@@ -326,12 +400,21 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
         const rev = session.record?.rev ?? 0
         if (rev !== lastRev) {
           lastRev = rev
-          noteActivity()
+          noteEdit()
         }
+        if (!session.needsLeaveGuard) setSaveStalled(false)
       }) ?? (() => {})
     const releaseHold = registerReloadHold((proceed) => {
+      const editable =
+        !session.locked && !session.held && session.status?.kind !== 'gone'
+      if (!editable) return false
       if (document.visibilityState === 'hidden' && session.pageHidden())
         return false
+      const activelyEditing =
+        composing ||
+        session.needsLeaveGuard ||
+        (lastEditAt > 0 && Date.now() - lastEditAt <= RELOAD_QUIET_MS)
+      if (!activelyEditing) return false
       holdingRef.current = true
       setHoldingTyping(true)
       pendingReload = proceed
@@ -344,6 +427,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
       const safe = session.pageHidden()
       if (pendingReload && safe) {
         clearReloadTimer()
+        clearFlushTimer()
         const proceed = pendingReload
         pendingReload = null
         finishHold(proceed)
@@ -370,27 +454,26 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     window.addEventListener('pagehide', pagehide)
     window.addEventListener('beforeunload', beforeunload)
     window.addEventListener('online', online)
-    window.addEventListener('keydown', noteActivity, true)
-    window.addEventListener('beforeinput', noteActivity, true)
-    window.addEventListener('input', noteActivity, true)
-    window.addEventListener('pointerdown', noteActivity, true)
+    window.addEventListener('beforeinput', onInputEvent, true)
+    window.addEventListener('input', onInputEvent, true)
     window.addEventListener('compositionstart', onCompositionStart, true)
+    window.addEventListener('compositionupdate', onCompositionUpdate, true)
     window.addEventListener('compositionend', onCompositionEnd, true)
     return () => {
       unmounted = true
       holdingRef.current = false
       clearReloadTimer()
+      clearFlushTimer()
       releaseHold()
       unsubscribe()
       document.removeEventListener('visibilitychange', hidden)
       window.removeEventListener('pagehide', pagehide)
       window.removeEventListener('beforeunload', beforeunload)
       window.removeEventListener('online', online)
-      window.removeEventListener('keydown', noteActivity, true)
-      window.removeEventListener('beforeinput', noteActivity, true)
-      window.removeEventListener('input', noteActivity, true)
-      window.removeEventListener('pointerdown', noteActivity, true)
+      window.removeEventListener('beforeinput', onInputEvent, true)
+      window.removeEventListener('input', onInputEvent, true)
       window.removeEventListener('compositionstart', onCompositionStart, true)
+      window.removeEventListener('compositionupdate', onCompositionUpdate, true)
       window.removeEventListener('compositionend', onCompositionEnd, true)
       unwatch()
       // Leaving the editor inside the app (back, a link): store and send.
@@ -400,11 +483,12 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
         const proceed = pendingReload
         pendingReload = null
         // Wait a turn so client-side navigation to /signin completes its URL
-        // update and lets SignInPage reload /signin cleanly instead of
-        // reloading the outgoing draft URL.
+        // update. When storage is empty, SignInPage owns the single reload;
+        // when another account's token is stored, proceed reloads cleanly.
         window.setTimeout(() => {
           const p = window.location.pathname
-          if (p !== '/signin' && !p.startsWith('/signin/')) proceed()
+          const signInOwnsReload = p === '/signin' && isStorageEmpty()
+          if (!signInOwnsReload && !p.startsWith('/signin/')) proceed()
         }, 0)
       }
     }
@@ -435,6 +519,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     version,
     hidden: !!session?.foreign && !(session.ownerSignedOut && holding),
     holdingTyping: holding,
+    saveStalled: saveStalled && !!session?.needsLeaveGuard,
     slow: slow && !session,
     close,
     accountRow,
