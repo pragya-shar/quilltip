@@ -252,7 +252,29 @@ const base = cents
   ? oneTip(scenario(name, NOW, role), cents)
   : scenario(name, NOW, role)
 // `?writer=`: as the server names a tip's writer (convex/activity.ts).
-const writerName = params.get('writer') ?? 'Wen Hsu'
+// `?credit=library` (with `&author=`) or `sample`: the tips sent are on texts
+// that Quilltip put up itself, as the server lists those: Quilltip is paid.
+const creditKind = params.get('credit')
+const writerName = creditKind ? 'Quilltip' : (params.get('writer') ?? 'Wen Hsu')
+if (creditKind)
+  base.reader = {
+    ...base.reader,
+    items: base.reader.items.map((item) =>
+      item.status === 'sending'
+        ? item
+        : {
+            ...item,
+            counterparty: { name: writerName, username: null },
+            credit:
+              creditKind === 'library'
+                ? {
+                    kind: 'library' as const,
+                    author: params.get('author') ?? 'Joseph Conrad',
+                  }
+                : { kind: 'sample' as const },
+          }
+    ),
+  }
 if (params.has('writer'))
   base.reader = {
     ...base.reader,

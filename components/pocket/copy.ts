@@ -5,7 +5,7 @@ import { NOTHING_LEFT, ONLY_PRACTICE_LEFT } from '@/lib/pocket/withdrawAmount'
 /**
  * The Pocket's words. Second person, plain, no jargon. One word for one
  * state: "On its way" means accepted and not yet arrived, "Arrived" means it
- * reached the writer.
+ * reached who it is paid to.
  * A tip that did not complete makes no claim about a charge or a refund
  * unless part of it was paid: a paid amount of $0.00 in a receipt can
  * stand for a part too small to show, or for one not recorded.
@@ -61,6 +61,17 @@ export const SHORT_WHEN_PAID = 'Your balance was short when this was paid out.'
 
 const paidInPart = (item: ActivityItem) => item.paid.cents > 0
 
+/** Who a reader's tip is paid to, inside a sentence. */
+export const paidTo = (item: Pick<ActivityItem, 'credit'>) =>
+  item.credit ? 'Quilltip' : 'the writer'
+
+/** On the receipt of a tip on a text that Quilltip put up itself. */
+export const CREDIT_WORDS = {
+  library:
+    'This text is in the public domain. Tips go to Quilltip, not to the author.',
+  sample: 'Tips go to Quilltip.',
+} as const
+
 export function rowWords(item: ActivityItem): RowWords {
   const reader = item.role === 'reader'
   switch (item.status) {
@@ -92,21 +103,23 @@ export function rowWords(item: ActivityItem): RowWords {
             status: 'pending',
             short: 'On its way, slower than usual',
             long: reader
-              ? 'It is taking longer than usual and does not show as paid out to the writer yet.'
+              ? `It is taking longer than usual and does not show as paid out to ${paidTo(item)} yet.`
               : 'It is taking longer than usual and does not show as paid out to you yet.',
           }
         : {
             status: 'pending',
             short: 'On its way',
             long: reader
-              ? 'It is on its way to the writer.'
+              ? `It is on its way to ${paidTo(item)}.`
               : 'It is on its way to your earnings.',
           }
     case 'on-chain':
       return {
         status: 'done',
         short: '',
-        long: reader ? 'It reached the writer.' : 'Arrived in your earnings.',
+        long: reader
+          ? `It reached ${paidTo(item)}.`
+          : 'Arrived in your earnings.',
       }
     case 'not-paid': {
       const waiting = item.reason === 'shortfall'
@@ -116,14 +129,14 @@ export function rowWords(item: ActivityItem): RowWords {
               status: 'pending',
               short: 'Paid in part, the rest is waiting',
               long: reader
-                ? 'Part of this tip reached the writer. The rest waits on your balance: add money and it goes through.'
+                ? `Part of this tip reached ${paidTo(item)}. The rest waits on your balance: add money and it goes through.`
                 : "Part of this tip arrived. The rest is waiting on the reader's balance.",
             }
           : {
               status: 'done',
               short: 'Paid in part',
               long: reader
-                ? 'Part of this tip reached the writer. The rest did not go and is back in your balance.'
+                ? `Part of this tip reached ${paidTo(item)}. The rest did not go and is back in your balance.`
                 : 'Part of this tip arrived. The rest did not complete.',
             }
       if (waiting)
