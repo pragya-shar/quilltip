@@ -8,6 +8,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AUTH_MESSAGES } from '@/lib/auth/authErrors'
 import { INSTANT_REFUSAL_MS } from '@/lib/passkey/promptSeen'
 import { PROMPT_SEEN_MS } from '@/lib/passkey/promptWait'
 
@@ -37,17 +38,15 @@ vi.mock('convex/react', () => ({
   useConvexAuth: () => ({ isLoading: false, isAuthenticated: false }),
 }))
 
-vi.mock('convex/browser', () => ({
-  ConvexHttpClient: class {
-    mutation = vi.fn(async () => {
-      if (h.beginImpl) return h.beginImpl()
-      return {
-        challengeId: `c${++h.issued}`,
-        expiresAt: Date.now() + 5 * 60_000,
-        options: { challenge: `ch${h.issued}` },
-      }
-    })
-  },
+vi.mock('@/components/newcomer/live/passkeyHttp', () => ({
+  passkeyMutation: vi.fn(async () => {
+    if (h.beginImpl) return h.beginImpl()
+    return {
+      challengeId: `c${++h.issued}`,
+      expiresAt: Date.now() + 5 * 60_000,
+      options: { challenge: `ch${h.issued}` },
+    }
+  }),
 }))
 
 vi.mock('@/hooks/auth/useSignIn', () => ({
@@ -59,8 +58,9 @@ vi.mock('@/hooks/auth/usePasskeySupported', () => ({
 }))
 
 const { PasskeyChoice } = await import('@/components/signin/PasskeyChoice')
-// Warm the lazy flow module so dynamic import('@/lib/passkey/flow') resolves
-// without real timers during fake-timer tests.
+// Warm the lazy loader and flow modules so dynamic imports resolve without
+// real timers during fake-timer tests.
+await import('@/lib/passkey/authLoader')
 await import('@/lib/passkey/flow')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -398,5 +398,93 @@ describe('PasskeyChoice press-seen wait', () => {
     })
     expect(button.getAttribute('aria-busy')).toBeNull()
     expect(host.querySelector('#signin-passkey-note')).toBeNull()
+  })
+
+  it('when the network goes away right after the press, the failure words still show synchronously with no extra fetch', async () => {
+    const button = await mountReady()
+    const fetchSpy = vi.fn(() => Promise.reject(new TypeError('offline')))
+    vi.stubGlobal('fetch', fetchSpy)
+    const onlineDesc = Object.getOwnPropertyDescriptor(navigator, 'onLine')
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      get: () => false,
+    })
+    try {
+      // Device answers, then the sign-in send fails because the network dropped
+      // right after the press: failure copy is already in memory from authLoader.
+      h.signIn.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      await act(async () => {
+        button.click()
+      })
+      expect(onFailure).toHaveBeenLastCalledWith({
+        field: null,
+        code: 'PASSKEY_OFFLINE',
+        message: AUTH_MESSAGES.network,
+      })
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // Instant refusal with the network gone right after the press also shows
+      // its notice right when PROMPT_SEEN_MS ends (never after the button rests).
+      for (
+        let i = 0;
+        i < 10 && button.getAttribute('aria-busy') !== null;
+        i++
+      ) {
+        await act(async () => {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        })
+      }
+      h.startAuthentication.mockRejectedValueOnce(
+        Object.assign(new Error('unsupported'), { name: 'NotSupportedError' })
+      )
+      await act(async () => {
+        button.click()
+      })
+      expect(button.getAttribute('aria-busy')).toBe('true')
+      expect(onFailure).toHaveBeenLastCalledWith(null)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS - 1)
+      })
+      expect(button.getAttribute('aria-busy')).toBe('true')
+      expect(onFailure).toHaveBeenLastCalledWith(null)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(button.getAttribute('aria-busy')).toBeNull()
+      expect(onFailure).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          code: 'PASSKEY_UNSUPPORTED',
+          message: expect.stringContaining('cannot use passkeys'),
+        })
+      )
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // Instant NotAllowedError with the network gone right after the press
+      // keeps the 500 ms press and shows the under-button line as busy ends.
+      h.startAuthentication.mockRejectedValueOnce(
+        Object.assign(new Error('refused'), { name: 'NotAllowedError' })
+      )
+      await act(async () => {
+        button.click()
+      })
+      expect(button.getAttribute('aria-busy')).toBe('true')
+      expect(host.querySelector('#signin-passkey-note')).toBeNull()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PROMPT_SEEN_MS - 1)
+      })
+      expect(button.getAttribute('aria-busy')).toBe('true')
+      expect(host.querySelector('#signin-passkey-note')).toBeNull()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(button.getAttribute('aria-busy')).toBeNull()
+      expect(host.querySelector('#signin-passkey-note')?.textContent).toBe(
+        UNUSED_LINE
+      )
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      if (onlineDesc) Object.defineProperty(navigator, 'onLine', onlineDesc)
+      else Reflect.deleteProperty(navigator, 'onLine')
+    }
   })
 })
