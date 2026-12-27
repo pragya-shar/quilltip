@@ -12,6 +12,7 @@ import { loopTables } from './schema/loop'
 import { nftAutoMintTables } from './schema/nftAutoMints'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
+import { passkeyBackupTables } from './schema/passkeyBackup'
 import { practiceTables } from './schema/practice'
 import { sponsorTables } from './schema/sponsor'
 import { withdrawalTables } from './schema/tabWithdrawals'
@@ -940,6 +941,7 @@ export default defineSchema({
   ...tabTables,
   ...passagesTables,
   ...passkeyTables,
+  ...passkeyBackupTables,
   ...confirmationTables,
   ...countsTables,
   ...loopTables,

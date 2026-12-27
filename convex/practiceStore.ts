@@ -29,6 +29,12 @@
  * need no such session.
  * The kill switch and the treasury floor are checked by the action.
  */
+import {
+  assertPracticeBackupAllowed,
+  backupMinKeyId,
+  backupMinKeyIdForAccount,
+  isBackupIntakeClosed,
+} from './lib/passkey/backupCut'
 import { ConvexError, v } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from './_generated/dataModel'
@@ -273,12 +279,14 @@ async function liveGrantedKey(
   } catch {
     return null
   }
+  const minKeyId = await backupMinKeyIdForAccount(ctx, account.readerAddress)
   const keys = ctx.db
     .query('tabSessionKeys')
     .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
     .order('desc')
   for await (const key of keys) {
     if (!key.granted || key.revoked) continue
+    if (minKeyId !== null && key.keyId < minKeyId) continue
     if (key.validUntilLedger <= ledger + RAISE_MARGIN_LEDGERS) continue
     return key
   }
@@ -776,6 +784,8 @@ async function renewable(
   now: number,
   keyDays: number
 ): Promise<boolean> {
+  const minKeyId = await backupMinKeyIdForAccount(ctx, account.readerAddress)
+  if (minKeyId !== null && keyId < minKeyId) return false
   const key = await tabKey(ctx, account._id, keyId)
   if (!key?.granted || key.revoked) return false
   // The time rule only, by the end the key was registered with (its grant
@@ -1083,6 +1093,13 @@ export const reserve = internalMutation({
     const user = await ctx.db.get(args.userId)
     if (!(await originLive(ctx, args)))
       practiceError('SIGN_IN_AGAIN', 'Sign in again.')
+    await assertPracticeBackupAllowed(
+      ctx,
+      args.userId,
+      args.sessionId,
+      args.kind,
+      args.renewal?.replaces
+    )
     // The same browser asking again gets that grant, or "still pending",
     // before any rule below: another device key for the first grant is
     // refused further on.
@@ -1303,10 +1320,15 @@ export const reserve = internalMutation({
       if (args.renewOnly && renews === null) {
         return { refused: 'PRACTICE_NOT_RENEWABLE' }
       }
+      const minKeyId = await backupMinKeyId(ctx, args.userId)
       if (
         renews === null &&
         mine.filter(
-          (g) => g.kind === 'key' && g.day === day && g.replaces === undefined
+          (g) =>
+            g.kind === 'key' &&
+            g.day === day &&
+            g.replaces === undefined &&
+            (minKeyId === null || g.keyId === undefined || g.keyId >= minKeyId)
         ).length >= KEYS_PER_DAY
       ) {
         practiceError(
@@ -1631,6 +1653,9 @@ export const claimToSign = internalMutation({
     if (await keyConsentEnded(ctx, row)) {
       return { ok: false, why: 'refused', code: 'SIGN_IN_AGAIN' }
     }
+    if (await isBackupIntakeClosed(ctx, row.userId)) {
+      return { ok: false, why: 'refused', code: 'PRACTICE_NOT_READY' }
+    }
     if (await savedTipOver(ctx, row, now)) {
       return { ok: false, why: 'refused', code: 'PRACTICE_TIP_ENDED' }
     }
@@ -1709,6 +1734,12 @@ export const markSigned = internalMutation({
     // A stop from another device since the claim: nothing is signed yet.
     if (args.beforeSign && (await keyConsentEnded(ctx, row))) {
       practiceError('SIGN_IN_AGAIN', 'Sign in again with your passkey.')
+    }
+    if (args.beforeSign && (await isBackupIntakeClosed(ctx, row.userId))) {
+      practiceError(
+        'PRACTICE_NOT_READY',
+        'Passkey recovery is in progress. Practice money resumes once recovery finishes.'
+      )
     }
     // The reader took the saved tip back since the claim.
     if (args.beforeSign && (await savedTipOver(ctx, row, now))) {
@@ -1858,7 +1889,7 @@ export const fail = internalMutation({
   },
 })
 
-async function failGrant(
+export async function failGrant(
   ctx: MutationCtx,
   row: Doc<'practiceGrants'>,
   args: { error: string; now: number; noFee?: boolean }

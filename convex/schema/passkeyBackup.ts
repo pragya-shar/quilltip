@@ -1,0 +1,260 @@
+import { defineTable } from 'convex/server'
+import { v } from 'convex/values'
+
+/**
+ * Dedicated tables for backup passkeys and lost-device recovery.
+ *
+ * No fields are added to existing tables (`passkeyCredentials`,
+ * `passkeySigners`, `passkeyChallenges`, `sponsoredCalls`, `sponsorDays`,
+ * `tabAccounts`, `users`), preserving clean rollback to the prior release.
+ */
+export const signerRuleLifecycle = v.union(
+  v.literal('listed'),
+  v.literal('added_unproven'),
+  v.literal('proven_usable'),
+  v.literal('quarantined'),
+  v.literal('retired')
+)
+
+export const backupEnrollmentStage = v.union(
+  v.literal('awaiting_candidate'),
+  v.literal('awaiting_proof'),
+  v.literal('verified'),
+  v.literal('completed'),
+  v.literal('expired'),
+  v.literal('cancelled')
+)
+
+export const backupOpKind = v.union(
+  v.literal('backup_add'),
+  v.literal('backup_remove'),
+  v.literal('backup_expire'),
+  v.literal('backup_rent')
+)
+
+export const backupPool = v.union(v.literal('add'), v.literal('recovery'))
+
+export const backupOpStatus = v.union(
+  v.literal('prepared'),
+  v.literal('submitted'),
+  v.literal('landed'),
+  v.literal('not_landed'),
+  v.literal('expired'),
+  v.literal('cancelled')
+)
+
+export const backupIntakeState = v.union(
+  v.literal('open'),
+  v.literal('closed_recovery'),
+  v.literal('closed_drift')
+)
+
+export const passkeyBackupTables = {
+  /**
+   * Maps each passkey signer of a backup-enabled account to its on-chain
+   * `ContextRule` id and usability/quarantine lifecycle.
+   */
+  passkeySignerRules: defineTable({
+    parentId: v.id('passkeyCredentials'),
+    credentialId: v.string(),
+    publicKeyRaw: v.string(),
+    ruleId: v.number(),
+    lifecycle: signerRuleLifecycle,
+    label: v.string(),
+    provenAt: v.optional(v.number()),
+    quarantinedAt: v.optional(v.number()),
+    quarantinedByOpId: v.optional(v.id('passkeyBackupOps')),
+    retiredAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_parent', ['parentId'])
+    .index('by_credential', ['credentialId'])
+    .index('by_public_key_raw', ['publicKeyRaw']),
+
+  /**
+   * Two-device pairing and post-public-key proof-of-possession ceremony:
+   * the server issues `proofChallenge` only after the new device submits
+   * its candidate public key.
+   */
+  passkeyBackupEnrollments: defineTable({
+    parentId: v.id('passkeyCredentials'),
+    userId: v.id('users'),
+    account: v.string(),
+    network: v.string(),
+    initiatorSessionId: v.id('authSessions'),
+    initiatorCredentialId: v.string(),
+    challenge: v.string(),
+    origin: v.string(),
+    rpId: v.string(),
+    stage: backupEnrollmentStage,
+    candidate: v.optional(
+      v.object({
+        credentialId: v.string(),
+        publicKey: v.string(),
+        publicKeyRaw: v.string(),
+        userHandle: v.string(),
+        label: v.string(),
+        counter: v.number(),
+        backupEligible: v.boolean(),
+        backedUp: v.boolean(),
+        aaguid: v.string(),
+        transports: v.optional(v.array(v.string())),
+      })
+    ),
+    proofChallenge: v.optional(v.string()),
+    verificationCode: v.optional(v.string()),
+    issuedAt: v.number(),
+    expiresAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_parent', ['parentId'])
+    .index('by_expires', ['expiresAt']),
+
+  /**
+   * Single open-operation lock (`by_parent_open`), crash/retry journal,
+   * dedicated `'add'` / `'recovery'` pool commitment, per-(user, signer)
+   * recovery quota counter, and server-chosen `signatureExpirationLedger`.
+   */
+  passkeyBackupOps: defineTable({
+    parentId: v.id('passkeyCredentials'),
+    userId: v.id('users'),
+    account: v.string(),
+    recoveryId: v.optional(v.string()),
+    enrollmentId: v.optional(v.id('passkeyBackupEnrollments')),
+    kind: backupOpKind,
+    pool: backupPool,
+    day: v.string(),
+    /** `true` while prepared or submitted; `undefined` once closed. */
+    open: v.optional(v.literal(true)),
+    approverCredentialId: v.string(),
+    approverRuleId: v.number(),
+    approverSessionId: v.id('authSessions'),
+    targetRuleId: v.optional(v.number()),
+    targetCredentialId: v.optional(v.string()),
+    /** For `backup_expire`: target future ledger (`latestLedger + 36`). */
+    targetValidUntil: v.optional(v.number()),
+    /** Prepared unsigned Soroban auth entry (base64 XDR). */
+    preparedEntryB64: v.string(),
+    /** Prepared nonce (decimal string of i64) for exact match on submit. */
+    preparedNonce: v.string(),
+    /** Server-chosen signature expiration ledger (`latestLedger + 60`). */
+    signatureExpirationLedger: v.number(),
+    /** Prepared transaction upper time bound (Unix seconds). */
+    maxTime: v.number(),
+    txHash: v.optional(v.string()),
+    /** Latest ledger at prepare, plus snapshot summary (`next`, `count`). */
+    preparedLedger: v.number(),
+    preparedNextId: v.number(),
+    preparedCount: v.number(),
+    maxFeeStroops: v.string(),
+    actualFeeStroops: v.optional(v.string()),
+    feeState: v.union(
+      v.literal('reserved'),
+      v.literal('open'),
+      v.literal('paid'),
+      v.literal('absent')
+    ),
+    status: backupOpStatus,
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_parent_open', ['parentId', 'open'])
+    .index('by_parent', ['parentId'])
+    .index('by_pool_day', ['pool', 'day'])
+    .index('by_user_signer_created', [
+      'userId',
+      'approverCredentialId',
+      'createdAt',
+    ])
+    .index('by_status', ['status', 'updatedAt']),
+
+  /** Dedicated UTC-day fee spend totals for `'add'` and `'recovery'` pools. */
+  passkeyBackupPoolDays: defineTable({
+    day: v.string(),
+    pool: backupPool,
+    spentStroops: v.string(),
+  }).index('by_day_pool', ['day', 'pool']),
+
+  /** Daily operator counts of backup/recovery calls refused by the fee cap. */
+  passkeyBackupFeeRefusals: defineTable({
+    day: v.string(),
+    kind: backupOpKind,
+    count: v.number(),
+    maxSeenStroops: v.string(),
+    updatedAt: v.number(),
+  }).index('by_day_kind', ['day', 'kind']),
+
+  /**
+   * 90-day rent-ahead tracking for accounts with a living backup passkey.
+   * `by_living_renew` lets the daily job check in one indexed read whether any
+   * backup account exists; `by_living_status_renew` and `by_living_status_retry`
+   * keep due paid accounts from being starved behind failing unpaid retries.
+   */
+  passkeyBackupRent: defineTable({
+    parentId: v.id('passkeyCredentials'),
+    userId: v.id('users'),
+    account: v.string(),
+    status: v.union(v.literal('unpaid'), v.literal('paid'), v.literal('due')),
+    hasLivingBackup: v.boolean(),
+    minLiveUntilLedger: v.optional(v.number()),
+    renewAtLedger: v.number(),
+    verifiedAtLedger: v.optional(v.number()),
+    coveredEntries: v.optional(v.number()),
+    pendingOpDay: v.optional(v.string()),
+    pendingMaxFeeStroops: v.optional(v.string()),
+    attempts: v.number(),
+    failureCount: v.number(),
+    lastError: v.optional(v.string()),
+    lastTxHash: v.optional(v.string()),
+    nextRetryAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index('by_parent', ['parentId'])
+    .index('by_user', ['userId'])
+    .index('by_living_renew', ['hasLivingBackup', 'renewAtLedger'])
+    .index('by_living_status_renew', [
+      'hasLivingBackup',
+      'status',
+      'renewAtLedger',
+    ])
+    .index('by_living_status_retry', [
+      'hasLivingBackup',
+      'status',
+      'nextRetryAt',
+    ])
+    .index('by_status_retry', ['status', 'nextRetryAt'])
+    .index('by_pending_day', ['pendingOpDay']),
+
+  /**
+   * Account-level intake gate, Tab `next_key_id` voucher cutoff, post-cut
+   * practice-key gate, recorded ended rule IDs, and outside-change drift
+   * tracking.
+   */
+  passkeyAccountGuards: defineTable({
+    parentId: v.id('passkeyCredentials'),
+    userId: v.id('users'),
+    account: v.string(),
+    intakeState: backupIntakeState,
+    closedAt: v.optional(v.number()),
+    closedByRecoveryId: v.optional(v.string()),
+    landedRemovalsInRecovery: v.number(),
+    /** Every Tab device key `< minKeyId` is refused / treated as revoked. */
+    minKeyId: v.optional(v.number()),
+    cutAt: v.optional(v.number()),
+    cutByCredentialId: v.optional(v.string()),
+    /**
+     * Already-ended rule IDs (`valid_until < reading.ledger`) recorded when
+     * `backup_expire` finished recovery so later complete reads never flag
+     * them as drift.
+     */
+    endedRuleIds: v.optional(v.array(v.number())),
+    lastSnapshotLedger: v.optional(v.number()),
+    lastSnapshotNextId: v.optional(v.number()),
+    lastSnapshotCount: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index('by_parent', ['parentId'])
+    .index('by_user', ['userId'])
+    .index('by_account', ['account']),
+}

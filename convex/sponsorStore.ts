@@ -43,6 +43,7 @@ import {
   reviewPlan,
 } from './lib/sponsor/fundingCheckArgs'
 import { requireProtectedKey } from './lib/chain/keyProtection'
+import { assertBackupSponsorCallAllowed } from './lib/passkey/backupCut'
 import { storedSponsoredKey } from './lib/sponsor/run'
 import { StrKey } from '@stellar/stellar-sdk'
 import {
@@ -285,6 +286,7 @@ export const reserve = internalMutation({
     const origin = await liveIdentity(ctx)
     if (!origin || origin.userId !== args.userId)
       throw new Error('Not authenticated')
+    await assertBackupSponsorCallAllowed(ctx, args.userId, args.call)
     if (args.key) requireProtectedKey(args.key.extractable)
     const registersKey =
       args.call === 'open_session' || args.call === 'register_key'
@@ -734,6 +736,8 @@ export const claim = internalMutation({
       sponsorError('SPONSOR_EXPIRED', 'The request expired. Nothing was sent.')
     }
     await requireSponsorOrigin(ctx, row)
+    if (row.userId)
+      await assertBackupSponsorCallAllowed(ctx, row.userId, row.call)
     if (kind === 'register_article') {
       // The article is read again before anything is signed: one deleted,
       // unpublished or no longer the caller's after the prepare is not

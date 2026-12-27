@@ -33,6 +33,40 @@ export async function soleSigner(ctx: QueryCtx, row: Original) {
 }
 
 /**
+ * Resolves one active (non-quarantined, non-retired) signer for `credentialId`
+ * on `row`, supporting both original single-passkey accounts and Design 1
+ * multi-signer accounts.
+ */
+export async function activeSignerByCredential(
+  ctx: QueryCtx,
+  row: Original,
+  credentialId: string
+) {
+  const rule = await ctx.db
+    .query('passkeySignerRules')
+    .withIndex('by_credential', (q) => q.eq('credentialId', credentialId))
+    .unique()
+  if (
+    rule &&
+    rule.parentId === row._id &&
+    (rule.lifecycle === 'quarantined' || rule.lifecycle === 'retired')
+  ) {
+    return null
+  }
+  if (row.convertedGeneration === undefined) {
+    return row.credentialId === credentialId ? row : null
+  }
+  const signer = await ctx.db
+    .query('passkeySigners')
+    .withIndex('by_credential', (q) => q.eq('credentialId', credentialId))
+    .unique()
+  if (!signer || signer.parentId !== row._id || signer.state !== 'active') {
+    return null
+  }
+  return signer
+}
+
+/**
  * True while the user's address is, or is becoming, their passkey account:
  * an account pending or being deployed, or deployed at exactly the user's
  * verified address. That address is the account itself, not a linked
@@ -209,4 +243,70 @@ export async function advanceAccountGeneration(
   await ctx.db.patch(parentId, {
     convertedGeneration: accountGeneration(row) + 1,
   })
+}
+
+/**
+ * Recovery/drift generation advance:
+ * Atomically deletes all sessions, refresh tokens, bindings, and issuances for
+ * `parentId`'s user except sessions in `preserveSessionIds` (e.g., the
+ * surviving passkey's active recovery session), increments
+ * `convertedGeneration`, and updates every preserved session's
+ * `passkeySessionBindings.generation` to the new generation in the same
+ * transaction so the survivor can continue removing additional unknown rules.
+ */
+export async function advanceAccountGenerationPreserving(
+  ctx: MutationCtx,
+  parentId: Id<'passkeyCredentials'>,
+  preserveSessionIds: readonly Id<'authSessions'>[] = []
+): Promise<number> {
+  const row = await ctx.db.get(parentId)
+  if (!row || (await originalCredential(ctx, row.userId))?._id !== parentId)
+    throw new Error('Expected a unique passkey account')
+  const preserved = new Set<string>(preserveSessionIds)
+  const sessions = await ctx.db
+    .query('authSessions')
+    .withIndex('userId', (q) => q.eq('userId', row.userId))
+    .take(MAX_CONVERSION_SESSIONS + 1)
+  if (sessions.length > MAX_CONVERSION_SESSIONS)
+    throw new Error('Too many sessions to convert')
+  const nextGeneration = accountGeneration(row) + 1
+  let remaining = MAX_CONVERSION_GRANTS
+  for (const session of sessions) {
+    const binding = await ctx.db
+      .query('passkeySessionBindings')
+      .withIndex('by_session', (q) => q.eq('sessionId', session._id))
+      .unique()
+    const permit = await ctx.db
+      .query('passkeySessionIssuances')
+      .withIndex('by_session', (q) => q.eq('sessionId', session._id))
+      .unique()
+    if (
+      (binding &&
+        (binding.parentId !== parentId ||
+          binding.userId !== row.userId ||
+          binding.expiresAt !== session.expirationTime)) ||
+      (permit && permit.bindingId !== binding?._id)
+    )
+      throw new Error('Inconsistent session binding')
+
+    if (preserved.has(session._id)) {
+      if (binding) {
+        await ctx.db.patch(binding._id, { generation: nextGeneration })
+      }
+      continue
+    }
+
+    const grants = await ctx.db
+      .query('authRefreshTokens')
+      .withIndex('sessionId', (q) => q.eq('sessionId', session._id))
+      .take(remaining + 1)
+    remaining -= grants.length
+    if (remaining < 0) throw new Error('Too many refresh grants to convert')
+    for (const grant of grants) await ctx.db.delete(grant._id)
+    if (permit) await ctx.db.delete(permit._id)
+    if (binding) await ctx.db.delete(binding._id)
+    await ctx.db.delete(session._id)
+  }
+  await ctx.db.patch(parentId, { convertedGeneration: nextGeneration })
+  return nextGeneration
 }

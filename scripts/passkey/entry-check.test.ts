@@ -150,8 +150,8 @@ function sdkDigest(
 }
 
 const key = { publicKey: KEY, validUntil: UNTIL, spendLimit: AMOUNT }
-/** The balance calls; an article's registration has its own test file. */
-type BalanceCall = Exclude<ExpectedCall['call'], 'register_article'>
+/** The balance calls; article registration and Design 1 rule calls have their own test files. */
+type BalanceCall = 'open_session' | 'deposit' | 'register_key' | 'revoke_key'
 const specs: Record<BalanceCall, BalanceCallSpec> = {
   open_session: {
     call: 'open_session',

@@ -14,6 +14,10 @@
  *   (I-31): `earned = netOf(paidOnChain)`, `pending = netOf(cumulative) −
  *   netOf(paidOnChain)` while the pair can settle, else 0.
  */
+import {
+  assertBackupKeyNotCut,
+  isBackupIntakeClosed,
+} from '../passkey/backupCut'
 import { tipPresentationCopies } from '../profileCopies'
 import { ConvexError } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
@@ -717,7 +721,11 @@ export async function checkTabTip(
       'This tab is closing and accepts no new tips.'
     )
   }
-  if (account.reconcileRequired || account.orderFence) {
+  if (
+    account.reconcileRequired ||
+    account.orderFence ||
+    (await isBackupIntakeClosed(ctx, user._id))
+  ) {
     tabError(
       'TAB_RECONCILE_PENDING',
       'The tab balance is being checked against Stellar. Tip from your wallet for now.'
@@ -747,6 +755,7 @@ export async function checkTabTip(
     tabError('TAB_KEY_UNKNOWN', 'This session key is not registered.')
   }
   if (key.revoked) tabError('TAB_KEY_REVOKED', 'This session key is revoked.')
+  await assertBackupKeyNotCut(ctx, user._id, args.keyId)
   const ledger = await currentLedgerEstimate(ctx, chain, args.now)
   if (ledger + ACCEPT_MARGIN_LEDGERS >= key.validUntilLedger) {
     tabError(

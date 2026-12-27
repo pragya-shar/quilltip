@@ -242,16 +242,25 @@ function birthKey(birth: Birth, verifier: string): string {
 function useWriterPasskey(
   closed: boolean | undefined
 ): TurnOnTipsWiring['account'] {
+  const mine = useSessionQuery(api.passkeys.myPasskey)
   const birth = useReadyBirth()
   const address = closed === false && birth ? birth.contractId : null
-  const credentialId = birth?.credentialId ?? null
-  const publicKey = birth?.publicKey ?? null
+  const active = mine?.signer ?? birth
+  const credentialId = active?.credentialId ?? null
+  const publicKey = active?.publicKey ?? null
+  const ruleId =
+    mine?.signer && 'ruleId' in mine.signer ? mine.signer.ruleId : undefined
   return useMemo(
     () =>
       address && credentialId && publicKey
-        ? { address, credentialId, publicKey }
+        ? {
+            address,
+            credentialId,
+            publicKey,
+            ...(ruleId !== undefined ? { ruleId } : {}),
+          }
         : null,
-    [address, credentialId, publicKey]
+    [address, credentialId, publicKey, ruleId]
   )
 }
 
