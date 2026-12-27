@@ -4755,8 +4755,10 @@ test('a second press while practice money is asked for sends nothing', async ({
   // The same button, busy, and focus stays on it.
   await expect(button).toHaveAttribute('aria-busy', 'true')
   await expect(button).toBeFocused()
-  await page.keyboard.press('Enter')
   await button.click({ force: true })
+  // Safari on a Mac takes the focus off a button that a mouse presses.
+  await button.focus()
+  await page.keyboard.press('Enter')
   expect(await refillAsks(page)).toEqual(['offer-1'])
   await page.evaluate(() =>
     (window as unknown as { answerRefill: () => void }).answerRefill()
