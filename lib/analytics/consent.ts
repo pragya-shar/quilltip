@@ -76,6 +76,30 @@ export function writeConsent(value: AnalyticsConsent): boolean {
   return saved
 }
 
+/**
+ * Calls `listener` whenever the choice may have changed: here, in another tab
+ * of this browser, or while this page was hidden or put aside (a sleeping page
+ * may miss the other tab's message). The listener reads the choice again.
+ */
+export function onConsentChange(listener: () => void): () => void {
+  const onStorage = ({ key }: StorageEvent) => {
+    if (key === null || key === CONSENT_KEY) listener()
+  }
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') listener()
+  }
+  window.addEventListener(CONSENT_EVENT, listener)
+  window.addEventListener('storage', onStorage)
+  window.addEventListener('pageshow', listener)
+  document.addEventListener('visibilitychange', onVisible)
+  return () => {
+    window.removeEventListener(CONSENT_EVENT, listener)
+    window.removeEventListener('storage', onStorage)
+    window.removeEventListener('pageshow', listener)
+    document.removeEventListener('visibilitychange', onVisible)
+  }
+}
+
 /** Random, per-browser id created only after consent. */
 export function analyticsId(): string | null {
   if (readConsent() !== 'granted') return null

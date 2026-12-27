@@ -1278,3 +1278,71 @@ test('YouView hides the Product analytics row when off and renders it above Send
   expect(feedbackIndex).toBe(rows.length - 1)
   expect(analyticsIndex).toBeLessThan(feedbackIndex)
 })
+
+const CONSENT = 'quilltip.analytics-consent'
+const ID = 'quilltip.analytics-id'
+
+/** What another tab of this browser does: its write, then the event here. */
+async function inAnotherTab(key: string, value: string) {
+  window.localStorage.setItem(key, value)
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }))
+  })
+  await settle()
+}
+
+test('a refusal in another tab takes the question away here', async () => {
+  await renderShellConsent()
+  expect(container!.textContent).toContain('Allow analytics?')
+  await inAnotherTab(CONSENT, 'denied')
+  expect(container!.textContent).toBe('')
+  expect(sent).toEqual([])
+})
+
+test('a withdrawal in another tab removes the line that says analytics is on', async () => {
+  await renderShellConsent()
+  await act(async () => button('Allow').click())
+  await settle()
+  expect(container!.textContent).toContain('Analytics is on for this browser')
+  const before = sent.length
+  await inAnotherTab(CONSENT, 'denied')
+  expect(container!.textContent).toBe('')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  expect(sent).toHaveLength(before)
+})
+
+test('a page that slept through a withdrawal reads the choice when it wakes, and keeps its line otherwise', async () => {
+  await renderShellConsent()
+  await act(async () => button('Allow').click())
+  await settle()
+  const wake = () =>
+    act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+  await wake()
+  expect(container!.textContent).toContain('Analytics is on for this browser')
+  window.localStorage.setItem(CONSENT, 'denied')
+  await wake()
+  expect(container!.textContent).toBe('')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+})
+
+test('the privacy page follows a choice made in another tab', async () => {
+  vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
+  window.localStorage.setItem(CONSENT, 'granted')
+  vi.resetModules()
+  const { AnalyticsChoice } =
+    await import('../../components/resources/AnalyticsChoice')
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () =>
+    root!.render(createElement(AnalyticsChoice, { enabled: true }))
+  )
+  const line = () => container!.querySelector('[role="status"]')?.textContent
+  expect(line()).toBe('Product analytics is on for this browser.')
+  await inAnotherTab(CONSENT, 'denied')
+  expect(line()).toBe('Product analytics is off for this browser.')
+  await inAnotherTab(CONSENT, 'granted')
+  expect(line()).toBe('Product analytics is on for this browser.')
+})

@@ -5,7 +5,7 @@ import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
-  CONSENT_EVENT,
+  onConsentChange,
   readConsent,
   writeConsent,
   type AnalyticsConsent as Consent,
@@ -33,9 +33,7 @@ export function AnalyticsConsent() {
   useEffect(() => {
     activateAnalytics()
     setConsent(readConsent())
-    const onChange = () => setConsent(readConsent())
-    window.addEventListener(CONSENT_EVENT, onChange)
-    return () => window.removeEventListener(CONSENT_EVENT, onChange)
+    return onConsentChange(() => setConsent(readConsent()))
   }, [])
 
   const safeRoutePath = safeAnalyticsPath(pathname)

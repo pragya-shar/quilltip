@@ -7,7 +7,7 @@ import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { TextLink } from '@/system/components/TextLink'
 import {
-  CONSENT_EVENT,
+  onConsentChange,
   readConsent,
   writeConsent,
   type AnalyticsConsent as Consent,
@@ -53,11 +53,18 @@ export function ShellAnalyticsConsent() {
 
   useEffect(() => {
     activateAnalytics()
-    setConsent(readConsent())
-    const onChange = () => setConsent(readConsent())
-    window.addEventListener(CONSENT_EVENT, onChange)
+    const onChange = () => {
+      const now = readConsent()
+      setConsent(now)
+      // The confirmation line goes when the choice changed elsewhere.
+      setJustChose((line) =>
+        (line === 'granted' || line === 'denied') && line !== now ? null : line
+      )
+    }
+    onChange()
+    const stop = onConsentChange(onChange)
     return () => {
-      window.removeEventListener(CONSENT_EVENT, onChange)
+      stop()
       // Mark page-load vitals disabled on unmount in case the visitor moves to
       // an excluded page outside this shell and later returns in the same load.
       disableVitalsForPageLoad()
