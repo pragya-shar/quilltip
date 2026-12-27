@@ -8781,7 +8781,7 @@ test.describe('review cases', () => {
     await page.goto(`/pocket?scenario=ready&words=${encodeURIComponent(words)}`)
     const row = page.locator('[data-role="writer"] > li').first()
     await expect(row).not.toContainText('The last words are here.')
-    await press(row.getByRole('button'))
+    await press(row.getByRole('button', { name: /open receipt$/ }))
     const receipt = page.getByRole('dialog', { name: 'Receipt' })
     const quote = receipt.locator('blockquote')
     await expect(quote).toHaveText(words)
@@ -8796,8 +8796,8 @@ test.describe('review cases', () => {
         ])
       ).toEqual([0, 0])
       for (const part of [
-        receipt.getByText('Your share', { exact: true }),
-        receipt.getByRole('button', { name: /^Thank/ }),
+        receipt.locator('dt', { hasText: /^Your share/ }),
+        receipt.getByRole('button', { name: /^Say thanks/ }),
       ]) {
         await part.scrollIntoViewIfNeeded()
         await expect(part).toBeInViewport({ ratio: 1 })
