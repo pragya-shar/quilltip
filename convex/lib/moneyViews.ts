@@ -354,6 +354,9 @@ export type MoneyMove = {
   txHash: string
 }
 
+/** The moves one table gave, and whether it holds rows older than those read. */
+type MovesRead = { moves: MoneyMove[]; cut: boolean }
+
 const GRANT_EVENTS: ReadonlySet<string> = new Set([
   'session_granted',
   'gift_granted',
@@ -361,7 +364,7 @@ const GRANT_EVENTS: ReadonlySet<string> = new Set([
 
 /** The practice money this person was given in the current chain epoch: a
  * grant whose own event was applied, whatever its row says of the send. */
-async function practiceMoves(ctx: QueryCtx, me: Caller): Promise<MoneyMove[]> {
+async function practiceMoves(ctx: QueryCtx, me: Caller): Promise<MovesRead> {
   const grants = await ctx.db
     .query('practiceGrants')
     .withIndex('by_user', (q) => q.eq('userId', me.userId))
@@ -393,7 +396,7 @@ async function practiceMoves(ctx: QueryCtx, me: Caller): Promise<MoneyMove[]> {
       txHash,
     })
   }
-  return moves
+  return { moves, cut: grants.length > MONEY_MOVES_LIMIT }
 }
 
 /** The person's withdrawals of earnings in `token` (a token contract), in
@@ -402,7 +405,7 @@ async function earningsMoves(
   ctx: QueryCtx,
   me: Caller,
   token: string
-): Promise<MoneyMove[]> {
+): Promise<MovesRead> {
   const claims = await ctx.db
     .query('tabClaims')
     .withIndex('by_user_token', (q) =>
@@ -429,7 +432,7 @@ async function earningsMoves(
       txHash: claim.txHash,
     })
   }
-  return moves
+  return { moves, cut: claims.length > MONEY_MOVES_LIMIT }
 }
 
 /**
@@ -443,11 +446,13 @@ export async function moneyMovesOf(
   me: Caller,
   collected: string[]
 ): Promise<{ newest: MoneyMove[]; more: boolean }> {
-  const lists = [await practiceMoves(ctx, me)]
-  for (const token of collected) lists.push(await earningsMoves(ctx, me, token))
-  const all = lists.flat().sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+  const reads = [await practiceMoves(ctx, me)]
+  for (const token of collected) reads.push(await earningsMoves(ctx, me, token))
+  const all = reads
+    .flatMap(({ moves }) => moves)
+    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
   return {
     newest: all.slice(0, MONEY_MOVES_LIMIT),
-    more: all.length > MONEY_MOVES_LIMIT,
+    more: all.length > MONEY_MOVES_LIMIT || reads.some(({ cut }) => cut),
   }
 }

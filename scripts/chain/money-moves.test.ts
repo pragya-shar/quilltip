@@ -210,4 +210,17 @@ describe('money in and out besides tips', () => {
     expect(newest[0]!.baseUnits).toBe(`${MONEY_MOVES_LIMIT + 1}`)
     expect(newest.at(-1)!.baseUnits).toBe('2')
   })
+
+  it('says so too when sends that never landed fill what is read', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await practice(t, s, 1, { first: true })
+    for (let n = 2; n <= MONEY_MOVES_LIMIT + 1; n++)
+      await practice(t, s, n, { landed: false })
+    const last = MONEY_MOVES_LIMIT + 2
+    await practice(t, s, last)
+    const { newest, more } = await movesOf(t, s.readerId)
+    expect(newest.map((move) => move.txHash)).toEqual([tx(last)])
+    expect(more).toBe(true)
+  })
 })
