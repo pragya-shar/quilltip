@@ -1,4 +1,3 @@
-import { FUNDING_CHECK } from './lib/sponsor/fundingQueue'
 import { cronJobs } from 'convex/server'
 import { internal } from './_generated/api'
 import { SETTLE_CRON_MINUTES } from './lib/chain/settleSchedule'
@@ -6,7 +5,18 @@ import { SWEEP_RUNS_PER_DAY } from './shares'
 import { TAB_UNACCEPTED_SWEEP } from './lib/chain/tabLedger'
 import { TAB_STATE_WATCH_MINUTES } from './chain/tabStateWatch'
 
+// On a quiet backend a run that finds nothing still costs its function calls,
+// and the free plan bounds those. scripts/chain/idle-hour.test.ts runs these
+// schedules for one quiet hour and fails when it costs more than it should.
 const crons = cronJobs()
+
+/** How often a job runs without being asked by the look. */
+const LOOKED_JOB_MINUTES = 30
+
+// One look a minute at whether any of the jobs marked "(looked)" below has work.
+// It starts those that do (convex/idleLook.ts). Their own schedules are slow:
+// they find what the look cannot see, and stand in for it if it fails.
+crons.interval('start due jobs', { minutes: 1 }, internal.idleLook.look, {})
 
 // Remove wallet-link challenges a day after they expire.
 crons.interval(
@@ -65,28 +75,29 @@ crons.interval(
   internal.xlmPrice.refreshXlmPriceCache
 )
 
-// The migration checkpoints each bounded batch and becomes a no-op once complete.
+// The migration checkpoints each bounded batch, starts the next one itself and
+// becomes a no-op once complete.
 crons.interval(
   'backfill reading room search',
-  { minutes: 5 },
+  { hours: 24 },
   internal.readingRoomIndex.backfill
 )
 
-// Payments v2: resolve submissions whose verification window has passed
-// (rule (a) through RPC, rule (b) from indexed events, then the expiry rule).
-// Does nothing while no v2 submission is open.
+// (looked) Payments v2: resolve submissions whose verification window has
+// passed (rule (a) through RPC, rule (b) from indexed events, then the expiry
+// rule).
 crons.interval(
   'recheck pending chain submissions',
-  { minutes: 2 },
+  { minutes: LOOKED_JOB_MINUTES },
   internal.chain.submissions.recheckPending
 )
 
-// Tip from wallet: one sweep a minute for every open wallet tip. It finds
-// paid ones by client_ref, ends unsent ones once the network's ledgers pass
-// their maxTime, and deletes them; it backs off while RPC fails.
+// (looked) Tip from wallet: one sweep a minute while any wallet tip is open.
+// It finds paid ones by client_ref, ends unsent ones once the network's
+// ledgers pass their maxTime, and deletes them; it backs off while RPC fails.
 crons.interval(
   'sweep wallet tips',
-  { minutes: 1 },
+  { minutes: LOOKED_JOB_MINUTES },
   internal.walletTipSweep.run,
   {}
 )
@@ -126,12 +137,12 @@ crons.interval(
   {}
 )
 
-// Payments v2: mint the collectible of an article whose settled tips reach the
-// threshold (section 6.3), on testnet. Does nothing unless
+// (looked) Payments v2: mint the collectible of an article whose settled tips
+// reach the threshold (section 6.3), on testnet. Does nothing unless
 // NFT_AUTO_MINT_ENABLED=true and the contract IDs are set.
 crons.interval(
   'mint eligible collectibles',
-  { minutes: 1 },
+  { minutes: LOOKED_JOB_MINUTES },
   internal.nftAutoMint.run,
   {}
 )
@@ -156,21 +167,23 @@ crons.interval(
   { ...TAB_UNACCEPTED_SWEEP }
 )
 
-// Payments v2: credit CONFIRMED and MISMATCH direct and batch tips to
+// (looked) Payments v2: credit CONFIRMED and MISMATCH direct and batch tips to
 // authorEarnings (section 6.2). Each row is credited once.
 crons.interval(
   'sync v2 tip earnings',
-  { minutes: 1 },
+  { minutes: LOOKED_JOB_MINUTES },
   internal.tipEarnings.syncV2TipEarnings
 )
 
 // Rebuild earnings rows' lifetime totals from their history (#552). Each run
-// advances the rows that waited longest by bounded steps; it does nothing once
-// every row is rebuilt.
+// advances the rows that waited longest by bounded steps and, while rows are
+// left, asks for the next run a minute later; it does nothing once every row is
+// rebuilt. A new row starts with its totals.
 crons.interval(
   'rebuild lifetime earnings totals',
-  { minutes: 1 },
-  internal.earningsTotalsBackfill.run
+  { hours: 1 },
+  internal.earningsTotalsBackfill.run,
+  {}
 )
 
 // Re-check passage share quotes whose article changed without its reconcile
@@ -184,20 +197,21 @@ crons.interval(
   {}
 )
 
-// Fee sponsor: close requests from the network's answer (convex/sponsor.ts
-// reconcile). It runs while the sponsor is off too, so no request stays open.
+// (looked) Fee sponsor: close requests from the network's answer
+// (convex/sponsor.ts reconcile). It runs while the sponsor is off too, so no
+// request stays open.
 crons.interval(
   'reconcile sponsored calls',
-  { minutes: 2 },
+  { minutes: LOOKED_JOB_MINUTES },
   internal.sponsor.reconcile,
   {}
 )
 
-// The initial check is scheduled at dispatch. Recover interrupted checks
-// and late answers even when the sponsor stops accepting new adds.
+// (looked) The initial check is scheduled at dispatch. Recover interrupted
+// checks and late answers even when the sponsor stops accepting new adds.
 crons.interval(
   'recover checked adds',
-  { minutes: FUNDING_CHECK.sweepMinutes },
+  { minutes: LOOKED_JOB_MINUTES },
   internal.sponsorStore.sweepFunding,
   {}
 )
@@ -222,11 +236,12 @@ crons.interval(
   {}
 )
 
-// Practice money: close grants from the network's answer (convex/practice.ts
-// reconcile). It runs while grants are off too, so no grant stays open.
+// (looked) Practice money: close grants from the network's answer
+// (convex/practice.ts reconcile). It runs while grants are off too, so no
+// grant stays open.
 crons.interval(
   'reconcile practice grants',
-  { minutes: 2 },
+  { minutes: LOOKED_JOB_MINUTES },
   internal.practice.reconcile,
   {}
 )

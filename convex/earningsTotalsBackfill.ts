@@ -35,8 +35,9 @@ import type { TipRow } from './lib/tipReads'
 // (#552, convex/lib/lifetimeEarnings.ts). It writes only `authorEarnings`.
 //
 // Operator switch: `EARNINGS_TOTALS_REBUILD_ENABLED=true`. The cron runs every
-// minute; while the switch is off a run reads nothing and writes nothing, and
-// a row in progress keeps its saved position until it is on again.
+// hour, and a run that leaves rows behind asks for the next one a minute later;
+// while the switch is off a run reads nothing and writes nothing, and a row in
+// progress keeps its saved position until it is on again.
 //
 // A row without `lifetimeTotalsAt` is rebuilt in steps. Each step is one
 // mutation that reads one page and stores its progress on the row
@@ -66,6 +67,10 @@ import type { TipRow } from './lib/tipReads'
 const PAGE_SIZE = 200
 const ROWS_PER_RUN = 20
 const STEPS_PER_ROW = 10
+/** The next run after one that left rows behind. */
+const NEXT_RUN_MS = 60_000
+/** Runs that follow one of the cron: they end before its next, an hour on. */
+const MAX_FOLLOW_UPS = 58
 const RESET_PAGE_SIZE = 100
 const PROGRESS_LIMIT = 10_000
 
@@ -307,14 +312,14 @@ export const retryFailed = internalMutation({
 })
 
 export const run = internalAction({
-  args: {},
+  args: { followUp: v.optional(v.number()) },
   returns: v.object({
     status: v.union(v.literal('disabled'), v.literal('ran')),
     rebuilt: v.number(),
     inProgress: v.number(),
     failed: v.number(),
   }),
-  handler: async (ctx) => {
+  handler: async (ctx, { followUp = 0 }) => {
     if (!rebuildEnabled()) {
       return {
         status: 'disabled' as const,
@@ -348,6 +353,14 @@ export const run = internalAction({
           error: error instanceof Error ? error.message : String(error),
         })
       }
+    }
+    const left = inProgress > 0 || ids.length === ROWS_PER_RUN
+    if (left && followUp < MAX_FOLLOW_UPS) {
+      await ctx.scheduler.runAfter(
+        NEXT_RUN_MS,
+        internal.earningsTotalsBackfill.run,
+        { followUp: followUp + 1 }
+      )
     }
     return { status: 'ran' as const, rebuilt, inProgress, failed }
   },

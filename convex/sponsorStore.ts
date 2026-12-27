@@ -832,23 +832,31 @@ export const fail = internalMutation({
  * past the request lifetime (nothing was signed for those, so nothing can
  * land).
  */
+export async function readOpenRows(
+  ctx: QueryCtx,
+  args: { now: number; olderThanMs: number }
+) {
+  const pending = await ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_status_updated', (q) =>
+      q.eq('status', 'pending').lt('updatedAt', args.now - args.olderThanMs)
+    )
+    .filter((q) => q.eq(q.field('fundingOpen'), undefined))
+    .take(50)
+  const abandoned = await ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_status_updated', (q) =>
+      q.eq('status', 'submitting').lt('updatedAt', args.now - REQUEST_TTL_MS)
+    )
+    .filter((q) => q.eq(q.field('fundingOpen'), undefined))
+    .take(50)
+  return { pending, abandoned }
+}
+
 export const openRows = internalQuery({
   args: { now: v.number(), olderThanMs: v.number() },
   handler: async (ctx, args) => {
-    const pending = await ctx.db
-      .query('sponsoredCalls')
-      .withIndex('by_status_updated', (q) =>
-        q.eq('status', 'pending').lt('updatedAt', args.now - args.olderThanMs)
-      )
-      .filter((q) => q.eq(q.field('fundingOpen'), undefined))
-      .take(50)
-    const abandoned = await ctx.db
-      .query('sponsoredCalls')
-      .withIndex('by_status_updated', (q) =>
-        q.eq('status', 'submitting').lt('updatedAt', args.now - REQUEST_TTL_MS)
-      )
-      .filter((q) => q.eq(q.field('fundingOpen'), undefined))
-      .take(50)
+    const { pending, abandoned } = await readOpenRows(ctx, args)
     return {
       pending: pending.map((r) => ({
         requestId: r.requestId,

@@ -432,8 +432,8 @@ Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and
 `tabs:voidResetEpoch` marks a closed epoch's unsettled receipts `VOID_RESET`
 after a testnet reset.
 
-**Automatic collectible.** The `mint eligible collectibles` cron runs
-`nftAutoMint:run` every minute. It mints an article's NFT on testnet when the
+**Automatic collectible.** `nftAutoMint:run` starts within a minute when it has
+work (`idleLook:look`), and every 30 minutes in any case. It mints an article's NFT on testnet when the
 article's direct tips plus its settled tab tips reach the NFT contract's
 threshold ([section 6.3](architecture/v2/06-app-integration.md#automatic-collectible)).
 Its Convex variables:
