@@ -13,6 +13,7 @@ import {
   pastTheEdge,
 } from './helpers/systemAudit'
 import { expectWholeLetters } from './helpers/letterTails'
+import { unreadableWords } from './helpers/wideFont'
 import { passkeysOffered } from './helpers/webAuthn'
 import { WRITER } from './fixtures/write/fake-stellar'
 import { useWideType } from './fixtures/write/wide-type'
@@ -2677,6 +2678,7 @@ test.describe('publishing', () => {
     context,
     page,
   }) => {
+    await page.clock.install()
     await signIn(context, 'u1')
     await readyDraft(page)
     await page.getByRole('button', { name: 'Publish' }).click()
@@ -2686,12 +2688,17 @@ test.describe('publishing', () => {
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(publish)
+    // The page's clock stands still between the presses but for 150 ms: a
+    // double tap, however long the browser takes to make the second one.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
     await page.mouse.click(at.x, at.y)
     await changed(
       page,
       `document.querySelector('dialog[open] .qt-write-live__title') !== null`
     )
+    await page.clock.runFor(150)
     await page.mouse.click(at.x, at.y)
+    await page.clock.resume()
     await page.waitForTimeout(600)
     expect(await presses(page)).toBe(1)
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
@@ -4239,6 +4246,31 @@ test.describe('turning tips on after publishing', () => {
       })
     ).toHaveCount(0)
   })
+
+  for (const wide of [false, true])
+    test(`in large text on a phone${wide ? ' and a wide font' : ''}, its long button says all its words and stays on the page`, async ({
+      context,
+      page,
+    }, info) => {
+      test.skip(!/-390$/.test(info.project.name), 'widths set here')
+      const sheet = await pausedAs(context, page)
+      const move = sheet.getByRole('button', {
+        name: 'Move tips to your wallet',
+      })
+      if (wide) await useWideType(page)
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%'
+      })
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        const at = `${width} px`
+        expect(await unreadableWords(move), at).toEqual([])
+        const box = (await move.boundingBox())!
+        expect(box.x, at).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width, at).toBeLessThanOrEqual(width)
+        await page.screenshot({ path: info.outputPath(`move-${width}.png`) })
+      }
+    })
 
   test('the move in two steps with a reload between them: the old wallet proposes, the new one accepts, and tips resume', async ({
     context,

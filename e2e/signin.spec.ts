@@ -3,6 +3,7 @@ import {
   auditControlContrast,
   auditTextContrast,
   horizontalOverflow,
+  pastTheEdge,
 } from './helpers/systemAudit'
 import {
   FONTS,
@@ -1310,6 +1311,106 @@ test.describe('resetting a password', () => {
     await expect(page.getByText(/That code didn’t work/)).toBeVisible()
     await expect.poll(async () => (await activeId(page)).name).toBe('code')
   })
+})
+
+// A button that fills its row takes a second row for its words. It never
+// ends them in an ellipsis: the whole words are then only in its name, which
+// a person who reads the page does not get.
+test.describe('large text cuts no button', () => {
+  test.beforeEach(async ({ page }, info) => {
+    test.skip(!/-390$/.test(info.project.name), 'widths set here')
+    await page.addInitScript(browserWithWebAuthn)
+  })
+
+  // The words that take a button's place for a press before the page is ready.
+  const held = 'One moment…'
+
+  for (const [font, wide] of FONTS) {
+    /** The words of these buttons read whole on a 320 and a 390 px phone. */
+    const readWhole = async (
+      page: Page,
+      root: Locator,
+      names: string[],
+      step: string
+    ) => {
+      if (wide) await setInAWideFont(page)
+      const buttons = root.locator('.qt-button[data-block]:visible')
+      await expect(buttons).toHaveText(names)
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '200%'
+        })
+        await page.screenshot({
+          path: test.info().outputPath(`${step}-${width}.png`),
+          fullPage: true,
+        })
+        const at = `${step}, ${width} px`
+        for (const button of await buttons.all()) {
+          expect(await unreadableWords(button), at).toEqual([])
+          // WebKit gives the place of the words before an ellipsis only.
+          const hidden = await button
+            .locator('.qt-button__label')
+            .evaluate((label) => label.scrollWidth - label.clientWidth)
+          expect(hidden, at).toBeLessThanOrEqual(1)
+          const box = (await button.boundingBox())!
+          expect(box.x, at).toBeGreaterThanOrEqual(0)
+          expect(box.x + box.width, at).toBeLessThanOrEqual(width)
+        }
+        // Under a sheet lies the fixture's article, with sizes of its own.
+        if (step !== 'sheet') expect(await pastTheEdge(page), at).toEqual([])
+      }
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = ''
+      })
+    }
+
+    test(`on the page, in ${font}`, async ({ page }) => {
+      const form = page.locator('.qt-signin')
+      await page.goto('/signin?first-paint=open&passkey-registration=open')
+      await expect(
+        page.getByRole('button', { name: 'Sign in with a passkey' })
+      ).toHaveAttribute('data-variant', 'primary')
+      await readWhole(
+        page,
+        form,
+        ['Sign in with a passkey', `Sign in${held}`, 'Create an account'],
+        'sign-in'
+      )
+      await press(page.getByRole('button', { name: 'Create an account' }))
+      await readWhole(
+        page,
+        form,
+        [`Create account${held}`, 'I have an account'],
+        'create'
+      )
+    })
+
+    test(`while a password is reset, in ${font}`, async ({ page }) => {
+      const form = page.locator('.qt-signin')
+      await page.goto('/signin/reset')
+      await readWhole(page, form, ['Send a code'], 'ask')
+      await page.getByLabel('Email', { exact: true }).fill(EMAIL)
+      await press(page.getByRole('button', { name: 'Send a code' }))
+      await readWhole(page, form, ['Enter your code'], 'sent')
+      await press(page.getByRole('button', { name: 'Enter your code' }))
+      await readWhole(page, form, ['Change password'], 'code')
+      await page.getByLabel('Code from the email').fill('12345678')
+      await page.getByLabel('New password').fill('Brand1newpass')
+      await press(page.getByRole('button', { name: 'Change password' }))
+      await readWhole(page, form, ['Sign in'], 'done')
+    })
+
+    test(`in the sheet over an article, in ${font}`, async ({ page }) => {
+      const dialog = await openFromTip(page)
+      await readWhole(
+        page,
+        dialog,
+        [`Sign in${held}`, 'Create an account', 'Sign in with a passkey'],
+        'sheet'
+      )
+    })
+  }
 })
 
 test.describe('fit and contrast', () => {
