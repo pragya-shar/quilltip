@@ -9,8 +9,8 @@ export const routes: PerfRoutes = {
     {
       route: '/library',
       access: 'public',
-      budgetKb: 180.9,
-      account: { baseKb: 179.9, measuredAt: 'a12d2220' },
+      budgetKb: 179.2,
+      account: { baseKb: 178.2, measuredAt: '62ff8e4a' },
     },
   ],
   // Its first response with no script: e2e/reading-no-script.spec.ts.
