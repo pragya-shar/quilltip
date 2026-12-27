@@ -19,6 +19,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import type { CycleResult } from '../../convex/lib/chain/settler'
 import { OTHER_CONTRACT } from './fixtures'
 import { READER, withTabEnv } from './tab-kit'
 import {
@@ -42,6 +43,12 @@ const baseline: { commit: string; traces: Record<string, Outline> } = capture
   : JSON.parse(readFileSync(FILE, 'utf8'))
 const all = scenarios()
 
+/** Whether a run says it paid a pair, of its own contract or of another. */
+function paidAnyone(value: unknown): boolean {
+  const { settled, extras = [] } = (value ?? {}) as Partial<CycleResult>
+  return [settled, ...extras.map((of) => of.settled)].some((n) => n && n > 0)
+}
+
 async function trace(name: string): Promise<Outline> {
   const whole = await all[name]!()
   // A run stores the end of a hold on the row of a signed transaction of
@@ -49,6 +56,11 @@ async function trace(name: string): Promise<Outline> {
   // commit the traces are from has no such field.
   expect(JSON.stringify(whole).includes('holdEndedAt')).toBe(
     !capture && OUTLIVED.includes(name)
+  )
+  // A run that paid asks the index to read, once, and no other run does. The
+  // code the traces are from asks nobody.
+  expect(whole.asks).toEqual(
+    whole.runs.map((of) => (!capture && paidAnyone(of.result.value) ? 1 : 0))
   )
   if (full) {
     mkdirSync(full, { recursive: true })

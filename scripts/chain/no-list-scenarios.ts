@@ -15,6 +15,7 @@
  */
 import { createHash } from 'node:crypto'
 import { convexTest } from 'convex-test'
+import { getFunctionName } from 'convex/server'
 import { vi } from 'vitest'
 import { Buffer } from 'buffer'
 import {
@@ -38,6 +39,7 @@ import {
   PARK_RETURNS_PER_RUN,
 } from '../../convex/lib/chain/settler'
 import { SELECTION_SCAN } from '../../convex/lib/chain/settlementStore'
+import { settleDue } from '../../convex/tabSettler'
 import { SNAPSHOT_CORE, rpcEventId } from './coreEvents'
 import { AUTHOR, OTHER_CONTRACT } from './fixtures'
 import {
@@ -78,7 +80,12 @@ export type RunTrace = {
   /** By table and id: the new row, `removed`, or the fields that changed. */
   rows: Record<string, Record<string, Row | 'removed'>>
 }
-export type Trace = { start: unknown; runs: RunTrace[] }
+export type Trace = {
+  start: unknown
+  runs: RunTrace[]
+  /** How often each run asked the index to read (`settle`). */
+  asks: number[]
+}
 
 // ---------------------------------------------------------------------------
 // Values as they are written down
@@ -109,7 +116,7 @@ export function plain(value: unknown): unknown {
  * A trace as it is committed: each run in outline, to read, and a digest of
  * everything in it, to compare.
  */
-export function outline({ start, runs }: Trace) {
+export function outline({ start, runs }: Omit<Trace, 'asks'>) {
   return {
     start: digest(JSON.stringify(start)),
     runs: runs.map((of) => ({
@@ -511,6 +518,8 @@ type World = {
   job(work: () => Promise<unknown>): Promise<void>
   /** Lets the clock run on with no job. */
   later(ms: number): void
+  /** Counts an ask to the index in the present job. */
+  asked(): void
 }
 
 async function traced(
@@ -543,6 +552,7 @@ async function traced(
   net.fault = fault
   const digests = countDigests()
   const runs: RunTrace[] = []
+  const asks: number[] = []
   let before = await store(t)
   const start = Object.fromEntries(
     Object.entries(before).map(([table, rows]) => [
@@ -557,8 +567,12 @@ async function traced(
       vi.setSystemTime(Date.now() + ms)
       net.ledger += Math.floor(ms / 5_000)
     },
+    asked: () => {
+      asks[asks.length - 1]!++
+    },
     async job(work) {
       before = await store(t)
+      asks.push(0)
       net.rpc = []
       logs.length = 0
       let done = false
@@ -586,7 +600,7 @@ async function traced(
       })
     },
   })
-  return { start, runs }
+  return { start, runs, asks }
 }
 
 function parsed(line: unknown): unknown {
@@ -664,10 +678,25 @@ const copies = (
       await db.insert('tabVouchers', { ...row, ...over, keyId: i })
   })
 
+/**
+ * The settler's action as it is deployed, but for one call. After a run that
+ * paid, it asks the index to read, which the commit the traces are from did
+ * not. That ask is counted and goes no further, so all the rest compares.
+ */
 const settle =
-  ({ t }: World, args: { requested?: boolean } = {}) =>
+  ({ t, asked }: World, args: { requested?: boolean } = {}) =>
   () =>
-    t.action(internal.tabSettler.settleDue, args)
+    t.action((ctx) => {
+      const { _handler } = settleDue as unknown as {
+        _handler: (ctx: unknown, args: object) => Promise<unknown>
+      }
+      const runAfter: typeof ctx.scheduler.runAfter = async (ms, ref, ...of) =>
+        getFunctionName(ref) === 'chain/indexer:pollEvents'
+          ? (asked() as never)
+          : ctx.scheduler.runAfter(ms, ref, ...of)
+      const scheduler = { ...ctx.scheduler, runAfter }
+      return _handler({ ...ctx, scheduler }, args)
+    })
 
 /** A settler run now, and the two runs after it. */
 async function threeRuns(world: World) {
