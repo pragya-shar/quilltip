@@ -1,4 +1,10 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from '@playwright/test'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { networkQuiet } from './helpers/networkQuiet'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
@@ -8,13 +14,17 @@ import { FONTS, setInAWideFont } from './helpers/wideFont'
 // READ_FIXTURE_WALLET_TIP=1). A first tip for another article ended unsent
 // while no article bar was shown; this bar says it.
 
+/** The name the fixture's server counts under: each attempt its own, since a
+ * retry has the id of the test it repeats. */
+const runOf = ({ testId, retry }: TestInfo) => `${testId}-${retry}`
+
 const SENTENCE =
   'Your account is ready. Your first tip of $10.25 to Aleksandra Wiśniewska-Kowalczyk for “Notes from the Northwind harbour” was not sent.'
 
 test('the longest end sentence wraps in the bar: every word shown, nothing cut or pushed off screen', async ({
   page,
 }, info) => {
-  await page.goto(`${ARTICLE_PATH}?run=${info.testId}&firstTipEnd=elsewhere`)
+  await page.goto(`${ARTICLE_PATH}?run=${runOf(info)}&firstTipEnd=elsewhere`)
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
@@ -79,7 +89,7 @@ test('a late first tip stays blocked until confirmation arrives', async ({
       },
     })
   })
-  await page.goto(`${ARTICLE_PATH}?run=${info.testId}`)
+  await page.goto(`${ARTICLE_PATH}?run=${runOf(info)}`)
   await expect(bar(page)).toContainText('Your first tip is still on its way.')
   await page.clock.fastForward(66_000)
   await expect(bar(page)).toContainText(
@@ -104,7 +114,7 @@ test('a second tab follows the held request after its owner closes', async ({
   page,
   context,
 }, info) => {
-  await page.goto(`${ARTICLE_PATH}?run=${info.testId}-owner`)
+  await page.goto(`${ARTICLE_PATH}?run=${runOf(info)}-owner`)
   await page.evaluate(async (articleId) => {
     await new Promise<void>((ready) => {
       void navigator.locks.request('quilltip:first-tip', async () => {
@@ -137,7 +147,7 @@ test('a second tab follows the held request after its owner closes', async ({
       json: { status: 'success', value: { status: 'accepted' } },
     })
   })
-  await other.goto(`${ARTICLE_PATH}?run=${info.testId}-observer`)
+  await other.goto(`${ARTICLE_PATH}?run=${runOf(info)}-observer`)
   await expect(
     other.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
@@ -374,7 +384,7 @@ async function cold(
 test('a signed-out press on a line asks for the passkey inside the tap, and ends in its receipt', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   // What the press agrees to is read before it.
   await expect(tip(page)).toHaveAccessibleDescription(
     'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
@@ -413,7 +423,7 @@ test('a signed-out press on a line asks for the passkey inside the tap, and ends
 test("a first tip whose own row is read before the gift's reply is sent once, and is never called an earlier tip", async ({
   page,
 }, info) => {
-  await cold(page, info.testId, '&recent=own&giftRow=first')
+  await cold(page, runOf(info), '&recent=own&giftRow=first')
   // Every word the bar says from the press to the receipt.
   await page.evaluate(() => {
     const said = new Set<string>()
@@ -432,7 +442,23 @@ test("a first tip whose own row is read before the gift's reply is sent once, an
     'Sent $1 to Tomás Reyes',
     { timeout: 15_000 }
   )
-  const { requests, accepted } = await sent(page, info.testId)
+  // The bar is let go under its receipt while the read still lists the tip as
+  // open, and the same line is chosen again: this page's own tip holds
+  // nothing, and is no earlier one.
+  const button = bar(page).locator('.qt-read__control button')
+  await expect(button).toHaveText('Tip Tomás $1')
+  await expect(button).toBeHidden()
+  await tapPesos(page)
+  await expect(button).toHaveAccessibleName('Tip this line $1')
+  await expect(button).toBeEnabled()
+  // Nor when the read has caught up.
+  await page.evaluate(() =>
+    (window as unknown as { recent: { end: (as: string) => void } }).recent.end(
+      'accepted'
+    )
+  )
+  await expect(button).toHaveAccessibleName('Tip this line $1')
+  const { requests, accepted } = await sent(page, runOf(info))
   expect(requests).toBe(1)
   expect(accepted).toMatchObject([{ cents: 100 }])
   const said = await page.evaluate(() =>
@@ -458,7 +484,7 @@ test('a signed-out press with no line chosen asks for the passkey on that tap, a
   page,
 }, info) => {
   // As far as a phone's network may be from the server.
-  await signedOut(page, info.testId, '&prepareMs=600')
+  await signedOut(page, runOf(info), '&prepareMs=600')
   // Reading the page costs the server nothing.
   await page.waitForTimeout(800)
   expect(await asks(page)).toEqual({ prepared: 0, active: [] })
@@ -485,7 +511,7 @@ test('a signed-out press with no line chosen asks for the passkey on that tap, a
     'Sent $1 to Tomás Reyes',
     { timeout: 15_000 }
   )
-  const { accepted } = await sent(page, info.testId)
+  const { accepted } = await sent(page, runOf(info))
   expect(accepted).toMatchObject([{ cents: 100 }])
   expect(JSON.stringify(accepted)).not.toContain(PESOS)
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -494,7 +520,7 @@ test('a signed-out press with no line chosen asks for the passkey on that tap, a
 test('a press with no line whose challenge is late: the sheet takes it over', async ({
   page,
 }, info) => {
-  await signedOut(page, info.testId, '&prepareMs=6000')
+  await signedOut(page, runOf(info), '&prepareMs=6000')
   await tip(page).tap()
   await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
   const sheet = page.getByRole('dialog')
@@ -509,7 +535,7 @@ test('a press with no line whose challenge is late: the sheet takes it over', as
 test('signed out, the bar is one line, one button at $1 and what a press agrees to', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   // One price: no amounts to choose before a first tip.
   await expect(bar(page).getByRole('radio')).toHaveCount(0)
   await expect(
@@ -549,7 +575,7 @@ test('signed out, the bar is one line, one button at $1 and what a press agrees 
 test('signed out, the bar rests as one row until the reader reaches for it', async ({
   page,
 }, info) => {
-  await signedOut(page, info.testId, '', { resting: true })
+  await signedOut(page, runOf(info), '', { resting: true })
   // One row: how a line is tipped, and the way to the article's own tip.
   await expect(rest(page)).toHaveText(/Tap a sentence to tip Tomás\./)
   await expect(tip(page)).toBeHidden()
@@ -598,7 +624,7 @@ test('signed out, the bar rests as one row until the reader reaches for it', asy
 test('"Use a wallet" opens the wallet sheet, and no passkey is asked for', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   await bar(page).locator('[data-wallet-tip-action]').tap()
   await expect(page.locator('[data-wallet-tip]')).toBeVisible()
   expect((await passkey(page)).asked).toBe(0)
@@ -607,7 +633,7 @@ test('"Use a wallet" opens the wallet sheet, and no passkey is asked for', async
 test('"Sent $1" stands on the button before the receipt rises over the bar', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   // What each frame shows, from the press on.
   await page.evaluate(() => {
     const seen: string[] = []
@@ -658,7 +684,7 @@ test('with less motion asked for, the receipt comes at once', async ({
   page,
 }, info) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   await tip(page).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   await answer(page, 'make')
@@ -675,7 +701,7 @@ for (const colorScheme of ['light', 'dark'] as const)
     page,
   }, info) => {
     await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
-    await cold(page, info.testId)
+    await cold(page, runOf(info))
     await tip(page).tap()
     await expect(ink(page)).toHaveCount(1)
     await page.waitForTimeout(600)
@@ -717,7 +743,7 @@ for (const colorScheme of ['light', 'dark'] as const)
 test('a passkey the reader closes sends nothing, says so in the bar, and the same button asks again', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   await tip(page).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   await answer(page, 'cancelled')
@@ -746,7 +772,7 @@ test('a passkey the reader closes sends nothing, says so in the bar, and the sam
 test('a passkey the browser refuses at once: the next press is seen, then the same words answer it', async ({
   page,
 }, info) => {
-  await cold(page, info.testId, '&refuseFrom=1')
+  await cold(page, runOf(info), '&refuseFrom=1')
   await tip(page).tap()
   await expect(who(page)).toHaveText(NOT_MADE)
   // What the bar says, frame by frame, from here.
@@ -768,14 +794,14 @@ test('a passkey the browser refuses at once: the next press is seen, then the sa
     .toEqual([NOT_MADE, LINE, NOT_MADE])
   await expect(tip(page)).not.toHaveAttribute('aria-busy')
   expect((await passkey(page)).asked).toBe(2)
-  expect(await sent(page, info.testId)).toEqual({ requests: 0, accepted: [] })
+  expect(await sent(page, runOf(info))).toEqual({ requests: 0, accepted: [] })
 })
 
 test('a passkey sheet left alone for five minutes, then a press twelve minutes later: that tap asks again', async ({
   page,
 }, info) => {
   await page.clock.install()
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   await tip(page).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   // Ours comes under the system's, then both go.
@@ -800,7 +826,7 @@ test('a passkey sheet left alone for five minutes, then a press twelve minutes l
 test('a press right after a closed passkey waits for the next challenge, then asks again on that tap', async ({
   page,
 }, info) => {
-  await cold(page, info.testId, '&nextMs=1200')
+  await cold(page, runOf(info), '&nextMs=1200')
   await tip(page).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   await answer(page, 'cancelled')
@@ -816,7 +842,7 @@ test('a press right after a closed passkey waits for the next challenge, then as
     'Sent $1 to Tomás Reyes',
     { timeout: 15_000 }
   )
-  expect(await sent(page, info.testId)).toMatchObject({
+  expect(await sent(page, runOf(info))).toMatchObject({
     accepted: [{ cents: 100, target: { passage: { text: PESOS } } }],
   })
 })
@@ -824,7 +850,7 @@ test('a press right after a closed passkey waits for the next challenge, then as
 test('a line pressed before its challenge is here: the same tap asks for the passkey', async ({
   page,
 }, info) => {
-  await cold(page, info.testId, '&prepareMs=1500')
+  await cold(page, runOf(info), '&prepareMs=1500')
   await tip(page).tap()
   await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
   await expect.poll(() => asks(page)).toEqual({ prepared: 1, active: [true] })
@@ -843,7 +869,7 @@ const tapTwice = async (page: Page) => {
 test('a double tap is one press: no sheet comes over the passkey', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   await tapTwice(page)
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   // Long enough for a sheet to open, if the second tap had asked for one.
@@ -860,7 +886,7 @@ const PAST_THE_WAIT = 4_600
 test('a press that waits for its challenge says so, with its way out, in the bar', async ({
   page,
 }, info) => {
-  await signedOut(page, info.testId, '&prepareMs=3000')
+  await signedOut(page, runOf(info), '&prepareMs=3000')
   const height = (await bar(page).boundingBox())!.height
   await tip(page).tap()
   await expect(who(page)).toHaveText(WAITING)
@@ -889,7 +915,7 @@ for (const [how, stop] of [
   test(`${how} while the press waits ends the wait: nothing asked, nothing sent`, async ({
     page,
   }, info) => {
-    await signedOut(page, info.testId, '&prepareMs=2000')
+    await signedOut(page, runOf(info), '&prepareMs=2000')
     await tip(page).tap()
     await expect(who(page)).toHaveText(WAITING)
     await stop(page)
@@ -898,7 +924,7 @@ for (const [how, stop] of [
     await page.waitForTimeout(PAST_THE_WAIT)
     expect((await asks(page)).active).toEqual([])
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    expect(await sent(page, info.testId)).toMatchObject({ accepted: [] })
+    expect(await sent(page, runOf(info))).toMatchObject({ accepted: [] })
     // The same button asks again, on its own tap.
     await tip(page).tap()
     await expect.poll(() => asks(page)).toEqual({ prepared: 1, active: [true] })
@@ -907,7 +933,7 @@ for (const [how, stop] of [
 test('a double tap while the press waits is one press: it still waits, then asks on that tap', async ({
   page,
 }, info) => {
-  await signedOut(page, info.testId, '&prepareMs=1500')
+  await signedOut(page, runOf(info), '&prepareMs=1500')
   await tapTwice(page)
   await expect(who(page)).toHaveText(WAITING)
   await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
@@ -918,7 +944,7 @@ test('a double tap while the press waits is one press: it still waits, then asks
 test('the page changes while the press waits: its wait ends, with no passkey, sheet or words for it', async ({
   page,
 }, info) => {
-  await signedOut(page, info.testId, '&prepareMs=2000')
+  await signedOut(page, runOf(info), '&prepareMs=2000')
   await tip(page).tap()
   await expect(who(page)).toHaveText(WAITING)
   // The app's own navigation: the address changes, the bar stays.
@@ -934,7 +960,7 @@ test('the page changes while the press waits: its wait ends, with no passkey, sh
 test('a passkey nobody answers: the sheet comes with where to look and a way out', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   await tip(page).tap()
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   const sheet = page.getByRole('dialog')
@@ -947,14 +973,14 @@ test('a passkey nobody answers: the sheet comes with where to look and a way out
   await expect(who(page)).toHaveText(NOT_MADE)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
   await expect(tip(page)).not.toHaveAttribute('aria-busy')
-  expect(await sent(page, info.testId)).toEqual({ requests: 0, accepted: [] })
+  expect(await sent(page, runOf(info))).toEqual({ requests: 0, accepted: [] })
 })
 
 test('"Try again" after a press on something else sends the tip the sheet names', async ({
   page,
 }, info) => {
   // Its first challenge is late, so the press on the line opens the sheet.
-  await cold(page, info.testId, '&prepareMs=6000&laterMs=60')
+  await cold(page, runOf(info), '&prepareMs=6000&laterMs=60')
   await tip(page).tap()
   const sheet = page.getByRole('dialog')
   await expect(sheet).toContainText(PESOS, { timeout: 10_000 })
@@ -979,7 +1005,7 @@ test('"Try again" after a press on something else sends the tip the sheet names'
   await expect(sheet).toContainText(PESOS)
   await answer(page, 'make')
   await expect
-    .poll(async () => (await sent(page, info.testId)).accepted, {
+    .poll(async () => (await sent(page, runOf(info))).accepted, {
       timeout: 15_000,
     })
     .toMatchObject([{ cents: 100, target: { passage: { text: PESOS } } }])
@@ -989,7 +1015,7 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
   page,
 }, info) => {
   // Its challenge is late, so the press opens the sheet.
-  await signedOut(page, info.testId, '&prepareMs=6000')
+  await signedOut(page, runOf(info), '&prepareMs=6000')
   await tip(page).tap()
   const sheet = page.getByRole('dialog')
   await sheet.getByRole('button', { name: 'Create a passkey and tip $1' }).tap()
@@ -1011,7 +1037,7 @@ test('a line chosen while the article’s tip is under way: the bar says it was 
   const nothing = async () => {
     // Longer than a tip waits to be taken up.
     await page.waitForTimeout(2_000)
-    expect(await sent(page, info.testId)).toEqual({ requests: 0, accepted: [] })
+    expect(await sent(page, runOf(info))).toEqual({ requests: 0, accepted: [] })
     expect(
       await page.evaluate(() =>
         [localStorage, sessionStorage].flatMap((kept) =>
@@ -1180,7 +1206,7 @@ for (const [name, width, height, size, flow, fonts, style, after] of [
         [size, style] as const
       )
       if (wide) await wideFromTheStart(page)
-      await cold(page, info.testId, '', async (page) => {
+      await cold(page, runOf(info), '', async (page) => {
         if (wide) await setInAWideFont(page)
       })
       if (flow) await expect(bar(page)).toHaveAttribute('data-in-flow', '')
@@ -1353,7 +1379,7 @@ for (const [name, width, height, phrase, kept, style, wide] of [
           document.head.append(sheet)
         })
       }, style)
-    await signedOut(page, info.testId, '', { resting: true })
+    await signedOut(page, runOf(info), '', { resting: true })
     if (wide) await setInAWideFont(page)
     const top = () =>
       bar(page).evaluate((el) => Math.round(el.getBoundingClientRect().top))
@@ -1525,7 +1551,7 @@ for (const [width, height] of [
       }, info) => {
         await page.setViewportSize({ width, height })
         if (wide) await wideFromTheStart(page)
-        await signedOut(page, info.testId, '', { resting: true })
+        await signedOut(page, runOf(info), '', { resting: true })
         if (wide) await setInAWideFont(page)
         const rem = await page.evaluate(() =>
           parseFloat(getComputedStyle(document.documentElement).fontSize)
@@ -1638,7 +1664,7 @@ test('a short view, 320 by 256: every control reached by Tab in the capped bar i
   browserName,
 }, info) => {
   await page.setViewportSize({ width: 320, height: 256 })
-  await signedOut(page, info.testId, '', { resting: true })
+  await signedOut(page, runOf(info), '', { resting: true })
   await tapLine(page, LINES.pesos)
   await expect(who(page)).toHaveText(LINE)
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
@@ -1705,7 +1731,7 @@ for (const when of ['before the press', 'while the tip is sent'] as const)
           }
       }).observe(document, { childList: true, subtree: true })
     })
-    await cold(page, info.testId)
+    await cold(page, runOf(info))
     await heldStill(page)
     await expect(bar(page)).toHaveAttribute('data-capped')
     await expect(bar(page)).not.toHaveAttribute('data-in-flow')
@@ -1743,7 +1769,7 @@ for (const when of ['before the press', 'while the tip is sent'] as const)
     if (!late) await scrollBar()
     await expect.poll(() => wholeInView(tip(page))).toBe(true)
     // The answer to the tip waits until it is let go.
-    if (late) await page.request.get(`/api/hold?run=${info.testId}`)
+    if (late) await page.request.get(`/api/hold?run=${runOf(info)}`)
     // A tap where the button is drawn: a tap on the locator could scroll
     // the bar to it first.
     const button = (await tip(page).boundingBox())!
@@ -1755,14 +1781,14 @@ for (const when of ['before the press', 'while the tip is sent'] as const)
     await answer(page, 'make')
     if (late) {
       await expect
-        .poll(async () => (await sent(page, info.testId)).requests, {
+        .poll(async () => (await sent(page, runOf(info))).requests, {
           timeout: 15_000,
         })
         .toBe(1)
       await scrollBar()
     }
     const pageAt = await page.evaluate(() => Math.round(scrollY))
-    if (late) await page.request.get(`/api/release?run=${info.testId}`)
+    if (late) await page.request.get(`/api/release?run=${runOf(info)}`)
     const heading = receipt(page).getByRole('heading')
     await expect(heading).toHaveText('Sent $1 to Tomás Reyes', {
       timeout: 15_000,
@@ -1823,7 +1849,7 @@ for (const [width, height] of [
         document.documentElement.style.fontSize = '200%'
       })
     })
-    await cold(page, info.testId)
+    await cold(page, runOf(info))
     await heldStill(page)
     await expect(bar(page)).not.toHaveAttribute('data-capped')
     await expect(bar(page)).not.toHaveAttribute('data-in-flow')
@@ -1872,7 +1898,7 @@ test('a phone at 200% page zoom, 320 by 256: after a first tip, Tab and Shift+Ta
   browserName,
 }, info) => {
   await page.setViewportSize({ width: 320, height: 256 })
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   await heldStill(page)
   await expect(bar(page)).toHaveAttribute('data-capped')
   await expect(bar(page)).not.toHaveAttribute('data-in-flow')
@@ -2051,7 +2077,7 @@ for (const [width, height] of [
     browserName,
   }, info) => {
     await page.setViewportSize({ width, height })
-    const heading = await firstTipReceipt(page, info.testId)
+    const heading = await firstTipReceipt(page, runOf(info))
     const standing = await barPlace(page)
     info.annotations.push({
       type: 'receipt stands',
@@ -2120,7 +2146,7 @@ test('a phone at 200% page zoom, 201 by 357: a touch reader scrolls on past the 
   page,
 }, info) => {
   await page.setViewportSize({ width: 201, height: 357 })
-  await firstTipReceipt(page, info.testId)
+  await firstTipReceipt(page, runOf(info))
   const standing = await barPlace(page)
   expect({ capped: standing.capped !== null, inFlow: standing.inFlow }).toEqual(
     { capped: true, inFlow: false }
@@ -2151,7 +2177,7 @@ test("a phone at 200% page zoom, 201 by 357, turned on its side and back with th
   page,
 }, info) => {
   await page.setViewportSize({ width: 201, height: 357 })
-  const heading = await firstTipReceipt(page, info.testId)
+  const heading = await firstTipReceipt(page, runOf(info))
   const places = []
   for (const [width, height] of [
     [357, 201],
@@ -2192,7 +2218,7 @@ for (const motion of ['no-preference', 'reduce'] as const)
     // move and the focus may fall in one frame.
     await page.emulateMedia({ reducedMotion: motion })
     await page.setViewportSize({ width: 201, height: 357 })
-    await signedOut(page, info.testId, '', { resting: true })
+    await signedOut(page, runOf(info), '', { resting: true })
     await tapLine(page, LINES.pesos)
     // At once: before the line is brought above the bar, or in its frame.
     await bar(page).getByRole('button', { name: 'Keep this line' }).focus()
@@ -2213,7 +2239,7 @@ test('a phone at 200% page zoom, 201 by 357: focus in the bar during a scroll of
   page,
 }, info) => {
   await page.setViewportSize({ width: 201, height: 357 })
-  await signedOut(page, info.testId, '', { resting: true })
+  await signedOut(page, runOf(info), '', { resting: true })
   await tapLine(page, LINES.pesos)
   await heldStill(page)
   await expect(bar(page)).toHaveAttribute('data-capped')
@@ -2244,7 +2270,7 @@ test('a phone at 200% page zoom, 201 by 357: on the writer’s page the bar is p
 }, info) => {
   await page.setViewportSize({ width: 201, height: 357 })
   await page.goto(
-    `${ARTICLE_PATH}?run=${info.testId}&pay=signed-out&offer=high&cold=1&page=writer`
+    `${ARTICLE_PATH}?run=${runOf(info)}&pay=signed-out&offer=high&cold=1&page=writer`
   )
   await expect(
     page.getByRole('heading', { level: 1, name: 'Tomás Reyes' })
@@ -2280,7 +2306,7 @@ for (const [font, wide] of FONTS)
       })
     }, SIDEWAYS_INSETS)
     if (wide) await wideFromTheStart(page)
-    await signedOut(page, info.testId, '', { resting: true })
+    await signedOut(page, runOf(info), '', { resting: true })
     if (wide) await setInAWideFont(page)
     await expect(bar(page)).toHaveAttribute('data-in-flow', '')
     await expect(bar(page)).not.toHaveAttribute('data-capped')
@@ -2305,7 +2331,7 @@ test('at 200% text on a narrow phone the resting row keeps its link inside the b
       document.documentElement.style.fontSize = '200%'
     })
   })
-  await signedOut(page, info.testId, '', { resting: true })
+  await signedOut(page, runOf(info), '', { resting: true })
   await expect(bar(page)).not.toHaveAttribute('data-in-flow')
   const chip = rest(page).getByRole('link', { name: 'Tip the article' })
   await expect(chip).toBeInViewport({ ratio: 1 })
@@ -2334,7 +2360,7 @@ test('a view too short for the bar on a phone on its side: the bar is open in th
   page,
 }, info) => {
   await page.setViewportSize({ width: 667, height: 200 })
-  await signedOut(page, info.testId, '', { resting: true })
+  await signedOut(page, runOf(info), '', { resting: true })
   await expect(bar(page)).toHaveAttribute('data-in-flow', '')
   await expect(rest(page)).toBeHidden()
   await tapPesos(page)
@@ -2350,7 +2376,7 @@ test('a view too short for the bar on a phone on its side: the bar is open in th
 test('after a double tap and a closed passkey, the next tip is for what the bar names', async ({
   page,
 }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   await tapTwice(page)
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   // The reader looks at the passkey sheet: whatever the second tap asked for
@@ -2379,7 +2405,7 @@ test('after a double tap and a closed passkey, the next tip is for what the bar 
 })
 
 test('many lines chosen, one challenge asked for', async ({ page }, info) => {
-  await cold(page, info.testId)
+  await cold(page, runOf(info))
   const lines = page.locator('#read-body p')
   for (let n = 0; n < 4; n++) {
     await page.keyboard.press('Escape')
@@ -2413,7 +2439,7 @@ for (const [name, query] of [
   test(`a signed-out press when ${name}: the sheet answers it, and no passkey is asked for`, async ({
     page,
   }, info) => {
-    await cold(page, info.testId, query)
+    await cold(page, runOf(info), query)
     await tip(page).tap()
     // A challenge that may still come is waited for first.
     await expect(page.getByRole('dialog')).toBeVisible({ timeout: 10_000 })
@@ -2581,7 +2607,7 @@ const dayOf = (at: number) =>
 test('a saved first tip is on the bar at once on a later visit, and its sheet says when it ends', async ({
   page,
 }, info) => {
-  await openSaved(page, info.testId, { record: true })
+  await openSaved(page, runOf(info), { record: true })
   const ends = Date.now() + 6 * DAY
   await expect(savedButton(page)).toHaveText(
     `Saved, not sent Kept until ${dayOf(ends)}`,
@@ -2613,7 +2639,7 @@ test('a saved first tip is on the bar at once on a later visit, and its sheet sa
 test('a saved tip the page learns of later takes the bar, on any article, with the way to its own', async ({
   page,
 }, info) => {
-  await openSaved(page, info.testId)
+  await openSaved(page, runOf(info))
   await expect(savedButton(page)).toHaveCount(0)
   await hear(
     page,
@@ -2640,7 +2666,7 @@ test('a saved tip the page learns of later takes the bar, on any article, with t
 test('sent: said only on the server’s word, once, and the bar is the usual one', async ({
   page,
 }, info) => {
-  const calls = await openSaved(page, info.testId, { record: true })
+  const calls = await openSaved(page, runOf(info), { record: true })
   await expect(savedButton(page)).toBeVisible()
   await hear(page, saved())
   await expect(page.locator('body')).not.toContainText(/was sent/)
@@ -2667,7 +2693,7 @@ test('sent: said only on the server’s word, once, and the bar is the usual one
 test('ended without being sent: the bar says so and why, until another line is chosen', async ({
   page,
 }, info) => {
-  const calls = await openSaved(page, info.testId, { record: true })
+  const calls = await openSaved(page, runOf(info), { record: true })
   await expect(savedButton(page)).toBeVisible()
   await hear(page, saved({ state: 'ended', reason: 'expired' }))
   const said = bar(page).locator('.qt-read__peek-words')
@@ -2684,7 +2710,7 @@ test('ended without being sent: the bar says so and why, until another line is c
 test('dropping it: said on the server’s answer, and nothing was sent', async ({
   page,
 }, info) => {
-  const calls = await openSaved(page, info.testId, { record: true })
+  const calls = await openSaved(page, runOf(info), { record: true })
   await savedButton(page).click()
   await sheet(page).getByRole('button', { name: 'Drop this tip' }).click()
   await expect(toasts(page).getByText('Your tip was dropped.')).toBeVisible()
@@ -2700,7 +2726,7 @@ test('dropping it: said on the server’s answer, and nothing was sent', async (
 test('after a drop, while the server takes another first tip: the bar offers it signed in, and its press opens the start', async ({
   page,
 }, info) => {
-  await openSaved(page, info.testId, {
+  await openSaved(page, runOf(info), {
     record: true,
     more: '&firstTip=fixture&firstTipMode=save',
   })
@@ -2737,7 +2763,7 @@ test('a browser that keeps nothing: the saved tip is on the bar once the server 
       setItem.call(this, name, value)
     }
   }, RECORD)
-  await openSaved(page, info.testId)
+  await openSaved(page, runOf(info))
   await hear(page, saved({ here: false }))
   await expect(savedButton(page)).toContainText('Saved, not sent')
   expect(
@@ -2748,7 +2774,7 @@ test('a browser that keeps nothing: the saved tip is on the bar once the server 
 test('ended before this visit: the article’s bar says so, and no notice does too', async ({
   page,
 }, info) => {
-  const calls = await openSaved(page, info.testId)
+  const calls = await openSaved(page, runOf(info))
   await hear(page, saved({ state: 'ended', reason: 'expired' }))
   await expect(bar(page)).toContainText(
     'Your saved $1 tip to Tomás Reyes was not sent. Its 7 days ended before Quilltip could send it.'
@@ -2760,7 +2786,7 @@ test('ended before this visit: the article’s bar says so, and no notice does t
 test('dropped too late: Quilltip sent it first, and the page never says it was dropped', async ({
   page,
 }, info) => {
-  await openSaved(page, info.testId, { record: true, drop: 'sent' })
+  await openSaved(page, runOf(info), { record: true, drop: 'sent' })
   await savedButton(page).click()
   await sheet(page).getByRole('button', { name: 'Drop this tip' }).click()
   await hear(page, saved({ state: 'sent', sentAt: Date.now() }))
@@ -2781,7 +2807,7 @@ for (const [font, wide] of FONTS)
         document.documentElement.style.fontSize = '200%'
       })
     })
-    const calls = await openSaved(page, info.testId, {
+    const calls = await openSaved(page, runOf(info), {
       record: true,
       drop: 'lost',
     })
@@ -2813,7 +2839,7 @@ for (const [font, wide] of FONTS)
 test('a tap where the saved tip stood does not tip when it goes', async ({
   page,
 }, info) => {
-  await openSaved(page, info.testId, { record: true })
+  await openSaved(page, runOf(info), { record: true })
   await expect(savedButton(page)).toBeVisible()
   const from = await page.evaluate(() => {
     const dock = document.querySelector<HTMLElement>('.qt-read__dock')!
@@ -2843,7 +2869,7 @@ for (const [font, wide] of FONTS)
           document.documentElement.style.fontSize = '200%'
         })
       })
-      await openSaved(page, info.testId, { record: true })
+      await openSaved(page, runOf(info), { record: true })
       if (wide) await setInAWideFont(page)
       const button = savedButton(page)
       await button.scrollIntoViewIfNeeded()
@@ -2873,7 +2899,7 @@ const SAVE = 'Save this $1 with a passkey'
 test('a signed-out press at a high network price: the sheet says saved, not sent, before any passkey, with the way to tip now', async ({
   page,
 }, info) => {
-  await cold(page, info.testId, '&gift=save')
+  await cold(page, runOf(info), '&gift=save')
   await tip(page).tap()
   await expect(start(page)).toBeVisible()
   await expect(start(page)).toContainText(
@@ -2907,7 +2933,7 @@ async function pressToSave(page: Page, run: string, query = '') {
 test('after the passkey the tip is saved: the bar says so, and nothing says it was sent', async ({
   page,
 }, info) => {
-  await pressToSave(page, info.testId)
+  await pressToSave(page, runOf(info))
   await expect(bar(page)).toContainText('Saving your tip')
   await expect(start(page)).toBeHidden()
   await page.screenshot({ path: info.outputPath('saving.png') })
@@ -2936,7 +2962,7 @@ test('after the passkey the tip is saved: the bar says so, and nothing says it w
 test('after the passkey the tip is not saved: the sheet says so, and that nothing was sent', async ({
   page,
 }, info) => {
-  await pressToSave(page, info.testId, '&save=closed')
+  await pressToSave(page, runOf(info), '&save=closed')
   await expect(start(page)).toContainText('Your tip was not saved')
   await expect(start(page)).toContainText(
     'Quilltip cannot save a tip right now. Nothing was sent.'
@@ -2949,7 +2975,7 @@ test('after the passkey the tip is not saved: the sheet says so, and that nothin
 test('the page goes away after the passkey, before the tip is saved: it says that nothing was sent and offers the start signed in, until the server says the tip is saved', async ({
   page,
 }, info) => {
-  await pressToSave(page, info.testId, '&saveMs=600000')
+  await pressToSave(page, runOf(info), '&saveMs=600000')
   await expect(bar(page)).toContainText('Saving your tip')
   await expect
     .poll(() =>
@@ -2965,7 +2991,7 @@ test('the page goes away after the passkey, before the tip is saved: it says tha
       unopened: true,
     })
   // The same browser, signed in to the account that the passkey made.
-  await openSaved(page, info.testId, {
+  await openSaved(page, runOf(info), {
     more: '&firstTip=fixture&firstTipMode=save',
   })
   const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
@@ -2999,7 +3025,7 @@ for (const [font, wide] of FONTS)
       })
     })
     if (wide) await wideFromTheStart(page)
-    await cold(page, info.testId, '&gift=save', async (page) => {
+    await cold(page, runOf(info), '&gift=save', async (page) => {
       if (wide) await setInAWideFont(page)
     })
     await tip(page).scrollIntoViewIfNeeded()

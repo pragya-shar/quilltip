@@ -12,6 +12,7 @@
 // amount). `not-tippable` answers that the article is not registered.
 import { useSyncExternalStore } from 'react'
 import { fakePayments } from '../../../lib/payments/fake'
+import { clocksNow, firstTipFor } from '../../../lib/payments/firstTipRequest'
 import { convertedMoney, money } from '../../../lib/payments/money'
 import { shellRuntime } from '../../../lib/payments/runtime'
 import { paymentsStore } from '../../../lib/payments/store'
@@ -19,6 +20,7 @@ import { targetKey } from '../../../lib/payments/target'
 import { effectiveChoice, tipChoices } from '../../../lib/payments/views'
 import type {
   BalanceView,
+  FirstTipRequest,
   Money,
   PaymentsRuntime,
   TipController,
@@ -268,7 +270,7 @@ const noAmount = () =>
 /** A press taken whose "sending" is not published yet. */
 let taking = false
 
-async function tip(target: TipTarget) {
+async function tip(target: TipTarget, first?: FirstTipRequest) {
   if (taking || state.phase.phase === 'sending' || noAmount()) return
   const amount = money(state.cents)
   if (!state.online) return set({ phase: { phase: 'offline', amount } })
@@ -280,7 +282,10 @@ async function tip(target: TipTarget) {
         available: convertedMoney(state.available),
       },
     })
-  const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  // As the engine's: a first tip goes under its gift ask's own request.
+  const requestId =
+    (first && firstTipFor(first, target, state.cents, clocksNow()))
+      ?.requestId ?? `req-${Date.now()}-${Math.random().toString(36).slice(2)}`
   const entry: Sent = { requestId, cents: state.cents, target }
   writeOutbox([...readOutbox(), entry])
   // As the page's engine: the press is taken at once, and its state is
@@ -390,7 +395,7 @@ function controller(target: TipTarget): TipController {
     blocked: blocked(),
     amounts: noAmount() ? [] : (state.left ?? AMOUNTS),
     setAmount: (cents) => set({ cents }),
-    tip: () => tip(target),
+    tip: (options) => tip(target, options?.first),
     reset: () => {
       if (scenario === 'sent-stays' && state.phase.phase === 'sent') return
       set({ phase: { phase: 'idle' }, finalFor: null })
