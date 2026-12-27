@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { expectWholeLetters } from './helpers/letterTails'
+import { pastTheEdge } from './helpers/systemAudit'
+import { setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // The Shelf (`/shelf`) on its fixture server: the real components, rendered
 // on the server and hydrated in the real shell. The account (auth, tips,
@@ -100,6 +102,34 @@ test.describe('with script', () => {
     ).toBeVisible()
     await expect(page.getByText(/needs JavaScript/)).toBeHidden()
   })
+
+  for (const wide of [false, true])
+    test(`a first visit in large text${wide ? ' and a wide font' : ''}: the button says all its words, and nothing leaves the page`, async ({
+      page,
+    }, info) => {
+      await page.goto('/shelf')
+      const link = page.getByRole('link', { name: 'Find something to read' })
+      const label = link.locator('.qt-button__label')
+      await expect(link).toBeVisible()
+      if (wide) await setInAWideFont(page)
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%'
+      })
+      for (const width of [320, 390, 768]) {
+        await page.setViewportSize({ width, height: 844 })
+        const at = `${width} px`
+        expect(await unreadableWords(link), at).toEqual([])
+        // WebKit gives the box of the part that shows, so the words are
+        // also measured against their room.
+        expect(
+          await label.evaluate((e) => e.scrollWidth - e.clientWidth),
+          at
+        ).toBeLessThanOrEqual(1)
+        expect(await pastTheEdge(page), at).toEqual([])
+        await link.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: info.outputPath(`empty-${width}.png`) })
+      }
+    })
 
   test('no title on the shelf loses the tail of a letter', async ({ page }) => {
     await seed(page, [PLACE])

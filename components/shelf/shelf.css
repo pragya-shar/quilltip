@@ -79,6 +79,20 @@
   .qt-shelf__empty p {
     margin: 0 0 var(--qt-space-2);
   }
+  /* Nothing on the shelf yet: the way to something takes the page's width
+   * when its words need it, and as many rows, so large text on a phone cuts
+   * none of them. Its side padding gives way where the view is narrow for the
+   * text. At the usual text size it is the shared button, on one row. */
+  .qt-shelf .qt-empty__action {
+    margin-inline: calc(-1 * var(--qt-space-6));
+  }
+  .qt-shelf .qt-empty__action > .qt-button {
+    padding: var(--qt-space-1)
+      clamp(4px, calc((100vw - 12rem) / 6), var(--qt-space-5));
+    border-radius: 28px;
+    white-space: normal;
+    text-wrap: balance;
+  }
   .qt-shelf__list {
     margin: 0;
     padding: 0;
