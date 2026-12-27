@@ -127,6 +127,8 @@ export type LiveTipValue = {
   devicePress?: (amount: Money | null) => true | string | null
   /** The words for this reader's earlier tips still being checked. */
   earlier?: (count: number) => ReactNode
+  /** The request of a first tip on its way here: never an earlier tip. */
+  firstRequest?: string
   /**
    * A tip for the present choice (the same line or article, the same
    * amount) made before: made on another device, here before a reload, or
@@ -270,16 +272,17 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     line: target.kind === 'passage' ? target.passage : null,
     amountCents: tip.amount?.cents ?? null,
   }
-  // A first tip this bar is about to send: the server may have made its row
-  // inside the gift's call, and the read can bring that row before the gift's
-  // reply. It is this same request, so it never holds its own send, nor the
-  // moment between the hand-over and "Sending". From then on it is a request
-  // this page used. Any other open tip for this choice still holds.
+  // A first tip on its way here: the server may have made its row inside the
+  // gift's call, and the read can bring that row before the gift's reply. It
+  // is this same request, so it is never counted as an earlier tip, and never
+  // holds its own send, nor the moment between the hand-over and "Sending".
+  // From then on it is a request this page used. Any other open tip for this
+  // choice still holds.
   const firstTip = useFirstTip(article.id)
-  const handedOver =
+  const firstRequest =
     firstTip.phase === 'ready'
       ? firstTip.first?.requestId
-      : firstTip.phase === 'handed'
+      : firstTip.phase === 'opening' || firstTip.phase === 'handed'
         ? firstTip.requestId
         : undefined
   const holdTrack = useHeldChoice({
@@ -289,7 +292,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     session,
     own: usedByThisPage,
     shown: (id) =>
-      (id === handedOver && !usedByThisPage(id)) || sentByThisPage(id),
+      (id === firstRequest && !usedByThisPage(id)) || sentByThisPage(id),
   })
   const onHeldEndRead = holdTrack.endRead
   const held = heldShown(
@@ -419,6 +422,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       words: WORDS,
       addMoney,
       earlier: earlierWords,
+      firstRequest,
       heldChoice,
       heldEnd,
       onHeldEndRead,
@@ -441,6 +445,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     refillPress,
     onLive,
     article.writer.firstName,
+    firstRequest,
     heldChoice,
     heldEnd,
     onHeldEndRead,

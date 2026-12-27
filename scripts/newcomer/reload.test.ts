@@ -783,6 +783,8 @@ describe(
       expect(r.after.firstTip.get()).toMatchObject({
         phase: 'opening',
         words: 'Checking',
+        // Its own tip, by its request: never counted as an earlier one.
+        requestId: 'req-1',
       })
       expect(record()).not.toBeNull()
       expect(r.toasts()).toEqual([])

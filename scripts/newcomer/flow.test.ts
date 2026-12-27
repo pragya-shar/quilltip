@@ -1109,6 +1109,38 @@ describe('the bar waits from the press that makes a passkey', () => {
     expect(ready.first).toEqual({ ...asked, prepared: made })
   })
 
+  it('the bar has the request of its own tip before the gift ask leaves, and in every phase after it', async () => {
+    const answer = later<GiftResult>()
+    const requestOf = () => {
+      const state = firstTip.get()
+      if (state.phase === 'ready') return [state.phase, state.first?.requestId]
+      return [state.phase, 'requestId' in state && state.requestId]
+    }
+    let named: unknown
+    const grantGift = vi.fn(() => {
+      named = requestOf()
+      return answer.promise
+    })
+    const s = await opened(setup({ grantGift }))
+    s.flow.create()
+    for (let i = 0; i < 6 && !named; i++) await tick()
+    const [[asked]] = grantGift.mock.calls as unknown as [
+      [{ tip: { requestId: string } }],
+    ]
+    const { requestId } = asked.tip
+    expect(named).toEqual(['opening', requestId])
+    // The words change while it waits: the request stays.
+    s.timers.find((t) => t.ms === SLOW_AFTER_MS)!.run()
+    expect(firstTip.get()).toMatchObject({ detail: words.openingSlow })
+    expect(requestOf()).toEqual(['opening', requestId])
+    answer.resolve({ ok: true })
+    for (let i = 0; i < 6 && firstTip.get().phase !== 'ready'; i++) await tick()
+    expect(requestOf()).toEqual(['ready', requestId])
+    const ready = firstTip.get()
+    firstTip.handed('id' in ready ? ready.id : '')
+    expect(requestOf()).toEqual(['handed', requestId])
+  })
+
   it('asks again with the same request: one tip, one request id', async () => {
     const grantGift = vi
       .fn()

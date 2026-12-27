@@ -1738,8 +1738,10 @@ export function TipBar({
       : null)
   const earlierNow = signedOut
     ? 0
-    : pending.filter((ids) => ownRequest === null || !ids.includes(ownRequest))
-        .length
+    : pending.filter(
+        (ids) =>
+          !ids.some((id) => id === ownRequest || id === live?.firstRequest)
+      ).length
   // Away from the article the bar draws no testnet line of its own: with
   // no note given, the note is the testnet line, so amounts never show
   // without it.

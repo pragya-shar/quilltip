@@ -29,6 +29,9 @@ export type FirstTipState =
       /** The button's word instead of "Sending": a reloaded page that
        * cannot yet read what became of a held first tip says "Checking". */
       words?: string
+      /** The request its gift ask names it by, from before that ask leaves:
+       * the server may list the tip before it answers. */
+      requestId?: string
       about?: FirstTipAbout
     }
   | {
