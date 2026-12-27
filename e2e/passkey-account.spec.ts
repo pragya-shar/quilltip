@@ -9,8 +9,13 @@
  * `localhost` (an IP address cannot be one).
  */
 import { randomBytes } from 'crypto'
-import { expect, type BrowserContext, type Page } from '@playwright/test'
-import { withinBackendTime } from './auth/backendTime'
+import {
+  expect,
+  type BrowserContext,
+  type Page,
+  type Route,
+} from '@playwright/test'
+import { BACKEND_TIMED_OUT, withinBackendTime } from './auth/backendTime'
 import { test } from './auth/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
@@ -491,6 +496,7 @@ test.describe('passkey account', () => {
   }) => {
     const unusedLine =
       'No passkey was used, so you are not signed in. Tap to try again, or use your email.'
+    const actionTimeouts = watchActionTimeouts(page)
     await stubInstantRefusal(page, 'NotAllowedError')
     const signIn = await openSignIn(page, 'sign-in')
     await signIn.focus()
@@ -573,11 +579,25 @@ test.describe('passkey account', () => {
     await page.getByLabel('Email').fill('nobody-passkey-note@example.test')
     await page.getByLabel('Password', { exact: true }).fill('WrongPass1!')
     await expect(page.locator('#signin-passkey-note')).toHaveText(unusedLine)
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    const submit = page.getByRole('button', { name: 'Sign in', exact: true })
+    const wrongPassword = page.getByText(/Check your email and password\./)
+    const generic = page.getByText(
+      /That did not work, so you are not signed in and nothing was sent\./
+    )
+    const beforeTimeouts = actionTimeouts()
+    await submit.click()
     await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
-    await expect(
-      page.getByText(/Check your email and password\./)
-    ).toBeVisible()
+    await expect(wrongPassword.or(generic)).toBeVisible()
+    if (
+      (await wrongPassword.count()) === 0 &&
+      actionTimeouts() > beforeTimeouts
+    ) {
+      // The local backend stops a function after 1 s: bear one timeout of
+      // `auth:passwordAccountId` on a slow Mac, never a real failure.
+      await expect(submit).toBeEnabled()
+      await submit.click()
+    }
+    await expect(wrongPassword).toBeVisible()
     await expect(page.locator('#signin-passkey-note')).toHaveCount(0)
   })
 
@@ -654,6 +674,136 @@ test.describe('passkey account', () => {
     expect(metrics.busyMs).toBeGreaterThanOrEqual(400)
   })
 
+  test('a failed passkey code chunk on /signin says so while the email form works, and a tap requests the file again and recovers', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+
+    await stubInstantRefusal(page, 'NotSupportedError')
+
+    let matchedChunkUrl: string | null = null
+    let loaderRequests = 0
+    let uninspected = false
+    const inspected = new Map<string, boolean>()
+
+    await page.route('**/_next/static/chunks/**', async (route) => {
+      const url = route.request().url().split('?')[0]!
+      let isPasskeyChunk = inspected.get(url)
+      let fetched: {
+        response: Awaited<ReturnType<typeof route.fetch>>
+        body: string
+      } | null = null
+
+      if (isPasskeyChunk === undefined) {
+        let response: Awaited<ReturnType<typeof route.fetch>> | null = null
+        for (let attempt = 0; attempt < 2 && !response; attempt++) {
+          try {
+            response = await route.fetch()
+          } catch {
+            response = null
+          }
+        }
+        if (!response) {
+          uninspected = true
+          await route.continue().catch(() => {})
+          return
+        }
+        const body = await response.text()
+        isPasskeyChunk = body.includes('That passkey is not recognized')
+        inspected.set(url, isPasskeyChunk)
+        fetched = { response, body }
+      }
+
+      if (isPasskeyChunk) {
+        matchedChunkUrl = url
+        loaderRequests += 1
+        if (loaderRequests <= 2) {
+          await route.abort('failed')
+          return
+        }
+      }
+
+      if (fetched) await route.fulfill(fetched)
+      else await route.continue()
+    })
+
+    await page.goto(
+      onLocalhost(`/signin?returnTo=${encodeURIComponent('/terms')}`)
+    )
+
+    const note = page.locator('#signin-passkey-note')
+    const signIn = page.getByRole('button', { name: 'Sign in with a passkey' })
+    await expect(note).toHaveText(
+      'Passkeys did not load. Tap to try again, or use your email.',
+      { timeout: 15_000 }
+    )
+    await expect(signIn).not.toHaveAttribute('aria-busy')
+    await expect(signIn).not.toHaveAttribute('data-loading')
+    expect(uninspected, 'every chunk was inspected').toBe(false)
+    expect(
+      matchedChunkUrl,
+      'found the lazy passkey chunk by content'
+    ).not.toBeNull()
+    expect(
+      loaderRequests,
+      'runtime requested the failed chunk twice before giving up'
+    ).toBe(2)
+
+    // The email form still works end to end while the passkey chunk failed.
+    const email = page.getByLabel('Email')
+    const password = page.getByLabel('Password', { exact: true })
+    const submit = page.getByRole('button', { name: 'Sign in', exact: true })
+    await expect(email).toBeEditable()
+    await email.fill('not-an-account@example.test')
+    await password.fill('Wrong1pass!')
+    await submit.click()
+    await expect(page.getByText(/Check your email and password/i)).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(note).toHaveText(
+      'Passkeys did not load. Tap to try again, or use your email.'
+    )
+
+    // Let the next request through: one tap asks the network for the chunk
+    // again, clears the failure line, and makes the button ready without
+    // opening the passkey prompt yet.
+    const requestsBeforeRetry = loaderRequests
+    await signIn.click()
+    await expect
+      .poll(() => loaderRequests, {
+        message: 'tap after load failure must ask for the chunk again',
+      })
+      .toBeGreaterThan(requestsBeforeRetry)
+    await expect(note).toHaveCount(0)
+    await expect(signIn).not.toHaveAttribute('aria-busy')
+    await expect(signIn).not.toHaveAttribute('data-loading')
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __passkeyGetCalls?: number })
+            .__passkeyGetCalls ?? 0
+      )
+    ).toBe(0)
+
+    // The next tap opens the passkey and uses the failure copy from that
+    // recovered chunk.
+    await signIn.click()
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __passkeyGetCalls?: number })
+              .__passkeyGetCalls ?? 0
+        )
+      )
+      .toBe(1)
+    await expect(page.locator('.qt-signin__notice')).toContainText(
+      /cannot use passkeys/i
+    )
+    expect(errors).toEqual([])
+  })
+
   test('the passkey button and the email fields fit a phone', async ({
     browserName,
     page,
@@ -725,6 +875,34 @@ const stillPage = (page: Page) =>
         .map((animation) => animation.finished.catch(() => undefined))
     )
   )
+
+/** Counts Convex action answers stopped by the local backend's 1 s limit. */
+function watchActionTimeouts(page: Page): () => number {
+  let count = 0
+  page.on('websocket', (socket) =>
+    socket.on('framereceived', ({ payload }) => {
+      const text = typeof payload === 'string' ? payload : payload.toString()
+      if (!BACKEND_TIMED_OUT.test(text)) return
+      try {
+        const frame = JSON.parse(text) as {
+          type?: string
+          success?: boolean
+          result?: unknown
+        }
+        if (
+          frame.type === 'ActionResponse' &&
+          frame.success === false &&
+          typeof frame.result === 'string' &&
+          BACKEND_TIMED_OUT.test(frame.result)
+        )
+          count += 1
+      } catch {
+        // Non-JSON frames are not Convex action answers.
+      }
+    })
+  )
+  return () => count
+}
 
 /** The account's calls this page sends over Convex's socket, by name. */
 function sentCalls(page: Page): (name: string) => number {
@@ -822,34 +1000,71 @@ async function signedOutPublish(page: Page, title: string, handle: string) {
   await page.getByLabel('Title').fill(title)
   await body.click()
   await page.keyboard.type('Written signed out. Published with a passkey.')
-  await page.getByRole('button', { name: 'Publish' }).click()
-  const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
-  // The sheet opens on its form, or its load boundary says it did not (a
-  // read that failed, as a backend that timed a query out): that fails
-  // here, with its kind, and not as a wait on a field that never comes.
-  const name = sheet.getByLabel('Name')
-  const failed = sheet.locator('[data-error]')
-  await expect(name.or(failed).first()).toBeVisible()
-  expect(
-    await failed.evaluateAll((nodes) =>
-      nodes.map((node) => node.getAttribute('data-error'))
-    ),
-    'the Publish sheet did not load'
-  ).toEqual([])
-  await stillPage(page)
-  await name.fill('Ines Duarte')
-  await expect(name).toHaveValue('Ines Duarte')
-  await sheet.getByLabel('Your link').fill(handle)
-  await expect(sheet.getByText('That link is free.')).toBeVisible()
-  const primary = sheet.getByRole('button', {
-    name: 'Create a passkey and publish',
-    exact: true,
-  })
-  // Busy until the passkey code and its challenge are here; a ready press
-  // opens the system sheet at once.
-  await expect(primary).not.toHaveAttribute('data-loading')
-  await stillPage(page)
-  return { sheet, primary }
+  // The local backend stops a function after 1 s: on a slow Mac,
+  // `passkeys:beginRegistration` can hit that limit while the Publish sheet
+  // opens and come back from `/api/passkey/registration` as `PASSKEY_FAILED`.
+  // Bear one such failure during setup, never a specific refusal code and
+  // never a second failure.
+  let retriedRegistration = false
+  const retryRegistrationOnce = async (route: Route) => {
+    let response = await route.fetch()
+    let bodyText = await response.text()
+    if (!retriedRegistration && response.ok()) {
+      try {
+        const parsed = JSON.parse(bodyText) as {
+          ok?: boolean
+          code?: string
+        }
+        if (parsed.ok === false && parsed.code === 'PASSKEY_FAILED') {
+          retriedRegistration = true
+          response = await route.fetch()
+          bodyText = await response.text()
+        }
+      } catch {
+        // Non-JSON response passes through unchanged.
+      }
+    }
+    await route.fulfill({ response, body: bodyText })
+  }
+  await page.route('**/api/passkey/registration', retryRegistrationOnce)
+  try {
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    // The sheet opens on its form, or its load boundary says it did not (a
+    // read that failed, as a backend that timed a query out): that fails
+    // here, with its kind, and not as a wait on a field that never comes.
+    const name = sheet.getByLabel('Name')
+    const failed = sheet.locator('[data-error]')
+    await expect(name.or(failed).first()).toBeVisible()
+    expect(
+      await failed.evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute('data-error'))
+      ),
+      'the Publish sheet did not load'
+    ).toEqual([])
+    await stillPage(page)
+    await name.fill('Ines Duarte')
+    await expect(name).toHaveValue('Ines Duarte')
+    await sheet.getByLabel('Your link').fill(handle)
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const primary = sheet.getByRole('button', {
+      name: 'Create a passkey and publish',
+      exact: true,
+    })
+    // Busy until the passkey code and its challenge are here; a ready press
+    // opens the system sheet at once.
+    await expect(primary).not.toHaveAttribute('data-loading')
+    await expect(
+      sheet.locator('#write-publish-passkey-note'),
+      'the passkey challenge did not load'
+    ).toHaveCount(0)
+    await stillPage(page)
+    return { sheet, primary }
+  } finally {
+    await page
+      .unroute('**/api/passkey/registration', retryRegistrationOnce)
+      .catch(() => {})
+  }
 }
 
 test.describe('a writer publishes with a passkey, with real sign-up', () => {

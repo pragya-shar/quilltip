@@ -11,6 +11,7 @@ import { PocketActivityRow } from '@/components/pocket/PocketActivityRow'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import { activityItemOf, type ActivityEntry } from '@/lib/payments/views'
 import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import { NO_ASSET_NAME } from '@/lib/tokens/exact'
 import { roundCents, tabShareCents } from '@/convex/lib/authorEarnings'
 import { unpaidCents } from '@/convex/lib/chain/balanceFigures'
 
@@ -35,7 +36,8 @@ const source = {
 function entry(
   units: bigint,
   reason: 'expired' | 'shortfall' | null,
-  role: 'writer' | 'reader' = 'writer'
+  role: 'writer' | 'reader' = 'writer',
+  token: ActivityEntry['baseUnits']['token'] = 'XLM'
 ) {
   const paidCents = roundCents(100 - unpaidCents(100, GROSS, units))
   const paidNetCents = tabShareCents(100, units, GROSS)
@@ -65,7 +67,7 @@ function entry(
     notPaidReason: reason,
     at: NOW - 1_000,
     txHash: null,
-    baseUnits: { token: 'XLM', gross: '10000000', net: '9750000' },
+    baseUnits: { token, gross: '10000000', net: '9750000' },
   }
   return value
 }
@@ -73,9 +75,10 @@ function entry(
 function shown(
   units: bigint,
   reason: 'expired' | 'shortfall' | null,
-  role: 'writer' | 'reader' = 'writer'
+  role: 'writer' | 'reader' = 'writer',
+  token?: ActivityEntry['baseUnits']['token']
 ) {
-  const item = activityItemOf(entry(units, reason, role), NOW)
+  const item = activityItemOf(entry(units, reason, role, token), NOW)
   const host = document.createElement('div')
   host.innerHTML = renderToStaticMarkup(
     h(
@@ -254,5 +257,38 @@ describe('a reader’s tip, its row and its receipt', () => {
     expect(tip.fact('Writer’s share if paid in full')).toBeNull()
     expect(tip.fact('Tip as sent, in tokens')).toBeNull()
     expect(tip.rowLabel).toMatch(/^Theo Park, minus .*, open receipt$/)
+  })
+})
+
+describe('the exact amount of a receipt', () => {
+  const exact = (
+    role: 'writer' | 'reader',
+    token?: ActivityEntry['baseUnits']['token']
+  ) => shown(GROSS, null, role, token)
+
+  it('names the asset the server names, on both sides', () => {
+    expect(exact('reader').fact('Exact amount')).toBe('1 XLM')
+    expect(exact('writer').fact('Exact amount')).toBe('0.975 XLM')
+    expect(exact('reader', 'USDC').fact('Exact amount')).toBe('1 USDC')
+    expect(exact('writer', 'USDC').fact('Exact amount')).toBe('0.975 USDC')
+    for (const role of ['reader', 'writer'] as const)
+      expect(exact(role, 'USDC').receiptText).not.toContain('XLM')
+    // Also where the tip was paid in part and the label is another one.
+    const part = shown(BigInt(5_000_000), 'expired', 'writer', 'USDC')
+    expect(part.fact('Your share in tokens if paid in full')).toBe('0.975 USDC')
+  })
+
+  it('has no figure for an asset the server does not know, and keeps the rest', () => {
+    for (const role of ['reader', 'writer'] as const) {
+      const known = exact(role)
+      const unknown = exact(role, null)
+      expect(unknown.fact('Exact amount')).toBe(NO_ASSET_NAME)
+      expect(unknown.receiptText).not.toMatch(/XLM|USDC/)
+      // Only that one line differs: the dollars, share and status stay.
+      expect(unknown.receiptText).toBe(
+        known.receiptText.replace(known.fact('Exact amount')!, NO_ASSET_NAME)
+      )
+      expect(unknown.rowLabel).toBe(known.rowLabel)
+    }
   })
 })

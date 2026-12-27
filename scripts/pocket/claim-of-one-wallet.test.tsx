@@ -960,3 +960,20 @@ it('the same wallet read again changes nothing', async () => {
   expect(log.dropped).toBe(0)
   expect(log.closed).toBe(0)
 })
+
+it('the review states the dollars of the same amount, and none while they also count another asset', async () => {
+  const dollars = earnings.available!.display
+  await open()
+  expect(host.textContent).toContain(`16.2 XLM (${dollars})`)
+  leave()
+  log.prepared = []
+  page = { ...earningsRead(ARRIVED), availableMixed: true }
+  await open()
+  expect(host.textContent).toContain('16.2 XLM')
+  expect(host.textContent).not.toContain(dollars)
+  // The claim itself is the same one, asked and sent as before.
+  await press()
+  await taken()
+  expect(log.asked).toEqual(['claim-1'])
+  expect(log.sent).toEqual(['claim-1'])
+})

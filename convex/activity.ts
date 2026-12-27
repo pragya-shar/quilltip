@@ -77,8 +77,9 @@ export type ActivityEntry = {
   at: number
   /** Reader only. The public transaction can identify the paying account. */
   txHash: string | null
-  /** The exact token amounts, for the detail view. */
-  baseUnits: { token: TipTokenCode; gross: string; net: string }
+  /** The exact token amounts, for the detail view. `token` is null for a
+   * token contract this deployment does not know (`tokenCodeOf`). */
+  baseUnits: { token: TipTokenCode | null; gross: string; net: string }
 }
 
 /**
@@ -88,7 +89,8 @@ export type ActivityEntry = {
 async function paidOf(
   ctx: QueryCtx,
   receipt: Doc<'tabReceipts'>,
-  indexed: Doc<'tabVouchers'> | null
+  indexed: Doc<'tabVouchers'> | null,
+  ownToken: string | null
 ) {
   const pair =
     indexed ??
@@ -100,14 +102,15 @@ async function paidOf(
     ))
   return {
     ...paidPartOf(receipt, BigInt(pair?.paidOnChain ?? '0')),
-    token: tokenCodeOf(receipt.network, pair?.tokenContractId),
+    token: tokenCodeOf(receipt.network, pair?.tokenContractId, ownToken),
   }
 }
 
 async function entryOf(
   ctx: QueryCtx,
   receipt: Doc<'tabReceipts'>,
-  role: 'reader' | 'writer'
+  role: 'reader' | 'writer',
+  ownToken: string | null
 ): Promise<ActivityEntry> {
   const row = await tipRowOf(ctx, receipt)
   const cents = await receiptCents(ctx, receipt)
@@ -117,7 +120,7 @@ async function entryOf(
     receiptDisplayStatus(receipt, indexed, row)
   )
   const net = receiptNet(receipt)
-  const paid = await paidOf(ctx, receipt, indexed)
+  const paid = await paidOf(ctx, receipt, indexed, ownToken)
   const gross = BigInt(receipt.amount)
   const share = receiptShareCents(receipt, cents)
   // The paid part as the lifetime totals count it (#552): the writer's
@@ -167,10 +170,12 @@ async function entryOf(
 async function activityPage(
   ctx: QueryCtx,
   receipts: Doc<'tabReceipts'>[],
-  role: ActivityEntry['role']
+  role: ActivityEntry['role'],
+  ownToken: string | null
 ) {
   const page = []
-  for (const receipt of receipts) page.push(await entryOf(ctx, receipt, role))
+  for (const receipt of receipts)
+    page.push(await entryOf(ctx, receipt, role, ownToken))
 
   const published = receiptArticlePublication(ctx)
   for (const [index, receipt] of receipts.entries()) {
@@ -191,6 +196,7 @@ export const mine = query({
     const empty = { page: [], isDone: true, continueCursor: '' }
     const me = await caller(ctx)
     if (!me) return empty
+    const ownToken = me.chain.tokenContractId
     const opts = {
       ...args.paginationOpts,
       numItems: Math.min(Math.max(1, args.paginationOpts.numItems), 50),
@@ -210,7 +216,10 @@ export const mine = query({
         )
         .order('desc')
         .paginate(opts)
-      return { ...result, page: await activityPage(ctx, result.page, 'reader') }
+      return {
+        ...result,
+        page: await activityPage(ctx, result.page, 'reader', ownToken),
+      }
     }
     const epoch = me.chain.chainEpoch
     const result = await ctx.db
@@ -219,7 +228,10 @@ export const mine = query({
       .order('desc')
       .filter((q) => q.eq(q.field('chainEpoch'), epoch))
       .paginate(opts)
-    return { ...result, page: await activityPage(ctx, result.page, 'writer') }
+    return {
+      ...result,
+      page: await activityPage(ctx, result.page, 'writer', ownToken),
+    }
   },
 })
 
@@ -316,7 +328,7 @@ export const mineOnArticle = query({
 function directEntryOf(
   credit: Doc<'directTipCredits'>,
   row: Doc<'tips'> | Doc<'highlightTips'>,
-  network: 'TESTNET' | 'MAINNET',
+  chain: { network: 'TESTNET' | 'MAINNET'; tokenContractId: string | null },
   authorUsername: string | null
 ): ActivityEntry {
   const gross = BigInt(row.onChainGrossBaseUnits ?? row.grossBaseUnits ?? '0')
@@ -354,7 +366,7 @@ function directEntryOf(
     at: credit.at,
     txHash: null,
     baseUnits: {
-      token: tokenCodeOf(network, credit.token),
+      token: tokenCodeOf(chain.network, credit.token, chain.tokenContractId),
       gross: net > BigInt(0) ? ((gross * share) / net).toString() : '0',
       net: credit.shareBaseUnits,
     },
@@ -401,7 +413,7 @@ export const mineDirect = query({
         author?.username && (await published(row.articleId))
           ? author.username
           : null
-      page.push(directEntryOf(credit, row, me.chain.network, username))
+      page.push(directEntryOf(credit, row, me.chain, username))
     }
     return { ...result, page }
   },

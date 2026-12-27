@@ -79,6 +79,7 @@ import {
   MAX_DRAIN_RUNS,
   MAX_SETTLE_FOLLOW_UPS,
   SETTLE_CRON_MINUTES,
+  SETTLE_IDLE_MINUTES,
   nextRun,
   settleAfterAcceptMs,
 } from '../../convex/lib/chain/settleSchedule'
@@ -1377,11 +1378,15 @@ describe('settlement soon after acceptance, by default', () => {
     expect(runDueRule(true, {})).toEqual({ ageMs: 0, amount: DUE_AMOUNT })
   })
 
-  it('runs the fallback every minute', () => {
-    expect(SETTLE_CRON_MINUTES).toBe(1)
+  it('runs the fallback every minute while anything waits, else every 10', () => {
+    // The minute's look starts it: `idle-look.test.ts` has each kind of work.
+    expect(crons.crons['start due jobs']!.schedule).toEqual({
+      type: 'interval',
+      minutes: SETTLE_CRON_MINUTES,
+    })
     expect(crons.crons['settle due tab vouchers']!.schedule).toEqual({
       type: 'interval',
-      minutes: 1,
+      minutes: 10,
     })
   })
 
@@ -2897,11 +2902,10 @@ describe('settler freshness (#647)', () => {
       return lease?.lastOkAt ?? null
     })
 
-  it('warns at 5 minutes and alerts at 24 hours, both well inside the 3-day withdrawal delay', () => {
-    expect(SETTLER_STALE_WARN_MS).toBe(5 * MIN)
-    // Five missed runs of the fallback, and the first lag alert.
-    expect(SETTLER_STALE_WARN_MS).toBe(5 * SETTLE_CRON_MINUTES * MIN)
-    expect(SETTLER_STALE_WARN_MS).toBe(LAG_ALERT_MS[0])
+  it('warns at 25 minutes and alerts at 24 hours, both well inside the 3-day withdrawal delay', () => {
+    expect(SETTLER_STALE_WARN_MS).toBe(25 * MIN)
+    // Two missed idle runs of the fallback, and half of another.
+    expect(SETTLER_STALE_WARN_MS).toBe(2.5 * SETTLE_IDLE_MINUTES * MIN)
     expect(SETTLER_STALE_ALERT_MS).toBe(24 * 60 * MIN)
     // WITHDRAW_DELAY: 51,840 ledgers of about 5 s.
     expect(SETTLER_STALE_ALERT_MS).toBeLessThan(51_840 * 5_000 - 24 * 60 * MIN)
@@ -2912,8 +2916,8 @@ describe('settler freshness (#647)', () => {
     })
     const level = (ageMs: number) => settlerFreshness(T0 - ageMs, T0).level
     expect(level(0)).toBe('ok')
-    expect(level(5 * MIN - 1)).toBe('ok')
-    expect(level(5 * MIN)).toBe('warning')
+    expect(level(25 * MIN - 1)).toBe('ok')
+    expect(level(25 * MIN)).toBe('warning')
     expect(level(24 * 60 * MIN - 1)).toBe('warning')
     expect(level(24 * 60 * MIN)).toBe('alert')
     // A clock behind the record reads as fresh, not negative.
@@ -3030,13 +3034,12 @@ describe('settler freshness (#647)', () => {
       })
       vi.advanceTimersByTime(10 * MIN)
     }
-    // With a good run before the failures, the warning comes 5 minutes on:
-    // five missed runs of the fallback.
+    // With a good run before the failures, the warning comes 25 minutes on.
     await runSettlementCycle(depsFor(t, new FakeTab()))
     const okAt = await lastOkAt(t)
     expect(okAt).not.toBeNull()
-    for (let minutes = 1; minutes <= 7; minutes++) {
-      vi.advanceTimersByTime(SETTLE_CRON_MINUTES * MIN)
+    for (let minutes = 5; minutes <= 35; minutes += 5) {
+      vi.advanceTimersByTime(5 * MIN)
       await expect(t.action(internal.tabSettler.settleDue, {})).rejects.toThrow(
         'TAB_SETTLER_UNAVAILABLE'
       )

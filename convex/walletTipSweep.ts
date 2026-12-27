@@ -1,7 +1,9 @@
 /**
  * The wallet tip sweep: one job a minute for every open wallet tip
  * (convex/walletTips.ts), however many there are. Nothing is scheduled per
- * tip, and a prepare costs no RPC call.
+ * tip, and a prepare costs no RPC call. With none open it runs every half
+ * hour (convex/crons.ts), which keeps its read position within one page of
+ * Core's events.
  *
  * Each run, under the `wallet-sweep` lease:
  * 1. `getHealth` gives the ledger bounds the network serves now.
@@ -140,6 +142,17 @@ async function anyOpen(ctx: QueryCtx): Promise<boolean> {
     .filter((q) => q.neq(q.field('needsReview'), true))
     .first()
   return failed !== null
+}
+
+/**
+ * Whether a run has work: a wallet tip is open, and the last failures do not
+ * make it wait any more (`SWEEP_BACKOFF_MS`).
+ */
+export async function sweepIsDue(ctx: QueryCtx, now: number): Promise<boolean> {
+  const chain = readChainEnv()
+  if (!chain.coreContractId || !(await anyOpen(ctx))) return false
+  const state = await stateOf(ctx, chain)
+  return !state || state.retryAt <= now
 }
 
 async function patchState(
@@ -484,7 +497,7 @@ function tippedRef(raw: RawRpcEvent): string | null {
   }
 }
 
-/** Cron, every minute. */
+/** Cron, every half hour, and every minute while `sweepIsDue`. */
 export const run = internalAction({
   args: {},
   handler: async (ctx): Promise<SweepResult> => {

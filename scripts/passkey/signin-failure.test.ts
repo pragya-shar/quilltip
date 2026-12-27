@@ -1,9 +1,9 @@
 /**
  * The sign-in form's words for a passkey failure
- * (components/signin/PasskeyChoice.tsx `passkeySignInFailure`).
+ * (lib/passkey/signInFailure.ts `passkeySignInFailure`).
  */
 import { describe, expect, it } from 'vitest'
-import { passkeySignInFailure } from '../../components/signin/PasskeyChoice'
+import { passkeySignInFailure } from '../../lib/passkey/signInFailure'
 
 describe('passkeySignInFailure', () => {
   it('says nothing for a closed sheet', () => {

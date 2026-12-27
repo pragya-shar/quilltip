@@ -662,6 +662,10 @@ export function earningsViewOf(input: {
       available: e.baseUnits.available,
       collected: e.baseUnits.collected,
     },
+    // The own token's part comes first; a server with one token sends none.
+    availableMixed:
+      e.byToken !== undefined &&
+      e.byToken[0]?.availableCents !== e.availableCents,
     // An older server's answer has no `wallets`: nothing is said about them.
     wallets: 'wallets' in e ? e.wallets : null,
   }
