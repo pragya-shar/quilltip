@@ -193,7 +193,11 @@ function Island() {
   return createElement(
     'div',
     null,
-    createElement(LiveTip, { article: ARTICLE, passage: LINE, onLive: setLive }),
+    createElement(LiveTip, {
+      article: ARTICLE,
+      passage: LINE,
+      onLive: setLive,
+    }),
     createElement(TipBar, {
       article: ARTICLE,
       firstPaint: FIRST,
@@ -266,9 +270,7 @@ describe('a first tip whose row the server made with the gift', () => {
     await read(open('this-press'))
     expect(backend.sends).toEqual([])
     await write(READY)
-    expect(backend.sends).toEqual([
-      { pressPriceUsd: 0.12, first: READY.first },
-    ])
+    expect(backend.sends).toEqual([{ pressPriceUsd: 0.12, first: READY.first }])
     await wait(READY_WAIT_MS)
     expect(backend.sends).toHaveLength(1)
     expect(text()).not.toContain(FIRST_TIP_NOT_SENT)
@@ -278,9 +280,7 @@ describe('a first tip whose row the server made with the gift', () => {
     await write(READY)
     await read(open('this-press'))
     await wait(READY_WAIT_MS)
-    expect(backend.sends).toEqual([
-      { pressPriceUsd: 0.12, first: READY.first },
-    ])
+    expect(backend.sends).toEqual([{ pressPriceUsd: 0.12, first: READY.first }])
     expect(text()).not.toContain(FIRST_TIP_NOT_SENT)
   })
 
