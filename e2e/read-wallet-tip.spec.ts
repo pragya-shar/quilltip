@@ -1840,6 +1840,38 @@ for (const [who, query, first] of [
       )
     })
 
+for (const text of [100, 200])
+  test(`a balance of five figures, at 320 and ${text}% text: none of the money is cut`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await open(page)
+    await page.evaluate(
+      ({ text }) => {
+        document.documentElement.style.fontSize = `${text}%`
+        ;(
+          window as unknown as { __leavesToSpend: (cents: number) => void }
+        ).__leavesToSpend(1_234_567)
+      },
+      { text }
+    )
+    const figure = dock(page).locator('.qt-balance-caption .qt-money__figure')
+    // Its words for a screen reader follow it.
+    await expect(figure).toHaveText(/^≈\$12,345\.67about/)
+    await expect.poll(() => named(page)).toMatchObject({ cut: [], sideways: 0 })
+    // The row opens Balance: its sign for that is whole too.
+    const row = dock(page).locator('.qt-balance-caption')
+    const ends = await row.evaluate((el) => {
+      const { left, right } = el.getBoundingClientRect()
+      const sign = el.querySelector('svg')!.getBoundingClientRect()
+      return { left, right, sign: { from: sign.left, to: sign.right } }
+    })
+    expect(ends.left).toBeGreaterThanOrEqual(0)
+    expect(ends.right).toBeLessThanOrEqual(320)
+    expect(ends.sign.from).toBeGreaterThanOrEqual(ends.left)
+    expect(ends.sign.to).toBeLessThanOrEqual(ends.right)
+  })
+
 test('the name in the row stands in the same place before the balance comes', async ({
   page,
 }) => {
