@@ -1,4 +1,5 @@
 import type { Infer } from 'convex/values'
+import { creditBy } from '../../lib/library/credit'
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import type { libraryCredit, sampleCredit } from '../schema/articleCredits'
@@ -33,4 +34,17 @@ export async function creditOf(
     sourceName,
     sourceUrl,
   }
+}
+
+/**
+ * The name a list gives as the writer of an article: `account`, the name of
+ * the account it stands under, or who wrote a text Quilltip put up itself.
+ */
+export async function writtenBy(
+  ctx: Pick<QueryCtx, 'db'>,
+  articleId: Id<'articles'>,
+  account: string
+): Promise<string> {
+  const credit = await creditOf(ctx, articleId)
+  return credit ? creditBy(credit) : account
 }

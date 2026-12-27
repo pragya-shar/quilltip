@@ -29,6 +29,7 @@ import {
 import { v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
+import { writtenBy } from './lib/articleCredit'
 import { readShareable } from './shares'
 import {
   findPassage,
@@ -94,7 +95,11 @@ async function writerOf(ctx: QueryCtx, article: Doc<'articles'>) {
   const author = await ctx.db.get(article.authorId)
   const username = author?.username ?? article.authorUsername
   return {
-    name: author?.name ?? article.authorName ?? username,
+    name: await writtenBy(
+      ctx,
+      article._id,
+      author?.name ?? article.authorName ?? username
+    ),
     username,
   }
 }
