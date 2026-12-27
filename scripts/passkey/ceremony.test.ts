@@ -1410,6 +1410,192 @@ describe('the lost passkey across a reload', () => {
     }
   })
 
+  it('does not poll every second or refuse a tap when the phone clock is 12 minutes ahead of the server', async () => {
+    vi.useFakeTimers()
+    const start = now
+    const serverAheadOffset = -12 * 60_000
+    let count = 0
+    const fastClockBegin = vi.fn(async () => ({
+      challengeId: `c-fast-${++count}`,
+      // Server clock is 12 min behind the phone: raw expiresAt is already 7 min in the past!
+      expiresAt: now + serverAheadOffset + 5 * 60_000,
+      options: { challenge: `ch-fast-${count}` } as never,
+    }))
+    const c = createCeremony('register', {
+      begin: fastClockBegin,
+      signIn,
+      now: () => now,
+      lost: memoryStore(),
+    })
+    try {
+      await c.prepare()
+      expect(fastClockBegin).toHaveBeenCalledTimes(1)
+      // Advance 10 s: without endsHere, schedule() loops every 1 s (10+ fetches!).
+      for (let i = 0; i < 10; i++) {
+        now += 1_000
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      expect(fastClockBegin).toHaveBeenCalledTimes(1)
+      // A tap uses the held challenge immediately without re-fetching.
+      startRegistration.mockResolvedValueOnce({ id: ID, rawId: ID })
+      signIn.mockResolvedValueOnce({ signingIn: true })
+      const res = await c.run()
+      expect(res).toEqual({ ok: true, credentialId: ID })
+      expect(fastClockBegin).toHaveBeenCalledTimes(1)
+      // And after 4 min 30 s (RENEW_BEFORE_MS = 60 s), it renews once on schedule.
+      const c2 = createCeremony('signIn', {
+        begin: fastClockBegin,
+        signIn,
+        now: () => now,
+      })
+      try {
+        await c2.prepare()
+        expect(fastClockBegin).toHaveBeenCalledTimes(2)
+        now += 4 * 60_000 + 5_000
+        await vi.advanceTimersByTimeAsync(4 * 60_000 + 5_000)
+        expect(fastClockBegin).toHaveBeenCalledTimes(3)
+      } finally {
+        c2.dispose()
+      }
+    } finally {
+      now = start
+      c.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('renews on local lifetime and resends a lost answer by local clock when the phone clock is 12 minutes behind or ahead', async () => {
+    vi.useFakeTimers()
+    const start = now
+    let count = 0
+    // Phone clock 12 min ahead: raw expiresAt is already past, yet resend within 20 s must still run.
+    const fastBegin = vi.fn(async () => ({
+      challengeId: `c-resend-${++count}`,
+      expiresAt: now - 12 * 60_000 + 5 * 60_000,
+      options: { challenge: `ch-resend-${count}` } as never,
+    }))
+    const c = createCeremony('register', {
+      begin: fastBegin,
+      signIn,
+      now: () => now,
+      lost: memoryStore(),
+    })
+    try {
+      await c.prepare()
+      startRegistration.mockResolvedValueOnce({ id: ID, rawId: ID })
+      signIn.mockRejectedValueOnce(lostError())
+      const first = await c.run()
+      expect(first?.ok).toBe(false)
+      now += 20_000
+      signIn.mockResolvedValueOnce({ signingIn: true })
+      const second = await c.run()
+      expect(second).toEqual({ ok: true, credentialId: ID })
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+    } finally {
+      now = start
+      c.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses started + life for renewal and arrival + life for answerExpiresAt when begin() takes 12 s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const start = now
+    const store = memoryStore()
+    let count = 0
+    const slowBegin = vi.fn(async () => {
+      if (count === 0) now += 12_000
+      return {
+        challengeId: `c-12s-${++count}`,
+        expiresAt: now + 5 * 60_000,
+        options: { challenge: `ch-12s-${count}` } as never,
+      }
+    })
+    const c = createCeremony('register', {
+      begin: slowBegin,
+      signIn,
+      now: () => now,
+      lost: store,
+    })
+    const finishAdd = vi.fn(async () => ({}))
+    try {
+      const startedAt = now
+      await c.prepare()
+      const arrivedAt = now
+      expect(arrivedAt - startedAt).toBe(12_000)
+
+      // Lost register answer keeps arrival + life (latest possible end).
+      startRegistration.mockResolvedValueOnce({ id: ID, rawId: ID })
+      signIn.mockRejectedValueOnce(lostError())
+      const lostRes = await c.run()
+      expect(lostRes?.ok).toBe(false)
+      expect(store.until()).toBe(arrivedAt + 5 * 60_000)
+
+      // Add ceremony also passes arrival + life to finish({ answerExpiresAt }).
+      let addCount = 0
+      const slowAddBegin = vi.fn(async () => {
+        if (addCount === 0) now += 12_000
+        return {
+          challengeId: `a-12s-${++addCount}`,
+          expiresAt: now + 5 * 60_000,
+          options: { challenge: `ach-12s-${addCount}` } as never,
+        }
+      })
+      const cAdd = createCeremony('add', {
+        begin: slowAddBegin,
+        finish: finishAdd,
+        now: () => now,
+      })
+      try {
+        await cAdd.prepare()
+        const addArrivedAt = now
+        startRegistration.mockResolvedValueOnce({ id: ID, rawId: ID })
+        await cAdd.run()
+        expect(finishAdd).toHaveBeenCalledWith(
+          expect.objectContaining({
+            answerExpiresAt: addArrivedAt + 5 * 60_000,
+          })
+        )
+      } finally {
+        cAdd.dispose()
+      }
+
+      // Renewal is scheduled from `started` (earliest end: 4 min - 12 s after arrival).
+      const start2 = now
+      let count2 = 0
+      const slowSignInBegin = vi.fn(async () => {
+        if (count2 === 0) now += 12_000
+        return {
+          challengeId: `s-12s-${++count2}`,
+          expiresAt: now + 5 * 60_000,
+          options: { challenge: `sch-12s-${count2}` } as never,
+        }
+      })
+      const c2 = createCeremony('signIn', {
+        begin: slowSignInBegin,
+        signIn,
+        now: () => now,
+      })
+      try {
+        await c2.prepare()
+        expect(now - start2).toBe(12_000)
+        expect(slowSignInBegin).toHaveBeenCalledTimes(1)
+        now += 4 * 60_000 - 12_000 - 1
+        await vi.advanceTimersByTimeAsync(4 * 60_000 - 12_000 - 1)
+        expect(slowSignInBegin).toHaveBeenCalledTimes(1)
+        now += 1
+        await vi.advanceTimersByTimeAsync(1)
+        expect(slowSignInBegin).toHaveBeenCalledTimes(2)
+      } finally {
+        c2.dispose()
+      }
+    } finally {
+      now = start
+      c.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it("starts over only on the bound sign-in's answer that this passkey made no account", async () => {
     const store = memoryStore(ID, now - 10 * 60_000)
     const c = createCeremony('register', {
@@ -1501,17 +1687,29 @@ describe('the lost passkey across a reload', () => {
     )
 
     it('a challenge already due when it arrives is renewed after a second, not at once', async () => {
-      // This page's clock is ahead of the server's.
+      // The device's clock jumped forward while the request was in flight.
+      let first = true
+      const slowBegin = vi.fn(async () => {
+        if (first) {
+          first = false
+          now += DUE + 10_000
+        }
+        return {
+          challengeId: `c-late-${++issued}`,
+          expiresAt: now + 5 * 60_000,
+          options: { challenge: `ch-late-${issued}` } as never,
+        }
+      })
       const c = createCeremony('signIn', {
-        begin,
+        begin: slowBegin,
         signIn,
-        now: () => now + DUE + 10_000,
+        now: () => now,
       })
       await c.prepare()
       await pass(999)
-      expect(begin).toHaveBeenCalledTimes(1)
+      expect(slowBegin).toHaveBeenCalledTimes(1)
       await pass(1)
-      expect(begin).toHaveBeenCalledTimes(2)
+      expect(slowBegin).toHaveBeenCalledTimes(2)
       c.dispose()
     })
 
