@@ -1844,6 +1844,9 @@ test('Keep and Share that do not load are said once, with Try again, and come ba
 }) => {
   test.skip(touch(page), 'Keyboard on the desktop projects')
   await open(page, '&line-acts=fail')
+  // The keys choose a line once the lines' code is there: before it, they
+  // only scroll.
+  await linesLoaded(page)
   await page.locator('#read-body').focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
