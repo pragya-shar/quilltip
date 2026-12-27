@@ -8,6 +8,7 @@ import type { MoneyMove, MoneyMoves } from '@/lib/pocket/moves'
 import { usePocketSource } from '@/lib/pocket/source'
 import { formatExactAmount } from '@/lib/tokens/exact'
 import { recordHref, whenShort } from './copy'
+import { MoneyNotListed } from './MoneyNotListed'
 
 const ID = 'pocket-activity-moves'
 
@@ -31,22 +32,27 @@ const kindOf = (move: MoneyMove) =>
  * below the tips and apart from them. Each line is one transaction with its
  * exact amount, its day and its public record, so there is no second receipt
  * to open. Dollars are stated only where the money was given in dollars.
+ * What it cannot list yet it says in one line (`MoneyNotListed`): under the
+ * rows, or alone, under no title, when there are none.
  */
 export function MoneyMovesList({
   moves,
   level,
   now,
 }: {
+  /** Null from a server that lists none; absent while there is no answer. */
   moves: MoneyMoves | null | undefined
   level: 3 | 4
   now: number
 }) {
   const { format } = usePocketSource()
+  if (moves === undefined) return null
+  const notListed = <MoneyNotListed drawn={Object.keys(KINDS)} />
   const rows = (moves?.newest ?? []).flatMap((move) => {
     const kind = kindOf(move)
     return kind ? [{ move, kind }] : []
   })
-  if (rows.length === 0) return null
+  if (rows.length === 0) return notListed
   const Title = level === 3 ? 'h3' : 'h4'
   return (
     <section className="qt-pocket__list" aria-labelledby={ID}>
@@ -99,6 +105,7 @@ export function MoneyMovesList({
       {moves?.more ? (
         <p className="qt-pocket__fine">Older ones are not listed here.</p>
       ) : null}
+      {notListed}
     </section>
   )
 }

@@ -152,7 +152,8 @@ import { moneyMoves } from './moves'
 //               money and two withdrawals), `many` (as long and as many as
 //               the server lists, with older ones left out), `newer` (a
 //               newer server: a kind and an asset this page has no words
-//               for). Absent: a server that lists none.
+//               for), `none` (a server that lists them, for a person who has
+//               none). Absent: no answer about them.
 //   ?words=     the words the newest tip to the person was for; past 160
 //               characters the row's are shortened, as the server does
 //   ?saved-tip  the reader's first tip is saved, not sent, as the server says
