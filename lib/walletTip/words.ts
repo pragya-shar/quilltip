@@ -5,12 +5,11 @@
  */
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
-/** The action on the tip bar, for the article. */
-export const ACTION = 'Tip $1 from wallet'
-/** The action with a line chosen, in the words of the button beside it
- * ("Tip this line $1"), short enough to stay whole on a 320 wide phone in a
- * wide font. */
-export const ACTION_LINE = 'Tip line $1 from wallet'
+/** The action on the tip bar, for the article or a chosen line: who is paid
+ * is on the button before the wallet is asked. "Tip Deniz $1 from wallet",
+ * where a long name is cut to fit, and nothing else is. */
+export const action = (writer: string) => `Tip ${writer}`
+export const ACTION_FROM = 'from wallet'
 /** The same, as the second way in beside a newcomer's one button. */
 export const QUIET = 'Use a wallet'
 

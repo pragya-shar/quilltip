@@ -123,6 +123,12 @@ afterEach(() => {
 
 const tipBar = async () => (await import('@/components/read/TipBar')).TipBar
 const line = () => host.querySelector('.qt-read__note-line')
+/** The line's money, which stands before who wrote the article. */
+const money = () => {
+  const [first] = line()?.children ?? []
+  return first?.matches('.qt-read__by') ? '' : first?.textContent
+}
+const who = () => line()?.querySelector('.qt-read__by')?.textContent
 const caption = () => host.querySelector('.qt-balance-caption')
 
 /** Lets settled imports and their state updates through. */
@@ -224,22 +230,25 @@ describe("the caption's load in the bar", () => {
     }).toEqual({ asked: 1, caption: '$18.40' })
   })
 
-  it('leaves the line empty until the code is here, then draws the caption in it', async () => {
+  it('leaves the place of the money empty until the code is here, then draws the caption in it', async () => {
     const code = captionCode()
     reading.value = { auth: 'signed-in', available: exact, status: 'ready' }
     const TipBar = await tipBar()
     act(() => root.render(createElement(TipBar, props())))
     await settle()
-    const before = { line: !!line(), text: line()?.textContent }
+    const before = { who: who(), money: money() }
     code.arrive()
     await settle()
     expect({
       before,
       after: caption()?.querySelector('.qt-money__digits')?.textContent,
-    }).toEqual({ before: { line: true, text: '' }, after: '$18.40' })
+    }).toEqual({
+      before: { who: 'By Tomás Reyes', money: '' },
+      after: '$18.40',
+    })
   })
 
-  it('when the code is refused: the line stays empty, nothing is unhandled, and it is tried again', async () => {
+  it('when the code is refused: its place stays empty, nothing is unhandled, and it is tried again', async () => {
     const code = captionCode()
     reading.value = { auth: 'signed-in', available: exact, status: 'ready' }
     const TipBar = await tipBar()
@@ -251,7 +260,7 @@ describe("the caption's load in the bar", () => {
       await settle()
       code.refuse()
       await settle()
-      const refused = { text: line()?.textContent, asked: code.asked }
+      const refused = { money: money(), asked: code.asked }
       // The first retry, then the code arrives.
       await act(
         () => new Promise((resolve) => setTimeout(resolve, PART_RETRY_MS[0]))
@@ -265,7 +274,7 @@ describe("the caption's load in the bar", () => {
         asked: code.asked,
         after: caption()?.querySelector('.qt-money__digits')?.textContent,
       }).toEqual({
-        refused: { text: '', asked: 1 },
+        refused: { money: '', asked: 1 },
         unhandled: [],
         asked: 2,
         after: '$18.40',

@@ -49,6 +49,7 @@ import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { TESTNET_SENTENCE } from './testnet'
 import { WhoWrote } from './WhoWrote'
+import { ByWriter } from './ByWriter'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = lazyPart(() =>
@@ -1795,6 +1796,8 @@ export function TipBar({
     return () => clearTimeout(timer)
   }, [listed])
   const earlier = stood ? earlierNow : 0
+  const named =
+    !away && (!notTippable || walletTip) && tip.unavailable !== 'own-article'
 
   return (
     // The shell's dock: it reports its height, so toasts sit above the
@@ -1922,6 +1925,12 @@ export function TipBar({
                 </button>
               ) : balanceShown ? (
                 <BalanceCaption.Part available={available} />
+              ) : null}
+              {/* Who wrote it, for a reader who can tip here: a line opened
+                  from a link can be far from the byline. A tip still being
+                  checked has the row to itself. */}
+              {named && !(earlier > 0 || balanceOffered) ? (
+                <ByWriter article={article} />
               ) : null}
             </div>
           )}

@@ -403,6 +403,54 @@
     font-weight: var(--qt-weight-ui-strong);
     line-height: 1.4;
   }
+  /* Who wrote it, at the end of the money's row, where it stays when the
+   * figure comes. A name too long for the rest of the row is cut, one with
+   * no room is not drawn (a screen reader still gets it), and the figure
+   * never gives way. */
+  .qt-read__by {
+    display: flex;
+    flex: 1 1 0;
+    justify-content: flex-end;
+    min-width: 0;
+    container: qt-read-by / inline-size;
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui-s);
+    font-weight: var(--qt-weight-ui);
+  }
+  .qt-read__by > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @container qt-read-by (max-width: 5em) {
+    .qt-read__by > span {
+      max-width: 0;
+    }
+  }
+  /* On a small phone, and beside Keep and Share on every phone, the figure's
+   * words ("ready to tip", which its name says) give their room to it. */
+  .qt-read__note-line:has(> .qt-read__by) .qt-money__label {
+    max-width: max(0px, (100vw - 22rem) * 9999);
+  }
+  .qt-read__top:has(> .qt-read__acts)
+    .qt-read__note-line:has(> .qt-read__by)
+    .qt-money__label {
+    max-width: max(0px, (100vw - 27rem) * 9999);
+  }
+  /* With no Keep and Share it ends where the text of the page does. */
+  .qt-read__top:not(:has(> .qt-read__acts)) .qt-read__by {
+    margin-inline-end: min(var(--qt-space-2), 8px);
+  }
+  .qt-read__note-line > :not(.qt-read__by) {
+    flex: none;
+  }
+  /* The rail has the figure from 1024 px: the name begins the row. */
+  @media (min-width: 64rem) {
+    .qt-read__by {
+      justify-content: flex-start;
+    }
+  }
   .qt-read__note-act {
     position: relative;
     flex: none;
@@ -626,7 +674,7 @@
     min-width: 0;
   }
   /* A button of the bar that says a sentence ("Tipping is paused", "Checking
-   * this tip $1", "Tip $1 from wallet") says all of it, over two lines where
+   * this tip $1", "Approve in your wallet") says all of it, over two lines where
    * one is too short. "Tip Tomás $1" shortens the name instead. */
   .qt-read__dock
     button.qt-tip__button:has(.qt-tip__rest):is(
