@@ -1,3 +1,4 @@
+import { atTop } from '@/hooks/read/atTop'
 import { ownScroll } from '@/hooks/read/ownScroll'
 import { readPlaces } from '@/hooks/read/readingPlace'
 import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
@@ -106,5 +107,5 @@ export function staysPut(articleId: string): boolean {
   if (placeSinceLanding(articleId) || leftAtTop()) return true
   const untaken =
     field(PUT_FIELD) !== undefined && field(READER_FIELD) === undefined
-  return window.scrollY > 0 && !untaken
+  return !atTop() && !untaken
 }

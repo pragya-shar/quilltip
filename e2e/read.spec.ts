@@ -23,6 +23,7 @@ import {
   UNAVAILABLE_DETAIL,
   unavailableHeading,
 } from '../lib/outage/unavailableCopy'
+import { AT_TOP_PX } from '../hooks/read/atTop'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 
 // The article view on the application shell, on a fake payments runtime
@@ -2947,8 +2948,9 @@ for (const { name, query, line } of NAMED) {
 
 test.describe('a reload by a reader who had gone up to the title', () => {
   /** On a link to a paragraph, up to the title, and the page again: its text
-   * is there, its lines are not. */
-  async function reloadedAtTitle(page: Page) {
+   * is there, its lines are not. `short`: the way up ended that many px below
+   * the very top, as Home does in Safari's engine on a Mac. */
+  async function reloadedAtTitle(page: Page, short = 0) {
     await open(page, '&hold-lines#s-3-0')
     await mountLines(page)
     await linesLoaded(page)
@@ -2956,6 +2958,19 @@ test.describe('a reload by a reader who had gone up to the title', () => {
     expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(200)
     await page.keyboard.press('Home')
     await scrollQuiet(page)
+    if (short) {
+      await page.evaluate(
+        (top) => window.scrollTo({ top, behavior: 'instant' }),
+        short
+      )
+      await scrollQuiet(page)
+    }
+    const { scrollY, top } = await page.evaluate(() => ({
+      scrollY: window.scrollY,
+      top: (history.state as Record<string, unknown>).qtReader,
+    }))
+    expect(scrollY).toBeLessThanOrEqual(AT_TOP_PX)
+    expect(top).toBe('top')
     await page.reload()
     await page.waitForFunction(
       () => typeof window.mountReadFixtureLines === 'function'
@@ -2970,28 +2985,30 @@ test.describe('a reload by a reader who had gone up to the title', () => {
       return window.scrollY
     })
 
-  test('it ends at the title where the browser went to the paragraph first', async ({
-    page,
-  }) => {
-    await reloadedAtTitle(page)
-    expect(await toParagraph(page)).toBeGreaterThan(200)
-    await mountLines(page)
-    await linesLoaded(page)
-    await scrollQuiet(page)
-    expect(await page.evaluate(() => window.scrollY)).toBe(0)
-  })
+  for (const short of [0, 2])
+    test(`it ends at the title where the browser went to the paragraph first${short ? `, from ${short} px below it` : ''}`, async ({
+      page,
+    }) => {
+      await reloadedAtTitle(page, short)
+      expect(await toParagraph(page)).toBeGreaterThan(200)
+      await mountLines(page)
+      await linesLoaded(page)
+      await scrollQuiet(page)
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    })
 
-  test('it ends at the title where the browser goes to the paragraph as the page has loaded', async ({
-    page,
-  }) => {
-    await reloadedAtTitle(page)
-    await mountLines(page)
-    await linesLoaded(page)
-    expect(await toParagraph(page)).toBeGreaterThan(200)
-    await page.evaluate(() => window.dispatchEvent(new Event('load')))
-    await scrollQuiet(page)
-    expect(await page.evaluate(() => window.scrollY)).toBe(0)
-  })
+  for (const short of [0, 2])
+    test(`it ends at the title where the browser goes to the paragraph as the page has loaded${short ? `, from ${short} px below it` : ''}`, async ({
+      page,
+    }) => {
+      await reloadedAtTitle(page, short)
+      await mountLines(page)
+      await linesLoaded(page)
+      expect(await toParagraph(page)).toBeGreaterThan(200)
+      await page.evaluate(() => window.dispatchEvent(new Event('load')))
+      await scrollQuiet(page)
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    })
 
   test('it leaves alone a reader who reads on before the lines come', async ({
     page,
