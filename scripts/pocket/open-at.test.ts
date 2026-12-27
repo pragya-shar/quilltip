@@ -165,6 +165,17 @@ it('stays at the heading while what comes late above it pushes it down', () => {
   expect(scrolled).toHaveBeenCalledTimes(2)
 })
 
+/** Scrolled to `to`, which moves the heading by as much; told of `after` ms
+ * later. */
+function scrollsTo(to: number, after = 0) {
+  const scroller = host.querySelector('.scroller')!
+  const heading = host.querySelector(`#${TIPS_TO_YOU}`)!
+  scroller.scrollTop = to
+  heading.getBoundingClientRect = () => new DOMRect(0, -to, 300, 20)
+  pass(after)
+  scroller.dispatchEvent(new Event('scroll'))
+}
+
 it.each(['pointerdown', 'touchmove', 'keydown', 'wheel', 'scroll'])(
   'follows no more once the person did a %s',
   (act) => {
@@ -172,11 +183,37 @@ it.each(['pointerdown', 'touchmove', 'keydown', 'wheel', 'scroll'])(
     ask()
     draw(true)
     pass(500)
-    host.querySelector('.scroller')!.dispatchEvent(new Event(act))
+    if (act === 'scroll') scrollsTo(80)
+    else host.querySelector('.scroller')!.dispatchEvent(new Event(act))
     grow()
     expect(scrolled).toHaveBeenCalledTimes(1)
   }
 )
+
+it('knows its own scroll when a slow browser tells of it late', () => {
+  measured()
+  scrolled.mockImplementation(() => {
+    host.querySelector('.scroller')!.scrollTop = 900
+  })
+  ask()
+  draw(true)
+  pass(550)
+  const scroller = host.querySelector('.scroller')!
+  scroller.dispatchEvent(new Event('scroll'))
+  grow()
+  expect(scrolled).toHaveBeenCalledTimes(2)
+  // Something above grew, and the browser kept the heading in its place.
+  scroller.scrollTop = 1_200
+  pass(500)
+  scroller.dispatchEvent(new Event('scroll'))
+  grow()
+  expect(scrolled).toHaveBeenCalledTimes(3)
+  // The person's own.
+  pass(500)
+  scrollsTo(300)
+  grow()
+  expect(scrolled).toHaveBeenCalledTimes(3)
+})
 
 it('follows no more once something else has the focus', () => {
   measured()
