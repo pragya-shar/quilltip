@@ -7,10 +7,9 @@ import {
   markPut,
   markReader,
   movedFromPut,
-  placeSinceLanding,
+  placeOfVisit,
   staysPut,
 } from '@/components/read/landedBefore'
-import { savePlace } from '@/hooks/read/readingPlace'
 import { VISITS_KEY, noteVisit, visit } from '@/hooks/read/visit'
 import {
   LANDED_FIELD,
@@ -20,16 +19,8 @@ import {
 import { MODAL_DEPTH, VISIT_FIELD } from '@/system/modalHistory'
 import { createModalHistory } from '@/system/modalHistorySteps'
 
-const ARTICLE = 'k57rdfxtrartc1e0000000000000000001'
-const place = (updatedAt: number) =>
-  savePlace({
-    articleId: ARTICLE,
-    href: '/tomas/what-the-ledger-kept',
-    title: 'The ledger',
-    sentence: 'A line.',
-    percent: 0.4,
-    updatedAt,
-  })
+const PLACE = { ratio: 0.4, offset: 0.2, at: 310, gap: 0 }
+const place = () => noteVisit({ place: PLACE })
 const at = (y: number) =>
   Object.defineProperty(window, 'scrollY', { value: y, configurable: true })
 
@@ -55,7 +46,7 @@ const openSheet = () =>
 describe('the mark on the history entry', () => {
   it('is not there on a link just opened', () => {
     expect(landedAt()).toBeNull()
-    expect(staysPut(ARTICLE)).toBe(false)
+    expect(staysPut()).toBe(false)
   })
 
   it('is set once, and keeps the state the router put there', () => {
@@ -82,27 +73,41 @@ describe('whether the page stays where the reader left it', () => {
   it('does with a place saved since the landing, once the reader read on', () => {
     markLanded(100)
     // The landing's own scroll is saved too: that is no reading on.
-    place(101)
-    expect(staysPut(ARTICLE)).toBe(false)
+    place()
+    expect(staysPut()).toBe(false)
     markReader('text')
-    expect(placeSinceLanding(ARTICLE)).toBe(true)
-    expect(staysPut(ARTICLE)).toBe(true)
+    expect(placeOfVisit()).toEqual(PLACE)
+    expect(staysPut()).toBe(true)
   })
 
-  it('does not go by a place from an older visit, or another article', () => {
-    place(99)
+  it('goes by this visit’s own place, not by another one’s', () => {
     markLanded(100)
     markReader('text')
-    expect(placeSinceLanding(ARTICLE)).toBe(false)
-    expect(staysPut(ARTICLE)).toBe(false)
-    place(101)
-    expect(staysPut('k57another00000000000000000000000')).toBe(false)
+    place()
+    const first = history.state
+    // A second link to the same article, read on from too.
+    history.pushState({ __NA: true }, '')
+    expect(placeOfVisit()).toBeUndefined()
+    markLanded(200)
+    markReader('text')
+    expect(staysPut()).toBe(false)
+    noteVisit({ place: { ratio: 0.8, offset: 0.7 } })
+    expect(placeOfVisit()).toEqual({ ratio: 0.8, offset: 0.7 })
+    history.replaceState(first, '')
+    expect(placeOfVisit()).toEqual(PLACE)
+  })
+
+  it('has a place on a visit that landed nowhere', () => {
+    place()
+    expect(placeOfVisit()).toEqual(PLACE)
+    // Nothing to stay put for: no line is named.
+    expect(staysPut()).toBe(false)
   })
 
   it('does where the browser put the scroll back', () => {
     markLanded(100)
     at(1818)
-    expect(staysPut(ARTICLE)).toBe(true)
+    expect(staysPut()).toBe(true)
   })
 
   it('does not where nobody took the page since it put itself on its line', () => {
@@ -114,17 +119,17 @@ describe('whether the page stays where the reader left it', () => {
     // The browser's own way back: the same scroll, or near the same text.
     for (const y of [861, 827, 0]) {
       at(y)
-      expect(staysPut(ARTICLE)).toBe(false)
+      expect(staysPut()).toBe(false)
     }
     markReader('text')
     at(827)
-    expect(staysPut(ARTICLE)).toBe(true)
+    expect(staysPut()).toBe(true)
   })
 
   it('does not on a first visit, wherever the page is', () => {
     at(1818)
-    place(101)
-    expect(staysPut(ARTICLE)).toBe(false)
+    place()
+    expect(staysPut()).toBe(false)
   })
 })
 
@@ -175,13 +180,13 @@ describe('a scroll no input told of', () => {
 describe('a reader who went up to the title', () => {
   it('is back at the top, not at the last place below it', () => {
     markLanded(100)
-    place(101)
+    place()
     markReader('top')
     expect(leftAtTop()).toBe(true)
-    expect(placeSinceLanding(ARTICLE)).toBe(false)
-    expect(staysPut(ARTICLE)).toBe(true)
+    expect(placeOfVisit()).toBeUndefined()
+    expect(staysPut()).toBe(true)
     markReader('text')
-    expect(placeSinceLanding(ARTICLE)).toBe(true)
+    expect(placeOfVisit()).toEqual(PLACE)
   })
 
   it('is written once, beside the router’s state, and never on an entry without one', () => {
@@ -207,8 +212,8 @@ describe('a sheet opened over the page', () => {
     // The script before paint leaves the page alone there too.
     expect(history.state[LANDED_FIELD]).toBe(100)
     markReader('text')
-    place(101)
-    expect(staysPut(ARTICLE)).toBe(true)
+    place()
+    expect(staysPut()).toBe(true)
   })
 
   it('leaves the page’s own entry no older than the reader’s last move', () => {
@@ -217,13 +222,13 @@ describe('a sheet opened over the page', () => {
     const page = history.state
     openSheet()
     markReader('text')
-    place(101)
+    place()
     markPut(1200)
     // Back, to the entry below the sheet.
     history.replaceState(page, '')
     expect(leftAtTop()).toBe(false)
     expect(visit()).toMatchObject({ reader: 'text', put: 1200 })
-    expect(staysPut(ARTICLE)).toBe(true)
+    expect(staysPut()).toBe(true)
   })
 
   it('that came before the landing leaves it marked on both entries', () => {
@@ -263,7 +268,7 @@ describe('what the tab keeps of a visit', () => {
     history.replaceState(first, '')
     at(1818)
     expect(landedAt()).toBe(100)
-    expect(staysPut(ARTICLE)).toBe(true)
+    expect(staysPut()).toBe(true)
   })
 
   it('is on the entry itself where storage is blocked', () => {

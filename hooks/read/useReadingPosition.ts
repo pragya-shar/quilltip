@@ -55,10 +55,10 @@ type Options = {
    */
   held?: () => boolean
   /**
-   * Whether the place was saved in this same visit, before a reload or Back:
-   * it then wins over the line or section the address names.
+   * Where the reader was on this same visit, before a reload or Back: it wins
+   * over the line or section the address names, and over the article's place.
    */
-  sameVisit?: () => boolean
+  visited?: () => Omit<ReadingPosition, 'id'> | undefined
   /** Called with each scroll, and once more (`still`) as the page comes to
    * rest: at its top, or below it. */
   onScrolled?: (top: boolean, still: boolean) => void
@@ -91,7 +91,7 @@ export function useReadingPosition(
     gap,
     there,
     held,
-    sameVisit,
+    visited,
     onScrolled,
     readOn,
   }: Options
@@ -101,14 +101,15 @@ export function useReadingPosition(
     const navigation = performance.getEntriesByType('navigation')[0] as
       | PerformanceNavigationTiming
       | undefined
-    const saved = readReadingProgress().find((entry) => entry.id === id)
+    const here = visited?.()
+    const saved = here ?? readReadingProgress().find((entry) => entry.id === id)
     const position =
       !held?.() &&
       shouldRestore({
         hash: location.hash,
         navigationType: navigation?.type,
         aimed: new URLSearchParams(location.search).has('highlight'),
-        sameVisit: sameVisit?.(),
+        sameVisit: Boolean(here),
       })
         ? saved
         : undefined
@@ -130,7 +131,8 @@ export function useReadingPosition(
     const save = () => {
       if (pending) {
         saveReadingProgress(pending)
-        onSave?.(pending)
+        // The view's own stores read the page, which can be the next one.
+        if (location.pathname === path) onSave?.(pending)
       }
       pending = undefined
       moved = false

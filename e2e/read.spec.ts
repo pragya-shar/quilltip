@@ -2687,6 +2687,16 @@ const externalPage = (page: Page) =>
     })
   )
 
+/** The page is here again and its line code too (`clearCookies` came before),
+ * and the scroll holds. */
+async function linesBack(page: Page) {
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await linesLoaded(page)
+  await scrollQuiet(page)
+}
+
 // The sheet has an entry of its own in the browser's history, and the reader
 // reads on from it.
 for (const way of ['a reload'] as const)
@@ -2710,18 +2720,76 @@ for (const way of ['a reload'] as const)
     await readOnFrom(page, LINES.quote)
     const was = await offFromReadingLine(page)
 
+    await page.context().clearCookies()
     await page.reload()
-    await expect(
-      page.getByRole('heading', { level: 1, name: TITLE })
-    ).toBeVisible()
-    await backAtPlace(page, was)
-    await scrollQuiet(page)
+    await linesBack(page)
     await backAtPlace(page, was)
     expect(await topOf(page, LINES.quote)).toBeLessThan(0)
     await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
       LINES.quote
     )
   })
+
+const scrolledTo = (page: Page) => page.evaluate(() => window.scrollY)
+/** Both loads in one font, so one scroll is one place. */
+const oneFont = (page: Page) => page.route(/\.woff2/, (route) => route.abort())
+
+for (const { name, query } of [
+  ...NAMED,
+  // The browser itself knows this one, and can go to it as a reload ends.
+  { name: 'a link to a paragraph', query: '#s-2-0' },
+])
+  for (const way of ['a reload', 'Back'] as const)
+    test(`${name}: after ${way}, a reader who read to the end is at the end`, async ({
+      page,
+    }) => {
+      await oneFont(page)
+      await open(page, query)
+      await linesLoaded(page)
+      await scrollQuiet(page)
+      await page.keyboard.press('End')
+      await scrollQuiet(page)
+      const end = await scrolledTo(page)
+      expect(end).toBeGreaterThan(1000)
+      await page.context().clearCookies()
+      if (way === 'Back') {
+        await externalPage(page)
+        await page.goto('https://example.org/ledgers')
+        await page.goBack()
+      } else await page.reload()
+      await linesBack(page)
+      expect(Math.abs((await scrolledTo(page)) - end)).toBeLessThan(4)
+    })
+
+test('two links to one article, read on from both: Back is where the reader was on the first, and Forward on the second', async ({
+  page,
+}) => {
+  await oneFont(page)
+  await open(page, '&shared=line')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  await readOnFrom(page, LINES.quote)
+  const first = await scrolledTo(page)
+  await open(page, '#s-3-1')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  await readOnFrom(page, LINES.quote)
+  await page.keyboard.press('PageDown')
+  await scrollQuiet(page)
+  const second = await scrolledTo(page)
+  expect(second).toBeGreaterThan(first + 40)
+
+  await page.context().clearCookies()
+  await page.goBack()
+  await expect(page).toHaveURL(/shared=line/)
+  await linesBack(page)
+  expect(Math.abs((await scrolledTo(page)) - first)).toBeLessThan(4)
+  await page.context().clearCookies()
+  await page.goForward()
+  await expect(page).toHaveURL(/#s-3-1$/)
+  await linesBack(page)
+  expect(Math.abs((await scrolledTo(page)) - second)).toBeLessThan(4)
+})
 
 /** The text takes other room on every visit after `wider` is set. */
 const textWiderLater = (page: Page) =>

@@ -1,7 +1,6 @@
 import { atTop } from '@/hooks/read/atTop'
 import { ownScroll } from '@/hooks/read/ownScroll'
-import { readPlaces } from '@/hooks/read/readingPlace'
-import { noteVisit, visit } from '@/hooks/read/visit'
+import { noteVisit, visit, type VisitPlace } from '@/hooks/read/visit'
 import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
 
 /**
@@ -70,31 +69,23 @@ export function markReader(where: 'top' | 'text') {
  * is where they were, not the last place saved below it. */
 export const leftAtTop = (): boolean => visit()?.reader === 'top'
 
-/** The reader read on after this visit landed, and their place was saved: it
- * is from this visit, where an older one, or the landing's own, is not. */
-export function placeSinceLanding(articleId: string): boolean {
-  const at = landedAt()
-  const place = readPlaces().find((p) => p.articleId === articleId)
-  return (
-    at !== null &&
-    visit()?.reader === 'text' &&
-    place !== undefined &&
-    place.updatedAt > at
-  )
-}
+/** Where the reader was on this visit, to go back to. Not where the page only
+ * landed: it lands there again. */
+export const placeOfVisit = (): VisitPlace | undefined =>
+  landedAt() === null || visit()?.reader === 'text' ? visit()?.place : undefined
 
 /**
  * Whether the page stays where the reader left it, so nothing lands: they are
  * back on a visit that landed before, and their place or the browser puts
- * them there. At the top, with no place since and no word that they went up
- * there, neither did: the page lands. It lands too where nobody took the page
+ * them there. At the top, with no place and no word that they went up there,
+ * neither did: the page lands. It lands too where nobody took the page
  * since it put itself on its line: the browser brings back that scroll, and
  * the line can stand elsewhere now (the reading font was there on one of the
  * two loads only).
  */
-export function staysPut(articleId: string): boolean {
+export function staysPut(): boolean {
   if (landedAt() === null) return false
-  if (placeSinceLanding(articleId) || leftAtTop()) return true
+  if (placeOfVisit() || leftAtTop()) return true
   const now = visit()
   const untaken = now?.put !== undefined && now.reader === undefined
   return !atTop() && !untaken

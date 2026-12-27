@@ -21,6 +21,12 @@ describe('reading position', () => {
     expect(scrollDeltaFor(saved, { top: 120, height: 2000 }, 800)).toBe(620)
   })
 
+  it('returns past the end of the body, to what follows it', () => {
+    const saved = positionIn('a', { top: -2300, height: 2000 }, 800)!
+    expect(saved.offset).toBe(1.15)
+    expect(scrollDeltaFor(saved, { top: 120, height: 2000 }, 800)).toBe(2420)
+  })
+
   it('never jumps past what was read while the body was below the top', () => {
     const saved = positionIn('a', { top: 200, height: 2000 }, 800)!
     expect(saved.offset).toBe(0)

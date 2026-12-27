@@ -2,7 +2,9 @@ import { VISIT_FIELD } from '@/system/modalHistory'
 
 /**
  * What this tab keeps of one visit to an article: where its address landed,
- * and where the reader went from there.
+ * and where the reader went from there. Two visits to one article (two shared
+ * lines of it) each have their place, where the one in `readingPlace.ts` is
+ * the article's, for the next visit.
  *
  * The history entry holds only the visit's name. A sheet opened over the page
  * is an entry of its own with the same name, so whichever of them the browser
@@ -16,6 +18,16 @@ import { VISIT_FIELD } from '@/system/modalHistory'
 export const VISITS_KEY = 'quilltip:reading-visits:v1'
 const VISIT_LIMIT = 20
 
+/** Where the reader was, as the article's place says it
+ * (`readingProgress.ts`, `readingPlace.ts`), but to the very end of the page:
+ * a read article keeps no place for the next visit. */
+export type VisitPlace = {
+  ratio: number
+  offset: number
+  at?: number
+  gap?: number
+}
+
 export type Visit = {
   id: string
   /** When the page landed on the line its address names. */
@@ -25,6 +37,7 @@ export type Visit = {
   /** Where the reader last took the page themselves, up to the title or into
    * the text. Not there while it is only where it landed. */
   reader?: 'top' | 'text'
+  place?: VisitPlace
 }
 
 const isVisit = (value: unknown): value is Visit =>
