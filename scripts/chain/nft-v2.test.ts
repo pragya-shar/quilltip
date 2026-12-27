@@ -1552,6 +1552,7 @@ describe('getTokenMetadata', () => {
       excerpt: 'About words.',
       authorUsername: 'writer',
       slug: 'words',
+      credit: null,
       contentHash: '12'.repeat(32),
       contentVersion: 2,
       arweaveId: arweaveIdFromHex('34'.repeat(32)),
@@ -1564,12 +1565,20 @@ describe('getTokenMetadata', () => {
     expect(
       await t.query(api.nftsV2.getTokenMetadata, { tokenId: -1 })
     ).toBeNull()
+    // An article its account did not write says who did.
+    await t.run(({ db }) =>
+      db.insert('articleCredits', { kind: 'sample', articleId: s.articleId })
+    )
+    expect(
+      await t.query(api.nftsV2.getTokenMetadata, { tokenId: 0 })
+    ).toMatchObject({ title: 'Words', credit: { kind: 'sample' } })
     const hidden = {
       available: false,
       title: null,
       excerpt: null,
       authorUsername: null,
       slug: null,
+      credit: null,
       contentHash: null,
       contentVersion: null,
       arweaveId: null,
