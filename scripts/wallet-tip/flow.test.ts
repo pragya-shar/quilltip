@@ -205,8 +205,13 @@ describe('receiptPhase', () => {
     expect(WORDS.review).toContain('We are looking into it')
     expect(WORDS.paidElsewhere).not.toMatch(/looking into|review/i)
     expect(WORDS.paidElsewhere).toBe(
-      'Your tip was paid to the writer’s updated address.'
+      'Your tip was paid to the updated address.'
     )
+  })
+
+  it('calls nobody the writer: Quilltip is paid for a text it put up itself', () => {
+    for (const words of Object.values(WORDS))
+      expect(words).not.toMatch(/writer/i)
   })
 
   it('lets another tip start only after an end', () => {

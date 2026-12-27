@@ -297,7 +297,7 @@ describe('a tip from the wallet, in the bar', () => {
     await press()
     await act(async () => push(view('mismatch_author')))
     // Paid in full and nobody reviews it: no sentence says a review.
-    expect(note()).toBe('Your tip was paid to the writer’s updated address.')
+    expect(note()).toBe('Your tip was paid to the updated address.')
     expect(says()).toBe('Keep reading')
     await press()
     expect(note()).toBeNull()
