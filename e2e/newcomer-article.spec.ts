@@ -408,6 +408,40 @@ test('a signed-out press on a line asks for the passkey inside the tap, and ends
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
+// The server prepares the first tip inside the gift's call, so the page can
+// read that row before the call's reply.
+test("a first tip whose own row is read before the gift's reply is sent once, and is never called an earlier tip", async ({
+  page,
+}, info) => {
+  await cold(page, info.testId, '&recent=own&giftRow=first')
+  // Every word the bar says from the press to the receipt.
+  await page.evaluate(() => {
+    const said = new Set<string>()
+    Object.assign(window, { said })
+    const dock = document.querySelector('.qt-read__dock')!
+    new MutationObserver(() => said.add(dock.textContent ?? '')).observe(dock, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    })
+  })
+  await tip(page).tap()
+  await expect.poll(() => passkey(page)).toMatchObject({ asked: 1 })
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+  const { requests, accepted } = await sent(page, info.testId)
+  expect(requests).toBe(1)
+  expect(accepted).toMatchObject([{ cents: 100 }])
+  const said = await page.evaluate(() =>
+    [...(window as unknown as { said: Set<string> }).said].join(' | ')
+  )
+  expect(said).toContain('Sending')
+  expect(said).not.toMatch(/earlier|Checking|not sent/i)
+})
+
 /** The challenges asked of the server, and whether the browser still counted
  * the tap at each passkey asked for. */
 const asks = (page: Page) =>
