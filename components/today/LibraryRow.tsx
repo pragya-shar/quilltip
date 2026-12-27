@@ -4,7 +4,8 @@ import { TextLink } from '@/system/components/TextLink'
 
 /**
  * The way to the Quilltip Library, after everything people wrote: never
- * between the articles, and counted with none of them.
+ * between the articles, and counted with none of them. Only while the Library
+ * is open (`library` in Today's answer).
  */
 export function LibraryRow() {
   return (

@@ -1,10 +1,10 @@
 import type { MetadataRoute } from 'next'
+import { LIBRARY_PATH } from '@/lib/library/credit'
 import { SITE_ORIGIN, articlePath, profilePath } from '@/lib/seo/siteMetadata'
 
 /** Public pages that do not come from the database. */
 export const STATIC_SITEMAP_PATHS = [
   '/',
-  '/library',
   '/support',
   '/contact',
   '/privacy',
@@ -33,10 +33,15 @@ export function privateRobotsRules(prefixes: readonly string[]) {
   return prefixes.flatMap((prefix) => [`${prefix}$`, `${prefix}/`])
 }
 
+/** `libraryOpen`: the Library's page is there to be read. */
 export function buildSitemap(
-  articles: SitemapArticle[] | null
+  articles: SitemapArticle[] | null,
+  libraryOpen: boolean
 ): MetadataRoute.Sitemap {
-  const staticEntries = STATIC_SITEMAP_PATHS.map((path) => ({
+  const staticEntries = [
+    ...STATIC_SITEMAP_PATHS,
+    ...(libraryOpen ? [LIBRARY_PATH] : []),
+  ].map((path) => ({
     url: `${SITE_ORIGIN}${path === '/' ? '' : path}`,
   }))
   if (!articles) return staticEntries

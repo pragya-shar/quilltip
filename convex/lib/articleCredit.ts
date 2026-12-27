@@ -37,6 +37,18 @@ export async function creditOf(
 }
 
 /**
+ * Whether the Quilltip Library is open. Its credits are written and taken off
+ * all at once (`articleCredits.setCredits`), so one row tells that all of them
+ * are there. Without them each text names its account as the writer and as who
+ * is paid: nothing may then speak of a Library, or lead to one.
+ */
+export async function libraryIsOpen(
+  ctx: Pick<QueryCtx, 'db'>
+): Promise<boolean> {
+  return (await ctx.db.query('articleCredits').first()) !== null
+}
+
+/**
  * The name a list gives as the writer of an article: `account`, the name of
  * the account it stands under, or who wrote a text Quilltip put up itself.
  */

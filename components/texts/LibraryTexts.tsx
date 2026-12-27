@@ -3,14 +3,14 @@ import { LIBRARY_NAME } from '@/lib/library/credit'
 import { LIBRARY_TEXTS } from '@/lib/library/texts'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
-import { AppLink } from '@/system/components/AppLink'
 import { Heading } from '@/system/components/Heading'
-import { MetaDot } from '@/system/components/MetaDot'
+import { LibraryTextRow } from './LibraryTextRow'
 
 /**
  * The Quilltip Library: the texts in the public domain that Quilltip put up
  * itself, by author. Apart from the articles, which people on Quilltip wrote.
- * Server HTML from the list in the repository: it reads nothing.
+ * The list is the one in the repository; the page asks first whether the
+ * Library is open.
  */
 export function LibraryTexts() {
   return (
@@ -30,27 +30,14 @@ export function LibraryTexts() {
         </p>
         <ul className="qt-texts__list">
           {LIBRARY_TEXTS.map(({ handle, slug, title, author, year }) => (
-            <li key={slug} className="qt-texts__item">
-              <Heading level={2} variant="title" className="qt-texts__title">
-                {title}
-              </Heading>
-              <p className="qt-texts__meta">
-                <span>
-                  {author}
-                  <MetaDot />
-                  {year}
-                </span>
-                {/* Its box covers the row, as on Today. */}
-                <AppLink
-                  href={`/${handle}/${slug}`}
-                  className="qt-texts__link"
-                  prefetch={false}
-                  aria-label={`Read more: ${title}`}
-                >
-                  Read more
-                </AppLink>
-              </p>
-            </li>
+            <LibraryTextRow
+              key={slug}
+              handle={handle}
+              slug={slug}
+              title={title}
+              author={author}
+              year={year}
+            />
           ))}
         </ul>
       </div>

@@ -186,15 +186,15 @@ test.each([
   ['…', []],
 ])('a search for %j offers the Library texts %j', async (q, titles) => {
   const { library: found } = await world.t.query(api.search.find, { q })
-  expect(found.map(({ title }) => title)).toEqual(titles)
-  for (const { href } of found) expect(href).toMatch(/^\/[a-z_]+\/[a-z-]+$/)
+  expect(found!.map(({ title }) => title)).toEqual(titles)
+  for (const { href } of found!) expect(href).toMatch(/^\/[a-z_]+\/[a-z-]+$/)
 })
 
 test('a search offers three Library texts at most, and none for no query', async () => {
   const found = async (q: string) =>
-    (await world.t.query(api.search.find, { q })).library.length
-  expect(await found('the')).toBe(3)
-  expect(await found('  ')).toBe(0)
+    (await world.t.query(api.search.find, { q })).library
+  expect(await found('the')).toHaveLength(3)
+  expect(await found('  ')).toBeNull()
 })
 
 test('the page of an account Quilltip made says so, and who wrote each text', async () => {

@@ -2,7 +2,7 @@ import type { PerfRoutes } from './types'
 
 /**
  * The Quilltip Library (`/library`), public and read in full with no
- * script: a list from the repository, so its page reads nothing.
+ * script: a list from the repository, once the backend says it is open.
  */
 export const routes: PerfRoutes = {
   firstLoad: [

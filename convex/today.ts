@@ -4,6 +4,7 @@ import { query, type QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
+import { libraryIsOpen } from './lib/articleCredit'
 import { articleTipPayee } from './lib/articleTips'
 import { readChainEnv } from './lib/chain/env'
 import {
@@ -78,6 +79,8 @@ export const openingResultValidator = v.object({
   }),
   opening: v.union(openingValidator, v.null()),
   more: v.array(moreValidator),
+  /** The Quilltip Library is open: Today may lead to it. */
+  library: v.boolean(),
 })
 
 type Candidate = {
@@ -406,7 +409,7 @@ export const opening = query({
       }
     }
 
-    return { window, opening, more }
+    return { window, opening, more, library: await libraryIsOpen(ctx) }
   },
 })
 

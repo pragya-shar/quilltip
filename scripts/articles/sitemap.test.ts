@@ -53,7 +53,7 @@ test('sitemap data lists published articles only, under current usernames', asyn
 })
 
 test('sitemap falls back to static public pages without data', () => {
-  const urls = buildSitemap(null).map((entry) => entry.url)
+  const urls = buildSitemap(null, false).map((entry) => entry.url)
   expect(urls).toHaveLength(STATIC_SITEMAP_PATHS.length)
   expect(urls).toContain('https://www.quilltip.me')
   // /articles redirects to Today: a redirect is never listed.
@@ -63,10 +63,13 @@ test('sitemap falls back to static public pages without data', () => {
 })
 
 test('sitemap URLs are absolute and encoded', () => {
-  const urls = buildSitemap([
-    { username: 'a b', slug: 'c/d', lastModified: 1 },
-    { username: 'a b', slug: 'e', lastModified: 2 },
-  ]).map((entry) => entry.url)
+  const urls = buildSitemap(
+    [
+      { username: 'a b', slug: 'c/d', lastModified: 1 },
+      { username: 'a b', slug: 'e', lastModified: 2 },
+    ],
+    false
+  ).map((entry) => entry.url)
   expect(urls).toContain('https://www.quilltip.me/a%20b/c%2Fd')
   // Each writer appears once, however many articles they have.
   expect(

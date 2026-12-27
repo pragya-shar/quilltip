@@ -5,8 +5,15 @@ import {
   sourceNameOf,
 } from '../lib/library/texts'
 import type { Doc } from './_generated/dataModel'
-import { internalMutation, type MutationCtx } from './_generated/server'
-import type { ArticleCredit } from './lib/articleCredit'
+import { internalMutation, query, type MutationCtx } from './_generated/server'
+import { libraryIsOpen, type ArticleCredit } from './lib/articleCredit'
+
+/** Whether the Quilltip Library is open, for its own page and the sitemap. */
+export const libraryOpen = query({
+  args: {},
+  returns: v.boolean(),
+  handler: (ctx) => libraryIsOpen(ctx),
+})
 
 const CREDITS: { handle: string; slug: string; credit: ArticleCredit }[] = [
   ...LIBRARY_TEXTS.map(
