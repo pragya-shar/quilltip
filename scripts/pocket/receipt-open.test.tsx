@@ -4,7 +4,12 @@
  * under it says now, not what was true when it opened. A list that has no
  * answer for a moment takes nothing back, and another tip changes nothing.
  */
-import { act, createElement as h, useSyncExternalStore } from 'react'
+import {
+  act,
+  createElement as h,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Receipt from '@/components/pocket/sheets/Receipt'
@@ -16,7 +21,15 @@ import {
   sendingItemOf,
   type ActivityEntry,
 } from '@/lib/payments/views'
-import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
+import { paymentsStore } from '@/lib/payments/store'
+import { shellRuntime } from '@/lib/payments/runtime'
+import {
+  PocketSourceContext,
+  unwiredSource,
+  type PocketSource,
+} from '@/lib/pocket/source'
+import { SheetLayer } from '@/shell/SheetLayer'
+import { sheetStack } from '@/shell/sheetStack'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -121,20 +134,23 @@ afterEach(() => {
   host.remove()
 })
 
+/** Draws `children` with the balance's answers from `answers`. */
+function draw(children: ReactNode, answers: PocketSource = source) {
+  const root = createRoot(host)
+  unmount = () => root.unmount()
+  const show = (next: ReactNode) =>
+    act(() =>
+      root.render(h(PocketSourceContext.Provider, { value: answers }, next))
+    )
+  show(children)
+  return show
+}
+const receipt = (item: ActivityItem) =>
+  h(Receipt, { props: { item }, close: () => {} })
 /** Opens the receipt from a row that shows `item`, as the row does. */
 function open(item: ActivityItem) {
   lists = { ...lists, [item.role]: [item] }
-  const root = createRoot(host)
-  unmount = () => root.unmount()
-  act(() =>
-    root.render(
-      h(
-        PocketSourceContext.Provider,
-        { value: source },
-        h(Receipt, { props: { item }, close: () => {} })
-      )
-    )
-  )
+  return draw(receipt(item))
 }
 const listed = (role: Role, items: ActivityItem[]) =>
   act(() => {
@@ -201,5 +217,80 @@ describe('a receipt left open', () => {
     open(tip('writer', 'accepted'))
     listed('writer', [tip('writer', 'on-chain', 'receipt-2')])
     expect(fact('Status')).toBe('On its way')
+  })
+})
+
+describe('one receipt after another', () => {
+  const later = () => tip('reader', 'accepted', 'receipt-2', 'r2')
+
+  it('shows the tip it is given next, before any list holds that one', () => {
+    const show = open(tip('reader', 'accepted'))
+    listed('reader', [tip('reader', 'on-chain')])
+    listed('reader', [])
+    expect(fact('Status')).toBe('Arrived')
+    show(receipt(later()))
+    expect(fact('Status')).toBe('On its way')
+    listed('reader', [tip('reader', 'on-chain', 'receipt-2', 'r2')])
+    expect(fact('Status')).toBe('Arrived')
+    // And back: the first one starts from what it is opened with.
+    listed('reader', [])
+    show(receipt(tip('reader', 'accepted')))
+    expect(fact('Status')).toBe('On its way')
+  })
+
+  it('keeps the two sides of one tip apart', () => {
+    const show = open(tip('reader', 'accepted'))
+    listed('reader', [tip('reader', 'on-chain')])
+    listed('reader', [])
+    show(receipt(tip('writer', 'accepted')))
+    expect(fact('Status')).toBe('On its way')
+    expect(said()).not.toContain('Theo Park')
+  })
+
+  it('opens as a sheet of its own each time, also while the last one leaves', async () => {
+    const show = draw(null)
+    const layer = () =>
+      show(h(SheetLayer, { entries: sheetStack.get(), wide: false }))
+    const stop = sheetStack.subscribe(layer)
+    const statuses = () =>
+      [...host.ownerDocument.querySelectorAll('dt')]
+        .filter((dt) => dt.textContent === 'Status')
+        .map((dt) => dt.nextElementSibling?.textContent)
+    try {
+      act(
+        () =>
+          void sheetStack.open('pocket-receipt', {
+            item: tip('reader', 'on-chain'),
+          })
+      )
+      await vi.waitFor(() => expect(statuses()).toEqual(['Arrived']), 5_000)
+      act(() => sheetStack.close('pocket-receipt'))
+      act(() => void sheetStack.open('pocket-receipt', { item: later() }))
+      await vi.waitFor(() => expect(statuses().at(-1)).toBe('On its way'))
+      expect(new Set(sheetStack.get().map((entry) => entry.key)).size).toBe(2)
+      await vi.waitFor(() => expect(statuses()).toEqual(['On its way']))
+    } finally {
+      stop()
+      act(() => sheetStack.closeAll())
+    }
+  })
+})
+
+describe('the writer’s list under a receipt', () => {
+  const watching = () => paymentsStore.get().watches.writer
+  const live = { ...source, useActivity: shellRuntime.useActivity }
+
+  it('is read while a writer’s receipt is open, and given back when it closes', () => {
+    expect(watching()).toBe(0)
+    const show = draw(receipt(tip('writer', 'accepted')), live)
+    expect(watching()).toBe(1)
+    show(null)
+    expect(watching()).toBe(0)
+  })
+
+  it('is not read for a tip the person sent, nor kept from the receipt before', () => {
+    const show = draw(receipt(tip('writer', 'accepted')), live)
+    show(receipt(tip('reader', 'accepted')))
+    expect(watching()).toBe(0)
   })
 })
