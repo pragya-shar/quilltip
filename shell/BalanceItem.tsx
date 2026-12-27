@@ -11,6 +11,7 @@ import { canTakeFocus } from '@/system/focusRescue'
 import { Icon } from '@/system/components/Icon'
 import { BalanceIcon } from '@/system/icons'
 import { useBalanceReading } from './balance'
+import type { News } from './BalanceNews'
 import { POCKET } from './navigation'
 import { warmPocket } from './pocket/loadPocket'
 import { warmPocketFrame } from './pocket/pocketFrame'
@@ -36,7 +37,8 @@ import { useSheets } from './useSheets'
  * - signed out: "Sign in", a dark pill with no icon;
  * - signed in: the amount ("≈ $18.40" when it is a conversion), or
  *   "Balance" while it loads or when payments cannot answer.
- * A screen reader hears "Balance, about 18 dollars 40. Open balance".
+ * A screen reader hears "Balance, about 18 dollars 40. Open balance". A dot
+ * on the icon says that something new waits in it (./BalanceNews.tsx).
  */
 const noSubscribe = () => () => {}
 
@@ -140,9 +142,11 @@ export function BalanceItem({ className }: { className: string }) {
     figure && parts && reading.auth === 'signed-in' && reading.available
       ? figure.spokenValue(reading.available)
       : null
-  const label = words
-    ? `Balance, ${words}. Open balance`
-    : 'Balance. Open balance'
+  // Tips or a thanks this browser has not shown yet (./BalanceNews.tsx).
+  const [news, setNews] = useState<News | null>(null)
+  const label = `Balance${words ? `, ${words}` : ''}. ${
+    news ? `${news.words}. ` : ''
+  }Open balance`
   const warmBalance = () => {
     warmPocketFrame()
     warmPocket()
@@ -196,10 +200,18 @@ export function BalanceItem({ className }: { className: string }) {
           // balance opens and waits there, neutral): over the page.
           if (!(reading.auth === 'signed-in' || (unknown && held))) return
           event.preventDefault()
-          sheetStack.toggle('pocket')
+          // With something new, at the place that shows it.
+          if (news && !open)
+            sheetStack.open('pocket', { at: news.at, since: Date.now() })
+          else sheetStack.toggle('pocket')
         }}
       >
-        <Icon icon={BalanceIcon} size={24} />
+        <span className="qt-balance-icon">
+          <Icon icon={BalanceIcon} size={24} />
+          {figure && reading.auth === 'signed-in' ? (
+            <figure.BalanceNews onChange={setNews} />
+          ) : null}
+        </span>
         <span className="qt-nav__label qt-balance-slot">
           {figure && parts ? (
             <span aria-hidden="true">

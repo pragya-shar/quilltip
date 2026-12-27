@@ -169,6 +169,23 @@
   .qt-balance-slot .qt-money {
     display: inline-flex;
   }
+  /* Something new in the balance (shell/BalanceNews.tsx): a dot on the
+   * icon's corner. It takes no space, so nothing moves when it comes. */
+  .qt-balance-icon {
+    position: relative;
+    display: inline-flex;
+  }
+  .qt-balance-news {
+    position: absolute;
+    inset-block-start: -0.125rem;
+    inset-inline-end: -0.25rem;
+    width: 0.625rem;
+    height: 0.625rem;
+    border: 2px solid var(--qt-paper);
+    border-radius: 50%;
+    background: var(--qt-marker-ink);
+    forced-color-adjust: none;
+  }
   .qt-navbar__item[data-balance] .qt-money__figure {
     font-size: 0.75rem;
   }

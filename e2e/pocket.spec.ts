@@ -8553,6 +8553,84 @@ test.describe('review cases', () => {
     await expect(end).toBeFocused()
   })
 
+  for (const { kind, words, heading, shows } of [
+    {
+      kind: 'tips',
+      words: 'New tips to you',
+      heading: 'Tips to you',
+      shows: 'A reader',
+    },
+    {
+      kind: 'thanks',
+      words: 'A writer thanked you',
+      heading: 'Your tips',
+      shows: 'Wen thanked you',
+    },
+  ])
+    test(`a dot on the balance says that ${kind} wait, moves nothing, opens at them and is over once they were seen`, async ({
+      page,
+    }) => {
+      await page.goto('/?scenario=ready&thanks=said')
+      await drawn(page)
+      const item = balanceItem(page)
+      await expect(item).toHaveAccessibleName(/^Balance, .*Open balance$/)
+      const dot = item.locator('.qt-balance-news')
+      await expect(dot).toHaveCount(0)
+      /** Where every place of the bar or the rail is, not rounded. */
+      const places = () =>
+        page.evaluate(() =>
+          [
+            ...document.querySelectorAll(
+              '.qt-navbar__item, .qt-rail__item, .qt-balance-slot, .qt-balance-icon'
+            ),
+          ].map((el) => {
+            const { x, y, width, height } = el.getBoundingClientRect()
+            return [x, y, width, height]
+          })
+        )
+      await settled(page)
+      const before = await places()
+      // As Today's answers leave it, in this visit.
+      await page.evaluate((kind) => {
+        localStorage.setItem(
+          'quilltip:today-rows:v1',
+          JSON.stringify({ account: 'person1', [kind]: true })
+        )
+        window.dispatchEvent(new Event('storage'))
+      }, kind)
+      await expect(dot).toBeVisible()
+      await expect(item).toHaveAccessibleName(
+        new RegExp(`^Balance, .*\\. ${words}\\. Open balance$`)
+      )
+      expect(await places()).toEqual(before)
+      // Whole, and beside the amount, not on it.
+      const [mark, amount, shell] = await Promise.all([
+        dot.boundingBox(),
+        item.locator('.qt-balance-slot').boundingBox(),
+        item.boundingBox(),
+      ])
+      expect(mark!.width).toBeGreaterThanOrEqual(9)
+      expect(mark!.x + mark!.width).toBeLessThanOrEqual(shell!.x + shell!.width)
+      expect(mark!.y).toBeGreaterThanOrEqual(shell!.y)
+      expect(
+        mark!.y + mark!.height <= amount!.y ||
+          mark!.x + mark!.width <= amount!.x
+      ).toBe(true)
+      await openFromBar(page)
+      const title = pocket(page).getByRole('heading', { name: heading })
+      await expect(title).toBeFocused()
+      await expect(title).toBeInViewport()
+      await expect(
+        pocket(page).getByText(shows, { exact: true }).first()
+      ).toBeInViewport()
+      await expect(dot).toHaveCount(0)
+      expect(
+        await page.evaluate(() =>
+          localStorage.getItem('quilltip:today-rows:v1')
+        )
+      ).toBeNull()
+    })
+
   test('money in and out besides tips has its own list, exact, with its public record and no second receipt', async ({
     page,
   }) => {
