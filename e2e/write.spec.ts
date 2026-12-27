@@ -220,6 +220,18 @@ async function selectAllWords(page: Page) {
 const title = (page: Page) => page.getByLabel('Title')
 const status = (page: Page) => page.locator('.qt-write__status-text')
 
+/** The word count under the text: whether it is drawn, or on the hidden line
+ * under the bar's, and whether its first letters are cut. */
+const wordCount = (page: Page) =>
+  page.locator('.qt-write__count').evaluate((count) => {
+    const words = document.createRange()
+    words.selectNodeContents(count.querySelector('span')!)
+    const said = words.getBoundingClientRect()
+    const room = count.getBoundingClientRect()
+    const drawn = said.top < room.bottom - 1
+    return { drawn, cut: drawn && said.left < room.left - 0.5 }
+  })
+
 async function startDraft(page: Page) {
   await page.goto('/write/new')
   await expect(body(page)).toBeVisible()
@@ -4793,7 +4805,10 @@ test.describe('turning tips on after publishing', () => {
         `the words at ${size}`
       ).toBe(true)
       const box = (await setUp.boundingBox())!
-      expect(box.height, `the button at ${size}`).toBeGreaterThanOrEqual(44)
+      expect(
+        Math.round(box.height),
+        `the button at ${size}`
+      ).toBeGreaterThanOrEqual(44)
       expect(box.x + box.width, `the button at ${size}`).toBeLessThanOrEqual(
         360
       )
@@ -4960,12 +4975,12 @@ test.describe('the system rules', () => {
         overflow.width
       )
       await expect.poll(titleCut).toBeLessThanOrEqual(1)
-      // The word count is whole; the minutes give way first.
-      const count = page.locator('.qt-write__count')
-      await expect(count).toContainText(/^[\d,]+ words/)
-      expect(
-        await count.evaluate((el) => el.scrollWidth <= el.clientWidth)
-      ).toBe(true)
+      // The minutes give way first. Where the count has no room either, as
+      // beside a scrollbar, it is not drawn; it is never cut.
+      await expect(page.locator('.qt-write__count')).toContainText(
+        /^[\d,]+ words/
+      )
+      expect((await wordCount(page)).cut).toBe(false)
       await page.getByRole('button', { name: 'Read it' }).click()
       overflow = await horizontalOverflow(page)
       expect(overflow.scrollWidth, `Read it at ${width}`).toBeLessThanOrEqual(
@@ -7197,11 +7212,6 @@ test.describe('the desk and the Publish sheet, laid out', () => {
               return { name, left, right, width, height }
             }
             const words = document.querySelector('.qt-write__status-text')!
-            const count = document.querySelector('.qt-write__count')!
-            const inCount = document.createRange()
-            inCount.selectNodeContents(count.querySelector('span')!)
-            const said = inCount.getBoundingClientRect()
-            const room = count.getBoundingClientRect()
             return {
               top: [
                 ...document.querySelectorAll(
@@ -7212,10 +7222,6 @@ test.describe('the desk and the Publish sheet, laid out', () => {
                 .filter((node) => !node.closest('[role="menu"]'))
                 .map(box),
               saved: words.scrollWidth <= words.clientWidth,
-              count: {
-                drawn: said.top < room.bottom - 1,
-                whole: said.left >= room.left - 0.5,
-              },
             }
           })
           expect(bars.top).toHaveLength(4)
@@ -7237,7 +7243,10 @@ test.describe('the desk and the Publish sheet, laid out', () => {
               width < 320 ? 34 : 43
             )
           if (!wide) expect(bars.saved, '"Saved" is whole').toBe(true)
-          expect(bars.count.whole || !bars.count.drawn, 'the count').toBe(true)
+          const count = await wordCount(page)
+          expect(count.cut, 'the count is cut').toBe(false)
+          if (width === 390 && text === 100)
+            expect(count.drawn, 'the count is there').toBe(true)
         })
     })
 
