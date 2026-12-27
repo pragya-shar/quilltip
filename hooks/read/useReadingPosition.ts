@@ -130,8 +130,12 @@ export function useReadingPosition(
     let height: number | undefined
     let moved = false
     let on = visit()?.id
+    // Where the page was at its last scroll that was not the browser's own.
+    let last = window.scrollY
     let stay: (() => void) | undefined
     let holdTimer: ReturnType<typeof setTimeout> | undefined
+    // Whether Back closes a sheet with this step: it gives its focus back.
+    let closing = false
     const root = body()
 
     const save = () => {
@@ -148,9 +152,16 @@ export function useReadingPosition(
     // reader closed a sheet and read on from its entry, that is the scroll
     // from before the sheet. It comes just after a step inside this visit,
     // and in Safari sometimes a moment after a page that loaded again had put
-    // them back. For that moment their place holds, unless they move.
-    const hold = (back: () => void) => {
-      stay = back
+    // them back. It comes once: the place holds until then, for a second at
+    // most, and not a moment longer than the reader leaves it.
+    const hold = (there: () => boolean, back: () => void) => {
+      let undone = false
+      stay = () => {
+        if (!there()) {
+          undone = true
+          back()
+        } else if (undone) letGo()
+      }
       clearTimeout(holdTimer)
       holdTimer = setTimeout(letGo, HOLD_MS)
     }
@@ -163,20 +174,25 @@ export function useReadingPosition(
       const from = on
       on = visit()?.id
       if (!on || on !== from) return letGo()
-      // Held already: a step onto a closed sheet's entry goes one further.
-      if (stay) return
-      const y = window.scrollY
-      hold(() => {
-        if (Math.abs(window.scrollY - y) <= 1) return
-        ownScroll()
-        window.scrollTo({ top: y, behavior: 'instant' })
-      })
+      closing = Boolean(document.querySelector('dialog[open]'))
+      // Not where the page is now: for an address with a paragraph, Safari
+      // goes to that paragraph before it says that there was a step.
+      const y = last
+      hold(
+        () => Math.abs(window.scrollY - y) <= 1,
+        () => {
+          ownScroll()
+          window.scrollTo({ top: y, behavior: 'instant' })
+        }
+      )
     }
 
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
-      if (restoring || location.pathname !== path) return
+      if (location.pathname !== path) return
       if (moved) letGo()
+      if (!stay) last = window.scrollY
+      if (restoring) return
       if (stay) return stay()
       onScrolled?.(atTop(), false)
       clearTimeout(stopTimer)
@@ -229,6 +245,16 @@ export function useReadingPosition(
     )
     window.addEventListener('keydown', letGo, passive)
     window.addEventListener('pointerdown', letGo, passive)
+    // A screen reader moves the focus and sends no key. The focus that a sheet
+    // gives back as it closes comes out of the sheet, or out of nowhere.
+    window.addEventListener(
+      'focusin',
+      ({ relatedTarget: from }) => {
+        const left = from instanceof Element && !from.closest('dialog')
+        if (left || !closing) letGo()
+      },
+      passive
+    )
     window.addEventListener('popstate', onStep, passive)
 
     const resize = new ResizeObserver(() => restore())
@@ -240,16 +266,18 @@ export function useReadingPosition(
     }
     function finish() {
       restoring = false
-      if (!announced) {
-        announced = true
-        if (here)
-          hold(() => {
-            if (there?.()) return
+      last = window.scrollY
+      if (announced) return letGo()
+      announced = true
+      if (here)
+        hold(
+          () => Boolean(there?.()),
+          () => {
             restoring = true
             restore()
-          })
-        onRestored?.()
-      }
+          }
+        )
+      onRestored?.()
     }
     function cancelRestore() {
       if (!restoring) return

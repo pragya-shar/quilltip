@@ -2737,13 +2737,29 @@ for (const way of ['a reload', 'Back and Forward'] as const)
     )
   })
 
-// A link opened in a tab of its own: with no page before this one, Back from
-// the closed sheet's entry leaves the reader on the page.
-test("a shared line's page in a tab of its own: Back after the Share sheet was closed keeps the reader where they read on to", async ({
-  context,
-  page: from,
-  baseURL,
-}) => {
+/** Where the page rests. WebKit can tell of the last pixels of a key's scroll
+ * much later, with the next frame it draws: this draws frames until the page
+ * stands still. */
+const scrolledTo = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((done) => {
+        let still = 0
+        let last = window.scrollY
+        const look = () => {
+          still = window.scrollY === last ? still + 1 : 0
+          last = window.scrollY
+          if (still === 10) done(last)
+          else requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      })
+  )
+
+/** The article in a tab of its own: no page of the browser's history is before
+ * it. A line of it is chosen: the one of the address, or one tapped. */
+async function inOwnTab(from: Page, query: string, baseURL: string) {
+  const context = from.context()
   await context.route(VIDEO_HOST, (route) => route.abort())
   await from.route(EXTERNAL, (route) =>
     route.fulfill({
@@ -2758,10 +2774,16 @@ test("a shared line's page in a tab of its own: Back after the Share sheet was c
       const link = document.querySelector('a')!
       link.href = href
       link.click()
-    }, `${baseURL}${ARTICLE_PATH}?run=${run}&shared=line`),
+    }, `${baseURL}${ARTICLE_PATH}?run=${run}${query}`),
   ])
   await linesLoaded(page)
   await scrollQuiet(page)
+  if (query.startsWith('#')) await tapLine(page, 'rarely remembers')
+  return page
+}
+
+/** The Share sheet of the chosen line, open and at rest. */
+async function lineSheet(page: Page) {
   await press(
     page,
     page
@@ -2771,10 +2793,11 @@ test("a shared line's page in a tab of its own: Back after the Share sheet was c
   const sheet = page.getByRole('dialog', { name: 'Share this line' })
   await expect(sheet).toBeVisible()
   await sheetAtRest(sheet)
-  await page.keyboard.press('Escape')
-  await expect(sheet).toBeHidden()
-  await readOnFrom(page, LINES.quote)
-  const was = await scrolledTo(page)
+  return sheet
+}
+
+/** The browser's own Back, on this page, and the scroll it brings. */
+async function stepBack(page: Page) {
   await page.evaluate(() => {
     addEventListener('popstate', () => {
       document.documentElement.dataset.stepped = ''
@@ -2783,10 +2806,78 @@ test("a shared line's page in a tab of its own: Back after the Share sheet was c
   })
   await expect(page.locator('html[data-stepped]')).toBeAttached()
   await scrollQuiet(page)
-  expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(2)
-})
+}
 
-const scrolledTo = (page: Page) => page.evaluate(() => window.scrollY)
+// With no page before this one, Back from the closed sheet's entry leaves the
+// reader on the page. The browser itself knows the paragraph of the second
+// address, and Safari goes to it before it says that there was a step.
+for (const { name, query } of [
+  { name: "a shared line's page", query: '&shared=line' },
+  { name: 'a link to a paragraph', query: '#s-2-0' },
+]) {
+  test(`${name} in a tab of its own: Back after the Share sheet was closed keeps the reader where they read on to`, async ({
+    page: from,
+    baseURL,
+  }) => {
+    const page = await inOwnTab(from, query, baseURL!)
+    const sheet = await lineSheet(page)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await readOnFrom(page, LINES.quote)
+    const was = await scrolledTo(page)
+    await stepBack(page)
+    expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(2)
+  })
+
+  // The second sheet takes the entry of the first: Back closes it, and the
+  // browser brings the scroll from before the first one.
+  for (const reducedMotion of ['no-preference', 'reduce'] as const)
+    test(`${name}, motion ${reducedMotion}: Back closes a second Share sheet and keeps the reader where they read on to`, async ({
+      page: from,
+      baseURL,
+    }) => {
+      const page = await inOwnTab(from, query, baseURL!)
+      await page.emulateMedia({ reducedMotion })
+      const first = await lineSheet(page)
+      await page.keyboard.press('Escape')
+      await expect(first).toBeHidden()
+      await readOnFrom(page, LINES.quote)
+      const was = await scrolledTo(page)
+      const second = await lineSheet(page)
+      await stepBack(page)
+      await expect(second).toBeHidden()
+      expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(2)
+    })
+}
+
+// The place holds for a moment after a load. The reader can leave it at once.
+for (const way of ['a wheel', 'the focus, with no key'] as const)
+  test(`after a reload, a reader who moves on at once with ${way} is not pulled back`, async ({
+    page,
+  }) => {
+    await oneFont(page)
+    await open(page, '&shared=line')
+    await linesLoaded(page)
+    await readOnFrom(page, LINES.quote)
+    const was = await scrolledTo(page)
+    await page.addInitScript((was) => {
+      const look = () => {
+        if (Math.abs(scrollY - was) > 2) return requestAnimationFrame(look)
+        setTimeout(() => {
+          document.documentElement.dataset.back = ''
+        }, 100)
+      }
+      look()
+    }, was)
+    await page.reload()
+    await page.locator('html[data-back]').waitFor({ state: 'attached' })
+    if (way === 'a wheel') await page.mouse.wheel(0, -400)
+    else await page.locator('.qt-read__writer').focus()
+    await expect.poll(() => scrolledTo(page)).toBeLessThan(was - 200)
+    await scrollQuiet(page, 1200)
+    expect(await scrolledTo(page)).toBeLessThan(was - 200)
+  })
+
 /** Both loads in one font, so one scroll is one place. */
 const oneFont = (page: Page) => page.route(/\.woff2/, (route) => route.abort())
 

@@ -213,35 +213,65 @@ describe('the scroll the browser brings back', () => {
     window.dispatchEvent(new Event('scroll'))
   }
   const step = () => window.dispatchEvent(new PopStateEvent('popstate'))
+  const tick = () => new Promise<void>((done) => queueMicrotask(done))
   beforeEach(() => {
     history.replaceState({ app: true }, '')
     noteVisit()
+    // The browser says so before the next frame.
+    vi.mocked(window.scrollTo).mockImplementation(((to: ScrollToOptions) => {
+      y = to.top!
+      queueMicrotask(() => window.dispatchEvent(new Event('scroll')))
+    }) as typeof window.scrollTo)
   })
   afterEach(() => {
     clearVisits()
     history.replaceState(null, '')
+    document.body.replaceChildren()
   })
-
-  it('on a step inside the visit, does not move the reader or their place', async () => {
+  /** The reader scrolled here some time ago. */
+  const readOn = async (to: number) => {
     const scrolled = await open(900, 0, { held: true })
     window.dispatchEvent(new Event('wheel'))
-    scrollTo(2000)
+    scrollTo(to)
     await vi.waitFor(() => expect(scrolled.at(-1)).toEqual([false, true]))
+    scrolled.length = 0
+    return scrolled
+  }
+
+  it('on a step inside the visit, does not move the reader or their place', async () => {
+    const scrolled = await readOn(2000)
     const before = place()
     expect(before?.offset).toBe(0.5)
-    scrolled.length = 0
     step()
     scrollTo(700)
     expect(y).toBe(2000)
-    // A closed sheet's entry is stepped over: twice, and the page can be on
-    // its way back between the two.
+    await tick()
+    // A closed sheet's entry is stepped over: twice.
     y = 710
     step()
     scrollTo(710)
     expect(y).toBe(2000)
+    await tick()
     window.dispatchEvent(new Event('pagehide'))
     expect(place()).toEqual(before)
     expect(scrolled).toEqual([])
+  })
+
+  it('goes back to where the reader was, where the browser scrolled before it said that there was a step', async () => {
+    await readOn(2000)
+    y = 710
+    step()
+    scrollTo(640)
+    expect(y).toBe(2000)
+  })
+
+  it('goes back there on two steps in a row, before the page has told of its way back', async () => {
+    await readOn(2000)
+    step()
+    scrollTo(700)
+    step()
+    scrollTo(640)
+    expect(y).toBe(2000)
   })
 
   it('on a step inside the visit, leaves a reader at the title there', async () => {
@@ -251,7 +281,7 @@ describe('the scroll the browser brings back', () => {
     expect(y).toBe(0)
   })
 
-  it.each(['wheel', 'keydown', 'pointerdown'])(
+  it.each(['wheel', 'keydown', 'pointerdown', 'focusin'])(
     'lets the reader go on at once (%s)',
     async (input) => {
       await open(900, 0, { held: true })
@@ -263,6 +293,34 @@ describe('the scroll the browser brings back', () => {
     }
   )
 
+  it('undoes one scroll only: a scroll after it is the reader, whatever they scroll with', async () => {
+    await readOn(2000)
+    step()
+    scrollTo(700)
+    expect(y).toBe(2000)
+    await tick()
+    scrollTo(2400)
+    expect(y).toBe(2400)
+    await vi.waitFor(() => expect(place()?.offset).toBe(0.6))
+  })
+
+  it('where Back closed a sheet, holds as the sheet gives its focus back, and ends as focus moves on', async () => {
+    document.body.innerHTML = '<dialog open></dialog><button>Share</button>'
+    const focus = (relatedTarget: Element | null) =>
+      window.dispatchEvent(new FocusEvent('focusin', { relatedTarget }))
+    await readOn(2000)
+    step()
+    focus(document.querySelector('dialog'))
+    focus(null)
+    scrollTo(700)
+    expect(y).toBe(2000)
+    await tick()
+    step()
+    focus(document.querySelector('button'))
+    scrollTo(2400)
+    expect(y).toBe(2400)
+  })
+
   it('on a step to another visit, stands', async () => {
     await open(900, 0, { held: true })
     history.replaceState({ app: true }, '')
@@ -272,14 +330,37 @@ describe('the scroll the browser brings back', () => {
     expect(y).toBe(700)
   })
 
-  it('a moment after the page loaded and went to their place, goes back to it', async () => {
-    await open(0, 1600 + LINE - 25, { visited: { ratio: 0.5, offset: 0.4 } })
-    expect(y).toBe(1600)
-    const before = place()
-    scrollTo(700)
-    await vi.waitFor(() => expect(y).toBe(1600))
-    window.dispatchEvent(new Event('scroll'))
-    window.dispatchEvent(new Event('pagehide'))
-    expect(place()).toEqual(before)
+  describe('a moment after the page loaded and went to their place', () => {
+    const loaded = () =>
+      open(0, 1600 + LINE - 25, { visited: { ratio: 0.5, offset: 0.4 } })
+    const frames = async () => {
+      for (let i = 0; i < 3; i++)
+        await new Promise((done) => requestAnimationFrame(done))
+    }
+
+    it('goes back to it, once', async () => {
+      await loaded()
+      expect(y).toBe(1600)
+      const before = place()
+      scrollTo(700)
+      await vi.waitFor(() => expect(y).toBe(1600))
+      await frames()
+      window.dispatchEvent(new Event('pagehide'))
+      expect(place()).toEqual(before)
+      scrollTo(2400)
+      await frames()
+      expect(y).toBe(2400)
+    })
+
+    it.each(['wheel', 'keydown', 'pointerdown', 'focusin'])(
+      'lets the reader go on at once (%s)',
+      async (input) => {
+        await loaded()
+        window.dispatchEvent(new Event(input))
+        scrollTo(2400)
+        await frames()
+        expect(y).toBe(2400)
+      }
+    )
   })
 })
