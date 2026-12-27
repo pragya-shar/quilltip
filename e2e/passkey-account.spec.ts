@@ -654,6 +654,136 @@ test.describe('passkey account', () => {
     expect(metrics.busyMs).toBeGreaterThanOrEqual(400)
   })
 
+  test('a failed passkey code chunk on /signin says so while the email form works, and a tap requests the file again and recovers', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+
+    await stubInstantRefusal(page, 'NotSupportedError')
+
+    let matchedChunkUrl: string | null = null
+    let loaderRequests = 0
+    let uninspected = false
+    const inspected = new Map<string, boolean>()
+
+    await page.route('**/_next/static/chunks/**', async (route) => {
+      const url = route.request().url().split('?')[0]!
+      let isPasskeyChunk = inspected.get(url)
+      let fetched: {
+        response: Awaited<ReturnType<typeof route.fetch>>
+        body: string
+      } | null = null
+
+      if (isPasskeyChunk === undefined) {
+        let response: Awaited<ReturnType<typeof route.fetch>> | null = null
+        for (let attempt = 0; attempt < 2 && !response; attempt++) {
+          try {
+            response = await route.fetch()
+          } catch {
+            response = null
+          }
+        }
+        if (!response) {
+          uninspected = true
+          await route.continue().catch(() => {})
+          return
+        }
+        const body = await response.text()
+        isPasskeyChunk = body.includes('That passkey is not recognized')
+        inspected.set(url, isPasskeyChunk)
+        fetched = { response, body }
+      }
+
+      if (isPasskeyChunk) {
+        matchedChunkUrl = url
+        loaderRequests += 1
+        if (loaderRequests <= 2) {
+          await route.abort('failed')
+          return
+        }
+      }
+
+      if (fetched) await route.fulfill(fetched)
+      else await route.continue()
+    })
+
+    await page.goto(
+      onLocalhost(`/signin?returnTo=${encodeURIComponent('/terms')}`)
+    )
+
+    const note = page.locator('#signin-passkey-note')
+    const signIn = page.getByRole('button', { name: 'Sign in with a passkey' })
+    await expect(note).toHaveText(
+      'Passkeys did not load. Tap to try again, or use your email.',
+      { timeout: 15_000 }
+    )
+    await expect(signIn).not.toHaveAttribute('aria-busy')
+    await expect(signIn).not.toHaveAttribute('data-loading')
+    expect(uninspected, 'every chunk was inspected').toBe(false)
+    expect(
+      matchedChunkUrl,
+      'found the lazy passkey chunk by content'
+    ).not.toBeNull()
+    expect(
+      loaderRequests,
+      'runtime requested the failed chunk twice before giving up'
+    ).toBe(2)
+
+    // The email form still works end to end while the passkey chunk failed.
+    const email = page.getByLabel('Email')
+    const password = page.getByLabel('Password', { exact: true })
+    const submit = page.getByRole('button', { name: 'Sign in', exact: true })
+    await expect(email).toBeEditable()
+    await email.fill('not-an-account@example.test')
+    await password.fill('Wrong1pass!')
+    await submit.click()
+    await expect(page.getByText(/Check your email and password/i)).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(note).toHaveText(
+      'Passkeys did not load. Tap to try again, or use your email.'
+    )
+
+    // Let the next request through: one tap asks the network for the chunk
+    // again, clears the failure line, and makes the button ready without
+    // opening the passkey prompt yet.
+    const requestsBeforeRetry = loaderRequests
+    await signIn.click()
+    await expect
+      .poll(() => loaderRequests, {
+        message: 'tap after load failure must ask for the chunk again',
+      })
+      .toBeGreaterThan(requestsBeforeRetry)
+    await expect(note).toHaveCount(0)
+    await expect(signIn).not.toHaveAttribute('aria-busy')
+    await expect(signIn).not.toHaveAttribute('data-loading')
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __passkeyGetCalls?: number })
+            .__passkeyGetCalls ?? 0
+      )
+    ).toBe(0)
+
+    // The next tap opens the passkey and uses the failure copy from that
+    // recovered chunk.
+    await signIn.click()
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __passkeyGetCalls?: number })
+              .__passkeyGetCalls ?? 0
+        )
+      )
+      .toBe(1)
+    await expect(page.locator('.qt-signin__notice')).toContainText(
+      /cannot use passkeys/i
+    )
+    expect(errors).toEqual([])
+  })
+
   test('the passkey button and the email fields fit a phone', async ({
     browserName,
     page,
