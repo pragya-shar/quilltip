@@ -847,6 +847,16 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
   }
+  /* While a passkey approval runs, stack the earlier words behind the live
+     line so the row never shrinks up under a second tap. */
+  .qt-write-publish__row-room {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .qt-write-publish__row-room > * {
+    grid-area: 1 / 1;
+    min-inline-size: 0;
+  }
   .qt-write-details__title {
     overflow-wrap: anywhere;
   }
