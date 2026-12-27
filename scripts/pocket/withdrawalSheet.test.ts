@@ -5,6 +5,7 @@ import { EarningsSection } from '../../components/pocket/EarningsSection'
 import Withdraw from '../../components/pocket/sheets/Withdraw'
 import { PocketSourceContext, unwiredSource } from '../../lib/pocket/source'
 import { fakePayments } from '../../lib/payments/fake'
+import { formatMoney, formatTokenAmount } from '../../lib/payments/money'
 import { EARNINGS_WITHDRAW_LABEL } from '../../components/pocket/copy'
 import {
   passkeyWithdrawalLater,
@@ -34,7 +35,8 @@ function renderWithdrawal(
   child: ReactElement,
   current?: WithdrawalStatus,
   latest = current,
-  passkey = false
+  passkey = false,
+  read = earnings
 ) {
   return renderToStaticMarkup(
     createElement(
@@ -42,8 +44,9 @@ function renderWithdrawal(
       {
         value: {
           ...unwiredSource,
+          format: { money: formatMoney, token: formatTokenAmount },
           usePasskeyAccount: () => passkey,
-          useEarnings: () => earnings,
+          useEarnings: () => read,
           useWithdraw: () => ({
             status: current,
             entry: current,
@@ -139,4 +142,37 @@ it('offers a passkey account no wallet withdrawal, even with a classic wallet li
   )
   expect(opened).not.toContain('data-sheet="earnings-withdraw"')
   expect(opened).not.toContain('Checking your earnings')
+})
+
+it('shows the withdrawal in its own token alone while the dollars also count another asset', () => {
+  // A figure is drawn in parts: read it without the spaces between them.
+  const drawn = (text: string) => text.replace(/\s+/g, '')
+  const token = drawn(formatTokenAmount(earnings.exact!.available))
+  const dollars = earnings.available!.display
+  const texts = (read: typeof earnings) => {
+    const text = (child: ReactElement) =>
+      drawn(
+        renderWithdrawal(
+          child,
+          status('ready'),
+          status('ready'),
+          false,
+          read
+        ).replace(/<[^>]+>/g, ' ')
+      )
+    return {
+      sheet: text(createElement(Withdraw, { close: vi.fn(), props: {} })),
+      section: text(
+        createElement(EarningsSection, { earnings: read, headingLevel: 2 })
+      ),
+    }
+  }
+  const one = texts(earnings)
+  expect(one.sheet).toContain(dollars)
+  expect(one.sheet).not.toContain(token)
+  expect(one.section).not.toContain(token)
+  const mixed = texts({ ...earnings, availableMixed: true })
+  expect(mixed.sheet).toContain(token)
+  expect(mixed.sheet).not.toContain('$')
+  expect(mixed.section).toContain(token)
 })

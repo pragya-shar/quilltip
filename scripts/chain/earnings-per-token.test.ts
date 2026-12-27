@@ -39,6 +39,8 @@ import {
   type CentsByToken,
 } from '../../convex/lib/lifetimeEarnings'
 import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
+import { earningsViewOf } from '../../lib/payments/views'
+import { withdrawalMoney } from '../../lib/pocket/withdrawal'
 import {
   EPOCH,
   LEDGER,
@@ -415,6 +417,32 @@ describe('a claim', () => {
         },
       ],
     })
+  })
+
+  it('reach the screen with no dollars beside the XLM while they count both', async () => {
+    const w = await world()
+    const read = async () => {
+      const view = earningsViewOf({
+        signedIn: true,
+        earnings: await w.mine(),
+        entries: [],
+        now: Date.now(),
+      })
+      const xlm = (await w.net('xlm')).toString()
+      // What can be withdrawn is read as ever, whatever the dollars count.
+      expect(view.exact).toMatchObject({ token: 'XLM', available: xlm })
+      return withdrawalMoney(view, xlm)
+    }
+    await w.tip('xlm', 10)
+    await w.settle('xlm')
+    expect((await read())?.cents).toBe(9.75)
+    await w.tip('usdc', 30)
+    await w.settle('usdc')
+    expect((await w.mine()).availableCents).toBe(39)
+    expect(await read()).toBeNull()
+    // The USDC is withdrawn: the dollars are of the XLM alone again.
+    await w.claim('usdc', await w.net('usdc'))
+    expect((await read())?.cents).toBe(9.75)
   })
 
   it('and a payment drop a split that holds no cents', async () => {

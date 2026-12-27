@@ -405,6 +405,9 @@ export type EarningsView = {
    */
   oldestPendingAt?: number | null
   exact: { token: 'XLM'; available: string; collected: string } | null
+  /** `available` also counts tips in another asset than that of `exact`, so
+   * those dollars are not what `exact.available` is worth. */
+  availableMixed?: boolean
   /**
    * The wallets the writer's articles pay (`convex/earnings.ts`,
    * `walletsOf`): `earlier`, a wallet the writer changed from that some
