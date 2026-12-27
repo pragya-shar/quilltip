@@ -1,3 +1,6 @@
+import { LOST_PASSKEY_KEY, forgetLostPasskey } from './lostPasskeyClear'
+export { forgetLostPasskey }
+
 /**
  * The passkey a creating run made whose answer was lost, kept for this tab
  * across a reload (`sessionStorage`), so a new create screen first offers
@@ -59,7 +62,7 @@ export type LostStore = {
  */
 export const LATE_ANSWER_MARGIN_MS = 60_000
 
-const KEY = 'quilltip:passkey:lost'
+const KEY = LOST_PASSKEY_KEY
 /** A kept id older than this is dropped: the tab has moved on. */
 export const LOST_MAX_AGE_MS = 24 * 60 * 60_000
 
@@ -151,13 +154,4 @@ export function sessionLostStore(
     },
     clear,
   }
-}
-
-/**
- * Forgets this tab's lost passkey: on any sign-in (`signInSession`), since a
- * record is only ever written while signed out, so it never passes to the
- * next person who uses this tab.
- */
-export function forgetLostPasskey(): void {
-  sessionLostStore().clear()
 }
