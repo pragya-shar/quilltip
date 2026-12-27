@@ -58,6 +58,7 @@ const last = () => shown.at(-1)
 
 /** Down the page, the header hidden; then focus comes back to Publish. */
 function hiddenThenFocused() {
+  press(outside)
   scrollTo(400)
   expect(last()).toBe(false)
   focusIn()

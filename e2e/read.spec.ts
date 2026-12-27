@@ -2408,6 +2408,28 @@ test("a shared line's page names its article in the header above the line, befor
   )
 })
 
+for (const text of ['usual', 'large'] as const)
+  test(`a shared line's page keeps its header, with the writer's name, over the line until the reader scrolls on (${text} text)`, async ({
+    page,
+  }) => {
+    if (text === 'large') await textSize(page, 200)
+    await page.setViewportSize({ ...page.viewportSize()!, height: 700 })
+    await open(page, '&shared=line&pay=no-balance')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const header = page.locator('.qt-pushed__header')
+    await expect(header).not.toHaveAttribute('data-hidden', '')
+    await expect(page.locator('.qt-pushed__title')).toBeVisible()
+    await expect(page.locator('.qt-pushed__title')).toContainText('Tomás Reyes')
+    // Clear of the line's first words.
+    const under = await header.evaluate(
+      (node) => node.getBoundingClientRect().bottom
+    )
+    expect(await topOf(page, LINES.quote)).toBeGreaterThanOrEqual(under)
+    await page.keyboard.press('PageDown')
+    await expect(header).toHaveAttribute('data-hidden', '')
+  })
+
 test("a shared line's page never moves a reader who scrolled before the line engine came", async ({
   page,
 }) => {

@@ -3,9 +3,32 @@ import { createHeaderOnScroll } from '@/shell/headerOnScroll'
 
 const page = { max: 4000, height: 56 }
 
+/** The model on a page the reader has touched, at `y`. */
+function onPage(y = 0) {
+  const h = createHeaderOnScroll(y)
+  h.interrupt()
+  return h
+}
+
 describe('the pushed header on scroll', () => {
-  it('hides on a scroll down and shows on the reader’s scroll up', () => {
+  it('stays over a page that opens down at a line, until the reader’s own scroll down', () => {
     const h = createHeaderOnScroll()
+    // The page's own scrolls: to the line, and again once the fonts are in.
+    expect(h.scroll({ ...page, y: 900 })).toBe(true)
+    expect(h.scroll({ ...page, y: 944 })).toBe(true)
+    h.input(1)
+    expect(h.scroll({ ...page, y: 1000 })).toBe(false)
+  })
+
+  it('leaves for a script’s scroll down once the reader has pressed or used a key', () => {
+    const h = createHeaderOnScroll()
+    h.scroll({ ...page, y: 900 })
+    h.interrupt()
+    expect(h.scroll({ ...page, y: 1300 })).toBe(false)
+  })
+
+  it('hides on a scroll down and shows on the reader’s scroll up', () => {
+    const h = onPage()
     expect(h.scroll({ ...page, y: 600 })).toBe(false)
     h.input(-1)
     expect(h.scroll({ ...page, y: 590 })).toBe(true)
@@ -13,7 +36,7 @@ describe('the pushed header on scroll', () => {
 
   it('shows however late the scroll event comes, while the gesture lasts', () => {
     // A busy page: the wheel, then its scroll event long after.
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.scroll({ ...page, y: 1200 })
     h.input(-1)
     // No time in the model: only whether the reader's gesture is on.
@@ -21,7 +44,7 @@ describe('the pushed header on scroll', () => {
   })
 
   it('a late end of the earlier scroll does not end a gesture whose scroll has not come', () => {
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.input(1)
     expect(h.scroll({ ...page, y: 900 })).toBe(false)
     // The reader wheels up; the down scroll's `scrollend` comes after.
@@ -35,7 +58,7 @@ describe('the pushed header on scroll', () => {
   })
 
   it('a late scroll the earlier way is not the scroll the gesture waits for', () => {
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.input(1)
     h.scroll({ ...page, y: 900 })
     h.input(-1)
@@ -48,7 +71,7 @@ describe('the pushed header on scroll', () => {
   it('a key scroll up reveals at its first step, even when the scroll down ended in small steps', () => {
     // A scroll down that eases out in steps under DOWN_PX (WebKit's key
     // animation): the page is a few pixels past the last counted place.
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.input(1)
     expect(h.scroll({ ...page, y: 900 })).toBe(false)
     h.scroll({ ...page, y: 903 })
@@ -62,7 +85,7 @@ describe('the pushed header on scroll', () => {
   })
 
   it('a touch waits for a scroll either way', () => {
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.scroll({ ...page, y: 1200 })
     h.input(0)
     expect(h.settled()).toBe(false)
@@ -71,7 +94,7 @@ describe('the pushed header on scroll', () => {
   })
 
   it('never shows for a scroll up with no gesture of the reader’s (a restore, an anchor)', () => {
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.scroll({ ...page, y: 1200 })
     expect(h.scroll({ ...page, y: 800 })).toBe(false)
     // A gesture that a press ended does not count either.
@@ -89,13 +112,13 @@ describe('the pushed header on scroll', () => {
 
   it('starts from where the page is', () => {
     // A restored place: the first scroll is measured from there.
-    const h = createHeaderOnScroll(1200)
+    const h = onPage(1200)
     expect(h.scroll({ ...page, y: 1205 })).toBe(true)
     expect(h.scroll({ ...page, y: 1300 })).toBe(false)
   })
 
   it('shows at the top and at the end', () => {
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.scroll({ ...page, y: 1200 })
     expect(h.scroll({ ...page, y: 4000 })).toBe(true)
     h.scroll({ ...page, y: 1200 })
@@ -103,13 +126,13 @@ describe('the pushed header on scroll', () => {
   })
 
   it('ignores a small scroll down, and stays while near the top', () => {
-    const h = createHeaderOnScroll()
+    const h = onPage()
     expect(h.scroll({ ...page, y: 5 })).toBe(true)
     expect(h.scroll({ ...page, y: 40 })).toBe(true) // within its height
   })
 
   it('does not show while a selection is being dragged', () => {
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.scroll({ ...page, y: 1200 })
     h.selecting(true)
     h.input(-1)
@@ -119,7 +142,7 @@ describe('the pushed header on scroll', () => {
   })
 
   it('shows while focus is in it, whatever the scroll', () => {
-    const h = createHeaderOnScroll()
+    const h = onPage()
     h.scroll({ ...page, y: 1200 })
     h.focus(true)
     expect(h.shown()).toBe(true)

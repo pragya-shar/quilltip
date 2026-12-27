@@ -4,7 +4,10 @@
  * (`watchHeader`). PushedHeader loads this module after the page's first
  * load; until then the header shows.
  *
- * - A scroll down of more than DOWN_PX hides it (past its own height).
+ * - A scroll down of more than DOWN_PX hides it (past its own height). The
+ *   page's own scroll before any input of the reader's (it opens at a shared
+ *   line, or at their place) does not: over a page that opened down in the
+ *   text, the header is what says whose it is.
  * - A scroll up shows it during a gesture of the reader's: from their own
  *   input (a wheel, a touch move, a scrolling key) until that scroll ends,
  *   however late the scroll events arrive on a busy page. A gesture ends
@@ -51,12 +54,16 @@ export function createHeaderOnScroll(y = 0) {
   let awaiting: Way | null = null
   let selecting = false
   let focused = false
+  // Whether the reader has touched the page: a scroll before that is the
+  // page's own, opening where it opens.
+  let begun = false
   return {
     shown: () => shown || focused,
     /** Whether a gesture of the reader's lasts. */
     gesturing: () => gesture,
     /** The reader's own input that scrolls the page, and its way. */
     input(way: Way) {
+      begun = true
       gesture = true
       awaiting = way
     },
@@ -70,6 +77,7 @@ export function createHeaderOnScroll(y = 0) {
     },
     /** A press, or a key that does not scroll: the gesture ends now. */
     interrupt() {
+      begun = true
       gesture = false
       awaiting = null
     },
@@ -91,7 +99,7 @@ export function createHeaderOnScroll(y = 0) {
       seenY = y
       const dy = y - lastY
       if (y <= 0 || y >= max - 1) shown = true
-      else if (dy > DOWN_PX && y > height) shown = false
+      else if (begun && dy > DOWN_PX && y > height) shown = false
       // Up, from the last scroll event: the same step that ends the wait
       // for the gesture's own scroll, so a gesture can never end (a scroll
       // end in the same frame) before its first step up has been judged.
@@ -104,7 +112,8 @@ export function createHeaderOnScroll(y = 0) {
   }
 }
 
-/** Past this scroll the header carries the screen's title. */
+/** Past this scroll the header carries the screen's title, once the title on
+ * the page is off the screen. */
 export const TITLE_AFTER_PX = 140
 
 /** The keys that scroll the page, and the way each one goes (-1 up). */
@@ -206,6 +215,14 @@ export function watchHeader(
     report.shown(on)
     writeHeaderRoom(node, on)
   }
+  // The title is said once: not here while the page's own is still in view
+  // under the header (a tall window, large text).
+  const titleInView = () => {
+    const heading = (node.closest('main') ?? document).querySelector('h1')
+    return (heading?.getBoundingClientRect().bottom ?? 0) > node.offsetHeight
+  }
+  const titled = () =>
+    report.titled(window.scrollY > TITLE_AFTER_PX && !titleInView())
   // Where the page was at its last scroll event, and where focus coming
   // into the header found it.
   let seenY = window.scrollY
@@ -224,7 +241,7 @@ export function watchHeader(
       }
     }
     seenY = y
-    report.titled(y > TITLE_AFTER_PX)
+    titled()
     publish(
       model.scroll({
         y,
@@ -264,7 +281,7 @@ export function watchHeader(
   publish(true)
   // A page that opened down at a shared line carries its title at once,
   // not from the first scroll on.
-  report.titled(window.scrollY > TITLE_AFTER_PX)
+  titled()
   window.addEventListener('scroll', onScroll, passive)
   if (hasScrollEnd) window.addEventListener('scrollend', settled, passive)
   // An input that cannot scroll the page (up at the top, down at the end,

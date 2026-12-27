@@ -8,12 +8,17 @@ import { watchHeader } from '@/shell/headerOnScroll'
 let stop: () => void = () => {}
 afterEach(() => stop())
 
-function titledAt(y: number) {
+/** The titles reported with the page at `y`, its own title ending at
+ * `titleEnds` on the screen. */
+function titledAt(y: number, titleEnds = 0) {
   Object.defineProperty(window, 'scrollY', {
     configurable: true,
     get: () => y,
   })
-  document.body.innerHTML = '<header><p>Title</p></header>'
+  document.body.innerHTML =
+    '<main><header><p>Title</p></header><h1>Title</h1></main>'
+  document.querySelector('h1')!.getBoundingClientRect = () =>
+    ({ bottom: titleEnds }) as DOMRect
   const titled: boolean[] = []
   stop = watchHeader(document.querySelector('header')!, {
     shown: () => {},
@@ -27,7 +32,11 @@ describe('the pushed header as its watch starts', () => {
     expect(titledAt(900)).toEqual([true])
   })
 
+  it('carries none while the page’s own title is still in view', () => {
+    expect(titledAt(200, 120)).toEqual([false])
+  })
+
   it('carries none at the top, where the title is on the page', () => {
-    expect(titledAt(0)).toEqual([false])
+    expect(titledAt(0, 300)).toEqual([false])
   })
 })
