@@ -45,8 +45,14 @@
  *    again from the outbox under the lock. A browser without such locks
  *    sends nothing: an unsigned tip is reported `NOT_SENT`, a signed one
  *    stays `checking` for the server's answer.
+ * 6. **A prepare given up on leaves nothing behind.** Its tip ended as not
+ *    sent, but the page's connection sends the call again once it is back,
+ *    and the server then prepares a tip nobody signs, which would refuse
+ *    the reader's next press for the same choice for minutes. When that
+ *    late answer comes, the queue drops what it prepared. A press that
+ *    arrives first waits for the drop and asks once more.
  */
-import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
+import { convexErrorCode, type TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
 import {
   crossTabLockName,
@@ -148,6 +154,8 @@ export function createSendQueue(
   let disposed = false
   const queued = new Set<string>()
   const errors = new Map<string, number>()
+  /** Rule 6: the drop of each prepare given up on, by its request id. */
+  const drops = new Map<string, Promise<unknown>>()
 
   /** The context, if the session still names this queue's reader. */
   const sameReader = (): QueueContext | null => {
@@ -286,20 +294,54 @@ export function createSendQueue(
       deps.report(fresh.requestId, job)
       if (current !== fresh.requestId) deps.report(current, job)
     }
+    const prepareTip = guard(deps.convex.prepareTip)
+    const releasePrepare =
+      deps.convex.releasePrepare && guard(deps.convex.releasePrepare)
+    /** Asks for a prepare. One refused for a prepare this queue gave up on
+     * asks once more when that one is dropped (rule 6), unless it was given
+     * up on itself by then. */
+    const prepare: typeof prepareTip = (args) =>
+      prepareTip(args).catch(async (error) => {
+        const drop = drops.get(convexErrorCode(error)?.earlierRequestId ?? '')
+        if (!drop) throw error
+        await drop
+        if (unanswered) throw error
+        return prepareTip(args)
+      })
+    /** Set when a prepare is given up on: drops what it still prepares. */
+    let dropLate = () => {}
     // A persisted entry can resume after a reload. Only offer a new tip once
     // the original has been discarded; otherwise keep its existing request.
     const finishRefusal = (code: string) => {
       const removed = deps.outbox.remove(current)
+      // A tip that stays keeps its prepare too: its resume continues it.
+      if (removed) dropLate()
       report(removed ? { status: 'failed', code } : { status: 'sending' })
     }
     let outcome: TabTipOutcome
     try {
       outcome = await c.signer!.send(fresh, c.keyId, {
         // Each call checks the session again when it is made.
-        prepareTip: (args) => timed(() => guard(deps.convex.prepareTip)(args)),
-        releasePrepare: deps.convex.releasePrepare
-          ? (args) => timed(() => guard(deps.convex.releasePrepare!)(args))
-          : undefined,
+        prepareTip: (args) => {
+          const { requestId } = args
+          let asked: ReturnType<typeof prepare>
+          return timed(
+            () => (asked = prepare(args)),
+            () => {
+              dropLate = () =>
+                drops.set(
+                  requestId,
+                  asked
+                    .then(({ prepareId }) =>
+                      releasePrepare?.({ requestId, prepareId })
+                    )
+                    .catch(() => {})
+                )
+            }
+          )
+        },
+        releasePrepare:
+          releasePrepare && ((args) => timed(() => releasePrepare(args))),
         submitTip: (args) => {
           if (bound()) left = true
           // Its voucher may be accepted: not known, said at once.
