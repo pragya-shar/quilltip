@@ -362,8 +362,9 @@ export const MONEY_MOVES_LIMIT = 20
 export type MoneyMove = {
   id: string
   /** `practice`: practice money given to their balance. `earnings`: their
-   * earnings, paid out to their wallet. */
-  kind: 'practice' | 'earnings'
+   * earnings, paid out to their wallet. `added` and `withdrawn`: their own
+   * money, from their wallet into their balance and back out. */
+  kind: 'practice' | 'earnings' | Doc<'moneyMoves'>['kind']
   /** Exact, in `token`: null for a token contract nobody here knows. */
   baseUnits: string
   token: TipTokenCode | null
@@ -456,6 +457,45 @@ async function earningsMoves(
   return { moves, cut: claims.length > MONEY_MOVES_LIMIT }
 }
 
+/** The person's own money into and out of their balances in the current
+ * chain epoch: also a balance they opened with an earlier wallet. */
+async function ownMoves(ctx: QueryCtx, me: Caller): Promise<MovesRead[]> {
+  const accounts = await ctx.db
+    .query('tabAccounts')
+    .withIndex('by_user', (q) => q.eq('userId', me.userId))
+    .collect()
+  return Promise.all(
+    accounts
+      .filter(
+        ({ network, chainEpoch }) =>
+          network === me.chain.network && chainEpoch === me.chain.chainEpoch
+      )
+      .map(async (account) => {
+        const rows = await ctx.db
+          .query('moneyMoves')
+          .withIndex('by_account', (q) => q.eq('tabAccountId', account._id))
+          .order('desc')
+          .take(MONEY_MOVES_LIMIT + 1)
+        return {
+          moves: rows.map((row) => ({
+            id: row._id,
+            kind: row.kind,
+            baseUnits: row.amount,
+            token: tokenCodeOf(
+              account.network,
+              row.token,
+              me.chain.tokenContractId
+            ),
+            cents: null,
+            at: row.ledgerCloseTime * 1_000,
+            txHash: row.txHash,
+          })),
+          cut: rows.length > MONEY_MOVES_LIMIT,
+        }
+      })
+  )
+}
+
 /**
  * The person's newest money moves besides tips, and whether older ones are
  * left out. `collected` are the token contracts the writer withdrew earnings
@@ -467,7 +507,7 @@ export async function moneyMovesOf(
   me: Caller,
   collected: string[]
 ): Promise<{ newest: MoneyMove[]; more: boolean }> {
-  const reads = [await practiceMoves(ctx, me)]
+  const reads = [await practiceMoves(ctx, me), ...(await ownMoves(ctx, me))]
   for (const token of collected) reads.push(await earningsMoves(ctx, me, token))
   const all = reads
     .flatMap(({ moves }) => moves)

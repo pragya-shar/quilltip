@@ -8895,90 +8895,44 @@ test.describe('review cases', () => {
   test('a person with no money in or out besides tips, and an older server, see no such list', async ({
     page,
   }) => {
-    await page.goto('/pocket?scenario=ready')
-    await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
-    await expect(
-      page.getByRole('heading', { name: 'Money in and out' })
-    ).toHaveCount(0)
-  })
-
-  const NOT_LISTED =
-    'Money you add from your wallet, or withdraw from your balance, is not listed here yet.'
-  // A balance with money, and one withdrawn to zero, which has no row.
-  for (const [address, title] of [
-    ['scenario=ready&moves=few', 1],
-    ['scenario=ready&moves=none', 0],
-    ['scenario=none&role=reader&moves=none', 0],
-  ] as const)
-    test(`own money that no record lists yet is said in one plain line, whole at 320 and 200% text (${address})`, async ({
-      page,
-    }) => {
-      await page.goto(`/pocket?${address}`)
-      const line = page.getByText(NOT_LISTED, { exact: true })
-      await expect(line).toHaveCount(1)
+    for (const moves of ['', '&moves=none']) {
+      await page.goto(`/pocket?scenario=ready${moves}`)
+      await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
       await expect(
         page.getByRole('heading', { name: 'Money in and out' })
-      ).toHaveCount(title)
-      const measured = () =>
-        line.evaluate((el) => {
-          const wide = document.documentElement
-          const box = el.getBoundingClientRect()
-          const above = el.previousElementSibling!.getBoundingClientRect()
-          const range = document.createRange()
-          range.selectNodeContents(el)
-          const words = range.getBoundingClientRect()
-          // What stands after it and is drawn: more than a hidden pixel.
-          let after = 0
-          for (let to = el.nextElementSibling; to; to = to.nextElementSibling) {
-            const { width, height } = to.getBoundingClientRect()
-            if (width * height > 1) after += 1
-          }
-          return {
-            // Less than none where the scrollbar has room of its own.
-            sideways: Math.max(0, wide.scrollWidth - wide.clientWidth),
-            cut: Math.max(
-              el.scrollWidth - el.clientWidth,
-              el.scrollHeight - el.clientHeight
-            ),
-            out: Math.max(box.left - words.left, words.right - box.right, 0),
-            over: above.bottom - box.top,
-            inside: el.children.length,
-            after,
-          }
-        })
-      const width = page.viewportSize()!.width
-      for (const [to, px] of [
-        [width, 16],
-        [320, 32],
-      ] as const) {
-        await page.setViewportSize({ width: to, height: 800 })
-        await page.evaluate((px) => {
-          document.documentElement.style.fontSize = `${px}px`
-        }, px)
-        const drawnAt = await measured()
-        // Text alone: no icon, no link, no button. Under all the rows.
-        expect(drawnAt).toMatchObject({ sideways: 0, inside: 0, after: 0 })
-        expect(drawnAt.cut).toBeLessThanOrEqual(0)
-        expect(drawnAt.out).toBeLessThan(1)
-        expect(drawnAt.over).toBeLessThanOrEqual(0)
-        await line.scrollIntoViewIfNeeded()
-        await expect(line).toBeInViewport({ ratio: 1 })
-      }
-    })
+      ).toHaveCount(0)
+      await expect(page.getByText(/not listed here/)).toHaveCount(0)
+    }
+  })
 
-  test('a passkey account, which no wallet can fund, reads no line about money from a wallet', async ({
+  test('a balance filled from a wallet and withdrawn to zero shows both moves, each with its record', async ({
     page,
   }) => {
     for (const address of [
-      'scenario=practice&role=reader&passkey&moves=none',
-      'scenario=practice&role=reader&passkey&moves=few',
-      'scenario=ready&passkey=loading&moves=none',
+      'scenario=ready&moves=own',
+      'scenario=none&role=reader&moves=own',
     ]) {
       await page.goto(`/pocket?${address}`)
-      await drawn(page)
+      const list = page.locator('section.qt-pocket__list', {
+        has: page.getByRole('heading', { name: 'Money in and out' }),
+      })
+      await expect(list.locator('li')).toHaveCount(2)
+      const [out, into] = [0, 1].map((n) => list.locator('li').nth(n))
+      await expect(out!).toContainText('Balance withdrawn')
+      await expect(out!).toContainText('99.9999993 XLM to your wallet')
+      await expect(out!).toContainText('1 h ago')
+      await expect(into!).toContainText('Money added')
+      await expect(into!).toContainText('100 XLM from your wallet')
+      // Never stated in dollars: no figure is made up.
+      await expect(list.locator('.qt-money__digits')).toHaveCount(0)
       await expect(
-        page.getByRole('heading', { name: 'Activity' })
-      ).toBeVisible()
+        list.getByRole('link', {
+          name: 'Public record of money added, 100 XLM',
+        })
+      ).toHaveAttribute(
+        'href',
+        `https://stellar.expert/explorer/testnet/tx/${'1'.padStart(64, '0')}`
+      )
       await expect(page.getByText(/not listed here/)).toHaveCount(0)
     }
   })

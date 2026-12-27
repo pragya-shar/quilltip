@@ -150,7 +150,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //   ?live-tip   one tip in the server's list that `moveLiveTip()` moves
 //               between arrived and sent while the page is open
 //   ?moves=     money in and out besides tips (./moves): `few` (practice
-//               money and two withdrawals), `many` (as long and as many as
+//               money and two withdrawals), `own` (a wallet's balance filled
+//               and withdrawn to zero), `many` (as long and as many as
 //               the server lists, with older ones left out), `newer` (a
 //               newer server: a kind and an asset this page has no words
 //               for), `none` (a server that lists them, for a person who has
