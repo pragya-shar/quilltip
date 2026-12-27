@@ -29,6 +29,14 @@ export function browserOptsOut(): boolean {
   )
 }
 
+/**
+ * Our own checks are not readers: a browser driven by automation counts as a
+ * refusal.
+ */
+function isOurOwnCheck(): boolean {
+  return typeof navigator !== 'undefined' && navigator.webdriver === true
+}
+
 /** Removes any stored analytics identifier from this browser. */
 export function clearAnalyticsId() {
   if (typeof window === 'undefined') return
@@ -40,7 +48,7 @@ export function clearAnalyticsId() {
 }
 
 export function readConsent(): AnalyticsConsent | null {
-  if (browserOptsOut()) {
+  if (browserOptsOut() || isOurOwnCheck()) {
     clearAnalyticsId()
     disableVitalsForPageLoad()
     return 'denied'
@@ -62,7 +70,8 @@ export function readConsent(): AnalyticsConsent | null {
  * current window. Returns false when browser storage blocks saving.
  */
 export function writeConsent(value: AnalyticsConsent): boolean {
-  const effective: AnalyticsConsent = browserOptsOut() ? 'denied' : value
+  const effective: AnalyticsConsent =
+    browserOptsOut() || isOurOwnCheck() ? 'denied' : value
   if (effective === 'denied') disableVitalsForPageLoad()
   let saved = false
   try {

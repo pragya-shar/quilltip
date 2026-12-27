@@ -5,12 +5,26 @@ import {
 } from './config'
 import { analyticsId } from './consent'
 import { resolveAnalyticsEventPath } from './paths'
+import { hasAuthToken } from '@/shell/prePaint'
 
 // Set by the consent prompt, which renders only when the deployment has both
 // the public flag and the server key. Until then nothing is sent.
-let active = false
-export function activateAnalytics() {
-  active = true
+// - 'unknown': who is here is not known yet; nothing is sent or stored.
+// - 'signed-out': counts while this browser holds no session. Somebody who
+//   signs in is unknown again at once, before any page hears of it.
+export type AnalyticsVisitor = 'unknown' | 'signed-out'
+let visitor: AnalyticsVisitor = 'unknown'
+export function setAnalyticsVisitor(next: AnalyticsVisitor) {
+  visitor = next
+}
+
+function mayCount(): boolean {
+  if (visitor !== 'signed-out') return false
+  try {
+    return !hasAuthToken(window.localStorage)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -43,8 +57,8 @@ export function track(
 ) {
   if (
     !ANALYTICS_ENABLED ||
-    !active ||
     typeof window === 'undefined' ||
+    !mayCount() ||
     typeof fetch !== 'function'
   ) {
     return

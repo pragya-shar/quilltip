@@ -11,7 +11,7 @@ import {
   type AnalyticsConsent as Consent,
 } from '@/lib/analytics/consent'
 import { safeAnalyticsPath } from '@/lib/analytics/paths'
-import { activateAnalytics, track } from '@/lib/analytics/track'
+import { setAnalyticsVisitor, track } from '@/lib/analytics/track'
 import './analytics.css'
 
 // Page-speed reporting loads only after a visitor allows analytics.
@@ -31,7 +31,8 @@ export function AnalyticsConsent() {
   const lastPath = useRef<string | null>(null)
 
   useEffect(() => {
-    activateAnalytics()
+    // These pages have no account at hand: a signed-in visitor is not counted.
+    setAnalyticsVisitor('signed-out')
     setConsent(readConsent())
     return onConsentChange(() => setConsent(readConsent()))
   }, [])

@@ -320,9 +320,10 @@ test('sent payloads carry page kind only: no article link, writer handle, title,
 test('withdrawing consent clears the stored identifier and stops sending at once', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.resetModules()
-  const { activateAnalytics, track } = await import('../../lib/analytics/track')
+  const { setAnalyticsVisitor, track } =
+    await import('../../lib/analytics/track')
   const { writeConsent } = await import('../../lib/analytics/consent')
-  activateAnalytics()
+  setAnalyticsVisitor('signed-out')
 
   writeConsent('granted')
   track('$pageview')
@@ -338,10 +339,11 @@ test('withdrawing consent clears the stored identifier and stops sending at once
 test('DNT or GPC enabled after opt-in clears the stored identifier and stops sending', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.resetModules()
-  const { activateAnalytics, track } = await import('../../lib/analytics/track')
+  const { setAnalyticsVisitor, track } =
+    await import('../../lib/analytics/track')
   const { readConsent, writeConsent } =
     await import('../../lib/analytics/consent')
-  activateAnalytics()
+  setAnalyticsVisitor('signed-out')
 
   writeConsent('granted')
   track('$pageview')
@@ -371,9 +373,10 @@ test('DNT or GPC enabled after opt-in clears the stored identifier and stops sen
 test('private routes, free text, identities, wallets, and secrets never leave the browser', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.resetModules()
-  const { activateAnalytics, track } = await import('../../lib/analytics/track')
+  const { setAnalyticsVisitor, track } =
+    await import('../../lib/analytics/track')
   const { writeConsent } = await import('../../lib/analytics/consent')
-  activateAnalytics()
+  setAnalyticsVisitor('signed-out')
   writeConsent('granted')
 
   const privatePaths = [
@@ -558,9 +561,9 @@ test('SPA navigation to /contact and /signin hides the prompt, unmounts vitals, 
 test('track sends nothing when disabled or without consent, even when called', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'false')
   vi.resetModules()
-  let { activateAnalytics, track } = await import('../../lib/analytics/track')
+  let { setAnalyticsVisitor, track } = await import('../../lib/analytics/track')
   let { writeConsent } = await import('../../lib/analytics/consent')
-  activateAnalytics()
+  setAnalyticsVisitor('signed-out')
   writeConsent('granted')
   track('$pageview')
   expect(sent).toEqual([])
@@ -568,9 +571,9 @@ test('track sends nothing when disabled or without consent, even when called', a
   window.localStorage.clear()
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.resetModules()
-  ;({ activateAnalytics, track } = await import('../../lib/analytics/track'))
+  ;({ setAnalyticsVisitor, track } = await import('../../lib/analytics/track'))
   ;({ writeConsent } = await import('../../lib/analytics/consent'))
-  activateAnalytics()
+  setAnalyticsVisitor('signed-out')
   track('web_vital', { metric: 'LCP' })
   writeConsent('denied')
   track('web_vital', { metric: 'LCP' })
@@ -583,9 +586,10 @@ test('track sends nothing when disabled or without consent, even when called', a
 test('track skips analytics without fetch and never falls back to sendBeacon', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
   vi.resetModules()
-  const { activateAnalytics, track } = await import('../../lib/analytics/track')
+  const { setAnalyticsVisitor, track } =
+    await import('../../lib/analytics/track')
   const { writeConsent } = await import('../../lib/analytics/consent')
-  activateAnalytics()
+  setAnalyticsVisitor('signed-out')
   writeConsent('granted')
 
   const beaconSpy = vi.fn(() => true)

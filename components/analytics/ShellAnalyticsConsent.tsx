@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import { usePathname } from 'next/navigation'
+import { useConvexAuth } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { TextLink } from '@/system/components/TextLink'
@@ -19,7 +20,7 @@ import {
   observeRouteForVitals,
 } from '@/lib/analytics/pageState'
 import { safeAnalyticsPath } from '@/lib/analytics/paths'
-import { activateAnalytics, track } from '@/lib/analytics/track'
+import { setAnalyticsVisitor, track } from '@/lib/analytics/track'
 import './shellAnalytics.css'
 
 // Page-speed reporting loads only after a visitor allows analytics.
@@ -37,6 +38,7 @@ const WebVitalsReporter = dynamic(
  */
 export function ShellAnalyticsConsent() {
   const pathname = usePathname()
+  const { isLoading, isAuthenticated } = useConvexAuth()
   const [consent, setConsent] = useState<Consent | null | undefined>(undefined)
   const [justChose, setJustChose] = useState<Consent | 'blocked' | null>(null)
   // Remember a storage-blocked choice in memory for this visit only so the
@@ -52,7 +54,6 @@ export function ShellAnalyticsConsent() {
   const statusRef = useRef<HTMLParagraphElement | null>(null)
 
   useEffect(() => {
-    activateAnalytics()
     const onChange = () => {
       const now = readConsent()
       setConsent(now)
@@ -65,11 +66,19 @@ export function ShellAnalyticsConsent() {
     const stop = onConsentChange(onChange)
     return () => {
       stop()
+      setAnalyticsVisitor('unknown')
       // Mark page-load vitals disabled on unmount in case the visitor moves to
       // an excluded page outside this shell and later returns in the same load.
       disableVitalsForPageLoad()
     }
   }, [])
+
+  // Whether a signed-in account is one of our own is not known here, so nobody
+  // signed in is counted.
+  const mayCount = !isLoading && !isAuthenticated
+  useEffect(() => {
+    setAnalyticsVisitor(mayCount ? 'signed-out' : 'unknown')
+  }, [mayCount])
 
   // Clear the one-time confirmation line, re-check not-found state, and record
   // the route against this page load's initial page kind regardless of consent
@@ -101,13 +110,14 @@ export function ShellAnalyticsConsent() {
   useEffect(() => {
     if (
       consent === 'granted' &&
+      mayCount &&
       isPublicPath &&
       !isNotFoundDocument() &&
       !areVitalsDisabledForPageLoad()
     ) {
       setVitalsMounted(true)
     }
-  }, [consent, isPublicPath])
+  }, [consent, isPublicPath, mayCount])
 
   useEffect(() => {
     if (!isPublicPath) {
@@ -120,13 +130,17 @@ export function ShellAnalyticsConsent() {
       lastTrackedPathname.current = null
       return
     }
-    if (consent !== 'granted' || lastTrackedPathname.current === pathname) {
+    if (
+      consent !== 'granted' ||
+      !mayCount ||
+      lastTrackedPathname.current === pathname
+    ) {
       return
     }
     if (safeAnalyticsPath(window.location.pathname) !== safeRoutePath) return
     lastTrackedPathname.current = pathname
     track('$pageview')
-  }, [consent, isPublicPath, pathname, safeRoutePath])
+  }, [consent, isPublicPath, mayCount, pathname, safeRoutePath])
 
   const choose = (choice: Consent) => {
     const saved = writeConsent(choice)

@@ -24,6 +24,8 @@ const receivedVitalsCallbacks: ((metric: {
 
 vi.mock('../../components/analytics/shellAnalytics.css', () => ({}))
 vi.mock('next/navigation', () => ({ usePathname: () => currentPathname }))
+let session = { isLoading: false, isAuthenticated: false }
+vi.mock('convex/react', () => ({ useConvexAuth: () => session }))
 vi.mock('next/link', () => import('../../e2e/fixtures/system/link'))
 vi.mock('next/dynamic', () => ({
   default: (load: () => Promise<React.ComponentType>) =>
@@ -159,6 +161,7 @@ function button(name: string): HTMLButtonElement {
 }
 
 beforeEach(() => {
+  session = { isLoading: false, isAuthenticated: false }
   currentPathname = '/ada_lovelace/notes-on-the-analytical-engine'
   sent.length = 0
   sentRequests.length = 0
@@ -1281,6 +1284,7 @@ test('YouView hides the Product analytics row when off and renders it above Send
 
 const CONSENT = 'quilltip.analytics-consent'
 const ID = 'quilltip.analytics-id'
+const TOKEN = '__convexAuthJWT_httpsquilltiptest'
 
 /** What another tab of this browser does: its write, then the event here. */
 async function inAnotherTab(key: string, value: string) {
@@ -1325,6 +1329,48 @@ test('a page that slept through a withdrawal reads the choice when it wakes, and
   await wake()
   expect(container!.textContent).toBe('')
   expect(window.localStorage.getItem(ID)).toBeNull()
+})
+
+test('an automated browser is not asked, and an earlier Allow there counts for nothing', async () => {
+  vi.stubGlobal('navigator', { ...navigator, webdriver: true })
+  window.localStorage.setItem(CONSENT, 'granted')
+  window.localStorage.setItem(ID, '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80')
+  await renderShellConsent()
+  await settle()
+  expect(container!.textContent).toBe('')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  expect(sent).toEqual([])
+})
+
+test('a signed-in visitor is not counted', async () => {
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(CONSENT, 'granted')
+  await renderShellConsent()
+  await settle()
+  expect(sent).toEqual([])
+  expect(window.localStorage.getItem(ID)).toBeNull()
+})
+
+test('while the session is not settled, nobody is counted', async () => {
+  session = { isLoading: true, isAuthenticated: false }
+  window.localStorage.setItem(TOKEN, 'held')
+  window.localStorage.setItem(CONSENT, 'granted')
+  await renderShellConsent()
+  await settle()
+  expect(sent).toEqual([])
+  expect(window.localStorage.getItem(ID)).toBeNull()
+})
+
+test('somebody who signs in here is no longer counted as signed out, before any page hears of it', async () => {
+  window.localStorage.setItem(CONSENT, 'granted')
+  await renderShellConsent()
+  await settle()
+  const before = sent.length
+  expect(before).toBeGreaterThan(0)
+  window.localStorage.setItem(TOKEN, 'held')
+  const { track } = await import('../../lib/analytics/track')
+  track('$pageview')
+  expect(sent).toHaveLength(before)
 })
 
 test('the privacy page follows a choice made in another tab', async () => {
