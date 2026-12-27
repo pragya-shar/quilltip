@@ -1,12 +1,8 @@
 'use client'
 
-import {
-  useConvex,
-  useConvexAuth,
-  useMutation,
-  usePaginatedQuery,
-  useQuery,
-} from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
+import { useVisibleAuth } from '@/lib/auth/privateView'
+import { useConvex, useMutation, usePaginatedQuery } from 'convex/react'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -25,7 +21,7 @@ import type { ThankersView } from '@/lib/payments/thanksWatch'
 import { shelfTipsOf } from './tips'
 
 function useAuth() {
-  const { isLoading, isAuthenticated } = useConvexAuth()
+  const { isLoading, isAuthenticated } = useVisibleAuth()
   return isLoading ? 'loading' : isAuthenticated ? 'signed-in' : 'signed-out'
 }
 

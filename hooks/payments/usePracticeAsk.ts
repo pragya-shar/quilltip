@@ -1,11 +1,10 @@
 'use client'
 
-import { useMemo, useSyncExternalStore } from 'react'
+import { useMemo } from 'react'
 import { useConvex } from 'convex/react'
 import { useSignIn } from '@/hooks/auth/useSignIn'
 import { api } from '@/lib/convex/api'
-import { usePaymentsRuntime } from '@/lib/payments/runtime'
-import { paymentsStore, readerIn } from '@/lib/payments/store'
+import { usePaymentsRuntime, useVisibleReader } from '@/lib/payments/runtime'
 import type {
   RefillAnswer,
   RefillAsk,
@@ -71,11 +70,7 @@ const useNone = () => null
 function useLivePracticeAsk(): RefillAsk | null {
   const client = useConvex()
   const signIn = useSignIn()
-  const reader = useSyncExternalStore(
-    paymentsStore.subscribe,
-    () => readerIn(paymentsStore.get()),
-    () => null
-  )
+  const reader = useVisibleReader()
   return useMemo<RefillAsk | null>(() => {
     if (!reader) return null
     const raise = (refillFor: string) => {

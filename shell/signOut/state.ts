@@ -5,7 +5,7 @@
  */
 import { hasAuthToken } from '../prePaint'
 
-/** The marker's key. Its value is "1": nothing about the person. */
+/** The marker's key. Its value only identifies the kind of cleanup to run. */
 export const SIGNED_IN_MARKER = 'quilltip:shell:signed-in'
 
 export type MarkerStorage = Pick<

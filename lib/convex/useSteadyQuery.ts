@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useConvex } from 'convex/react'
 import { useAuthToken } from '@convex-dev/auth/react'
 import type {
@@ -9,8 +9,9 @@ import type {
   FunctionReturnType,
 } from 'convex/server'
 import { convexToJson, type Value } from 'convex/values'
-import { tokenAccount } from '@/lib/auth/tokenSubject'
-import { useTokenConfirmed } from '@/lib/auth/tokenConfirmed'
+import { sessions, useTokenConfirmed } from '@/lib/auth/tokenConfirmed'
+import { PrivateView } from '@/lib/auth/privateView'
+import { tokenSubject } from '@/lib/auth/tokenSubject'
 import { useQueryState } from './useQueryState'
 
 /** How long a read that failed rests before each new ask. After the last,
@@ -165,7 +166,13 @@ class SteadyRead {
         let value: unknown
         try {
           value = watch.localQueryResult()
-        } catch {
+        } catch (error) {
+          if (this.account && sessions?.sessionEnd(error)) {
+            this.answer = null
+            this.dropped = null
+            sessions?.report(this.account)
+            return
+          }
           return this.failed()
         }
         if (value !== undefined) this.answered(value)
@@ -260,10 +267,13 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   { lasting = 'keep' }: { lasting?: 'keep' | 'throw' } = {}
 ): FunctionReturnType<Query> | undefined {
   const client = useConvex()
-  const account = tokenAccount(useAuthToken())
+  const account = tokenSubject(useAuthToken())
   const confirmed = useTokenConfirmed()
+  const visibility = useContext(PrivateView)
+  const blocked =
+    account !== null && (visibility !== 'current' || sessions?.has(account))
   const key =
-    args === 'skip'
+    blocked || args === 'skip'
       ? null
       : `${nameOf(query)}|${JSON.stringify(convexToJson(args as Value))}`
   const read = useMemo(
@@ -286,17 +296,17 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
     () => read?.resting ?? false,
     () => false
   )
-  const state = useQueryState(query, resting ? 'skip' : args)
+  const state = useQueryState(query, blocked || resting ? 'skip' : args)
 
   useEffect(() => {
     if (!read) return
     read.readUnder(account, confirmed)
-    if (resting) return
+    if (resting || sessions?.has(account)) return
     if (state.status === 'success') read.answered(state.data)
     else if (state.status === 'error') read.failed()
   })
 
-  if (!read) return undefined
+  if (!read || sessions?.has(account)) return undefined
   if (state.status === 'success') return state.data
   const answer = read.answer?.account === account ? read.answer : null
   if (

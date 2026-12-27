@@ -1,6 +1,8 @@
 'use client'
 
-import { useConvex, useConvexAuth, useMutation, useQuery } from 'convex/react'
+import { useConvex, useMutation } from 'convex/react'
+import { useVisibleAuth } from '@/lib/auth/privateView'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
 import { storedAccount } from '@/lib/auth/accountMove'
 import { api } from '@/lib/convex/api'
@@ -26,7 +28,7 @@ function withdrawalStoreFor(client: GatedConvexClient) {
 
 function useLiveWithdrawal(earnings: EarningsView) {
   const client = useConvex() as GatedConvexClient
-  const { isAuthenticated } = useConvexAuth()
+  const { isAuthenticated } = useVisibleAuth()
   const enabled = isAuthenticated && !client.retired
   const identity = useSteadyQuery(api.earnings.mine, enabled ? {} : 'skip', {
     lasting: 'throw',

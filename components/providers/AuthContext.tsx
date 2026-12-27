@@ -1,9 +1,9 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useCallback } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { useSignIn } from '@/hooks/auth/useSignIn'
-import { useConvexAuth } from 'convex/react'
 import type { Value } from 'convex/values'
 import { useCurrentUser } from '@/hooks/convex/useUsers'
 import { authGate } from '@/lib/auth/sessionConfirmation'
@@ -15,6 +15,15 @@ import type { CurrentUser } from '@/types/convex'
 import { useAuthSession } from './AuthSessionProvider'
 
 export { AuthSessionProvider, useSignOutFrom } from './AuthSessionProvider'
+
+const signingOut = (
+  <div
+    className="fixed inset-0 z-[100] bg-background"
+    role="status"
+    aria-live="polite"
+    aria-label="Signing out"
+  />
+)
 
 const signOutFailureNotice = (
   <div
@@ -42,7 +51,7 @@ export function useAuth(): AuthContextType {
   const { beginSignOut, failSignOut, awaitingConfirmation } = useAuthSession()
   const { signOut: convexSignOut } = useAuthActions()
   const signIn = useSignIn()
-  const { isAuthenticated, isLoading: authLoading } = useConvexAuth()
+  const { isAuthenticated, isLoading: authLoading } = useVisibleAuth()
   const userQuery = useCurrentUser()
 
   // Waits while the backend confirms a new sign-in (issue #575).
@@ -58,7 +67,7 @@ export function useAuth(): AuthContextType {
     // Held until the URL leaves this page: the session ends first, and a
     // guard must not send the reader to /login to come back here (#608).
     const from = window.location.pathname
-    if (from !== '/login') beginSignOut(from)
+    if (from !== '/login') beginSignOut(from, signingOut)
     // The shell's one sign-out (shell/signOut/legacy.ts), loaded now: the
     // session ends, or ends on this device past the server's limit, and the
     // cleanups run, before the page moves. A full page load, so no copy of
@@ -82,7 +91,7 @@ export function useAuth(): AuthContextType {
   }, [beginSignOut, failSignOut, convexSignOut, userId])
 
   return {
-    user: userQuery === undefined ? null : userQuery,
+    user: isAuthenticated ? (userQuery ?? null) : null,
     isLoading,
     isAuthenticated,
     signIn,

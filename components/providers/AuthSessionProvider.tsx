@@ -6,6 +6,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import { usePathname } from 'next/navigation'
@@ -16,9 +17,11 @@ import {
   TOKEN_CONFIRMATION_TIMEOUT_MS,
   isTokenUnconfirmed,
   nextAnsweredToken,
-  type ConvexAuthSnapshot,
+  type Answer,
 } from '@/lib/auth/sessionConfirmation'
-import { TokenConfirmed } from '@/lib/auth/tokenConfirmed'
+import { sessions, subscribe, TokenConfirmed } from '@/lib/auth/tokenConfirmed'
+import { tokenSubject } from '@/lib/auth/tokenSubject'
+import { VisiblePair, PrivateView } from '@/lib/auth/privateView'
 import { heardSocket } from './heardSocket'
 import { hasAuthToken } from '@/shell/prePaint'
 
@@ -133,7 +136,7 @@ type AuthSessionContextValue = {
   signOutFrom: string | null
   /** A held token waits for the backend's first answer, within the bound. */
   awaitingConfirmation: boolean
-  beginSignOut: (from: string) => void
+  beginSignOut: (from: string, notice: ReactNode) => void
   failSignOut: (notice: ReactNode) => void
 }
 
@@ -145,33 +148,22 @@ const AuthSessionContext = createContext<AuthSessionContextValue | null>(null)
  * app, so every guard uses the same answer and deadline
  * (lib/auth/sessionConfirmation.ts).
  */
-function useAwaitingConfirmation(): boolean {
-  const token = useAuthToken()
-  const { isLoading, isAuthenticated } = useConvexAuth()
+function useAwaitingConfirmation(
+  current: Answer,
+  token: string | null
+): boolean {
   const [seen, setSeen] = useState<{
-    previous: ConvexAuthSnapshot
+    previous: Answer
     answered: string | null
-  }>({ previous: { isLoading, isAuthenticated }, answered: null })
-  let answered = seen.answered
-  if (
-    seen.previous.isLoading !== isLoading ||
-    seen.previous.isAuthenticated !== isAuthenticated
-  ) {
-    // Recorded during render, so no guard reads a stale answer first.
-    answered = nextAnsweredToken({
-      previous: seen.previous,
-      current: { isLoading, isAuthenticated },
-      token,
-      answered,
-    })
-    setSeen({ previous: { isLoading, isAuthenticated }, answered })
-  }
-  const unconfirmed = isTokenUnconfirmed({
-    convexLoading: isLoading,
-    convexAuthenticated: isAuthenticated,
+  }>({ previous: current, answered: null })
+  const answered = nextAnsweredToken(
+    seen.previous,
+    current,
     token,
-    answeredToken: answered,
-  })
+    seen.answered
+  )
+  if (seen.previous !== current) setSeen({ previous: current, answered })
+  const unconfirmed = isTokenUnconfirmed(current, token, answered)
 
   // The bound belongs to one token: a new sign-in after a timed-out token
   // gets its own wait.
@@ -190,31 +182,41 @@ function useAwaitingConfirmation(): boolean {
 
 export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname()
-  const [failure, setFailure] = useState<{
+  const [signOut, setSignOut] = useState<{
     path: string
     notice: ReactNode
+    pending: boolean
   } | null>(null)
-  const [signOutFrom, setSignOutFrom] = useState<string | null>(null)
-  // The sign-out's navigation has left the page: the guard may act again.
-  if (signOutFrom !== null && pathname !== signOutFrom) setSignOutFrom(null)
-  const awaitingConfirmation = useAwaitingConfirmation()
+  // The guard may act again once navigation leaves the sign-out page.
+  if (signOut && signOut.path !== pathname) setSignOut(null)
+  const signOutFrom = signOut?.pending ? signOut.path : null
   // The client reads as the token says (lib/auth/tokenConfirmed.ts).
   const token = useAuthToken()
-  const { isAuthenticated } = useConvexAuth()
-  const confirmed = token === null || isAuthenticated
+  const { isAuthenticated, isLoading } = useConvexAuth()
+  const answer = isLoading
+    ? 'checking'
+    : isAuthenticated
+      ? 'current'
+      : 'signed-out'
+  const awaitingConfirmation = useAwaitingConfirmation(answer, token)
+  const pair = tokenSubject(token)
+  const ended = useSyncExternalStore(
+    subscribe,
+    () => sessions?.checking(pair, token) ?? false,
+    () => false
+  )
+  const Retry = sessions?.Retry
+  const visibility = ended && answer === 'current' ? 'checking' : answer
+  const confirmed = token === null || visibility === 'current'
 
   const value = useMemo(
     () => ({
       signOutFrom,
       awaitingConfirmation,
-      beginSignOut: (from: string) => {
-        setFailure(null)
-        setSignOutFrom(from)
-      },
-      failSignOut: (notice: ReactNode) => {
-        setFailure({ path: pathname, notice })
-        setSignOutFrom(null)
-      },
+      beginSignOut: (from: string, notice: ReactNode) =>
+        setSignOut({ path: from, notice, pending: true }),
+      failSignOut: (notice: ReactNode) =>
+        setSignOut({ path: pathname, notice, pending: false }),
     }),
     [signOutFrom, awaitingConfirmation, pathname]
   )
@@ -222,17 +224,16 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   return (
     <AuthSessionContext.Provider value={value}>
       <TokenConfirmed.Provider value={confirmed}>
-        {children}
+        <VisiblePair.Provider value={pair}>
+          <PrivateView.Provider value={visibility}>
+            {children}
+          </PrivateView.Provider>
+        </VisiblePair.Provider>
       </TokenConfirmed.Provider>
-      {failure?.path === pathname ? failure.notice : null}
-      {signOutFrom !== null ? (
-        <div
-          className="fixed inset-0 z-[100] bg-background"
-          role="status"
-          aria-live="polite"
-          aria-label="Signing out"
-        />
-      ) : null}
+      {ended && pair && isAuthenticated && !signOutFrom && Retry && (
+        <Retry pair={pair} />
+      )}
+      {signOut?.notice}
     </AuthSessionContext.Provider>
   )
 }

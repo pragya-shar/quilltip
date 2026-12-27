@@ -1,8 +1,8 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
-import { useConvexAuth } from 'convex/react'
 import {
   clearIntent,
   takeIntent,
@@ -24,7 +24,7 @@ export function useResumedIntent<K extends SignInIntent['kind']>(
    * saves them for the article's own. Default: the address. */
   at?: string
 ): Extract<SignInIntent, { kind: K }> | null {
-  const { isAuthenticated, isLoading } = useConvexAuth()
+  const { isAuthenticated, isLoading } = useVisibleAuth()
   const pathname = usePathname()
   const [intent, setIntent] = useState<Extract<
     SignInIntent,

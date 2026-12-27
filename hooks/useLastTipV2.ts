@@ -6,7 +6,7 @@
  * after a reload. Light: Convex and localStorage only, no payment code.
  */
 import { useCallback, useEffect, useState } from 'react'
-import { useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useAuth } from '@/components/providers/AuthContext'

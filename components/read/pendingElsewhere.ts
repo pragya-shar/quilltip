@@ -18,6 +18,7 @@ export type RecentOutcome = {
   state: string
   /** A server reservation can end without settling the old receipt. */
   blocksForMs?: number
+  priorSession?: true
   passage: { startOffset: number; endOffset: number; text: string } | null
 }
 
@@ -55,7 +56,11 @@ export type PresentChoice = {
 const OPEN = new Set(['pending', 'uncertain'])
 
 /** The request that holds the present choice, and whether this page made it. */
-export type ChoiceHolder = { requestId: string; own: boolean }
+export type ChoiceHolder = {
+  requestId: string
+  own: boolean
+  priorSession?: true
+}
 
 /**
  * The request the present choice would repeat: the same article, the same
@@ -93,6 +98,8 @@ export function pendingForChoice(
           theirs.endOffset === line.endOffset &&
           theirs.text === line.text
     ) {
+      if (outcome.priorSession && outcome.state === 'pending')
+        return { requestId: outcome.requestId, own: false, priorSession: true }
       if (!own(outcome.requestId))
         return { requestId: outcome.requestId, own: false }
       ours ??= { requestId: outcome.requestId, own: true }

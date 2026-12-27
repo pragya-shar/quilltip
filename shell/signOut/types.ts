@@ -14,6 +14,8 @@ export type SignOutCleanup = {
 
 /** What the cleanups learn about the sign-out that just ran. */
 export type SignOutAfter = {
+  /** A server-ended session must keep protected device keys. */
+  retired?: boolean
   /**
    * The names of the actions before sign-out that did not finish on this
    * page (they threw or ran past the limit): a package marks that work

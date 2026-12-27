@@ -1,5 +1,6 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import {
   useCallback,
   useEffect,
@@ -7,7 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { useConvex, useConvexAuth } from 'convex/react'
+import { useConvex } from 'convex/react'
 import { useSignIn } from './useSignIn'
 import type { AuthFailure } from '@/lib/auth/authErrors'
 import type {
@@ -59,7 +60,7 @@ export function usePasskeyAuth(
 ) {
   const convex = useConvex()
   const signIn = useSignIn()
-  const { isLoading, isAuthenticated } = useConvexAuth()
+  const { isLoading, isAuthenticated } = useVisibleAuth()
   // `enabled` false: nothing loads and no challenge is asked for (a screen
   // that does not yet know passkeys can be made here).
   const signedOut = enabled && !isLoading && !isAuthenticated
