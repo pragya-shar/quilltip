@@ -188,7 +188,6 @@ function balanceScreens(at: number) {
     'the writer’s earnings': earningsViewOf({
       signedIn: true,
       earnings: earningsRead(at),
-      entries: [],
       now: NOW,
     }).lagging,
   }

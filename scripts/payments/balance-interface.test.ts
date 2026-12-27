@@ -179,7 +179,6 @@ describe('EarningsView for someone who is not a writer', () => {
     earningsViewOf({
       signedIn: true,
       earnings: read(isWriter),
-      entries: [],
       now: NOW,
       asOf: NOW,
     })
@@ -371,7 +370,6 @@ describe('EarningsView.oldestPendingAt', () => {
     earningsViewOf({
       signedIn: true,
       earnings: read(oldest),
-      entries: [],
       now: NOW,
     })
 
