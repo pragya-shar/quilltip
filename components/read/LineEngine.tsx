@@ -593,7 +593,7 @@ export function LineEngine({
       // The engine's own mark is drawn: the server's goes, unseen.
       adoptSharedLine(root)
       const mark = root.querySelector(CHOSEN_MARK)
-      if (mark && !readerMoved(root)) {
+      if (mark && !readerReadOn(root)) {
         if (saved.top !== null) {
           placedOnReturn = true
           bringBack(

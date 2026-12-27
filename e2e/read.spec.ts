@@ -5932,6 +5932,41 @@ test('back from sign-in, a reader who scrolled before the lines arrived stays wh
   ).toBeLessThanOrEqual(2)
 })
 
+test('back from sign-in, a reader who only touched the page before the lines arrived is brought back to their line', async ({
+  page,
+}) => {
+  await open(page, '&pay=signed-out&offer=high')
+  await tapLine(page, 'person next to')
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('link', { name: 'Tip this line $1', exact: true })
+  )
+  await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+  await signedIn(page)
+  await page.goto(
+    `${ARTICLE_PATH}?run=${run}&auth=delay-1500&hold-return-lines`
+  )
+  const title = page.getByRole('heading', { level: 1, name: TITLE })
+  await expect(title).toBeVisible()
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  // A tap that scrolls nothing.
+  await press(page, title)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  const chosen = page.locator('mark.qt-mark[data-state="chosen"]')
+  await expect(chosen).toHaveText(LINES.gate, { timeout: 5000 })
+  await scrollQuiet(page)
+  // In view, clear of the bar at the foot.
+  const line = (await chosen.boundingBox())!
+  const bar = (await page.locator('.qt-read__dock').boundingBox())!
+  expect(line.y).toBeGreaterThan(0)
+  expect(line.y + line.height).toBeLessThan(bar.y)
+})
+
 test('tips paused: one quiet line in the bar, nothing to press', async ({
   page,
 }) => {
