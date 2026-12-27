@@ -80,6 +80,8 @@ export async function generateMetadata({
     // referrer: a reader's address and visit are not told to any host.
     referrer: 'no-referrer',
     description,
+    // A test account's article opens from its link only.
+    ...(article.unlisted ? { robots: { index: false } } : {}),
     authors: [{ name: authorName }],
     alternates: { canonical: url },
     openGraph: {

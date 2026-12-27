@@ -82,6 +82,15 @@ describe("a shared line's link preview", () => {
     expect(m.alternates?.canonical).toBe('/tomas/the-ledger')
   })
 
+  it('asks not to be indexed for a line of a test article, and only then', async () => {
+    read.share = shareOf('exact')
+    expect(await meta()).not.toHaveProperty('robots')
+    read.article = { ...ARTICLE, unlisted: true }
+    const m = await meta()
+    expect(m.title).toBe('The ledger')
+    expect(m.robots).toEqual({ index: false })
+  })
+
   it('quotes nothing when the line changed', async () => {
     read.share = shareOf('changed')
     const m = await meta()

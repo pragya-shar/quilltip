@@ -90,9 +90,12 @@ export async function searchListingArticles(
     authorUsername?: string
     authorId?: Id<'users'>
     filterTag?: string
+    /** Writers whose articles this search does not find. */
+    hidden: ReadonlySet<Id<'users'>>
   }
 ): Promise<Doc<'articles'>[]> {
-  const { search, authorUsername, authorId, filterTag } = options
+  const { search, authorUsername, authorId, filterTag, hidden } = options
+  const listed = (article: Doc<'articles'>) => !hidden.has(article.authorId)
 
   let ftsMatches: Doc<'articles'>[] = []
   try {
@@ -110,7 +113,7 @@ export async function searchListingArticles(
     ftsMatches = []
   }
 
-  let rows = ftsMatches
+  let rows = ftsMatches.filter(listed)
 
   if (!filterTag && isSingleTokenSearch(search)) {
     const tagMatches = await fetchArticlesByTagSearch(
@@ -118,13 +121,15 @@ export async function searchListingArticles(
       search.trim(),
       authorId
     )
-    rows = dedupeArticlesById([...rows, ...tagMatches])
+    rows = dedupeArticlesById([...rows, ...tagMatches.filter(listed)])
   } else {
     rows = dedupeArticlesById(rows)
   }
 
   if (rows.length === 0) {
-    rows = await fetchListingSearchFallback(ctx, search, authorId)
+    rows = (await fetchListingSearchFallback(ctx, search, authorId)).filter(
+      listed
+    )
   }
 
   if (filterTag) {
