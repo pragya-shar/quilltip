@@ -16,7 +16,8 @@ const warm = () => {
   warmPocket()
 }
 
-/** The writer's tips they have not seen. A press opens Balance over Today,
+/** The writer's tips they have not seen, by the words the newest one was for
+ * (the article's title for a tip on the whole article). A press opens Balance over Today,
  * at the tips they received, where a thanks is said; with a modifier key it
  * is a plain link. */
 export function TipsRow({ tips }: { tips: TipsSummary }) {
@@ -32,7 +33,9 @@ export function TipsRow({ tips }: { tips: TipsSummary }) {
       prefetch={false}
       className="qt-today__row"
       data-row="tips"
-      aria-label={`A reader tipped “${tips.title}”. Open balance`}
+      aria-label={`A reader tipped “${tips.passage ?? tips.title}”${
+        tips.passage ? ` in “${tips.title}”` : ''
+      }. Open balance`}
       aria-haspopup="dialog"
       onPointerEnter={warm}
       onTouchStart={warm}
@@ -42,7 +45,9 @@ export function TipsRow({ tips }: { tips: TipsSummary }) {
       <Icon icon={TipIcon} size={20} />
       <span className="qt-today__row-stack">
         <span className="qt-today__row-label">A reader tipped</span>
-        <span className="qt-today__row-title">“{tips.title}”</span>
+        <span className="qt-today__row-title">
+          “{tips.passage ?? tips.title}”
+        </span>
       </span>
       <span className="qt-today__row-go">Balance</span>
     </AppLink>
