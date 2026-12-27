@@ -7,6 +7,7 @@ import {
   type NewcomerServices,
   type Prepared,
 } from '../../../components/newcomer/services'
+import { PROMPT_SEEN_MS } from '../../../lib/passkey/promptWait'
 import { signInFixture } from './convex-react'
 import { signInHere } from './payments'
 
@@ -30,6 +31,10 @@ import { signInHere } from './payments'
 //   ?nextMs=               how long the next challenge takes once a prompt,
 //                          which uses its own, has ended (else none is waited
 //                          for)
+//   ?refuseFrom=           from this ask on (1 is the first), the browser
+//                          refuses the passkey at once and draws nothing (as
+//                          Safari does on a page it does not count as
+//                          focused); said as the live services say it
 
 const params = new URLSearchParams(location.search)
 const wait = (name: string, fallback: number) =>
@@ -91,6 +96,10 @@ if (params.get('cold')) {
       passkey.asked += 1
       passkey.inTap.push(tapping)
       passkey.active.push(navigator.userActivation?.isActive ?? true)
+      if (passkey.asked >= Number(params.get('refuseFrom') ?? Infinity))
+        return new Promise((_, refused) =>
+          setTimeout(refused, PROMPT_SEEN_MS, new NewcomerError('cancelled'))
+        )
       return new Promise((made, stopped) => {
         answer = {
           made,
