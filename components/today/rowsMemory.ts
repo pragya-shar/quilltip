@@ -28,6 +28,10 @@ export const RESERVE_ATTR = {
 export type RowKind = keyof typeof RESERVE_ATTR
 export type Reserved = Record<RowKind, boolean>
 
+/** A thanks the reader has not seen: when it was said, and the receipt it was
+ * said for (null where the server or an earlier record did not say). */
+export type ThanksWaiting = { at: number; tip: string | null }
+
 export type RowsMemory = {
   /** Whose row it was; null in a record from before it said. */
   account: string | null
@@ -36,8 +40,9 @@ export type RowsMemory = {
   latest: string | null
   /** Tips the writer had not seen; cleared when Balance shows them. */
   tips: boolean
-  /** A thanks the reader had not seen; cleared once its row has shown. */
-  thanks: boolean
+  /** The thanks the reader had not seen; cleared once that one, or a later
+   * one, has shown. */
+  thanks: ThanksWaiting | false
   /** When the person last followed a writer in this browser. */
   followed: number | null
 }
@@ -57,6 +62,15 @@ const NONE: RowsMemory = {
   followed: null,
 }
 
+/** A record from before it kept the time says only `true`: any thanks shown
+ * clears it, as it did then. */
+function waitingThanks(value: unknown): ThanksWaiting | false {
+  if (value === true) return { at: 0, tip: null }
+  const { at, tip } = (value ?? {}) as { at?: unknown; tip?: unknown }
+  if (typeof at !== 'number') return false
+  return { at, tip: typeof tip === 'string' && tip ? tip : null }
+}
+
 export function readRowsMemory(storage: Storage): RowsMemory {
   try {
     const value = JSON.parse(storage.getItem(ROWS_MEMORY_KEY) ?? 'null') as {
@@ -72,7 +86,7 @@ export function readRowsMemory(storage: Storage): RowsMemory {
       account: typeof value.account === 'string' ? value.account : null,
       draft: value.draft === true,
       tips: value.tips === true,
-      thanks: value.thanks === true,
+      thanks: waitingThanks(value.thanks),
       latest:
         typeof value.latest === 'string' && value.latest ? value.latest : null,
       followed: typeof value.followed === 'number' ? value.followed : null,
@@ -164,7 +178,7 @@ export function reservation(
     own:
       sessionHeld &&
       (tips ||
-        thanks ||
+        !!thanks ||
         draft ||
         justFollowed(followed, now) ||
         (!!latest && !skipListHere(cookies).includes(latest))),
@@ -194,6 +208,6 @@ export function reserveScript(readingKey: string): string {
     `if(p&&p.length)for(i=0,n=0;i<p.length&&n<20;i++){var e=p[i];if(!(e&&typeof e==='object'&&typeof e.articleId==='string'&&e.articleId&&o(e.href)&&typeof e.title==='string'&&typeof e.percent==='number'&&isFinite(e.percent)&&typeof e.updatedAt==='number'&&isFinite(e.updatedAt)))continue;n++;if(e.finished!==true&&e.percent>0&&e.title.replace(/\\s/g,'')){h=true;break}}` +
     `if(h)r.setAttribute(${j(RESERVE_ATTR.place)},'');` +
     `var m=JSON.parse(s.getItem(${j(ROWS_MEMORY_KEY)})||'null')||{},l=m.latest;` +
-    `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.tips===true||m.thanks===true||m.draft===true||(typeof m.followed==='number'&&Date.now()-m.followed<${FOLLOWED_MS})||(typeof l==='string'&&l&&!k(l))))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`
+    `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.tips===true||m.thanks===true||(m.thanks&&typeof m.thanks.at==='number')||m.draft===true||(typeof m.followed==='number'&&Date.now()-m.followed<${FOLLOWED_MS})||(typeof l==='string'&&l&&!k(l))))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`
   )
 }

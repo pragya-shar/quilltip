@@ -1,17 +1,17 @@
 'use client'
 
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { focusDestination } from '@/system/inputModality'
 import { noteThanksSeen } from '@/components/today/thanksSeen'
 import { noteTipsSeen } from '@/components/today/tipsSeen'
-import { useAccount } from '@/lib/auth/account'
 import type { ThanksView } from '@/lib/payments/thanks'
 import type { ActivityItem } from '@/lib/pocket/types'
 import { warmSheet } from '@/shell/sheets/preload'
 import type { ActivityList } from './activityModel'
 import { PocketActivityRow } from './PocketActivityRow'
 import { RECEIPT_SHEET } from './sheetIds'
+import { useSeen } from './useSeen'
 
 /**
  * One labelled list ("Your tips", "Tips to you"), paged by the server.
@@ -81,6 +81,8 @@ export function PocketActivityList({
               key={item.id}
               ref={item.id === fresh?.id ? last : undefined}
               data-request={item.requestId ?? undefined}
+              // For the way to one tip (./openAt): the reader's own rows only.
+              data-tip={writer ? undefined : item.id}
             >
               <PocketActivityRow
                 item={item}
@@ -116,41 +118,6 @@ export function PocketActivityList({
       ) : null}
     </section>
   )
-}
-
-/** This much of a line in view is the line seen. */
-const SEEN = 0.99
-
-/**
- * What this browser has not shown is over once it is in view here, not when
- * it only loaded: the writer's new tips with the newest one (the list's
- * first), a writer's thanks with the tip that has the newest. In view is at
- * least 99% of one line: a row can be taller than the screen.
- */
-function useSeen(
-  row: RefObject<HTMLElement | null>,
-  what: { id: string; at: number } | undefined,
-  line: string,
-  note: (account: string, at: number) => void
-) {
-  const account = useAccount()
-  // By its id too: another one can come first at the same time, in a new row.
-  const { id, at } = what ?? {}
-  useEffect(() => {
-    const shown = row.current?.querySelector(line)
-    if (!account || at === undefined || !shown) return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        // The first entry comes at once, whatever is in view.
-        if (!entries.some((entry) => entry.intersectionRatio >= SEEN)) return
-        observer.disconnect()
-        note(account, at)
-      },
-      { threshold: SEEN }
-    )
-    observer.observe(shown)
-    return () => observer.disconnect()
-  }, [account, id, at, row, line, note])
 }
 
 /** The tip whose thanks was said last, of those listed. */

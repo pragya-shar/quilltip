@@ -66,6 +66,7 @@ import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
 import { moneyMoves } from './moves'
+import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 
 // The balance inside the real application shell, on the money layer's own
 // fake scenarios (./scenarios), with no backend: what
@@ -152,7 +153,10 @@ import { moneyMoves } from './moves'
 //               money and two withdrawals), `many` (as long and as many as
 //               the server lists, with older ones left out), `newer` (a
 //               newer server: a kind and an asset this page has no words
-//               for). Absent: a server that lists none.
+//               for), `none` (a server that lists them, for a person who has
+//               none). Absent: no answer about them.
+//   ?sent=, ?thanked=, ?ask=  many tips sent, a first page of them, and which
+//               were thanked (../sentTips)
 //   ?words=     the words the newest tip to the person was for; past 160
 //               characters the row's are shortened, as the server does
 //   ?saved-tip  the reader's first tip is saved, not sent, as the server says
@@ -300,14 +304,22 @@ if (params.has('no-record'))
     ...base.reader,
     items: base.reader.items.map((item) => ({ ...item, txHash: null })),
   }
+// `?sent=`: the server holds them all and lists the first page.
+const allSent = sentTips(params, NOW)
+const thankedAt = thankedTips(params, NOW - 3600_000)
 holdReceipts(
-  [...base.reader.items, ...base.writer.items].map((item) => ({
+  [...(allSent ?? base.reader.items), ...base.writer.items].map((item) => ({
     id: item.id,
     role: item.role,
     writerName: item.role === 'reader' ? writerName || null : 'Theo Lund',
     counted: tipCounts(item),
+    thankedAt: thankedAt.get(item.id),
   }))
 )
+if (allSent)
+  base.reader = { ...base.reader, items: allSent.slice(0, FIRST_PAGE) }
+const askTip = tipAnswers(params, allSent ?? [])
+Object.assign(window, { thankedAt: Object.fromEntries(thankedAt) })
 let readerHeld = params.get('hold') === 'reader'
 const heldListeners = new Set<() => void>()
 const subscribeHeld = (listener: () => void) => {
@@ -624,6 +636,7 @@ const source: PocketSource = {
     const paged = usePaged(merged)
     return side === 'reader' && held ? LOADING_TIPS : paged
   },
+  useAskTip: () => askTip,
   useAddMoney: () => {
     const act = useFakeAct(
       'Add $10',

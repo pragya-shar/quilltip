@@ -29,6 +29,8 @@ const READING: BalanceReading = {
   status: 'ready',
   available: convertedMoney(254),
 }
+/** A writer thanked the person for an old tip. */
+const THANKED = { at: 950, tip: 'receipt21' }
 /** What Today's answers left for this account. */
 const left = (kinds: Partial<RowsMemory>, account = 'person1') =>
   act(() =>
@@ -77,6 +79,9 @@ const opened = () =>
     .get()
     .filter((entry) => entry.open)
     .map((entry) => (entry.props as { at: string } | undefined)?.at ?? null)
+/** The tip the open balance was opened for. */
+const tip = () =>
+  (sheetStack.get().find((entry) => entry.open)!.props as { tip?: string }).tip
 
 describe('the dot on the balance', () => {
   it('comes when Today’s answers do, in the same visit, and is said in words', async () => {
@@ -88,7 +93,7 @@ describe('the dot on the balance', () => {
     expect(name()).toBe(
       'Balance, about 2 dollars 54. New tips to you. Open balance'
     )
-    left({ thanks: true })
+    left({ thanks: THANKED })
     expect(name()).toBe(
       'Balance, about 2 dollars 54. A writer thanked you. Open balance'
     )
@@ -97,16 +102,25 @@ describe('the dot on the balance', () => {
   })
 
   it('opens the balance at the new tips first, else at the tips that were thanked', async () => {
-    left({ tips: true, thanks: true })
+    left({ tips: true, thanks: THANKED })
     await draw()
     press()
     expect(opened()).toEqual(['pocket-activity-writer'])
+    expect(tip()).toBeUndefined()
     // Open already: a press closes it, as ever.
     press()
     expect(opened()).toEqual([])
-    left({ thanks: true })
+    left({ thanks: THANKED })
     press()
     expect(opened()).toEqual(['pocket-activity-reader'])
+    // And the tip it was said for, which the list may not hold.
+    expect(tip()).toBe('receipt21')
+    press()
+    // A record, or a server, that does not say which: at the list.
+    left({ thanks: { at: 0, tip: null } })
+    press()
+    expect(opened()).toEqual(['pocket-activity-reader'])
+    expect(tip()).toBeUndefined()
     press()
     left({})
     press()
@@ -114,10 +128,13 @@ describe('the dot on the balance', () => {
   })
 
   it('is over once what is new was shown, here or in another tab', async () => {
-    left({ tips: true, thanks: true })
+    left({ tips: true, thanks: THANKED })
     await draw()
     act(() => noteTipsSeen('person1', 900))
     expect(name()).toContain('A writer thanked you')
+    // An older thanks is not the one that waits.
+    act(() => noteThanksSeen('person1', 949))
+    expect(dot()).toBe(true)
     act(() => noteThanksSeen('person1', 950))
     expect(dot()).toBe(false)
     left({ tips: true })

@@ -37,7 +37,8 @@ type Seed = {
     draft?: boolean
     latest?: string
     tips?: boolean
-    thanks?: boolean
+    /** Only `true` in a record from before it kept the time. */
+    thanks?: boolean | { at: number; tip: string | null }
   }
   /** Articles this browser opened (the article view's cookie). */
   opened?: string
@@ -1661,6 +1662,109 @@ test.describe('a writer’s thanks for the reader’s tip', () => {
     await hydrated(page)
     await page.waitForTimeout(600)
     await expect(thanks(page)).toHaveCount(0)
+  })
+
+  // The first visit after a thanks: a dot on the balance in place of a row.
+  // The newest thanks can be for a tip older than those the balance lists
+  // first (20, the newest tips).
+  const balanceItem = (page: Page) => page.locator('[data-balance]:visible')
+  const dot = (page: Page) => balanceItem(page).locator('.qt-balance-news')
+  const yourTips = (page: Page) =>
+    page.getByRole('heading', { name: 'Your tips', exact: true })
+  const receipt = (page: Page) => page.getByRole('dialog', { name: 'Receipt' })
+  const tipAsks = (page: Page) =>
+    page.evaluate(() => (window as unknown as { tipAsks: string[] }).tipAsks)
+  const pressDot = async (page: Page, query: string) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(String(error)))
+    await seed(page, { token: true, places: [PLACE] })
+    await page.goto(`/?auth=signed-in&${query}`)
+    await hydrated(page)
+    await expect(dot(page)).toBeVisible()
+    await expect(balanceItem(page)).toHaveAccessibleName(
+      /A writer thanked you\. Open balance$/
+    )
+    await expect(thanks(page)).toHaveCount(0)
+    await balanceItem(page).click()
+    return errors
+  }
+  /** Over in this visit, and at the next load no row, no dot, no space. */
+  const isOver = async (page: Page) => {
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
+    await expect(dot(page)).toHaveCount(0)
+    await page.reload()
+    await ownSpaceFree(page)
+    await hydrated(page)
+    await page.waitForTimeout(600)
+    await expect(thanks(page)).toHaveCount(0)
+    await expect(dot(page)).toHaveCount(0)
+  }
+
+  for (const width of [390, 1280])
+    for (const [older, thanked] of [
+      ['', '21'],
+      [', with an older thanks on the newest one', '21,1'],
+    ])
+      test(`a dot for the oldest of 21 tips${older} opens its receipt over Your tips at ${width}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height: 844 })
+        const errors = await pressDot(
+          page,
+          `thanks=one&sent=21&thanked=${thanked}`
+        )
+        await expect(
+          receipt(page).getByText('Tomás thanked you.', { exact: true })
+        ).toBeInViewport({ ratio: 1 })
+        await expect.poll(() => tipAsks(page)).toEqual(['sent-21'])
+        await expect
+          .poll(() => seenThanks(page))
+          .toEqual({ reader1: THANKS_AT })
+        await expect(dot(page)).toHaveCount(0)
+        // Closed, it leaves the balance at the tips, and stays closed.
+        await receipt(page).getByRole('button', { name: 'Close' }).click()
+        await expect(receipt(page)).toHaveCount(0)
+        await expect(yourTips(page)).toBeFocused()
+        await expect(yourTips(page)).toBeInViewport({ ratio: 1 })
+        await page.waitForTimeout(600)
+        await expect(receipt(page)).toHaveCount(0)
+        await isOver(page)
+        expect(errors).toEqual([])
+      })
+
+  // As ever where the balance shows it, and from a server that does not say
+  // which receipt it was.
+  for (const server of ['one', 'unnamed'])
+    test(`a dot for a tip on the first screen opens Your tips and no receipt (thanks=${server})`, async ({
+      page,
+    }) => {
+      const errors = await pressDot(page, `thanks=${server}&sent=3&thanked=1`)
+      await expect(yourTips(page)).toBeFocused()
+      await expect(
+        page.getByText('Tomás thanked you', { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+      await page.waitForTimeout(600)
+      await expect(receipt(page)).toHaveCount(0)
+      expect(await tipAsks(page)).toEqual([])
+      await isOver(page)
+      expect(errors).toEqual([])
+    })
+
+  test('an older thanks shown in the balance leaves the newest waiting', async ({
+    page,
+  }) => {
+    // This server does not say which receipt the newest was for.
+    await pressDot(page, 'thanks=unnamed&sent=21&thanked=21,1')
+    await expect(yourTips(page)).toBeFocused()
+    await expect
+      .poll(() => seenThanks(page))
+      .toEqual({ reader1: THANKS_AT - 86_400_000 })
+    await expect(dot(page)).toHaveCount(1)
+    // The next load holds the space of its row, and shows it.
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-today-own', '')
+    await expect(thanks(page)).toHaveAccessibleName(NAME)
+    await expect.poll(() => seenThanks(page)).toEqual({ reader1: THANKS_AT })
   })
 
   // Widths and text sizes, with how the title shows: phones at 100% text

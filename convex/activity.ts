@@ -16,6 +16,7 @@ import { roundCents, tabShareCents } from './lib/authorEarnings'
 import { walletTipsEnabled } from './lib/chain/tipPrepare'
 import { unpaidCents } from './lib/chain/balanceFigures'
 import { receiptArticlePublication } from './lib/publishedArticle'
+import { receiptReader } from './lib/receiptParties'
 import {
   paidPartOf,
   receiptNet,
@@ -235,6 +236,32 @@ export const mine = query({
       ...result,
       page: await activityPage(ctx, result.page, 'writer', ownToken),
     }
+  },
+})
+
+/**
+ * One tip the signed-in reader sent, as `mine` lists it, for a tip their
+ * loaded list does not hold (a writer can thank an old one). Null, and
+ * nothing else, for any other question: another person's receipt, the
+ * writer's side of one, one of an earlier epoch, an id that is no receipt's,
+ * and signed out.
+ */
+export const sent = query({
+  args: { receiptId: v.string() },
+  handler: async (ctx, args): Promise<ActivityEntry | null> => {
+    const me = await caller(ctx)
+    const id = ctx.db.normalizeId('tabReceipts', args.receiptId)
+    const receipt = me && id ? await ctx.db.get(id) : null
+    if (!me || !receipt || receipt.chainEpoch !== me.chain.chainEpoch)
+      return null
+    if ((await receiptReader(ctx, receipt)) !== me.userId) return null
+    const [entry] = await activityPage(
+      ctx,
+      [receipt],
+      'reader',
+      me.chain.tokenContractId
+    )
+    return entry ?? null
   },
 })
 

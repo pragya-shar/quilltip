@@ -21,6 +21,7 @@ import type {
 } from '@/lib/pocket/types'
 import { activityLists, LOADING_ACTIVITY } from './activityModel'
 import { ActivitySection } from './ActivitySection'
+import { useAskedTip } from './askedTip'
 import { ago } from './copy'
 import { EarningsSection } from './EarningsSection'
 import { LargeMoney } from './LargeMoney'
@@ -170,7 +171,8 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
       activity.status !== 'loading' &&
       balance.status !== 'loading' &&
       earnings.status !== 'loading',
-    root
+    root,
+    useAskedTip(reader)
   )
   const open = orderOpen(
     balance,

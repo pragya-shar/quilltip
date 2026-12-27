@@ -24,6 +24,8 @@ export type FixtureReceipt = {
   /** The public name of the tip's writer; null when their account is gone. */
   writerName: string | null
   counted: boolean
+  /** When its writer thanked it, before this page opened. */
+  thankedAt?: number
 }
 
 // `?thanks=` (see page.tsx for the list). What is thanked is kept here: one
@@ -50,6 +52,7 @@ export function holdReceipts(held: readonly FixtureReceipt[]) {
     receipts.set(receipt.id, receipt)
     if (receipt.counted && (mode === 'said' || mode === 'held'))
       thanked.set(receipt.id, 1)
+    if (receipt.thankedAt) thanked.set(receipt.id, receipt.thankedAt)
   }
 }
 
