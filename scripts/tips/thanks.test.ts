@@ -8,6 +8,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import { SENTENCES } from '../counts/fixtures'
 import {
   EPOCH,
   as,
@@ -235,6 +236,7 @@ describe('pending: the writer’s notice', () => {
       count: 2,
       newestAt: accepted!.acceptedAt,
       article: { title: 'Title second', href: '/tomas/second' },
+      passage: null,
     })
     const text = JSON.stringify(notice)
     for (const mark of await readerMarks(w)) expect(text).not.toContain(mark)
@@ -250,9 +252,31 @@ describe('pending: the writer’s notice', () => {
       count: 1,
       newestAt: accepted!.acceptedAt,
       article: { title: 'Title first', href: '/tomas/first' },
+      passage: null,
     })
     await say(w, w.writer, a.receiptId)
     expect(await as(w.t, w.writer).query(api.thanks.pending, {})).toBeNull()
+  })
+
+  test('names the words the newest tip was for, and nobody who sent it', async () => {
+    const w = await loopWorld(2)
+    await tip(w, { reader: 0 })
+    const line = await tip(w, { reader: 1, sentence: 1 })
+    const listed = await as(w.t, w.writer).query(api.activity.mine, {
+      role: 'writer',
+      paginationOpts: { numItems: 1, cursor: null },
+    })
+    const notice = await as(w.t, w.writer).query(api.thanks.pending, {})
+    expect(notice?.passage).toBe(SENTENCES[1]!.text)
+    // The same words as its row in Balance.
+    expect(notice?.passage).toBe(listed.page[0]?.passage)
+    const text = JSON.stringify(notice)
+    for (const mark of await readerMarks(w)) expect(text).not.toContain(mark)
+    // Thanked, the notice goes to the earlier tip, for the whole article.
+    await say(w, w.writer, line.receiptId)
+    expect(
+      (await as(w.t, w.writer).query(api.thanks.pending, {}))?.passage
+    ).toBeNull()
   })
 
   test('tips that do not count, or of an earlier epoch, are left out', async () => {

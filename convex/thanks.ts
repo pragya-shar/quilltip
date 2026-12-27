@@ -20,6 +20,7 @@ import { getAuthUserId } from '@convex-dev/auth/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { mutation, query, type QueryCtx } from './_generated/server'
 import { currentChainEpoch } from './lib/chain/env'
+import { passagePreview, tipRowOf } from './lib/moneyViews'
 import {
   publishedArticleHref,
   receiptCounted,
@@ -141,8 +142,9 @@ export const forReceipts = query({
 /**
  * The writer's notice: among their newest PENDING_SCAN receipts, those of
  * the current epoch whose tip counts and that are not thanked. Returns how
- * many, when the newest of them was accepted, and its article; null when
- * there are none or the caller is signed out. When the writer last looked
+ * many, when the newest of them was accepted, its article and the words it
+ * was for (none for a tip on the whole article), as Balance shows them; null
+ * when there are none or the caller is signed out. When the writer last looked
  * is kept on their device, not here.
  */
 export const pending = query({
@@ -157,6 +159,7 @@ export const pending = query({
         /** The article's public link; null while it is not published. */
         href: v.union(v.string(), v.null()),
       }),
+      passage: v.union(v.string(), v.null()),
     })
   ),
   handler: async (ctx) => {
@@ -187,6 +190,7 @@ export const pending = query({
         title: article?.title.trim() || 'Article',
         href: publishedArticleHref(article, writer),
       },
+      passage: passagePreview(await tipRowOf(ctx, newest)),
     }
   },
 })
