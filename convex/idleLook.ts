@@ -21,6 +21,7 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { recheckCandidates } from './chain/submissions'
+import { settlementWaits } from './lib/chain/settlementStore'
 import { due as fundingDue } from './lib/sponsor/fundingQueue'
 import { hasV2TipsToCredit } from './lib/v2Earnings'
 import { mintIsDue } from './nftAutoMintStore'
@@ -38,6 +39,14 @@ type Job = {
 }
 
 const JOBS: readonly Job[] = [
+  {
+    // Settles what the run of an acceptance left, and carries on with an open
+    // settlement or a withdrawal.
+    name: 'settle due tab vouchers',
+    isDue: settlementWaits,
+    start: (ctx) =>
+      ctx.scheduler.runAfter(0, internal.tabSettler.settleDue, {}),
+  },
   {
     // Credits paid direct and batch tips to `authorEarnings`, each once.
     name: 'sync v2 tip earnings',

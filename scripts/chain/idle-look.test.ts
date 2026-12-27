@@ -9,6 +9,8 @@ import { internal } from '../../convex/_generated/api'
 import { INDEX_WAIT_MS } from '../../convex/practiceStore'
 import schema from '../../convex/schema'
 import { CORE, TOKEN } from './fixtures'
+import { TAB } from './tab-kit'
+import { LIST, USDC_TAB, XLM_SAC } from './two-contract-kit'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const T0 = Date.UTC(2026, 11, 27, 12, 0, 0)
@@ -168,6 +170,84 @@ describe("the minute's look", () => {
       'reconcile practice grants',
     ])
     expect(warn).toHaveBeenCalledOnce()
+  })
+
+  describe('with settlement on', () => {
+    const JOB = 'settle due tab vouchers'
+    const pair = (row: Record<string, unknown>) => ({
+      tabContractId: TAB,
+      chainEpoch: EPOCH,
+      state: 'ACTIVE',
+      ...row,
+    })
+    beforeEach(() => {
+      vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+      vi.stubEnv('TAB_CONTRACT_ID', TAB)
+    })
+
+    it.each([
+      [
+        'a tip accepted just now',
+        'tabVouchers',
+        pair({ settleQueue: 'ready' }),
+      ],
+      [
+        'a tip on another balance contract',
+        'tabVouchers',
+        pair({ settleQueue: 'ready', tabContractId: USDC_TAB }),
+      ],
+      [
+        'a parked pair whose time has come',
+        'tabVouchers',
+        pair({ settleQueue: 'blocked', parked: { retryAt: T0 } }),
+      ],
+      ['a prepared settlement', 'tabSettlements', { status: 'PREPARED' }],
+      ['a sent settlement', 'tabSettlements', { status: 'SUBMITTED' }],
+      ['a requested withdrawal', 'tabWithdrawals', { state: 'queued' }],
+      ['a signed withdrawal', 'tabWithdrawals', { state: 'prepared' }],
+    ])('starts the settler for %s', async (_name, table, row) => {
+      const t = world()
+      await insert(t, table, row)
+      expect(await look(t)).toEqual([JOB])
+      // Off, or with no balance contract, it does nothing.
+      vi.stubEnv('SETTLEMENT_ENABLED', '')
+      expect(await look(t)).toEqual([])
+      vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+      vi.stubEnv('TAB_CONTRACT_ID', '')
+      expect(await look(t)).toEqual([])
+    })
+
+    it('leaves the settler alone when nothing waits', async () => {
+      const t = world()
+      for (const row of [
+        pair({ settleQueue: 'done', state: 'SETTLED' }),
+        pair({ settleQueue: 'blocked', parked: { retryAt: T0 + MIN } }),
+        pair({ settleQueue: 'blocked', parked: { retryAt: null } }),
+      ]) {
+        await insert(t, 'tabVouchers', row)
+      }
+      for (const status of ['CONFIRMED', 'FAILED', 'EXPIRED']) {
+        await insert(t, 'tabSettlements', { status })
+      }
+      for (const state of ['awaiting_index', 'not_sent', 'unconfirmed']) {
+        await insert(t, 'tabWithdrawals', { state })
+      }
+      expect(await look(t)).toEqual([])
+    })
+
+    it('starts the settler for a parked pair of a listed contract only', async () => {
+      const t = world()
+      const parked = { retryAt: T0 }
+      await insert(
+        t,
+        'tabVouchers',
+        pair({ settleQueue: 'blocked', tabContractId: USDC_TAB, parked })
+      )
+      expect(await look(t)).toEqual([])
+      vi.stubEnv('TOKEN_CONTRACT_ID', XLM_SAC)
+      vi.stubEnv('BALANCE_CONTRACTS', LIST)
+      expect(await look(t)).toEqual([JOB])
+    })
   })
 
   it('leaves the wallet sweep alone while its failures make it wait', async () => {
