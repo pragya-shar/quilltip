@@ -588,7 +588,6 @@ describe('optimistic balance and reconciliation', () => {
     const loading = earningsViewOf({
       signedIn: true,
       earnings: undefined,
-      entries: [],
       now: NOW,
     })
     expect(loading).toMatchObject({
