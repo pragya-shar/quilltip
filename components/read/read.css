@@ -738,6 +738,50 @@
       max(min(26px, 10vw - 5px), var(--qt-bar-free))
     );
   }
+  /* On a text that who is paid did not write, their name is whole on the
+   * button: the words are smaller in large text and on a small phone, the
+   * amounts no wider than they must be, and the mark goes before a letter of
+   * the name does. */
+  .qt-read__dock[data-credit] .qt-tip__button:has(.qt-tip__amount) {
+    font-size: min(var(--qt-text-ui-l), 8vw - 2px);
+  }
+  .qt-read__dock[data-credit]
+    .qt-tip__picks:not([data-cents])
+    + .qt-tip__button {
+    padding-inline: 10px;
+    font-size: min(
+      var(--qt-text-ui-l),
+      10vw - 5px,
+      max(14px, 100vw - 21.5rem, (17rem - 100vw) * 9999)
+    );
+  }
+  .qt-read__dock[data-credit]
+    .qt-tip__picks:not([data-cents]):has(+ .qt-tip__button) {
+    flex-grow: 0;
+  }
+  /* "$0.25" is wider than "$1": there those amounts have a row of their own. */
+  .qt-read__dock[data-credit]
+    .qt-tip__picks[data-cents]:has(+ .qt-tip__button) {
+    flex-basis: max(
+      calc(var(--qt-picks) * 2.75rem),
+      min(100%, (27rem - 100vw) * 9999)
+    );
+    max-width: max(
+      calc(var(--qt-picks) * 3.875rem),
+      min(100%, (27rem - 100vw) * 9999)
+    );
+  }
+  .qt-read__dock[data-credit] .qt-tip__picks + .qt-tip__button {
+    .qt-tip__nib {
+      flex-shrink: 1000000;
+    }
+    .qt-tip__label {
+      flex-shrink: 1;
+    }
+    .qt-tip__rest {
+      max-width: none;
+    }
+  }
   /* A tip on its way: what the button says ("Sending $0.10", "Checking this
    * tip $0.10") takes the height the button had, so the bar keeps its place. */
   .qt-read__control

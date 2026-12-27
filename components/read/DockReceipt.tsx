@@ -159,7 +159,12 @@ export function DockReceipt({
       <div className="qt-tipped">
         <Icon icon={DoneIcon} size={20} />
         <span ref={row} tabIndex={-1}>
-          You tipped {line ? 'this line' : <bdi>{writer.firstName}</bdi>}{' '}
+          You tipped{' '}
+          {line && !article.credit ? (
+            'this line'
+          ) : (
+            <bdi>{writer.firstName}</bdi>
+          )}{' '}
           {amount}
         </span>
         <button type="button" onClick={() => onFold(false)}>

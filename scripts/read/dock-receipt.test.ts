@@ -9,6 +9,7 @@ import {
   DockReceipt,
   type DockReceiptProps,
 } from '@/components/read/DockReceipt'
+import type { IslandArticle } from '@/components/read/readModel'
 import type { Id } from '@/convex/_generated/dataModel'
 import { tipAmount } from '@/lib/payments/money'
 import { writerShareCents } from '@/convex/lib/authorEarnings'
@@ -50,11 +51,13 @@ function draw({
   cents = 100,
   line = TEXT,
   payer = 'balance',
+  credit,
   ...over
 }: {
   cents?: number
   line?: string | null
   payer?: 'balance' | 'wallet'
+  credit?: IslandArticle['credit']
 } & Partial<DockReceiptProps> = {}) {
   const props: DockReceiptProps = {
     folded: false,
@@ -72,11 +75,15 @@ function draw({
         id: 'a1' as Id<'articles'>,
         href: '/tomas/the-ledger',
         title: 'The Ledger',
-        writer: {
-          id: 'w1' as Id<'users'>,
-          name: 'Tomás Reyes',
-          firstName: 'Tomás',
-        },
+        credit,
+        // Quilltip takes the tips for a text it put up itself.
+        writer: credit
+          ? { id: null, name: 'Quilltip', firstName: 'Quilltip' }
+          : {
+              id: 'w1' as Id<'users'>,
+              name: 'Tomás Reyes',
+              firstName: 'Tomás',
+            },
       },
       line:
         line === null
@@ -166,6 +173,12 @@ it('folded: one row that says what was tipped, with the way back', () => {
   expect(props.onFold).toHaveBeenCalledWith(false)
   draw({ folded: true, line: null, cents: 200 })
   expect(text()).toContain('You tipped Tomás $2')
+})
+
+it('folded, for a line of a text Quilltip put up itself: names who was paid', () => {
+  draw({ folded: true, credit: { by: 'Joseph Conrad', library: true } })
+  expect(text()).toContain('You tipped Quilltip $1')
+  expect(text()).not.toContain('this line')
 })
 
 it('a press in a dialog over the page does not fold it', () => {

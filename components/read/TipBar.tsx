@@ -1069,8 +1069,9 @@ export function TipBar({
     )
   }
   // Who takes the tip is on the button where it is not who wrote the text.
+  const target = passage && !article.credit ? 'passage' : 'article'
   const label =
-    passage && cold !== 'on' && !article.credit
+    target === 'passage' && cold !== 'on'
       ? 'Tip this line'
       : `Tip ${article.writer.firstName}`
   const toAccount = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -1340,7 +1341,7 @@ export function TipBar({
         onAddMoney={() => ways?.openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
-        target={passage ? 'passage' : 'article'}
+        target={target}
         // A pause names no amount: no tip is for sale while it lasts.
         unavailable={
           !showDisabledTip ? words : stopped ? null : 'Tipping is paused'
@@ -1807,6 +1808,7 @@ export function TipBar({
       data-cold={cold}
       data-rests={cold === 'on' || (cold && !tokenHeld) ? '' : undefined}
       data-open={cold && !resting ? '' : undefined}
+      data-credit={article.credit ? '' : undefined}
     >
       {cold ? (
         // The bar at rest (read.css shows it only then, and never over a
