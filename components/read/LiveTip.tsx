@@ -22,6 +22,7 @@ import {
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
 import { paymentsStore } from '@/lib/payments/store'
+import { useFirstTip } from '@/shell/firstTipState'
 import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
 import {
@@ -269,13 +270,20 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     line: target.kind === 'passage' ? target.passage : null,
     amountCents: tip.amount?.cents ?? null,
   }
+  // A first tip this bar is about to send: the server may have made its row
+  // inside the gift's call, and the read can bring that row before the gift's
+  // reply. It is this same request, so it never holds its own send. Any other
+  // open tip for this choice still does.
+  const firstTip = useFirstTip(article.id)
+  const handedOver =
+    firstTip.phase === 'ready' ? firstTip.first?.requestId : undefined
   const holdTrack = useHeldChoice({
     recent,
     choice,
     idle: tip.state.phase === 'idle',
     session,
     own: usedByThisPage,
-    shown: sentByThisPage,
+    shown: (id) => id === handedOver || sentByThisPage(id),
   })
   const onHeldEndRead = holdTrack.endRead
   const held = heldShown(

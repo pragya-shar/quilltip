@@ -80,8 +80,8 @@ export type HoldInput = {
   /** The signed-in pair: another account ends both. */
   session: string | null
   own: (requestId: string) => boolean
-  /** A request whose end this page has shown already: it neither holds
-   * the choice nor ends again. */
+  /** A request whose end this page has shown already, or one its bar is
+   * about to send itself: it neither holds the choice nor ends here. */
   shown?: (requestId: string) => boolean
 }
 
