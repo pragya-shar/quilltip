@@ -581,6 +581,8 @@ export function createFlow(deps: Deps) {
     barSay()
     barSlowLater()
   }
+  /** The request a run's gift ask names its tip by. */
+  let askedAs: { id: string; requestId: string } | null = null
   const barSay = () => {
     if (!intent || barEnded()) return
     barWaiting = true
@@ -597,6 +599,7 @@ export function createFlow(deps: Deps) {
             detail: slow ? savedWords.savingSlow : '',
           }
         : { detail: words[stage] }),
+      ...(askedAs?.id === tipId() ? { requestId: askedAs.requestId } : {}),
       about: {
         amount: intent.amount.short ?? intent.amount.display,
         writer: intent.writer,
@@ -1433,6 +1436,10 @@ export function createFlow(deps: Deps) {
         highlight: intent!.passage ?? null,
         madeAt: { steady: performance.now(), wall: Date.now() },
       }
+      // The bar knows its own tip by it before the ask leaves: the server
+      // may list the tip before it answers.
+      askedAs = { id: tipId(), requestId: firstRequest.requestId }
+      if (barWaiting) barSay()
       const askGift = (): Promise<GiftResult> => {
         const asked = services
           .grantGift({

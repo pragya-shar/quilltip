@@ -852,6 +852,7 @@ async function restoreHeld(
       passage: started.passage ?? null,
       amount: started.amount ?? { cents: 100, display: '$1.00', short: '$1' },
       detail,
+      requestId: held.requestId,
       ...(words ? { words } : {}),
       ...(started.about ? { about: started.about } : {}),
     })

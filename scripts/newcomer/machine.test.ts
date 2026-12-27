@@ -1054,7 +1054,8 @@ describe('the waits and their races', () => {
       opens: r.ui.open.mock.calls.length,
       view: r.flow.get().name,
     }).toEqual({
-      phases: ['opening', 'ready', 'handed', 'idle'],
+      // Twice while it opens: the second names the gift ask's request.
+      phases: ['opening', 'opening', 'ready', 'handed', 'idle'],
       opens: 0,
       view: 'away',
     })

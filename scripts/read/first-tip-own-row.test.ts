@@ -260,6 +260,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   firstTipWriter.set({ phase: 'idle' })
+  paymentsStore.set({ pending: {} })
   paymentsStore.setSession(null)
   vi.restoreAllMocks()
   vi.useRealTimers()
@@ -310,6 +311,59 @@ describe('a first tip whose row the server made with the gift', () => {
       []
     )
     expect(text()).toContain('Sending $1')
+  })
+
+  it('its own row is never counted as an earlier tip, whatever the bar draws; another open tip is', async () => {
+    // What the bar holds, also where its styles leave it out.
+    const counted = () =>
+      host.querySelector('.qt-read__note-line[data-row="earlier"]')
+        ?.textContent ?? null
+    const requestId = 'the-counted-press'
+    const list = (...ids: string[]) =>
+      act(async () =>
+        paymentsStore.set({ pending: { [ARTICLE_ID]: ids.map((id) => [id]) } })
+      )
+    const amount = { cents: 100, display: '$1.00', short: '$1' }
+    /** The count, once a listed tip has stood long enough to be said. */
+    const stood = async () => {
+      await wait(1_000)
+      return [firstTip.get().phase, backend.phase.phase, counted()]
+    }
+    // Listed while the gift is asked for, before its reply.
+    await write({ ...OPENING, requestId })
+    await list(requestId)
+    expect(await stood()).toEqual(['opening', 'idle', null])
+    await list(requestId, 'an-older-tip')
+    expect(await stood()).toEqual(['opening', 'idle', 'Checking 1 earlier tip'])
+    // Taken by the bar, whose controller says so late.
+    await list(requestId)
+    await write({
+      ...READY,
+      first: { ...(READY.first as object), requestId } as never,
+    })
+    expect(backend.sends).toHaveLength(1)
+    expect(await stood()).toEqual(['handed', 'idle', null])
+    backend.phase = { phase: 'sending', requestId, amount }
+    await draw()
+    expect(await stood()).toEqual(['handed', 'sending', null])
+    await list(requestId, 'an-older-tip')
+    expect(await stood()).toEqual([
+      'handed',
+      'sending',
+      'Checking 1 earlier tip',
+    ])
+  })
+
+  it('ready and not yet taken: its own row is not counted either', async () => {
+    // Another open tip for this line keeps the bar from taking it.
+    await read(open('an-older-tip'))
+    await write(READY)
+    await act(async () =>
+      paymentsStore.set({ pending: { [ARTICLE_ID]: [['this-press']] } })
+    )
+    await wait(1_000)
+    expect(firstTip.get().phase).toBe('ready')
+    expect(host.querySelector('[data-row="earlier"]')).toBeNull()
   })
 
   it("the gift's reply before the row: the same", async () => {
