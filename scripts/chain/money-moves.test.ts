@@ -1,0 +1,213 @@
+/// <reference types="vite/client" />
+/**
+ * Money in and out besides tips, as Balance lists it (`earnings.mine`,
+ * `moves`): practice money given and earnings withdrawn, each once, exact,
+ * with its day and its transaction, and only from an event the indexer
+ * applied. A send with no event, another person's money and another chain
+ * epoch are not in it, and the withdrawals add up to the collected figure.
+ */
+import { convexTest } from 'convex-test'
+import { Keypair } from '@stellar/stellar-sdk'
+import { describe, expect, it, vi } from 'vitest'
+import { api } from '../../convex/_generated/api'
+import { MONEY_MOVES_LIMIT } from '../../convex/lib/moneyViews'
+import schema from '../../convex/schema'
+import {
+  as,
+  ev,
+  i128,
+  ingest,
+  LEDGER,
+  modules,
+  READER,
+  seed,
+  tabEvent,
+  u32,
+  VALID_UNTIL,
+  withTabEnv,
+  WRITER,
+  XLM,
+  type T,
+} from './tab-kit'
+
+withTabEnv()
+
+const FUNDER = Keypair.random().publicKey()
+const ZERO = BigInt(0)
+const tx = (n: number) => n.toString(16).padStart(64, '0')
+
+/** Practice money: its row, and the events of its transaction if it landed. */
+async function practice(
+  t: T,
+  s: Awaited<ReturnType<typeof seed>>,
+  n: number,
+  o: { landed?: boolean; status?: 'pending' | 'sent'; first?: boolean } = {}
+) {
+  const amount = BigInt(33) * XLM + BigInt(n)
+  await t.run((ctx) =>
+    ctx.db.insert('practiceGrants', {
+      userId: s.readerId,
+      reader: READER,
+      kind: o.first ? 'session' : 'gift',
+      amount: amount.toString(),
+      cents: 400 + n,
+      expectedEvent: o.first ? 'session_granted' : 'gift_granted',
+      day: '2026-12-02',
+      status: o.status ?? 'sent',
+      txHash: tx(n),
+      createdAt: Date.now() + n,
+      updatedAt: Date.now() + n,
+    })
+  )
+  if (o.landed === false) return amount
+  const at = { ledger: LEDGER + n, txHash: tx(n) }
+  await ingest(
+    t,
+    ev.deposited(READER, amount, amount, at),
+    ...(o.first ? [ev.keyRegistered(READER, 0, VALID_UNTIL, amount, at)] : []),
+    tabEvent(
+      o.first ? 'session_granted' : 'gift_granted',
+      [FUNDER, READER],
+      [
+        ...(o.first ? [['key_id', u32(0)] as [string, never]] : []),
+        ['amount', i128(amount)],
+        ...(o.first ? [['spend_limit', i128(amount)] as [string, never]] : []),
+        ['gift_after', i128(amount)],
+      ],
+      at
+    )
+  )
+  return amount
+}
+
+const movesOf = async (t: T, userId: Parameters<typeof as>[1]) =>
+  (await as(t, userId).query(api.earnings.mine, {}))!.moves
+
+describe('money in and out besides tips', () => {
+  it('lists practice money once it landed, with its dollars, exact amount, day and transaction', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    expect(await movesOf(t, s.readerId)).toEqual({ newest: [], more: false })
+    const first = await practice(t, s, 1, { first: true })
+    const again = await practice(t, s, 2)
+    const { newest, more } = await movesOf(t, s.readerId)
+    expect(more).toBe(false)
+    expect(newest).toEqual([
+      expect.objectContaining({
+        kind: 'practice',
+        baseUnits: again.toString(),
+        token: 'XLM',
+        cents: 402,
+        txHash: tx(2),
+      }),
+      expect.objectContaining({
+        kind: 'practice',
+        baseUnits: first.toString(),
+        cents: 401,
+        txHash: tx(1),
+      }),
+    ])
+    const closed = await t.run((ctx) => ctx.db.query('chainEvents').collect())
+    for (const move of newest)
+      expect(move.at).toBe(
+        closed.find((event) => event.txHash === move.txHash)!.ledgerCloseTime *
+          1_000
+      )
+    // The writer was given nothing.
+    expect((await movesOf(t, s.authorId)).newest).toEqual([])
+  })
+
+  it('leaves out a send the ledger does not show, and shows one whose answer was lost', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await practice(t, s, 1, { landed: false })
+    expect((await movesOf(t, s.readerId)).newest).toEqual([])
+    await practice(t, s, 2, { status: 'pending' })
+    expect((await movesOf(t, s.readerId)).newest.map((m) => m.txHash)).toEqual([
+      tx(2),
+    ])
+  })
+
+  it('lists each earnings withdrawal once, also when its event comes again, and they add up to the collected figure', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const amounts = [BigInt(252_992_664), BigInt(1), BigInt(17_000_003)]
+    const events = amounts.map((amount, n) =>
+      ev.claimed(WRITER, amount, { ledger: LEDGER + n, txHash: tx(n + 1) })
+    )
+    await ingest(t, ...events)
+    await ingest(t, events[1]!)
+    const { newest } = await movesOf(t, s.authorId)
+    expect(newest.map((m) => [m.kind, m.baseUnits, m.token, m.cents])).toEqual(
+      [...amounts]
+        .reverse()
+        .map((amount) => ['earnings', `${amount}`, 'XLM', null])
+    )
+    const mine = await as(t, s.authorId).query(api.earnings.mine, {})
+    expect(
+      newest.reduce((sum, move) => sum + BigInt(move.baseUnits), ZERO)
+    ).toBe(BigInt(mine!.baseUnits.collected))
+    // Another person reads none of them.
+    expect((await movesOf(t, s.readerId)).newest).toEqual([])
+    expect(await t.query(api.earnings.mine, {})).toBeNull()
+  })
+
+  it('has no day for a withdrawal whose event is not kept, and invents none', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await ingest(t, ev.claimed(WRITER, XLM, { txHash: tx(1) }))
+    await t.run(async (ctx) => {
+      for (const event of await ctx.db.query('chainEvents').collect())
+        await ctx.db.delete(event._id)
+    })
+    expect((await movesOf(t, s.authorId)).newest).toEqual([
+      expect.objectContaining({ at: null, txHash: tx(1) }),
+    ])
+  })
+
+  it('takes the day from the withdrawal’s own event, not from one with the same id in another chain epoch', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await ingest(t, ev.claimed(WRITER, XLM, { txHash: tx(1) }))
+    const own = await t.run(async (ctx) => {
+      const [event] = await ctx.db.query('chainEvents').collect()
+      const { _id, _creationTime, ...rest } = event!
+      await ctx.db.delete(_id)
+      await ctx.db.insert('chainEvents', {
+        ...rest,
+        chainEpoch: 'testnet-before',
+        ledgerCloseTime: rest.ledgerCloseTime - 86_400,
+      })
+      await ctx.db.insert('chainEvents', rest)
+      return rest.ledgerCloseTime
+    })
+    expect((await movesOf(t, s.authorId)).newest.map((m) => m.at)).toEqual([
+      own * 1_000,
+    ])
+  })
+
+  it('leaves out what an earlier chain epoch holds', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await practice(t, s, 1, { first: true })
+    await ingest(t, ev.claimed(WRITER, XLM, { txHash: tx(9) }))
+    vi.stubEnv('CHAIN_EPOCH', 'testnet-after')
+    expect((await movesOf(t, s.readerId)).newest).toEqual([])
+    expect((await movesOf(t, s.authorId)).newest).toEqual([])
+  })
+
+  it('lists the newest only, and says that older ones are left out', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const claim = (n: number) =>
+      ev.claimed(WRITER, BigInt(n), { ledger: LEDGER + n, txHash: tx(n) })
+    for (let n = 1; n <= MONEY_MOVES_LIMIT; n++) await ingest(t, claim(n))
+    expect((await movesOf(t, s.authorId)).more).toBe(false)
+    await ingest(t, claim(MONEY_MOVES_LIMIT + 1))
+    const { newest, more } = await movesOf(t, s.authorId)
+    expect(more).toBe(true)
+    expect(newest).toHaveLength(MONEY_MOVES_LIMIT)
+    expect(newest[0]!.baseUnits).toBe(`${MONEY_MOVES_LIMIT + 1}`)
+    expect(newest.at(-1)!.baseUnits).toBe('2')
+  })
+})

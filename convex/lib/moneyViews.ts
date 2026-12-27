@@ -58,6 +58,7 @@ import {
   receiptIsIndexed,
   tabReceiptEvidence,
 } from './chain/tabLedger'
+import { tokenCodeOf, type TipTokenCode } from './chain/tokens'
 import { verifiedStellarAddress } from './walletVerification'
 
 type EnvLike = Record<string, string | undefined>
@@ -65,6 +66,7 @@ type EnvLike = Record<string, string | undefined>
 export { centsFromBaseUnits }
 
 const STROOPS_PER_XLM = 10_000_000
+const ZERO = BigInt(0)
 
 /** The settlement states of one balance tip (`SettlementState`). */
 export type MoneyState = 'accepted' | 'on-chain' | 'not-paid'
@@ -323,4 +325,129 @@ export function passagePreview(
   return text.length > PASSAGE_PREVIEW_CHARS
     ? `${text.slice(0, PASSAGE_PREVIEW_CHARS - 1).trimEnd()}…`
     : text
+}
+
+// ---------------------------------------------------------------------------
+// Money in and out, besides tips
+
+/** At most this many moves are listed, the newest. */
+export const MONEY_MOVES_LIMIT = 20
+
+/**
+ * One move of a person's own money that is not a tip, from a record of a
+ * transaction the indexer applied. Nothing is listed without one: an event
+ * from before its record existed stays out.
+ */
+export type MoneyMove = {
+  id: string
+  /** `practice`: practice money given to their balance. `earnings`: their
+   * earnings, paid out to their wallet. */
+  kind: 'practice' | 'earnings'
+  /** Exact, in `token`: null for a token contract nobody here knows. */
+  baseUnits: string
+  token: TipTokenCode | null
+  /** The dollars practice money was given as; null for a move that was
+   * never stated in dollars. */
+  cents: number | null
+  /** When its ledger closed; null where the event is not kept any more. */
+  at: number | null
+  txHash: string
+}
+
+const GRANT_EVENTS: ReadonlySet<string> = new Set([
+  'session_granted',
+  'gift_granted',
+])
+
+/** The practice money this person was given in the current chain epoch: a
+ * grant whose own event was applied, whatever its row says of the send. */
+async function practiceMoves(ctx: QueryCtx, me: Caller): Promise<MoneyMove[]> {
+  const grants = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', me.userId))
+    .order('desc')
+    .take(MONEY_MOVES_LIMIT + 1)
+  const moves: MoneyMove[] = []
+  for (const grant of grants) {
+    const { txHash } = grant
+    if (!txHash || BigInt(grant.amount) <= ZERO) continue
+    const events = await ctx.db
+      .query('chainEvents')
+      .withIndex('by_tx', (q) => q.eq('txHash', txHash))
+      .collect()
+    const event = events.find(
+      (each) =>
+        GRANT_EVENTS.has(each.type) &&
+        each.handled === 'done' &&
+        each.chainEpoch === me.chain.chainEpoch
+    )
+    if (!event) continue
+    moves.push({
+      id: grant._id,
+      kind: 'practice',
+      baseUnits: grant.amount,
+      // Practice money is the deployment's own token.
+      token: 'XLM',
+      cents: grant.cents ?? null,
+      at: event.ledgerCloseTime * 1_000,
+      txHash,
+    })
+  }
+  return moves
+}
+
+/** The person's withdrawals of earnings in `token` (a token contract), in
+ * the current chain epoch. */
+async function earningsMoves(
+  ctx: QueryCtx,
+  me: Caller,
+  token: string
+): Promise<MoneyMove[]> {
+  const claims = await ctx.db
+    .query('tabClaims')
+    .withIndex('by_user_token', (q) =>
+      q.eq('userId', me.userId).eq('token', token)
+    )
+    .order('desc')
+    .take(MONEY_MOVES_LIMIT + 1)
+  const moves: MoneyMove[] = []
+  for (const claim of claims) {
+    if (claim.chainEpoch !== me.chain.chainEpoch) continue
+    // An event id is unique within its chain epoch only.
+    const events = await ctx.db
+      .query('chainEvents')
+      .withIndex('by_event_id', (q) => q.eq('eventId', claim.eventId))
+      .collect()
+    const event = events.find((each) => each.chainEpoch === claim.chainEpoch)
+    moves.push({
+      id: claim._id,
+      kind: 'earnings',
+      baseUnits: claim.amount,
+      token: tokenCodeOf(claim.network, token, me.chain.tokenContractId),
+      cents: null,
+      at: event ? event.ledgerCloseTime * 1_000 : null,
+      txHash: claim.txHash,
+    })
+  }
+  return moves
+}
+
+/**
+ * The person's newest money moves besides tips, and whether older ones are
+ * left out. `collected` are the token contracts the writer withdrew earnings
+ * in (the keys of `authorEarnings.collectedBaseUnits`, which every record of
+ * a withdrawal adds to).
+ */
+export async function moneyMovesOf(
+  ctx: QueryCtx,
+  me: Caller,
+  collected: string[]
+): Promise<{ newest: MoneyMove[]; more: boolean }> {
+  const lists = [await practiceMoves(ctx, me)]
+  for (const token of collected) lists.push(await earningsMoves(ctx, me, token))
+  const all = lists.flat().sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+  return {
+    newest: all.slice(0, MONEY_MOVES_LIMIT),
+    more: all.length > MONEY_MOVES_LIMIT,
+  }
 }

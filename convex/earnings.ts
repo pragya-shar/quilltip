@@ -40,7 +40,7 @@ import {
   tabSettledOf,
   tokenCents,
 } from './lib/lifetimeEarnings'
-import { caller, settlementExpectation } from './lib/moneyViews'
+import { caller, moneyMovesOf, settlementExpectation } from './lib/moneyViews'
 
 const ZERO = BigInt(0)
 const big = (value: string | undefined) => (value ? BigInt(value) : ZERO)
@@ -229,6 +229,13 @@ export const mine = query({
         settledBaseUnits: tab.baseUnits.toString(),
       },
       settlement: settlementExpectation(),
+      /** Money in and out besides tips. With the figures, which only an open
+       * balance reads: no page asks for it by itself. */
+      moves: await moneyMovesOf(
+        ctx,
+        me,
+        Object.keys(row?.collectedBaseUnits ?? {})
+      ),
       ...(byToken ? { byToken } : {}),
     }
   },

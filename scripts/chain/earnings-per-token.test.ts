@@ -332,6 +332,35 @@ describe('a claim', () => {
     expect(split(await w.row()).usdc).toEqual({ earned: 39, collected: 39 })
   })
 
+  it('is listed in its own token, and each token’s list adds up to what was collected in it', async () => {
+    const w = await world()
+    await w.tip('xlm', 10)
+    await w.tip('usdc', 30)
+    await w.settle('usdc')
+    await w.settle('xlm')
+    const net = await w.net('usdc')
+    await w.claim('usdc', net / BigInt(3))
+    await w.claim('xlm', await w.net('xlm'))
+    await w.claim('usdc', net - net / BigInt(3))
+    const { newest, more } = (await w.mine()).moves
+    expect(more).toBe(false)
+    expect(newest.map((move) => move.token).sort()).toEqual([
+      'USDC',
+      'USDC',
+      'XLM',
+    ])
+    const { collectedBaseUnits } = await w.row()
+    for (const [code, sac] of [
+      ['XLM', XLM_SAC],
+      ['USDC', USDC_SAC],
+    ])
+      expect(
+        newest
+          .filter((move) => move.token === code)
+          .reduce((sum, move) => sum + BigInt(move.baseUnits), BigInt(0))
+      ).toBe(BigInt(collectedBaseUnits![sac!]!))
+  })
+
   it.each(['usdc', 'xlm'] as const)(
     'seen before its settlement waits for a payment of its own token: %s',
     async (name) => {
