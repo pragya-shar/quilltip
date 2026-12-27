@@ -145,11 +145,17 @@ const settled = async (page: Page) => {
   )
   // WebKit ends an animation by its running clock, while everything still
   // stands where the last frame drew it. When the next frame is late, a sheet
-  // is measured far from its place: so one more frame.
+  // is measured far from its place: so one more frame. An observer's first
+  // answer comes with a frame that was drawn. `requestAnimationFrame` is only
+  // a timer where a case holds the page's clock.
   await page.evaluate(
     () =>
       new Promise<void>((done) => {
-        requestAnimationFrame(() => setTimeout(done, 0))
+        const frame = new IntersectionObserver(() => {
+          frame.disconnect()
+          done()
+        })
+        frame.observe(document.documentElement)
       })
   )
 }
