@@ -8,7 +8,6 @@
  * explained in `convex/lib/moneyViews.ts` (invariants M1 to M4). Tips are
  * still accepted by `tabs.prepareTip` and `tabs.submitTip`.
  */
-import { getAuthSessionId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
@@ -191,7 +190,7 @@ export const session = query({
       ...tabStateClock(process.env, await cachedChainConfig(ctx)),
     }
     const ledger = await cursorClock(ctx, chain)
-    const sessionId = await getAuthSessionId(ctx)
+    const sessionId = me.sessionId
     const base = {
       userId: me.userId,
       sessionId,

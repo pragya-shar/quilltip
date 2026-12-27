@@ -1,4 +1,4 @@
-import { useQuery } from 'convex/react'
+import { usePublicQuery } from '@/lib/convex/useQueryState'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/types/convex'
 
@@ -11,7 +11,7 @@ export type NFTsByOwnerPaginatedArgs = {
 export function useNFTsByOwnerPaginated(
   args: NFTsByOwnerPaginatedArgs | 'skip'
 ) {
-  return useQuery(
+  return usePublicQuery(
     api.nfts.getNFTsByOwnerPaginated,
     args === 'skip' ? 'skip' : args
   )
@@ -26,7 +26,7 @@ export type UserMintedNFTsPaginatedArgs = {
 export function useUserMintedNFTsPaginated(
   args: UserMintedNFTsPaginatedArgs | 'skip'
 ) {
-  return useQuery(
+  return usePublicQuery(
     api.nfts.getUserMintedNFTsPaginated,
     args === 'skip' ? 'skip' : args
   )

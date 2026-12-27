@@ -2,6 +2,7 @@
 // The account functions You calls, on the server (convex-test, in memory):
 // each acts on the signed-in caller only, a photo is set only through an
 // upload the caller owns, and handles, names and lines keep their rules.
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -43,7 +44,7 @@ async function setup() {
   return {
     t,
     ids,
-    me: t.withIdentity({ subject: `${ids.me}|session` }),
+    me: testReader(t, ids.me),
   }
 }
 
@@ -318,7 +319,7 @@ test('getCurrentUser says whether the caller has a passkey account; no public re
 
   // A passkey account on its way counts; one that failed does not.
   await addPasskey(t, ids.other, 'failed')
-  const noor = t.withIdentity({ subject: `${ids.other}|session` })
+  const noor = testReader(t, ids.other)
   expect((await noor.query(api.users.getCurrentUser, {}))?.passkeyAccount).toBe(
     false
   )

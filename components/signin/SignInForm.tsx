@@ -146,7 +146,8 @@ export function SignInForm({
   // error counts as closed, and never takes the screen down.
   const registration = useQueryState(
     api.passkeys.registrationIsOpen,
-    mode === 'sign-in' ? {} : 'skip'
+    mode === 'sign-in' ? {} : 'skip',
+    { callerIndependent: true }
   )
   const answered =
     registration.status === 'success' ? registration.data === true : undefined

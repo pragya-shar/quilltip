@@ -24,6 +24,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { convexTest } from 'convex-test'
+import { testReader } from '../chain/fixtures/liveCaller'
 import { ConvexHttpClient } from 'convex/browser'
 import { ConvexReactClient } from 'convex/react'
 import { ConvexError, convexToJson, type Value } from 'convex/values'
@@ -84,7 +85,7 @@ async function setup() {
       updatedAt: 1,
     })
   )
-  const writer = t.withIdentity({ subject: `${authorId}|session` })
+  const writer = testReader(t, authorId)
   return { t, writer, authorId }
 }
 

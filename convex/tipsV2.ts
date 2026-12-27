@@ -17,7 +17,7 @@
  * Errors are `ConvexError` data `{ code, message, ... }`; the codes are
  * `TIP_V2_ERROR_CODES` in `convex/lib/chain/tipPrepare.ts`.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import { api } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'

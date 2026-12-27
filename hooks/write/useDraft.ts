@@ -10,6 +10,7 @@
  * words are on neither this device nor the account.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useConvex } from 'convex/react'
 import type { JSONContent } from '@tiptap/core'
 import { holdOpen } from '@/lib/drafts/maintenance'
@@ -26,6 +27,8 @@ import { CONVEX_MUTATION_TIMEOUT_MS } from '@/lib/convexMutationWithTimeout'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { isLeaving, whenSettled } from '@/shell/address'
 import { replaceAddressInView } from '@/shell/renameAddress'
+import { UNLOAD_PROBE } from '@/lib/auth/leaveWhenQuiet'
+import { registerReloadHold } from '@/lib/auth/reloadHold'
 import { watchDraftSafety } from '@/shell/draftSafety'
 import { draftStoredNow } from '@/lib/drafts/storedNow'
 import { makeAccountPort } from './accountPort'
@@ -34,6 +37,11 @@ export type DraftAddress =
   | { kind: 'new' }
   | { kind: 'local'; localId: string }
   | { kind: 'account'; serverId: string }
+
+/** How long an open draft waits after the last keystroke or edit before
+ * allowing an automatic retirement reload to proceed. Every edit resets this
+ * wait with no cutoff so active typing never loses words. */
+export const RELOAD_QUIET_MS = 1_000
 
 /** The address of a draft, as the editor writes it. */
 export function draftPath(session: {
@@ -51,6 +59,9 @@ export type DraftHandle = {
   version: number
   /** The draft belongs to another account (or to an account, signed out). */
   hidden: boolean
+  /** True only while an automatic retirement reload is deferred until active
+   * typing pauses and the words are stored on this device. */
+  holdingTyping: boolean
   /** The draft is not open after `OPEN_SLOW_MS`: the device store has not
    * answered (another page of this browser may hold it). The open goes on;
    * the screen says so and offers a way on. */
@@ -134,6 +145,8 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   )
   const [session, setSession] = useState<DraftSession | null>(null)
   const [version, setVersion] = useState(0)
+  const [holdingTyping, setHoldingTyping] = useState(false)
+  const holdingRef = useRef(false)
   const replaceRef = useRef<(doc: JSONContent, title: string) => void>(() => {})
   const sessionRef = useRef<DraftSession | null>(null)
   // A new draft's id is made once, before anything is stored.
@@ -246,11 +259,102 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   // Every way of leaving stores the draft on this device first.
   useEffect(() => {
     if (!session) return
+    let composing = false
+    let unmounted = false
+    let flushingReload = false
+    let pendingReload: (() => void) | null = null
+    let reloadTimer: number | null = null
+    let lastRev = session.record?.rev ?? 0
+
+    const clearReloadTimer = () => {
+      if (reloadTimer !== null) {
+        window.clearTimeout(reloadTimer)
+        reloadTimer = null
+      }
+    }
+
+    const finishHold = (proceed: () => void) => {
+      holdingRef.current = false
+      try {
+        flushSync(() => setHoldingTyping(false))
+      } catch {
+        setHoldingTyping(false)
+      }
+      proceed()
+    }
+
+    const scheduleDeferredReload = () => {
+      clearReloadTimer()
+      if (!pendingReload || composing || unmounted) return
+      reloadTimer = window.setTimeout(() => {
+        reloadTimer = null
+        if (!pendingReload || composing || unmounted) return
+        const safe = session.pageHidden()
+        if (safe) {
+          const proceed = pendingReload
+          pendingReload = null
+          finishHold(proceed)
+          return
+        }
+        if (flushingReload) return
+        flushingReload = true
+        void session.flushDevice().finally(() => {
+          flushingReload = false
+          if (unmounted || !pendingReload || composing || reloadTimer !== null)
+            return
+          const proceed = pendingReload
+          pendingReload = null
+          session.pageHidden()
+          finishHold(proceed)
+        })
+      }, RELOAD_QUIET_MS)
+    }
+
+    const noteActivity = () => {
+      if (pendingReload) scheduleDeferredReload()
+    }
+    const onCompositionStart = () => {
+      composing = true
+      clearReloadTimer()
+    }
+    const onCompositionEnd = () => {
+      composing = false
+      if (pendingReload) scheduleDeferredReload()
+    }
+    const unsubscribe =
+      session.subscribe?.(() => {
+        const rev = session.record?.rev ?? 0
+        if (rev !== lastRev) {
+          lastRev = rev
+          noteActivity()
+        }
+      }) ?? (() => {})
+    const releaseHold = registerReloadHold((proceed) => {
+      if (document.visibilityState === 'hidden' && session.pageHidden())
+        return false
+      holdingRef.current = true
+      setHoldingTyping(true)
+      pendingReload = proceed
+      scheduleDeferredReload()
+      return true
+    })
+
     const hidden = () => {
-      if (document.visibilityState === 'hidden') session.pageHidden()
+      if (document.visibilityState !== 'hidden') return
+      const safe = session.pageHidden()
+      if (pendingReload && safe) {
+        clearReloadTimer()
+        const proceed = pendingReload
+        pendingReload = null
+        finishHold(proceed)
+      }
     }
     const pagehide = () => session.pageHidden()
     const beforeunload = (event: BeforeUnloadEvent) => {
+      if (UNLOAD_PROBE in event) {
+        if (session.needsLeaveGuard) event.preventDefault()
+        return
+      }
       const safe = session.pageHidden()
       if (!safe || session.needsLeaveGuard) {
         event.preventDefault()
@@ -266,14 +370,43 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     window.addEventListener('pagehide', pagehide)
     window.addEventListener('beforeunload', beforeunload)
     window.addEventListener('online', online)
+    window.addEventListener('keydown', noteActivity, true)
+    window.addEventListener('beforeinput', noteActivity, true)
+    window.addEventListener('input', noteActivity, true)
+    window.addEventListener('pointerdown', noteActivity, true)
+    window.addEventListener('compositionstart', onCompositionStart, true)
+    window.addEventListener('compositionend', onCompositionEnd, true)
     return () => {
+      unmounted = true
+      holdingRef.current = false
+      clearReloadTimer()
+      releaseHold()
+      unsubscribe()
       document.removeEventListener('visibilitychange', hidden)
       window.removeEventListener('pagehide', pagehide)
       window.removeEventListener('beforeunload', beforeunload)
       window.removeEventListener('online', online)
+      window.removeEventListener('keydown', noteActivity, true)
+      window.removeEventListener('beforeinput', noteActivity, true)
+      window.removeEventListener('input', noteActivity, true)
+      window.removeEventListener('pointerdown', noteActivity, true)
+      window.removeEventListener('compositionstart', onCompositionStart, true)
+      window.removeEventListener('compositionend', onCompositionEnd, true)
       unwatch()
       // Leaving the editor inside the app (back, a link): store and send.
+      session.pageHidden()
       void session.close()
+      if (pendingReload) {
+        const proceed = pendingReload
+        pendingReload = null
+        // Wait a turn so client-side navigation to /signin completes its URL
+        // update and lets SignInPage reload /signin cleanly instead of
+        // reloading the outgoing draft URL.
+        window.setTimeout(() => {
+          const p = window.location.pathname
+          if (p !== '/signin' && !p.startsWith('/signin/')) proceed()
+        }, 0)
+      }
     }
   }, [session])
 
@@ -296,10 +429,12 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     []
   )
 
+  const holding = holdingTyping || holdingRef.current
   return {
     session,
     version,
-    hidden: !!session?.foreign,
+    hidden: !!session?.foreign && !(session.ownerSignedOut && holding),
+    holdingTyping: holding,
     slow: slow && !session,
     close,
     accountRow,

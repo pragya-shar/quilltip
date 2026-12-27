@@ -6,6 +6,7 @@
  * a failed grant gives its budget back, a sent or hashed one never fails
  * without the network's answer. The sign-in gate of the actions too.
  */
+import { signedInFixture } from './fixtures/liveCaller'
 import { bindFixtureSession } from './fixtures/passkeySession'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -93,6 +94,16 @@ function credentialRow(userId: Id<'users'>, address: string, usedAt = NOW) {
   }
 }
 
+// Ordinary sign-in carries no fresh passkey proof.
+function ordinarySession(t: T, userId: Id<'users'>, now: number) {
+  return t.run((ctx) =>
+    ctx.db.insert('authSessions', {
+      userId,
+      expirationTime: Math.max(Date.now(), now) + DAY,
+    })
+  )
+}
+
 /**
  * A session the user's passkey made at `at`: the passkey's last use is set
  * to the session's start (the server clock is moved to `at` for the insert).
@@ -102,12 +113,13 @@ async function passkeySession(
   userId: Id<'users'>,
   at: number
 ): Promise<Id<'authSessions'>> {
+  const sessionEnd = Math.max(at, Date.now()) + DAY
   const clock = vi.spyOn(Date, 'now').mockReturnValue(at)
   try {
     return await t.run(async (ctx) => {
       const sessionId = await ctx.db.insert('authSessions', {
         userId,
-        expirationTime: at + DAY,
+        expirationTime: Math.max(sessionEnd, Date.now() + DAY),
       })
       const made = (await ctx.db.get(sessionId))!._creationTime
       const credential = await ctx.db
@@ -238,10 +250,13 @@ const reserve = async (
   }
 ) => {
   // Every call comes from a session its passkey just made, unless the test
-  // names one (`sessionId: undefined` for none).
+  // names one (`sessionId: undefined` for ordinary sign-in).
   const withSession = !('sessionId' in a)
     ? { ...a, sessionId: await passkeySession(t, a.userId, a.now) }
-    : a
+    : {
+        ...a,
+        sessionId: a.sessionId ?? (await ordinarySession(t, a.userId, a.now)),
+      }
   const { priceUsd, ...asked } = withSession
   await price(t, priceUsd)
   const r = await t.mutation(internal.practiceStore.reserve, asked)
@@ -873,12 +888,13 @@ describe("the first grant takes the device key only from the passkey's own sessi
     at: number,
     usedAt = at
   ): Promise<Id<'authSessions'>> {
+    const sessionEnd = Math.max(at, Date.now()) + DAY
     const clock = vi.spyOn(Date, 'now').mockReturnValue(at)
     try {
       return await t.run(async (ctx) => {
         const id = await ctx.db.insert('authSessions', {
           userId,
-          expirationTime: at + DAY,
+          expirationTime: Math.max(sessionEnd, Date.now() + DAY),
         })
         const c = await ctx.db
           .query('passkeyCredentials')
@@ -1929,7 +1945,7 @@ describe("a new device key needs the passkey's new session; a raise and a proven
           .first())!.credentialId
     )
 
-  it('a gift with a new key (no live key): SIGN_IN_AGAIN with no session or an old one, nothing counted; a new one passes and is recorded', async () => {
+  it('a gift with a new key (no live key): SIGN_IN_AGAIN with no fresh proof or an old one, nothing counted; a new one passes and is recorded', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t, { revoked: true })
     const before = (await rows(t)).length
@@ -1968,7 +1984,7 @@ describe("a new device key needs the passkey's new session; a raise and a proven
     }
   )
 
-  it('a gift that raises a live key needs no session, and records no credential', async () => {
+  it('a gift that raises a live key needs no fresh passkey, and records no credential', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
     const r = await reserve(t, { ...args(id), ...none })
@@ -1977,7 +1993,7 @@ describe("a new device key needs the passkey's new session; a raise and a proven
     expect(row!.credentialId).toBeUndefined()
   })
 
-  it('a key for a new phone: SIGN_IN_AGAIN with no session or an old one; a new one passes and is recorded', async () => {
+  it('a key for a new phone: SIGN_IN_AGAIN with no fresh proof or an old one; a new one passes and is recorded', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
     const key = args(id, { kind: 'key', devicePublicKey: device() })
@@ -2007,7 +2023,7 @@ describe("a new device key needs the passkey's new session; a raise and a proven
     ).toBe('PRACTICE_NOT_PASSKEY')
   })
 
-  it('a proven renewal needs no session; a proof of a key that is not ending is a new phone and needs one', async () => {
+  it('a proven renewal needs no fresh passkey; a proof of a key that is not ending is a new phone and needs one', async () => {
     vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
     const t = convexTest(schema, modules)
     const old = Keypair.random()
@@ -2016,9 +2032,9 @@ describe("a new device key needs the passkey's new session; a raise and a proven
       publicKey: Buffer.from(old.rawPublicKey()).toString('hex'),
     })
     const proofFor = async (id: Id<'users'>, signer: Keypair, d: string) => {
-      const { nonce } = await t
-        .withIdentity({ subject: `${id}|s1` })
-        .mutation(api.practiceStore.renewalChallenge, {})
+      const { nonce } = await (
+        await signedInFixture(t, id)
+      ).mutation(api.practiceStore.renewalChallenge, {})
       const reader = await t.run(
         async (ctx) => (await ctx.db.get(id))!.stellarAddress!
       )
@@ -2190,7 +2206,10 @@ describe('the order of the refusals in one reservation', () => {
     t: T,
     a: ReturnType<typeof args> & { sessionId?: Id<'authSessions'> }
   ) => {
-    const { priceUsd: _price, ...asked } = a
+    const { priceUsd: _price, ...asked } = {
+      ...a,
+      sessionId: a.sessionId ?? (await ordinarySession(t, a.userId, a.now)),
+    }
     const r = await t.mutation(internal.practiceStore.reserve, asked)
     return 'replay' in r ? `replay ${r.replay.status}` : 'reserved'
   }
@@ -2343,9 +2362,10 @@ describe('a renewal is not a new phone', () => {
   }
 
   async function challenge(t: T, id: Id<'users'>) {
-    return t
-      .withIdentity({ subject: `${id}|s1` })
-      .mutation(api.practiceStore.renewalChallenge, {})
+    return (await signedInFixture(t, id)).mutation(
+      api.practiceStore.renewalChallenge,
+      {}
+    )
   }
 
   async function proof(
@@ -3721,12 +3741,12 @@ describe('a daily fee budget counts every grant that signs', () => {
     await cursor(t)
     const readers = [await user(t), await user(t)]
     // The sessions first, so the clock is not mocked while both run.
-    const calls = await Promise.all(
-      readers.map(async (u) => ({
+    const calls = []
+    for (const u of readers)
+      calls.push({
         ...args(u, { kind: 'session', feeBudget: FEE }),
         sessionId: await passkeySession(t, u, NOW),
-      }))
-    )
+      })
     const codes = await Promise.all(calls.map((a) => code(reserve(t, a))))
     expect([...codes].sort()).toEqual(['ALLOWED', 'PRACTICE_BUSY'])
     expect(await grantCount(t)).toBe(1)

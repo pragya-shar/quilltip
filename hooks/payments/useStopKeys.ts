@@ -1,9 +1,9 @@
 'use client'
 
-import { useMemo, useSyncExternalStore } from 'react'
+import { useMemo } from 'react'
 import { useConvex } from 'convex/react'
 import { api } from '@/lib/convex/api'
-import { paymentsStore } from '@/lib/payments/store'
+import { useVisibleOwner } from '@/lib/payments/runtime'
 import type { StopKeys, StopWhy } from '@/lib/pocket/stopOthers'
 
 /** How long one stop may take before it reads as no answer, ms. Without a
@@ -29,11 +29,7 @@ const refusedByServer = (error: unknown) =>
  */
 export function useStopKeys(): StopKeys | null {
   const client = useConvex()
-  const owner = useSyncExternalStore(
-    paymentsStore.subscribe,
-    () => paymentsStore.get().owner,
-    () => null
-  )
+  const owner = useVisibleOwner()
   return useMemo<StopKeys | null>(() => {
     if (!client || !owner) return null
     const stopOne = (keyId: number, readerAddress: string) =>

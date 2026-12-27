@@ -25,6 +25,7 @@
  *    (./savedTipNote). The server ends them with the session; one that never
  *    heard of the sign-out is asked for the drop from here, until it answers.
  */
+import { retirementPending } from './retirement'
 import { signedOut } from '@/lib/auth/accountMove'
 import { clearIntent } from '@/lib/auth/intent'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
@@ -59,6 +60,7 @@ import {
   SIGNED_IN_MARKER,
   markSignedIn,
   marked,
+  isSigningOut,
   safely,
   setSigningOut,
   type MarkerStorage,
@@ -107,7 +109,11 @@ export async function settleSignedOut(
   dropSavedTips(storage)
   forgetAllRememberedWallets(storage)
   if (!marked(storage)) return false
-  await run(after)
+  await run(
+    !isSigningOut() && retirementPending(storage)
+      ? { ...after, retired: true }
+      : after
+  )
   // A cleanup or a wallet's teardown may have written again meanwhile.
   forgetAllRememberedWallets(storage)
   safely(() => storage.removeItem(SIGNED_IN_MARKER))
@@ -151,6 +157,7 @@ async function signOutOnce(
   serverLimitMs = SIGN_OUT_SERVER_LIMIT_MS
 ): Promise<SignOutOutcome> {
   setSigningOut(true)
+  if (storage && retirementPending(storage)) markSignedIn(storage)
   // The one session this sign-out may erase: a newer one stored while it
   // runs (a sign-in in another tab) stays.
   const startedWith = storedSession(storage)

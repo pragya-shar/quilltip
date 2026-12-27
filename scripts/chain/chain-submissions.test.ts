@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -165,7 +166,7 @@ async function prepare(
 }
 
 function asReader(t: T, s: Seeded) {
-  return t.withIdentity({ subject: `${s.readerId}|session` })
+  return testReader(t, s.readerId)
 }
 
 async function submission(t: T, id: Id<'chainSubmissions'>) {
@@ -371,12 +372,13 @@ describe('recordSubmitted', () => {
     const { submissionId } = await prepare(t, s)
     expect(
       await errorCode(
-        t
-          .withIdentity({ subject: `${s.otherId}|session` })
-          .mutation(api.chain.submissions.recordSubmitted, {
+        testReader(t, s.otherId).mutation(
+          api.chain.submissions.recordSubmitted,
+          {
             submissionId,
             txHash: HASH,
-          })
+          }
+        )
       )
     ).toBe('NOT_FOUND')
     expect(

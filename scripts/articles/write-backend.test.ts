@@ -4,6 +4,7 @@
  * without ever overwriting another device's words or clearing the article's
  * other fields, and publishing exactly the text the writer last saw.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -78,8 +79,8 @@ async function setup() {
   return {
     t,
     ids,
-    writer: t.withIdentity({ subject: `${ids.writer}|session` }),
-    other: t.withIdentity({ subject: `${ids.other}|session` }),
+    writer: testReader(t, ids.writer),
+    other: testReader(t, ids.other),
   }
 }
 

@@ -14,6 +14,7 @@
  * rules (single flight, an error ends one job only, jobs bound to one
  * reader, account changes mid-send) are in `lib/payments/send-queue.ts`.
  */
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import {
   useCallback,
   useEffect,
@@ -24,7 +25,6 @@ import {
   useLayoutEffect,
 } from 'react'
 import {
-  useConvexAuth,
   useMutation,
   usePaginatedQuery,
   type ReactMutation,
@@ -266,7 +266,7 @@ function useStoreValue<T>(
 }
 
 export function PaymentsEngine() {
-  const { isAuthenticated, isLoading } = useConvexAuth()
+  const { isAuthenticated, isLoading } = useVisibleAuth()
   const rawSession = useSteadyQuery(
     api.balance.session,
     isAuthenticated ? {} : 'skip',
@@ -277,7 +277,7 @@ export function PaymentsEngine() {
   const publicTerms = useSteadyQuery(
     api.balance.publicTipTerms,
     !isLoading && !isAuthenticated ? {} : 'skip',
-    { lasting: 'throw' }
+    { lasting: 'throw', callerIndependent: true }
   )
   const reader = usePaginatedQuery(
     api.activity.mine,

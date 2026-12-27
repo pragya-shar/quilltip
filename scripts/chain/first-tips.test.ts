@@ -6,6 +6,7 @@
  * gift is sent and indexed and the account's deploy is recorded. Each test
  * names the rule it proves.
  */
+import { signedInFixture } from './fixtures/liveCaller'
 import { bindFixtureSession } from './fixtures/passkeySession'
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
@@ -322,6 +323,7 @@ const gift = {
         })
       }
       return ctx.db.insert('practiceGrants', {
+        sessionId: n.sessionId,
         userId: n.readerId,
         reader: READER_C,
         kind: 'session',
@@ -616,15 +618,13 @@ describe('1. the hold', () => {
     })
     expect(
       await errorCode(
-        t
-          .withIdentity({ subject: `${other}|${n.sessionId}` })
-          .mutation(api.firstTips.hold, {
-            devicePublicKey: SESSION_PUBLIC,
-            extractable: false,
-            requestId: 'taken',
-            articleId: n.articleId,
-            amountCents: 100,
-          })
+        (await signedInFixture(t, other)).mutation(api.firstTips.hold, {
+          devicePublicKey: SESSION_PUBLIC,
+          extractable: false,
+          requestId: 'taken',
+          articleId: n.articleId,
+          amountCents: 100,
+        })
       )
     ).toBe('HOLD_INVALID')
     expect(h.existing).toBe(false)
@@ -737,7 +737,7 @@ describe('2. the signature', () => {
     })
     expect(
       await errorCode(
-        t.withIdentity({ subject: `${other}|s` }).mutation(api.firstTips.sign, {
+        (await signedInFixture(t, other)).mutation(api.firstTips.sign, {
           holdId: h.holdId,
           signature: signHeld(h),
         })
@@ -1165,6 +1165,7 @@ describe('7. other tips while a hold is live', () => {
         t.run((ctx) =>
           prepareTabTip(ctx as never, {
             userId: n.readerId,
+            sessionId: n.sessionId,
             requestId: row.requestId,
             articleId: row.articleId,
             keyId: 0,
@@ -1520,7 +1521,7 @@ const pagePrepare = (t: T, n: Newcomer, requestId: string) =>
   })
 
 const grantPrepare = (t: T, n: Newcomer, requestId: string) =>
-  t.mutation(internal.practiceStore.prepareFirstTip, {
+  asReader(t, n).mutation(internal.practiceStore.prepareFirstTip, {
     userId: n.readerId,
     keyId: 0,
     requestId,
@@ -1752,7 +1753,10 @@ describe('14. what the server says, and when acceptance waits', () => {
     const h = await signed(t, n)
     const { requestId } = await holdRow(t, h.holdId)
     expect(await t.query(api.firstTips.state, { requestId })).toBeNull()
-    const other = t.withIdentity({ subject: 'another-reader|session' })
+    const other = await signedInFixture(
+      t,
+      await t.run(async (c) => (await c.db.get(n.articleId))!.authorId)
+    )
     expect(await other.query(api.firstTips.state, { requestId })).toBeNull()
     vi.setSystemTime(h.expiresAt - 480_000)
     expect(await holdState(t, n, requestId)).toMatchObject({
@@ -2468,9 +2472,9 @@ describe('15. the gift’s own answers reach the hold', () => {
     )
     expect(
       await errorCode(
-        t
-          .withIdentity({ subject: `${other}|x` })
-          .mutation(api.firstTips.release, { holdId: u.holdId })
+        (await signedInFixture(t, other)).mutation(api.firstTips.release, {
+          holdId: u.holdId,
+        })
       )
     ).toBe('HOLD_NOT_FOUND')
     expect(
@@ -2580,7 +2584,7 @@ describe('15. the gift’s own answers reach the hold', () => {
     const writerId = await t.run(
       async (ctx) => (await ctx.db.get(n.articleId))!.authorId
     )
-    const writer = t.withIdentity({ subject: writerId })
+    const writer = await signedInFixture(t, writerId)
     const expectWriter = async (pending: bigint, earned: bigint) => {
       const totals = await writer.query(api.tabs.getWriterPending, {})
       expect(totals?.totals[TOKEN]).toEqual({

@@ -1,7 +1,7 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useSyncExternalStore } from 'react'
-import { useConvexAuth } from 'convex/react'
 import { figuresOf, paymentsStore } from '@/lib/payments/store'
 import type { BalanceReading } from './balance'
 
@@ -28,7 +28,7 @@ const balanceOf = () => figuresOf(paymentsStore.get()).balance
  * sent: their practice money comes with it.
  */
 export function useLiveBalance(): BalanceReading {
-  const { isAuthenticated, isLoading } = useConvexAuth()
+  const { isAuthenticated, isLoading } = useVisibleAuth()
   const balance = useSyncExternalStore(
     paymentsStore.subscribe,
     balanceOf,
@@ -47,9 +47,7 @@ export function useLiveBalance(): BalanceReading {
     : isAuthenticated
       ? 'signed-in'
       : 'signed-out'
-  if (auth !== 'signed-in')
-    return { auth, available: null, status: 'unavailable' }
-  if (!balance && failed)
+  if (auth !== 'signed-in' || failed)
     return { auth, available: null, status: 'unavailable' }
   if (!balance || balance.status === 'loading')
     return { auth, available: null, status: 'loading' }

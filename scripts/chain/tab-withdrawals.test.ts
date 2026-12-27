@@ -549,13 +549,27 @@ afterEach(() => {
 })
 
 describe('server withdrawals', () => {
+  it('stops an uncommitted withdrawal when its session ends before dispatch', async () => {
+    const f = await fixture()
+    const rpc = fakeRpc(f.t)
+    const tap = await f.request()
+    await f.t.run((ctx) => ctx.db.delete(f.writer.sessionId))
+    await f.run()
+    expect(await f.t.run((ctx) => ctx.db.get(tap.jobId!))).toMatchObject({
+      state: 'not_sent',
+      reason: 'request_expired',
+    })
+    expect(rpc.sends).toHaveLength(0)
+    expect((await f.allowance()).unitsUsed).toBe(0)
+  })
+
   it('coalesces two tabs and rejects an expired or switched session', async () => {
     const f = await fixture()
     const [a, b] = await Promise.all([f.request(), f.request()])
     expect(a).toMatchObject({ state: 'sending', address: AUTHOR })
     expect(a).toEqual(b)
     await f.t.run(async (ctx) => ctx.db.delete(f.writer.sessionId))
-    expect((await f.request()).reason).toBe('account_changed')
+    await expect(f.request()).rejects.toThrow('SESSION_RETIRED')
     const another = await seedWriter(f.t, OTHER_AUTHOR, 'another')
     expect(
       (
@@ -1387,6 +1401,7 @@ describe('server withdrawals', () => {
     const rpc = fakeRpc(f.t)
     const tap = await f.request()
     await f.run()
+    await f.t.run((ctx) => ctx.db.delete(f.writer.sessionId))
     const holder = 'fixture-settler'
     await f.t.mutation(internal.tabSettlement.acquireSettlerLease, { holder })
     const result = await f.t.mutation(internal.tabWithdraw.advance, {

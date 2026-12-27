@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 // Tip read queries and author earnings for v1 and v2 rows
 // (docs/architecture/v2/06-app-integration.md, sections 6.2 and 6.3).
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -96,7 +97,7 @@ async function seed(t: T) {
 type Seeded = Awaited<ReturnType<typeof seed>>
 
 function asUser(t: T, userId: Id<'users'>) {
-  return t.withIdentity({ subject: `${userId}|session` })
+  return testReader(t, userId)
 }
 
 async function registerArticle(

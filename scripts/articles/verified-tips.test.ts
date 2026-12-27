@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -133,9 +134,10 @@ test('public and writer stats count verified tips only', async () => {
   })
   expect(tips).toHaveLength(1)
 
-  const userStats = await t
-    .withIdentity({ subject: `${ids.authorId}|session` })
-    .query(api.users.getUserStats, { userId: ids.authorId })
+  const userStats = await testReader(t, ids.authorId).query(
+    api.users.getUserStats,
+    { userId: ids.authorId }
+  )
   expect(userStats).toMatchObject({ totalEarnings: 1, tipsReceivedCount: 1 })
 
   const passageStats = await t.query(internal.highlightTips.getArticleStats, {
@@ -150,7 +152,7 @@ test('public and writer stats count verified tips only', async () => {
     expect.objectContaining({ tipCount: 1, totalAmountCents: 200 }),
   ])
 
-  const author = t.withIdentity({ subject: `${ids.authorId}|session` })
+  const author = testReader(t, ids.authorId)
   const received = await author.query(api.tips.getUserReceivedTips, {})
   expect(received).toHaveLength(1)
   const summary = await author.query(api.tips.getMyEarningsSummary, {})

@@ -7,6 +7,7 @@
  * contract's order (contracts/article-nft/src/contract.rs). Keys are generated
  * for each run of this file.
  */
+import { testReader } from './fixtures/liveCaller'
 import {
   Account,
   Address,
@@ -374,9 +375,9 @@ async function world({ limits = false } = {}) {
       ),
     run: () => t.action(internal.nftAutoMint.run, {}),
     desk: (articleId: Id<'articles'>, userId = ids.authorId) =>
-      t
-        .withIdentity({ subject: `${userId}|session` })
-        .query(api.nftAutoMintStore.deskStatus, { articleId }),
+      testReader(t, userId).query(api.nftAutoMintStore.deskStatus, {
+        articleId,
+      }),
   }
 }
 type World = Awaited<ReturnType<typeof world>>

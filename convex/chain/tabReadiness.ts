@@ -5,7 +5,7 @@
  * `tabReady`. What to do for each cause is in
  * docs/operations/chain-runbook.md, "Tab tips not ready".
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { internalQuery, query, type QueryCtx } from '../_generated/server'
 import { readChainEnv } from '../lib/chain/env'
 import {

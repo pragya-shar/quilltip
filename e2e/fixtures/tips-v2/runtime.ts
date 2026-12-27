@@ -689,6 +689,20 @@ export function useMutation(ref: unknown) {
   }
 }
 
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: unknown
+  args: unknown
+  throwOnError?: boolean
+}) {
+  const data = useQuery(query, args)
+  return data === undefined
+    ? { status: 'pending' as const }
+    : { status: 'success' as const, data }
+}
+
 export function useAuth() {
   return SCENARIO.auth === 'out'
     ? { user: null, isAuthenticated: false, isLoading: false }
@@ -697,6 +711,10 @@ export function useAuth() {
         isAuthenticated: true,
         isLoading: false,
       }
+}
+
+export function useConvexAuth() {
+  return { isAuthenticated: SCENARIO.auth !== 'out', isLoading: false }
 }
 
 // --- Reload: a tip this browser started before the page loaded ---------------

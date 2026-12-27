@@ -43,7 +43,7 @@
  */
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { liveIdentity } from './liveSession'
 import { readChainEnv } from './chain/env'
 import { compareOwnMoney, type OwnMoney } from './chain/moneyMoves'
 import type { TabReceiptStatus } from './chain/schema'
@@ -146,6 +146,7 @@ export function settlementExpectation(env: EnvLike = process.env): {
 // Shared reads
 
 export type Caller = {
+  sessionId: Id<'authSessions'>
   userId: Id<'users'>
   user: Doc<'users'>
   /** The verified Stellar address on this network, or null. */
@@ -154,13 +155,15 @@ export type Caller = {
 }
 
 export async function caller(ctx: QueryCtx): Promise<Caller | null> {
-  const userId = await getAuthUserId(ctx)
-  if (!userId) return null
+  const identity = await liveIdentity(ctx)
+  if (!identity) return null
+  const { userId, sessionId } = identity
   const user = await ctx.db.get(userId)
   if (!user) return null
   const chain = readChainEnv()
   return {
     userId,
+    sessionId,
     user,
     address: verifiedStellarAddress(user, chain.passphrase),
     chain,

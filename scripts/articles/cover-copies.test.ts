@@ -3,6 +3,7 @@
 // only on a published article and only for the cover it was made from, goes
 // away with that cover or that article, and is written once, never over a
 // cover that changed meanwhile.
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
@@ -98,7 +99,7 @@ async function setup({
         const copy = (await ctx.db.query('coverCopies').first())!
         await ctx.storage.delete(copy.storageId)
       }),
-    me: t.withIdentity({ subject: `${userId}|session` }),
+    me: testReader(t, userId),
   }
 }
 type World = Awaited<ReturnType<typeof setup>>

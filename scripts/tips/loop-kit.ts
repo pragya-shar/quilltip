@@ -6,6 +6,7 @@
  * counted by the real counts sync; a copy of the count tables to show that
  * no loop function writes them.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import schema from '../../convex/schema'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -21,8 +22,7 @@ export const EPOCH = 'loop-test'
 
 type T = ReturnType<typeof convexTest>
 
-export const as = (t: T, userId: Id<'users'>) =>
-  t.withIdentity({ subject: `${userId}|session` })
+export const as = (t: T, userId: Id<'users'>) => testReader(t, userId)
 
 export async function errorCode(promise: Promise<unknown>): Promise<string> {
   try {

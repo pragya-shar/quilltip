@@ -21,6 +21,7 @@ const backend = vi.hoisted(() => ({
 vi.mock('convex/react', () => ({ useConvex: () => backend.client }))
 
 import { STOP_LIMIT_MS, useStopKeys } from '@/hooks/payments/useStopKeys'
+import { PrivateView } from '@/lib/auth/privateView'
 import { paymentsStore } from '@/lib/payments/store'
 import type { StopKeys } from '@/lib/pocket/stopOthers'
 
@@ -133,6 +134,13 @@ describe('whose stop it is', () => {
   it('none with no backend client', async () => {
     backend.client = null
     await act(async () => root.render(h(Probe)))
+    expect(stop).toBeNull()
+  })
+
+  it('none while private views are hidden', async () => {
+    await act(async () =>
+      root.render(h(PrivateView.Provider, { value: 'checking' }, h(Probe)))
+    )
     expect(stop).toBeNull()
   })
 })

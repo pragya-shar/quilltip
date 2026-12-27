@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -34,8 +35,8 @@ async function setup() {
     })
     return { owner, other, article }
   })
-  const owner = t.withIdentity({ subject: `${ids.owner}|session` })
-  const other = t.withIdentity({ subject: `${ids.other}|session` })
+  const owner = testReader(t, ids.owner)
+  const other = testReader(t, ids.other)
   const selection = {
     articleId: ids.article,
     text: 'The words we keep',

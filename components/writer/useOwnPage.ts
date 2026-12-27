@@ -1,6 +1,6 @@
 'use client'
 
-import { useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useBalanceReading } from '@/shell/balance'

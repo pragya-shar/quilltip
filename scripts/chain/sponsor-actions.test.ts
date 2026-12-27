@@ -6,6 +6,7 @@
  * order of checks, and the readiness check that fails closed. Each test
  * names the rule it proves.
  */
+import { signedInFixture } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -298,7 +299,7 @@ async function setup(over: Record<string, string | undefined> = {}) {
       updatedAt: now,
     })
   )
-  return { t, id, as: t.withIdentity({ subject: `${id}|s1` }) }
+  return { t, id, as: await signedInFixture(t, id) }
 }
 
 async function outcome(p: Promise<unknown>) {
@@ -456,8 +457,8 @@ describe('the reconciler closes by the chain, not by our clock', () => {
   })
 
   it('runs while the sponsor is switched off, and fails a request left before signing', async () => {
-    const { t, id } = await setup()
-    const { requestId } = await t.mutation(internal.sponsorStore.reserve, {
+    const { t, id, as } = await setup()
+    const { requestId } = await as.mutation(internal.sponsorStore.reserve, {
       userId: id,
       call: 'deposit',
       amount: '1',
@@ -467,7 +468,7 @@ describe('the reconciler closes by the chain, not by our clock', () => {
       dailyBudgetStroops: '20000000000',
       now: Date.now() - 10 * 60_000,
     })
-    await t.mutation(internal.sponsorStore.recordPrepared, {
+    await as.mutation(internal.sponsorStore.recordPrepared, {
       requestId,
       entries: [],
       maxExpiration: 1,
@@ -475,7 +476,7 @@ describe('the reconciler closes by the chain, not by our clock', () => {
       dailyBudgetStroops: '20000000000',
       now: Date.now() - 10 * 60_000,
     })
-    await t.mutation(internal.sponsorStore.claim, {
+    await as.mutation(internal.sponsorStore.claim, {
       requestId,
       userId: id,
       kind: 'balance',
@@ -931,3 +932,13 @@ describe('the readiness gate comes before the secret and cannot be skipped', () 
     expect(results.map((r) => r.code)).toEqual(Array(5).fill('ALLOWED'))
   })
 })
+
+it.each(['SESSION_RETIRED', 'SESSION_EXPIRED'])(
+  'sponsor keeps %s across both signing stages',
+  async (code) => {
+    const { ConvexError } = await import('convex/values')
+    const error = new ConvexError(code)
+    for (const signed of [false, true])
+      expect(() => toClientError(error, signed)).toThrow(error)
+  }
+)

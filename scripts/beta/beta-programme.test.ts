@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from 'convex-test'
+import { testReader } from '../chain/fixtures/liveCaller'
 import { ConvexError } from 'convex/values'
 import { expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -166,7 +167,7 @@ test('feedback requires sign-in, validates length and stores a clean path', asyn
   ).toBe('Log in to send feedback.')
 
   const userId = await seedUser(t, { email: 'reader@example.test' })
-  const reader = t.withIdentity({ subject: `${userId}|session` })
+  const reader = testReader(t, userId)
   expect(
     await errorData(
       reader.mutation(api.feedback.submit, {
@@ -208,7 +209,7 @@ test('feedback is rate limited per person per hour', async () => {
   try {
     const t = newTest()
     const userId = await seedUser(t, { email: 'busy@example.test' })
-    const reader = t.withIdentity({ subject: `${userId}|session` })
+    const reader = testReader(t, userId)
     const send = () =>
       reader.mutation(api.feedback.submit, {
         category: 'other',
@@ -226,7 +227,7 @@ test('feedback is rate limited per person per hour', async () => {
 test('test-account flag is internal-only and only the account itself sees it', async () => {
   const t = newTest()
   const userId = await seedUser(t, { email: 'qa@example.test' })
-  const user = t.withIdentity({ subject: `${userId}|session` })
+  const user = testReader(t, userId)
 
   // The public profile mutation has no way to set the flag.
   await expect(
@@ -526,7 +527,7 @@ test('waitlist marks an email that already has an account as joined', async () =
 test('feedback rejects oversized messages and long paths from signed-in people', async () => {
   const t = newTest()
   const userId = await seedUser(t, { email: 'big@example.test' })
-  const reader = t.withIdentity({ subject: `${userId}|session` })
+  const reader = testReader(t, userId)
   expect(
     await errorData(
       reader.mutation(api.feedback.submit, {
@@ -760,7 +761,7 @@ test('sign-in and password reset never change the flag', async () => {
     expect(await flagOf(t, userId)).toBe(false)
 
     // The account holder cannot set or clear it either.
-    const user = t.withIdentity({ subject: `${userId}|session` })
+    const user = testReader(t, userId)
     await expect(
       user.mutation(api.users.updateProfile, {
         // @ts-expect-error not an accepted argument

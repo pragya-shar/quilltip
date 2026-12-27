@@ -50,6 +50,7 @@ export function noteSentHere(requestId: string | null) {
 export const sentByThisPage = (requestId: string) => sentHere.has(requestId)
 
 type Holder = {
+  priorSession?: true
   requestId: string
   own: boolean
   choice: string
@@ -148,7 +149,11 @@ export function followHold(track: HoldTrack, input: HoldInput): HoldTrack {
     holder = null
   }
   if (now && choice !== null) {
-    if (holder?.requestId !== now.requestId || holder.own !== now.own)
+    if (
+      holder?.requestId !== now.requestId ||
+      holder.own !== now.own ||
+      holder.priorSession !== now.priorSession
+    )
       holder = { ...now, choice, session }
     // A hold again: an end shown before is over.
     end = null
@@ -234,7 +239,13 @@ export function heldShown(
 } {
   return {
     face: holder ? 'checking' : end?.face ? 'sent' : null,
-    said: holder ? (holder.own ? OWN_CHECKING : EARLIER_CHECKING) : null,
+    said: holder?.priorSession
+      ? 'Quilltip is still checking an earlier try at this tip. This can take up to six minutes. If it did not go through, you can tip again then.'
+      : holder
+        ? holder.own
+          ? OWN_CHECKING
+          : EARLIER_CHECKING
+        : null,
     end: !end
       ? null
       : end.outcome === 'failed'

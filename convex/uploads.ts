@@ -5,7 +5,7 @@ import {
   isArticleLocked,
 } from '../lib/articles/publishedLock'
 import { mutation, query, type MutationCtx } from './_generated/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { PROFILE_AVATAR_MAX_LENGTH } from '../lib/profile/profileRules'
 
 import type { Id } from './_generated/dataModel'

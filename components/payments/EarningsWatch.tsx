@@ -1,7 +1,7 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useEffect, useMemo } from 'react'
-import { useConvexAuth } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { paymentsStore } from '@/lib/payments/store'
@@ -22,7 +22,7 @@ export function EarningsWatch({
    * holds again. */
   live: boolean
 }) {
-  const { isAuthenticated, isLoading } = useConvexAuth()
+  const { isAuthenticated, isLoading } = useVisibleAuth()
   const earnings = useSteadyQuery(
     api.earnings.mine,
     isAuthenticated ? {} : 'skip',

@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -104,7 +105,7 @@ async function setup() {
       updatedAt: 1,
     })
   )
-  return { t, writer: t.withIdentity({ subject: `${author}|session` }) }
+  return { t, writer: testReader(t, author) }
 }
 
 test('storedArticleContent keeps only the address of every link mark', () => {

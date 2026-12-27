@@ -256,11 +256,11 @@ describe('a read that outlives a failed answer', () => {
   it('an answer stands only for the account it was given to: a session for another account, or none, drops it', async () => {
     await draw(['sheet'])
     await answer({ value: "the writer's passkey" })
-    // A new session of the same account keeps it.
+    // A new session needs its own answer even for the same account.
     token = sessionOf('writer', 'second')
     await draw(['sheet'])
     await answer({ error: TIMED_OUT })
-    expect(seen.sheet).toBe("the writer's passkey")
+    expect(seen.sheet).toBeUndefined()
     await wait(ASK_AGAIN_MS[0]!)
     await answer({ value: "the writer's passkey" })
     // The client now holds a session for another account, with no
@@ -449,3 +449,22 @@ describe('a read that outlives a failed answer', () => {
     expect(caught).toBeNull()
   })
 })
+
+it.each(['SESSION_RETIRED', 'SESSION_EXPIRED'])(
+  'keeps a sent sheet mounted without a cached answer or retries during %s',
+  async (data) => {
+    await import('@/lib/auth/sessionEnd')
+    token = sessionOf('ending', data)
+    lasting = 'throw'
+    confirms = false
+    await draw(['sheet'])
+    await answer({ value: 'private' })
+    expect(seen.sheet).toBe('private')
+    await answer({ error: Object.assign(new Error('ended'), { data }) })
+    expect(seen.sheet).toBeUndefined()
+    await wait(60_000)
+    expect(caught).toBeNull()
+    expect(page.side.asks).toBe(1)
+    expect(seen.sheet).toBeUndefined()
+  }
+)

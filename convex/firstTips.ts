@@ -42,7 +42,12 @@
  * has no `tips` row, no count, no writer screen and no settlement candidate
  * until it is accepted.
  */
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import {
+  getAuthSessionId,
+  getAuthUserId,
+  liveIdentity,
+  originLive,
+} from './lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import { internal } from './_generated/api'
@@ -121,10 +126,14 @@ function holdError(code: string, message: string): never {
   throw new ConvexError({ code, message })
 }
 
+async function requireCaller(ctx: QueryCtx) {
+  const identity = await liveIdentity(ctx)
+  if (!identity) holdError('UNAUTHENTICATED', 'Sign in first.')
+  return identity
+}
+
 async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
-  const userId = await getAuthUserId(ctx)
-  if (!userId) holdError('UNAUTHENTICATED', 'Sign in first.')
-  return userId
+  return (await requireCaller(ctx)).userId
 }
 
 /** What the page signs: the receipt and the voucher's fixed parts. */
@@ -457,11 +466,16 @@ export const sign = mutation({
   handler: async (ctx, args): Promise<{ status: 'held' | 'accepted' }> => {
     requireOn()
     const now = Date.now()
-    const userId = await requireUserId(ctx)
+    const { userId, sessionId } = await requireCaller(ctx)
     const row = await ctx.db.get(args.holdId)
     if (!row || row.userId !== userId) {
       holdError('HOLD_NOT_FOUND', 'Held tip not found.')
     }
+    if (
+      row.status !== 'accepted' &&
+      (!row.sessionId || row.sessionId !== sessionId)
+    )
+      holdError('SIGN_IN_AGAIN', 'Sign in again.')
     const signature = args.signature.toLowerCase()
     if (!isHexOfLength(signature, 64)) {
       tabError('TAB_INVALID_SIGNATURE', 'The voucher signature is malformed.')
@@ -778,6 +792,7 @@ async function acceptRow(
       return { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }
     // The same submit again: `submitTabTip` answers the same acceptance.
     const accepted = await submitTabTip(ctx, {
+      sessionId: row.sessionId,
       userId: row.userId,
       prepareId: row.tipRowId!,
       receipt: heldReceipt(row),
@@ -786,6 +801,8 @@ async function acceptRow(
     })
     return { status: 'accepted', accepted }
   }
+  if (!(await originLive(ctx, row)))
+    return failRow(ctx, row, 'SIGN_IN_AGAIN', now)
   if (now > row.expiresAt) return failRow(ctx, row, 'HOLD_EXPIRED', now)
   if (row.status === 'unsigned') return { status: 'waiting', why: 'unsigned' }
   const chain = requireTabChain()
@@ -814,6 +831,7 @@ async function acceptRow(
   // with the reference the reader signed, then the same submit. Any refusal
   // throws and writes nothing (`acceptHold` records it).
   const prepared = await prepareTabTip(ctx, {
+    sessionId: row.sessionId,
     userId: row.userId,
     requestId: row.requestId,
     articleId: row.articleId,
@@ -830,6 +848,7 @@ async function acceptRow(
     now,
   })
   const accepted = await submitTabTip(ctx, {
+    sessionId: row.sessionId,
     userId: row.userId,
     prepareId: prepared.prepareId,
     receipt: heldReceipt(row),
@@ -959,7 +978,7 @@ export const giftAsk = internalQuery({
       !holdIsLive(row, Date.now()) ||
       !row.sessionId ||
       // Signed out since: nothing is asked under a session that ended.
-      !(await ctx.db.get(row.sessionId))
+      !(await originLive(ctx, row))
     ) {
       return null
     }
@@ -1078,7 +1097,7 @@ export const check = internalMutation({
       row.sessionId &&
       (row.giftAsks ?? 0) < HOLD_GIFT_ASKS &&
       // Signed out since: no gift is asked for a session that ended.
-      (await ctx.db.get(row.sessionId)) &&
+      (await originLive(ctx, row)) &&
       (await giftNotQueued(ctx, row))
     ) {
       // Asked again by Quilltip, as an open page asks: under the hold's own

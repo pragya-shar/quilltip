@@ -6,6 +6,7 @@ import { expect, test, vi } from 'vitest'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
 import schema from '../../convex/schema'
+import { testReader } from '../chain/fixtures/liveCaller'
 import { api, internal } from '../../convex/_generated/api'
 import { SEARCH_LIMIT, WRITER_SCAN } from '../../convex/search'
 import {
@@ -122,11 +123,7 @@ test.each([
     const t = newTest()
     const { tester } = await shelves(t, { tests, real: MORE_LIMIT + 3 })
     const reader = await t.run((ctx) => writer(ctx, 'reader'))
-    for (const as of [
-      t,
-      t.withIdentity({ subject: `${reader}|session` }),
-      t.withIdentity({ subject: `${tester}|session` }),
-    ]) {
+    for (const as of [t, testReader(t, reader), testReader(t, tester)]) {
       const today = await as.query(api.today.opening, { at: NOW })
       const shown = [today.opening!, ...today.more]
       expect(shown.map((row) => row.author.username)).not.toContain('kettle')

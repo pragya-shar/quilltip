@@ -38,6 +38,7 @@ import { fileURLToPath } from 'url'
 
 import { Keypair, rpc } from '@stellar/stellar-sdk'
 import { convexTest } from 'convex-test'
+import { testReader } from '../chain/fixtures/liveCaller'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import schema from '../../convex/schema'
@@ -125,8 +126,7 @@ function stubConvexEnv() {
   vi.stubGlobal('fetch', bridgeFetch)
 }
 
-const as = (userId: Id<'users'>) =>
-  t.withIdentity({ subject: `${userId}|session` })
+const as = (userId: Id<'users'>) => testReader(t, userId)
 
 async function waitForTransaction(hash: string) {
   for (let i = 0; i < 60; i++) {

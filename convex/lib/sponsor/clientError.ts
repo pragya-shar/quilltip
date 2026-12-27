@@ -91,6 +91,12 @@ export function toClientError(
   error: unknown,
   signed = false
 ): ConvexError<SponsorErrorData> {
+  // Preserve the SDK error through every outer sponsor/practice mapper.
+  if (
+    error instanceof ConvexError &&
+    (error.data === 'SESSION_RETIRED' || error.data === 'SESSION_EXPIRED')
+  )
+    throw error
   const code = codeOf(error)
   if (code && STORE_CODES.has(code) && error instanceof ConvexError) {
     return error as ConvexError<SponsorErrorData>

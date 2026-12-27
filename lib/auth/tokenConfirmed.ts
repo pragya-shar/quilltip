@@ -1,5 +1,6 @@
 'use client'
 
+import type { sessionEnds } from './sessionEnd'
 import { createContext, useContext } from 'react'
 
 /**
@@ -13,3 +14,21 @@ import { createContext, useContext } from 'react'
 export const TokenConfirmed = createContext(true)
 
 export const useTokenConfirmed = () => useContext(TokenConfirmed)
+
+// The first token fetch loads the session handlers before the connection
+// receives a token. A guest only needs to subscribe for that future session.
+
+export let sessions: typeof sessionEnds | undefined
+export function connectSessions(value: typeof sessionEnds) {
+  sessions = value
+}
+const listeners = new Set<() => void>()
+export function subscribe(fn: () => void) {
+  listeners.add(fn)
+  return () => {
+    listeners.delete(fn)
+  }
+}
+export function notify() {
+  for (const fn of listeners) fn()
+}

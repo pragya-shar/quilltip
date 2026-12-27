@@ -437,9 +437,8 @@ export const mineDirect = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
     const empty = { page: [], isDone: true, continueCursor: '' }
-    if (!walletTipsEnabled()) return empty
     const me = await caller(ctx)
-    if (!me) return empty
+    if (!me || !walletTipsEnabled()) return empty
     const opts = {
       ...args.paginationOpts,
       numItems: Math.min(Math.max(1, args.paginationOpts.numItems), 50),

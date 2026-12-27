@@ -1,7 +1,7 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { useConvexAuth } from 'convex/react'
 import {
   CONFIRM_MS,
   authPhase,
@@ -16,7 +16,7 @@ import { atTime } from '@/lib/scheduling/atTime'
  * Surfaces that gate on sign-in read this, never `isAuthenticated` alone.
  */
 export function useAuthPhase(): AuthPhase {
-  const auth = useConvexAuth()
+  const auth = useVisibleAuth()
   const since = useSyncExternalStore(
     signInSession.subscribe,
     signInSession.confirmingSince,

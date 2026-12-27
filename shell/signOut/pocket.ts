@@ -41,8 +41,10 @@ export const cleanups: readonly SignOutCleanup[] = [
     // confirmed" for that reader (noted before asking, cleared only on the
     // server's answer) and is tried again at the next sign-in.
     name: 'quick tips keys',
-    run: () =>
-      import('@/lib/addMoney/signOut').then((m) => m.forgetOnSignOut()),
+    run: ({ retired }) =>
+      retired
+        ? undefined
+        : import('@/lib/addMoney/signOut').then((m) => m.forgetOnSignOut()),
   },
 ]
 

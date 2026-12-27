@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { toast } from 'sonner'
 import { api } from '@/convex/_generated/api'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'

@@ -25,7 +25,7 @@
  * - **Bounded:** a fixed number of rows per read, whatever the caller asks
  *   for, and at most `MAX_ARTICLES_PER_READ` articles.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import {
   paginationOptsValidator,
   paginationResultValidator,

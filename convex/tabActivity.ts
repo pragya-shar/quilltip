@@ -10,7 +10,7 @@
  * by the fallback once it is 30 s old, and a pair whose key settle window ends
  * within 2 days is urgent.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { v } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'

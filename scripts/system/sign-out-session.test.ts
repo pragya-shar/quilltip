@@ -1,3 +1,4 @@
+import { markRetirement } from '@/shell/signOut/retirement'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   SIGNED_IN_MARKER,
@@ -342,5 +343,33 @@ describe('signing out here', () => {
     )
     expect(during).toBe('/login')
     expect(signInHref('/shelf', storage)).toBe('/login?returnTo=%2Fshelf')
+  })
+})
+
+describe('server retirement and voluntary sign-out', () => {
+  it('keeps protected keys on retirement and clears identifying records', async () => {
+    const storage = memoryStorage({ [RECORD]: '{}' })
+    markRetirement(storage)
+    const run = vi.fn(async () => {})
+    await settleSignedOut(storage, run)
+    expect(run).toHaveBeenCalledWith({ unfinished: [], retired: true })
+    expect(storage.map.size).toBe(0)
+  })
+  it('finishes explicit cleanup even if the session retires while signing out', async () => {
+    const storage = memoryStorage({ [TOKEN]: 'synthetic' })
+    markSignedIn(storage)
+    const run = vi.fn(async () => {})
+    await signOutHere(
+      async () => {
+        markRetirement(storage)
+        storage.removeItem(TOKEN)
+      },
+      storage,
+      WHO,
+      run,
+      null
+    )
+    expect(run).toHaveBeenCalledExactlyOnceWith({ unfinished: [] })
+    expect(storage.map.size).toBe(0)
   })
 })

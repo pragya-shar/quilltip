@@ -7,6 +7,10 @@ import {
   bindingIsCurrent,
   insertSessionBinding,
 } from '../../convex/lib/liveSession'
+import { advanceAccountGeneration } from '../../convex/lib/passkey/accountOf'
+import { guardAuthStore, guardSignIn } from '../../convex/lib/authUserWrites'
+import { ConvexError } from 'convex/values'
+import { action, internalMutation } from '../../convex/_generated/server'
 import { withSlowPassword } from '../lib/slowPassword'
 import { convexTest } from 'convex-test'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
@@ -3317,7 +3321,7 @@ describe('add a passkey to an email account', () => {
         password: PASSWORD,
       })
     )
-    expect(code === 'SIGN_IN_AGAIN' || code === 'NOT_SIGNED_IN').toBe(true)
+    expect(code).toBe('SESSION_RETIRED')
     expect((await counts(t)).credentials).toBe(0)
   })
 
@@ -3893,6 +3897,102 @@ describe('sessions established by a verified passkey', () => {
     expect(await t.run((ctx) => bindingIsCurrent(ctx, binding))).toBe(false)
   })
 
+  it('keeps the public SDK sign-in action and all five argument validators', async () => {
+    const { convexAuth } = await import('@convex-dev/auth/server')
+    const exported = await import('../../convex/auth')
+    const sdk = convexAuth({ providers: [] }).signIn
+    type Registration = {
+      isPublic: boolean
+      isAction: boolean
+      exportArgs(): string
+      exportReturns(): string
+    }
+    const original = sdk as unknown as Registration
+    const actual = exported.signIn as unknown as Registration
+    expect(actual.isPublic).toBe(true)
+    expect(actual.isAction).toBe(true)
+    expect(Object.keys(JSON.parse(original.exportArgs()).value).sort()).toEqual(
+      ['calledBy', 'params', 'provider', 'refreshToken', 'verifier']
+    )
+    expect(actual.exportArgs()).toEqual(original.exportArgs())
+    expect(actual.exportReturns()).toEqual(original.exportReturns())
+  })
+
+  it.each(['signer', 'lower generation', 'expired binding'] as const)(
+    'rejects an invalid %s without rotating any grants',
+    async (reason) => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const { run } = await signInWith(t, made.credential, { counter: 0 })
+      const { tokens } = (await run()) as {
+        tokens: { token: string; refreshToken: string }
+      }
+      const binding = (await bindingFor(t, subject(tokens.token).sessionId))!
+      const patch =
+        reason === 'signer'
+          ? { credentialId: 'different' }
+          : reason === 'lower generation'
+            ? { generation: binding.generation + 1 }
+            : { expiresAt: Date.now() - 1 }
+      await t.run((ctx) => ctx.db.patch(binding._id, patch))
+      const grants = () =>
+        t.run((ctx) => ctx.db.query('authRefreshTokens').collect())
+      const before = await grants()
+      expect(before.length).toBeGreaterThan(0)
+      const refreshToken = tokens.refreshToken
+      expect(
+        await errorCode(
+          t.mutation(internal.auth.store, {
+            args: { type: 'refreshSession', refreshToken },
+          })
+        )
+      ).toBe('SIGN_IN_AGAIN')
+      expect(await grants()).toEqual(before)
+      expect(await errorCode(t.action(api.auth.signIn, { refreshToken }))).toBe(
+        'SIGN_IN_AGAIN'
+      )
+      expect(await grants()).toEqual(before)
+    }
+  )
+
+  it('refuses ambiguous conversion and clears a pending issuance only on commit', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = (await rowOf(t, made.userId))!
+    const issued = await t.mutation(internal.passkeys.recordSignIn, {
+      rowId: row._id,
+      counter: row.counter + 1,
+      backedUp: true,
+      nonce: 'pending-conversion',
+      origin: ORIGIN,
+      rpId: RP,
+      expiresAt: Date.now() + 120_000,
+    })
+    const permit = () =>
+      t.run((ctx) =>
+        ctx.db
+          .query('passkeySessionIssuances')
+          .withIndex('by_session', (q) => q.eq('sessionId', issued.sessionId))
+          .unique()
+      )
+    const before = await permit()
+    expect(before).toBeTruthy()
+    const { _id, _creationTime, ...copy } = row
+    const duplicate = await t.run((ctx) =>
+      ctx.db.insert('passkeyCredentials', {
+        ...copy,
+        credentialId: 'ambiguous',
+      })
+    )
+    await expect(
+      t.run((ctx) => advanceAccountGeneration(ctx, _id))
+    ).rejects.toThrow('Expected a unique passkey account')
+    expect(await permit()).toEqual(before)
+    await t.run((ctx) => ctx.db.delete(duplicate))
+    await t.run((ctx) => advanceAccountGeneration(ctx, _id))
+    expect(await permit()).toBeNull()
+  })
+
   it('keeps concurrent browser bindings independent and refuses refresh after generation changes', async () => {
     const t = newTest()
     const made = await createAccount(t)
@@ -3916,9 +4016,147 @@ describe('sessions established by a verified passkey', () => {
     }
     const row = (await rowOf(t, made.userId))!
     await t.run((ctx) => ctx.db.patch(row._id, { convertedGeneration: 1 }))
+    const refreshToken = sessions[0]!.refreshToken
+    const grants = () =>
+      t.run((ctx) => ctx.db.query('authRefreshTokens').collect())
+    const before = await grants()
+    expect(
+      await errorCode(
+        t.mutation(internal.auth.store, {
+          args: { type: 'refreshSession', refreshToken },
+        })
+      )
+    ).toBe('SESSION_RETIRED')
+    expect(await grants()).toEqual(before)
+    await expect(t.action(api.auth.signIn, { refreshToken })).resolves.toEqual({
+      tokens: null,
+    })
+    expect(await grants()).toEqual(before)
+  })
+
+  it('retires all sessions on conversion atomically and leaves another account usable', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const other = await createAccount(t)
+    const row = (await rowOf(t, made.userId))!
+    const device = async (credential: SoftCredential) => {
+      const { run } = await signInWith(t, credential, { counter: 0 })
+      const { tokens } = (await run()) as {
+        tokens: { token: string; refreshToken: string }
+      }
+      const { userId, sessionId } = subject(tokens.token)
+      return {
+        sessionId: sessionId as Id<'authSessions'>,
+        refreshToken: tokens.refreshToken,
+        client: t.withIdentity({ subject: `${userId}|${sessionId}` }),
+      }
+    }
+    const first = await device(made.credential)
+    const second = await device(made.credential)
+    const peer = await device(other.credential)
+    const rotate = (refreshToken: string) =>
+      t.action(api.auth.signIn, { refreshToken })
+    const rotated = await rotate(first.refreshToken)
+    expect(rotated.tokens).toBeTruthy()
     await expect(
-      t.action(api.auth.signIn, { refreshToken: sessions[0]!.refreshToken })
-    ).rejects.toThrow(/SIGN_IN_AGAIN/)
+      t.run(async (ctx) => {
+        await advanceAccountGeneration(ctx, row._id)
+        throw new Error('abort conversion')
+      })
+    ).rejects.toThrow('abort conversion')
+    expect((await rowOf(t, made.userId))!.convertedGeneration).toBeUndefined()
+    for (const d of [first, second, peer])
+      expect(await d.client.query(api.confirm.sessionIsFresh, {})).toBe(true)
+    await t.run((ctx) => advanceAccountGeneration(ctx, row._id))
+    expect((await rowOf(t, made.userId))!.convertedGeneration).toBe(1)
+    for (const d of [first, second]) {
+      await expect(
+        d.client.query(api.confirm.sessionIsFresh, {})
+      ).rejects.toThrow('SESSION_RETIRED')
+      expect(
+        await errorCode(
+          d.client.action(api.confirm.confirmPassword, { password: 'fixture' })
+        )
+      ).toBe('SESSION_RETIRED')
+      expect(await bindingFor(t, d.sessionId)).toBeNull()
+      expect(
+        await t.run((ctx) =>
+          ctx.db
+            .query('authRefreshTokens')
+            .withIndex('sessionId', (q) => q.eq('sessionId', d.sessionId))
+            .collect()
+        )
+      ).toHaveLength(0)
+    }
+    for (const refreshToken of [
+      rotated.tokens!.refreshToken,
+      second.refreshToken,
+    ]) {
+      expect(
+        await t.mutation(internal.auth.store, {
+          args: { type: 'refreshSession', refreshToken },
+        })
+      ).toBeNull()
+      expect(await rotate(refreshToken)).toEqual({ tokens: null })
+    }
+    expect(await peer.client.query(api.confirm.sessionIsFresh, {})).toBe(true)
+    expect((await rotate(peer.refreshToken)).tokens).toBeTruthy()
+  })
+
+  it('preserves SDK null and rejects malformed refresh results as ordinary errors', async () => {
+    const t = newTest()
+    let result: unknown = null
+    const original = internalMutation(async () => result)
+    const store = guardAuthStore(original) as unknown as {
+      _handler: (ctx: unknown, input: object) => Promise<unknown>
+    }
+    const run = () =>
+      t.run((ctx) => store._handler(ctx, { args: { type: 'refreshSession' } }))
+    expect(await run()).toBeNull()
+    for (result of [
+      {},
+      { refreshToken: 123 },
+      { refreshToken: 'fixture|invalid' },
+    ]) {
+      expect(await errorCode(run())).toBe('SIGN_IN_AGAIN')
+    }
+  })
+
+  it('only translates an exact retirement from a providerless refresh', async () => {
+    const retired = new ConvexError('SESSION_RETIRED')
+    let failure: Error = retired
+    const original = action(async () => {
+      throw failure
+    })
+    const wrapped = guardSignIn(original)
+    type Runtime = {
+      _handler: (ctx: unknown, input: object) => Promise<unknown>
+      exportArgs: () => string
+      exportReturns: () => string
+    }
+    const runtime = wrapped as unknown as Runtime
+    for (const field of ['exportArgs', 'exportReturns'] as const)
+      expect(runtime[field]()).toBe((original as unknown as Runtime)[field]())
+    const call = (args: object) => runtime._handler({}, args)
+    const refresh = { refreshToken: 'fixture' }
+    expect(await call(refresh)).toEqual({ tokens: null })
+    for (const args of [
+      { ...refresh, provider: 'password' },
+      { params: { code: 'fixture' } },
+      { refreshToken: '' },
+    ]) {
+      await expect(call(args)).rejects.toBe(retired)
+    }
+    for (failure of [
+      new Error('SESSION_RETIRED'),
+      new ConvexError('SIGN_IN_AGAIN'),
+      new ConvexError({ code: 'SESSION_RETIRED' }),
+      new TypeError('Network error'),
+      new ConvexError('RATE_LIMITED'),
+      new Error('Server error'),
+    ]) {
+      await expect(call(refresh)).rejects.toBe(failure)
+    }
   })
 
   it('caps issuance at one minute and keeps the minted session through hourly cleanup', async () => {

@@ -40,7 +40,7 @@
  * and none is shared by every caller, so one caller cannot use up another's
  * budget.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import {

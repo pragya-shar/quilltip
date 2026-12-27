@@ -15,7 +15,7 @@
  * `walletLink.verifyWalletChallenge` sets, so balances, tips and a writer's
  * receiving address treat it the same way.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc } from './_generated/dataModel'

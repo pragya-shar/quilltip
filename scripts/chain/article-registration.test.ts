@@ -5,6 +5,7 @@
  * verification by RPC (rule (a)) and by indexed events (rule (b)), and every
  * prepare rejection.
  */
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { nativeToScVal, xdr, StrKey } from '@stellar/stellar-sdk'
@@ -132,8 +133,7 @@ async function seed(
 }
 
 type Seeded = Awaited<ReturnType<typeof seed>>
-const as = (t: T, id: Id<'users'>) =>
-  t.withIdentity({ subject: `${id}|session` })
+const as = (t: T, id: Id<'users'>) => testReader(t, id)
 
 let requestCounter = 0
 const rid = () => `req-${++requestCounter}`

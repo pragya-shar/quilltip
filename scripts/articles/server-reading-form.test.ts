@@ -8,6 +8,7 @@
  * differs from what a reader sees; the page side is proven equal to
  * `readingCanonicalText` in scripts/read/page-server-lines.test.ts.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { describe, expect, it } from 'vitest'
 import schema from '../../convex/schema'
@@ -72,7 +73,7 @@ describe('a share snaps to the line the reader chose', () => {
       const sentences = readerSentences(reading.content)
       expect(sentences.map((s) => s.text)).toEqual(reading.sentences)
       const w = await world(reading.content)
-      const as = w.t.withIdentity({ subject: `${w.sharer}|session` })
+      const as = testReader(w.t, w.sharer)
       for (const s of sentences) {
         const { code } = await as.mutation(api.shares.create, {
           articleId: w.articleId,
@@ -237,7 +238,7 @@ describe('past the reading limits: no reading form, at every site', () => {
 
   it('a share is refused, and an existing link answers null', async () => {
     const w = await world(tooLarge(0))
-    const as = w.t.withIdentity({ subject: `${w.sharer}|session` })
+    const as = testReader(w.t, w.sharer)
     const { code } = await as.mutation(api.shares.create, {
       articleId: w.articleId,
       passage: { startOffset: 0, endOffset: 7 },

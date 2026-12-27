@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import type { FunctionArgs, PaginationResult } from 'convex/server'
 import { expect, test, vi } from 'vitest'
@@ -308,7 +309,7 @@ test('Reading Room cards show the subtitle stored at publication and keep it whe
       updatedAt: 1,
     })
   )
-  const author = t.withIdentity({ subject: `${authorId}|session` })
+  const author = testReader(t, authorId)
   const article = { title: 'River Notes', content, tags: ['stories'] }
   const id = await author.mutation(api.articles.saveDraft, {
     ...article,
@@ -406,7 +407,7 @@ test('search backfills a large catalog and follows public writes without changin
       updatedAt: 1,
     })
   )
-  const author = t.withIdentity({ subject: `${authorId}|session` })
+  const author = testReader(t, authorId)
   const ids = await t.run(async (ctx) => {
     const ids = []
     for (let i = 0; i < 540; i++) {

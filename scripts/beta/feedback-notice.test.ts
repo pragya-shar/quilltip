@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from 'convex-test'
+import { testReader } from '../chain/fixtures/liveCaller'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
@@ -70,7 +71,7 @@ async function seedPerson(t: T, username: string) {
       updatedAt: 1,
     })
   )
-  return { userId, person: t.withIdentity({ subject: `${userId}|session` }) }
+  return { userId, person: testReader(t, userId) }
 }
 
 async function scheduledNotices(t: T) {

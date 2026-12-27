@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -42,7 +43,7 @@ async function setup() {
       updatedAt: 1,
     })
   )
-  const writer = t.withIdentity({ subject: `${authorId}|session` })
+  const writer = testReader(t, authorId)
   const draft = async (content: unknown, coverImage?: string) => {
     const id = await writer.mutation(api.articles.saveDraft, {
       title: 'Pictures of words',

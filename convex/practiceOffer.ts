@@ -33,7 +33,7 @@
  * on every call; the Tab's other causes (its cached state, the settler,
  * the acceptor) are checked by the tip itself, not here.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'

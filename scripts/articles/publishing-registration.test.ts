@@ -5,6 +5,7 @@
  * article's author gets an answer, and the answer holds no address, hash,
  * transaction or wallet detail.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -72,8 +73,8 @@ async function setup(opts: { verified?: boolean; published?: boolean } = {}) {
   return {
     t,
     ids,
-    writer: t.withIdentity({ subject: `${ids.writer}|session` }),
-    other: t.withIdentity({ subject: `${ids.other}|session` }),
+    writer: testReader(t, ids.writer),
+    other: testReader(t, ids.other),
   }
 }
 
