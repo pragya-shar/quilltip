@@ -13,6 +13,7 @@ import type { WriterArticle } from '../../../components/writer/writerModel'
 import type { SharedLanding } from '../../../lib/share/landing'
 import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
+import { LIBRARY_TEXTS } from '../../../lib/library/texts'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
@@ -58,8 +59,9 @@ const writerName = WRITER_NAMES[query.get('writer') ?? '']
 // `?title=`: the article's title, as the writer wrote it.
 const title = query.get('title')
 // `?credit=`: a text Quilltip put up itself. `library`, in the public domain
-// and shortened; `long`, with a long author and source; `sample`, written to
-// test the site.
+// and shortened; `long`, with a long author and source; `earlier`, one that
+// was in print before its book; `sample`, written to test the site.
+const EARLIER = LIBRARY_TEXTS.find(({ slug }) => slug === 'the-way-to-wealth')!
 const CREDITS = {
   library: {
     kind: 'library',
@@ -79,6 +81,16 @@ const CREDITS = {
     year: 1902,
     sourceName: 'Project Gutenberg',
     sourceUrl: 'https://www.gutenberg.org/ebooks/1058',
+    shortened: true,
+  },
+  earlier: {
+    kind: 'library',
+    author: EARLIER.author,
+    work: EARLIER.work,
+    book: EARLIER.book,
+    year: EARLIER.year,
+    sourceName: 'Wikisource',
+    sourceUrl: EARLIER.sourceUrl,
     shortened: true,
   },
   sample: { kind: 'sample' },

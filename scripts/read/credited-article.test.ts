@@ -45,6 +45,7 @@ import { islandArticle, toReadArticle } from '@/components/read/readModel'
 import { shareLineText } from '@/components/read/shareLine'
 import { writtenBy } from '@/components/read/writtenBy'
 import type { ArticleCredit } from '@/convex/lib/articleCredit'
+import { LIBRARY_TEXTS, sourceNameOf } from '@/lib/library/texts'
 
 const articlePage =
   await import('../../app/(app)/(public)/[username]/[slug]/page')
@@ -119,6 +120,67 @@ describe('the page of a text in the public domain', () => {
   it('does not say that a whole text was shortened', () => {
     expect(words(page({ ...library, shortened: false }))).not.toContain(
       'Shortened'
+    )
+  })
+})
+
+describe('where a text was printed first', () => {
+  const BODY = '<p>Text.</p>'
+  const pageOf = ({
+    author,
+    work,
+    book,
+    year,
+    shortened,
+    sourceUrl,
+  }: (typeof LIBRARY_TEXTS)[number]) =>
+    page({
+      kind: 'library',
+      author,
+      work,
+      book,
+      year,
+      shortened,
+      sourceName: sourceNameOf(sourceUrl),
+      sourceUrl,
+    })
+
+  it('is said for the twelve texts that are older than their book', () => {
+    expect(
+      LIBRARY_TEXTS.flatMap(({ slug, firstPrint }) => (firstPrint ? slug : []))
+    ).toEqual([
+      'the-mowing-of-a-field',
+      'the-snow-walkers',
+      'on-running-after-ones-hat',
+      'a-piece-of-chalk-chesterton',
+      'landfalls-and-departures',
+      'the-way-to-wealth',
+      'on-being-idle',
+      'the-rhythm-of-life',
+      'what-children-read',
+      'an-apology-for-idlers',
+      'walking-tours-stevenson',
+      'aes-triplex',
+    ])
+  })
+  it.each(LIBRARY_TEXTS)('$author, $title', (text) => {
+    const said = words(pageOf(text))
+    if (!text.firstPrint) return expect(said).not.toContain('First printed')
+    // Under the text's last line and above the author's name.
+    const [, below] = said.split(`Text. First printed in ${text.firstPrint}. `)
+    expect(below).toContain(
+      `${text.author} Read more from the Quilltip Library`
+    )
+    // The year of the print is the year the page gives under the title. An
+    // almanac is for the next year: the year it was sold stands last.
+    expect(Number(text.firstPrint.match(/\d{4}/g)!.at(-1))).toBe(text.year)
+    expect(said).toContain(`${text.year} · Quilltip Library`)
+  })
+  it("stands outside the article's text, which stays as it was", () => {
+    const [text] = LIBRARY_TEXTS.filter(({ firstPrint }) => firstPrint)
+    const html = pageOf(text!)
+    expect(html).toContain(
+      `aria-label="Article text">${BODY}</div></div><p class="qt-read__credit">First printed in `
     )
   })
 })
