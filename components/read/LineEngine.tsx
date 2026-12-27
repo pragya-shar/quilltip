@@ -544,6 +544,14 @@ export function LineEngine({
     }
     let moved = staysPut(article.id)
     if (!moved) goToSentence()
+    // The reader had gone up to the title. As a reload ends, Safari can go to
+    // the address's paragraph by itself and leave the page there.
+    const toTitle = () => {
+      if (leftAtTop() && !readerMoved(body()) && window.scrollY > 0)
+        window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+    toTitle()
+    window.addEventListener('load', toTitle)
     window.addEventListener('hashchange', onHash)
     // The fonts can reflow the text after the browser looked: land again
     // once they are in, unless the reader has moved by then.
@@ -575,6 +583,7 @@ export function LineEngine({
     return () => {
       live = false
       onPadding.disconnect()
+      window.removeEventListener('load', toTitle)
       window.removeEventListener('hashchange', onHash)
       for (const type of MOVES) window.removeEventListener(type, onMove)
     }

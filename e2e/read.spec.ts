@@ -2762,6 +2762,71 @@ for (const { name, query, line } of NAMED) {
   })
 }
 
+test.describe('a reload by a reader who had gone up to the title', () => {
+  /** On a link to a paragraph, up to the title, and the page again: its text
+   * is there, its lines are not. */
+  async function reloadedAtTitle(page: Page) {
+    await open(page, '&hold-lines#s-3-0')
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(200)
+    await page.keyboard.press('Home')
+    await scrollQuiet(page)
+    await page.reload()
+    await page.waitForFunction(
+      () => typeof window.mountReadFixtureLines === 'function'
+    )
+  }
+  /** Safari can go to the address's paragraph by itself as a reload ends. */
+  const toParagraph = (page: Page) =>
+    page.evaluate(() => {
+      document
+        .getElementById('s-3-0')!
+        .scrollIntoView({ block: 'start', behavior: 'instant' })
+      return window.scrollY
+    })
+
+  test('it ends at the title where the browser went to the paragraph first', async ({
+    page,
+  }) => {
+    await reloadedAtTitle(page)
+    expect(await toParagraph(page)).toBeGreaterThan(200)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  })
+
+  test('it ends at the title where the browser goes to the paragraph as the page has loaded', async ({
+    page,
+  }) => {
+    await reloadedAtTitle(page)
+    await mountLines(page)
+    await linesLoaded(page)
+    expect(await toParagraph(page)).toBeGreaterThan(200)
+    await page.evaluate(() => window.dispatchEvent(new Event('load')))
+    await scrollQuiet(page)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  })
+
+  test('it leaves alone a reader who reads on before the lines come', async ({
+    page,
+  }) => {
+    await reloadedAtTitle(page)
+    await page.keyboard.press('PageDown')
+    await scrollQuiet(page)
+    const at = await page.evaluate(() => window.scrollY)
+    expect(at).toBeGreaterThan(200)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    expect(
+      Math.abs((await page.evaluate(() => window.scrollY)) - at)
+    ).toBeLessThan(4)
+  })
+})
+
 test('Back from a link inside the page returns to where the reader was', async ({
   page,
 }) => {
