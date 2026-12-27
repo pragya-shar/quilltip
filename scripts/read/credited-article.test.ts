@@ -46,9 +46,8 @@ import { shareLineText } from '@/components/read/shareLine'
 import { writtenBy } from '@/components/read/writtenBy'
 import type { ArticleCredit } from '@/convex/lib/articleCredit'
 
-const articlePage = await import(
-  '../../app/(app)/(public)/[username]/[slug]/page'
-)
+const articlePage =
+  await import('../../app/(app)/(public)/[username]/[slug]/page')
 const sharePage = await import('../../app/(app)/(public)/p/[code]/page')
 
 const library: ArticleCredit = {
@@ -107,7 +106,9 @@ describe('the page of a text in the public domain', () => {
     expect(words(html)).toContain(
       'This text is in the public domain. Tips go to Quilltip, not to the author. Shortened by Quilltip. Source: Wikisource'
     )
-    expect(html).toContain(`href="${library.kind === 'library' && library.sourceUrl}"`)
+    expect(html).toContain(
+      `href="${library.kind === 'library' && library.sourceUrl}"`
+    )
   })
   it('leads to the Library, and never to the account it stands under', () => {
     expect(html.match(/href="\/library"/g)).toHaveLength(2)
@@ -153,16 +154,19 @@ describe('what the tip bar gets', () => {
   it.each([
     [library, 'Joseph Conrad', true],
     [{ kind: 'sample' } as const, 'Quilltip sample', false],
-  ])('%j: Quilltip takes the tip, someone else wrote it', (credit, by, isOf) => {
-    const { writer, credit: told } = island(credit)
-    expect(writer.name).toBe('Quilltip')
-    expect(writer.firstName).toBe('Quilltip')
-    // The address a tip is signed to does not change.
-    expect(writer.payTo).toBe('GPAYTO')
-    // Nobody to follow.
-    expect(writer.id).toBeNull()
-    expect(told).toEqual({ by, library: isOf })
-  })
+  ])(
+    '%j: Quilltip takes the tip, someone else wrote it',
+    (credit, by, isOf) => {
+      const { writer, credit: told } = island(credit)
+      expect(writer.name).toBe('Quilltip')
+      expect(writer.firstName).toBe('Quilltip')
+      // The address a tip is signed to does not change.
+      expect(writer.payTo).toBe('GPAYTO')
+      // Nobody to follow.
+      expect(writer.id).toBeNull()
+      expect(told).toEqual({ by, library: isOf })
+    }
+  )
   it('has no credit for an article its own account wrote', () => {
     const own = island()
     expect(own).not.toHaveProperty('credit')
