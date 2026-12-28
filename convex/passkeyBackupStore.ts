@@ -1372,6 +1372,7 @@ export const prepareBackupAdd = internalMutation({
       opId,
       account,
       approverRuleId: checked.approverRule.id,
+      targetCredentialId: enrollment.candidate.credentialId,
       preparedEntryB64,
       signatureExpirationLedger,
       maxTime,
@@ -2224,11 +2225,67 @@ export const prepareBackupRemoval = internalMutation({
       updatedAt: args.now,
     })
 
+    // Derive the sheet's `names` strictly from the op's stored `reason`
+    // (never from the client request), using the same public-key handle
+    // grouping as `myPasskeys.passkeys[].id`. For `continue`, `args.reason`
+    // was validated above against `guard.recoveryReason`.
+    let targetPasskeyId: string | null = null
+    if (args.reason.kind !== 'stray') {
+      const namedCredId =
+        args.reason.kind === 'lost'
+          ? args.reason.lostCredentialId
+          : args.reason.replaceCredentialId
+      const signerRuleRows = await ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+        .collect()
+      const activeRuleRows = signerRuleRows.filter(
+        (r) => r.lifecycle !== 'retired' && r.lifecycle !== 'quarantined'
+      )
+      const activeHandleByPub65 = new Map<string, string>()
+      if (activeRuleRows.length > 0) {
+        for (const r of activeRuleRows) {
+          const pub65 = r.publicKeyRaw.toLowerCase().slice(0, 130)
+          if (pub65.length === 130 && !activeHandleByPub65.has(pub65)) {
+            activeHandleByPub65.set(pub65, String(r._id))
+          }
+        }
+      } else {
+        const pub65 = parent.publicKeyRaw.toLowerCase().slice(0, 130)
+        if (pub65.length === 130) {
+          activeHandleByPub65.set(pub65, PRIMARY_PASSKEY_HANDLE)
+        }
+      }
+      const namedRuleRow =
+        signerRuleRows.find((r) => r.credentialId === namedCredId) ?? null
+      const namedPub65 = (
+        namedRuleRow?.publicKeyRaw ??
+        (parent.credentialId === namedCredId ? parent.publicKeyRaw : '')
+      )
+        .toLowerCase()
+        .slice(0, 130)
+      const firstRowForPub =
+        namedPub65.length === 130
+          ? (signerRuleRows.find(
+              (r) => r.publicKeyRaw.toLowerCase().slice(0, 130) === namedPub65
+            ) ?? namedRuleRow)
+          : namedRuleRow
+      if (namedPub65.length === 130 && activeHandleByPub65.has(namedPub65)) {
+        targetPasskeyId = activeHandleByPub65.get(namedPub65)!
+      } else if (firstRowForPub) {
+        targetPasskeyId = String(firstRowForPub._id)
+      }
+    }
+
     return {
       opId,
       account,
       approverRuleId: planned.approverRule.id,
       targetRuleId: args.targetRuleId,
+      names: {
+        reason: args.reason.kind,
+        passkeyId: targetPasskeyId,
+      },
       ...(targetValidUntil !== undefined ? { targetValidUntil } : {}),
       preparedEntryB64,
       signatureExpirationLedger,

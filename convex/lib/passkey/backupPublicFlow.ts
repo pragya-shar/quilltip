@@ -1110,6 +1110,7 @@ export async function runCompleteAddProofAndPrepare(
       maxTime: number
       targetName: string
       targetSignerKeyHex: string
+      credentialId: string
     }
   | { ok: false; answer: BackupAnswer | null }
 > {
@@ -1257,6 +1258,7 @@ export async function runCompleteAddProofAndPrepare(
       maxTime: prepared.maxTime,
       targetName: enrollment.candidate.label,
       targetSignerKeyHex,
+      credentialId: prepared.targetCredentialId,
     }
   } catch (error) {
     return {
@@ -1557,6 +1559,10 @@ export async function runPrepareRemoval(
       approverPublicKey: string
       targetRuleId: number
       targetValidUntil?: number
+      names: {
+        reason: 'lost' | 'replace' | 'stray'
+        passkeyId: string | null
+      }
       preparedEntryB64: string
       preparedLedger: number
       signatureExpirationLedger: number
@@ -1743,6 +1749,7 @@ export async function runPrepareRemoval(
       ...(prepared.targetValidUntil !== undefined
         ? { targetValidUntil: prepared.targetValidUntil }
         : {}),
+      names: prepared.names,
       preparedEntryB64: prepared.preparedEntryB64,
       preparedLedger: plan.ledger,
       signatureExpirationLedger: prepared.signatureExpirationLedger,
