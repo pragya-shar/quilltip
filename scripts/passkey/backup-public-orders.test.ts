@@ -403,6 +403,7 @@ describe('Step 1 public backup passkey API & orders', () => {
     expect(prep.preparedLedger).toBe(1_000)
     expect(prep.verifierContractId).toBe(VERIFIER)
     expect(prep.network).toBe(PASSPHRASE)
+    expect(prep.credentialId).toBe(created.credential.id)
 
     // Cancel prepared op (as when the user dismisses the approve prompt) and
     // re-prepare the same verified candidate without re-creating or re-checking!
@@ -420,6 +421,7 @@ describe('Step 1 public backup passkey API & orders', () => {
     if (!rePrepped.ok) return
     expect(rePrepped.targetName).toBe('backup')
     expect(rePrepped.targetSignerKeyHex).toBe(prep.targetSignerKeyHex)
+    expect(rePrepped.credentialId).toBe(created.credential.id)
 
     // Submit add + reconcile K2 onto DB (as live submitSignedBackupAdd does).
     const signedAdd = buildSignedAuthEntryForTest({
@@ -3388,6 +3390,257 @@ describe('Step 1 public backup passkey API & orders', () => {
 
       const addAttempt = await runStartAddBackup(act, id, ORIGIN, deps)
       expect(addAttempt.ok).toBe(false)
+    }
+  })
+
+  it('returns prepareRemoval.names from the stored op reason across lost, lost-targeting-stranger, continue, stray (unknown and duplicate), and replace', async () => {
+    const pub3 =
+      '0488e858380b6f59e03847f6e6f99f773ef24ff1608a6c13301c2cb5218a96be77a78e66e4e73df8df77d33f70a1c78c8f5829cb6f9c7f99e8be7d94a8b7ce2051'
+    const key3 = signerKeyHexFor(pub3, 'c3RyYW5nZXIta2V5LWFzZGY')!
+
+    const setupTwoKeys = async () => {
+      const seeded = await seedPrimaryAccount()
+      const { t, parentId } = seeded
+      const ids = await t.run(async (ctx) => {
+        await ctx.db.patch(parentId, { convertedGeneration: 0 })
+        await ctx.db.insert('passkeySigners', {
+          parentId,
+          credentialId: CRED_1,
+          publicKey: 'cose-k1',
+          publicKeyRaw: PUB_1,
+          userHandle: 'uh-k1',
+          rpId: RP_ID,
+          counter: 0,
+          backupEligible: true,
+          backedUp: true,
+          aaguid: '00000000-0000-0000-0000-000000000000',
+          state: 'active',
+          createdAt: NOW,
+          lastUsedAt: NOW,
+        })
+        await ctx.db.insert('passkeySigners', {
+          parentId,
+          credentialId: CRED_2,
+          publicKey: 'cose-k2',
+          publicKeyRaw: PUB_2,
+          userHandle: 'uh-k2',
+          rpId: RP_ID,
+          counter: 0,
+          backupEligible: true,
+          backedUp: true,
+          aaguid: '00000000-0000-0000-0000-000000000000',
+          state: 'active',
+          createdAt: NOW,
+          lastUsedAt: NOW,
+        })
+        const k1RuleId = await ctx.db.insert('passkeySignerRules', {
+          parentId,
+          credentialId: CRED_1,
+          publicKeyRaw: PUB_1,
+          ruleId: 0,
+          lifecycle: 'listed',
+          label: 'primary',
+          createdAt: NOW,
+          updatedAt: NOW,
+        })
+        const k2RuleId = await ctx.db.insert('passkeySignerRules', {
+          parentId,
+          credentialId: CRED_2,
+          publicKeyRaw: PUB_2,
+          ruleId: 1,
+          lifecycle: 'proven_usable',
+          label: 'backup',
+          provenAt: NOW,
+          createdAt: NOW,
+          updatedAt: NOW,
+        })
+        return { k1RuleId, k2RuleId }
+      })
+      return { ...seeded, ...ids }
+    }
+
+    // 1. First step of `lost` targeting K2 -> names matches myPasskeys handle.
+    {
+      const { t, userId, sessionId, k2RuleId } = await setupTwoKeys()
+      const act = makeActionCtx(t)
+      const id = { userId, sessionId }
+      const asUser = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      const list = await asUser.query(api.passkeyBackupPublic.myPasskeys, {})
+      const k2Handle = list?.passkeys.find((p) => !p.here)?.id
+      expect(k2Handle).toBe(String(k2RuleId))
+
+      const prepHealthy = await runPrepareRemoval(
+        act,
+        id,
+        { reason: { kind: 'lost', passkeyId: String(k2RuleId) } },
+        makeDeps({
+          now: NOW,
+          reading: completeReading(2_000, 2, [
+            healthyRule(0, KEY_1),
+            healthyRule(1, KEY_2),
+          ]),
+        })
+      )
+      expect(prepHealthy.ok).toBe(true)
+      if (prepHealthy.ok) {
+        expect(prepHealthy.names).toEqual({
+          reason: 'lost',
+          passkeyId: k2Handle,
+        })
+      }
+    }
+
+    // 2. `lost` when the lost passkey's own rule is already gone on chain and
+    //    the first target rule is an unknown stranger rule -> names STILL names
+    //    the lost passkey from the stored reason.
+    {
+      const { t, userId, sessionId, k2RuleId } = await setupTwoKeys()
+      const act = makeActionCtx(t)
+      const prepUnknownTarget = await runPrepareRemoval(
+        act,
+        { userId, sessionId },
+        { reason: { kind: 'lost', passkeyId: String(k2RuleId) } },
+        makeDeps({
+          now: NOW,
+          reading: completeReading(2_000, 3, [
+            healthyRule(0, KEY_1),
+            healthyRule(2, key3, 'stranger'),
+          ]),
+        })
+      )
+      expect(prepUnknownTarget.ok).toBe(true)
+      if (prepUnknownTarget.ok) {
+        expect(prepUnknownTarget.targetRuleId).toBe(2)
+        expect(prepUnknownTarget.names).toEqual({
+          reason: 'lost',
+          passkeyId: String(k2RuleId),
+        })
+      }
+    }
+
+    // 3. Step 2 via `continue` after step 1 quarantined K2 ->
+    //    reason is the stored open recovery reason ('lost'), passkeyId is the
+    //    quarantined passkey's handle (which is no longer listed in myPasskeys).
+    {
+      const { t, userId, parentId, sessionId, k2RuleId } = await setupTwoKeys()
+      await t.run(async (ctx) => {
+        await ctx.db.patch(k2RuleId, {
+          lifecycle: 'quarantined',
+          quarantinedAt: NOW,
+        })
+        await ctx.db.insert('passkeyAccountGuards', {
+          parentId,
+          userId,
+          account: ACCOUNT,
+          intakeState: 'closed_recovery',
+          closedAt: NOW,
+          closedByRecoveryId: 'rec-cont-names',
+          recoveryReason: { kind: 'lost', lostCredentialId: CRED_2 },
+          recoveryApproverCredentialId: CRED_1,
+          recoveryTargetRuleIds: [1, 2],
+          recoveryRuleReserves: [{ ruleId: 2, reserveStroops: '10000000' }],
+          recoveryReservedDay: '2026-12-28',
+          landedRemovalsInRecovery: 1,
+          updatedAt: NOW,
+        })
+      })
+      const asUser = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      const listedIds = (
+        await asUser.query(api.passkeyBackupPublic.myPasskeys, {})
+      )?.passkeys.map((p) => p.id)
+      expect(listedIds).not.toContain(String(k2RuleId))
+
+      const act = makeActionCtx(t)
+      const prepCont = await runPrepareRemoval(
+        act,
+        { userId, sessionId },
+        { reason: { kind: 'continue' } },
+        makeDeps({
+          now: NOW,
+          reading: completeReading(2_010, 3, [
+            healthyRule(0, KEY_1),
+            policyRule(2, KEY_2),
+          ]),
+        })
+      )
+      expect(prepCont.ok).toBe(true)
+      if (prepCont.ok) {
+        expect(prepCont.names).toEqual({
+          reason: 'lost',
+          passkeyId: String(k2RuleId),
+        })
+      }
+    }
+
+    // 4. `stray` targeting either an unknown rule or a duplicate healthy rule
+    //    of a staying passkey -> { reason: 'stray', passkeyId: null }.
+    {
+      const { t, userId, sessionId } = await setupTwoKeys()
+      const act = makeActionCtx(t)
+      const prepStray = await runPrepareRemoval(
+        act,
+        { userId, sessionId },
+        { reason: { kind: 'stray' } },
+        makeDeps({
+          now: NOW,
+          reading: completeReading(2_000, 3, [
+            healthyRule(0, KEY_1),
+            healthyRule(1, KEY_2),
+            healthyRule(2, key3, 'stranger'),
+          ]),
+        })
+      )
+      expect(prepStray.ok).toBe(true)
+      if (prepStray.ok) {
+        expect(prepStray.names).toEqual({ reason: 'stray', passkeyId: null })
+      }
+    }
+    {
+      const { t, userId, sessionId } = await setupTwoKeys()
+      const act = makeActionCtx(t)
+      const prepDup = await runPrepareRemoval(
+        act,
+        { userId, sessionId },
+        { reason: { kind: 'stray' } },
+        makeDeps({
+          now: NOW,
+          reading: completeReading(2_000, 3, [
+            healthyRule(0, KEY_1),
+            healthyRule(1, KEY_2),
+            healthyRule(2, KEY_2, 'backup-dup'),
+          ]),
+        })
+      )
+      expect(prepDup.ok).toBe(true)
+      if (prepDup.ok) {
+        expect(prepDup.targetRuleId).toBe(1)
+        expect(prepDup.names).toEqual({ reason: 'stray', passkeyId: null })
+      }
+    }
+
+    // 5. `replace` targeting K2 -> { reason: 'replace', passkeyId: String(k2RuleId) }.
+    {
+      const { t, userId, sessionId, k2RuleId } = await setupTwoKeys()
+      const act = makeActionCtx(t)
+      const prepReplace = await runPrepareRemoval(
+        act,
+        { userId, sessionId },
+        { reason: { kind: 'replace', passkeyId: String(k2RuleId) } },
+        makeDeps({
+          now: NOW,
+          reading: completeReading(2_000, 2, [
+            healthyRule(0, KEY_1),
+            healthyRule(1, KEY_2),
+          ]),
+        })
+      )
+      expect(prepReplace.ok).toBe(true)
+      if (prepReplace.ok) {
+        expect(prepReplace.names).toEqual({
+          reason: 'replace',
+          passkeyId: String(k2RuleId),
+        })
+      }
     }
   })
 })
