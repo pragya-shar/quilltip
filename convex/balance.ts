@@ -13,6 +13,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { practiceConfig } from './lib/practiceConfig'
+import { firstTipAgain } from './practiceOffer'
 import {
   practiceHistory,
   refillOffer,
@@ -103,6 +104,8 @@ async function practiceStatus(
     grantsOn: boolean
     grantWaiting: boolean
     giftCents?: number
+    /** Set by `session` only. */
+    first?: string
   } & RefillOffer
 > {
   const now = Date.now()
@@ -179,7 +182,9 @@ const priceEndsSoon = (price: { at: number } | null): boolean =>
  * - `practice`: `started` (the first grant was sent, or a granted key is
  *   indexed; true after it is spent), `grantsOn` (practice money is on) and
  *   `grantWaiting` (a daily grant would wait for the index now), as
- *   `practiceStatus` defines them.
+ *   `practiceStatus` defines them. `first`: only for an open passkey account
+ *   that never had a gift or a balance, while a first gift would be given:
+ *   its passkey. The first tip may start again (`firstTipAgain`).
  * - `ledger`: a ledger the event job read and when, for device-key expiry
  *   without a Stellar RPC read. The client counts on from it. It is up to
  *   about ten minutes old, and about one near a key's end, an unlock or the
@@ -232,7 +237,27 @@ export const session = query({
             chainEpoch: chain.chainEpoch,
           })
         : null
-    if (!account || account.userId !== me.userId || account.status === 'CLOSED')
+    if (
+      !account ||
+      account.userId !== me.userId ||
+      account.status === 'CLOSED'
+    ) {
+      const practice = await practiceStatus(ctx, me.userId)
+      // Only an account that never had a balance or a gift, and waits for none.
+      const first =
+        me.address &&
+        chain.tabContractId &&
+        !account &&
+        practice.grantsOn &&
+        !practice.started &&
+        !practice.grantWaiting
+          ? await firstTipAgain(ctx, {
+              userId: me.userId,
+              reader: me.address,
+              passphrase: chain.passphrase,
+              now: Date.now(),
+            })
+          : null
       return {
         ...base,
         status: 'none' as const,
@@ -243,8 +268,9 @@ export const session = query({
         devices: [],
         recentRequestIds: [] as string[],
         onChain: false,
-        practice: await practiceStatus(ctx, me.userId),
+        practice: { ...practice, ...(first ? { first } : {}) },
       }
+    }
 
     // The one definition of spendable (it can be negative: shown as 0).
     const spendable = readerSpendable(account)

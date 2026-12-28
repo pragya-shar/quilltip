@@ -341,7 +341,7 @@ describe('what the notice says', () => {
 
 // The first-tip body and its services draw styles and money code: not
 // needed to load the sheet.
-vi.mock('@/components/newcomer/sheets/FirstTip', () => ({
+vi.mock('@/components/newcomer/sheets/FirstTipBody', () => ({
   default: () => null,
 }))
 vi.mock('@/components/newcomer/services', () => ({

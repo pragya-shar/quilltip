@@ -146,11 +146,16 @@ function setup(over: Partial<NewcomerServices> = {}, offer: Offer = SAVE) {
       t.run()
     }
   }
+  /** Every wait of the page is over. */
+  const dueAll = () => {
+    for (const t of timers.splice(0)) t.run()
+  }
   return {
     flow,
     services,
     ui,
     calls,
+    dueAll,
     asks,
     answers,
     gifts,
@@ -723,6 +728,99 @@ describe('the start offered again after a tip that was not sent', () => {
     const s = await start(GRANT, false)
     expect(s.calls).toEqual(['grantGift'])
   })
+
+  it.each([
+    'connection-limit',
+    'rate-limited',
+    'run-out',
+    'had-today',
+    'empty',
+  ] as const)(
+    'refused for now (%s): nothing is asked for until the next press, and that press sends its own tip only',
+    async (reason) => {
+      vi.spyOn(firstTipWriter, 'unaskedCredential').mockReturnValue({
+        credentialId: 'cred-1',
+        user: 'reader-1',
+      })
+      const s = setup({}, GRANT)
+      s.as('reader-1')
+      const limit = {
+        ok: false,
+        reason,
+        ...(reason === 'connection-limit' ? { resetAt: ENDS } : {}),
+      } as const
+      s.gifts.splice(0, 1, limit, limit, { ok: true })
+      const ready: unknown[] = []
+      ends.push(
+        firstTip.subscribe(() => {
+          const state = firstTip.get()
+          if (state.phase === 'ready')
+            ready.push([state.articleId, state.amount.cents])
+        })
+      )
+      const press = async (next: TipIntent) => {
+        s.flow.open(next, { signedIn: true, payTo: 'GWRITER' })
+        await settle()
+        s.flow.create()
+        await settle()
+      }
+      for (const asked of [1, 2]) {
+        await press(intent)
+        expect(s.calls).toEqual(Array(asked).fill('grantGift'))
+        expect(s.flow.get()).toMatchObject({
+          name: 'refused',
+          reason,
+        })
+        expect(s.store.has(LOCK_KEY)).toBe(false)
+        // The sheet is closed, and every wait of the page runs out.
+        s.flow.dismiss()
+        for (let round = 0; round < 3; round++) {
+          s.dueAll()
+          await settle()
+        }
+        expect(s.calls).toHaveLength(asked)
+      }
+      await press(tip(200, 'a2'))
+      expect(s.calls).toHaveLength(3)
+      expect(ready).toEqual([['a2', 200]])
+    }
+  )
+
+  it.each([
+    // The money may still land for the old press: its own way on is kept.
+    ['unanswered', { ok: 'pending' }, true],
+    ['paused', { ok: false, reason: 'paused' }, true],
+    // Refused for now, and the press comes from a start that is not theirs.
+    ['connection-limit', { ok: false, reason: 'connection-limit' }, false],
+  ] as const)(
+    'refused (%s), then a press that starts nothing new: the refusal stays, and nothing is asked for',
+    async (reason, answer, signedIn) => {
+      vi.spyOn(firstTipWriter, 'unaskedCredential').mockReturnValue({
+        credentialId: 'cred-1',
+        user: 'reader-1',
+      })
+      const s = setup({ grantGift: vi.fn(async () => answer) }, GRANT)
+      s.as('reader-1')
+      s.flow.open(intent, { signedIn: true, payTo: 'GWRITER' })
+      await settle()
+      s.flow.create()
+      await settle()
+      let now = Date.now()
+      vi.spyOn(Date, 'now').mockImplementation(() => now)
+      for (let round = 0; round < 60 && s.flow.get().name === 'away'; round++) {
+        now += 10_000
+        s.dueAll()
+        await settle()
+      }
+      expect(s.flow.get()).toMatchObject({ name: 'refused', reason })
+      const asked = vi.mocked(s.services.grantGift).mock.calls.length
+      s.flow.dismiss()
+      s.flow.open(tip(200, 'a2'), { signedIn, payTo: 'GWRITER' })
+      await settle()
+      expect(s.flow.get()).toMatchObject({ name: 'refused', reason })
+      expect(s.services.grantGift).toHaveBeenCalledTimes(asked)
+    }
+  )
 
   it('still too expensive: a new tip is saved, with no passkey made', async () => {
     const s = await start(SAVE, true)

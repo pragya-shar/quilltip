@@ -172,10 +172,18 @@ async function neverStarted(ctx: QueryCtx, { run, ref }: Turn) {
     return gift?.status === 'pending' && !gift.txHash && !gift.signClaim
   }
   const account = (await ctx.db.get(run.rowId))?.account
+  if (account?.contractId !== ref) return false
+  // A run that takes a stopped attempt over: that attempt still holds the
+  // account, as `claimDeploy` asks of it.
+  if (run.takeover !== undefined)
+    return (
+      account.stage === 'deploying' &&
+      account.attempts === run.takeover &&
+      account.waitingUntil === undefined
+    )
   return (
-    account?.contractId === ref &&
-    (account.stage === 'pending' ||
-      (account.stage === 'failed' && account.retrying === true))
+    account.stage === 'pending' ||
+    (account.stage === 'failed' && account.retrying === true)
   )
 }
 

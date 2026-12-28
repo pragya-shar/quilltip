@@ -507,25 +507,38 @@ function giftOnWay(
   tellPage()
 }
 
-/** The reader whose saved first tip ended unsent and who may start another
- * now, on the server's word (`firstTipWriter.startAgain`). */
-let againFor: { user: string; credentialId: string } | null = null
+/** A reader who may start a first tip again now, on the server's word
+ * (`firstTipWriter.startAgain`). Two answers say so, each for itself: their
+ * saved first tip ended unsent (`saved`), or their account is open and its
+ * first gift never came (`gift`). */
+type Again = { user: string; credentialId: string }
+const againFor: { saved: Again | null; gift: Again | null } = {
+  saved: null,
+  gift: null,
+}
 
 /** Their bar offers the first tip signed in, on every page and visit, for
  * as long as the server says so: never beside a tip under way or saved, nor
  * over practice money that may still land. */
 function offerAgain() {
+  const from = againFor.saved ?? againFor.gift
   if (
-    !againFor ||
+    !from ||
     giftTimer ||
     unaskedFrom ||
     firstTipUnderWay() ||
     firstTipSaved() ||
-    reader() !== againFor.user
+    reader() !== from.user
   )
     return
-  const { user, credentialId } = againFor
-  unaskedFrom = { at: null, user, credentialId, unopened: true }
+  const { user, credentialId } = from
+  unaskedFrom = {
+    at: null,
+    user,
+    credentialId,
+    // Made for a tip that was only saved, the account may not be open yet.
+    ...(againFor.saved ? { unopened: true as const } : {}),
+  }
   giftOnWay(true, null, user, '', GIFT_UNASKED_ATTR)
 }
 
@@ -1278,11 +1291,11 @@ export const firstTipWriter = {
       ...(unopened ? { afterSaved: true as const } : {}),
     }
   },
-  /** The server's word: this reader's saved first tip ended unsent, and
-   * they may start another now, signed in with this passkey. Null: not, or
-   * not any more. */
-  startAgain(from: { user: string; credentialId: string } | null) {
-    againFor = from
+  /** The server's word: this reader may start a first tip now, signed in
+   * with this passkey, because their saved one ended unsent, or because the
+   * first gift of their open account never came. Null: not, or not any more. */
+  startAgain(from: Again | null, why: keyof typeof againFor = 'saved') {
+    againFor[why] = from
     // The reload's own mark (its press's time) is not this one.
     if (!from && unaskedFrom?.at === null) giftOnWay(false)
     offerAgain()
