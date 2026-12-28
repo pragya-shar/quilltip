@@ -931,15 +931,32 @@ for (const [font, wide] of FONTS)
             requestAnimationFrame(look)
           }
           look()
+          // The wallet waits until its step has been drawn, however slow the
+          // machine.
+          window.__walletTip.held = true
         })
+        const drawn = () =>
+          page.evaluate(
+            () =>
+              new Promise<void>((done) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => done()))
+              )
+          )
         await tap(page, action(page))
+        await stands(page, 'approve')
+        await drawn()
+        await page.evaluate(() => {
+          window.__walletTip.held = false
+        })
         await stands(page, 'sending')
+        await drawn()
         await verify(page)
         await expect(receipt(page)).toBeVisible()
         const seen = await page.evaluate(
           () => (window as unknown as { __bar: [string, number][] }).__bar
         )
-        expect(seen.map(([phase]) => phase)).toContain('approve')
+        const phases = seen.map(([phase]) => phase)
+        expect(phases).toEqual(expect.arrayContaining(['approve', 'sending']))
         const heights = [...new Set(seen.map(([, height]) => height))]
         expect(heights, JSON.stringify(heights)).toHaveLength(1)
         await page.evaluate(() =>

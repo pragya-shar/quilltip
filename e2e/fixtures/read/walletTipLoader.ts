@@ -16,7 +16,8 @@
  * `window.__walletTip.next`: approve (default) or decline, the wallet's
  * answer to the one approval it is asked for; or fee, a network fee far
  * above normal (33.5 XLM), which stops the tip before the wallet is asked,
- * as the live services do (lib/walletTip/live.ts).
+ * as the live services do (lib/walletTip/live.ts). `window.__walletTip.held`:
+ * the wallet waits for its person until a case sets it false.
  *
  * The server's check of a sent tip is held until the spec verifies it:
  * `localStorage['fixture.walletTip.verified'] = '1'` (kept across a
@@ -45,6 +46,7 @@ declare global {
       /** Every request the wallet was asked to approve. */
       approvals: number
       connects: number
+      held?: boolean
     }
   }
 }
@@ -151,6 +153,7 @@ const services: WalletTipServices = {
     input.onSigning()
     window.__walletTip.approvals++
     await pause(400)
+    while (window.__walletTip.held) await pause(20)
     if (window.__walletTip.next === 'decline') {
       window.__walletTip.next = 'approve'
       keep(null, true)
