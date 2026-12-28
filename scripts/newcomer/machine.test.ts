@@ -3876,7 +3876,51 @@ describe('the gift came, and the answer to its ask did not', () => {
     }
   )
 
-  it('the article was left while the phone slept: nothing is asked', async () => {
+  it('gone to another page of the app while the phone slept: asked on waking, no bar takes the tip, and it is said not sent', async () => {
+    const r = await asking()
+    r.money.gift()
+    await r.later(2_000)
+    // The sheet and the bar are gone, and nothing stops the run.
+    r.flow.dismiss()
+    r.flow.disarm()
+    sleeps(3 * MINUTES)
+    await r.later(1_000)
+    expect(r.asks()).toBe(2)
+    r.gg.calls[1]!.resolve({ ok: true, prepared })
+    await flushAll()
+    expect(state().bar).toBe('ready')
+    await r.later(READY_WAIT_MS + 1_000)
+    expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+  })
+
+  it('stopped while it waits: the clock is looked at no more', async () => {
+    const r = await asking()
+    const timer = vi.spyOn(globalThis, 'setTimeout')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(timer).toHaveBeenCalledTimes(3)
+    r.flow.stop()
+    await flushAll()
+    timer.mockClear()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(timer).not.toHaveBeenCalled()
+  })
+
+  it('an ask past the two minutes is out, and the phone wakes again: none beside it', async () => {
+    const r = await asking()
+    r.money.gift()
+    await r.later(2_000)
+    sleeps(130_000)
+    r.gg.calls[0]!.reject(lost())
+    await r.later(500)
+    r.gg.calls[1]!.reject(lost())
+    await r.later(PENDING_RETRY_MS + 500)
+    const out = r.asks()
+    sleeps(6_000)
+    await r.later(2_000)
+    expect({ out, asks: r.asks() }).toEqual({ out: 3, asks: 3 })
+  })
+
+  it('stopped while the phone slept, as at a sign-out: nothing is asked', async () => {
     const r = await asking()
     r.money.gift()
     await r.later(2_000)
