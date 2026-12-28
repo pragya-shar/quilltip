@@ -1,6 +1,7 @@
 import type { SignInIntent } from '@/lib/auth/intent'
 import { isMoved } from '@/lib/auth/moved'
 import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
+import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import {
   SLOW_AFTER_MS,
@@ -22,6 +23,7 @@ import {
   type SaveResult,
 } from './services'
 import type { HeldFirstTip } from './live/heldTip'
+import { watchSleep } from './asleep'
 import { giftMark } from './giftMark'
 import { FLOW_LIMIT_MS, HELD_PRESS_MS } from './flowLimit'
 import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
@@ -1460,6 +1462,20 @@ export function createFlow(deps: Deps) {
      * or may still, so the reader's next press of it goes under the same
      * request. Set once an ask has left. */
     let leaveAsk = () => {}
+    /** Until when the gift is asked for. */
+    const limit = startedAt + GRANT_ASK_LIMIT_MS
+    let until = limit
+    // The phone may sleep through the wait. What was asked is then lost while
+    // the money may be here, so on waking the same is asked at once, and the
+    // wait has half a minute more: that answer brings the prepared tip. Only
+    // for a press still young enough for that tip (by the clock that runs on
+    // in a sleep), and only before the end is said.
+    let pressedAt = startedAt
+    let onWaking = () => {}
+    const sleep = watchSleep({ now, after }, () => onWaking())
+    ended.signal.addEventListener('abort', sleep.close)
+    const askOnWaking = () =>
+      sleep.woke() && now() - pressedAt < FIRST_TIP_FOR_MS
     const follow = (
       held: { requestId: string; endsAt: number },
       accepted: boolean
@@ -1502,6 +1518,7 @@ export function createFlow(deps: Deps) {
         ...choice,
         madeAt: { steady: performance.now(), wall: Date.now() },
       }
+      pressedAt = Math.min(startedAt, firstRequest.madeAt.wall)
       // The bar knows its own tip by it before the ask leaves: the server
       // may list the tip before it answers.
       askedAs = { id: tipId(), requestId: firstRequest.requestId }
@@ -1520,6 +1537,8 @@ export function createFlow(deps: Deps) {
        * at once. */
       let beside = false
       let besides = 0
+      /** The ask that is out is a waking's. */
+      let wakingAsk = false
       const askGift = (): Promise<GiftResult> => {
         if (decided) return Promise.resolve(decided)
         /** The request left, and the server has not answered it. */
@@ -1569,8 +1588,8 @@ export function createFlow(deps: Deps) {
         // then a moment longer: its gift may be landing, with the tip
         // prepared in the answer. Then it counts as no answer, and the wait
         // ends with Try again. The server answers that same grant whenever
-        // it is asked again.
-        const left = Math.max(0, startedAt + GRANT_ASK_LIMIT_MS - now())
+        // it is asked again. (The half minute of a waking is that moment.)
+        const left = Math.max(0, until - now())
         const over = new AbortController()
         return Promise.race([
           asked,
@@ -1578,7 +1597,7 @@ export function createFlow(deps: Deps) {
           new Promise<GiftResult>((resolve) => {
             const none = () => resolve({ ok: 'pending' })
             let stop = after(left + 1, () => {
-              if (!withServer) return none()
+              if (!withServer || until > limit) return none()
               answered = none
               stop = after(GRANT_LAST_ANSWER_MS, none)
             })
@@ -1592,16 +1611,26 @@ export function createFlow(deps: Deps) {
               stopBeside = after(GIFT_ANSWER_MS * 2 ** besides, () => {
                 // Not sent yet, or answered that it must wait: no answer
                 // is missing. Past the limit the press has its end.
-                if (!withServer || now() - startedAt > GRANT_ASK_LIMIT_MS)
-                  return
+                if (!withServer || now() > limit) return
                 besides += 1
                 beside = true
                 none()
               })
             })
+            onWaking = () => {
+              // Not sent yet: it leaves by itself once there is a connection.
+              // The ask of the last waking has its time first, so no two of
+              // them are out at once.
+              const waits = wakingAsk && now() - askedAt < GRANT_LAST_ANSWER_MS
+              if (!withServer || waits || !askOnWaking()) return
+              besides += 1
+              beside = true
+              none()
+            }
             over.signal.addEventListener('abort', () => {
               stop()
               stopBeside()
+              onWaking = () => {}
             })
           }),
         ]).finally(() => over.abort())
@@ -1651,8 +1680,19 @@ export function createFlow(deps: Deps) {
       // Each ask marks what the watch sees as it leaves: a change after
       // that, even during the ask, brings the next ask forward.
       let askedAt = now()
-      watch?.mark()
-      let gift = await askGift()
+      const ask = () => {
+        const waking = askOnWaking()
+        sleep.done()
+        askedAt = now()
+        if (waking) {
+          const more = askedAt + GRANT_LAST_ANSWER_MS
+          until = Math.max(until, Math.min(more, pressedAt + FIRST_TIP_FOR_MS))
+        }
+        wakingAsk = waking || askedAt > limit
+        watch?.mark()
+        return askGift()
+      }
+      let gift = await ask()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
       let unanswered = false
@@ -1661,15 +1701,17 @@ export function createFlow(deps: Deps) {
         // Asked long enough: the bar never sent this tip, so "not sent" is
         // true; Try again asks once more for the same grant, with the same
         // key (the services' deviceKey reuses the key it was sent with).
-        if (now() - startedAt > GRANT_ASK_LIMIT_MS) {
+        const again = askOnWaking()
+        if (now() > until && !again) {
           unanswered = true
           break
         }
-        const wait = beside
-          ? 0
-          : now() - startedAt < FLOW_LIMIT_MS
-            ? PENDING_RETRY_MS
-            : PENDING_SLOW_RETRY_MS
+        const wait =
+          beside || again
+            ? 0
+            : now() - startedAt < FLOW_LIMIT_MS || until > limit
+              ? PENDING_RETRY_MS
+              : PENDING_SLOW_RETRY_MS
         beside = false
         // Asked again at the next tick, or as soon as the reader's money
         // state changes on the server (the grant may answer then), but not
@@ -1690,6 +1732,9 @@ export function createFlow(deps: Deps) {
           runEnded = go
           if (wait === 0) return go()
           stopTick = after(wait, go)
+          onWaking = () => {
+            if (askOnWaking()) go()
+          }
           void definite.then(go)
           void watch?.changed(done.signal).then(() => {
             const left = askedAt + CHANGE_FLOOR_MS - now()
@@ -1701,10 +1746,9 @@ export function createFlow(deps: Deps) {
         // Another reader signed in meanwhile (another tab): this run's
         // grant is never asked under their session.
         if (readerGone()) return
-        askedAt = now()
-        watch?.mark()
-        gift = await askGift()
+        gift = await ask()
       }
+      sleep.close()
       if (id !== runId) return
       const held = await holding
       if (id !== runId) return
