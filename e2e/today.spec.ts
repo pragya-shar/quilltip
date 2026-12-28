@@ -2160,6 +2160,187 @@ test.describe('the way to the volunteer form', () => {
   })
 })
 
+test.describe('the way to the Quilltip Library', () => {
+  const library = (page: Page) =>
+    page.getByRole('link', {
+      name: 'Read more from the Quilltip Library',
+      exact: true,
+    })
+  const ARTICLE = '/fixture-writer/the-lamp-on-orchard-street'
+  const END = 'You are up to date.'
+  const MORE_COMES = 'New writing arrives through the day.'
+  const endLine = (page: Page) => page.locator('.qt-today__end > p')
+  /** Where the links the keyboard stops at lead, from the opening's Read
+   * more to the last one of the page itself. */
+  const stops = async (page: Page) => {
+    // WebKit on a Mac takes Option with Tab to stop at a link.
+    const webkit = page.context().browser()!.browserType().name() === 'webkit'
+    const key = webkit && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+    await page.locator('.qt-today__opening .qt-button').focus()
+    const leadsTo: (string | null)[] = []
+    for (let at = 0; at < 20; at++) {
+      const now = await page.evaluate(() => ({
+        onPage: !!document.activeElement!.closest('.qt-today'),
+        href: document.activeElement!.getAttribute('href'),
+      }))
+      if (!now.onPage) break
+      leadsTo.push(now.href)
+      await page.keyboard.press(key)
+    }
+    return leadsTo
+  }
+  /** Where the row, the opening and the end line are drawn, top to bottom. */
+  const drawn = (page: Page) =>
+    page.evaluate(() =>
+      ['.qt-today__opening', '.qt-today__library', '.qt-today__end']
+        .map((part) => ({
+          part,
+          box: document.querySelector(part)!.getBoundingClientRect(),
+        }))
+        .sort((a, b) => a.box.top - b.box.top)
+        .map(({ part, box }, at, all) => ({
+          part,
+          covers: at > 0 && box.top < all[at - 1]!.box.bottom - 0.5,
+        }))
+    )
+  const inThisOrder = (...parts: string[]) =>
+    parts.map((part) => ({ part: `.qt-today__${part}`, covers: false }))
+
+  test('with one article it is on the first screen, right under the opening', async ({
+    page,
+  }) => {
+    // As much as a browser on a phone of this size shows of the page.
+    await page.setViewportSize({ width: 390, height: 664 })
+    await watchShifts(page)
+    await page.goto('/?data=one&library=open')
+    await hydrated(page)
+    await expect(library(page)).toHaveAttribute('href', '/library')
+    await expect(library(page)).toHaveCount(1)
+    // Drawn, and the topmost thing at its middle: the bar does not cover it.
+    expect(
+      await library(page).evaluate((link) => {
+        const { left, top, width, height } = link.getBoundingClientRect()
+        return link.contains(
+          document.elementFromPoint(left + width / 2, top + height / 2)
+        )
+      })
+    ).toBe(true)
+    await expect(endLine(page)).toHaveText(END)
+    await expect(page.getByText(MORE_COMES)).toHaveCount(0)
+    expect(await drawn(page)).toEqual(inThisOrder('opening', 'library', 'end'))
+    expect(await shift(page)).toBe(0)
+  })
+
+  test('after a list of articles it stands under the end line', async ({
+    page,
+  }) => {
+    await page.goto('/?library=open')
+    await hydrated(page)
+    await expect(library(page)).toHaveCount(1)
+    await expect(endLine(page)).toHaveText(`${END} ${MORE_COMES}`)
+    expect(await drawn(page)).toEqual(inThisOrder('opening', 'end', 'library'))
+  })
+
+  for (const said of ['closed', 'unsaid'])
+    test(`with one article and the Library ${said}, the page speaks of none`, async ({
+      page,
+    }) => {
+      await page.goto(`/?data=one&library=${said}`)
+      await hydrated(page)
+      await expect(page.getByText('Quilltip Library')).toHaveCount(0)
+      await expect(endLine(page)).toHaveText(`${END} ${MORE_COMES}`)
+      expect(await stops(page)).toEqual([ARTICLE, '/contact#volunteer'])
+    })
+
+  test('the keyboard takes it right after the article, with the usual ring', async ({
+    page,
+  }) => {
+    await page.goto('/?data=one&library=open')
+    await hydrated(page)
+    expect(await stops(page)).toEqual([
+      ARTICLE,
+      '/library',
+      '/contact#volunteer',
+    ])
+    await page.locator('.qt-today__opening .qt-button').focus()
+    const webkit = page.context().browser()!.browserType().name() === 'webkit'
+    await page.keyboard.press(
+      webkit && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+    )
+    await expect(library(page)).toBeFocused()
+    const ring = await library(page).evaluate((link) => {
+      const { outlineStyle, outlineWidth } = getComputedStyle(link)
+      return { outlineStyle, wide: parseFloat(outlineWidth) >= 2 }
+    })
+    expect(ring).toEqual({ outlineStyle: 'solid', wide: true })
+  })
+
+  // With room for a second column, the page is a grid: it is drawn in the
+  // order it is read there too.
+  for (const width of [1024, 1440])
+    test(`at ${width} it is drawn where it is read`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/?data=one&library=open')
+      await hydrated(page)
+      expect(await drawn(page)).toEqual(
+        inThisOrder('opening', 'library', 'end')
+      )
+      await page.goto('/?library=open')
+      await hydrated(page)
+      expect(await drawn(page)).toEqual(
+        inThisOrder('opening', 'end', 'library')
+      )
+    })
+
+  for (const [width, height] of [
+    [320, 640],
+    [390, 844],
+  ] as const)
+    for (const scale of [100, 200])
+      for (const [font, wide] of FONTS)
+        test(`at ${width} x ${height}, ${scale}% text, in ${font}: all its words, and a full target`, async ({
+          page,
+        }) => {
+          await page.setViewportSize({ width, height })
+          for (const data of ['one', 'ready']) {
+            await page.goto(`/?data=${data}&library=open`)
+            await hydrated(page)
+            await page.evaluate((scale) => {
+              document.documentElement.style.fontSize = `${scale}%`
+            }, scale)
+            if (wide) await setInAWideFont(page)
+            await library(page).scrollIntoViewIfNeeded()
+            const row = page.locator('.qt-today__library')
+            expect(await unreadableWords(row), data).toEqual([])
+            expect(await pastTheEdge(page), data).toEqual([])
+            expect(
+              (await library(page).boundingBox())!.height,
+              data
+            ).toBeGreaterThanOrEqual(44)
+            expect(await drawn(page), data).toEqual(
+              data === 'one'
+                ? inThisOrder('opening', 'library', 'end')
+                : inThisOrder('opening', 'end', 'library')
+            )
+          }
+        })
+
+  test('a page that could not be read speaks of none', async ({ page }) => {
+    await page.goto('/?data=unreachable&library=open')
+    await expect(page.getByText(TESTNET)).toBeVisible()
+    await expect(page.getByText('Quilltip Library')).toHaveCount(0)
+  })
+
+  test.describe('with no script', () => {
+    test.use({ javaScriptEnabled: false })
+    test('is there as a plain link', async ({ page }) => {
+      await page.goto('/?data=one&library=open')
+      await expect(library(page)).toBeVisible()
+      await expect(library(page)).toHaveAttribute('href', '/library')
+    })
+  })
+})
+
 test('an empty catalogue says so and offers the one way to fill it', async ({
   page,
 }) => {
