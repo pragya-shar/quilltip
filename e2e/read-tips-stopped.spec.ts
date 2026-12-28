@@ -7,11 +7,12 @@ import { unreadableWords } from './helpers/wideFont'
 // The article's bar while the account's tips are stopped (a passkey of it is
 // being removed, or one changed outside Quilltip): a line in the tip button's
 // place, the balance as money that is there, and a way to it on every phone,
-// where the reason is. Each case sets its own screen. The sentences at large
+// where the reason is. "Tip from wallet" stands under it and still works, so
+// the sentence is about the balance alone. Each case sets its own screen. The sentences at large
 // text, in both fonts, are with the bar's others (read-bar-notes.spec.ts).
 
 const VIDEO_HOST = /^https:\/\/www\.youtube-nocookie\.com\//
-const STOPPED = 'Tipping is stopped. See your balance.'
+const STOPPED = 'Tips from your balance are on hold. See your balance.'
 const UNSENT = `Nothing was sent. ${STOPPED}`
 
 let runs = 0
@@ -79,6 +80,9 @@ for (const [who, query, figure] of [
         await expect(line(page)).toHaveText(STOPPED)
         await expect(tipButton(page)).toHaveCount(0)
         await expect(slot(page).locator('.qt-button')).toHaveCount(0)
+        await expect(
+          dock(page).getByRole('button', { name: 'Tip Tomás $1 from wallet' })
+        ).toBeEnabled()
         const bar = await dock(page).evaluate((el: HTMLElement) => ({
           over: el.offsetHeight - innerHeight / 2,
           under: el.scrollHeight - el.clientHeight,
@@ -128,7 +132,7 @@ test('a tip on its way when the stop comes keeps its words, is sent once, and th
   await stop(page)
   await page.waitForTimeout(300)
   await expect(tipButton(page)).toContainText('Sending')
-  await expect(dock(page)).not.toContainText('Tipping is stopped')
+  await expect(dock(page)).not.toContainText('on hold')
   await page.request.post(`/api/release?run=${run}`)
   // Its receipt first, then the line where the bar comes back.
   await expect(

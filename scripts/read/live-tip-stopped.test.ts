@@ -81,12 +81,21 @@ const mount = (unavailable: string | null) => {
   )
 }
 
-it('says it under the balance’s own first sentence, also after a press', async () => {
+it('says it under the balance’s own first sentence, or of the balance alone where a wallet still tips; also after a press', async () => {
   await mount('passkey-change')
   const words = `${TIPPING_STOPPED}. See your balance.`
-  expect(seen.last?.stop).toEqual({
+  const fromBalance = 'Tips from your balance are on hold. See your balance.'
+  const { stop } = seen.last!
+  expect({
+    before: stop?.(false, false),
+    atPress: stop?.(false, true),
+    wallet: stop?.(true, false),
+    walletAtPress: stop?.(true, true),
+  }).toEqual({
     before: words,
     atPress: `Nothing was sent. ${words}`,
+    wallet: fromBalance,
+    walletAtPress: `Nothing was sent. ${fromBalance}`,
   })
   expect(seen.last?.words?.['passkey-change']).toBe(words)
 })

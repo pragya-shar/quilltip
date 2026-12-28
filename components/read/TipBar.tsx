@@ -1244,11 +1244,10 @@ export function TipBar({
   // A press the stop met, refused or still waiting, sent nothing: said so.
   const stopWords =
     stopLine &&
-    live?.stop?.[
+    live?.stop?.(
+      walletTip,
       early.missed || early.pending || state.phase === 'failed'
-        ? 'atPress'
-        : 'before'
-    ]
+    )
   let held: React.ReactNode
   /** The tip button itself stands in the slot, and tipping is on. */
   let tipDrawn = false

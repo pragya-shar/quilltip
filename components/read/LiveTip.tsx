@@ -104,8 +104,9 @@ export type LiveTipValue = {
    */
   pause?: { before: string; atPress: string; figure: string }
   /** The words while the account's tips are stopped (`passkey-change`):
-   * before a press, and after one that sent nothing for it. */
-  stop?: { before: string; atPress: string }
+   * whether "Tip from wallet" stands under them, which works, and whether
+   * a press sent nothing for the stop. */
+  stop?: (wallet: boolean, unsent: boolean) => string
   /**
    * A few words for a reader who cannot tip here from the balance, or whom
    * a limit stops, by reason; any other reason says tipping is not
@@ -179,11 +180,13 @@ const PAUSE = {
 
 // The balance says why, and what there is to do, under the same first
 // sentence (`TippingStopped`).
-const STOPPED = `${TIPPING_STOPPED}. See your balance.`
-const STOP = { before: STOPPED, atPress: `Nothing was sent. ${STOPPED}` }
+const stopWords: NonNullable<LiveTipValue['stop']> = (wallet, unsent) =>
+  `${unsent ? 'Nothing was sent. ' : ''}${
+    wallet ? 'Tips from your balance are on hold' : TIPPING_STOPPED
+  }. See your balance.`
 
 const WORDS: LiveTipValue['words'] = {
-  'passkey-change': STOPPED,
+  'passkey-change': stopWords(false, false),
   closing: 'Your balance is closing',
   'settlement-off': 'Tipping is paused',
   cap: 'Above your limit for one tip',
@@ -449,7 +452,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       keyHold: shownHold,
       keyCause,
       pause: PAUSE,
-      stop: STOP,
+      stop: stopWords,
       words: WORDS,
       addMoney,
       earlier: earlierWords,

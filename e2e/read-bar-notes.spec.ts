@@ -435,13 +435,13 @@ const SAID: Said[] = [
   {
     when: 'tips from this account are stopped',
     query: '&stopped=1',
-    says: 'Tipping is stopped. See your balance.',
+    says: 'Tips from your balance are on hold. See your balance.',
   },
   {
     when: 'tips from this account are stopped, with a press refused before it',
     query: '&pay=not-ready',
     reach: refusedThenStopped,
-    says: 'Nothing was sent. Tipping is stopped. See your balance.',
+    says: 'Nothing was sent. Tips from your balance are on hold. See your balance.',
   },
   {
     when: 'tipping is not available',

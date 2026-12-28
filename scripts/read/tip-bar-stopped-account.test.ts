@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
+  process.env.NEXT_PUBLIC_WALLET_TIP = 'on'
 })
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
@@ -81,9 +82,10 @@ const ARTICLE = {
   title: 'The Ledger',
   href: '/tomas/ledger',
   tippable: true,
+  walletTippable: false,
   version: {},
   writer: { name: 'Tomás Reyes', firstName: 'Tomás', username: 'tomas' },
-} as never
+}
 const money = (cents: number) => ({ cents, display: formatMoney(cents) })
 const short = (m: { cents: number; display: string }) => ({
   ...m,
@@ -105,6 +107,8 @@ const LINE = {
 
 const STOPPED = `${TIPPING_STOPPED}. See your balance.`
 const UNSENT = `Nothing was sent. ${STOPPED}`
+/** Where "Tip from wallet" stands under it. */
+const FROM_BALANCE = 'Tips from your balance are on hold.'
 const STOP = 'passkey-change' as const
 
 function controller(over: Partial<TipController> = {}): TipController {
@@ -154,7 +158,12 @@ function live(
     keyCause: null,
     ways: heldWays,
     words: { [STOP]: STOPPED },
-    stop: { before: STOPPED, atPress: UNSENT },
+    stop: (wallet, unsent) =>
+      wallet
+        ? `${unsent ? 'Nothing was sent. ' : ''}${FROM_BALANCE}`
+        : unsent
+          ? UNSENT
+          : STOPPED,
     sent: (m, writer) => sentWords(short(m), writer),
     ...more,
   }
@@ -162,19 +171,23 @@ function live(
 
 let root: Root
 let host: HTMLElement
-type Props = { live: LiveTipValue | null; passage: ChosenLine | null }
+type Props = {
+  live: LiveTipValue | null
+  passage: ChosenLine | null
+  article: typeof ARTICLE
+}
 let props: Props
 function render(over: Partial<Props>) {
   props = { ...props, ...over }
   act(() =>
     root.render(
       createElement(TipBar, {
-        article: ARTICLE,
         firstPaint: FIRST as never,
         keep: noKeep,
         onLockChange: () => {},
         onSent: () => {},
         ...props,
+        article: props.article as never,
       })
     )
   )
@@ -198,7 +211,7 @@ beforeEach(async () => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  props = { live: live(controller()), passage: null }
+  props = { live: live(controller()), passage: null, article: ARTICLE }
   render({})
   // The caption's code, and its draw.
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
@@ -218,6 +231,21 @@ describe('while the account’s tips are stopped', () => {
     expect(said()).toBe(STOPPED)
     // The word for a pause of tipping for everybody is not used.
     expect(host.textContent).not.toMatch(/paused|busy/i)
+  })
+
+  it('where a wallet can still tip the article, it is about the balance alone', () => {
+    const article = { ...ARTICLE, walletTippable: true }
+    render({ article, live: live(controller({ unavailable: STOP })) })
+    expect(line()?.textContent).toBe(FROM_BALANCE)
+    expect(said()).toBe(FROM_BALANCE)
+    const state = {
+      phase: 'failed',
+      code: 'TAB_NOT_READY',
+      amount: money(100),
+    } as const
+    render({ live: live(controller({ state })) })
+    render({ live: live(controller({ state, unavailable: STOP })) })
+    expect(line()?.textContent).toBe(`Nothing was sent. ${FROM_BALANCE}`)
   })
 
   it('so for a chosen line, and with no money that fits a tip', () => {
