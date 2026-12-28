@@ -15,6 +15,8 @@
  *   ?signed-in-with=password                 a session made with an email and
  *               a password: how the account stands is known, its passkeys
  *               are not shown
+ *   ?read-after=<ms>                         each opening of the sheet waits so
+ *               long for its read, as on the live page
  */
 import { useSyncExternalStore } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
@@ -168,6 +170,8 @@ export type PasskeysControl = {
   outside: () => void
   /** The server's own word, as another tab or a later read leaves it. */
   set: (over: Partial<MyPasskeys>) => void
+  /** The session ends elsewhere: its passkeys are not answered any more. */
+  sessionEnds: () => void
   /** The prompts opened, the reads asked for, and the prompts ended by the
    * page. */
   asked: () => string[]
@@ -188,11 +192,13 @@ declare global {
 }
 
 const ANSWER_MS = 60
+const LOADING: PasskeysRead = { status: 'loading' }
 
 export function passkeysFixture(
   state: string | null,
   tell: (summary: PasskeyBackupSummary) => void,
-  withPassword = false
+  withPassword = false,
+  readAfter = 0
 ): PasskeysSource {
   let mine = first(state ?? 'one')
   let read: PasskeysRead = !state
@@ -228,6 +234,23 @@ export function passkeysFixture(
   let stray = added
   let listed = false
   const listeners = new Set<() => void>()
+  /** The read of this opening has come. */
+  let here = !readAfter
+  const subscribe = (listener: () => void) => {
+    listed = true
+    listeners.add(listener)
+    const coming =
+      readAfter &&
+      setTimeout(() => {
+        here = true
+        listener()
+      }, readAfter)
+    return () => {
+      listeners.delete(listener)
+      clearTimeout(coming)
+      here = !readAfter
+    }
+  }
   const put = (over: Partial<MyPasskeys>) => {
     mine = { ...mine, ...over }
     if (!withPassword) read = { status: 'ready', reader: 'user-kim', mine }
@@ -374,6 +397,10 @@ export function passkeysFixture(
       put({ now: closed('outside') })
     },
     set: put,
+    sessionEnds: () => {
+      read = { status: 'unread' }
+      listeners.forEach((l) => l())
+    },
     asked: () => [...asked],
     prepared: () => [...prepared],
     signed: () => [...signed],
@@ -384,14 +411,7 @@ export function passkeysFixture(
 
   return {
     usePasskeys: () =>
-      useSyncExternalStore(
-        (l) => {
-          listed = true
-          listeners.add(l)
-          return () => listeners.delete(l)
-        },
-        () => read
-      ),
+      useSyncExternalStore(subscribe, () => (here ? read : LOADING)),
     ready: async (ask, held) => {
       prepared.push(ask.step)
       const next = forcedReady

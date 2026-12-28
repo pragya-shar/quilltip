@@ -80,7 +80,8 @@ export type Flow = {
   /** The answer to the last press or read here, until the server's own word
    * changes. */
   said: Said | null
-  /** The prompt `said` answers. Null: a read of the account does. */
+  /** The prompt `said` answers. Null: a read of the account does, or nothing
+   * is said. */
   about: PromptStep | null
   /** The passkeys counted when this began; null before the first read. */
   had: number | null
@@ -143,6 +144,8 @@ export const isUnread = (
 ): a is Extract<BackupAnswer, { kind: 'unfinished_removal' }> =>
   a?.kind === 'unfinished_removal' && a.variant === 'chain_unreadable'
 
+/** No answer stands, so none is about a prompt. */
+const UNSAID = { said: null, about: null } as const
 /** Not signed before it was looked at once more. */
 const rested = (held: Prepared | null): Prepared | null =>
   held?.until ? { ...held, until: 0 } : held
@@ -214,7 +217,7 @@ function step(flow: Flow, event: FlowEvent): Flow {
         gave: isOpen(event.passkeys.now) ? flow.gave : null,
         // An earlier answer never outlives the server's newer word, except
         // where the two agree.
-        said: agrees(flow, event.passkeys) ? flow.said : null,
+        ...(agrees(flow, event.passkeys) ? {} : UNSAID),
       }
     }
     case 'go':
@@ -225,7 +228,7 @@ function step(flow: Flow, event: FlowEvent): Flow {
         begun: false,
         sent: false,
         note: null,
-        said: null,
+        ...UNSAID,
         had: event.passkeys.passkeys.length,
         sawOpen: isOpen(event.passkeys.now),
       }
@@ -240,7 +243,7 @@ function step(flow: Flow, event: FlowEvent): Flow {
               begun: false,
               sent: false,
               gave: null,
-              said: null,
+              ...UNSAID,
               // Only an open account has a lost passkey to remove, and only a
               // closed one what was added outside Quilltip.
               sawOpen: event.at === 'added',
@@ -278,7 +281,8 @@ function step(flow: Flow, event: FlowEvent): Flow {
           : {
               ...flow,
               held: result.held,
-              said: result.step ?? flow.said,
+              // What the account says now, not an answer to a prompt.
+              ...(result.step ? { said: result.step, about: null } : {}),
             }
       return {
         ...flow,
@@ -327,7 +331,7 @@ function step(flow: Flow, event: FlowEvent): Flow {
             place: result.made.step,
             made: result.made,
             held: result.held ?? null,
-            said: null,
+            ...UNSAID,
           }
         case 'cancelled':
           return {

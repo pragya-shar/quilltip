@@ -7,7 +7,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { QueryState } from '../../lib/convex/useQueryState'
+import { watchPointer } from '../../hooks/addMoney/useSettlingPresses'
 import type { MyPasskeys } from '../../lib/passkey/backupAnswers'
+import type { PasskeysRead } from '../../components/you/passkeys/source'
 import type { SignOutOutcome } from '../../shell/signOut/session'
 
 const at = vi.hoisted(() => ({
@@ -31,6 +33,9 @@ vi.mock('@/lib/passkey/support', async (whole) => ({
 
 const { LivePasskeys } =
   await import('../../components/you/passkeys/LivePasskeys')
+const { PasskeysBody } =
+  await import('../../components/you/passkeys/PasskeysBody')
+const { passkeysFixture } = await import('../../e2e/fixtures/you/passkeys')
 const { setSignOutFlowLoader } =
   await import('../../shell/signOut/loadSignOutFlow')
 const { UNVERIFIED_SIGN_OUT } = await import('../../shell/signOut/thisDevice')
@@ -54,7 +59,12 @@ const WITH_PASSKEYS = read({
 
 let root: Root
 let host: HTMLDivElement
+/** The page's time. It only goes on, as the last press is remembered. */
+let clock = 0
 beforeEach(() => {
+  clock += 5000 // no press of the case before counts any more
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
   at.mine = read(null)
   at.user = WITH_PASSKEYS
   at.supported = true
@@ -67,18 +77,37 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   setSignOutFlowLoader(() => import('../../shell/signOut/signOutFlow'))
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
 const draw = () => act(() => root.render(createElement(LivePasskeys)))
 const buttons = () =>
   [...host.querySelectorAll('button')].map((b) => b.textContent)
-const press = (name: string) =>
-  act(async () => {
-    ;[...host.querySelectorAll('button')]
+const wait = async (ms: number) => {
+  for (let left = ms; left > 0; left -= 20)
+    await act(async () => {
+      const step = Math.min(left, 20)
+      clock += step
+      await vi.advanceTimersByTimeAsync(step)
+    })
+}
+const press = async (name: string) => {
+  await act(async () =>
+    [...host.querySelectorAll('button')]
       .find((b) => b.textContent === name)!
       .click()
-    await new Promise((r) => setTimeout(r, 20))
+  )
+  await wait(20)
+}
+/** A press as a finger makes it: the hold lets a key's click through. */
+const finger = (on: Element) =>
+  act(async () => {
+    for (const type of ['pointerdown', 'pointerup'])
+      on.dispatchEvent(new PointerEvent(type, { bubbles: true }))
+    on.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+    )
   })
 
 const WITHOUT = 'You are signed in without a passkey.'
@@ -100,6 +129,53 @@ describe('a session made with an email and a password', () => {
     draw()
     expect(host.textContent).toBe(`${WITHOUT} ${NO_PASSKEYS_HERE}`)
   })
+})
+
+describe('the second press of a double press on the row', () => {
+  // The hold knows the presses since the first sheet with one was drawn.
+  beforeEach(() => watchPointer())
+
+  test.each([
+    { read: 60, then: 80, out: false },
+    { read: 60, then: 300, out: false },
+    { read: 200, then: 100, out: false },
+    // The read took long, and the finger comes just as it ends.
+    { read: 1200, then: 30, out: false },
+    { read: 60, then: 1300, out: true },
+    // A later opening has its answer already, and waits for nothing.
+    { read: 0, then: 80, out: false },
+    { read: 0, then: 300, out: false },
+    { read: 0, then: 1300, out: true },
+  ])(
+    'the read takes $read ms and the press comes $then ms later: signed out is $out',
+    async ({ read: takes, then, out }) => {
+      setSignOutFlowLoader(
+        async () =>
+          ({
+            checkSignOut: async () => ({ userId: 'user-kim', sentences: [] }),
+            leaveHere: async (signOut: () => Promise<void>) => {
+              await signOut()
+              return 'unverified'
+            },
+            SignOutDialog: () => null,
+          }) as never
+      )
+      const row = document.body.appendChild(document.createElement('button'))
+      await finger(row)
+      if (takes) {
+        at.mine = { status: 'pending' }
+        draw()
+        await wait(takes)
+      }
+      at.mine = read(null)
+      draw()
+      await wait(then)
+      await finger(host.querySelector('button')!)
+      await wait(50)
+      row.remove()
+      expect(at.signOut).toHaveBeenCalledTimes(out ? 1 : 0)
+    }
+  )
 })
 
 describe('no passkeys to show', () => {
@@ -185,6 +261,244 @@ describe('the way out and back', () => {
     expect(host.textContent).toContain(UNVERIFIED_SIGN_OUT)
     outcome = 'confirmed'
     await press('Sign out')
+    expect(assign).toHaveBeenCalledWith(`${SIGN_IN_PATH}?returnTo=%2Fyou`)
+  })
+})
+
+/** The screens that ask for another sign-in, on an account of the fixture. */
+const SCREENS = {
+  'a session made with a password': { state: 'two', via: [] },
+  'a session that ended before an add': {
+    state: 'one',
+    via: ['Add a backup passkey'],
+  },
+  'one that ended as a backup was added': {
+    state: 'one',
+    via: [
+      'Add a backup passkey',
+      'Create the backup passkey',
+      'Use the new passkey',
+      'Approve the backup passkey',
+    ],
+  },
+} as const
+
+describe.each(Object.entries(SCREENS))('Sign out on %s', (name, at0) => {
+  const withPassword = name === 'a session made with a password'
+  /** What this session is answered now, in place of the fixture's. */
+  let gone: PasskeysRead | null
+  /** Holds what the control asks before it signs out. */
+  let check: { sentences: string[]; wait: Promise<void>; go: () => void }
+  let outcome: SignOutOutcome
+  let ends: () => void
+  let source: ReturnType<typeof passkeysFixture>
+  let assign: ReturnType<typeof vi.spyOn>
+
+  const show = () =>
+    act(() => root.render(createElement(PasskeysBody, { source })))
+  const answer = (read: PasskeysRead | null) => {
+    gone = read
+    show()
+  }
+  const newerWord = () =>
+    act(() => window.__passkeys.set({ now: { kind: 'waiting' } }))
+  /** A newer word with a button that asks for a passkey, and with it the
+   * press on its way to what stood there: held, and one after the hold not. */
+  const newerButton = () =>
+    act(() =>
+      window.__passkeys.set({
+        now: {
+          kind: 'next_step',
+          doneCount: 1,
+          totalToday: 3,
+          remainingTomorrow: 0,
+          nextUsesEndDate: false,
+        },
+      })
+    )
+  const holdsAFinger = async () => {
+    const [name] = buttons()
+    expect(name).not.toBe('Sign out')
+    const asked = window.__passkeys.asked()
+    await finger(host.querySelector('button')!)
+    await wait(300)
+    expect(window.__passkeys.asked()).toEqual(asked)
+    expect(buttons()[0]).toBe(name)
+    await wait(900)
+    await finger(host.querySelector('button')!)
+    await wait(50)
+    expect(window.__passkeys.asked()).not.toEqual(asked)
+  }
+
+  beforeEach(async () => {
+    gone = null
+    outcome = 'confirmed'
+    ends = () => {}
+    let go = () => {}
+    const waits = new Promise<void>((r) => (go = r))
+    check = { sentences: [], wait: waits, go }
+    assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+    setSignOutFlowLoader(
+      async () =>
+        ({
+          checkSignOut: async () => {
+            await check.wait
+            return { userId: 'user-kim', sentences: check.sentences }
+          },
+          leaveHere: async (signOut: () => Promise<void>) => {
+            await signOut()
+            return outcome
+          },
+          SignOutDialog: ({ onStay }: { onStay: () => void }) =>
+            createElement('button', { onClick: onStay }, 'Stay'),
+        }) as never
+    )
+    at.signOut.mockImplementation(async () => ends())
+    const fixture = passkeysFixture(at0.state, () => {}, withPassword)
+    source = {
+      ...fixture,
+      usePasskeys: () => {
+        const read = fixture.usePasskeys()
+        return gone ?? read
+      },
+    }
+    show()
+    for (const button of at0.via) {
+      if (button === at0.via.at(-1) && at0.via.length === 1)
+        window.__passkeys.readyNext({ answer: { kind: 'sign_in_again' } })
+      await press(button)
+      await wait(150)
+    }
+    if (at0.via.length > 1) {
+      window.__passkeys.readyNext({ answer: { kind: 'sign_in_again' } })
+      act(() => window.__passkeys.land())
+      await wait(150)
+    }
+  })
+
+  test('stands alone: there is nothing else to press', () => {
+    expect(buttons()).toEqual(['Sign out'])
+    expect(host.textContent).toMatch(/sign out/i)
+  })
+
+  test('from its press on, no newer word puts another screen there', async () => {
+    const text = host.textContent
+    await press('Sign out')
+    // The sign-out has not begun yet, only what it asks before.
+    expect(at.signOut).not.toHaveBeenCalled()
+    newerWord()
+    expect(host.textContent).toBe(text)
+    expect(buttons()).toEqual(['Sign out'])
+    ends = () => answer({ status: 'loading' })
+    check.go()
+    await wait(20)
+    expect(assign).toHaveBeenCalledWith(`${SIGN_IN_PATH}?returnTo=%2Fyou`)
+    // Until the page goes.
+    answer({ status: 'unread' })
+    answer(null)
+    expect(host.textContent).toBe(text)
+    expect(buttons()).toEqual(['Sign out'])
+  })
+
+  test('where the person stays, the sheet is read again', async () => {
+    check.sentences = ['A saved tip is here.']
+    check.go()
+    await press('Sign out')
+    newerWord()
+    expect(buttons()).toEqual(['Sign out', 'Stay'])
+    await press('Stay')
+    expect(at.signOut).not.toHaveBeenCalled()
+    if (withPassword) expect(buttons()).toEqual(['Sign out'])
+    else expect(host.textContent).toContain('Waiting for Stellar testnet')
+  })
+
+  test('one that did not go through, with the session still here, is read again', async () => {
+    outcome = 'unverified'
+    check.go()
+    await press('Sign out')
+    expect(host.textContent).toContain(UNVERIFIED_SIGN_OUT)
+    expect(buttons()).toEqual(['Sign out'])
+    newerWord()
+    if (withPassword) expect(buttons()).toEqual(['Sign out'])
+    else expect(host.textContent).toContain('Waiting for Stellar testnet')
+  })
+
+  test.skipIf(withPassword)(
+    'what comes with Stay takes no press that was on its way',
+    async () => {
+      check.sentences = ['A saved tip is here.']
+      check.go()
+      await press('Sign out')
+      newerButton()
+      expect(buttons()).toEqual(['Sign out', 'Stay'])
+      await wait(1000) // the hold of the screen itself is over
+      await finger(host.querySelectorAll('button')[1]!)
+      await holdsAFinger()
+    }
+  )
+
+  test.skipIf(withPassword).each([200, 1300])(
+    'nor does what comes %i ms after the press, as the sign-out fails',
+    async (ms) => {
+      outcome = 'unverified'
+      check.go()
+      let fails = () => {}
+      at.signOut.mockImplementation(
+        () => new Promise((done) => (fails = done as () => void))
+      )
+      await wait(1000)
+      await finger(host.querySelector('button')!)
+      newerButton()
+      await wait(ms)
+      expect(buttons()).toEqual(['Sign out'])
+      await act(async () => fails())
+      await holdsAFinger()
+    }
+  )
+
+  test('one that nobody can confirm keeps the control alone, until the session answers', async () => {
+    outcome = 'unverified'
+    ends = () => answer({ status: 'unread' })
+    check.go()
+    await press('Sign out')
+    expect(host.textContent).toContain(UNVERIFIED_SIGN_OUT)
+    expect(host.textContent).not.toContain(UNREAD)
+    expect(buttons()).toEqual(['Sign out'])
+    // The same press tries again.
+    await press('Sign out')
+    expect(at.signOut).toHaveBeenCalledTimes(2)
+    // The session was here after all: what it says now is shown.
+    newerWord()
+    expect(buttons()).toEqual(['Sign out'])
+    answer(null)
+    if (withPassword) expect(buttons()).toEqual(['Sign out'])
+    else expect(host.textContent).toContain('Waiting for Stellar testnet')
+  })
+
+  test('a session that ends before any press leaves the control, and a new opening reads anew', async () => {
+    const text = host.textContent
+    for (const status of ['loading', 'unread'] as const) {
+      answer({ status })
+      expect(host.textContent).toBe(text)
+      expect(buttons()).toEqual(['Sign out'])
+    }
+    act(() => root.unmount())
+    root = createRoot(host)
+    show()
+    expect(host.textContent).toBe(UNREAD)
+  })
+
+  test('a sheet closed during it, and opened again, reads what is so then', async () => {
+    await press('Sign out')
+    act(() => root.unmount())
+    root = createRoot(host)
+    newerWord()
+    show()
+    if (withPassword) expect(host.textContent).toContain(WITHOUT)
+    else expect(host.textContent).toContain('Waiting for Stellar testnet')
+    // What was pressed goes on.
+    check.go()
+    await wait(20)
     expect(assign).toHaveBeenCalledWith(`${SIGN_IN_PATH}?returnTo=%2Fyou`)
   })
 })

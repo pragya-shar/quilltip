@@ -73,6 +73,11 @@ function sheet(start: MyPasskeys) {
   const send = (event: FlowEvent) => {
     flow = flowNext(flow, event)
     flow = flowNext(flow, { type: 'read', passkeys: mine })
+    // No prompt is remembered for an answer that no longer stands.
+    if (!flow.said) expect(flow.about).toBeNull()
+    // Beside the way out of this session there is nothing else to press.
+    const { main, back, rows } = screenOf(mine, flow)
+    if (main && 'sign' in main.does) expect([back, rows]).toEqual([null, []])
   }
   send({ type: 'read', passkeys: mine })
   return {
@@ -1967,7 +1972,9 @@ describe('what a prompt needs is refused', () => {
       heading: 'Backup passkey added',
       lines: [ANSWERS.signIn, ONLY_HERE],
       main: { does: { sign: 'out' } },
-      back: { label: 'Later' },
+      // Nothing else stands beside it, as on every screen that has it.
+      back: null,
+      rows: [],
     })
   })
 
@@ -2018,5 +2025,30 @@ describe('what a prompt needs is refused', () => {
       expect(s.screen.lines.at(-1)).toBe(when)
       expect(s.screen.main).toMatchObject({ label: 'Check again', busy: false })
     }
+  })
+
+  test('and says it to nobody who has only to wait, or was told already', () => {
+    const cost = { ...closed(), costReason: true } as BackupAnswer
+    for (const [now, times] of [
+      [closed('removal', 'wait'), 0],
+      [cost, 1],
+    ] as const) {
+      const s = sheet({ ...one, now })
+      s.look('open')
+      s.looked({ kind: 'retry_later', context: 'lost', lostStillWorks: false })
+      expect(s.screen.heading).toBe('Tipping is on hold')
+      expect(s.text.match(/Try again/g) ?? []).toHaveLength(times)
+    }
+  })
+
+  test('each refusal is a screen of its own, so a press on its way to the last one is held', () => {
+    const first = justAdded()
+    const keys = new Set([first.screen.key])
+    for (const kind of ['retry_later', 'sign_in_again'] as const) {
+      const s = justAdded()
+      s.refused(kind === 'sign_in_again' ? { kind } : { kind, ...later })
+      keys.add(s.screen.key)
+    }
+    expect(keys.size).toBe(3)
   })
 })

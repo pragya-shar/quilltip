@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SignOutWarning } from '@/shell/signOut'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
+import type { SignOutOutcome } from '@/shell/signOut/session'
 import * as device from '@/shell/signOut/thisDevice'
 import { SAVED_TIP_NOTE } from '@/shell/signOut/savedTipNote'
 import { SignOutViewerContext } from '@/shell/signOut/viewer'
@@ -323,4 +324,142 @@ describe('SignOutControl', () => {
       }
     }
   )
+
+  describe('tells whether a sign-out is under way', () => {
+    const press = (name: string) =>
+      act(async () => {
+        ;[...document.querySelectorAll('button')]
+          .find((b) => b.textContent === name)!
+          .click()
+        await vi.dynamicImportSettled()
+        await new Promise((done) => setTimeout(done, 20))
+      })
+    let told: boolean[]
+    let outcome: SignOutOutcome | 'reject'
+    let asks: boolean
+    let assign: ReturnType<typeof vi.spyOn>
+    let replace: ReturnType<typeof vi.spyOn>
+    beforeEach(async () => {
+      told = []
+      outcome = 'confirmed'
+      asks = false
+      assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+      replace = vi
+        .spyOn(window.location, 'replace')
+        .mockImplementation(() => {})
+      const flow = await import('@/shell/signOut/signOutFlow')
+      setSignOutFlowLoader(async () => ({
+        ...flow,
+        checkSignOut: async () => ({
+          userId: 'writer-1',
+          sentences: asks ? ['2 drafts are only on this device.'] : [],
+        }),
+        leaveHere: async () => {
+          if (outcome === 'reject') throw new Error('erase failed')
+          return outcome
+        },
+      }))
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+    })
+    const draw = (more: Partial<Parameters<typeof SignOutControl>[0]> = {}) =>
+      act(() =>
+        root.render(
+          createElement(SignOutControl, {
+            signOut: async () => {},
+            onUnderWay: (underWay) => void told.push(underWay),
+            ...more,
+          })
+        )
+      )
+
+    it('from the press, through the question, until the person stays', async () => {
+      asks = true
+      draw()
+      expect(told).toEqual([false])
+      await press('Sign out')
+      expect(told).toEqual([false, true])
+      await press('Stay')
+      expect(told).toEqual([false, true, false])
+    })
+
+    it.each(['unverified', 'reject'] as const)(
+      'until it could not be confirmed (%s), and again for the next try',
+      async (end) => {
+        outcome = end
+        draw()
+        await press('Sign out')
+        expect(told).toEqual([false, true, false])
+        outcome = 'confirmed'
+        await press('Sign out')
+        expect(told).toEqual([false, true, false, true])
+      }
+    )
+
+    it('until its code did not load, and for good once this device is signed out', async () => {
+      setSignOutFlowLoader(() => Promise.reject(new Error('chunk failed')))
+      const fallback = vi
+        .spyOn(device, 'endOnThisDevice')
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+      draw()
+      await press('Sign out')
+      expect(told).toEqual([false, true, false])
+      await press('Sign out on this device')
+      expect(told).toEqual([false, true, false, true, false])
+      await press('Sign out on this device')
+      expect(fallback).toHaveBeenCalledTimes(2)
+      expect(told).toEqual([false, true, false, true, false, true])
+    })
+
+    it('for good once signed out, for the page goes', async () => {
+      draw()
+      await press('Sign out')
+      expect(assign).toHaveBeenCalledTimes(1)
+      expect(told).toEqual([false, true])
+      act(() => root.unmount())
+      root = createRoot(host)
+      told = []
+      outcome = 'this-device'
+      draw()
+      await press('Sign out')
+      expect(replace).toHaveBeenCalledWith('/signin')
+      expect(told).toEqual([false, true])
+    })
+
+    it('with nobody to tell, the control does and shows the same', async () => {
+      const run = async (onUnderWay?: (underWay: boolean) => void) => {
+        const seen: string[] = []
+        const look = () =>
+          seen.push(document.body.innerHTML.replace(/_r_\w+_/g, 'id'))
+        const onUnverified = vi.fn()
+        draw({ onUnderWay, onUnverified })
+        look()
+        asks = true
+        await press('Sign out')
+        look()
+        await press('Stay')
+        await act(() => new Promise((done) => setTimeout(done, 250)))
+        look()
+        asks = false
+        outcome = 'unverified'
+        await press('Sign out')
+        look()
+        outcome = 'confirmed'
+        await press('Sign out')
+        look()
+        act(() => root.unmount())
+        root = createRoot(host)
+        const calls = [onUnverified, assign].map((f) => f.mock.calls.length)
+        assign.mockClear()
+        return { seen, calls }
+      }
+      const alone = await run()
+      expect(alone.calls).toEqual([1, 1])
+      expect(new Set(alone.seen).size).toBeGreaterThan(2)
+      expect(await run(() => {})).toEqual(alone)
+    })
+  })
 })

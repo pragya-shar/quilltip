@@ -22,6 +22,10 @@ type SignOutControlProps = {
   /** The packages' warnings by default (shell/signOut/<package>.ts). */
   warnings?: readonly SignOutWarning[]
   limitMs?: number
+  /** Whether a sign-out runs or asks here, from its press on. False again only
+   * where the session can go on: the person stays, the sign-out did not load,
+   * or it could not be confirmed. */
+  onUnderWay?: (underWay: boolean) => void
   /** The profile can disappear while the SDK is still erasing storage. */
   onUnverified?: () => void
   initiallyUnverified?: boolean
@@ -51,6 +55,7 @@ export function SignOutControl({
   demo,
   warnings,
   limitMs,
+  onUnderWay,
   onUnverified,
   initiallyUnverified = false,
   variant = 'secondary',
@@ -65,6 +70,8 @@ export function SignOutControl({
   const [checking, setChecking] = useState(false)
   const [said, setSaid] = useState<string[] | null>(null)
   const [leaving, setLeaving] = useState(false)
+  // Signed out: the page goes next, and nothing here is for this session.
+  const [left, setLeft] = useState(false)
   const [unverified, setUnverified] = useState(initiallyUnverified)
   const [unloaded, setUnloaded] = useState(false)
 
@@ -73,7 +80,15 @@ export function SignOutControl({
     return warmSignOutFlowWhenIdle()
   }, [])
 
+  const underWay = checking || leaving || said !== null || left
+  const tell = useRef(onUnderWay)
+  useEffect(() => {
+    tell.current = onUnderWay
+  })
+  useEffect(() => tell.current?.(underWay), [underWay])
+
   const failed = () => {
+    setLeft(false)
     setUnverified(true)
     onUnverified?.()
   }
@@ -92,13 +107,18 @@ export function SignOutControl({
         // Ended here only (noted by the sign-out): said on the sign-in
         // page, reached with a full page load so no copy of the token
         // stays in memory.
+        setLeft(true)
         window.location.replace('/signin')
         return
       }
       // The account's end is the page's end: a full load, so nothing of
       // the session stays in this page's memory or connection.
-      if (demo) demo()
-      else window.location.assign(signedOutTo)
+      if (demo) {
+        demo()
+        return
+      }
+      setLeft(true)
+      window.location.assign(signedOutTo)
     } catch {
       failed()
     } finally {
@@ -184,7 +204,8 @@ export function SignOutControl({
               setLeaving(true)
               void endOnThisDevice(signOut)
                 .then((ended) => {
-                  if (!ended) failed()
+                  if (ended) setLeft(true)
+                  else failed()
                 }, failed)
                 .finally(() => setLeaving(false))
             }}

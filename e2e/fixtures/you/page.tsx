@@ -92,7 +92,8 @@ const passkeys = passkeysFixture(
       s.user.passkeyAccount = true
       s.user.passkeyBackup = summary
     }),
-  params.get('signed-in-with') === 'password'
+  params.get('signed-in-with') === 'password',
+  Number(params.get('read-after'))
 )
 window.__you = {
   state: () => backend.current(),

@@ -36,7 +36,8 @@ export type Does =
   | { look: Look }
   /** Opens the prompt for `held`, which answers this very ask, or none. */
   | { press: Ask; held: Prepared | null }
-  /** Out, and in again with a passkey: the sheet draws the control for it. */
+  /** Out, and in again with a passkey: the sheet draws the control for it, and
+   * no screen with it has anything else to press. */
   | { sign: 'out' }
   | { write: 'feedback' }
 
@@ -185,6 +186,13 @@ export function screenOf(p: MyPasskeys, flow: Flow, supported = true): Screen {
         [HOME.two, ONLY_HERE],
         { back }
       )
+    const main = !refused
+      ? testNow
+      : refused.kind === 'sign_in_again'
+        ? signIn.main
+        : whenAgain(refused)
+          ? null
+          : act('Try again', { go: 'test' })
     return screen(
       refused ? `added-${refused.kind}` : 'added',
       'Backup passkey added',
@@ -197,14 +205,9 @@ export function screenOf(p: MyPasskeys, flow: Flow, supported = true): Screen {
         ONLY_HERE,
       ],
       {
-        main: !refused
-          ? testNow
-          : refused.kind === 'sign_in_again'
-            ? signIn.main
-            : whenAgain(refused)
-              ? null
-              : act('Try again', { go: 'test' }),
-        back: { ...back, label: 'Later' },
+        main,
+        // Nothing stands beside the way out of this session.
+        back: main && 'sign' in main.does ? null : { ...back, label: 'Later' },
       }
     )
   }

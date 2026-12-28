@@ -447,6 +447,58 @@ test('someone who signed in with a password is told how to get to an open remova
   await leavesForYou(page)
 })
 
+for (const [width, height, how] of [
+  [375, 553, 'finger'],
+  [1440, 900, 'mouse'],
+] as const)
+  test(`a double press with a ${how} on the row at ${width} by ${height} signs nobody out`, async ({
+    page,
+  }) => {
+    const state = 'two' + WITH_PASSWORD + '&read-after=60'
+    await page.setViewportSize({ width, height })
+    await openSheet(page, state)
+    await expect(button(page, 'Sign out')).toBeVisible()
+    await page.waitForTimeout(400) // it has slid in
+    const out = (await button(page, 'Sign out').boundingBox())!
+    const end = Math.min(out.y + out.height, height)
+    const x = out.x + 24
+    for (const gap of [200, 300]) {
+      await open(page, state)
+      // The page stands so that the row is, as far as it goes, where the
+      // button will be.
+      await row(page).evaluate(
+        (element, middle) => {
+          const { top, height } = element.getBoundingClientRect()
+          scrollBy({ top: top + height / 2 - middle, behavior: 'instant' })
+        },
+        (out.y + end) / 2
+      )
+      await page.waitForTimeout(100)
+      const on = (await row(page).boundingBox())!
+      const from = Math.max(on.y, out.y)
+      const to = Math.min(on.y + on.height, end)
+      expect(to - from).toBeGreaterThan(8)
+      const y = (from + to) / 2
+      const press = () =>
+        how === 'mouse' ? page.mouse.click(x, y) : page.touchscreen.tap(x, y)
+      await press()
+      await page.waitForTimeout(gap)
+      const under = await page.evaluate(
+        ([x, y]) =>
+          document.elementFromPoint(x!, y!)?.closest('button')?.innerText,
+        [x, y]
+      )
+      expect(under).toBe('Sign out')
+      await press()
+      await page.waitForTimeout(300)
+      expect(new URL(page.url()).pathname).toBe('/you')
+      expect(await asked(page)).toEqual([])
+      await expect(button(page, 'Sign out')).toBeVisible()
+    }
+    await tapAfterWait(page, 'Sign out')
+    await leavesForYou(page)
+  })
+
 test('signing out from there asks first about a saved tip, and Stay leaves the sheet', async ({
   page,
 }) => {
@@ -534,6 +586,74 @@ test('a backup that cannot be tested yet is said to be added, and nothing waits'
   await settled(page)
   await tapAfterWait(page, 'Use the backup passkey')
   await expect(note(page)).toHaveText('Your backup passkey opens this account.')
+})
+
+test('the way out of a session stands alone, and nothing takes its place once it is pressed', async ({
+  page,
+}) => {
+  await addUpToTheWait(page)
+  await page.evaluate(() => {
+    window.__you.saveTip('1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed')
+    window.__passkeys.readyNext({ answer: { kind: 'sign_in_again' } })
+  })
+  await land(page)
+  const added = heading(page, 'Backup passkey added')
+  await expect(added).toBeVisible()
+  await expect(sheet(page)).toContainText('Sign out, then sign in')
+  const presses = sheet(page).locator('.qt-passkeys > .qt-button')
+  await expect(presses).toHaveText(['Sign out'])
+
+  await tapAfterWait(page, 'Sign out')
+  const question = page.getByRole('alertdialog', { name: 'Sign out?' })
+  await expect(question).toBeVisible()
+  // The account changes meanwhile. That is shown once the person stays.
+  await page.evaluate(() => window.__passkeys.set({ now: { kind: 'waiting' } }))
+  await page.waitForTimeout(100)
+  await expect(added).toBeVisible()
+  await expect(presses).toHaveText(['Sign out'])
+  await question.getByRole('button', { name: 'Stay' }).tap()
+  await expect(question).toHaveCount(0)
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await expect(added).toHaveCount(0)
+})
+
+test('a session that ends elsewhere leaves the way out of it, and a new opening reads anew', async ({
+  page,
+}) => {
+  const ends = () => page.evaluate(() => window.__passkeys.sessionEnds())
+  const unread = 'Your passkeys could not be read.'
+  await openSheet(page, 'two' + WITH_PASSWORD)
+  await ends()
+  await page.waitForTimeout(100)
+  await expect(sheet(page)).toContainText('You are signed in without a passkey')
+  await expect(sheet(page)).not.toContainText(unread)
+  await tap(page, 'Close')
+  await expect(sheet(page)).toHaveCount(0)
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await row(page).tap()
+  await expect(sheet(page)).toContainText(unread)
+
+  await openSheet(page, 'two' + WITH_PASSWORD)
+  await ends()
+  await tap(page, 'Sign out')
+  await leavesForYou(page)
+})
+
+test('a sheet that is closed in the moment of its sign-out lets it go on', async ({
+  page,
+}) => {
+  await openSheet(page, 'two' + WITH_PASSWORD)
+  await expect(button(page, 'Sign out')).toBeVisible()
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await sheet(page).evaluate((dialog) => {
+    const press = (name: string) =>
+      [...dialog.querySelectorAll('button')]
+        .find((b) => (b.ariaLabel ?? b.textContent) === name)!
+        .click()
+    press('Sign out')
+    press('Close')
+  })
+  await leavesForYou(page)
 })
 
 test('where no later time is named, the test is asked for again at once', async ({
