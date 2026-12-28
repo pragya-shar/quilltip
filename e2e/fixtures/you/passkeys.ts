@@ -12,8 +12,12 @@
  *             | outside | outside-wait | cannot
  *             | added | added-two (a passkey added outside Quilltip, beside
  *               one or two of the person's own)
+ *   ?signed-in-with=password                 a session made with an email and
+ *               a password: how the account stands is known, its passkeys
+ *               are not shown
  */
 import { useSyncExternalStore } from 'react'
+import { useAuthActions } from '@convex-dev/auth/react'
 import {
   isPlan,
   isUnread,
@@ -187,12 +191,15 @@ const ANSWER_MS = 60
 
 export function passkeysFixture(
   state: string | null,
-  tell: (summary: PasskeyBackupSummary) => void
+  tell: (summary: PasskeyBackupSummary) => void,
+  withPassword = false
 ): PasskeysSource {
   let mine = first(state ?? 'one')
-  let read: PasskeysRead = state
-    ? { status: 'ready', reader: 'user-kim', mine }
-    : { status: 'unread' }
+  let read: PasskeysRead = !state
+    ? { status: 'unread' }
+    : withPassword
+      ? { status: 'no-passkey-used' }
+      : { status: 'ready', reader: 'user-kim', mine }
   let detail = DETAIL[state ?? ''] ?? null
   let steps = state === 'step' ? 3 : 1
   /** The steps of the removal that was prepared last. */
@@ -223,7 +230,7 @@ export function passkeysFixture(
   const listeners = new Set<() => void>()
   const put = (over: Partial<MyPasskeys>) => {
     mine = { ...mine, ...over }
-    read = { status: 'ready', reader: 'user-kim', mine }
+    if (!withPassword) read = { status: 'ready', reader: 'user-kim', mine }
     listeners.forEach((l) => l())
     tell(summaryOf(mine, changing))
   }
@@ -444,6 +451,12 @@ export function passkeysFixture(
     letGo: (it) => {
       if ('opId' in it && it.opId === standing) standing = null
     },
-    signIn: () => void asked.push('sign in'),
+    useSignOut: () => {
+      const { signOut } = useAuthActions()
+      return async () => {
+        asked.push('sign out')
+        await signOut()
+      }
+    },
   }
 }

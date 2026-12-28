@@ -36,7 +36,8 @@ export type Does =
   | { look: Look }
   /** Opens the prompt for `held`, which answers this very ask, or none. */
   | { press: Ask; held: Prepared | null }
-  | { sign: 'in' }
+  /** Out, and in again with a passkey: the sheet draws the control for it. */
+  | { sign: 'out' }
   | { write: 'feedback' }
 
 export type Act = { label: string; does: Does; busy: boolean }
@@ -124,7 +125,9 @@ const untestable = (a: Said) =>
 export const wantedBy = ({ main }: Screen): Ask | null =>
   main && 'press' in main.does ? main.does.press : null
 
-export function screenOf(p: MyPasskeys, flow: Flow): Screen {
+/** `supported`: this browser has passkeys, so that signing in with one can be
+ * asked for. */
+export function screenOf(p: MyPasskeys, flow: Flow, supported = true): Screen {
   const act = (label: string, does: Exclude<Does, { press: Ask }>): Act => ({
     label,
     does,
@@ -158,10 +161,9 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     back: null,
     ...more,
   })
-  const signIn = {
-    line: ANSWERS.signIn,
-    main: act('Sign in', { sign: 'in' }),
-  }
+  const signIn = supported
+    ? { line: ANSWERS.signIn, main: act('Sign out', { sign: 'out' }) }
+    : { line: HOME.cannotUse, main: null }
   const testNow = prompt('Use the backup passkey', { step: 'test' })
 
   // An answer can arrive before the list that shows it: a test that passed is

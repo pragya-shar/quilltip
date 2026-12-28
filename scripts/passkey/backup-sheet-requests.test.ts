@@ -116,7 +116,7 @@ async function open(w: World, way = wayOf()) {
   const source = {
     ...s.live,
     usePasskeys: () => ({ status: 'loading' }),
-    signIn: () => {},
+    useSignOut: () => async () => {},
   } as unknown as PasskeysSource
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
@@ -126,7 +126,9 @@ async function open(w: World, way = wayOf()) {
     const mine = (await s.mine()) as MyPasskeys
     if (gone || JSON.stringify(mine) === seen) return
     seen = JSON.stringify(mine)
-    root.render(createElement(PasskeysFlow, { mine, source }))
+    root.render(
+      createElement(PasskeysFlow, { mine, source, signOutFirst: null })
+    )
   }
   /** Everything that can happen now has happened. */
   const rest = async () => {

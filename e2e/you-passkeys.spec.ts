@@ -398,6 +398,14 @@ test('a removal begun on another tab takes the place of what stands here', async
   await expect(button(page, 'Remove the passkey')).toHaveCount(0)
 })
 
+/** Out of the session, to the sign-in page, with You as the way back. */
+async function leavesForYou(page: Page) {
+  await page.waitForURL(
+    (url) => url.pathname === '/signin' && url.search === '?returnTo=%2Fyou'
+  )
+  expect(await page.evaluate(() => window.__you.state().user)).toBeNull()
+}
+
 test('a session that ended asks for a sign-in, not for a press that cannot work', async ({
   page,
 }) => {
@@ -409,11 +417,76 @@ test('a session that ended asks for a sign-in, not for a press that cannot work'
   )
   await tap(page, 'Add a backup passkey')
   await expect(heading(page, 'Sign in again')).toBeVisible()
+  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
   await expect(sheet(page)).toContainText(
-    'Sign in with your passkey again, then come back here.'
+    'Sign out, then sign in with a passkey you still have, here or on another device.'
   )
-  await tapAfterWait(page, 'Sign in')
-  expect(await asked(page)).toEqual(['sign in'])
+  await tapAfterWait(page, 'Sign out')
+  await leavesForYou(page)
+})
+
+/** An account whose session was made with an email and a password. */
+const WITH_PASSWORD = '&signed-in-with=password'
+
+test('someone who signed in with a password is told how to get to an open removal', async ({
+  page,
+}) => {
+  await open(page, 'step' + WITH_PASSWORD)
+  await expect(row(page)).toContainText('Finish removing a passkey')
+  await row(page).tap()
+  await expect(sheet(page)).toContainText(
+    'You are signed in without a passkey. To see or change your passkeys, sign out. Then sign in with a passkey you still have, here or on another device.'
+  )
+  await expect(sheet(page)).not.toContainText('could not be read')
+  await tap(page, 'Sign out')
+  await leavesForYou(page)
+})
+
+test('signing out from there asks first about a saved tip, and Stay leaves the sheet', async ({
+  page,
+}) => {
+  await open(page, 'two' + WITH_PASSWORD)
+  await page.evaluate(() =>
+    window.__you.saveTip('1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed')
+  )
+  await row(page).tap()
+  await tap(page, 'Sign out')
+  const question = page.getByRole('alertdialog', { name: 'Sign out?' })
+  await expect(question).toContainText('Signing out drops it.')
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await question.getByRole('button', { name: 'Stay' }).tap()
+  await expect(question).toHaveCount(0)
+  await expect(button(page, 'Sign out')).toBeVisible()
+  expect(await asked(page)).toEqual([])
+  await tap(page, 'Sign out')
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await question.getByRole('button', { name: 'Sign out anyway' }).tap()
+  await leavesForYou(page)
+})
+
+test('a browser that has no passkeys sends nobody away to sign in with one', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(window, 'PublicKeyCredential')
+  })
+  const other =
+    'This browser cannot use passkeys. Open Quilltip in Safari or Chrome.'
+  await openSheet(page, 'two' + WITH_PASSWORD)
+  await expect(sheet(page)).toContainText(
+    `You are signed in without a passkey. ${other}`
+  )
+  await expect(sheet(page).getByRole('button')).toHaveCount(1) // Close
+
+  await openSheet(page, 'one')
+  await page.evaluate(() =>
+    window.__passkeys.readyNext({ answer: { kind: 'sign_in_again' } })
+  )
+  await tap(page, 'Add a backup passkey')
+  await expect(heading(page, 'Sign in again')).toBeVisible()
+  await expect(sheet(page)).toContainText(other)
+  await expect(sheet(page)).not.toContainText(/sign out/i)
+  await expect(sheet(page).getByRole('button')).toHaveCount(1)
 })
 
 /** Adds a backup up to the moment before the network confirms it. */
@@ -753,6 +826,16 @@ const STATES = [
     'Remove that passkey',
     'Check again',
   ],
+  [
+    'two&signed-in-with=password',
+    'You are signed in without a passkey.',
+    'Sign out',
+  ],
+  [
+    'step&signed-in-with=password',
+    'You are signed in without a passkey.',
+    'Sign out',
+  ],
 ] as const
 
 test('each state says what it is, and has a press only where there is something to do', async ({
@@ -766,7 +849,7 @@ test('each state says what it is, and has a press only where there is something 
       sheet(page).locator('.qt-passkeys > .qt-button'),
       state
     ).toHaveText(presses.filter((press) => press !== null))
-    if (!/^(one|off|two|unproven|waiting)$/.test(state))
+    if (!/^(one|off|two|unproven|waiting)(&|$)/.test(state))
       await expect(money(page), state).toContainText(
         'Another passkey may still be able to move your balance on Stellar testnet.'
       )

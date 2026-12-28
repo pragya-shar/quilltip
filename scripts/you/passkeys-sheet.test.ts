@@ -125,6 +125,8 @@ function sheet(start: MyPasskeys) {
     get screen() {
       return screenOf(mine, flow)
     },
+    /** The same in a browser that has no passkeys. */
+    screenWithoutPasskeys: () => screenOf(mine, flow, false),
     get text() {
       const s = screenOf(mine, flow)
       return [s.heading, ...s.lines, s.note].filter(Boolean).join(' ')
@@ -1356,9 +1358,9 @@ describe('what a prompt needs', () => {
     s.go('create')
     s.refused({ kind: 'sign_in_again' })
     expect(s.screen.lines).toEqual([
-      'Sign in with your passkey again, then come back here.',
+      'Sign out, then sign in with a passkey you still have, here or on another device.',
     ])
-    expect(s.screen.main?.does).toEqual({ sign: 'in' })
+    expect(s.screen.main?.does).toEqual({ sign: 'out' })
   })
 
   test('a removal that changed meanwhile shows its new step', () => {
@@ -1395,7 +1397,7 @@ describe('the sheet and its requests', () => {
           held: preparedFor({ step: 'remove', of: at as Plan }, FAR),
         }),
         letGo: (it) => void left.push(it),
-        signIn: () => {},
+        useSignOut: () => async () => {},
       },
       mine
     )
@@ -1964,9 +1966,24 @@ describe('what a prompt needs is refused', () => {
     expect(s.screen).toMatchObject({
       heading: 'Backup passkey added',
       lines: [ANSWERS.signIn, ONLY_HERE],
-      main: { does: { sign: 'in' } },
+      main: { does: { sign: 'out' } },
       back: { label: 'Later' },
     })
+  })
+
+  test('nobody is sent to sign in with a passkey where none can be used', () => {
+    const asked = sheet(one)
+    asked.go('create')
+    const added = justAdded()
+    for (const s of [asked, added]) {
+      s.refused({ kind: 'sign_in_again' })
+      const screen = s.screenWithoutPasskeys()
+      expect(screen.main).toBeNull()
+      expect(screen.lines.join(' ')).toContain(
+        'This browser cannot use passkeys. Open Quilltip in Safari or Chrome.'
+      )
+      expect(screen.lines.join(' ')).not.toMatch(/sign (in|out)/i)
+    }
   })
 
   test('a prompt that was closed leaves no refusal behind', () => {
