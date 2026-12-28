@@ -54,6 +54,27 @@ export type ExpectedCall =
       /** `arweave_id`, 32 bytes hex, or null when none is anchored. */
       arweaveId: string | null
     }
+  | {
+      call: 'add_context_rule'
+      /** Short human label stored on the rule (1..=20 UTF-8 bytes). */
+      name: string
+      /** The build's pinned WebAuthn verifier contract (C…). */
+      verifierContractId: string
+      /** Raw 65-byte uncompressed P-256 public key || credentialId bytes, hex. */
+      signerKey: string
+    }
+  | {
+      call: 'remove_context_rule'
+      /** Target rule ID on the holder's own account contract. */
+      ruleId: number
+    }
+  | {
+      call: 'update_context_rule_valid_until'
+      /** Target rule ID on the holder's own account contract (hostile-policy fallback). */
+      ruleId: number
+      /** Explicit finite ledger expiry (never void/unlimited). */
+      validUntil: number
+    }
 
 export type ExpectedKey = {
   /** This browser's device key, 32 bytes hex. */
@@ -158,6 +179,12 @@ export function checkEntryToSign(
         reader,
         contractBytes(chain.coreContractId)
       )
+    } else if (
+      expected.call === 'add_context_rule' ||
+      expected.call === 'remove_context_rule' ||
+      expected.call === 'update_context_rule_valid_until'
+    ) {
+      matchAccountRuleCall(entry.root, expected, reader)
     } else {
       matchCall(entry.root, expected, reader, tab, token)
     }
@@ -201,8 +228,11 @@ const ADDRESS_ARG = 18
 const I128_ARG = 10
 const U32_ARG = 3
 const BYTES_ARG = 13
+const STRING_ARG = 14
+const SYMBOL_ARG = 15
 const VOID_ARG = 1
 const VEC_ARG = 16
+const MAP_ARG = 17
 
 /**
  * An article's registration for tips: exactly the article and content the
@@ -230,8 +260,107 @@ function matchRegistration(
       ? a[3]?.type === VOID_ARG
       : isBytes32(a[3], expected.arweaveId)
   )
-  want(a[4]?.type === VEC_ARG && a[4].length === 0)
+  want(a[4]?.type === VEC_ARG && a[4].items.length === 0)
   if (root.subs.length !== 0) refuse('ENTRY_SUBCALLS')
+}
+
+type AccountRuleExpected = Extract<
+  ExpectedCall,
+  {
+    call:
+      | 'add_context_rule'
+      | 'remove_context_rule'
+      | 'update_context_rule_valid_until'
+  }
+>
+
+/**
+ * Design 1 backup/recovery calls on the holder's own account contract (`W`):
+ * - `add_context_rule`: `Default`, exact name, no expiry (`void`), single
+ *   `External(verifier, key65 || credId)` signer, empty policy map `{}`.
+ * - `remove_context_rule`: exact `u32` rule id.
+ * - `update_context_rule_valid_until`: exact `u32` rule id and finite `u32`
+ *   expiry ledger (`>= 1`, never `void`).
+ * No subcalls are ever permitted. Every other account function (`add_signer`,
+ * `remove_signer`, `add_policy`, `remove_policy`, `upgrade`, etc.) is refused.
+ */
+function matchAccountRuleCall(
+  root: Invocation,
+  expected: AccountRuleExpected,
+  account: Uint8Array
+): void {
+  if (!equal(root.contract, account)) refuse('ENTRY_CONTRACT')
+  if (root.fn !== expected.call) refuse('ENTRY_FUNCTION')
+  if (root.subs.length !== 0) refuse('ENTRY_SUBCALLS')
+  const a = root.args
+  const want = (cond: boolean) => {
+    if (!cond) refuse('ENTRY_ARGUMENTS')
+  }
+  switch (expected.call) {
+    case 'add_context_rule': {
+      const nameBytes = new TextEncoder().encode(expected.name)
+      const signerBytes = fromHex(expected.signerKey)
+      const verifierBytes = contractBytes(expected.verifierContractId)
+      want(
+        nameBytes.length >= 1 &&
+          nameBytes.length <= 20 &&
+          signerBytes.length >= 65 + 16 &&
+          signerBytes.length <= 256 &&
+          signerBytes[0] === 4
+      )
+      want(a.length === 5)
+      // arg 0: ContextRuleType::Default => vec[sym "Default"]
+      want(
+        a[0]?.type === VEC_ARG &&
+          a[0].items.length === 1 &&
+          a[0].items[0]?.type === SYMBOL_ARG &&
+          a[0].items[0].symbol === 'Default'
+      )
+      // arg 1: name
+      want(a[1]?.type === STRING_ARG && a[1].value === expected.name)
+      // arg 2: valid_until = None (void)
+      want(a[2]?.type === VOID_ARG)
+      // arg 3: signers = vec[ vec[sym "External", addr(verifier), bytes(key)] ]
+      want(a[3]?.type === VEC_ARG && a[3].items.length === 1)
+      const signer = a[3]?.type === VEC_ARG ? a[3].items[0] : undefined
+      want(
+        signer?.type === VEC_ARG &&
+          signer.items.length === 3 &&
+          signer.items[0]?.type === SYMBOL_ARG &&
+          signer.items[0].symbol === 'External' &&
+          isAddress(signer.items[1], verifierBytes) &&
+          signer.items[2]?.type === BYTES_ARG &&
+          equal(signer.items[2].bytes, signerBytes)
+      )
+      // arg 4: policies = empty map {}
+      want(a[4]?.type === MAP_ARG && a[4].length === 0)
+      break
+    }
+    case 'remove_context_rule': {
+      want(
+        Number.isInteger(expected.ruleId) &&
+          expected.ruleId >= 0 &&
+          expected.ruleId <= 0xffffffff
+      )
+      want(a.length === 1)
+      want(a[0]?.type === U32_ARG && a[0].u32 === expected.ruleId)
+      break
+    }
+    case 'update_context_rule_valid_until': {
+      want(
+        Number.isInteger(expected.ruleId) &&
+          expected.ruleId >= 0 &&
+          expected.ruleId <= 0xffffffff &&
+          Number.isInteger(expected.validUntil) &&
+          expected.validUntil >= 1 &&
+          expected.validUntil <= 0xffffffff
+      )
+      want(a.length === 2)
+      want(a[0]?.type === U32_ARG && a[0].u32 === expected.ruleId)
+      want(a[1]?.type === U32_ARG && a[1].u32 === expected.validUntil)
+      break
+    }
+  }
 }
 
 function isBytes32(a: Arg | undefined, hex: string): boolean {
@@ -241,7 +370,16 @@ function isBytes32(a: Arg | undefined, hex: string): boolean {
 
 function matchCall(
   root: Invocation,
-  expected: Exclude<ExpectedCall, { call: 'register_article' }>,
+  expected: Exclude<
+    ExpectedCall,
+    {
+      call:
+        | 'register_article'
+        | 'add_context_rule'
+        | 'remove_context_rule'
+        | 'update_context_rule_valid_until'
+    }
+  >,
   reader: Uint8Array,
   tab: Uint8Array,
   token: Uint8Array
@@ -374,9 +512,12 @@ type Arg =
   | { type: typeof I128_ARG; i128: bigint }
   | { type: typeof U32_ARG; u32: number }
   | { type: typeof BYTES_ARG; bytes: Uint8Array }
+  | { type: typeof STRING_ARG; value: string }
+  | { type: typeof SYMBOL_ARG; symbol: string }
   | { type: typeof VOID_ARG }
-  /** Only an empty vector is ever read; a non-empty one is refused. */
-  | { type: typeof VEC_ARG; length: 0 }
+  | { type: typeof VEC_ARG; items: Arg[] }
+  /** Only an empty map (no policies) is ever accepted. */
+  | { type: typeof MAP_ARG; length: 0 }
 
 type Invocation = {
   contract: Uint8Array
@@ -396,10 +537,11 @@ type Entry = {
   rootRaw: Uint8Array
 }
 
-/** Most nested calls and arguments a balance call can have. */
+/** Most nested calls and arguments a supported call can have. */
 const MAX_DEPTH = 3
 const MAX_ITEMS = 8
-const MAX_BYTES = 64
+const MAX_BYTES = 256
+const MAX_STRING_BYTES = 32
 
 class Reader {
   private at = 0
@@ -485,7 +627,8 @@ function readInvocation(r: Reader, depth: number): Invocation {
   return { contract, fn, args, subs }
 }
 
-function readArg(r: Reader): Arg {
+function readArg(r: Reader, depth = 0): Arg {
+  if (depth >= MAX_DEPTH) return refuse('ENTRY_ARGUMENTS')
   const type = r.u32()
   switch (type) {
     case ADDRESS_ARG:
@@ -499,10 +642,33 @@ function readArg(r: Reader): Arg {
       return { type, u32: r.u32() }
     case BYTES_ARG:
       return { type, bytes: r.opaque(MAX_BYTES) }
+    case STRING_ARG:
+      return {
+        type,
+        value: new TextDecoder('utf-8', { fatal: true }).decode(
+          r.opaque(MAX_STRING_BYTES)
+        ),
+      }
+    case SYMBOL_ARG:
+      return {
+        type,
+        symbol: new TextDecoder('utf-8', { fatal: true }).decode(
+          r.opaque(MAX_STRING_BYTES)
+        ),
+      }
     case VOID_ARG:
       return { type }
     case VEC_ARG: {
       // SCVec is optional in XDR: present (1) with a length, or absent (0).
+      if (r.u32() !== 1) return refuse('ENTRY_ARGUMENTS')
+      const len = r.u32()
+      if (len > MAX_ITEMS) return refuse('ENTRY_ARGUMENTS')
+      const items: Arg[] = []
+      for (let i = 0; i < len; i++) items.push(readArg(r, depth + 1))
+      return { type, items }
+    }
+    case MAP_ARG: {
+      // SCMap is optional in XDR: present (1) with 0 entries (no policies).
       if (r.u32() !== 1) return refuse('ENTRY_ARGUMENTS')
       if (r.u32() !== 0) return refuse('ENTRY_ARGUMENTS')
       return { type, length: 0 }

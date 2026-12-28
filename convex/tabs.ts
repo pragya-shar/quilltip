@@ -71,6 +71,7 @@ import {
 } from './lib/chain/tipRequestState'
 import { namedExtraContract } from './lib/chain/tokens'
 import { sweepEndedPairs } from './lib/chain/settlementStore'
+import { backupMinKeyId, isKeyCut } from './lib/passkey/backupCut'
 import { endOtherUses } from './lib/passkey/stopOthers'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
@@ -651,7 +652,7 @@ async function myTabAccount(ctx: QueryCtx) {
   return { me, account }
 }
 
-function keyView(k: Doc<'tabSessionKeys'>) {
+function keyView(k: Doc<'tabSessionKeys'>, minKeyId: number | null = null) {
   return {
     keyId: k.keyId,
     publicKey: k.publicKey ?? null,
@@ -659,7 +660,7 @@ function keyView(k: Doc<'tabSessionKeys'>) {
     spendLimit: k.spendLimit,
     spentOnChain: k.spentOnChain,
     acceptedTotal: k.acceptedTotal,
-    revoked: k.revoked,
+    revoked: k.revoked || isKeyCut(k.keyId, minKeyId),
     extractable: k.extractable,
   }
 }
@@ -681,6 +682,7 @@ export const readerKeyPage = query({
   handler: async (ctx, { paginationOpts }) => {
     const owned = await myTabAccount(ctx)
     if (!owned) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    const minKeyId = await backupMinKeyId(ctx, owned.me.userId)
     const batch = await ctx.db
       .query('tabSessionKeys')
       .withIndex('by_account_key', (q) =>
@@ -688,7 +690,7 @@ export const readerKeyPage = query({
       )
       .order('desc')
       .paginate(boundedPage(paginationOpts))
-    return { ...batch, page: batch.page.map(keyView) }
+    return { ...batch, page: batch.page.map((k) => keyView(k, minKeyId)) }
   },
 })
 
@@ -717,6 +719,7 @@ export const getMyTab = query({
     // some minutes old, a key that just ended is listed a little longer. The
     // event job's own row would have an open page asked again each minute.
     const ledger = (await markedLedger(ctx, me.chain))?.sequence ?? null
+    const minKeyId = await backupMinKeyId(ctx, me.userId)
     const keys = await listedKeys(ctx, account._id, ledger)
     const pairs = await listedPairs(ctx, account._id, keys, ledger)
     return {
@@ -746,7 +749,7 @@ export const getMyTab = query({
         chainEpoch: me.chain.chainEpoch,
         account,
       }),
-      keys: keys.map(keyView),
+      keys: keys.map((k) => keyView(k, minKeyId)),
       pairs: pairs.map(pairView),
     }
   },

@@ -16,6 +16,7 @@ import { moneyMovesTables } from './schema/moneyMoves'
 import { nftAutoMintTables } from './schema/nftAutoMints'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
+import { passkeyBackupTables } from './schema/passkeyBackup'
 import { practiceTables } from './schema/practice'
 import { sendTurnTables } from './schema/sendTurns'
 import { sponsorTables } from './schema/sponsor'
@@ -946,6 +947,7 @@ export default defineSchema({
   ...tabTables,
   ...passagesTables,
   ...passkeyTables,
+  ...passkeyBackupTables,
   ...confirmationTables,
   ...countsTables,
   ...ledgerMarkTables,

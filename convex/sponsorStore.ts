@@ -43,6 +43,7 @@ import {
   reviewPlan,
 } from './lib/sponsor/fundingCheckArgs'
 import { requireProtectedKey } from './lib/chain/keyProtection'
+import { assertBackupSponsorCallAllowed } from './lib/passkey/backupCut'
 import { storedSponsoredKey } from './lib/sponsor/run'
 import { StrKey } from '@stellar/stellar-sdk'
 import {
@@ -84,6 +85,8 @@ import {
   REPREPARES_PER_HOUR,
   REQUEST_TTL_MS,
   SPONSORED_CALLS,
+  sponsorEnabled,
+  sponsorSendingStopped,
 } from './lib/sponsor/policy'
 import { SUBMIT_TIME_BOUND_S } from './lib/sponsor/run'
 
@@ -286,6 +289,7 @@ export const reserve = internalMutation({
     const origin = await liveIdentity(ctx)
     if (!origin || origin.userId !== args.userId)
       throw new Error('Not authenticated')
+    await assertBackupSponsorCallAllowed(ctx, args.userId, args.call)
     if (args.key) requireProtectedKey(args.key.extractable)
     const registersKey =
       args.call === 'open_session' || args.call === 'register_key'
@@ -735,6 +739,8 @@ export const claim = internalMutation({
       sponsorError('SPONSOR_EXPIRED', 'The request expired. Nothing was sent.')
     }
     await requireSponsorOrigin(ctx, row)
+    if (row.userId)
+      await assertBackupSponsorCallAllowed(ctx, row.userId, row.call)
     if (kind === 'register_article') {
       // The article is read again before anything is signed: one deleted,
       // unpublished or no longer the caller's after the prepare is not
@@ -773,6 +779,15 @@ export const markSigned = internalMutation({
       sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
     }
     await requireSponsorOrigin(ctx, row)
+    // The last write before the sending: the stop holds here as well when it
+    // was set after this call began. Nothing is signed, so the request closes
+    // as failed and gives its fee back.
+    if (sponsorSendingStopped()) {
+      sponsorError(
+        'SPONSOR_SENDING_STOPPED',
+        'All sponsored sending is stopped.'
+      )
+    }
     if (row.status !== 'submitting') {
       sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
     }
@@ -1177,7 +1192,7 @@ export const noteGiftFee = internalMutation({
 export const passkeyTipAvailable = query({
   args: {},
   handler: async (ctx): Promise<boolean> => {
-    if (process.env.SPONSOR_ENABLED?.trim() !== 'true') return false
+    if (!sponsorEnabled()) return false
     if (process.env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') return false
     return (await signerReadinessRows(ctx)) !== null
   },
@@ -1197,7 +1212,7 @@ export const passkeyWriterAvailability = query({
   returns: v.object({ registration: v.boolean(), turnOnTips: v.boolean() }),
   handler: async (ctx) => {
     const registration = isRegistrationOpen()
-    if (process.env.SPONSOR_ENABLED?.trim() !== 'true') {
+    if (!sponsorEnabled()) {
       return { registration, turnOnTips: false }
     }
     let chainOn = false

@@ -21,6 +21,7 @@ import {
   type RefillOffer,
 } from './practiceStore'
 import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
+import { backupMinKeyId, isKeyCut } from './lib/passkey/backupCut'
 import {
   countedOn,
   cursorLedger,
@@ -352,6 +353,7 @@ export const session = query({
     }
 
     const keys = await listedKeys(ctx, account._id, marked?.sequence ?? null)
+    const minKeyId = await backupMinKeyId(ctx, me.userId)
     // A closing balance's unlock ledger, the value `tabs.getMyTab` gives:
     // with `ledger`, the client estimates the day it unlocks. Present only
     // while closing, so an open answer is unchanged.
@@ -364,7 +366,7 @@ export const session = query({
     // price is too old for the limits above.
     const ends = [
       ...keys
-        .filter((k) => !k.revoked)
+        .filter((k) => !k.revoked && !isKeyCut(k.keyId, minKeyId))
         .flatMap((k) => [
           k.validUntilLedger - ACCEPT_MARGIN_LEDGERS,
           k.validUntilLedger,
@@ -405,7 +407,7 @@ export const session = query({
         keyId: k.keyId,
         publicKey: k.publicKey ?? null,
         validUntilLedger: k.validUntilLedger,
-        revoked: k.revoked,
+        revoked: k.revoked || isKeyCut(k.keyId, minKeyId),
         /** Registered by a grantor: it spends the gift only. */
         granted: k.granted === true,
       })),

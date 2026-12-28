@@ -196,13 +196,27 @@ function stroopsSetting(env: EnvLike, name: string, fallback: bigint): bigint {
   return BigInt(raw)
 }
 
+/** Global emergency stop for every sponsored transaction sending. Reading,
+ * reconciling, and reopening still proceed while this stop is active. */
+export function sponsorSendingStopped(env: EnvLike = process.env): boolean {
+  return env.SPONSOR_SEND_STOP?.trim() === 'true'
+}
+
+/** True only when `SPONSOR_ENABLED=true` and `SPONSOR_SEND_STOP` is not set. */
+export function sponsorEnabled(env: EnvLike = process.env): boolean {
+  return !sponsorSendingStopped(env) && env.SPONSOR_ENABLED?.trim() === 'true'
+}
+
 /**
- * The guarded settings, in order: testnet only, then `SPONSOR_ENABLED=true`,
- * then the contracts. The secret is read separately (`sponsorSecret`), and
- * only after this passed.
+ * The guarded settings, in order: testnet only, global send stop, then
+ * `SPONSOR_ENABLED=true`, then the contracts. The secret is read separately
+ * (`sponsorSecret`), and only after this passed.
  */
 export function sponsorConfig(env: EnvLike = process.env): SponsorConfig {
   assertBackendTestnet(env)
+  if (sponsorSendingStopped(env)) {
+    refuse('SPONSOR_SENDING_STOPPED', 'All sponsored sending is stopped.')
+  }
   if (env.SPONSOR_ENABLED?.trim() !== 'true') {
     refuse('SPONSOR_DISABLED', 'The fee sponsor is off.')
   }

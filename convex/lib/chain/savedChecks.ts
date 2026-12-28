@@ -18,6 +18,7 @@ import type { QueryCtx } from '../../_generated/server'
 import { currentAnchor } from '../../chain/articles'
 import { notFirstTip } from '../../firstTips'
 import { passkeyAccountOf } from '../passkey/accountOf'
+import { isBackupIntakeClosed } from '../passkey/backupCut'
 import { verifiedStellarAddress } from '../walletVerification'
 import { readerEnded } from './savedReader'
 import {
@@ -136,6 +137,7 @@ export async function checkSavedTip(
   if (!savedTipsEnabled()) return { end: 'other' }
   const reader = await readerEnded(ctx, row, now)
   if (reader) return { end: reader }
+  if (await isBackupIntakeClosed(ctx, row.userId)) return { wait: 'recovery' }
   const chain = chainOrNull()
   if (!chain) return { wait: 'chain' }
   if (

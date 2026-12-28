@@ -66,10 +66,10 @@ import {
 import { WALLET_LINKED } from './passkeyAccountStore'
 import {
   callerSignedIn,
-  getAuthUserId,
   insertSessionBinding,
   liveIdentity,
   previousSessionId,
+  sessionBinding,
 } from './lib/liveSession'
 import { readChainEnv } from './lib/chain/env'
 import { savedTipToMove } from './lib/chain/savedReader'
@@ -77,6 +77,7 @@ import { savedTipsEnabled } from './lib/chain/savedTip'
 import { payoutWallet, walletNetwork } from './lib/chain/payoutWallet'
 import {
   accountGeneration,
+  activeSignerByCredential,
   originalCredential,
   passkeyAccountOf,
   soleSigner,
@@ -954,13 +955,17 @@ async function refuseKnownCredential(ctx: MutationCtx, credentialId: string) {
     .query('passkeyCredentials')
     .withIndex('by_credential', (q) => q.eq('credentialId', credentialId))
     .first()
+  const knownSigner = await ctx.db
+    .query('passkeySigners')
+    .withIndex('by_credential', (q) => q.eq('credentialId', credentialId))
+    .first()
   const account = await ctx.db
     .query('authAccounts')
     .withIndex('providerAndAccountId', (q) =>
       q.eq('provider', PASSKEY_PROVIDER).eq('providerAccountId', credentialId)
     )
     .first()
-  if (known || account) {
+  if (known || knownSigner || account) {
     fail('CREDENTIAL_IN_USE', 'That passkey is already in use.')
   }
 }
@@ -1039,14 +1044,15 @@ type BoundSession = { userId: Id<'users'>; sessionId: Id<'authSessions'> }
 // refresh rows. The provider passes this new ID back for minting only.
 async function bindSession(
   ctx: MutationCtx,
-  rowId: Id<'passkeyCredentials'>
+  rowId: Id<'passkeyCredentials'>,
+  credentialId?: string
 ): Promise<BoundSession> {
   const row = await ctx.db.get(rowId)
-  if (
-    !row ||
-    row.convertedGeneration !== undefined ||
-    (await originalCredential(ctx, row.userId))?._id !== rowId
-  )
+  if (!row || (await originalCredential(ctx, row.userId))?._id !== rowId)
+    fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
+  const activeCredId = credentialId ?? row.credentialId
+  const activeSigner = await activeSignerByCredential(ctx, row, activeCredId)
+  if (!activeSigner)
     fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
   const userId = row.userId
   const previous = await previousSessionId(ctx)
@@ -1055,7 +1061,7 @@ async function bindSession(
     ? await savedTipToMove(ctx, {
         userId,
         previous,
-        credentialId: row.credentialId,
+        credentialId: activeCredId,
         now: Date.now(),
       })
     : null
@@ -1076,7 +1082,7 @@ async function bindSession(
   if (session?.userId !== userId) throw new ConvexError('SIGN_IN_AGAIN')
   const bindingId = await insertSessionBinding(ctx, {
     parentId: row._id,
-    credentialId: row.credentialId,
+    credentialId: activeCredId,
     generation: accountGeneration(row),
     sessionId,
     userId,
@@ -1245,15 +1251,46 @@ export const credentialForSignIn = internalQuery({
         q.eq('credentialId', args.credentialId)
       )
       .first()
-    if (!row) return null
+    if (row) {
+      const active = await activeSignerByCredential(ctx, row, row.credentialId)
+      if (!active) return null
+      const signerRowId: Id<'passkeySigners'> | undefined =
+        'parentId' in active ? active._id : undefined
+      return {
+        rowId: row._id,
+        ...(signerRowId ? { signerRowId } : {}),
+        userId: row.userId,
+        credentialId: active.credentialId,
+        publicKey: active.publicKey,
+        counter: active.counter,
+        userHandle: active.userHandle,
+        rpId: active.rpId,
+      }
+    }
+    const signer = await ctx.db
+      .query('passkeySigners')
+      .withIndex('by_credential', (q) =>
+        q.eq('credentialId', args.credentialId)
+      )
+      .unique()
+    if (!signer || signer.state !== 'active') return null
+    const parent = await ctx.db.get(signer.parentId)
+    if (!parent) return null
+    const active = await activeSignerByCredential(
+      ctx,
+      parent,
+      signer.credentialId
+    )
+    if (!active) return null
     return {
-      rowId: row._id,
-      userId: row.userId,
-      credentialId: row.credentialId,
-      publicKey: row.publicKey,
-      counter: row.counter,
-      userHandle: row.userHandle,
-      rpId: row.rpId,
+      rowId: parent._id,
+      signerRowId: signer._id,
+      userId: parent.userId,
+      credentialId: signer.credentialId,
+      publicKey: signer.publicKey,
+      counter: signer.counter,
+      userHandle: signer.userHandle,
+      rpId: signer.rpId,
     }
   },
 })
@@ -1261,10 +1298,14 @@ export const credentialForSignIn = internalQuery({
 /**
  * Records a verified sign-in: marks its challenge used (a second use of the
  * same assertion is refused here) and stores the new sign count, together.
+ * For converted multi-signer accounts, also advances `lastUsedAt` on
+ * the original `passkeyCredentials` row so `passkeyConsent` matches the
+ * newly created binding's `verifiedAt`.
  */
 export const recordSignIn = internalMutation({
   args: {
     rowId: v.id('passkeyCredentials'),
+    signerRowId: v.optional(v.id('passkeySigners')),
     counter: v.number(),
     backedUp: v.boolean(),
     nonce: v.string(),
@@ -1282,7 +1323,21 @@ export const recordSignIn = internalMutation({
     // sign-ins at once cannot both pass against an older count.
     const row = await ctx.db.get(args.rowId)
     if (!row) fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
-    if ((args.counter > 0 || row.counter > 0) && args.counter <= row.counter) {
+    const signerRow = args.signerRowId
+      ? await ctx.db.get(args.signerRowId)
+      : null
+    if (args.signerRowId && (!signerRow || signerRow.parentId !== row._id)) {
+      fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
+    }
+    const credId = signerRow ? signerRow.credentialId : row.credentialId
+    const active = await activeSignerByCredential(ctx, row, credId)
+    if (!active)
+      fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
+    const currentCounter = signerRow ? signerRow.counter : row.counter
+    if (
+      (args.counter > 0 || currentCounter > 0) &&
+      args.counter <= currentCounter
+    ) {
       fail('PASSKEY_NOT_RECOGNIZED', 'The sign count did not go up.')
     }
     const now = Date.now()
@@ -1296,12 +1351,36 @@ export const recordSignIn = internalMutation({
       usedAt: now,
       outcome: 'signed-in',
     })
-    await ctx.db.patch(args.rowId, {
-      counter: args.counter,
-      backedUp: args.backedUp,
-      lastUsedAt: now,
-    })
-    return bindSession(ctx, row._id)
+    if (signerRow) {
+      await ctx.db.patch(signerRow._id, {
+        counter: args.counter,
+        backedUp: args.backedUp,
+        lastUsedAt: now,
+      })
+      await ctx.db.patch(args.rowId, { lastUsedAt: now })
+      const ruleRow = await ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_credential', (q) => q.eq('credentialId', credId))
+        .unique()
+      if (
+        ruleRow &&
+        ruleRow.parentId === row._id &&
+        ruleRow.lifecycle === 'added_unproven'
+      ) {
+        await ctx.db.patch(ruleRow._id, {
+          lifecycle: 'proven_usable',
+          provenAt: now,
+          updatedAt: now,
+        })
+      }
+    } else {
+      await ctx.db.patch(args.rowId, {
+        counter: args.counter,
+        backedUp: args.backedUp,
+        lastUsedAt: now,
+      })
+    }
+    return bindSession(ctx, row._id, credId)
   },
 })
 
@@ -1400,6 +1479,7 @@ export async function authorizePasskey(
       const result = await checkAssertion(response, issued, stored)
       return await ctx.runMutation(internal.passkeys.recordSignIn, {
         rowId: stored.rowId,
+        ...(stored.signerRowId ? { signerRowId: stored.signerRowId } : {}),
         counter: result.counter,
         backedUp: result.backedUp,
         nonce: issued.nonce,
@@ -1543,7 +1623,11 @@ export const myPasskey = query({
       backedUp: v.boolean(),
       signer: v.union(
         v.null(),
-        v.object({ credentialId: v.string(), publicKey: v.string() })
+        v.object({
+          credentialId: v.string(),
+          publicKey: v.string(),
+          ruleId: v.optional(v.number()),
+        })
       ),
       account: v.union(
         v.null(),
@@ -1576,11 +1660,32 @@ export const myPasskey = query({
     })
   ),
   handler: async (ctx) => {
-    const userId = await getAuthUserId(ctx)
-    if (!userId) return null
+    const identity = await liveIdentity(ctx)
+    if (!identity) return null
+    const userId = identity.userId
     const row = await originalCredential(ctx, userId)
     if (!row) return null
-    const signer = await soleSigner(ctx, row)
+    const hasDesign1Rules =
+      (await ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_parent', (q) => q.eq('parentId', row._id))
+        .first()) !== null
+    const binding = hasDesign1Rules
+      ? await sessionBinding(ctx, identity.sessionId)
+      : null
+    const signer =
+      hasDesign1Rules && binding
+        ? await activeSignerByCredential(ctx, row, binding.credentialId)
+        : await soleSigner(ctx, row)
+    const signerRule =
+      hasDesign1Rules && signer
+        ? await ctx.db
+            .query('passkeySignerRules')
+            .withIndex('by_credential', (q) =>
+              q.eq('credentialId', signer.credentialId)
+            )
+            .unique()
+        : null
     const a = row.account
     const birth =
       a?.stage === 'deployed' &&
@@ -1623,6 +1728,9 @@ export const myPasskey = query({
           ? {
               credentialId: signer.credentialId,
               publicKey: signer.publicKeyRaw,
+              ...(signerRule && signerRule.parentId === row._id
+                ? { ruleId: signerRule.ruleId }
+                : {}),
             }
           : null,
       account:

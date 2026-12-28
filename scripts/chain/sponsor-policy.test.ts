@@ -29,9 +29,12 @@ import {
   contractIdFor,
   commitStroops,
   sponsorConfig,
+  sponsorEnabled,
   sponsorSecret,
+  sponsorSendingStopped,
   type BalanceCallSpec,
 } from '../../convex/lib/sponsor/policy'
+import { toClientError } from '../../convex/lib/sponsor/clientError'
 import deploy from './fixtures/sponsor-deploy.json'
 
 const TESTNET = 'Test SDF Network ; September 2015'
@@ -827,6 +830,52 @@ describe('configuration', () => {
         })
       )
     ).toBe('SPONSOR_DISABLED')
+  })
+
+  it('stops every sponsored call when SPONSOR_SEND_STOP=true even while SPONSOR_ENABLED=true', () => {
+    expect(sponsorSendingStopped(env)).toBe(false)
+    expect(sponsorEnabled(env)).toBe(true)
+    expect(sponsorSendingStopped({ ...env, SPONSOR_SEND_STOP: 'false' })).toBe(
+      false
+    )
+    expect(sponsorSendingStopped({ ...env, SPONSOR_SEND_STOP: 'true' })).toBe(
+      true
+    )
+    expect(sponsorEnabled({ ...env, SPONSOR_SEND_STOP: 'true' })).toBe(false)
+    expect(
+      code(() => sponsorConfig({ ...env, SPONSOR_SEND_STOP: 'true' }))
+    ).toBe('SPONSOR_SENDING_STOPPED')
+    expect(
+      code(() =>
+        sponsorConfig({
+          ...env,
+          SPONSOR_SEND_STOP: 'true',
+          SPONSOR_ACCOUNT_VERIFIER: undefined,
+        })
+      )
+    ).toBe('SPONSOR_SENDING_STOPPED')
+
+    // Client error mapping uses the existing paused sentence for both pre-sign and post-sign errors.
+    let disabledErr: unknown
+    let stoppedErr: unknown
+    try {
+      sponsorConfig({ ...env, SPONSOR_ENABLED: 'false' })
+    } catch (e) {
+      disabledErr = e
+    }
+    try {
+      sponsorConfig({ ...env, SPONSOR_SEND_STOP: 'true' })
+    } catch (e) {
+      stoppedErr = e
+    }
+    expect(toClientError(stoppedErr).data).toEqual({
+      code: 'SPONSOR_SENDING_STOPPED',
+      message: toClientError(disabledErr).data.message,
+    })
+    expect(toClientError(stoppedErr, true).data).toEqual({
+      code: 'SPONSOR_SENDING_STOPPED',
+      message: 'Sponsored calls are paused for now.',
+    })
   })
 
   it('refuses a missing or malformed secret without echoing it', () => {

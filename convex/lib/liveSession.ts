@@ -1,5 +1,8 @@
 import type { Doc, Id } from '../_generated/dataModel'
-import { accountGeneration, soleSigner } from './passkey/accountOf'
+import {
+  accountGeneration,
+  activeSignerByCredential,
+} from './passkey/accountOf'
 import { internal } from '../_generated/api'
 import {
   getAuthSessionId as sdkSessionId,
@@ -142,7 +145,7 @@ export async function bindingStatus(
   const generation = accountGeneration(row)
   if (generation > binding.generation) return 'retired' as const
   if (generation !== binding.generation) return 'invalid' as const
-  const signer = await soleSigner(ctx, row)
+  const signer = await activeSignerByCredential(ctx, row, binding.credentialId)
   return signer?.credentialId === binding.credentialId
     ? ('current' as const)
     : ('invalid' as const)

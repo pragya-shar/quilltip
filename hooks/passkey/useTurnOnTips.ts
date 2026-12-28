@@ -25,7 +25,12 @@ import type {
 
 export type TurnOnTipsWiring = {
   /** The writer's deployed passkey account and its passkey, verified. */
-  account: { address: string; credentialId: string; publicKey: string } | null
+  account: {
+    address: string
+    credentialId: string
+    publicKey: string
+    ruleId?: number
+  } | null
   /** From the build. */
   chain: (PasskeyChain & { coreContractId: string }) | null
   /** The build's Stellar RPC URL, for the page's own ledger reading. */

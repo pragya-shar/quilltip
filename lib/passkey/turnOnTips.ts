@@ -122,7 +122,12 @@ export type TurnOnTipsServer = {
 
 export type TurnOnTipsOptions = {
   /** The writer's passkey account and its passkey, verified by the caller. */
-  account: { address: string; credentialId: string; publicKey: string }
+  account: {
+    address: string
+    credentialId: string
+    publicKey: string
+    ruleId?: number
+  }
   /** From the build, never from a server answer. */
   chain: PasskeyChain & { coreContractId: string }
   server: TurnOnTipsServer
@@ -506,6 +511,7 @@ export function createTurnOnTips(o: TurnOnTipsOptions): TurnOnTips {
         account: o.account.address,
         credentialId: o.account.credentialId,
         publicKey: o.account.publicKey,
+        ...(o.account.ruleId !== undefined ? { ruleId: o.account.ruleId } : {}),
         chain: o.chain,
         expected,
         ledger: o.ledger,

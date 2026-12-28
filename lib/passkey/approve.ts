@@ -55,6 +55,11 @@ export type PasskeySignerOptions = {
   /** The passkey: its credential id (base64url) and raw public key (65 bytes hex). */
   credentialId: string
   publicKey: string
+  /**
+   * The active passkey's `ContextRule` id on `account` (Design 1). Defaults
+   * to rule 0 for original single-passkey accounts.
+   */
+  ruleId?: number
   /** From the build, never from a server answer. */
   chain: PasskeyChain
   /** What the page showed the person: the one call this approval is for. */
@@ -206,7 +211,20 @@ function approve(
     refused('REQUEST_STALE')
   }
 
-  const ruleIds = Array.from({ length: checked.contexts }, () => DEFAULT_RULE)
+  const ruleId = o.ruleId ?? DEFAULT_RULE
+  if (!Number.isInteger(ruleId) || ruleId < 0 || ruleId > 0xffffffff) {
+    refused('ENTRY_SHAPE')
+  }
+  // Never let a passkey sign the removal or expiry of its own context rule.
+  if (
+    (o.expected.call === 'remove_context_rule' ||
+      o.expected.call === 'update_context_rule_valid_until') &&
+    o.expected.ruleId === ruleId
+  ) {
+    refused('ENTRY_ARGUMENTS')
+  }
+
+  const ruleIds = Array.from({ length: checked.contexts }, () => ruleId)
   const challenge = accountDigest(o.account, ruleIds, checked.digest)
   const credentialId = base64urlBytes(o.credentialId)
   const signerKey = concat([fromHex(o.publicKey), credentialId])

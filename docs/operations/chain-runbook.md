@@ -1921,6 +1921,51 @@ place:
 - After a role change, run the TTL extension within 3 days: new role
   entries get the network minimum TTL (7 days on testnet).
 
+## Sponsor send stop and backup passkey rollback
+
+`SPONSOR_SEND_STOP` is the emergency kill switch for every transaction paid by
+the fee sponsor account.
+
+- **Absent or anything other than `true`:** no change from normal behaviour.
+- **Set to `true`:** stops every new sponsored send and every resend before
+  signing or submission, including balance calls, passkey account deploys,
+  article registrations, backup passkey adds, 90-day backup rent extensions,
+  and recovery removals (both new and already-claimed resends). Checked in
+  `sponsorConfig()`, in `sponsorStore.markSigned` right before signing, and in
+  every backup claim, resend, and send helper. Public offers
+  (`passkeyTipAvailable`, `passkeyWriterAvailability.turnOnTips`, and
+  `practiceOffer`) immediately report unavailable. Clients receive
+  `SPONSOR_SENDING_STOPPED` with "Sponsored calls are paused for now."
+- **What still continues while `SPONSOR_SEND_STOP=true`:**
+  - Read-only chain checks, transaction status probes, fee booking, and daily
+    alerts (`reconcileBackupAddAction`, `reconcileBackupRemovalAction`,
+    `reconcileDriftAction`, `followUpBackupOp` read path,
+    `recordDailyBackupAlerts`).
+  - Reopening an account whose unlanded removal passed its signature expiry
+    ledger (zero transactions sent).
+  - Practice treasury grants and normal tab settlement (paid by the treasury or
+    settler, not the fee sponsor), though newcomer first-tip offers stay hidden
+    because deploying new passkey accounts is paused.
+  - Transactions already accepted by Stellar RPC before the variable was set
+    cannot be recalled; their outcomes are still read and booked.
+  - Accounts with at least one landed removal in an unfinished recovery stay
+    closed until the stop is lifted and recovery completes.
+
+**Backup passkey switch-on steps and rollback floor:**
+
+1. **Rollback floor (read before switching `PASSKEY_BACKUP` on):** once
+   `PASSKEY_BACKUP=true` is enabled for any live account, this backup-passkey
+   internal pass is the rollback floor — never roll the backend back to an
+   older release (including `7805d74ff` or earlier). On older backend code, a
+   quarantined passkey can still look up `passkeyCredentials` to sign in and
+   pre-cut tab keys are still accepted because older code ignores
+   `passkeyAccountGuards` and `passkeySigners`. To stop backup activity after
+   switch-on, keep the backend at or above this pass and unset `PASSKEY_BACKUP`
+   or set `SPONSOR_SEND_STOP=true`.
+2. While `PASSKEY_BACKUP` has never been switched on and zero accounts have
+   backup passkey rows, rolling back to the release before the seven dedicated
+   backup tables is safe (no fields were added to existing tables).
+
 ## Rehearsal on a local network
 
 Each tool also runs against a Stellar Quickstart standalone network, with
