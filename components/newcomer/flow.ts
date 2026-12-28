@@ -1536,6 +1536,11 @@ export function createFlow(deps: Deps) {
           resolve(decided)
         }
       })
+      /** It came, and may still be used: a "no" always, a "yes" while the
+       * press is young enough for its tip. The reader was told nothing yet. */
+      const heard = () =>
+        decided !== null &&
+        (decided.ok !== true || now() - pressedAt < FIRST_TIP_FOR_MS)
       /** The gift is here, and the ask's answer is not: the next one leaves
        * at once. */
       let beside = false
@@ -1753,7 +1758,7 @@ export function createFlow(deps: Deps) {
         // or a sleep past what a press is good for. Nobody would wait for the
         // answer to an ask now, so none leaves.
         const last = until > limit ? until : startedAt + FIRST_TIP_FOR_MS
-        if (now() > last && !askOnWaking()) {
+        if (now() > last && !heard() && !askOnWaking()) {
           unanswered = true
           break
         }

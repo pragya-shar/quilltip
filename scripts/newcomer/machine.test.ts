@@ -4017,6 +4017,65 @@ describe('the gift came, and the answer to its ask did not', () => {
     }
   )
 
+  // The half minute of a waking ends inside the pause after "wait", and the
+  // ask from before the sleep is answered there.
+  it.each<[string, GiftResult, object]>([
+    [
+      'yes: the tip is sent',
+      { ok: true, prepared },
+      { bar: 'ready', view: { name: 'away' }, readies: 1 },
+    ],
+    [
+      'no: its own reason is said',
+      { ok: false, reason: 'had-today' },
+      {
+        bar: 'refused',
+        view: { name: 'refused', reason: 'had-today' },
+        readies: 0,
+      },
+    ],
+  ])(
+    'the first ask answers in the pause after the half minute, %s',
+    async (_name, answer, end) => {
+      const r = await asking()
+      r.money.gift()
+      await r.later(2_000)
+      sleeps(2 * MINUTES)
+      await r.later(1_000)
+      await r.later(GRANT_LAST_ANSWER_MS - 1_500)
+      r.gg.calls[1]!.resolve({ ok: 'pending' })
+      await flushAll()
+      await r.later(2_500)
+      expect(state().bar).toBe('opening')
+      r.gg.calls[0]!.resolve(answer)
+      await flushAll()
+      expect({
+        bar: state().bar,
+        view: r.flow.get(),
+        readies: readies(),
+        asks: r.asks(),
+      }).toEqual({ ...end, asks: 2 })
+    }
+  )
+
+  it('"yes" to an ask from before a sleep of ten minutes in the pause: too late for its tip, and the end is said', async () => {
+    const r = await asking()
+    r.money.gift()
+    await r.later(2_000)
+    sleeps(2 * MINUTES)
+    await r.later(1_000)
+    r.gg.calls[1]!.resolve({ ok: 'pending' })
+    await flushAll()
+    sleeps(10 * MINUTES)
+    r.gg.calls[0]!.resolve({ ok: true, prepared })
+    await flushAll()
+    expect({ view: r.flow.get(), readies: readies(), asks: r.asks() }).toEqual({
+      view: { name: 'refused', reason: 'unanswered' },
+      readies: 0,
+      asks: 2,
+    })
+  })
+
   it('the phone slept for ten minutes in the pause between two asks: the end is said, and nothing is asked', async () => {
     const r = await asking()
     await r.later(5_000)
