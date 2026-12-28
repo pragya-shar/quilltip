@@ -50,6 +50,50 @@ test.each([false, true])(
   }
 )
 
+test('the article a page reads has its words once, without the search text', async () => {
+  const t = convexTest(schema, modules)
+  const words = 'The lamps come on at dusk.'
+  const content = {
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'text', text: words }] }],
+  }
+  const authorId = await t.run(async (ctx) => {
+    const author = await ctx.db.insert('users', {
+      email: 'writer@example.test',
+      username: 'writer',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await ctx.db.insert('articles', {
+      title: 'Lamps',
+      slug: 'lamps',
+      content,
+      excerpt: 'A street at dusk',
+      searchContent: `Lamps A street at dusk ${words}`,
+      authorId: author,
+      authorUsername: 'writer',
+      published: true,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    return author
+  })
+  const args = { username: 'writer', slug: 'lamps' }
+  for (const caller of [t, testReader(t, authorId)]) {
+    const read = await caller.query(api.articles.getArticleBySlug, args)
+    expect(read).toMatchObject({
+      title: 'Lamps',
+      excerpt: 'A street at dusk',
+      content,
+    })
+    expect(read).not.toHaveProperty('searchContent')
+    expect(JSON.stringify(read).split(words)).toHaveLength(2)
+  }
+  // The index still finds the article by its words.
+  const found = await t.query(api.search.find, { q: 'dusk' })
+  expect(found.articles.map((row) => row.title)).toEqual(['Lamps'])
+})
+
 test('descriptions prefer the excerpt and fall back to article text', () => {
   expect(
     articleMetaDescription({ excerpt: '  A short   excerpt ', content: {} })

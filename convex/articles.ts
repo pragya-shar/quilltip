@@ -460,7 +460,11 @@ export const getArticleBySlug = query({
       .collect()
 
     const tipStats = { count: tips.length }
-    const shown = withShownCover(withoutPrivateFields(article))
+    // The search text stays behind: it holds the title, the excerpt and the body
+    // once more, for the index only, and no page reads it.
+    const { searchContent: _searchContent, ...shown } = withShownCover(
+      withoutPrivateFields(article)
+    )
     const credit = await creditOf(ctx, article._id)
 
     return {
