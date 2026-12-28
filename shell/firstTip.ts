@@ -183,8 +183,9 @@ type Started = {
   /** The passkey that made the account, once it opened: a signed-in start
    * from a reloaded page signs in with this passkey only. */
   credentialId?: string
-  /** The press only saved its tip: the network cost too much to open the
-   * account, so a start from a reloaded page asks for that first. */
+  /** The press only saved its tip (the network cost too much to open the
+   * account), or the page stopped waiting for the account: the next start
+   * asks for that first. */
   unopened?: true
   about?: FirstTipAbout
   /** The tip as pressed, for a reloaded page that shows it on its way. */
@@ -1266,7 +1267,8 @@ export const firstTipWriter = {
   },
   /** The run's account signed in here (its own passkey step or sign-in):
    * the record is its reader's, with the passkey that made it. `unopened`:
-   * the press only saves its tip, so the account may not be open yet. */
+   * the press only saves its tip, or the page stopped waiting for the
+   * account, so it may not be open yet. */
   accountOpened(
     id: string,
     user: string,
@@ -1277,18 +1279,20 @@ export const firstTipWriter = {
   },
   /** The passkey of the account the bar's signed-in start is for: it signs
    * in with this one only. `afterSaved`: the account may not be open yet. It
-   * came with a tip that was only to be saved, or it did not open. */
+   * came with a tip that was only to be saved, or it did not open: the
+   * server's word of that counts for this page's own mark too. */
   unaskedCredential(): {
     credentialId: string
     user: string
     afterSaved?: true
   } | null {
     if (!unaskedFrom?.credentialId) return null
-    const { user, credentialId, unopened } = unaskedFrom
+    const { user, credentialId } = unaskedFrom
+    const told = againFor.gift?.user === user && againFor.gift.unopened
     return {
       credentialId,
       user,
-      ...(unopened ? { afterSaved: true as const } : {}),
+      ...(unaskedFrom.unopened || told ? { afterSaved: true as const } : {}),
     }
   },
   /** The server's word: this reader may start a first tip now, signed in

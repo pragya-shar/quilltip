@@ -1841,6 +1841,10 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return
       }
       lock.release()
+      // The bar's next start, here or after a reload, asks for the account
+      // first and does not call it ready.
+      if (reason === 'not-open' && runReader)
+        firstTipWriter.accountOpened?.(tipId(), runReader, undefined, true)
       barRefused(reason === 'not-open' || reason === 'unanswered')
       // A fresh sign-in is asked for: on a signed-in start its passkey's
       // challenge is asked for now, so the sheet's sign-in opens in its tap.

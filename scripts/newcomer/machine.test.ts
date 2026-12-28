@@ -2263,6 +2263,51 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     })
   })
 
+  it.each([
+    ['not open', true],
+    ['open', false],
+  ])(
+    'the wait ends with the account %s: the next start is told so',
+    async (_, shut) => {
+      const noted = vi.spyOn(firstTipWriter, 'accountOpened')
+      try {
+        const r = rig(
+          {
+            openAccount: vi.fn(
+              async (): Promise<OpenedAccount> => ({
+                account: 'cred-1',
+                user: 'reader-1',
+              })
+            ),
+            grantGift: vi.fn(
+              async (): Promise<GiftResult> =>
+                shut
+                  ? { ok: 'pending', account: 'not-open' }
+                  : { ok: 'pending' }
+            ),
+          },
+          { sessionUser: () => 'reader-1' }
+        )
+        r.flow.open(one)
+        await flush()
+        r.flow.create()
+        await flush()
+        const state = firstTip.get()
+        const id = 'id' in state ? state.id : ''
+        noted.mockClear()
+        await vi.advanceTimersByTimeAsync(
+          GRANT_ASK_LIMIT_MS + PENDING_SLOW_RETRY_MS
+        )
+        expect({ bar: firstTip.get(), noted: noted.mock.calls }).toEqual({
+          bar: expect.objectContaining({ phase: 'refused', id, again: true }),
+          noted: shut ? [[id, 'reader-1', undefined, true]] : [],
+        })
+      } finally {
+        noted.mockRestore()
+      }
+    }
+  )
+
   it('a definite refusal thrown by the grant ends at once, not as a wait', async () => {
     const r = rig({
       grantGift: vi.fn(() =>
