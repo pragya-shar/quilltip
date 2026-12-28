@@ -141,6 +141,51 @@ it('a phone whose clock is 40 minutes ahead is offered the same amounts', () => 
   expect(ahead.noAmountReason).toBeNull()
 })
 
+describe('tipping stopped by a passkey of the account', () => {
+  const backupClosed = { mode: 'act', cause: 'removal' } as const
+
+  it.each(['none', 'open', 'closing'] as const)(
+    'a %s balance says so, and says nothing else',
+    (status) => {
+      const { backupClosed: said, ...rest } = view(
+        session({ status, backupClosed })
+      )
+      expect(said).toEqual(backupClosed)
+      expect(rest).toEqual(view(session({ status })))
+    }
+  )
+
+  it.each(['none', 'open', 'closing'] as const)(
+    'an open account leaves the %s view without the field',
+    (status) => {
+      expect(view(session({ status }))).not.toHaveProperty('backupClosed')
+    }
+  )
+
+  it('only a session says so: not while loading, signed out or unread', () => {
+    const closed = session({ backupClosed })
+    const of = (over: Partial<Parameters<typeof balanceViewOf>[0]>) =>
+      balanceViewOf({
+        authLoading: false,
+        signedIn: true,
+        session: closed,
+        outbox: [],
+        device: 'ready',
+        online: true,
+        now: NOW,
+        ...over,
+      })
+    expect(of({})).toHaveProperty('backupClosed', backupClosed)
+    for (const over of [
+      { authLoading: true },
+      { signedIn: false },
+      { session: undefined },
+      { session: null },
+    ])
+      expect(of(over)).not.toHaveProperty('backupClosed')
+  })
+})
+
 describe('practice grant information', () => {
   const practice = { started: true, grantsOn: true, grantWaiting: true }
   const input = {
