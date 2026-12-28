@@ -434,12 +434,13 @@ const hyphenates = (page: Page, word = 'responsibility') =>
     return lines > 1
   }, word)
 
-/** The words of the title broken inside with no hyphen, as "grandmo|ther's".
- * A copy of the title with no emergency break (only a break at a syllable,
- * where hyphenation is on) is laid out at the same width: a word the title
- * breaks at a letter where the copy does not was broken with no hyphen. */
-const brokenWithoutHyphen = (page: Page) =>
-  page.locator('.qt-read__head h1').evaluate((title) => {
+/** The words of a title broken inside, as "grandmo|ther's", each with a hyphen
+ * or with none. A copy of the title with no emergency break (only a break at
+ * a syllable, where hyphenation is on) is laid out at the same width: a word
+ * the title breaks at a letter where the copy does not was broken with no
+ * hyphen. */
+const brokenWords = (title: Locator) =>
+  title.evaluate((title) => {
     const copy = title.cloneNode(true) as HTMLElement
     copy.removeAttribute('id')
     copy.style.cssText = `overflow-wrap: normal; word-break: normal; width: ${title.clientWidth}px; position: absolute; visibility: hidden; inset-block-start: 0; inset-inline-start: 0;`
@@ -459,19 +460,26 @@ const brokenWithoutHyphen = (page: Page) =>
       return at
     }
     const text = title.textContent!
-    const found: string[] = []
+    const found: { word: string; hyphen: boolean }[] = []
     for (const word of text.matchAll(/\S+/g)) {
       const start = word.index!
       const end = start + word[0].length
       const own = breaks(title.firstChild!, start, end)
       const syllables = breaks(copy.firstChild!, start, end)
       for (const at of own)
-        if (!syllables.includes(at))
-          found.push(`${text.slice(start, at)}|${text.slice(at, end)}`)
+        found.push({
+          word: `${text.slice(start, at)}|${text.slice(at, end)}`,
+          hyphen: syllables.includes(at),
+        })
     }
     copy.remove()
     return found
   })
+/** Those broken with no hyphen, in the article's own title. */
+const brokenWithoutHyphen = async (page: Page) =>
+  (await brokenWords(page.locator('.qt-read__head h1')))
+    .filter(({ hyphen }) => !hyphen)
+    .map(({ word }) => word)
 
 // A narrow head (Page Zoom 200% on a phone, or 200% text) breaks a long word
 // of the title only at a syllable, with a hyphen, where the engine
@@ -529,6 +537,99 @@ for (const [width, height, text] of [
     expect(words).toEqual(
       Object.fromEntries(LONG_TITLES.map((title) => [title, []]))
     )
+  })
+
+// The titles under "Read next" keep to the same rule, and no piece of a word
+// is short: four letters before the hyphen, and four after it (Chromium on
+// Linux counts three there). A short word that fits on a line stays whole.
+const NEXT_TITLES = [
+  'Of Gardens',
+  'The Mowing of a Field',
+  'Darwin Among the Machines',
+  'Landfalls and Departures',
+  'A Dissertation upon Roast Pig',
+  'The responsibility of remembering',
+  'Our neighbourhood photographers',
+]
+for (const [width, height, text] of [
+  [195, 422, '100%'],
+  [320, 568, '200%'],
+] as const)
+  test(`the titles under "Read next", ${width} by ${height} at ${text} text: a long word breaks only at a syllable, with a hyphen, and a short word stays whole`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height })
+    await page.addInitScript((size) => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = size
+      })
+    }, text)
+    await open(page)
+    await page.evaluate(() => document.fonts.ready)
+    const title = page.locator('.qt-read__next-title')
+    const canHyphenate = await hyphenates(page)
+    const broken: string[] = []
+    const notChecked: string[] = []
+    for (const words of NEXT_TITLES) {
+      await title.evaluate((node, words) => {
+        node.textContent = words
+      }, words)
+      for (const { word, hyphen } of await brokenWords(title)) {
+        const [before, after] = word.split('|') as [string, string]
+        if (hyphen) {
+          if (before.length < 4 || after.length < 3) broken.push(word)
+        }
+        // An engine may hyphenate English but not this word: Chromium leaves
+        // one that starts with a capital whole, so it breaks where it must.
+        else if (canHyphenate && (await hyphenates(page, before + after)))
+          broken.push(word)
+        else notChecked.push(word)
+      }
+    }
+    if (notChecked.length)
+      info.annotations.push({
+        type: 'not checked',
+        description: `this engine does not hyphenate these words, broken where they must: ${JSON.stringify(notChecked)}`,
+      })
+    expect(broken).toEqual([])
+    // With no list in the engine, the rule itself is there.
+    await expect(title).toHaveCSS('hyphens', 'auto')
+  })
+
+for (const [width, height, text] of [
+  [320, 568, '100%'],
+  [320, 568, '150%'],
+  [390, 664, '100%'],
+] as const)
+  test(`the titles under "Read next", ${width} by ${height} at ${text} text: no word is broken, and none gets a hyphen`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height })
+    await page.addInitScript((size) => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = size
+      })
+    }, text)
+    await open(page)
+    await page.evaluate(() => document.fonts.ready)
+    const title = page.locator('.qt-read__next-title')
+    // The scroll bar of a desktop window takes its own room at 320 px, so the
+    // list there is under 10 rem at 150% text and the narrow rule holds.
+    const narrow = await page
+      .locator('.qt-read__next')
+      .evaluate(
+        (list) =>
+          list.clientWidth <=
+          10 * parseFloat(getComputedStyle(document.documentElement).fontSize)
+      )
+    if (touch(page)) expect(narrow).toBe(false)
+    await expect(title).toHaveCSS('hyphens', narrow ? 'auto' : 'manual')
+    for (const words of NEXT_TITLES.slice(0, 5)) {
+      await title.evaluate((node, words) => {
+        node.textContent = words
+      }, words)
+      expect(await brokenWords(title), words).toEqual([])
+    }
   })
 
 test('the embedded video is a fixed, sandboxed no-cookie frame', async ({

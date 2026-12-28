@@ -313,6 +313,7 @@
 
   .qt-read__next {
     margin-block: var(--qt-space-8) var(--qt-space-6);
+    container: qt-read-next / inline-size;
   }
   .qt-read__next-list {
     margin-block-start: var(--qt-space-4);
@@ -329,6 +330,20 @@
     line-height: var(--qt-lh-line);
     font-weight: var(--qt-weight-title);
     overflow-wrap: anywhere;
+  }
+  /* A narrow list (large text, Page Zoom on a phone) breaks a long word of a
+   * title at a syllable, with a hyphen, as the article's own title does,
+   * and leaves no piece under four letters: a short word stays whole. A word
+   * the engine cannot hyphenate still breaks where it must. From 320 px wide
+   * at the usual text size nothing changes. */
+  @container qt-read-next (max-width: 10rem) {
+    .qt-read__next-title {
+      -webkit-hyphens: auto;
+      hyphens: auto;
+      -webkit-hyphenate-limit-before: 4;
+      -webkit-hyphenate-limit-after: 4;
+      hyphenate-limit-chars: 8 4 4;
+    }
   }
   .qt-read__next-opening {
     color: var(--qt-ink-2);
