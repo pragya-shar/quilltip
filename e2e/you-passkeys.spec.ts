@@ -416,6 +416,64 @@ test('a session that ended asks for a sign-in, not for a press that cannot work'
   expect(await asked(page)).toEqual(['sign in'])
 })
 
+/** Adds a backup up to the moment before the network confirms it. */
+async function addUpToTheWait(page: Page) {
+  await openSheet(page, 'one')
+  await tap(page, 'Add a backup passkey')
+  for (const name of [
+    'Create the backup passkey',
+    'Use the new passkey',
+    'Approve the backup passkey',
+  ]) {
+    await settled(page)
+    await tapAfterWait(page, name)
+  }
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+}
+
+test('a backup that cannot be tested yet is said to be added, and nothing waits', async ({
+  page,
+}) => {
+  await addUpToTheWait(page)
+  await page.evaluate(() =>
+    window.__passkeys.readyNext({
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+  )
+  await land(page)
+  await expect(sheet(page)).toContainText(
+    'It cannot be tested right now. Try again later.'
+  )
+  await expect(heading(page, 'Backup passkey added')).toBeVisible()
+  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
+  await expect(sheet(page).locator('.qt-passkeys > .qt-button')).toHaveText([
+    'Later',
+  ])
+  await expect(sheet(page).locator('[aria-busy="true"]')).toHaveCount(0)
+  // Later has come: the first screen has the press for it.
+  await tapAfterWait(page, 'Later')
+  await tap(page, 'Test the backup passkey')
+  await settled(page)
+  await tapAfterWait(page, 'Use the backup passkey')
+  await expect(note(page)).toHaveText('Your backup passkey opens this account.')
+})
+
+test('where no later time is named, the test is asked for again at once', async ({
+  page,
+}) => {
+  await addUpToTheWait(page)
+  await page.evaluate(() => window.__passkeys.readyNext({ answer: null }))
+  await land(page)
+  await expect(sheet(page)).toContainText('It cannot be tested right now.')
+  await expect(heading(page, 'Backup passkey added')).toBeVisible()
+  await expect(sheet(page)).not.toContainText('Try again later')
+  await tapAfterWait(page, 'Try again')
+  await expect(heading(page, 'Test your backup passkey')).toBeVisible()
+  await settled(page)
+  await tapAfterWait(page, 'Use the backup passkey')
+  await expect(note(page)).toHaveText('Your backup passkey opens this account.')
+})
+
 test('a button waits until its prompt can open, and a press before that opens nothing', async ({
   page,
 }) => {
@@ -889,11 +947,30 @@ for (const [font, wideFont] of FONTS) {
     await check('use it once')
     await enter('Use the new passkey', 'Approve it')
     await check('approve it')
-    await enter('Approve the backup passkey', 'Waiting for Stellar testnet')
-    await land(page)
-    await expect(heading(page, 'Backup passkey added')).toBeVisible()
-    await settled(page)
+    const added = async () => {
+      await enter('Approve the backup passkey', 'Waiting for Stellar testnet')
+      await land(page)
+      await expect(heading(page, 'Backup passkey added')).toBeVisible()
+      await settled(page)
+    }
+    await added()
     await check('added')
+    for (const answer of [
+      { kind: 'retry_tomorrow', context: 'add', lostStillWorks: false },
+      { kind: 'sign_in_again' },
+      null,
+    ] as const) {
+      await start('one')
+      await enter('Add a backup passkey', 'Add a backup passkey')
+      await enter('Create the backup passkey', 'Use it once')
+      await enter('Use the new passkey', 'Approve it')
+      await page.evaluate((answer) => {
+        window.__passkeys.readyNext({ answer })
+      }, answer)
+      await added()
+      await expect(sheet(page)).not.toContainText('Use it once now')
+      await check(`added, and its test refused: ${answer?.kind}`)
+    }
     await start('unproven')
     await enter('Test the backup passkey', 'Test your backup passkey')
     await check('test')

@@ -12,6 +12,7 @@ import {
   type Ready,
 } from '../../components/you/passkeys/flow'
 import {
+  askKey,
   isNamed,
   standing,
   type Ask,
@@ -87,10 +88,15 @@ function sheet(start: MyPasskeys) {
     ready: (step?: BackupAnswer) =>
       send({
         type: 'ready',
+        step: wantedBy(screenOf(mine, flow))!.step,
         result: { held: preparedFor(wantedBy(screenOf(mine, flow))!, 1), step },
       }),
     refused: (answer: BackupAnswer | null) =>
-      send({ type: 'ready', result: { answer } }),
+      send({
+        type: 'ready',
+        step: wantedBy(screenOf(mine, flow))!.step,
+        result: { answer },
+      }),
     lapsed: () => send({ type: 'lapsed' }),
     press: (name: PromptStep) => send({ type: 'press', step: name }),
     end: (name: PromptStep, result: PressEnd) =>
@@ -1734,5 +1740,266 @@ describe('a later step of a removal that did not go through', () => {
     const s = second({ end: 'cancelled' })
     expect(s.screen.key).toBe('step-2-of-3-0')
     expect(s.text).not.toContain(NEXT_STEP.again)
+  })
+})
+
+describe('what a prompt needs is refused', () => {
+  /** A backup that was just added here, and not tested yet. */
+  function justAdded() {
+    const s = sheet(one)
+    s.go('create')
+    s.ready()
+    s.press('create')
+    s.next('create')
+    s.ready()
+    s.press('check')
+    s.next('check')
+    s.ready()
+    s.press('approve')
+    s.end('approve', answered({ kind: 'waiting' }))
+    s.server({ now: { kind: 'waiting' } })
+    s.server({ now: null, passkeys: [HERE, { ...OTHER, tested: false }] })
+    return s
+  }
+  const untested: MyPasskeys = {
+    ...one,
+    passkeys: [HERE, { ...OTHER, tested: false }],
+  }
+  /** Every screen whose button opens a prompt. */
+  const PROMPTS: Record<string, () => ReturnType<typeof sheet>> = {
+    'the first passkey prompt of a backup': () => {
+      const s = sheet(one)
+      s.go('create')
+      return s
+    },
+    'the first use of the new passkey': () => {
+      const s = sheet(one)
+      s.go('create')
+      s.ready()
+      s.press('create')
+      s.next('create')
+      return s
+    },
+    'the approval of the new passkey': () => {
+      const s = sheet(one)
+      s.go('create')
+      s.ready()
+      s.press('create')
+      s.next('create')
+      s.ready()
+      s.press('check')
+      s.next('check')
+      return s
+    },
+    'the test of a backup that was just added': justAdded,
+    'the test of a backup': () => {
+      const s = sheet(untested)
+      s.go('test')
+      return s
+    },
+    'the test before a removal': () => {
+      const s = sheet(two)
+      s.look({ lost: 'b' })
+      s.looked({ kind: 'needs_test' })
+      return s
+    },
+    'the removal of a lost passkey': () => {
+      const s = sheet(two)
+      s.look({ lost: 'b' })
+      s.looked(step(0, 2))
+      return s
+    },
+    'the removal of a passkey added outside Quilltip': () => {
+      const s = sheet({ ...one, now: closed('outside') })
+      s.look('added')
+      s.looked(step(0, 1))
+      return s
+    },
+    'a later step of a removal': () => sheet({ ...one, now: step(1, 3) }),
+    'a later step of a removal, once the account was read': () => {
+      const s = sheet({ ...one, now: closed() })
+      s.look('open')
+      s.looked(step(1, 3))
+      return s
+    },
+  }
+
+  test('these are all the screens with a prompt', () => {
+    const keys = Object.values(PROMPTS).map((at) => at().screen.key)
+    expect(new Set(keys)).toEqual(
+      new Set([
+        'create',
+        'check',
+        'approve',
+        'added',
+        'test',
+        'review-2-0',
+        'review-1-0',
+        'step-2-of-3-0',
+      ])
+    )
+  })
+
+  describe.each(Object.entries(PROMPTS))('%s', (_, at) => {
+    test.each([...ALL, null].map((a) => [JSON.stringify(a), a] as const))(
+      '%s is said, and nothing waits',
+      (_answer, answer) => {
+        const s = at()
+        const before = { text: s.text, ask: askKey(wantedBy(s.screen)!) }
+        expect(s.screen.main?.busy).toBe(true)
+        s.refused(answer)
+        const ask = wantedBy(s.screen)
+        // The same thing is not asked for once more by itself, so a button
+        // that still needs it would wait for ever.
+        expect(ask && askKey(ask)).not.toBe(before.ask)
+        if (!ask) expect(s.screen.main?.busy ?? false).toBe(false)
+        expect(s.text).not.toBe(before.text)
+        // There is something to press, or the change goes on by itself.
+        expect(
+          Boolean(s.screen.main || s.screen.back || s.screen.waits) ||
+            (answer?.kind === 'unfinished_removal' && answer.mode === 'wait')
+        ).toBe(true)
+      }
+    )
+  })
+
+  const later = { context: 'add', lostStillWorks: false } as const
+
+  test('an added backup is still said, with what was refused', () => {
+    for (const [answer, says] of [
+      [
+        { kind: 'retry_later', ...later },
+        'It cannot be tested right now. Try again later.',
+      ],
+      [
+        { kind: 'retry_tomorrow', ...later },
+        'It cannot be tested right now. Try again tomorrow.',
+      ],
+      [{ kind: 'busy' }, 'It cannot be tested right now.'],
+      [
+        { kind: 'cannot_here', reason: 'account_changed' },
+        'It cannot be tested right now.',
+      ],
+      [null, 'It cannot be tested right now.'],
+    ] as const) {
+      const s = justAdded()
+      s.refused(answer)
+      expect(s.screen).toMatchObject({
+        heading: 'Backup passkey added',
+        lines: [says, ONLY_HERE],
+        back: { label: 'Later', does: { go: 'home' }, busy: false },
+      })
+      // "Try again later" has no "Try again" beside it.
+      expect(s.screen.main?.label).toBe(
+        /later|tomorrow/.test(says) ? undefined : 'Try again'
+      )
+    }
+  })
+
+  test('and it can be tested after that, by a press that asks for it again', () => {
+    for (const answer of [{ kind: 'retry_later', ...later }, null] as const) {
+      const s = justAdded()
+      s.refused(answer)
+      if (answer) {
+        s.go('home')
+        expect(s.screen.main).toMatchObject({
+          label: 'Test the backup passkey',
+          does: { go: 'test' },
+          busy: false,
+        })
+      } else expect(s.screen.main?.does).toEqual({ go: 'test' })
+      s.go('test')
+      expect(s.screen).toMatchObject({
+        heading: 'Test your backup passkey',
+        main: { label: 'Use the backup passkey', busy: true },
+      })
+      s.ready()
+      expect(s.screen.main?.busy).toBe(false)
+    }
+  })
+
+  test('so is one whose test was pressed and did not go through', () => {
+    for (const end of [
+      answered({ kind: 'retry_later', ...later }),
+      answered(null),
+      { end: 'silent' } as const,
+    ]) {
+      const s = justAdded()
+      s.ready()
+      s.press('test')
+      s.end('test', end)
+      expect(s.screen.heading).toBe('Backup passkey added')
+      expect(s.text).toContain('It cannot be tested right now.')
+    }
+  })
+
+  test('an answer to its approval that comes after it is no refusal of the test', () => {
+    const s = sheet(one)
+    s.go('create')
+    s.press('create')
+    s.next('create')
+    s.press('check')
+    s.next('check')
+    s.press('approve')
+    s.server({ passkeys: [HERE, { ...OTHER, tested: false }] })
+    s.end('approve', { end: 'silent' })
+    expect(s.screen).toMatchObject({
+      key: 'added',
+      lines: [ANSWERS.test, ONLY_HERE],
+    })
+  })
+
+  test('a test that passed after all takes the refusal away', () => {
+    const s = justAdded()
+    s.ready()
+    s.press('test')
+    s.end('test', { end: 'silent' })
+    s.server({ passkeys: [HERE, OTHER] })
+    expect(s.screen.key).toBe('added-tested')
+  })
+
+  test('an ended session is said there too, with the way to a new one', () => {
+    const s = justAdded()
+    s.refused({ kind: 'sign_in_again' })
+    expect(s.screen).toMatchObject({
+      heading: 'Backup passkey added',
+      lines: [ANSWERS.signIn, ONLY_HERE],
+      main: { does: { sign: 'in' } },
+      back: { label: 'Later' },
+    })
+  })
+
+  test('a prompt that was closed leaves no refusal behind', () => {
+    const s = justAdded()
+    s.ready()
+    s.press('test')
+    s.end('test', { end: 'cancelled' })
+    expect(s.screen).toMatchObject({
+      key: 'added',
+      lines: [ANSWERS.test, ONLY_HERE],
+      note: 'Nothing was approved.',
+      main: { label: 'Use the backup passkey' },
+    })
+  })
+
+  test('an account that closed meanwhile says how it stands, not that a backup came', () => {
+    const s = justAdded()
+    s.refused(UNFINISHED_ALL[0]!)
+    expect(s.screen.heading).toBe('Tipping is on hold')
+  })
+
+  test('where the account stays closed, it says when to try again', () => {
+    for (const [kind, when] of [
+      ['retry_later', 'Try again later.'],
+      ['retry_tomorrow', 'Try again tomorrow.'],
+    ] as const) {
+      const s = sheet({ ...one, now: closed() })
+      s.look('open')
+      s.looked(step(1, 3))
+      s.refused({ kind, context: 'lost', lostStillWorks: false })
+      expect(s.screen.heading).toBe('Tipping is on hold')
+      expect(s.screen.lines.at(-1)).toBe(when)
+      expect(s.screen.main).toMatchObject({ label: 'Check again', busy: false })
+    }
   })
 })

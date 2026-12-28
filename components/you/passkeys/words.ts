@@ -141,6 +141,8 @@ export const HOME = {
   /** After a test with a passkey that is not the backup. */
   otherUsed: 'That was not your backup passkey.',
   cancelled: 'Nothing was approved.',
+  /** After it was added, where its test is refused. */
+  untestable: 'It cannot be tested right now.',
   unread: 'Your passkeys could not be read.',
   reading: 'Checking this account on Stellar testnet.',
 } as const

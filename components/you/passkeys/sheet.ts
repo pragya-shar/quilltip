@@ -145,7 +145,7 @@ export function createSheet(source: PasskeysSource, first: MyPasskeys) {
       asking = null
       // What is held stays good until its end, whatever is said before that.
       if ('answer' in result && flow.held?.until) return
-      send({ type: 'ready', result })
+      send({ type: 'ready', step: ask.step, result })
     },
     /** What is held ran out. */
     lapse: () => send({ type: 'lapsed' }),
