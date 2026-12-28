@@ -16,16 +16,28 @@ export const AFTER_PRESS_MS = 1000
 
 /** The last pointer press or release anywhere on the page. */
 let lastPointerAt = -Infinity
+/** The last press of any kind: a pointer's, a key's, or one that assistive
+ * technology makes, which is a click with neither before it. */
+let lastPressAt = -Infinity
 let watching = false
 /** Starts noting presses; called on first use. */
 export function watchPointer() {
   if (watching || typeof window === 'undefined') return
   watching = true
   const note = () => {
-    lastPointerAt = performance.now()
+    lastPointerAt = lastPressAt = performance.now()
+  }
+  const noteKey = ({ key }: KeyboardEvent) => {
+    if (key === 'Enter' || key === ' ') lastPressAt = performance.now()
   }
   window.addEventListener('pointerdown', note, true)
   window.addEventListener('pointerup', note, true)
+  window.addEventListener('keydown', noteKey, true)
+  window.addEventListener(
+    'click',
+    () => (lastPressAt = performance.now()),
+    true
+  )
 }
 
 /**
@@ -53,7 +65,9 @@ export function watchPointer() {
  * before it, for the time of a sheet that closes by itself.
  *
  * A sheet whose content the server can change at any moment (`alone`) holds
- * them so after every change with no press before it. Its opening is none.
+ * them so after every change with no press before it, and there a key's and an
+ * assistive click too: the same button can stand there with another meaning.
+ * Its opening is no such change.
  *
  * Presses after a sheet closes are the shell's: it holds every pointer
  * click for 400 ms after any modal closes, for any reason
@@ -67,6 +81,8 @@ export function useSettlingPresses<T extends HTMLElement>(
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
+  /** The end of a hold on every click, a key's and an assistive one too. */
+  const allUntil = useRef(0)
   /** How long the next change holds: the opening's own time, then the
    * usual one. */
   const hold = useRef(openingMs)
@@ -79,13 +95,15 @@ export function useSettlingPresses<T extends HTMLElement>(
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
     const at = performance.now()
-    const pressed = at - lastPointerAt <= AFTER_PRESS_MS
-    if (pressed) until.current = Math.max(until.current, at + hold.current)
-    const changed = drawn.current !== null && drawn.current !== step
-    drawn.current = step
-    if (offered.current || (alone && changed && !pressed))
+    if (at - lastPointerAt <= AFTER_PRESS_MS)
+      until.current = Math.max(until.current, at + hold.current)
+    if (offered.current)
       until.current = Math.max(until.current, at + SELF_CLOSE_HOLD_MS)
     hold.current = SETTLE_MS
+    const changed = drawn.current !== null && drawn.current !== step
+    drawn.current = step
+    if (alone && changed && at - lastPressAt > AFTER_PRESS_MS)
+      allUntil.current = at + SELF_CLOSE_HOLD_MS
   }, [step]) // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     offered.current = leaving
@@ -100,7 +118,8 @@ export function useSettlingPresses<T extends HTMLElement>(
     const swallow = (event: MouseEvent) => {
       // The press's own time: a busy page can handle it after the hold.
       const at = pressedAt(event)
-      if (at >= until.current || !inside(event)) return
+      const all = at < allUntil.current
+      if ((!all && at >= until.current) || !inside(event)) return
       const pointer = isPointerClick(
         {
           target: event.target,
@@ -109,7 +128,7 @@ export function useSettlingPresses<T extends HTMLElement>(
         },
         at
       )
-      if (!pointer) return
+      if (!all && !pointer) return
       event.preventDefault()
       event.stopImmediatePropagation()
     }
