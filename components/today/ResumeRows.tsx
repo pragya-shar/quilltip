@@ -58,9 +58,13 @@ const useHydrating = () =>
  * stays as it is for the whole visit, also with nothing to show in it. What
  * the reservation did not foresee is remembered and shows from the next
  * visit. With no script, nothing shows and nothing is reserved.
+ *
+ * `notOffered`: articles this browser opened that Today leads nobody to
+ * (`today.opening`). As with the space, the first answer of a visit stands.
  */
-export function ResumeRows() {
+export function ResumeRows({ notOffered }: { notOffered: readonly string[] }) {
   const reading = useTodayRows()
+  const [leftOut] = useState(notOffered)
   const [reserved, setReserved] = useState<Reserved | null>(null)
   const [loaded] = useState(useHydrating())
 
@@ -70,7 +74,7 @@ export function ResumeRows() {
       wanted = reservation(
         sessionHeld(document.documentElement),
         localStorage,
-        currentPlace(readPlaces()) !== null,
+        currentPlace(readPlaces(), leftOut) !== null,
         document.cookie
       )
     } catch {
@@ -89,10 +93,12 @@ export function ResumeRows() {
     }
     for (const kind of kinds) reserve(root, kind, next[kind])
     setReserved(next)
-  }, [loaded])
+  }, [loaded, leftOut])
 
   // Your place belongs to this browser, signed in or not.
-  const place = reading.places ? currentPlace(reading.places) : undefined
+  const place = reading.places
+    ? currentPlace(reading.places, leftOut)
+    : undefined
   const { account, tips, thanks, latest, draft } = reading
   const signedIn = typeof account === 'string'
 

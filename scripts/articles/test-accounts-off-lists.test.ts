@@ -5,6 +5,8 @@ import { convexTest } from 'convex-test'
 import { expect, test, vi } from 'vitest'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
+import { syncReadingRoomArticle } from '../../convex/lib/readingRoomIndex'
+import { syncDeskRow } from '../../convex/lib/write/deskRow'
 import schema from '../../convex/schema'
 import { testReader } from '../chain/fixtures/liveCaller'
 import { api, internal } from '../../convex/_generated/api'
@@ -138,6 +140,108 @@ test('a catalogue of test accounts alone leaves Today empty', async () => {
   const today = await t.query(api.today.opening, { at: NOW })
   expect(today.opening).toBeNull()
   expect(today.more).toEqual([])
+})
+
+const LIBRARY = {
+  kind: 'library' as const,
+  author: 'Kate Chopin',
+  work: 'The Story of an Hour',
+  book: 'Bayou Folk',
+  year: 1894,
+  shortened: false,
+  sourceName: 'Wikisource',
+  sourceUrl: 'https://en.wikisource.org/wiki/The_Story_of_an_Hour',
+}
+
+/**
+ * What a reader may have opened: a test account's article, its draft, a sample
+ * and a text of the Library under accounts of the same kind, and an article by
+ * a real writer. Each has its small rows, as every article has.
+ */
+async function opened(t: Backend) {
+  return t.run(async (ctx) => {
+    const kettle = await writer(ctx, 'kettle', { isTestAccount: true })
+    const quinn = await writer(ctx, 'quinn', { isTestAccount: true })
+    const noor = await writer(ctx, 'noor')
+    const ids = {
+      test: await article(ctx, kettle, 'kettle', 'on-the-landing', NOW - DAY),
+      draft: await article(ctx, kettle, 'kettle', 'draft', NOW - DAY, {
+        published: false,
+      }),
+      sample: await article(ctx, quinn, 'quinn', 'twenty-grams', NOW - DAY),
+      library: await article(ctx, quinn, 'quinn', 'an-hour', NOW - DAY),
+      real: await article(ctx, noor, 'noor', 'the-river', NOW - DAY),
+    }
+    await ctx.db.insert('articleCredits', {
+      ...LIBRARY,
+      articleId: ids.library,
+    })
+    await ctx.db.insert('articleCredits', {
+      kind: 'sample',
+      articleId: ids.sample,
+    })
+    for (const id of Object.values(ids)) {
+      await syncDeskRow(ctx as unknown as MutationCtx, id)
+      await syncReadingRoomArticle(ctx, id, await ctx.db.get(id))
+    }
+    return { ...ids, accounts: { kettle, quinn, noor } }
+  })
+}
+
+test('Today names the opened articles it leads nobody back to, and only those', async () => {
+  const t = newTest()
+  const { accounts, ...ids } = await opened(t)
+  const ask = async (exclude: string[]) =>
+    new Set((await t.query(api.today.opening, { at: NOW, exclude })).notOffered)
+  expect(
+    await ask([...Object.values(ids), 'not-an-id', 'k57other000000001'])
+  ).toEqual(new Set([ids.test, ids.sample]))
+  // Not one to leave out, or nothing opened: the answer is as it always was.
+  for (const exclude of [[ids.real, ids.library], [], undefined])
+    expect(
+      await t.query(api.today.opening, { at: NOW, exclude })
+    ).not.toHaveProperty('notOffered')
+  // The mark decides, not the name: without it, the article is like any other.
+  await t.run((ctx) =>
+    ctx.db.patch(accounts.kettle, { isTestAccount: undefined })
+  )
+  expect(await ask(Object.values(ids))).toEqual(new Set([ids.sample]))
+})
+
+test('its link still opens a test account’s article', async () => {
+  const t = newTest()
+  await opened(t)
+  expect(
+    await t.query(api.articles.getArticleBySlug, {
+      username: 'kettle',
+      slug: 'on-the-landing',
+    })
+  ).toMatchObject({ slug: 'on-the-landing', unlisted: true })
+})
+
+test('“Latest from” passes over a test account the reader follows, not over a Library text', async () => {
+  const t = newTest()
+  const { accounts, ...ids } = await opened(t)
+  const reader = await t.run((ctx) => writer(ctx, 'reader'))
+  const latest = async (exclude?: string[]) =>
+    (await testReader(t, reader).query(api.today.followedNew, { exclude }))
+      ?.articleId ?? null
+  const follow = (writerId: Id<'users'>, createdAt: number) =>
+    t.run((ctx) =>
+      ctx.db.insert('follows', { readerId: reader, writerId, createdAt })
+    )
+  await follow(accounts.kettle, 3)
+  expect(await latest()).toBeNull()
+  // Opened, and by the writer followed last: still not offered again.
+  expect(await latest([ids.test])).toBeNull()
+  await follow(accounts.noor, 1)
+  expect(await latest()).toBe(ids.real)
+  await follow(accounts.quinn, 2)
+  expect(await latest([ids.real])).toBe(ids.library)
+  await t.run((ctx) =>
+    ctx.db.patch(accounts.kettle, { isTestAccount: undefined })
+  )
+  expect(await latest([ids.real, ids.library])).toBe(ids.test)
 })
 
 test.each([false, true])(

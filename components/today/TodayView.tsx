@@ -35,6 +35,7 @@ export function TodayView({
   retryHref?: string
 }) {
   const result = data.status === 'ready' ? data.result : null
+  const notOffered = result?.notOffered ?? []
   return (
     <div className="qt-page qt-today" data-width="read">
       {/* Before the rows and the opening are parsed: reserve the rows this
@@ -43,7 +44,12 @@ export function TodayView({
           them later moves nothing. It never runs with scripts off. */}
       <script
         nonce={nonce}
-        dangerouslySetInnerHTML={{ __html: RESERVE_SCRIPT }}
+        dangerouslySetInnerHTML={{
+          __html:
+            notOffered.length > 0
+              ? reserveScript(READING_PLACE_KEY, notOffered)
+              : RESERVE_SCRIPT,
+        }}
       />
       <div className="qt-today__layout">
         <OfflineNote />
@@ -72,7 +78,7 @@ export function TodayView({
               Writing you can tip, down to the sentence.
             </p>
           </div>
-          <ResumeRows />
+          <ResumeRows notOffered={notOffered} />
           {!result ? (
             <ReadingUnavailable what="Today" retryHref={retryHref} />
           ) : result.opening ? (

@@ -35,6 +35,8 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  *   now, on every open page.
  * - `delay`: ms before auth answers, like a slow backend (300).
  * - `title`: long, a title of three lines at 390 and 360 (four at 320).
+ * - `leave`: ids of opened articles that Today leads nobody to
+ *   (`notOffered`), with commas between them.
  * - `arrive`: load (default) or client: Today is drawn only after the page
  *   hydrated, as an arrival from inside the app is, so its inline script
  *   never runs; `stale` first leaves that level on <html>, as an earlier
@@ -45,6 +47,7 @@ export type FixtureState = {
   auth: 'signed-out' | 'signed-in' | 'loading'
   delay: number
   title: 'long' | null
+  leave: string[]
   arrive: 'load' | 'client'
   stale: string | null
 }
@@ -67,6 +70,7 @@ export function stateFrom(search: string): FixtureState {
     auth: auth === 'signed-in' || auth === 'loading' ? auth : 'signed-out',
     delay: Number(params.get('delay') ?? 300) || 0,
     title: params.get('title') === 'long' ? 'long' : null,
+    leave: params.get('leave')?.split(',') ?? [],
     arrive: params.get('arrive') === 'client' ? 'client' : 'load',
     stale: /^[1-3]$/.test(params.get('stale') ?? '')
       ? params.get('stale')
@@ -327,8 +331,10 @@ export const LONG_TITLE =
 
 export function todayData(state: FixtureState): TodayData {
   if (state.data === 'unreachable') return { status: 'unreachable' }
-  const ready = answerFixtureQuery('today:opening', { at: FIXTURE_NOW })!
+  const answer = answerFixtureQuery('today:opening', { at: FIXTURE_NOW })!
     .value as TodayResult
+  const ready =
+    state.leave.length > 0 ? { ...answer, notOffered: state.leave } : answer
   const result =
     state.data === 'empty'
       ? { ...ready, opening: null, more: [] }
