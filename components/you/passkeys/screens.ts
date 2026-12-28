@@ -4,10 +4,15 @@ import {
   type Flow,
   type Goal,
   type Look,
-  type Plan,
-  type PromptStep,
   type Said,
 } from './flow'
+import {
+  answers,
+  type Ask,
+  type Made,
+  type Plan,
+  type Prepared,
+} from './prepared'
 import { TIPPING_STOPPED } from '@/components/pocket/stoppedWords'
 import type { BackupAnswer, MyPasskeys } from '@/lib/passkey/backupAnswers'
 import {
@@ -29,7 +34,8 @@ import {
 export type Does =
   | { go: Goal }
   | { look: Look }
-  | { press: PromptStep }
+  /** Opens the prompt for `held`, which answers this very ask, or none. */
+  | { press: Ask; held: Prepared | null }
   | { sign: 'in' }
   | { write: 'feedback' }
 
@@ -93,18 +99,27 @@ export function finished(
 
 const back: Act = { label: 'Back', does: { go: 'home' }, busy: false }
 
+/** What the button of this screen needs for its prompt. */
+export const wantedBy = ({ main }: Screen): Ask | null =>
+  main && 'press' in main.does ? main.does.press : null
+
 export function screenOf(p: MyPasskeys, flow: Flow): Screen {
-  const act = (label: string, does: Does): Act => ({
+  const act = (label: string, does: Exclude<Does, { press: Ask }>): Act => ({
     label,
     does,
-    // A prompt opens only inside its press, so its button waits until what
-    // the prompt needs is here.
-    busy:
-      'press' in does
-        ? flow.busy === does.press ||
-          (flow.busy === null && flow.held?.step !== does.press)
-        : flow.busy === 'look' && 'look' in does && does.look === flow.at,
+    busy: flow.busy === 'look' && 'look' in does && does.look === flow.at,
   })
+  /** A prompt opens only inside its press, so its button waits until what the
+   * prompt needs is here. */
+  const prompt = (label: string, ask: Ask): Act => {
+    const { held } = flow
+    const here = answers(held, ask) && held.until > 0 ? held : null
+    return {
+      label,
+      does: { press: ask, held: here },
+      busy: flow.busy ? flow.busy === ask.step : !here,
+    }
+  }
   const screen = (
     key: string,
     heading: string | null,
@@ -122,7 +137,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     back: null,
     ...more,
   })
-  const testNow = act('Use the backup passkey', { press: 'test' })
+  const testNow = prompt('Use the backup passkey', { step: 'test' })
 
   // An answer can arrive before the list that shows it: a test that passed is
   // not asked for again, and a backup not listed yet is not tested.
@@ -204,7 +219,12 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
               : null,
             a.nextUsesEndDate ? BEFORE_REMOVING.endDate : null,
           ],
-          { main: act(`Approve step ${step} of ${n}`, { press: 'remove' }) }
+          {
+            main: prompt(`Approve step ${step} of ${n}`, {
+              step: 'remove',
+              of: 'open',
+            }),
+          }
         )
       }
       case 'unfinished_removal': {
@@ -262,33 +282,13 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
   const fromNow = p.now && !planning && open(p.now)
   if (fromNow) return fromNow
 
+  const { made } = flow
   switch (flow.place) {
-    case 'create':
-      return screen(
-        'create',
-        'Add a backup passkey',
-        [BEFORE_ADDING.apart, BEFORE_ADDING.control, BEFORE_ADDING.asks],
-        {
-          main: act('Create the backup passkey', { press: 'create' }),
-          back,
-        }
-      )
     case 'check':
-      return screen(
-        'check',
-        'Use it once',
-        ['The new passkey is saved. Use it once now, to see that it works.'],
-        { main: act('Use the new passkey', { press: 'check' }), back }
-      )
     case 'approve':
-      return screen(
-        'approve',
-        'Approve it',
-        [
-          'The new passkey works. Approve it with the passkey you signed in with.',
-        ],
-        { main: act('Approve the backup passkey', { press: 'approve' }), back }
-      )
+      return made ? going(made) : create()
+    case 'create':
+      return create()
     case 'test':
       return test()
     case 'review':
@@ -300,6 +300,39 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
         : home()
     case 'home':
       return home()
+  }
+
+  function create(): Screen {
+    return screen(
+      'create',
+      'Add a backup passkey',
+      [BEFORE_ADDING.apart, BEFORE_ADDING.control, BEFORE_ADDING.asks],
+      { main: prompt('Create the backup passkey', { step: 'create' }), back }
+    )
+  }
+
+  function going(made: Made): Screen {
+    return made.step === 'check'
+      ? screen(
+          'check',
+          'Use it once',
+          ['The new passkey is saved. Use it once now, to see that it works.'],
+          { main: prompt('Use the new passkey', { step: 'check', made }), back }
+        )
+      : screen(
+          'approve',
+          'Approve it',
+          [
+            'The new passkey works. Approve it with the passkey you signed in with.',
+          ],
+          {
+            main: prompt('Approve the backup passkey', {
+              step: 'approve',
+              made,
+            }),
+            back,
+          }
+        )
   }
 
   function planHeading() {
@@ -424,13 +457,13 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
         a.nextUsesEndDate ? BEFORE_REMOVING.endDate : null,
       ],
       {
-        main: act(
+        main: prompt(
           n > 1
             ? `Approve step 1 of ${n}`
             : added
               ? 'Remove that passkey'
               : 'Remove the passkey',
-          { press: 'remove' }
+          { step: 'remove', of: plan }
         ),
         back,
       }

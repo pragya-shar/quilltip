@@ -1,7 +1,8 @@
 'use client'
 
 import { createContext } from 'react'
-import type { Look, Looked, PressEnd, PromptStep, Ready } from './flow'
+import type { Look, Looked, PressEnd, Ready } from './flow'
+import type { Ask, Prepared, Standing } from './prepared'
 import type { MyPasskeys } from '@/lib/passkey/backupAnswers'
 
 /** The signed-in person's passkeys, with whose they are: an answer is only
@@ -11,18 +12,24 @@ export type PasskeysRead =
   | { status: 'unread' }
   | { status: 'ready'; reader: string; mine: MyPasskeys }
 
+/** The account at the server and in this browser. It keeps nothing that was
+ * prepared: each answer carries all of it, and the sheet hands it back. Where
+ * `signal` has ended, nobody waits for the answer any more, and nothing that
+ * was not sent yet is sent. */
 export type PasskeysSource = {
   usePasskeys(): PasskeysRead
   /** Gets what a prompt needs before its button is pressed, so the prompt
-   * opens inside the press. Changes nothing on the account. Never rejects. */
-  ready(step: PromptStep): Promise<Ready>
+   * opens inside the press. Changes nothing on the account. `held` is what
+   * answered the same ask before: it is given back while it holds. Never
+   * rejects. */
+  ready(ask: Ask, held: Prepared | null, signal: AbortSignal): Promise<Ready>
   /** Called inside the press. `signal` ends an open prompt; it never takes
    * back what was approved. Never rejects. */
-  press(step: PromptStep, signal: AbortSignal): Promise<PressEnd>
+  press(held: Prepared, signal: AbortSignal): Promise<PressEnd>
   /** Reads the account on the network. Never rejects. */
-  look(at: Look): Promise<Looked>
-  /** The sheet went away: what was prepared and not approved is let go. */
-  leave(): void
+  look(at: Look, signal: AbortSignal): Promise<Looked>
+  /** Nobody will approve this any more. What was approved stays. */
+  letGo(it: Standing): void
   signIn(): void
 }
 

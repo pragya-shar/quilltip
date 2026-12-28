@@ -9,14 +9,16 @@ import {
   type Look,
   type Looked,
   type PressEnd,
-  type PromptStep,
-  type Ready,
 } from '../../components/you/passkeys/flow'
+import type {
+  Prepared,
+  PromptStep,
+} from '../../components/you/passkeys/prepared'
 import {
   passkeysSentence,
   rowLine,
 } from '../../components/you/passkeys/rowWords'
-import { screenOf } from '../../components/you/passkeys/screens'
+import { screenOf, wantedBy } from '../../components/you/passkeys/screens'
 import {
   ANSWERS,
   BEFORE_ADDING,
@@ -34,6 +36,7 @@ import {
   type PasskeyBackupSummary,
 } from '../../lib/passkey/backupAnswers'
 import { passkeySummary } from '../../lib/profile/passkeySummary'
+import { madeOf, preparedFor } from '../../e2e/fixtures/you/prepared'
 
 type OwnPasskey = MyPasskeys['passkeys'][number]
 
@@ -72,12 +75,39 @@ function sheet(start: MyPasskeys) {
     look: (at: Look) => send({ type: 'look', at }),
     looked: (answer: Looked['answer'], added?: boolean) =>
       send({ type: 'looked', answer, added }),
-    ready: (name: PromptStep, result: Ready = { until: 1 }) =>
-      send({ type: 'ready', step: name, result }),
+    /** What the button of this screen needs has come. */
+    ready: (step?: BackupAnswer) =>
+      send({
+        type: 'ready',
+        result: { held: preparedFor(wantedBy(screenOf(mine, flow))!, 1), step },
+      }),
+    refused: (answer: BackupAnswer | null) =>
+      send({ type: 'ready', result: { answer } }),
     lapsed: () => send({ type: 'lapsed' }),
     press: (name: PromptStep) => send({ type: 'press', step: name }),
     end: (name: PromptStep, result: PressEnd) =>
       send({ type: 'end', step: name, result }),
+    /** A prompt that makes or uses the new passkey went well. */
+    next(name: 'create' | 'check') {
+      const made =
+        flow.made ??
+        madeOf(
+          (
+            preparedFor({ step: 'create' }, 1) as Extract<
+              Prepared,
+              { step: 'create' }
+            >
+          ).begun
+        )
+      send({
+        type: 'end',
+        step: name,
+        result: {
+          end: 'next',
+          made: { ...made, step: name === 'create' ? 'check' : 'approve' },
+        },
+      })
+    },
     get screen() {
       return screenOf(mine, flow)
     },
@@ -350,10 +380,10 @@ describe('adding a backup', () => {
     expect(s.screen.main?.label).toBe('Add a backup passkey')
     s.go('create')
     s.press('create')
-    s.end('create', { end: 'next' })
+    s.next('create')
     expect(s.screen.key).toBe('check')
     s.press('check')
-    s.end('check', { end: 'next' })
+    s.next('check')
     expect(s.screen.key).toBe('approve')
     s.press('approve')
     s.end('approve', answered({ kind: 'waiting' }))
@@ -361,7 +391,7 @@ describe('adding a backup', () => {
     expect(s.screen).toMatchObject({ key: 'waiting', main: null, waits: true })
     s.server({ now: null, passkeys: [HERE, { ...OTHER, tested: false }] })
     expect(s.screen.heading).toBe('Backup passkey added')
-    expect(s.screen.main?.does).toEqual({ press: 'test' })
+    expect(s.screen.main?.does).toMatchObject({ press: { step: 'test' } })
     s.press('test')
     s.server({ passkeys: [HERE, OTHER] })
     s.end(
@@ -380,7 +410,7 @@ describe('adding a backup', () => {
     expect(s.screen.main?.does).toEqual({ go: 'test' })
     expect(s.screen.rows[1]?.line).toContain('Not tested yet')
     s.go('test')
-    expect(s.screen.main?.does).toEqual({ press: 'test' })
+    expect(s.screen.main?.does).toMatchObject({ press: { step: 'test' } })
     const before = s.screen.key
     s.press('test')
     s.end(
@@ -405,16 +435,16 @@ describe('adding a backup', () => {
       answered({ kind: 'done', action: 'add', onlyStayKeyVerified: false })
     )
     expect(s.text).not.toMatch(/either one/i)
-    expect(s.screen.main?.does).toEqual({ press: 'test' })
+    expect(s.screen.main?.does).toMatchObject({ press: { step: 'test' } })
   })
 
   test('it can land before its own answer arrives', () => {
     const s = sheet(one)
     s.go('create')
     s.press('create')
-    s.end('create', { end: 'next' })
+    s.next('create')
     s.press('check')
-    s.end('check', { end: 'next' })
+    s.next('check')
     s.press('approve')
     s.server({ now: { kind: 'waiting' } })
     s.server({ now: null, passkeys: [HERE, { ...OTHER, tested: false }] })
@@ -426,7 +456,7 @@ describe('adding a backup', () => {
     const s = sheet(one)
     s.go('create')
     s.press('create')
-    s.end('create', { end: 'next' })
+    s.next('create')
     s.press('check')
     s.end('check', { end: 'cancelled' })
     expect(s.screen).toMatchObject({
@@ -621,7 +651,7 @@ describe('a change that ends with no answer here', () => {
     s.go('create')
     for (const name of ['create', 'check'] as const) {
       s.press(name)
-      s.end(name, { end: 'next' })
+      s.next(name)
     }
     s.press('approve')
     s.end('approve', answered(waiting))
@@ -672,7 +702,7 @@ describe('a change that ends with no answer here', () => {
     closedPrompt.go('create')
     for (const name of ['create', 'check'] as const) {
       closedPrompt.press(name)
-      closedPrompt.end(name, { end: 'next' })
+      closedPrompt.next(name)
     }
     closedPrompt.press('approve')
     closedPrompt.end('approve', { end: 'cancelled' })
@@ -847,7 +877,10 @@ describe('a passkey added outside Quilltip', () => {
     s.looked(step(0, 1))
     expect(s.screen).toMatchObject({
       heading: 'Remove that passkey',
-      main: { label: 'Remove that passkey', does: { press: 'remove' } },
+      main: {
+        label: 'Remove that passkey',
+        does: { press: { step: 'remove', of: 'added' } },
+      },
     })
     expect(s.text).toContain(
       'This removes only what was added outside Quilltip. Your own passkeys stay.'
@@ -1047,7 +1080,7 @@ test('before adding, three things are said, and once it is added a fourth', () =
     end.go('create')
     for (const name of ['create', 'check'] as const) {
       end.press(name)
-      end.end(name, { end: 'next' })
+      end.next(name)
     }
     end.press('approve')
     end.end(
@@ -1209,7 +1242,7 @@ describe('what a prompt needs', () => {
     const s = sheet(one)
     s.go('create')
     expect(s.screen.main).toMatchObject({ busy: true })
-    s.ready('create')
+    s.ready()
     expect(s.screen.main).toMatchObject({ busy: false })
     s.lapsed()
     expect(s.screen.main).toMatchObject({ busy: true })
@@ -1218,16 +1251,16 @@ describe('what a prompt needs', () => {
   test('what one prompt has opens no other one', () => {
     const s = sheet(one)
     s.go('create')
-    s.ready('create')
+    s.ready()
     s.press('create')
-    s.end('create', { end: 'next' })
+    s.next('create')
     expect(s.screen).toMatchObject({ key: 'check', main: { busy: true } })
   })
 
   test('a closed prompt can be opened again at once', () => {
     const s = sheet(one)
     s.go('create')
-    s.ready('create')
+    s.ready()
     s.press('create')
     s.end('create', { end: 'cancelled' })
     expect(s.screen).toMatchObject({
@@ -1239,7 +1272,7 @@ describe('what a prompt needs', () => {
   test('one that ran out in the press is asked for again, and nothing is said', () => {
     const s = sheet(one)
     s.go('create')
-    s.ready('create')
+    s.ready()
     s.press('create')
     s.end('create', { end: 'stale' })
     expect(s.screen).toMatchObject({
@@ -1252,9 +1285,7 @@ describe('what a prompt needs', () => {
   test('a session that ended asks for a sign-in', () => {
     const s = sheet(one)
     s.go('create')
-    s.ready('create', {
-      answer: { kind: 'sign_in_again' },
-    })
+    s.refused({ kind: 'sign_in_again' })
     expect(s.screen.lines).toEqual([
       'Sign in with your passkey again, then come back here.',
     ])
@@ -1265,7 +1296,7 @@ describe('what a prompt needs', () => {
     const s = sheet({ ...one, now: closed() })
     s.look('open')
     s.looked(step(1, 3))
-    s.ready('remove', { until: 1, step: step(1, 2) })
+    s.ready(step(1, 2))
     expect(s.screen.main).toMatchObject({
       label: 'Approve step 2 of 2',
       busy: false,
@@ -1278,10 +1309,10 @@ describe('a passkey that was made', () => {
     const s = sheet(one)
     s.go('create')
     s.press('create')
-    s.end('create', { end: 'next' })
+    s.next('create')
     if (upTo === 'check') return s
     s.press('check')
-    s.end('check', { end: 'next' })
+    s.next('check')
     return s
   }
 
@@ -1311,9 +1342,7 @@ describe('a passkey that was made', () => {
     expect(refused.screen.key).toBe('create')
 
     const late = made('approve')
-    late.ready('approve', {
-      answer: { kind: 'retry_now', lostStillWorks: false },
-    })
+    late.refused({ kind: 'retry_now', lostStillWorks: false })
     late.go('create')
     expect(late.screen.key).toBe('create')
   })
@@ -1373,13 +1402,13 @@ describe('a closed account', () => {
 test('a test with the wrong passkey says so, and can be pressed again', () => {
   const s = sheet({ ...one, passkeys: [HERE, { ...OTHER, tested: false }] })
   s.go('test')
-  s.ready('test')
+  s.ready()
   s.press('test')
   s.end('test', answered({ kind: 'needs_test' }))
   expect(s.screen).toMatchObject({
     key: 'test',
     note: 'That was not your backup passkey.',
-    main: { does: { press: 'test' } },
+    main: { does: { press: { step: 'test' } } },
   })
 })
 
@@ -1389,7 +1418,7 @@ describe('a later step of a removal that did not go through', () => {
     const s = sheet(two)
     s.look({ lost: OTHER.id })
     s.looked(step(0, 3))
-    s.ready('remove')
+    s.ready()
     s.press('remove')
     s.server({ now: left(1, 3), passkeys: [HERE] })
     s.end('remove', answered(left(1, 3)))
@@ -1397,7 +1426,7 @@ describe('a later step of a removal that did not go through', () => {
     s.look('open')
     s.looked(step(1, 3))
     expect(s.text).not.toContain(NEXT_STEP.again)
-    s.ready('remove')
+    s.ready()
     s.press('remove')
     if (end.end === 'answered') s.server({ now: left(2, 3) })
     s.end('remove', end)

@@ -1,6 +1,12 @@
 'use client'
 
-import { useEffect, useEffectEvent, useReducer, useRef } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { Heading } from '@/system/components/Heading'
 import { Spinner } from '@/system/components/Spinner'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
@@ -8,9 +14,10 @@ import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { sheetStack } from '@/shell/sheetStack'
 import { FEEDBACK_SHEET } from '../sheetIds'
 import { ActButton } from './ActButton'
-import { FLOW_START, flowNext, isUnread, nowKey, type Look } from './flow'
+import { flowNext, isUnread, type Look } from './flow'
 import { PasskeyRows } from './PasskeyRows'
-import { screenOf, type Does } from './screens'
+import { screenOf, wantedBy, type Does } from './screens'
+import { createSheet } from './sheet'
 import type { PasskeysSource } from './source'
 import { usePromptReady } from './usePromptReady'
 import type { MyPasskeys } from '@/lib/passkey/backupAnswers'
@@ -28,49 +35,24 @@ export function PasskeysFlow({
   mine: MyPasskeys
   source: PasskeysSource
 }) {
-  const [flow, dispatch] = useReducer(flowNext, FLOW_START)
+  const [sheet] = useState(() => createSheet(source, mine))
+  const kept = useSyncExternalStore(sheet.subscribe, sheet.flow, sheet.flow)
   // The server's newer word ends an older answer before anything is drawn.
-  if (flow.read !== nowKey(mine)) dispatch({ type: 'read', passkeys: mine })
-  const screen = screenOf(mine, flow)
-
-  const look = async (at: Look) => {
-    if (flow.busy) return
-    dispatch({ type: 'look', at })
-    dispatch({ type: 'looked', ...(await source.look(at)) })
-  }
-
+  const flow = flowNext(kept, { type: 'read', passkeys: mine })
+  useLayoutEffect(() => sheet.read(mine), [sheet, mine])
   // A prompt left open by a sheet that went away would ask for something
   // nobody sees.
-  const prompt = useRef<AbortController | null>(null)
-  useEffect(
-    () => () => {
-      prompt.current?.abort()
-      source.leave()
-    },
-    [source]
-  )
+  useEffect(() => sheet.leave, [sheet])
 
+  const screen = screenOf(mine, flow)
   const act = (does: Does) => {
-    if ('go' in does) {
-      prompt.current?.abort()
-      dispatch({ type: 'go', to: does.go, passkeys: mine })
-    } else if ('look' in does) void look(does.look)
-    else if ('sign' in does) source.signIn()
+    if ('sign' in does) source.signIn()
     else if ('write' in does) sheetStack.open(FEEDBACK_SHEET)
-    else if (!flow.busy) {
-      const step = does.press
-      const { signal } = (prompt.current = new AbortController())
-      dispatch({ type: 'press', step })
-      // In the press itself: the prompt opens only there.
-      void source.press(step, signal).then((result) => {
-        if (!signal.aborted) dispatch({ type: 'end', step, result })
-      })
-    }
+    else sheet.act(does)
   }
 
-  const { main } = screen
-  const next = main && 'press' in main.does ? main.does.press : null
-  usePromptReady({ step: next, flow, source, dispatch })
+  const next = wantedBy(screen)
+  usePromptReady(sheet, next, flow)
 
   // The live read cannot say how a closed account stands, and an approval can
   // be answered with no word of it there: then the account is read.
@@ -84,19 +66,18 @@ export function PasskeysFlow({
         : isUnread(mine.now) && mine.now.cause === 'removal'
           ? 'open'
           : 'account'))
-  const lookNow = useEffectEvent((at: Look) => void look(at))
   useEffect(() => {
     if (!at) return
-    const timer = setTimeout(() => lookNow(at), unheard ? LOOK_AFTER_MS : 0)
+    const timer = setTimeout(sheet.look, unheard ? LOOK_AFTER_MS : 0, at)
     return () => clearTimeout(timer)
     // Each answer that still says "waiting" is asked about once more.
-  }, [at, unheard, flow.said])
+  }, [at, unheard, flow.said, sheet])
 
   // A screen that waits, or gets its prompt ready, can change by itself.
   const body = useSettlingPresses<HTMLDivElement>(
     screen.key,
     undefined,
-    screen.waits || (next !== null && flow.busy === null && main!.busy)
+    screen.waits || (next !== null && flow.busy === null && screen.main!.busy)
   )
   const message = useRef<HTMLDivElement>(null)
   // While the account is read too: the button that was pressed is gone.

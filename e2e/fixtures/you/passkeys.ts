@@ -19,9 +19,9 @@ import {
   isUnread,
   type Look,
   type PressEnd,
-  type PromptStep,
   type Ready,
 } from '../../../components/you/passkeys/flow'
+import type { Prepared } from '../../../components/you/passkeys/prepared'
 import type {
   PasskeysRead,
   PasskeysSource,
@@ -31,6 +31,7 @@ import type {
   MyPasskeys,
   PasskeyBackupSummary,
 } from '../../../lib/passkey/backupAnswers'
+import { madeOf, preparedFor } from './prepared'
 
 type OwnPasskey = MyPasskeys['passkeys'][number]
 
@@ -149,12 +150,17 @@ export type PasskeysControl = {
   /** Presses and reads wait for `release`. */
   hold: () => void
   release: () => void
+  /** What is asked from now on does not wait, and what waits goes on doing
+   * so: a later answer comes before an earlier one. */
+  pass: () => void
   /** The change that waits is confirmed. */
   land: () => void
   /** The change that waits does not go through. */
   fail: () => void
   /** From now on an approval is confirmed before its answer comes. */
   atOnce: () => void
+  /** Another tool adds a passkey, and the account closes. */
+  outside: () => void
   /** The server's own word, as another tab or a later read leaves it. */
   set: (over: Partial<MyPasskeys>) => void
   /** The prompts opened, the reads asked for, and the prompts ended by the
@@ -162,6 +168,10 @@ export type PasskeysControl = {
   asked: () => string[]
   /** The prompts something was asked for ahead of a press. */
   prepared: () => string[]
+  /** What was approved: `add`, or the reason and the passkey of a removal. */
+  signed: () => string[]
+  /** How many prepared changes can still be approved at the server. */
+  standing: () => number
   /** Whether the list of passkeys was read: only the open sheet reads it. */
   listed: () => boolean
 }
@@ -200,8 +210,12 @@ export function passkeysFixture(
   const prepared: string[] = []
   let forcedReady: Ready | { after: number } | null = null
   let holdsFor = 60_000
-  /** As the live source: the same thing until it runs out. */
-  const holdsUntil: Partial<Record<PromptStep, number>> = {}
+  /** The prepared change that can be approved: as at the server, a later one
+   * ends the one before it. */
+  let standing: string | null = null
+  const signed: string[] = []
+  /** The open removal takes what was added outside Quilltip. */
+  let stray = added
   let listed = false
   const listeners = new Set<() => void>()
   const put = (over: Partial<MyPasskeys>) => {
@@ -215,8 +229,16 @@ export function passkeysFixture(
     answer,
   })
   const pause = async () => {
+    const wait = held
     await new Promise((r) => setTimeout(r, ANSWER_MS))
-    if (held) await held
+    if (wait) await wait
+  }
+  const stand = (it: Prepared): Prepared => {
+    if ('change' in it) standing = it.change.opId
+    return it
+  }
+  const ended = (it: Prepared) => {
+    if ('change' in it && it.change.opId === standing) standing = null
   }
 
   /** As on the server: with no step done yet, everything is as it was. After
@@ -225,7 +247,7 @@ export function passkeysFixture(
     changing = null
     put({
       passkeys: before,
-      now: done > 0 ? closed('removal') : added ? closed('outside') : null,
+      now: done > 0 ? closed('removal') : stray ? closed('outside') : null,
     })
   }
 
@@ -240,7 +262,7 @@ export function passkeysFixture(
     }
     // The lost passkey left the list with the first approval. One that was
     // added outside Quilltip never stood in it.
-    const passkeys = added ? mine.passkeys : mine.passkeys.filter((k) => k.here)
+    const passkeys = stray ? mine.passkeys : mine.passkeys.filter((k) => k.here)
     done += 1
     if (done < steps) {
       detail = step(done, steps)
@@ -250,14 +272,12 @@ export function passkeysFixture(
     done = 0
     detail = null
     changing = null
-    added = false
+    if (stray) added = false
     put({ passkeys, now: null })
   }
 
-  async function press(
-    name: PromptStep,
-    signal: AbortSignal
-  ): Promise<PressEnd> {
+  async function press(it: Prepared, signal: AbortSignal): Promise<PressEnd> {
+    const name = it.step
     asked.push(name)
     signal.addEventListener('abort', () => asked.push(`${name} ended`), {
       once: true,
@@ -268,10 +288,11 @@ export function passkeysFixture(
       forced = null
       return end
     }
-    switch (name) {
+    switch (it.step) {
       case 'create':
+        return { end: 'next', made: madeOf(it.begun) }
       case 'check':
-        return { end: 'next' }
+        return { end: 'next', made: { ...it.made, step: 'approve' } }
       case 'test':
         put({ passkeys: mine.passkeys.map((k) => ({ ...k, tested: true })) })
         return answered({
@@ -281,6 +302,16 @@ export function passkeysFixture(
         })
       case 'approve':
       case 'remove': {
+        // As at the server: one that ended before changes nothing.
+        if (it.change.opId !== standing)
+          return answered({ kind: 'retry_now', lostStillWorks: false })
+        standing = null
+        if (it.step === 'approve') signed.push('add')
+        else {
+          const { reason, passkeyId } = it.change.names
+          signed.push([reason, passkeyId].filter(Boolean).join(' '))
+          stray = reason === 'stray'
+        }
         changing = name === 'approve' ? 'add' : 'remove'
         const waiting: BackupAnswer =
           name === 'remove' && done + 1 < steps
@@ -294,7 +325,7 @@ export function passkeysFixture(
         put({
           now: waiting,
           passkeys:
-            name === 'remove' && !added ? before.filter((k) => k.here) : before,
+            name === 'remove' && !stray ? before.filter((k) => k.here) : before,
         })
         if (!quick) return answered(waiting)
         land()
@@ -323,12 +354,20 @@ export function passkeysFixture(
       held = null
       release()
     },
+    pass: () => void (held = null),
     land,
     fail,
     atOnce: () => void (quick = true),
+    outside: () => {
+      added = true
+      detail = DETAIL.added!
+      put({ now: closed('outside') })
+    },
     set: put,
     asked: () => [...asked],
     prepared: () => [...prepared],
+    signed: () => [...signed],
+    standing: () => (standing ? 1 : 0),
     listed: () => listed,
   }
   if (state) tell(summaryOf(mine))
@@ -343,37 +382,60 @@ export function passkeysFixture(
         },
         () => read
       ),
-    ready: async (name) => {
-      prepared.push(name)
+    ready: async (ask, held) => {
+      prepared.push(ask.step)
       const next = forcedReady
       forcedReady = null
       await new Promise((r) =>
         setTimeout(r, next && 'after' in next ? next.after : ANSWER_MS)
       )
       if (next && !('after' in next)) return next
-      const until = holdsUntil[name] ?? 0
-      if (until <= Date.now()) holdsUntil[name] = Date.now() + holdsFor
-      return { until: holdsUntil[name]! }
+      // As the live source: the same thing until it runs out.
+      if (held && held.until > Date.now()) return { held }
+      return {
+        held: stand(
+          preparedFor(ask, Date.now() + holdsFor, added ? 'stray' : 'lost')
+        ),
+      }
     },
     press,
     look: async (at: Look) => {
       asked.push('look')
+      // As at the server: it stands from here on, however late its answer is.
+      const change =
+        at === 'account'
+          ? null
+          : stand(
+              preparedFor(
+                { step: 'remove', of: at },
+                0,
+                added ? 'stray' : 'lost'
+              )
+            )
       await pause()
-      if (forcedLook) {
-        const { answer } = forcedLook
-        forcedLook = null
-        return { answer }
-      }
-      return {
-        answer: isPlan(at)
+      const forcedNow = forcedLook
+      forcedLook = null
+      const answer = forcedNow
+        ? forcedNow.answer
+        : isPlan(at)
           ? step(0, steps)
           : isUnread(mine.now)
             ? detail
-            : (mine.now ?? 'none'),
-        added: added && mine.now?.kind === 'unfinished_removal',
+            : (mine.now ?? 'none')
+      const isStep =
+        answer !== null && answer !== 'none' && answer.kind === 'next_step'
+      if (change && !isStep) ended(change)
+      return {
+        answer,
+        added: added && mine.now?.kind === 'unfinished_removal' && !forcedNow,
+        ...(change && isStep
+          ? { held: { ...change, until: Date.now() + holdsFor } }
+          : {}),
       }
     },
-    leave: () => void asked.push('left'),
+    letGo: (it) => {
+      if ('opId' in it && it.opId === standing) standing = null
+    },
     signIn: () => void asked.push('sign in'),
   }
 }

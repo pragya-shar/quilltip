@@ -1,6 +1,7 @@
-import { useEffect, useSyncExternalStore, type Dispatch } from 'react'
-import type { Flow, FlowEvent, PromptStep } from './flow'
-import type { PasskeysSource } from './source'
+import { useEffect, useSyncExternalStore } from 'react'
+import type { Flow } from './flow'
+import { answers, askKey, type Ask } from './prepared'
+import type { Sheet } from './sheet'
 
 /** How long before the end the source is asked whether the same thing holds
  * longer, so its button never waits in between. */
@@ -17,39 +18,20 @@ const isShown = () => document.visibilityState === 'visible'
  * a page someone sees, and again when it runs out. A phone opens a prompt only
  * inside the press, so nothing can be asked for then.
  */
-export function usePromptReady({
-  step,
-  flow,
-  source,
-  dispatch,
-}: {
-  step: PromptStep | null
-  flow: Flow
-  source: PasskeysSource
-  dispatch: Dispatch<FlowEvent>
-}) {
+export function usePromptReady(sheet: Sheet, ask: Ask | null, flow: Flow) {
   const shown = useSyncExternalStore(watchPage, isShown, () => false)
   const idle = flow.busy === null
-  const until = flow.held?.step === step ? (flow.held?.until ?? null) : null
+  const key = ask && askKey(ask)
+  /** 0: nothing is held that can be used. */
+  const until = ask && answers(flow.held, ask) ? flow.held.until : 0
   useEffect(() => {
-    if (!step || !idle || !shown) return
-    let gone = false
-    const ask = async () => {
-      const result = await source.ready(step)
-      // What is held stays good until its end, whatever is said before that.
-      if (gone || (until !== null && !('until' in result))) return
-      dispatch({ type: 'ready', step, result })
-    }
-    const left = until === null ? 0 : until - Date.now()
-    const early = setTimeout(ask, Math.max(0, left - EARLY_MS))
-    const end =
-      until === null
-        ? undefined
-        : setTimeout(() => dispatch({ type: 'lapsed' }), Math.max(0, left))
+    if (!key || !idle || !shown) return
+    const left = until ? Math.max(0, until - Date.now()) : 0
+    const early = setTimeout(sheet.prepare, Math.max(0, left - EARLY_MS))
+    const end = until ? setTimeout(sheet.lapse, left) : undefined
     return () => {
-      gone = true
       clearTimeout(early)
       clearTimeout(end)
     }
-  }, [step, until, idle, shown, source, dispatch])
+  }, [key, until, idle, shown, sheet])
 }
