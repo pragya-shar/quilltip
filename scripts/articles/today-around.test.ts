@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
 // Today does not load the test accounts' articles that their small rows
-// (`readingRoomArticles`) place. Its answer must not depend on those rows:
-// without any, it loads and passes over every such article.
+// (`readingRoomArticles`) place. What it opens and lists must not depend on
+// those rows: without any, it loads and passes over every such article. Only
+// `notOffered` comes from them.
 import { convexTest } from 'convex-test'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
@@ -85,12 +86,20 @@ async function publish(
   return id
 }
 
-/** One call's answer, and what it loaded. */
+/** One call's answer, `notOffered` apart, and what it loaded. */
 const today = (t: Backend, exclude: string[], at = NOW) =>
   t.query(async (ctx) => {
-    const answer = await ctx.runQuery(api.today.opening, { at, exclude })
+    const { notOffered, ...answer } = await ctx.runQuery(api.today.opening, {
+      at,
+      exclude,
+    })
     const { documentsRead, bytesRead } = await ctx.meta.getTransactionMetrics()
-    return { answer, documents: documentsRead.used, bytes: bytesRead.used }
+    return {
+      answer,
+      notOffered,
+      documents: documentsRead.used,
+      bytes: bytesRead.used,
+    }
   })
 
 test.each(
