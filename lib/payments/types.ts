@@ -290,8 +290,9 @@ export type BalanceView = {
      * - `soon`: tried again by itself within minutes.
      * - `trying`: those tries failed, and its gift was sent: tried again each
      *   hour, for about a day.
-     * - `ended`: not tried again by itself. Only the reader can ask
-     *   (`passkeyAccountStore.retryMyAccount`). */
+     * - `ended`: not tried again by itself. The reader can ask
+     *   (`passkeyAccountStore.retryMyAccount`), which answers false for an
+     *   account that no try can open. */
     opening?: 'soon' | 'trying' | 'ended'
   } | null
   limits: {

@@ -143,7 +143,8 @@ const sweepTries = (a: Account, now: number): boolean =>
  * - `soon`: tried again by itself within minutes (`retryToCome`).
  * - `trying`: those tries are used up, and its gift was sent (`gifted`): the
  *   sweep tries it each hour, and it stays `trying` while one runs.
- * - `ended`: no try is to come but the person's own (`retryMyAccount`).
+ * - `ended`: no try is to come by itself. The person can ask for one
+ *   (`retryMyAccount`): false for an account that no try can open.
  * It changes with the account's row. Only a day without an attempt ends the
  * sweep's tries with no change of the row: that is seen at the next ask.
  */
