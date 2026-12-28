@@ -84,7 +84,11 @@ test('a backup is added with three prompts and tested with a fourth', async () =
   const s = sheetOf(w)
   expect(await s.step('create')).toMatchObject({ end: 'next' })
   const [first, backup] = s.device.holds
-  expect(await s.step('check')).toMatchObject({ end: 'next' })
+  // The ledger is read before what came with the check can be approved.
+  expect(await s.step('check')).toMatchObject({
+    end: 'next',
+    held: { step: 'approve', until: 0 },
+  })
   expect(await s.step('approve')).toEqual(done('add'))
   expect(w.chain.state.signed).toBe(1)
   expect((await s.mine())!.passkeys.map((k) => [k.here, k.tested])).toEqual([
@@ -403,4 +407,30 @@ test('the options of a prompt are used again while they hold, and not after', as
   expect(await s.press()).toEqual({ end: 'stale' })
   await s.ready('create')
   expect(s.called).toEqual(['startAddBackup', 'startAddBackup'])
+})
+
+test('a test is begun once while its options hold', async () => {
+  const s = sheetOf(await world({ backup: 'untested' }))
+  const first = await s.ready('test')
+  expect(first).toHaveProperty('held')
+  later(MINUTE)
+  expect(await s.ready('test')).toEqual(first)
+  expect(s.called).toEqual(['beginProveBackup'])
+})
+
+test('a change that can still be approved is not replaced by another one', async () => {
+  const w = await world({ backup: 'tested' })
+  const s = sheetOf(w)
+  const lost = (await s.mine())!.passkeys.find((k) => !k.here)!
+  const { held } = await s.look({ lost: lost.id })
+  if (held?.step !== 'remove') throw new Error('nothing prepared')
+  // The ledger ran ahead: it cannot be held longer than it is.
+  w.chain.state.ledger = held.change.signatureExpirationLedger - 1
+  expect(await s.ready('remove')).toEqual({ held })
+  expect(s.called).toEqual(['prepareRemoval'])
+  later(3 * MINUTE)
+  const next = await s.ready('remove')
+  expect(next).toHaveProperty('held')
+  expect(next).not.toEqual({ held })
+  expect(s.called).toEqual(['prepareRemoval', 'prepareRemoval'])
 })

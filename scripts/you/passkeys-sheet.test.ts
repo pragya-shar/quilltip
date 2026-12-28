@@ -9,16 +9,24 @@ import {
   type Look,
   type Looked,
   type PressEnd,
+  type Ready,
 } from '../../components/you/passkeys/flow'
-import type {
-  Prepared,
-  PromptStep,
+import {
+  isNamed,
+  standing,
+  type Ask,
+  type Plan,
+  type Prepared,
+  type PromptStep,
+  type Removing,
+  type Standing,
 } from '../../components/you/passkeys/prepared'
 import {
   passkeysSentence,
   rowLine,
 } from '../../components/you/passkeys/rowWords'
 import { screenOf, wantedBy } from '../../components/you/passkeys/screens'
+import { createSheet } from '../../components/you/passkeys/sheet'
 import {
   ANSWERS,
   BEFORE_ADDING,
@@ -998,6 +1006,18 @@ describe('a passkey added outside Quilltip', () => {
       s.end('remove', answered({ kind: 'waiting' }))
       s.server({ now: null })
       expect(reads(s).lines).toEqual([UNFINISHED.added])
+
+      // The same where the server refused it, and the account never closed.
+      const refused = sheet(two)
+      refused.look({ lost: 'b' })
+      refused.looked(step(0, 1))
+      refused.press('remove')
+      refused.end(
+        'remove',
+        answered({ kind: 'retry_now', lostStillWorks: true })
+      )
+      expect(refused.text).toContain(ANSWERS.unchanged)
+      expect(reads(refused).lines).toEqual([UNFINISHED.added])
     })
   })
 
@@ -1301,6 +1321,207 @@ describe('what a prompt needs', () => {
       label: 'Approve step 2 of 2',
       busy: false,
     })
+  })
+})
+
+/** The sheet itself, over a source that answers when the test says so. */
+describe('the sheet and its requests', () => {
+  type Asked = { ask: Ask; signal: AbortSignal; reply: (it: Ready) => void }
+  function open(mine: MyPasskeys) {
+    const asked: Asked[] = []
+    const pressed: Prepared[] = []
+    const left: Standing[] = []
+    let now = mine
+    const store = createSheet(
+      {
+        usePasskeys: () => ({ status: 'loading' }),
+        ready: (ask, _held, signal) =>
+          new Promise((reply) => asked.push({ ask, signal, reply })),
+        press: (held) => {
+          pressed.push(held)
+          return new Promise(() => {})
+        },
+        look: async (at) => ({
+          answer: step(0, 1),
+          held: preparedFor({ step: 'remove', of: at as Plan }, FAR),
+        }),
+        letGo: (it) => void left.push(it),
+        signIn: () => {},
+      },
+      mine
+    )
+    return {
+      store,
+      asked,
+      pressed,
+      left,
+      server(next: Partial<MyPasskeys>) {
+        now = { ...now, ...next }
+        store.read(now)
+      },
+      /** What the button of this screen would do, as it is drawn now. */
+      drawn() {
+        const does = screenOf(now, store.flow()).main!.does
+        if (!('press' in does)) throw new Error('no prompt here')
+        return does
+      },
+      /** The answer to the newest request, for as long as it says. */
+      async answer(until = FAR) {
+        const { ask, reply } = asked.at(-1)!
+        const held = preparedFor(ask, until)
+        reply({ held })
+        await settled()
+        return held
+      },
+    }
+  }
+  const FAR = Date.now() + 3_600_000
+  const settled = () => new Promise((done) => setTimeout(done))
+  /** The removal of a lost passkey, up to its review. */
+  async function review() {
+    const s = open(two)
+    await s.store.look({ lost: 'b' })
+    return s
+  }
+
+  test('a button opens a prompt for what it was drawn with, or none', async () => {
+    const s = open(one)
+    s.store.act({ go: 'create' })
+    void s.store.prepare()
+    await s.answer()
+    const earlier = s.drawn()
+    s.store.lapse()
+    s.store.act(earlier)
+    void s.store.prepare()
+    await s.answer()
+    s.store.act(earlier)
+    expect(s.pressed).toEqual([])
+    const now = s.drawn()
+    expect(now.held).not.toBe(earlier.held)
+    s.store.act(now)
+    // The second one of a double press, too.
+    s.store.act(now)
+    expect(s.pressed).toHaveLength(1)
+    expect(s.pressed[0]).toBe(now.held)
+  })
+
+  test('one thing is asked for once', async () => {
+    const s = open(one)
+    s.store.act({ go: 'create' })
+    void s.store.prepare()
+    void s.store.prepare()
+    expect(s.asked).toHaveLength(1)
+  })
+
+  test('what a new passkey needs is kept over "Back"', async () => {
+    const s = open(one)
+    s.store.act({ go: 'create' })
+    void s.store.prepare()
+    const held = await s.answer()
+    s.store.act({ go: 'home' })
+    s.store.act({ go: 'create' })
+    expect(s.drawn().held).toBe(held)
+    expect(s.left).toEqual([])
+  })
+
+  test('a review that another tab’s removal ended lets go of its change', async () => {
+    const s = await review()
+    const { held } = s.drawn()
+    expect(held).not.toBeNull()
+    expect(s.left).toEqual([])
+    s.server({ now: closed('removal') })
+    expect(s.store.flow().held).toBeNull()
+    expect(s.left).toEqual(standing({ held }))
+  })
+
+  test('the next screen does not wait for what the last one asked for', async () => {
+    const s = await review()
+    s.store.lapse()
+    void s.store.prepare()
+    s.server({ now: step(1, 3) })
+    void s.store.prepare()
+    expect(s.asked.map((it) => it.ask)).toEqual([
+      { step: 'remove', of: { lost: 'b' } },
+      { step: 'remove', of: 'open' },
+    ])
+    expect(s.asked.map((it) => it.signal.aborted)).toEqual([true, false])
+    // The late answer of the last one is let go, and enters nothing.
+    const late = preparedFor(s.asked[0]!.ask, FAR)
+    s.asked[0]!.reply({ held: late })
+    await settled()
+    expect(s.left).toContainEqual(standing({ held: late })[0])
+    expect(s.drawn().held).toBeNull()
+    const held = await s.answer()
+    expect(s.drawn().held).toBe(held)
+  })
+
+  test('what can still be approved is not lost with a read that failed', async () => {
+    const s = await review()
+    const { held } = s.drawn()
+    void s.store.prepare()
+    s.asked[0]!.reply({ answer: null })
+    await settled()
+    expect(s.drawn().held).toBe(held)
+    // Once it ran out, the answer counts.
+    s.store.lapse()
+    void s.store.prepare()
+    s.asked[1]!.reply({ answer: null })
+    await settled()
+    expect(s.store.flow().held).toBeNull()
+    expect(s.left).toEqual(standing({ held }))
+  })
+})
+
+describe('the last check before a prompt', () => {
+  const removal = (
+    of: Removing,
+    reason: 'lost' | 'replace' | 'stray',
+    passkeyId: string | null
+  ) =>
+    ({
+      step: 'remove',
+      of,
+      until: 1,
+      change: { opId: 'op', names: { reason, passkeyId } },
+    }) as unknown as Prepared
+
+  test('a removal is the one the screen names', () => {
+    const names = [
+      ['lost', 'b'],
+      ['lost', 'a'],
+      ['lost', 'gone'],
+      ['lost', null],
+      ['replace', 'b'],
+      ['replace', 'gone'],
+      ['stray', null],
+      ['stray', 'b'],
+    ] as const
+    const good = (of: Removing) =>
+      names
+        .filter(([reason, id]) => isNamed(removal(of, reason, id), two))
+        .map(([reason, id]) => `${reason} ${id}`)
+    expect(good({ lost: 'b' })).toEqual(['lost b'])
+    expect(good('added')).toEqual(['stray null'])
+    // One that has begun took its passkey off the list: none that is listed
+    // goes with it.
+    expect(good('open')).toEqual([
+      'lost gone',
+      'lost null',
+      'replace gone',
+      'stray null',
+    ])
+  })
+
+  test('a new passkey is the one this sheet made', () => {
+    const { begun } = preparedFor({ step: 'create' }, 1) as Extract<
+      Prepared,
+      { step: 'create' }
+    >
+    const ask: Ask = { step: 'approve', made: madeOf(begun) }
+    const held = preparedFor(ask, 1) as Extract<Prepared, { step: 'approve' }>
+    expect(isNamed(held, one)).toBe(true)
+    const change = { ...held.change, credentialId: 'another one' }
+    expect(isNamed({ ...held, change }, one)).toBe(false)
   })
 })
 

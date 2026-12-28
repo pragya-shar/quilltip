@@ -369,6 +369,71 @@ describe('a sheet that is closed', () => {
   })
 })
 
+test('a look that was left before it was sent is not sent', async () => {
+  const w = await world({ backup: 'tested' })
+  const way = wayOf()
+  const s = await open(w, way)
+  const first = way.slow('prepareRemoval')
+  // Three looks. The first one is on its way, and the others wait for it.
+  await s.press(LOST)
+  await s.press('Back')
+  await s.press(LOST)
+  await s.press('Back')
+  await s.press(LOST)
+  first.arrive()
+  first.reply()
+  await s.rest()
+  expect(s.screen()).toBe('review')
+  expect(s.called.filter((name) => name === 'prepareRemoval')).toHaveLength(2)
+  expect(await statuses(w)).toEqual(['cancelled', 'prepared'])
+})
+
+test('a prompt that is answered after "Back" approves nothing', async () => {
+  const w = await world({ backup: 'tested' })
+  const own = w.chain.state.rules
+  const s = await open(w)
+  await s.press(LOST)
+  await until(() => !!s.button(REMOVE_LOST), 'approval')
+  // This device does not close its prompt when the page asks for it.
+  s.button(REMOVE_LOST)!.click()
+  s.button('Back')!.click()
+  await s.rest()
+  expect(s.device.limits).toHaveLength(1)
+  expect(s.called).not.toContain('submitRemoval')
+  expect(await statuses(w)).toEqual(['cancelled'])
+  expect(w.chain.state.rules).toEqual(own)
+  expect(s.screen()).toBe('home')
+})
+
+test('closing after an approval does not take it back', async () => {
+  const w = await world({ backup: 'tested' })
+  const way = wayOf()
+  const s = await open(w, way)
+  const submit = way.slow('submitRemoval')
+  await s.press(LOST)
+  await s.press(REMOVE_LOST)
+  await until(() => submit.sent, 'approval sent')
+  s.close()
+  await s.rest()
+  expect(s.called).toEqual(['prepareRemoval'])
+  submit.arrive()
+  submit.reply()
+  await s.rest()
+  expect(w.chain.state.rules).toHaveLength(1)
+  expect(w.chain.state.signed).toBe(1)
+})
+
+test('a change that came too late to be approved is let go', async () => {
+  const w = await world({ backup: 'tested' })
+  const way = wayOf()
+  const s = await open(w, way)
+  way.change('prepareRemoval', (got) => ({ ...got, maxTime: 1 }))
+  await s.press(LOST)
+  await until(() => s.screen() === 'unclear', 'end')
+  expect(s.device.limits).toEqual([])
+  expect(new Set(await statuses(w))).toEqual(new Set(['cancelled']))
+})
+
 test('going back lets go of the change of the screen that was left', async () => {
   const w = await world({ backup: 'tested' })
   const s = await open(w)
