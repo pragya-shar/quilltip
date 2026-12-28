@@ -477,8 +477,13 @@ for (const [left, cents, after] of [
         }
         await page.request.post(`/api/release?run=${run}`)
         await expect(page.locator('.qt-receipt')).toBeVisible()
-        await page.keyboard.press('Escape')
-        await expect(page.locator('.qt-receipt')).toHaveCount(0)
+        // It listens for Escape from a moment after it is drawn.
+        await expect(async () => {
+          await page.keyboard.press('Escape')
+          await expect(page.locator('.qt-receipt')).toHaveCount(0, {
+            timeout: 500,
+          })
+        }).toPass()
         await expect(amounts).toHaveText([...after])
         await expect(tipButton(page)).toHaveCount(after.length ? 1 : 0)
       })
