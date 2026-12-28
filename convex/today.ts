@@ -25,7 +25,12 @@ import {
   windowOf,
 } from './lib/todayOpening'
 import { readingForm } from './lib/readingForm'
-import { loadTestAccountIds, withoutWriters } from './lib/testAccounts'
+import {
+  loadTestAccountIds,
+  placesOf,
+  publishedAround,
+  type Place,
+} from './lib/testAccounts'
 
 const authorValidator = v.object({ name: v.string(), username: v.string() })
 
@@ -109,7 +114,8 @@ type Candidate = {
  * nothing new, the next page starts just before that time, so the read
  * never stalls (articles of that millisecond beyond the page are passed).
  *
- * Articles of `hidden` writers are passed over and take no place in a page.
+ * Articles of `hidden` writers take no place in a page. Those at `places` are
+ * not even loaded (`publishedAround`).
  */
 async function candidates(
   ctx: QueryCtx,
@@ -120,7 +126,8 @@ async function candidates(
   fallback: { newest: Candidate | null },
   opener: { found: boolean; check: (c: Candidate) => Promise<boolean> },
   finished: ReadonlySet<string>,
-  hidden: ReadonlySet<Id<'users'>>
+  hidden: ReadonlySet<Id<'users'>>,
+  places: readonly Place[]
 ): Promise<number> {
   // An older article of a writer takes their place when the held one is
   // finished and it is not, or when both are unfinished and only it may
@@ -137,21 +144,15 @@ async function candidates(
   while (read < pages) {
     const { time, inclusive } = bound
     read++
-    const docs = await withoutWriters(
-      ctx.db
-        .query('articles')
-        .withIndex('by_published_date', (q) => {
-          const lower =
-            range.from === null
-              ? q.eq('published', true)
-              : q.eq('published', true).gte('publishedAt', range.from)
-          return inclusive
-            ? lower.lte('publishedAt', time)
-            : lower.lt('publishedAt', time)
-        })
-        .order('desc'),
-      hidden
-    ).take(CANDIDATE_PAGE)
+    const docs: Doc<'articles'>[] = []
+    for await (const article of publishedAround(ctx, places, {
+      from: range.from ?? undefined,
+      before: time,
+      inclusive,
+    })) {
+      if (hidden.has(article.authorId)) continue
+      if (docs.push(article) === CANDIDATE_PAGE) break
+    }
     let fresh = 0
     for (const article of docs) {
       if (seen.has(article._id)) continue
@@ -236,6 +237,7 @@ export const opening = query({
     const window = windowOf(at)
     const skip = cleanExclude(args.exclude)
     const hidden = await loadTestAccountIds(ctx)
+    const places = await placesOf(ctx, hidden)
 
     // Enough writers for the opening and the list, plus some skipped ones
     // (at most 20 count toward the read; the rest only reorder).
@@ -286,7 +288,8 @@ export const opening = query({
       fallback,
       opener,
       skip,
-      hidden
+      hidden,
+      places
     )
     const compare = compareForWindow(window.index)
     const ranked = [...before.values()].sort((a, b) =>
@@ -306,7 +309,8 @@ export const opening = query({
         fallback,
         opener,
         skip,
-        hidden
+        hidden,
+        places
       )
       // A writer's finished article from before the hour gives way to an
       // unfinished one from the hour, in the same place.
