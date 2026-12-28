@@ -7,6 +7,7 @@ import { instanceWasmHash } from '../contracts/ops-v2/ledger'
 import { codeEntryXdr, instanceEntryXdr } from '../contracts/token-tab/fixtures'
 import {
   DEPLOY_GRACE_MS,
+  confirmLook,
   gateAgrees,
   healthProblems,
   parseMainHead,
@@ -106,6 +107,14 @@ describe('healthProblems', () => {
       ).toEqual([])
   })
 
+  it('refuses jobsLook false with its own sentence, and lets an unknown pass', () => {
+    const check = (jobsLook: unknown) =>
+      healthProblems(200, { ...healthy, jobsLook }, head, after(0))
+    expect(check(false)).toEqual([expect.stringMatching(/^jobsLook is false/)])
+    for (const value of [true, null, undefined, 'false'])
+      expect(check(value)).toEqual([])
+  })
+
   it('reports a missing commit', () => {
     const { commit: _commit, ...body } = healthy
     expect(healthProblems(200, body, head, after(1e9))[0]).toContain('missing')
@@ -146,6 +155,40 @@ describe('readHealth', () => {
   it('does not read again after another status', async () => {
     const missing = { status: 404, body: null as never }
     expect((await run([missing])).reads).toBe(1)
+  })
+})
+
+describe('confirmLook', () => {
+  const says = (jobsLook: unknown) => ({
+    status: 200,
+    body: { ...healthy, jobsLook },
+  })
+  async function run(...answers: Array<{ status: number; body: unknown }>) {
+    const steps: string[] = []
+    const answer = await confirmLook(
+      async () => {
+        steps.push('ask')
+        return answers.shift()!
+      },
+      async () => void steps.push('wait')
+    )
+    return { answer, steps }
+  }
+
+  it('asks a second time before it believes that the look stopped', async () => {
+    const first = await run(says(false), says(true))
+    expect(first).toEqual({ answer: says(true), steps: ['ask', 'wait', 'ask'] })
+    const stopped = await run(says(false), says(false), says(true))
+    expect(stopped).toEqual({
+      answer: says(false),
+      steps: ['ask', 'wait', 'ask'],
+    })
+  })
+
+  it('asks once when the look runs or nothing is known of it', async () => {
+    const none = { status: 503, body: null }
+    for (const answer of [says(true), says(null), says(undefined), none])
+      expect(await run(answer)).toEqual({ answer, steps: ['ask'] })
   })
 })
 

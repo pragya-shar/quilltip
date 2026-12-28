@@ -13,6 +13,9 @@
  *
  * A question that throws starts its job, which then fails or not on its own,
  * and never stops the other questions.
+ *
+ * A look that runs leaves a mark (convex/lib/lookMark.ts), so the hourly
+ * production check can tell when it stopped or cannot ask one of the jobs.
  */
 import { internal } from './_generated/api'
 import {
@@ -22,6 +25,7 @@ import {
 } from './_generated/server'
 import { recheckCandidates } from './chain/submissions'
 import { settlementWaits } from './lib/chain/settlementStore'
+import { markLook } from './lib/lookMark'
 import { due as fundingDue } from './lib/sponsor/fundingQueue'
 import { hasV2TipsToCredit } from './lib/v2Earnings'
 import { mintIsDue } from './nftAutoMintStore'
@@ -112,11 +116,13 @@ export const look = internalMutation({
   handler: async (ctx): Promise<string[]> => {
     const now = Date.now()
     const started: string[] = []
+    const unasked: string[] = []
     for (const job of JOBS) {
       let isDue = true
       try {
         isDue = await job.isDue(ctx, now)
       } catch (error) {
+        unasked.push(job.name)
         console.warn(
           `The look for "${job.name}" failed; the job starts`,
           error instanceof Error ? error.message : String(error)
@@ -126,6 +132,7 @@ export const look = internalMutation({
       await job.start(ctx)
       started.push(job.name)
     }
+    await markLook(ctx, now, unasked)
     return started
   },
 })
