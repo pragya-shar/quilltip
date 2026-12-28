@@ -18,10 +18,8 @@ import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx } from '../../convex/_generated/server'
 import {
-  runBeginConfirmSession,
   runBeginProveBackup,
   runCompleteAddProofAndPrepare,
-  runCompleteConfirmSession,
   runCompleteProveBackup,
   runInspectAccount,
   runPrepareRemoval,
@@ -154,12 +152,9 @@ async function world({ backup }: { backup?: 'tested' | 'untested' } = {}) {
           credentialId: k.checked.credentialId,
           publicKeyRaw: k.checked.publicKeyRaw,
           ruleId,
-          lifecycle:
-            k === k1
-              ? 'listed'
-              : backup === 'tested'
-                ? 'proven_usable'
-                : 'added_unproven',
+          ...(k === k1 || backup === 'tested'
+            ? { lifecycle: 'proven_usable' as const, provenAt: now }
+            : { lifecycle: 'added_unproven' as const }),
           label: k === k1 ? 'primary' : 'backup',
           createdAt: now + ruleId,
           updatedAt: now + ruleId,
@@ -213,6 +208,25 @@ function chainOf(t: T, keys: string[]) {
   })
   const claim = () => ({ txHash: 'bb'.repeat(32), ...checks() })
   const pending = { ok: false, stage: 'pending', code: 'BACKUP_TX_PENDING' }
+  /** A removal that was sent while `lands` was false. */
+  let held = async () => {}
+  const land = async () => {
+    state.lands = true
+    await held()
+  }
+  /** What was sent while `lands` was false never comes to the network: its
+   * time runs out, and no ledger has it. */
+  let gone = async () => {}
+  const fail = async () => {
+    state.lands = true
+    state.ledger += 1_000
+    await gone()
+  }
+  const absent = () => ({
+    ...checks(),
+    provenAbsentTxHashes: ['bb'.repeat(32)],
+    now: Date.now(),
+  })
   let nonce = 9000
   const deps = {
     readAccountRules: async () => ({
@@ -248,7 +262,14 @@ function chainOf(t: T, keys: string[]) {
         sponsorBalanceStroops: '900000000',
       })
       state.signed += 1
-      if (!state.lands) return pending
+      if (!state.lands) {
+        gone = async () =>
+          void (await t.mutation(
+            internal.passkeyBackupStore.reconcileBackupAdd,
+            { opId: args.opId, ...absent() }
+          ))
+        return pending
+      }
       state.ledger += 2
       state.rules.push(rule(state.next++, args.signerKeyHex))
       await t.mutation(internal.passkeyBackupStore.reconcileBackupAdd, {
@@ -273,24 +294,38 @@ function chainOf(t: T, keys: string[]) {
         sponsorBalanceStroops: '900000000',
       })
       state.signed += 1
-      if (!state.lands) return pending
-      state.ledger += 2
-      state.rules = state.rules.filter((r) => r.id !== args.targetRuleId)
-      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
-        opId: args.opId,
-        ...checks(),
-        // Read after the rules, as the server's own action reads it.
-        tabNextKeyId: { nextKeyId: 1, readAtLedger: state.ledger + 1 },
-        actualFeeStroops: '90000',
-        now: Date.now(),
-      })
+      const land = async () => {
+        state.ledger += 2
+        state.rules = state.rules.filter((r) => r.id !== args.targetRuleId)
+        await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+          opId: args.opId,
+          ...checks(),
+          // Read after the rules, as the server's own action reads it.
+          tabNextKeyId: { nextKeyId: 1, readAtLedger: state.ledger + 1 },
+          actualFeeStroops: '90000',
+          now: Date.now(),
+        })
+      }
+      if (!state.lands) {
+        held = land
+        gone = async () =>
+          void (await t.mutation(
+            internal.passkeyBackupStore.reconcileBackupRemoval,
+            { opId: args.opId, ...absent() }
+          ))
+        return pending
+      }
+      await land()
       return { ok: true, txHash: 'bb'.repeat(32), feeStroops: '90000' }
     },
-    reconcileDrift: async () => ({ state: 'clean' }),
+    reconcileDrift: async (userId: Id<'users'>) =>
+      t.mutation(internal.passkeyBackupStore.reconcileDrift, {
+        userId,
+        ...checks(),
+        tabNextKeyId: { nextKeyId: 1, readAtLedger: state.ledger + 1 },
+        now: Date.now(),
+      }),
     scheduleRentRenewal: async () => {},
-    recordConfirmation: async (
-      args: Parameters<BackupPublicChainDeps['recordConfirmation']>[0]
-    ) => void (await t.mutation(internal.confirm.recordConfirmation, args)),
     logDetail: async () => {},
     now: () => Date.now(),
     randomNonce: () => String(++nonce),
@@ -301,7 +336,7 @@ function chainOf(t: T, keys: string[]) {
       PASSKEY_ORIGINS: ORIGIN,
     }),
   } as unknown as BackupPublicChainDeps
-  return { state, deps }
+  return { state, deps, land, fail }
 }
 
 type Any<Type extends 'query' | 'mutation' | 'action'> = FunctionReference<
@@ -331,9 +366,6 @@ function clientOf({ t, ids, chain }: World) {
     beginProveBackup: (a: { origin: string }) =>
       runBeginProveBackup(ctx, ids, a.origin, deps),
     completeProveBackup: (a) => runCompleteProveBackup(ctx, ids, a, deps),
-    beginConfirmSession: (a: { origin: string }) =>
-      runBeginConfirmSession(ctx, ids, a.origin, deps),
-    completeConfirmSession: (a) => runCompleteConfirmSession(ctx, ids, a, deps),
   }
   const called: string[] = []
   const nameOf = (fn: Any<'action' | 'mutation'>) => {
@@ -493,15 +525,18 @@ test('a backup is added with three prompts and tested with a fourth', async () =
   ])
 })
 
-test('an older sign-in is confirmed with its passkey, and then the backup can be made', async () => {
+test('an older sign-in makes a backup too, and an ended one makes none', async () => {
   const s = sheetOf(await world())
+  later(50 * MINUTE)
+  for (const name of ['create', 'check'] as const)
+    expect(await s.step(name)).toEqual({ end: 'next' })
+  expect(await s.step('approve')).toEqual(done('add'))
+  // The session of this world ends an hour after its start.
+  const over = sheetOf(await world())
   later(11 * MINUTE)
-  expect(await s.live.ready('create')).toEqual({
-    answer: { kind: 'sign_in_again', why: 'fresh_required' },
+  expect(await over.live.ready('create')).toEqual({
+    answer: { kind: 'sign_in_again' },
   })
-  expect(await s.step('confirm')).toEqual({ end: 'next' })
-  expect(s.device.limits).toEqual([[s.device.holds[0]!.id]])
-  expect(await s.step('create')).toEqual({ end: 'next' })
 })
 
 test('a closed approval prompt asks the server for nothing, and a later one is prepared anew', async () => {
@@ -576,10 +611,17 @@ test('another sheet goes on with a removal of two steps, without the lost passke
   expect(await s.live.look({ lost: lost.id })).toMatchObject({
     answer: { doneCount: 0, totalToday: 2 },
   })
-  expect(await s.step('remove')).toMatchObject({
+  w.chain.state.lands = false
+  expect(await s.step('remove')).toEqual({
     end: 'answered',
-    answer: { kind: 'next_step', doneCount: 1, totalToday: 2 },
+    answer: { kind: 'waiting', left: { step: 1, today: 2, tomorrow: 0 } },
   })
+  // The live read, which a sheet opened now would show, says the same.
+  expect((await s.mine())!.now).toEqual({
+    kind: 'waiting',
+    left: { step: 1, today: 2, tomorrow: 0 },
+  })
+  await w.chain.land()
   s.live.leave()
 
   const again = sheetOf(w)
@@ -597,6 +639,97 @@ test('another sheet goes on with a removal of two steps, without the lost passke
   })
   expect(await again.step('remove')).toEqual(done('remove', true))
   expect((await again.mine())!.now).toBeNull()
+})
+
+/** Someone changed the account with another tool, and Quilltip saw it. */
+async function changedOutside(w: World, rules: ResolvedRule[]) {
+  const { state, deps } = w.chain
+  state.rules = rules
+  state.next = Math.max(...rules.map((r) => r.id)) + 1
+  state.ledger += 5
+  await deps.reconcileDrift(w.ids.userId)
+}
+
+test('a passkey added outside Quilltip is removed, and both of the person’s own stay', async () => {
+  const w = await world({ backup: 'tested' })
+  const stranger = await newPasskey('c3RyYW5nZXI')
+  const own = w.chain.state.rules
+  await changedOutside(w, [...own, rule(2, keyOf(stranger))])
+  const s = sheetOf(w)
+  expect((await s.mine())!.now).toMatchObject({
+    kind: 'unfinished_removal',
+    cause: 'outside',
+    mode: 'act',
+  })
+  expect(await s.live.look('account')).toMatchObject({
+    answer: { variant: 'other_rule_active', cause: 'outside', mode: 'act' },
+    added: true,
+  })
+  expect(await s.live.look('added')).toMatchObject({
+    answer: { kind: 'next_step', doneCount: 0, totalToday: 1 },
+    until: expect.any(Number),
+  })
+  expect(await s.step('remove')).toEqual(done('remove'))
+  expect(w.chain.state.rules).toEqual(own)
+  const mine = (await s.mine())!
+  expect(mine.passkeys).toHaveLength(2)
+  expect(mine.now).toBeNull()
+})
+
+test('what does not go through leaves the list as it was, and no word of a change', async () => {
+  const removing = await world({ backup: 'tested' })
+  const s = sheetOf(removing)
+  const before = (await s.mine())!
+  const lost = before.passkeys.find((k) => !k.here)!
+  removing.chain.state.lands = false
+  await s.live.look({ lost: lost.id })
+  await s.step('remove')
+  expect(await s.mine()).toMatchObject({
+    passkeys: [{ here: true }],
+    now: { kind: 'waiting' },
+  })
+  await removing.chain.fail()
+  expect(await s.mine()).toEqual(before)
+
+  const adding = await world()
+  const a = sheetOf(adding)
+  adding.chain.state.lands = false
+  for (const name of ['create', 'check', 'approve'] as const) await a.step(name)
+  expect((await a.mine())!.now).toEqual({ kind: 'waiting' })
+  await adding.chain.fail()
+  expect(await a.mine()).toMatchObject({
+    passkeys: [{ here: true, tested: true }],
+    now: null,
+  })
+})
+
+test('while something added outside Quilltip is still there, the account stays closed', async () => {
+  const w = await world({ backup: 'tested' })
+  const own = w.chain.state.rules
+  const stranger = await newPasskey('c3RyYW5nZXI')
+  await changedOutside(w, [...own, rule(2, keyOf(stranger))])
+  const s = sheetOf(w)
+  w.chain.state.lands = false
+  await s.live.look('added')
+  await s.step('remove')
+  expect((await s.mine())!.now).toEqual({ kind: 'waiting' })
+  await w.chain.fail()
+  expect((await s.mine())!.now).toMatchObject({
+    kind: 'unfinished_removal',
+    cause: 'outside',
+  })
+})
+
+test('a passkey of the person’s own that another tool changed is not taken for an added one', async () => {
+  const w = await world({ backup: 'tested' })
+  const [first, second] = w.chain.state.rules
+  await changedOutside(w, [{ ...first!, validUntil: 5_000 }, second!])
+  const s = sheetOf(w)
+  expect(await s.live.look('account')).toMatchObject({
+    answer: { cause: 'outside' },
+    added: false,
+  })
+  expect(w.chain.state.signed).toBe(0)
 })
 
 test('a read of an account with nothing open says so', async () => {
