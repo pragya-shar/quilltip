@@ -5060,11 +5060,14 @@ export const rentAccountContext = internalQuery({
     if (!parent || !parent.account || parent.account.stage !== 'deployed') {
       return null
     }
-    const knownSigners = await knownActiveSigners(ctx, parent)
-    const rentRow = await ctx.db
-      .query('passkeyBackupRent')
-      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
-      .unique()
+    const [knownSigners, rentRow, guard] = await Promise.all([
+      knownActiveSigners(ctx, parent),
+      ctx.db
+        .query('passkeyBackupRent')
+        .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+        .unique(),
+      accountGuardByUser(ctx, args.userId),
+    ])
     const envWasm =
       process.env.SPONSOR_ACCOUNT_WASM_HASH?.trim().toLowerCase() ?? ''
     return {
@@ -5073,6 +5076,7 @@ export const rentAccountContext = internalQuery({
       wasmHash: parent.account.birthWasmHash ?? envWasm,
       knownSigners,
       rentRow,
+      intakeClosed: guard !== null && guard.intakeState !== 'open',
     }
   },
 })
@@ -5474,10 +5478,12 @@ export const readPublicCallerContext = internalQuery({
           ]
 
     const closed = await backupClosedStatus(ctx, guard)
-    const openAddOp =
+    const inFlightOp =
       openOps.find(
         (o) =>
-          o.kind === 'backup_add' &&
+          (o.kind === 'backup_add' ||
+            o.kind === 'backup_remove' ||
+            o.kind === 'backup_expire') &&
           (o.status === 'queued' || o.status === 'submitted')
       ) ?? null
     const freshSession = await isSessionFresh(
@@ -5552,7 +5558,7 @@ export const readPublicCallerContext = internalQuery({
       excludeCredentialIds: passkeys.map((p) => p.credentialId),
       guard,
       closed,
-      hasOpenAdd: openAddOp !== null,
+      hasInFlightOp: inFlightOp !== null,
       canTakeOverStray: Boolean(
         guard?.intakeState === 'closed_recovery' &&
         guard.recoveryReason?.kind === 'stray'

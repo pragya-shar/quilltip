@@ -120,25 +120,27 @@ export const myPasskeys = query({
     }
 
     const closed = await backupClosedStatus(ctx, guard)
-    const hasOpenAdd = openOps.some(
+    const hasInFlightOp = openOps.some(
       (o) =>
-        o.kind === 'backup_add' &&
+        (o.kind === 'backup_add' ||
+          o.kind === 'backup_remove' ||
+          o.kind === 'backup_expire') &&
         (o.status === 'queued' || o.status === 'submitted')
     )
 
     let now: BackupAnswer | null = null
-    if (hasOpenAdd) {
+    if (hasInFlightOp) {
       now = { kind: 'waiting' }
     } else if (closed) {
       now =
-        closed.mode === 'wait'
+        closed.mode === 'wait' && closed.cause === 'removal'
           ? { kind: 'waiting' }
           : {
               kind: 'unfinished_removal',
               variant: 'chain_unreadable',
               costReason: false,
               cause: closed.cause,
-              mode: 'act',
+              mode: closed.mode,
             }
     }
 

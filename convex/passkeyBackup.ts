@@ -1904,6 +1904,36 @@ export const reconcileDriftAction = internalAction({
       expectedWasmHash,
       ask,
     } = loadBackupReadConfig()
+
+    // Schedule a backstop look BEFORE touching the network while the account
+    // is closed (up to 40 looks, after which the daily job is the net) so a
+    // thrown read, `incomplete`, or `stale_reading` never strands `wait`.
+    let nextJobId: Id<'_scheduled_functions'> | null =
+      accountCtx.intakeClosed && attempt < 40
+        ? await ctx.scheduler.runAfter(
+            15_000,
+            internal.passkeyBackup.reconcileDriftAction,
+            { userId: args.userId, attempt: attempt + 1 }
+          )
+        : null
+    const cancelNext = async () => {
+      if (!nextJobId) return
+      await ctx.runMutation(
+        internal.passkeyBackupStore.cancelPendingFollowUpJob,
+        { jobId: nextJobId }
+      )
+      nextJobId = null
+    }
+    const rescheduleNext = async (delayMs: number) => {
+      await cancelNext()
+      if (attempt >= 40) return
+      nextJobId = await ctx.scheduler.runAfter(
+        delayMs,
+        internal.passkeyBackup.reconcileDriftAction,
+        { userId: args.userId, attempt: attempt + 1 }
+      )
+    }
+
     const reading = await readRules(ask, accountCtx.account)
     const first = await ctx.runMutation(
       internal.passkeyBackupStore.reconcileDrift,
@@ -1915,6 +1945,13 @@ export const reconcileDriftAction = internalAction({
         now,
       }
     )
+    if (
+      first.state === 'incomplete' ||
+      first.state === 'stale_reading' ||
+      first.state === 'waiting_practice_grants'
+    ) {
+      return first
+    }
     if (first.state === 'awaiting_tab_cut_read' && tabContractId) {
       const tabRead = await readTabNextKeyIdAfterLedger(server, {
         tabContractId,
@@ -1934,35 +1971,21 @@ export const reconcileDriftAction = internalAction({
             now: Date.now(),
           }
         )
-        if (second.state === 'awaiting_tab_cut_read' && attempt < 40) {
-          await ctx.scheduler.runAfter(
-            FOLLOW_UP_TAB_NEXT_LEDGER_MS,
-            internal.passkeyBackup.reconcileDriftAction,
-            { userId: args.userId, attempt: attempt + 1 }
-          )
-        } else if (second.state === 'waiting_practice_grants' && attempt < 40) {
-          await ctx.scheduler.runAfter(
-            15_000,
-            internal.passkeyBackup.reconcileDriftAction,
-            { userId: args.userId, attempt: attempt + 1 }
-          )
+        if (second.state === 'awaiting_tab_cut_read') {
+          await rescheduleNext(FOLLOW_UP_TAB_NEXT_LEDGER_MS)
+        } else if (
+          second.state !== 'waiting_practice_grants' &&
+          second.state !== 'incomplete' &&
+          second.state !== 'stale_reading'
+        ) {
+          await cancelNext()
         }
         return second
       }
-      if (attempt < 40) {
-        await ctx.scheduler.runAfter(
-          FOLLOW_UP_TAB_NEXT_LEDGER_MS,
-          internal.passkeyBackup.reconcileDriftAction,
-          { userId: args.userId, attempt: attempt + 1 }
-        )
-      }
-    } else if (first.state === 'waiting_practice_grants' && attempt < 40) {
-      await ctx.scheduler.runAfter(
-        15_000,
-        internal.passkeyBackup.reconcileDriftAction,
-        { userId: args.userId, attempt: attempt + 1 }
-      )
+      await rescheduleNext(FOLLOW_UP_TAB_NEXT_LEDGER_MS)
+      return first
     }
+    await cancelNext()
     return first
   },
 })

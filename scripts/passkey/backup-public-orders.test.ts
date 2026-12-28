@@ -47,6 +47,7 @@ import {
   type BackupPublicChainDeps,
   type ChainReadResult,
 } from '../../convex/lib/passkey/backupPublicFlow'
+import { backupClosedStatus } from '../../convex/lib/passkey/backupCut'
 import { checkRegistration } from '../../convex/lib/passkey/webauthn'
 import { buildSignedAuthEntryForTest } from '../../convex/lib/passkey/backupSponsor'
 import {
@@ -1833,5 +1834,289 @@ describe('Step 1 public backup passkey API & orders', () => {
     )
     expect(deletedMidFlight.ok).toBe(false)
     expect(await readK2Rule()).toBeNull()
+  })
+
+  it('myPasskeys and inspectAccount report waiting during any in-flight removal/expire step, report unfinished_removal(wait, outside) for outside waits, and previewRemoval rejects pool-exhausted days', async () => {
+    const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+    const act = makeActionCtx(t)
+    const id = { userId, sessionId }
+    const asUser = t.withIdentity({ subject: `${userId}|${sessionId}` })
+    const state = {
+      now: NOW,
+      reading: completeReading(1_000, 4, [
+        healthyRule(0, KEY_1),
+        healthyRule(1, KEY_2),
+        policyRule(2, KEY_2),
+        policyRule(3, KEY_2),
+      ]),
+    }
+
+    await t.run(async (ctx) => {
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_1,
+        publicKeyRaw: PUB_1,
+        ruleId: 0,
+        lifecycle: 'listed',
+        label: 'primary',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_2,
+        publicKeyRaw: PUB_2,
+        ruleId: 1,
+        lifecycle: 'proven_usable',
+        label: 'backup',
+        provenAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    })
+
+    // 1. Multi-step recovery (step 1 of 3 in flight): balance.session stays 'act',
+    // while myPasskeys and inspectAccount report { kind: 'waiting' } for both
+    // backup_remove and backup_expire in queued or submitted status, and stay
+    // unfinished_removal(act) when only prepared.
+    const guardId = await t.run((ctx) =>
+      ctx.db.insert('passkeyAccountGuards', {
+        parentId,
+        userId,
+        account: ACCOUNT,
+        intakeState: 'closed_recovery',
+        closedAt: NOW,
+        closedByRecoveryId: 'rec-3step',
+        landedRemovalsInRecovery: 0,
+        recoveryTargetRuleIds: [1, 2, 3],
+        recoveryReason: { kind: 'lost', lostCredentialId: CRED_2 },
+        recoveryApproverCredentialId: CRED_1,
+        updatedAt: NOW,
+      })
+    )
+    const opId = await t.run((ctx) =>
+      ctx.db.insert('passkeyBackupOps', {
+        parentId,
+        userId,
+        account: ACCOUNT,
+        recoveryId: 'rec-3step',
+        kind: 'backup_remove',
+        pool: 'recovery',
+        day: '2025-06-15',
+        open: true,
+        approverCredentialId: CRED_1,
+        approverRuleId: 0,
+        approverSessionId: sessionId,
+        targetRuleId: 1,
+        preparedEntryB64: 'entry',
+        preparedNonce: '11',
+        signatureExpirationLedger: 1_060,
+        maxTime: Math.floor(NOW / 1000) + 180,
+        preparedLedger: 1_000,
+        preparedNextId: 4,
+        preparedCount: 4,
+        maxFeeStroops: '10000000',
+        feeState: 'reserved',
+        status: 'prepared',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    )
+
+    // Prepared (unsent) -> NOT waiting.
+    const preparedMy = (await asUser.query(
+      api.passkeyBackupPublic.myPasskeys,
+      {}
+    ))!
+    expect(preparedMy.now).toEqual({
+      kind: 'unfinished_removal',
+      variant: 'chain_unreadable',
+      costReason: false,
+      cause: 'removal',
+      mode: 'act',
+    })
+    const preparedInspect = await runInspectAccount(
+      act,
+      id,
+      makeDeps(state, {
+        reconcileDrift: async () => ({ state: 'drift_detected' }),
+      })
+    )
+    expect(preparedInspect.ok).toBe(true)
+    if (preparedInspect.ok) {
+      expect(preparedInspect.answer).toEqual({
+        kind: 'unfinished_removal',
+        variant: 'other_rule_active',
+        costReason: false,
+        cause: 'removal',
+        mode: 'act',
+      })
+    }
+
+    for (const kind of ['backup_remove', 'backup_expire'] as const) {
+      for (const status of ['queued', 'submitted'] as const) {
+        await t.run((ctx) => ctx.db.patch(opId, { kind, status }))
+        const closedForBalance = await t.run(async (ctx) =>
+          backupClosedStatus(ctx, await ctx.db.get(guardId))
+        )
+        // balance.session / row stays 'act' because 2 more steps remain.
+        expect(closedForBalance).toEqual({ mode: 'act', cause: 'removal' })
+
+        const my = (await asUser.query(api.passkeyBackupPublic.myPasskeys, {}))!
+        expect(my.now).toEqual({ kind: 'waiting' })
+
+        const insp = await runInspectAccount(
+          act,
+          id,
+          makeDeps(state, {
+            reconcileDrift: async () => ({ state: 'drift_detected' }),
+          })
+        )
+        expect(insp.ok).toBe(true)
+        if (insp.ok) expect(insp.answer).toEqual({ kind: 'waiting' })
+      }
+    }
+
+    // Close the op; now test wait + cause: 'removal' vs wait + cause: 'outside'.
+    await t.run((ctx) =>
+      ctx.db.patch(opId, { status: 'not_landed', open: undefined })
+    )
+    const waitId = await t.run((ctx) =>
+      ctx.db.insert('passkeyAccountWaits', {
+        parentId,
+        waitKind: 'rule_expiry',
+        updatedAt: NOW,
+      })
+    )
+
+    // 2a. wait + cause: 'removal' -> { kind: 'waiting' } in both.
+    const remWaitMy = (await asUser.query(
+      api.passkeyBackupPublic.myPasskeys,
+      {}
+    ))!
+    expect(remWaitMy.now).toEqual({ kind: 'waiting' })
+    const remWaitInsp = await runInspectAccount(
+      act,
+      id,
+      makeDeps(state, {
+        reconcileDrift: async () => ({ state: 'drift_detected' }),
+      })
+    )
+    expect(remWaitInsp.ok).toBe(true)
+    if (remWaitInsp.ok) expect(remWaitInsp.answer).toEqual({ kind: 'waiting' })
+
+    // 2b. wait + cause: 'outside' -> unfinished_removal with mode: 'wait', cause: 'outside'
+    // (chain_unreadable in myPasskeys; real variant in inspectAccount).
+    await t.run(async (ctx) => {
+      await ctx.db.patch(guardId, { intakeState: 'closed_drift' })
+      await ctx.db.patch(waitId, { waitKind: 'tab_cut' })
+    })
+    const outWaitMy = (await asUser.query(
+      api.passkeyBackupPublic.myPasskeys,
+      {}
+    ))!
+    expect(outWaitMy.now).toEqual({
+      kind: 'unfinished_removal',
+      variant: 'chain_unreadable',
+      costReason: false,
+      cause: 'outside',
+      mode: 'wait',
+    })
+
+    // Fresh reading with only staying key -> variant 'only_stay_key'.
+    state.reading = completeReading(1_010, 4, [healthyRule(0, KEY_1)])
+    const outWaitOnlyStay = await runInspectAccount(
+      act,
+      id,
+      makeDeps(state, {
+        reconcileDrift: async () => ({ state: 'awaiting_tab_cut_read' }),
+      })
+    )
+    expect(outWaitOnlyStay.ok).toBe(true)
+    if (outWaitOnlyStay.ok) {
+      expect(outWaitOnlyStay.answer).toEqual({
+        kind: 'unfinished_removal',
+        variant: 'only_stay_key',
+        costReason: false,
+        cause: 'outside',
+        mode: 'wait',
+      })
+    }
+
+    // Fresh reading with another active rule -> variant 'other_rule_active'.
+    state.reading = completeReading(1_010, 4, [
+      healthyRule(0, KEY_1),
+      healthyRule(1, KEY_2),
+    ])
+    const outWaitOther = await runInspectAccount(
+      act,
+      id,
+      makeDeps(state, {
+        reconcileDrift: async () => ({ state: 'waiting_practice_grants' }),
+      })
+    )
+    expect(outWaitOther.ok).toBe(true)
+    if (outWaitOther.ok) {
+      expect(outWaitOther.answer).toEqual({
+        kind: 'unfinished_removal',
+        variant: 'other_rule_active',
+        costReason: false,
+        cause: 'outside',
+        mode: 'wait',
+      })
+    }
+
+    // 3. previewRemoval when today's recovery pool is exhausted returns
+    // unfinished_removal (closed) or retry_tomorrow (open), never an invalid next_step.
+    await t.run(async (ctx) => {
+      await ctx.db.delete(waitId)
+      await ctx.db.patch(guardId, {
+        intakeState: 'closed_recovery',
+        landedRemovalsInRecovery: 1,
+        recoveryTargetRuleIds: [1, 2],
+        recoveryRuleReserves: [],
+      })
+      await ctx.db.insert('passkeyBackupPoolDays', {
+        pool: 'recovery',
+        day: new Date(NOW).toISOString().slice(0, 10),
+        spentStroops: '100000000000',
+      })
+    })
+    const closedExhausted = await runPreviewRemoval(
+      act,
+      id,
+      { kind: 'continue' },
+      makeDeps(state)
+    )
+    expect(closedExhausted).toEqual({
+      ok: false,
+      answer: {
+        kind: 'unfinished_removal',
+        variant: 'other_rule_active',
+        costReason: false,
+        cause: 'removal',
+        mode: 'act',
+      },
+    })
+
+    await t.run((ctx) => ctx.db.patch(guardId, { intakeState: 'open' }))
+    const k2Handle = (await asUser.query(
+      api.passkeyBackupPublic.myPasskeys,
+      {}
+    ))!.passkeys.find((p) => !p.here)!.id
+    const openExhausted = await runPreviewRemoval(
+      act,
+      id,
+      { kind: 'lost', passkeyId: k2Handle },
+      makeDeps(state)
+    )
+    expect(openExhausted).toEqual({
+      ok: false,
+      answer: {
+        kind: 'retry_tomorrow',
+        context: 'lost',
+        lostStillWorks: true,
+      },
+    })
   })
 })

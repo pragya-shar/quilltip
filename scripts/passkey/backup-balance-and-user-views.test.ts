@@ -1180,6 +1180,270 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
       expect(await waitKindOf(t, parentId)).toBe('rule_expiry')
       expect(await modeOf(t, userId)).toBe('wait/removal')
     }
+
+    // Way 7: `remainingEndingSoonLedger` boundary rules (unknown active rule,
+    // rule ending beyond the horizon, and zero remaining rules under WASM
+    // mismatch), plus daily drift look clearing wait when a known key is missing,
+    // plus `not_landed_kept_closed` setting `tab_cut` when all rules have ended.
+    {
+      // 7a. Unknown active rule outside recoveryTargetRuleIds prevents
+      // `waiting_rule_expiry` and `reconcileDrift` from claiming `'rule_expiry'`.
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_expire',
+        2,
+        2_000,
+        3,
+        [healthyRule(1, KEY_2), policyRule(2)],
+        NOW + 10_000,
+        'rec-way7a'
+      )
+      const end = a.targetValidUntil!
+      const extraUnknown = policyRule(9, null)
+      const r = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: a.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_004, 10, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+            extraUnknown,
+          ]),
+          now: NOW + 20_000,
+        }
+      )
+      expect(r.state).toBe('waiting_rule_expiry')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/removal')
+
+      const driftWithUnknown = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_005, 10, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+            extraUnknown,
+          ]),
+          now: NOW + 25_000,
+        }
+      )
+      expect(driftWithUnknown.state).toBe('drift_detected')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/removal')
+    }
+    {
+      // 7b. A remaining rule whose non-null `validUntil` lies beyond the
+      // expiry-look horizon (`ledger + 111`) does NOT set `'rule_expiry'`.
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_expire',
+        2,
+        2_000,
+        4,
+        [healthyRule(1, KEY_2), policyRule(2), policyRule(3, 2_300)],
+        NOW + 10_000,
+        'rec-way7b'
+      )
+      const end = a.targetValidUntil!
+      const r = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: a.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_004, 4, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+            policyRule(3, 2_300),
+          ]),
+          now: NOW + 20_000,
+        }
+      )
+      expect(r.state).toBe('waiting_rule_expiry')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/removal')
+
+      const driftBeyondHorizon = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_005, 4, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+            policyRule(3, 2_300),
+          ]),
+          now: NOW + 25_000,
+        }
+      )
+      expect(driftBeyondHorizon.state).toBe('drift_detected')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/removal')
+    }
+    {
+      // 7c. Zero remaining rules under WASM mismatch MUST NOT count as
+      // "all rules ending soon" in `reconcileDrift` (vacuous truth guard).
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_expire',
+        2,
+        2_000,
+        3,
+        [healthyRule(1, KEY_2), policyRule(2)],
+        NOW + 10_000,
+        'rec-way7c'
+      )
+      const end = a.targetValidUntil!
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: a.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(2_004, 3, [
+          healthyRule(1, KEY_2),
+          policyRule(2, end),
+        ]),
+        now: NOW + 20_000,
+      })
+      expect(await waitKindOf(t, parentId)).toBe('rule_expiry')
+
+      // After rule 2 ends, zero active target/unknown rules remain, but the
+      // account WASM no longer matches -> `drift_detected` MUST clear wait.
+      const wasmMismatch: RulesReading = {
+        state: 'complete',
+        ledger: end + 1,
+        next: 3,
+        count: 2,
+        wasm: 'ff'.repeat(32),
+        rules: [healthyRule(1, KEY_2), policyRule(2, end)],
+      }
+      const driftWasm = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: wasmMismatch,
+          now: NOW + 180_000,
+        }
+      )
+      expect(driftWasm.state).toBe('drift_detected')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/removal')
+    }
+    {
+      // 7d. Daily `reconcileDrift` clears `'rule_expiry'` when a known signer
+      // goes missing on chain even while an ending rule still lives.
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_expire',
+        2,
+        2_000,
+        3,
+        [healthyRule(1, KEY_2), policyRule(2)],
+        NOW + 10_000,
+        'rec-way7d'
+      )
+      const end = a.targetValidUntil!
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: a.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(2_004, 3, [
+          healthyRule(1, KEY_2),
+          policyRule(2, end),
+        ]),
+        now: NOW + 20_000,
+      })
+      expect(await waitKindOf(t, parentId)).toBe('rule_expiry')
+
+      const missingKeyDrift = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_008, 3, [policyRule(2, end)]),
+          now: NOW + 30_000,
+        }
+      )
+      expect(missingKeyDrift.state).toBe('drift_detected')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/removal')
+    }
+    {
+      // 7e. `not_landed_kept_closed` when all remaining rules have already
+      // ended sets `waitKind: 'tab_cut'` and `mode: 'wait/removal'`.
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        0,
+        2_000,
+        3,
+        [healthyRule(0, KEY_1), healthyRule(1, KEY_2), policyRule(2, 2_068)],
+        NOW + 10_000,
+        'rec-way7e'
+      )
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: a.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(2_002, 3, [
+          healthyRule(1, KEY_2),
+          policyRule(2, 2_068),
+        ]),
+        now: NOW + 12_000,
+      })
+      const b = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        2,
+        2_005,
+        3,
+        [healthyRule(1, KEY_2), policyRule(2, 2_068)],
+        NOW + 13_000,
+        'rec-way7e'
+      )
+      // Step 2 expires unlanded at ledger 2_070 (> sigExp 2_065 AND > rule 2's
+      // validUntil 2_068), so every target rule is already cleared.
+      const missedAllClear = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: b.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_070, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, 2_068),
+          ]),
+          now: NOW + 350_000,
+        }
+      )
+      expect(missedAllClear.state).toBe('not_landed_kept_closed')
+      expect(await waitKindOf(t, parentId)).toBe('tab_cut')
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+    }
   })
 
   it('suppresses practice first-gift and refill offers while closed and restores both on reopen', async () => {
@@ -1327,5 +1591,140 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
       state: 'closed_outside',
       closedMode: 'act',
     })
+  })
+
+  it('users.getCurrentUser enforces shared passkey-account rules for pending, deploying, mismatched/unverified address, and ambiguous multi-row users', async () => {
+    vi.stubEnv('PASSKEY_BACKUP', 'true')
+    const makeAuthedUser = async (
+      t: T,
+      opts: {
+        stellarAddress?: string
+        verified?: boolean
+        rows: Array<{
+          credId: string
+          account:
+            | (Omit<ReturnType<typeof makeCredential>['account'], 'stage'> & {
+                stage: 'pending' | 'deploying' | 'deployed' | 'failed'
+              })
+            | null
+        }>
+      }
+    ) => {
+      let userId!: Id<'users'>
+      let sessionId!: Id<'authSessions'>
+      await t.run(async (ctx) => {
+        userId = await ctx.db.insert('users', {
+          username: 'edgeuser',
+          name: 'Edge User',
+          ...(opts.stellarAddress
+            ? { stellarAddress: opts.stellarAddress }
+            : {}),
+          ...(opts.verified
+            ? {
+                stellarAddressVerifiedAt: NOW,
+                stellarAddressVerifiedNetwork: PASSPHRASE,
+              }
+            : {}),
+          createdAt: NOW,
+          updatedAt: NOW,
+        })
+        for (const r of opts.rows) {
+          const base = makeCredential(
+            userId,
+            r.account?.contractId ?? StrKey.encodeContract(Buffer.alloc(32, 9)),
+            r.credId,
+            NOW
+          )
+          await ctx.db.insert('passkeyCredentials', {
+            ...base,
+            account: r.account,
+          })
+        }
+        sessionId = await ctx.db.insert('authSessions', {
+          userId,
+          expirationTime: NOW + DAY,
+        })
+      })
+      return t.withIdentity({ subject: `${userId}|${sessionId}` })
+    }
+
+    const contractA = StrKey.encodeContract(Buffer.alloc(32, 71))
+    const contractB = StrKey.encodeContract(Buffer.alloc(32, 72))
+
+    // 1. Ambiguous two-row user (even with failed/absent deploy stages) counts
+    // as a passkey account, while omitting passkeyBackup.
+    {
+      const t = convexTest(schema, modules)
+      const authed = await makeAuthedUser(t, {
+        rows: [
+          { credId: CRED_1, account: null },
+          { credId: CRED_2, account: null },
+        ],
+      })
+      const me = (await authed.query(api.users.getCurrentUser, {}))!
+      expect(me.passkeyAccount).toBe(true)
+      expect('passkeyBackup' in me).toBe(false)
+    }
+
+    // 2. Deployed passkey credential whose contractId does not match the
+    // user's verified stellarAddress is NOT a passkey account.
+    {
+      const t = convexTest(schema, modules)
+      const authed = await makeAuthedUser(t, {
+        stellarAddress: contractB,
+        verified: true,
+        rows: [
+          {
+            credId: CRED_1,
+            account: makeCredential('u' as Id<'users'>, contractA, CRED_1)
+              .account,
+          },
+        ],
+      })
+      const me = (await authed.query(api.users.getCurrentUser, {}))!
+      expect(me.passkeyAccount).toBe(false)
+      expect('passkeyBackup' in me).toBe(false)
+    }
+
+    // 3. Matching contractId without verified stellarAddress is NOT a passkey account.
+    {
+      const t = convexTest(schema, modules)
+      const authed = await makeAuthedUser(t, {
+        stellarAddress: contractA,
+        verified: false,
+        rows: [
+          {
+            credId: CRED_1,
+            account: makeCredential('u' as Id<'users'>, contractA, CRED_1)
+              .account,
+          },
+        ],
+      })
+      const me = (await authed.query(api.users.getCurrentUser, {}))!
+      expect(me.passkeyAccount).toBe(false)
+      expect('passkeyBackup' in me).toBe(false)
+    }
+
+    // 4. Single credential still in stage 'pending' or 'deploying' counts as a
+    // passkey account (never allows replacing wallet), while omitting passkeyBackup.
+    for (const stage of ['pending', 'deploying'] as const) {
+      const t = convexTest(schema, modules)
+      const baseAccount = makeCredential(
+        'u' as Id<'users'>,
+        contractA,
+        CRED_1
+      ).account
+      const authed = await makeAuthedUser(t, {
+        rows: [
+          {
+            credId: CRED_1,
+            account: { ...baseAccount, stage },
+          },
+        ],
+      })
+      const me = (await authed.query(api.users.getCurrentUser, {}))!
+      expect(me.passkeyAccount).toBe(true)
+      expect('passkeyBackup' in me).toBe(false)
+    }
   })
 })
