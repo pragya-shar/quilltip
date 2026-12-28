@@ -2056,8 +2056,11 @@ export function createFlow(deps: Deps) {
       }
       view = { name: 'start', note: null }
       api.create()
-      if (current().name !== 'prompting') {
-        view = before
+      const after = current()
+      if (after.name !== 'prompting') {
+        // Refused by site storage: the sheet that opens for this press says
+        // why. Everything else it finds out for itself.
+        if (after.name !== 'start' || after.note !== 'storage') view = before
         return false
       }
       follow(options.done)
@@ -2271,7 +2274,9 @@ export function createFlow(deps: Deps) {
                   ? 'offline'
                   : kind === 'page-retired'
                     ? 'page-retired'
-                    : 'failed'
+                    : kind === 'storage'
+                      ? 'storage'
+                      : 'failed'
           showStart(note)
         }
       )

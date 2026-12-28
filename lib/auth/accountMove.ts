@@ -29,7 +29,8 @@
  * read, or a stored session that cannot be read, counts as another account.
  */
 import { markRetirement } from '@/shell/signOut/retirement'
-import { FreshSignInRequired } from './moved'
+import { FreshSignInRequired, SignInStorageUnavailable } from './moved'
+import { canSaveSignInStorage } from './storageProbe'
 import { observeEnd, refreshMatching, sessionEnds } from './sessionEnd'
 import { monitorToken, stopMonitoring, watchPages } from './sessionClock'
 import { flushSync } from 'react-dom'
@@ -474,7 +475,17 @@ export async function enter<T>(
     flow !== 'reset-verification' &&
     !(provider === 'passkey' && flow === 'register') &&
     !confirming
+  const createsAccount =
+    (provider === 'passkey' && flow === 'register') ||
+    (provider === 'password' && flow === 'signUp')
   const stored = guarded ? storedToken(gate) : ''
+  // Second guard before creating any new account (passkey registration after
+  // the OS prompt, or email sign-up): if site storage cannot save the new
+  // session, refuse without calling `signIn` or `loadAfresh()` so no account
+  // or sponsored wallet is created with unpersistable tokens. Plain sign-in
+  // to an existing account keeps its existing behaviour below.
+  if (createsAccount && !canSaveSignInStorage())
+    throw new SignInStorageUnavailable()
   if (guarded && (gate.retired || gate.bound || stored !== '')) {
     // On /signin, a password submit whose page is out of date (a stored
     // session on an unbound page, unreadable storage, or an earlier account

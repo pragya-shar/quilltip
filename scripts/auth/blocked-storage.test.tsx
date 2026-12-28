@@ -662,3 +662,297 @@ describe('press-time storage probe across sign-in, sign-up, email code, and firs
     }
   )
 })
+
+describe('second guard in accountMove.enter when storage fails before account creation', () => {
+  const makeGate = () => ({
+    bound: undefined,
+    handed: undefined,
+    retired: undefined,
+    retiring: undefined,
+    config: undefined,
+    swap: undefined,
+    setAuth: vi.fn(),
+    close: vi.fn(async () => {}),
+    url: 'https://local.convex.cloud',
+    storage: undefined,
+  })
+
+  it.each(FAILURE_MODES)(
+    'refuses passkey register and password signUp on %s with 0 signIn calls, 0 reloads, and the same press-time storage wording',
+    async (mode) => {
+      vi.resetModules()
+      const reload = vi.fn()
+      const assign = vi.fn()
+      vi.spyOn(window.location, 'reload').mockImplementation(reload)
+      vi.spyOn(window.location, 'assign').mockImplementation(assign)
+      const move = await import('@/lib/auth/accountMove')
+      const { SignInStorageUnavailable } = await import('@/lib/auth/moved')
+      const { passkeyPublishFailure } =
+        await import('@/lib/drafts/passkeyPublish')
+      const { failureOf } = await import('@/lib/passkey/ceremony')
+
+      const gate = makeGate()
+      const signIn = vi.fn(async () => ({ signingIn: true }))
+      const restore = installStorageFailure(mode)
+      try {
+        for (const [provider, flow] of [
+          ['passkey', 'register'],
+          ['password', 'signUp'],
+        ] as const) {
+          let caught: unknown
+          try {
+            await move.enter(gate, signIn, provider, { flow })
+          } catch (error) {
+            caught = error
+          }
+          expect(caught).toBeInstanceOf(SignInStorageUnavailable)
+          expect((caught as { data?: { code?: string } }).data?.code).toBe(
+            'STORAGE_UNAVAILABLE'
+          )
+          const failure = failureOf(caught)
+          expect(failure).toEqual({
+            kind: 'refused',
+            code: 'STORAGE_UNAVAILABLE',
+          })
+          expect(passkeyPublishFailure(failure)).toBe(
+            SIGN_IN_STORAGE_UNAVAILABLE
+          )
+        }
+        expect(signIn).not.toHaveBeenCalled()
+        expect(reload).not.toHaveBeenCalled()
+        expect(assign).not.toHaveBeenCalled()
+      } finally {
+        restore()
+      }
+    }
+  )
+
+  it('allows passkey register through once when storage is healthy', async () => {
+    vi.resetModules()
+    const move = await import('@/lib/auth/accountMove')
+    const gate = makeGate()
+    const signIn = vi.fn(async () => ({ signingIn: true }))
+    await expect(
+      move.enter(gate, signIn, 'passkey', { flow: 'register' })
+    ).resolves.toEqual({ signingIn: true })
+    expect(signIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps existing behaviour for plain sign-in to an existing account', async () => {
+    vi.resetModules()
+    const reload = vi.fn()
+    vi.spyOn(window.location, 'reload').mockImplementation(reload)
+    const move = await import('@/lib/auth/accountMove')
+    const { FreshSignInRequired } = await import('@/lib/auth/moved')
+    window.history.replaceState(null, '', '/signin')
+
+    // Password sign-in with unreadable storage throws FreshSignInRequired(true).
+    {
+      const restore = installStorageFailure('reads-fail')
+      const signIn = vi.fn(async () => ({ signingIn: true }))
+      try {
+        let caught: unknown
+        try {
+          await move.enter(makeGate(), signIn, 'password', { flow: 'signIn' })
+        } catch (error) {
+          caught = error
+        }
+        expect(caught).toBeInstanceOf(FreshSignInRequired)
+        expect(
+          (caught as InstanceType<typeof FreshSignInRequired>).storageUnreadable
+        ).toBe(true)
+        expect(signIn).not.toHaveBeenCalled()
+      } finally {
+        restore()
+      }
+    }
+
+    // Passkey sign-in with unreadable storage still triggers loadAfresh + AccountMoved.
+    {
+      const restore = installStorageFailure('reads-fail')
+      const signIn = vi.fn(async () => ({ signingIn: true }))
+      try {
+        await expect(
+          move.enter(makeGate(), signIn, 'passkey', { flow: 'signIn' })
+        ).rejects.toThrow('moved')
+        expect(signIn).not.toHaveBeenCalled()
+        expect(reload).toHaveBeenCalledTimes(1)
+      } finally {
+        restore()
+      }
+    }
+
+    // Passkey sign-in when writes throw QuotaExceededError still reaches signIn (existing behaviour).
+    {
+      const restore = installStorageFailure('write-quota')
+      const signIn = vi.fn(async () => ({ signingIn: true }))
+      try {
+        await expect(
+          move.enter(makeGate(), signIn, 'passkey', { flow: 'signIn' })
+        ).resolves.toEqual({ signingIn: true })
+        expect(signIn).toHaveBeenCalledTimes(1)
+      } finally {
+        restore()
+      }
+    }
+  })
+
+  it('usePasswordAuth maps SignInStorageUnavailable on sign-up to the exact press-time wording', async () => {
+    vi.resetModules()
+    const { SignInStorageUnavailable } = await import('@/lib/auth/moved')
+    vi.doMock('@/hooks/auth/useSignIn', () => ({
+      useSignIn: () => async () => {
+        throw new SignInStorageUnavailable()
+      },
+      isMoved: () => false,
+    }))
+    try {
+      const { usePasswordAuth } = await vi.importActual<
+        typeof import('@/hooks/auth/usePasswordAuth')
+      >('@/hooks/auth/usePasswordAuth')
+      let latest: ReturnType<typeof usePasswordAuth> | null = null
+      function Harness() {
+        latest = usePasswordAuth()
+        return null
+      }
+      host = document.createElement('div')
+      document.body.appendChild(host)
+      root = createRoot(host)
+      await act(async () => {
+        root!.render(<Harness />)
+      })
+      let res: Awaited<
+        ReturnType<ReturnType<typeof usePasswordAuth>['submit']>
+      > = null
+      await act(async () => {
+        res = await latest!.submit('create', {
+          email: 'reader@example.test',
+          password: 'Synthetic-password-1',
+        })
+      })
+      expect(res).toEqual({
+        ok: false,
+        failure: {
+          field: null,
+          code: 'STORAGE_UNAVAILABLE',
+          message: SIGN_IN_STORAGE_UNAVAILABLE,
+        },
+      })
+    } finally {
+      vi.doUnmock('@/hooks/auth/useSignIn')
+    }
+  })
+
+  it.each(['reads-fail', 'write-quota'] as const)(
+    'mid-prompt storage failure (%s) during passkey registration makes 0 accounts, leaves nothing lost, and retrying once storage opens makes 1 account (not 2)',
+    async (mode) => {
+      vi.resetModules()
+      const origPublicKeyCredential = (
+        window as unknown as { PublicKeyCredential?: unknown }
+      ).PublicKeyCredential
+      const origCredentials = Object.getOwnPropertyDescriptor(
+        navigator,
+        'credentials'
+      )
+      Object.defineProperty(window, 'PublicKeyCredential', {
+        configurable: true,
+        value: function PublicKeyCredential() {},
+      })
+      Object.defineProperty(navigator, 'credentials', {
+        configurable: true,
+        value: { create: vi.fn(), get: vi.fn() },
+      })
+      const restoreRef: { current: (() => void) | null } = { current: null }
+      let attempt = 0
+      vi.doMock('@simplewebauthn/browser', () => ({
+        browserSupportsWebAuthn: () => true,
+        startAuthentication: vi.fn(),
+        startRegistration: vi.fn(async () => {
+          attempt += 1
+          if (attempt === 1) {
+            // Storage closes while the OS passkey prompt is open.
+            restoreRef.current = installStorageFailure(mode)
+          }
+          return { id: `cred-${attempt}`, response: {} }
+        }),
+        WebAuthnAbortService: { cancelCeremony: vi.fn() },
+        WebAuthnError: Error,
+      }))
+      try {
+        const move = await import('@/lib/auth/accountMove')
+        const { createCeremony } = await import('@/lib/passkey/ceremony')
+        const { passkeyPublishFailure } =
+          await import('@/lib/drafts/passkeyPublish')
+        const gate = makeGate()
+        const serverSignIn = vi.fn(async () => ({ signingIn: true }))
+        let keptLost: unknown = null
+        const lostStore = {
+          read: () => keptLost as never,
+          write: (v: unknown) => {
+            keptLost = v
+          },
+          clear: () => {
+            keptLost = null
+          },
+        }
+        let challengeSeq = 0
+        const ceremony = createCeremony('register', {
+          begin: async () => {
+            challengeSeq += 1
+            return {
+              challengeId: `ch-${challengeSeq}`,
+              expiresAt: Date.now() + 300_000,
+              options: {} as never,
+              account: { contractId: `C${challengeSeq}`, network: 'testnet' },
+            }
+          },
+          signIn: (provider, params) =>
+            move.enter(gate, serverSignIn, provider, params),
+          lost: lostStore,
+        })
+
+        await ceremony.prepare()
+        const first = await ceremony.run()
+        expect(first).toEqual({
+          ok: false,
+          credentialId: 'cred-1',
+          failure: { kind: 'refused', code: 'STORAGE_UNAVAILABLE' },
+        })
+        expect(serverSignIn).toHaveBeenCalledTimes(0)
+        expect(keptLost).toBeNull()
+        expect(
+          first && !first.ok ? passkeyPublishFailure(first.failure) : null
+        ).toBe(SIGN_IN_STORAGE_UNAVAILABLE)
+
+        // Restore storage and press again: makes 1 account, not 2.
+        restoreRef.current?.()
+        restoreRef.current = null
+        await ceremony.prepare()
+        const second = await ceremony.run()
+        expect(second).toEqual({
+          ok: true,
+          credentialId: 'cred-2',
+          account: { contractId: 'C2', network: 'testnet' },
+        })
+        expect(serverSignIn).toHaveBeenCalledTimes(1)
+      } finally {
+        restoreRef.current?.()
+        vi.doUnmock('@simplewebauthn/browser')
+        if (origPublicKeyCredential === undefined) {
+          delete (window as unknown as { PublicKeyCredential?: unknown })
+            .PublicKeyCredential
+        } else {
+          Object.defineProperty(window, 'PublicKeyCredential', {
+            configurable: true,
+            value: origPublicKeyCredential,
+          })
+        }
+        if (origCredentials) {
+          Object.defineProperty(navigator, 'credentials', origCredentials)
+        } else {
+          delete (navigator as unknown as { credentials?: unknown }).credentials
+        }
+      }
+    }
+  )
+})

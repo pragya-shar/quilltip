@@ -9,3 +9,15 @@ export class FreshSignInRequired extends Error {
     super('Fresh sign-in required')
   }
 }
+
+/** `enter()` stopped before creating a new account because browser storage
+ * cannot save the new session. Carries `data.code = 'STORAGE_UNAVAILABLE'`
+ * so passkey callers treat it as a definite pre-send refusal (never an
+ * unknown server outcome). */
+export class SignInStorageUnavailable extends Error {
+  readonly data = { code: 'STORAGE_UNAVAILABLE' as const }
+  constructor() {
+    super('Sign-in storage unavailable')
+    this.name = 'SignInStorageUnavailable'
+  }
+}
