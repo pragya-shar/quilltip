@@ -5456,7 +5456,7 @@ export const readPublicCallerContext = internalQuery({
     if (!parent || parent.account?.stage !== 'deployed') {
       return { ok: false as const, code: 'BACKUP_NO_ACCOUNT' as const }
     }
-    const [session, binding, guard, rules, openOps] = await Promise.all([
+    const [session, binding, guard, rules, openOps, anyOp] = await Promise.all([
       ctx.db.get(args.sessionId),
       ctx.db
         .query('passkeySessionBindings')
@@ -5473,6 +5473,10 @@ export const readPublicCallerContext = internalQuery({
           q.eq('parentId', parent._id).eq('open', true)
         )
         .take(16),
+      ctx.db
+        .query('passkeyBackupOps')
+        .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+        .first(),
     ])
     if (
       !session ||
@@ -5609,6 +5613,7 @@ export const readPublicCallerContext = internalQuery({
       hasUnproven: unprovenTarget !== null,
       closed: closed !== null,
       hasOpenOp: inFlightOp !== null,
+      hadBackup: guard !== null || anyOp !== null,
     })
 
     const quarantinedPublicKeys = Array.from(
