@@ -4615,6 +4615,32 @@ describe('nothing but codes in the log lines a public caller can receive', () =>
   }
   afterEach(() => vi.restoreAllMocks())
 
+  it("what a check found: a line of the timed check, a scheduled one for a reader's call", async () => {
+    const { t, as } = await setup()
+    const lines = captureLogs()
+    const details = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect())
+          .filter((f) => f.name.includes('logDetail'))
+          .map((f) => f.args[0] as { detail: string })
+          .filter(({ detail }) => detail.includes('no_confirmed_grant_yet'))
+      )
+    node.grantor = false
+    expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    const scheduled = await details()
+    expect(scheduled).toHaveLength(1)
+    const found = scheduled[0]!
+    expect(found).toMatchObject({
+      source: 'practice',
+      code: 'PRACTICE_NOT_READY',
+    })
+    expect(lines.join('\n')).not.toContain('no_confirmed_grant_yet')
+    lines.length = 0
+    await t.action(internal.practice.checkReadiness, {})
+    expect(await details()).toEqual([found])
+    expect(lines).toEqual([`[practice] PRACTICE_NOT_READY: ${found.detail}`])
+  })
+
   it('a treasury under the floor at grant time: a fixed sentence, no figures', async () => {
     const { t, as } = await setup()
     await t.action(internal.practice.checkReadiness, {})
