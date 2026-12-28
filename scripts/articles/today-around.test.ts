@@ -86,9 +86,9 @@ async function publish(
 }
 
 /** One call's answer, and what it loaded. */
-const today = (t: Backend, exclude: string[]) =>
+const today = (t: Backend, exclude: string[], at = NOW) =>
   t.query(async (ctx) => {
-    const answer = await ctx.runQuery(api.today.opening, { at: NOW, exclude })
+    const answer = await ctx.runQuery(api.today.opening, { at, exclude })
     const { documentsRead, bytesRead } = await ctx.meta.getTransactionMetrics()
     return { answer, documents: documentsRead.used, bytes: bytesRead.used }
   })
@@ -198,4 +198,39 @@ test('a page that ends among equal publish times loses none of them, also beside
       .map(({ author }) => author.username)
       .sort()
   ).toEqual(['ines', 'many', 'mira', 'noor', 'owen'])
+})
+
+test('Today is the same for the last moment of the hour as for now', async () => {
+  let inHour = 0
+  for (let seed = 1; seed <= 20; seed++) {
+    const roll = dice(seed * 104729)
+    const t = newTest()
+    const ids = await t.run(async (ctx) => {
+      const writers: Id<'users'>[] = []
+      for (let i = 0; i < 6; i++)
+        writers.push(await writer(ctx, `writer${i}`, !roll(4)))
+      const made: string[] = []
+      // Few before the hour, so those of the hour, up to now, count too.
+      for (let i = 0; i < 8; i++)
+        made.push(
+          await publish(ctx, writers[roll(6)]!, `a${i}`, {
+            publishedAt: roll(2)
+              ? STARTS - 1 - roll(HOUR)
+              : NOW - roll(HOUR / 2),
+          })
+        )
+      made.push(
+        await publish(ctx, writers[0]!, 'just-now', { publishedAt: NOW })
+      )
+      return made
+    })
+    for (const list of [[], [ids[roll(9)]!]]) {
+      const now = await today(t, list)
+      expect((await today(t, list, STARTS + HOUR - 1)).answer).toEqual(
+        now.answer
+      )
+      if ((now.answer.opening?.publishedAt ?? 0) >= STARTS) inHour++
+    }
+  }
+  expect(inHour).toBeGreaterThan(0)
 })
