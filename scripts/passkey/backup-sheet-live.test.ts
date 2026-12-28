@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { CREATE_HOLD_MS } from '../../components/you/passkeys/live'
+import { api } from '../../convex/_generated/api'
 import type { Look } from '../../components/you/passkeys/flow'
 import type {
   Ask,
@@ -20,6 +21,7 @@ import {
   newPasskey,
   openWorlds,
   rule,
+  signedInAgain,
   sourceOf,
   world,
   type World,
@@ -227,6 +229,43 @@ test('another sheet goes on with a removal of two steps, without the lost passke
   })
   expect(await again.step('remove')).toEqual(done('remove', true))
   expect((await again.mine())!.now).toBeNull()
+})
+
+test('a sign-in with a password shows nothing of an open removal, and one with the passkey that stays goes on with the same step', async () => {
+  const w = await world({ backup: 'tested' })
+  w.chain.state.rules.push(rule(2, keyOf(w.k1)))
+  w.chain.state.next = 3
+  const s = sheetOf(w)
+  const lost = (await s.mine())!.passkeys.find((k) => !k.here)!
+  await s.look({ lost: lost.id })
+  await s.step('remove')
+  const open = await s.mine()
+  const next = {
+    answer: { kind: 'next_step', doneCount: 1, totalToday: 2 },
+    held: { until: expect.any(Number) },
+  }
+  expect(await sheetOf(w).look('open')).toMatchObject(next)
+
+  const byPassword = await signedInAgain(w, 'password')
+  const other = sheetOf(byPassword)
+  expect(await other.mine()).toBeNull()
+  // The profile still says that a removal is open: You has its row.
+  const profile = await byPassword.t
+    .withIdentity({
+      subject: `${byPassword.ids.userId}|${byPassword.ids.sessionId}`,
+    })
+    .query(api.users.getCurrentUser, {})
+  expect(profile).toMatchObject({
+    passkeyBackup: { state: 'closed_removal', closedMode: 'act' },
+  })
+  expect(await other.look('open')).toMatchObject({
+    answer: { kind: 'sign_in_again' },
+  })
+
+  const back = sheetOf(await signedInAgain(byPassword, 'passkey'))
+  expect(await back.mine()).toEqual(open)
+  expect(await back.look('open')).toMatchObject(next)
+  expect(await back.step('remove')).toEqual(done('remove', true))
 })
 
 test('a second step that does not go through is asked for once more', async () => {
