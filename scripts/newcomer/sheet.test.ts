@@ -1843,3 +1843,68 @@ describe('the writer the sheet was opened for', () => {
     expect((asked[0] as { payTo?: unknown }).payTo).toBeNull()
   })
 })
+
+describe('the focus when a press on the start ends without a passkey', () => {
+  /** The start in an open dialog, its button in focus and pressed. */
+  async function pressed(ends: () => void) {
+    const el = await show(100)
+    const dialog = document.createElement('dialog')
+    dialog.innerHTML =
+      '<h2 data-modal-title tabindex="-1">Tip this line</h2><button>Close</button>'
+    document.body.append(dialog)
+    dialog.append(el)
+    dialog.showModal()
+    const primary = el.querySelector<HTMLElement>(
+      '.qt-newcomer__actions button'
+    )!
+    primary.focus()
+    expect(document.activeElement).toBe(primary)
+    ends()
+    await act(async () => primary.click())
+    await settle()
+    return primary
+  }
+
+  it('the window was closed: the button stays, and keeps it', async () => {
+    const primary = await pressed(() =>
+      createPasskey.mockRejectedValueOnce(new NewcomerError('cancelled'))
+    )
+    expect(document.activeElement).toBe(primary)
+  })
+
+  // The button is gone: on words in the sheet, and never on another button:
+  // the key that was pressed may still be down.
+  it.each<[string, () => void, string]>([
+    [
+      'the account did not open',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('network-full'))
+      },
+      words.accountFailedTitle,
+    ],
+    [
+      'another tab has the first tip',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('second-tab'))
+      },
+      'Tip this line',
+    ],
+    [
+      'practice money ran out while the start stood open',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('expired'))
+        answer.prepare = async () => ({
+          create: 'c',
+          mode: 'none',
+          gift: money(500),
+          perTip: money(500),
+        })
+      },
+      'Tip this line',
+    ],
+  ])('%s: it goes to a title in the sheet', async (_name, ends, at) => {
+    const primary = await pressed(ends)
+    expect(primary.isConnected).toBe(false)
+    expect(document.activeElement?.textContent).toBe(at)
+  })
+})

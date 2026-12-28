@@ -14,6 +14,7 @@ import { Button } from '@/system/components/Button'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
+import { focusDestination } from '@/system/inputModality'
 import { SAVED_TIP_DAYS, savedWords } from '@/shell/savedTipWords'
 import type { TipIntent, View } from '../flow'
 import type { NewcomerServices, Offer } from '../services'
@@ -138,6 +139,20 @@ export function FirstTip({
   }, [flow])
   // The live answer may change while the sheet is open.
   useEffect(() => flow.watch(), [flow])
+  // The view changed in the open sheet, and the button that had the focus went
+  // with it: the focus goes to the new view's title, or to the sheet's. On the
+  // page behind, Safari's Tab reaches nothing here. Never to a button: the key
+  // that brought the change may still be down.
+  useEffect(() => {
+    const sheet = document
+      .querySelector('.qt-newcomer')
+      ?.closest<HTMLElement>('dialog[open]')
+    if (!sheet || sheet.contains(document.activeElement)) return
+    focusDestination(
+      sheet.querySelector<HTMLElement>('.qt-newcomer__title') ??
+        sheet.querySelector<HTMLElement>('[data-modal-title]')
+    )
+  }, [view])
   // Signed in from another tab while this sheet waits (that tab made the
   // account): nothing is left to do here. The sheet closes, and the line
   // stays chosen for this tab's own next press.

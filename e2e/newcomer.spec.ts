@@ -901,6 +901,57 @@ test.describe('when it stops', () => {
     await expect(line(page)).toHaveAttribute('data-state', /chosen/)
   })
 
+  test('by keyboard: the window closed without a passkey leaves the focus on the button', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const auth = await authenticator(page, context, browserName)
+    await open(page)
+    await pressTip(page)
+    await auth.cancelNext()
+    const primary = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(primary).not.toHaveAttribute('aria-busy', 'true')
+    await primary.press('Enter')
+    await expect(sheet(page)).toContainText('No account was made.')
+    await expect(primary).toBeFocused()
+  })
+
+  test('by keyboard: when the pressed button goes with its view, the focus goes to a title in the sheet', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page)
+    // Another tab has the first tip.
+    await page.evaluate(() => {
+      localStorage.setItem(
+        'quilltip:first-tip',
+        JSON.stringify({ tab: 'another-tab', at: Date.now() })
+      )
+      void navigator.locks.request(
+        'quilltip:first-tip',
+        () => new Promise(() => {})
+      )
+    })
+    await pressTip(page)
+    const primary = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(primary).not.toHaveAttribute('aria-busy', 'true')
+    await primary.press('Enter')
+    await expect(sheet(page)).toContainText(
+      'A first tip is being set up in another Quilltip tab.'
+    )
+    await expect(primary).toHaveCount(0)
+    await expect(
+      sheet(page).getByRole('heading', { name: /^Tip this line/ })
+    ).toBeFocused()
+  })
+
   test('no first tip with a passkey now: says so, asks for no passkey, the other ways remain', async ({
     page,
     context,
