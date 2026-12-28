@@ -5487,6 +5487,34 @@ export const readPublicCallerContext = internalQuery({
       args.now
     )
 
+    const unprovenRuleRow =
+      activeRuleRows.find((r) => r.lifecycle === 'added_unproven') ?? null
+    let unprovenTarget: {
+      credentialId: string
+      publicKey: string
+      publicKeyRaw: string
+      userHandle: string
+      counter: number
+      ruleId: number
+    } | null = null
+    if (unprovenRuleRow) {
+      const targetSigner = await activeSignerByCredential(
+        ctx,
+        parent,
+        unprovenRuleRow.credentialId
+      )
+      if (targetSigner) {
+        unprovenTarget = {
+          credentialId: targetSigner.credentialId,
+          publicKey: targetSigner.publicKey,
+          publicKeyRaw: targetSigner.publicKeyRaw,
+          userHandle: targetSigner.userHandle,
+          counter: targetSigner.counter,
+          ruleId: unprovenRuleRow.ruleId,
+        }
+      }
+    }
+
     return {
       ok: true as const,
       userId: args.userId,
@@ -5508,6 +5536,7 @@ export const readPublicCallerContext = internalQuery({
           : true,
         counter: approverSigner.counter,
       },
+      unprovenTarget,
       passkeys,
       allPasskeyHandles,
       excludeCredentialIds: passkeys.map((p) => p.credentialId),
@@ -5519,6 +5548,74 @@ export const readPublicCallerContext = internalQuery({
         guard.recoveryReason?.kind === 'stray'
       ),
     }
+  },
+})
+
+/**
+ * Promotes an `added_unproven` backup key to `proven_usable` after
+ * `passkeyBackupPublic.completeProveBackup` cryptographically verified its
+ * WebAuthn assertion (dedicated `backupProve` challenge) and confirmed its
+ * on-chain rule is healthy. Works from any live passkey session on the account
+ * (so a reader testing a backup from their first passkey's session need not
+ * sign out first).
+ */
+export const markUnprovenBackupTested = internalMutation({
+  args: {
+    userId: v.id('users'),
+    sessionId: v.id('authSessions'),
+    targetCredentialId: v.string(),
+    ruleId: v.number(),
+    counter: v.number(),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const { parent } = await requireDeployedParent(ctx, args.userId)
+    await requireApproverBinding(
+      ctx,
+      args.userId,
+      parent,
+      args.sessionId,
+      args.now
+    )
+    const ruleRow = await ctx.db
+      .query('passkeySignerRules')
+      .withIndex('by_credential', (q) =>
+        q.eq('credentialId', args.targetCredentialId)
+      )
+      .unique()
+    if (
+      !ruleRow ||
+      ruleRow.parentId !== parent._id ||
+      ruleRow.ruleId !== args.ruleId
+    ) {
+      backupError('BACKUP_SIGNER_NOT_FOUND', 'Passkey rule not found.')
+    }
+    if (
+      ruleRow.lifecycle === 'quarantined' ||
+      ruleRow.lifecycle === 'retired'
+    ) {
+      backupError('BACKUP_SIGNER_RETIRED', 'That passkey is no longer active.')
+    }
+    if (ruleRow.lifecycle !== 'proven_usable') {
+      await ctx.db.patch(ruleRow._id, {
+        lifecycle: 'proven_usable',
+        provenAt: args.now,
+        updatedAt: args.now,
+      })
+    }
+    const signerRow = await ctx.db
+      .query('passkeySigners')
+      .withIndex('by_credential', (q) =>
+        q.eq('credentialId', args.targetCredentialId)
+      )
+      .unique()
+    if (signerRow && signerRow.parentId === parent._id) {
+      await ctx.db.patch(signerRow._id, {
+        counter: Math.max(signerRow.counter, args.counter),
+        lastUsedAt: args.now,
+      })
+    }
+    return { lifecycle: 'proven_usable' as const }
   },
 })
 

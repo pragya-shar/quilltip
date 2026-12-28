@@ -280,6 +280,14 @@ type CallerContextOk = {
     proven: boolean
     counter: number
   }
+  unprovenTarget: {
+    credentialId: string
+    publicKey: string
+    publicKeyRaw: string
+    userHandle: string
+    counter: number
+    ruleId: number
+  } | null
   passkeys: Array<{
     id: string
     credentialId: string
@@ -1000,7 +1008,7 @@ export async function runCompleteAddProofAndPrepare(
   identity: { userId: Id<'users'>; sessionId: Id<'authSessions'> } | null,
   input: {
     enrollmentId: Id<'passkeyBackupEnrollments'>
-    responseJson: string
+    responseJson?: string
   },
   deps: BackupPublicChainDeps
 ): Promise<
@@ -1056,7 +1064,7 @@ export async function runCompleteAddProofAndPrepare(
 
   try {
     if (enrollment.stage === 'awaiting_proof') {
-      if (!enrollment.proofChallenge) {
+      if (!enrollment.proofChallenge || !input.responseJson) {
         return {
           ok: false,
           answer: groupBackupCode('BACKUP_PROOF_INVALID', { context: 'add' }),
@@ -1759,6 +1767,13 @@ export async function runBeginProveBackup(
       answer: groupBackupCode('BACKUP_RATE_LIMITED', { context: 'add' }),
     }
   }
+  const target = caller.unprovenTarget
+  if (!target) {
+    return {
+      ok: false,
+      answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },
+    }
+  }
   try {
     const cfg = passkeyConfig(deps.env())
     if (!originAllowed(cfg, origin)) {
@@ -1768,7 +1783,7 @@ export async function runBeginProveBackup(
     const issued = await issueProveToken(deps.env(), {
       userId: String(caller.userId),
       sessionId: String(caller.sessionId),
-      credentialId: caller.approver.credentialId,
+      credentialId: target.credentialId,
       origin,
       rpId,
       now,
@@ -1778,7 +1793,7 @@ export async function runBeginProveBackup(
       token: issued.token,
       challenge: issued.challenge,
       rpId,
-      credentialId: caller.approver.credentialId,
+      credentialId: target.credentialId,
       timeout: WEBAUTHN_TIMEOUT_MS,
       expiresAt: issued.expiresAt,
     }
@@ -1805,17 +1820,27 @@ export async function runCompleteProveBackup(
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
   }
+  const target = caller.unprovenTarget
+  if (!target) {
+    return {
+      ok: true,
+      answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },
+    }
+  }
   try {
     const opened = await openProveToken(deps.env(), input.token, {
       userId: String(caller.userId),
       sessionId: String(caller.sessionId),
-      credentialId: caller.approver.credentialId,
+      credentialId: target.credentialId,
       now,
     })
     const response = parseResponse<AuthenticationResponseJSON>(
       input.responseJson
     )
-    await checkAssertion(
+    if (response.id !== target.credentialId) {
+      return { ok: false, answer: { kind: 'needs_test' } }
+    }
+    const verified = await checkAssertion(
       response,
       {
         challenge: opened.challenge,
@@ -1823,14 +1848,14 @@ export async function runCompleteProveBackup(
         rpId: opened.rpId,
       },
       {
-        credentialId: caller.approver.credentialId,
-        publicKey: caller.approver.publicKey,
-        counter: caller.approver.counter,
-        userHandle: caller.approver.userHandle,
+        credentialId: target.credentialId,
+        publicKey: target.publicKey,
+        counter: target.counter,
+        userHandle: target.userHandle,
       }
     )
 
-    // Confirm on chain that this passkey's rule is healthy before marking proven.
+    // Confirm on chain that this backup passkey's rule is healthy before marking proven.
     const chainRead = await deps.readAccountRules({ account: caller.account })
     if (chainRead.reading.state !== 'complete') {
       return {
@@ -1843,13 +1868,13 @@ export async function runCompleteProveBackup(
       verifierContractId: chainRead.verifierContractId,
       knownSigners: [
         {
-          credentialId: caller.approver.credentialId,
-          publicKeyRaw: caller.approver.publicKeyRaw,
+          credentialId: target.credentialId,
+          publicKeyRaw: target.publicKeyRaw,
         },
       ],
     })
     const healthyRule = cls.healthy.find(
-      (h) => h.credentialId === caller.approver.credentialId
+      (h) => h.credentialId === target.credentialId
     )
     if (!healthyRule) {
       return {
@@ -1858,13 +1883,17 @@ export async function runCompleteProveBackup(
       }
     }
 
-    await ctx.runMutation(internal.passkeyBackupStore.markSignerProvenUsable, {
-      userId: caller.userId,
-      sessionId: caller.sessionId,
-      credentialId: caller.approver.credentialId,
-      ruleId: healthyRule.rule.id,
-      now,
-    })
+    await ctx.runMutation(
+      internal.passkeyBackupStore.markUnprovenBackupTested,
+      {
+        userId: caller.userId,
+        sessionId: caller.sessionId,
+        targetCredentialId: target.credentialId,
+        ruleId: healthyRule.rule.id,
+        counter: verified.counter,
+        now,
+      }
+    )
     return {
       ok: true,
       answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },

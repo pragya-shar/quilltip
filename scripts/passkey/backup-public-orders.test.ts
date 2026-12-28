@@ -338,7 +338,7 @@ describe('Step 1 public backup passkey API & orders', () => {
   })
 
   it('Journey 1A: enforces fresh_required at start only, allows minute-7 start + minute-11 finish with neutral on-chain rule name, and proves K2 via dedicated token', async () => {
-    const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+    const { t, userId, sessionId } = await seedPrimaryAccount()
     const act = makeActionCtx(t)
     const id = { userId, sessionId }
     const state = {
@@ -404,9 +404,26 @@ describe('Step 1 public backup passkey API & orders', () => {
     expect(prep.targetName).toBe('backup')
     expect(prep.approverRuleId).toBe(0)
 
+    // Cancel prepared op (as when the user dismisses the approve prompt) and
+    // re-prepare the same verified candidate without re-creating or re-checking!
+    const cancelledPrep = await t
+      .withIdentity({ subject: `${userId}|${sessionId}` })
+      .mutation(api.passkeyBackupPublic.cancelPrepared, { opId: prep.opId })
+    expect(cancelledPrep).toEqual({ cancelled: true })
+    const rePrepped = await runCompleteAddProofAndPrepare(
+      act,
+      id,
+      { enrollmentId: started.enrollmentId },
+      makeDeps(state)
+    )
+    expect(rePrepped.ok).toBe(true)
+    if (!rePrepped.ok) return
+    expect(rePrepped.targetName).toBe('backup')
+    expect(rePrepped.targetSignerKeyHex).toBe(prep.targetSignerKeyHex)
+
     // Submit add + reconcile K2 onto DB (as live submitSignedBackupAdd does).
     const signedAdd = buildSignedAuthEntryForTest({
-      preparedEntryB64: prep.preparedEntryB64,
+      preparedEntryB64: rePrepped.preparedEntryB64,
       ruleId: 0,
       verifierContractId: VERIFIER,
       signerKeyHex: KEY_1,
@@ -414,7 +431,7 @@ describe('Step 1 public backup passkey API & orders', () => {
     const submitted = await runSubmitAdd(
       act,
       id,
-      { opId: prep.opId, signedEntryB64: signedAdd },
+      { opId: rePrepped.opId, signedEntryB64: signedAdd },
       makeDeps(state, {
         submitSignedAdd: async (args) => {
           await t.mutation(internal.passkeyBackupStore.claimBackupAddSubmit, {
@@ -451,43 +468,52 @@ describe('Step 1 public backup passkey API & orders', () => {
       answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },
     })
 
-    // 4. Prove K2 via dedicated backupProve token (verify token is NOT accepted by signIn!).
-    const k2Session = await t.run(async (ctx) => {
-      const s = await ctx.db.insert('authSessions', {
-        userId,
-        expirationTime: state.now + 3_600_000,
-      })
-      await ctx.db.insert('passkeySessionBindings', {
-        sessionId: s,
-        userId,
-        parentId,
-        credentialId: created.credential.id,
-        generation: 0,
-        verifiedAt: state.now + 2_000,
-        expiresAt: state.now + 3_600_000,
-      })
-      return s
-    })
-    const k2Id = { userId, sessionId: k2Session }
+    // 4. Prove K2 directly from K1's session (same-device "Test backup passkey"
+    // button, without signing out of K1!) via dedicated backupProve token.
     const deps = makeDeps(state)
-    const begunProve = await runBeginProveBackup(act, k2Id, ORIGIN, deps)
+    const begunProve = await runBeginProveBackup(act, id, ORIGIN, deps)
     expect(begunProve.ok).toBe(true)
     if (!begunProve.ok) return
+    expect(begunProve.credentialId).toBe(created.credential.id)
 
     // Dedicated token MUST be refused by sign-in challenge verifier (no cross-purpose replay).
     await expect(
       openSignInChallenge(deps.env(), begunProve.token, state.now)
     ).rejects.toThrow()
-    // And accepted by openProveToken only for the exact session/user/credential.
+    // And accepted by openProveToken only for the exact session/user/target credential.
     await expect(
       openProveToken(deps.env(), begunProve.token, {
         userId: String(userId),
-        sessionId: String(sessionId), // wrong session!
-        credentialId: created.credential.id,
+        sessionId: String(sessionId),
+        credentialId: CRED_1, // wrong credential (K1 instead of K2)!
         now: state.now,
       })
     ).rejects.toThrow()
 
+    // Picking K1 instead of K2 in a discoverable prompt is cleanly refused (needs_test).
+    const wrongCredResp = await runCompleteProveBackup(
+      act,
+      id,
+      {
+        token: begunProve.token,
+        responseJson: JSON.stringify({
+          ...(await getAssertion(created.credential, {
+            challenge: begunProve.challenge,
+            origin: ORIGIN,
+            rpId: RP_ID,
+          })),
+          id: CRED_1,
+          rawId: CRED_1,
+        }),
+      },
+      deps
+    )
+    expect(wrongCredResp).toEqual({
+      ok: false,
+      answer: { kind: 'needs_test' },
+    })
+
+    // Presenting K2's real assertion promotes K2 to tested: true!
     const k2Assertion = await getAssertion(created.credential, {
       challenge: begunProve.challenge,
       origin: ORIGIN,
@@ -495,7 +521,7 @@ describe('Step 1 public backup passkey API & orders', () => {
     })
     const proved = await runCompleteProveBackup(
       act,
-      k2Id,
+      id,
       {
         token: begunProve.token,
         responseJson: JSON.stringify(k2Assertion),
@@ -506,10 +532,10 @@ describe('Step 1 public backup passkey API & orders', () => {
       ok: true,
       answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },
     })
-    const k2View = (await t
-      .withIdentity({ subject: `${userId}|${k2Session}` })
+    const k1ViewAfterTest = (await t
+      .withIdentity({ subject: `${userId}|${sessionId}` })
       .query(api.passkeyBackupPublic.myPasskeys, {}))!
-    expect(k2View.passkeys.find((p) => p.here)?.tested).toBe(true)
+    expect(k1ViewAfterTest.passkeys.find((p) => !p.here)?.tested).toBe(true)
   })
 
   it('Journey 2: resolves opaque passkeyId, auto-switches policy rule to backup_expire on BACKUP_SIM_FAILED, works with switch off, and scrubs raw RPC errors', async () => {
