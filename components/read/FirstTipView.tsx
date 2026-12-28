@@ -1,7 +1,7 @@
 'use client'
 
 import './firstTipNote.css'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { TipControl } from '@/system/components/TipControl'
 import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import { firstTipNotSentElsewhere, firstTipTitle } from '@/shell/firstTipWords'
@@ -20,6 +20,10 @@ export const FIRST_TIP_NOT_CHARGED =
 export const FIRST_TIP_KEY_NOT_SENT = 'Nothing was sent. Tap to tip again.'
 /** The same ends, said on another article's bar: the tip named. */
 export { firstTipNotSentElsewhere }
+
+/** How long the bar has to draw the saved tip's button, and the focus to come
+ * to it, before the bar says it. */
+const SAY_AFTER_MS = 600
 
 type Props = {
   /** Where the bar draws it: in the control's place while the account opens,
@@ -106,13 +110,28 @@ export default function FirstTipView({
     // `onSaid` sets the bar's sentence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [part, endId, phase, lineAt, current])
-  // The server has the tip saved after all: what the note said goes from the
-  // bar's sentence too, which a screen reader can still reach.
-  const savedAfterAll = part === 'note' && !!seen && store.phase === 'saved'
+  // The tip is saved. With the focus in the bar, the new button is read. With
+  // the reader elsewhere (a reloaded page asked, or the server had it after
+  // the note) it is said once, in the place of what the note said.
+  const before = useRef(store.phase)
   useEffect(() => {
-    if (savedAfterAll) onSaid('')
+    const was = before.current
+    before.current = store.phase
+    if (part !== 'note' || store.phase !== 'saved') return
+    if (was !== 'opening' && was !== 'refused') return
+    onSaid('')
+    const words = store.articleId === articleId ? 'bar' : 'barElsewhere'
+    const late = setTimeout(() => {
+      if (!document.activeElement?.closest('.qt-read__dock'))
+        onSaid(savedWords[words])
+    }, SAY_AFTER_MS)
+    return () => {
+      clearTimeout(late)
+      onSaid('')
+    }
+    // `onSaid` sets the bar's sentence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedAfterAll])
+  }, [store.phase])
 
   if (part === 'note') {
     if (!current || current.over) return null
