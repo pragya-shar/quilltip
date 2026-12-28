@@ -62,6 +62,7 @@ import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
 import { chainView } from './closingSessions'
+import { accountOpeningFixture, withNoBalance } from './accountOpening'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
@@ -102,6 +103,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //               `refillAsks` holds the offer each ask was for; `setOffer()`
 //               is the server's next offer (null: none). Absent: the ask is
 //               there and the server offers none, as for most readers.
+//   ?account=   a passkey account that did not open, or never had its first
+//               gift, with its own switches (./accountOpening)
 //   ?new-key    with ?refill=: this phone holds no practice key, so the
 //               offer comes with a new one and the press may open the
 //               passkey's prompt first (../newKey, with its own switches).
@@ -660,7 +663,8 @@ function useFixtureMoney() {
   if (!followsChain || chain.status === 'closing') return views.balance
   return afterClosing[chain.status]
 }
-const useMoney = newKey ? useBalance : useFixtureMoney
+const opening = accountOpeningFixture(params, NOW)
+const useMoney = newKey ? useBalance : (opening?.useBalance ?? useFixtureMoney)
 // ?passkeys=<state> (../you/passkeys.ts): the account's passkeys. While a
 // removal of one is open, the balance says that tipping is on hold.
 let closed: BalanceView['backupClosed']
@@ -713,9 +717,12 @@ const source: PocketSource = {
   },
   useWithdraw: withdrawals.useWithdraw,
   claimServices: withdrawals.claimServices,
-  usePasskeyAccount: () =>
-    params.get('passkey') === 'loading' ? null : params.has('passkey'),
+  usePasskeyAccount:
+    opening?.usePasskeyAccount ??
+    (() =>
+      params.get('passkey') === 'loading' ? null : params.has('passkey')),
   usePracticeAsk: () => practiceAsk,
+  useAskOpening: () => opening?.ask ?? null,
   useStopKeys: () => stopKeys,
   // The emulated reader's own note, as the live source reads the account's.
   useSentStart: (balance) =>
@@ -762,7 +769,9 @@ const Page = pages[location.pathname] ?? pages['/']!
 
 createRoot(document.getElementById('root')!).render(
   <BalanceSourceContext.Provider value={useFakeBalance}>
-    <AddMoneyServicesProvider services={emulatedServices}>
+    <AddMoneyServicesProvider
+      services={opening ? withNoBalance(emulatedServices) : emulatedServices}
+    >
       <PasskeysSourceContext.Provider value={passkeys}>
         <PocketSourceContext.Provider value={source}>
           <AppShell

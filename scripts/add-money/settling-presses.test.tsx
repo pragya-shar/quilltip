@@ -25,9 +25,19 @@ let root: Root
 let host: HTMLDivElement
 let pressed = 0
 
-type Props = { step: string; openingMs?: number; leaving?: boolean }
-function Sheet({ step, openingMs, leaving }: Props) {
-  const ref = useSettlingPresses<HTMLDivElement>(step, openingMs, leaving)
+type Props = {
+  step: string
+  openingMs?: number
+  leaving?: boolean
+  alone?: boolean
+}
+function Sheet({ step, openingMs, leaving, alone }: Props) {
+  const ref = useSettlingPresses<HTMLDivElement>(
+    step,
+    openingMs,
+    leaving,
+    alone
+  )
   return createElement(
     'div',
     { ref },
@@ -39,11 +49,12 @@ const show = (
   step: string,
   at: number,
   openingMs?: number,
-  leaving = false
+  leaving = false,
+  alone = false
 ) => {
   clock = at
   return act(() =>
-    root.render(createElement(Sheet, { step, openingMs, leaving }))
+    root.render(createElement(Sheet, { step, openingMs, leaving, alone }))
   )
 }
 
@@ -54,11 +65,11 @@ function pressBefore(at: number) {
   document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
 }
 
-/** A click on the sheet's button made at `at`: a pointer's, or a key's. A
- * busy page handles it later, at `handled`. */
+/** A click on the sheet's button made at `at`: a pointer's, a key's, or one
+ * of assistive technology. A busy page handles it later, at `handled`. */
 function click(
   at: number,
-  by: 'pointer' | 'key' = 'pointer',
+  by: 'pointer' | 'key' | 'assistive' = 'pointer',
   handled = at,
   timeStamp = at
 ) {
@@ -69,13 +80,13 @@ function click(
     host.querySelector('button')!.dispatchEvent(event)
   }
   if (by === 'pointer') send('pointerup', 0)
-  else
+  else if (by === 'key')
     host
       .querySelector('button')!
       .dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
       )
-  send('click', by === 'key' ? 0 : 1)
+  send('click', by === 'pointer' ? 1 : 0)
 }
 
 beforeEach(() => {
@@ -219,4 +230,83 @@ describe('a wait that offers a way out and ends by itself', () => {
     click(190_050)
     expect(pressed).toBe(1)
   })
+})
+
+describe('a sheet at rest that the server can change', () => {
+  // Each case long after the presses of the one before it.
+  let at = 300_000
+  beforeEach(() => {
+    at += 100_000
+  })
+  const change = async (pressedBefore?: number) => {
+    await show('one step', at - 60_000, undefined, false, true)
+    if (pressedBefore) pressBefore(at - pressedBefore)
+    await show('two steps', at, undefined, false, true)
+  }
+
+  it('holds a press that was meant for the content before it', async () => {
+    await change()
+    click(at + SELF_CLOSE_HOLD_MS - 1)
+    expect(pressed).toBe(0)
+    click(at + SELF_CLOSE_HOLD_MS)
+    expect(pressed).toBe(1)
+  })
+
+  it('holds nothing as it opens', async () => {
+    await show('one step', at, undefined, false, true)
+    click(at + 1)
+    expect(pressed).toBe(1)
+  })
+
+  it('holds for the usual time after a press of the reader', async () => {
+    await change(100)
+    click(at + SETTLE_MS - 1)
+    expect(pressed).toBe(0)
+    click(at + SETTLE_MS)
+    expect(pressed).toBe(1)
+  })
+
+  it('holds a key press and one of assistive technology as well', async () => {
+    await change()
+    for (const by of ['key', 'assistive'] as const) {
+      click(at + 50, by)
+      click(at + SELF_CLOSE_HOLD_MS - 1, by, at + 5_000)
+      expect(pressed, by).toBe(0)
+    }
+    click(at + SELF_CLOSE_HOLD_MS, 'key')
+    expect(pressed).toBe(1)
+  })
+
+  it('holds no key press after content that offered no button', async () => {
+    await show('reading', at - 60_000, undefined, true, false)
+    await show('one step', at, undefined, false, true)
+    click(at + 50, 'key')
+    click(at + 60, 'assistive')
+    expect(pressed).toBe(2)
+    // A finger can have been on its way to the sheet's Close.
+    click(at + 70)
+    expect(pressed).toBe(2)
+  })
+
+  it('holds a Space that went down before the change and comes up after it', async () => {
+    await show('one step', at - 60_000, undefined, false, true)
+    clock = at - 50
+    host
+      .querySelector('button')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
+    await show('two steps', at, undefined, false, true)
+    click(at + 50, 'assistive')
+    expect(pressed).toBe(0)
+  })
+
+  it.each(['key', 'assistive'] as const)(
+    'holds nothing where the reader’s own press brought the change: %s',
+    async (by) => {
+      await show('one step', at - 60_000, undefined, false, true)
+      click(at - 100, by)
+      await show('two steps', at, undefined, false, true)
+      click(at + 1, by)
+      expect(pressed).toBe(2)
+    }
+  )
 })

@@ -37,13 +37,13 @@ import { StrKey } from '@stellar/stellar-sdk'
 import { getAuthUserId } from './lib/liveSession'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
-import type { Id } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import { HELD_TIP_CENTS } from './lib/chain/firstTipHold'
 import { liveSavedTip } from './lib/chain/savedReader'
 import { SAVED_DAYS, savedTipsEnabled } from './lib/chain/savedTip'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { firstTipWay } from './lib/feeWait'
-import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
+import { originalCredential, passkeyAccountFrom } from './lib/passkey/accountOf'
 import { passkeyConsent } from './lib/passkey/sessionCredential'
 import { tokensFor } from './lib/practiceTokens'
 import {
@@ -191,21 +191,26 @@ export async function offerFor(
  * open. */
 async function notOpened(
   ctx: QueryCtx,
-  o: { userId: Id<'users'>; passphrase: string; now: number }
+  o: {
+    original: Doc<'passkeyCredentials'> | null
+    passphrase: string
+    now: number
+  }
 ): Promise<string | null> {
-  const account = await passkeyAccountOf(ctx, o.userId, o.passphrase)
+  const account = passkeyAccountFrom(o.original, o.passphrase)
   if (account?.stage !== 'failed') return null
   return (await retryToCome(ctx, account, o.now)) ? null : account.contractId
 }
 
 /**
  * The passkey of a reader who never had their first gift, when one would be
- * given now: their first tip may start again, and its start signs in with this
- * passkey only. Their account is open, or it did not open and no try is to
- * come. Else null. For a caller that knows the account has had no balance and
- * that no gift of theirs was sent or waits (`balance.session`). Nothing is
- * reserved or opened by it: each start counts against the limits as any other
- * does.
+ * given now, or a tip be saved for one: their first tip may start again, and
+ * its start signs in with this passkey only. Their account is open, or it did
+ * not open and no try is to come. A tip that is only saved opens nothing now:
+ * for it the account may still be tried. Else null. For a caller that knows
+ * the account has had no balance and that no gift of theirs was sent or waits
+ * (`balance.session`). Nothing is reserved or opened by it: each start counts
+ * against the limits as any other does.
  */
 export async function firstTipAgain(
   ctx: QueryCtx,
@@ -214,18 +219,35 @@ export async function firstTipAgain(
     /** Their verified address: a wallet's never gets a first gift. Null: none
      * yet, as for an account that did not open. */
     address: string | null
+    /** Their passkey's row (`originalCredential`), read with no address. */
+    original: Doc<'passkeyCredentials'> | null
     passphrase: string
     now: number
   }
 ): Promise<string | null> {
-  const reader = o.address ?? (await notOpened(ctx, o))
+  let reader = o.address ?? (await notOpened(ctx, o))
+  let offered: PracticeOffer | null = null
+  // Only while the fee is high can a tip be saved: that is asked first, so an
+  // account that is opened at an ordinary price costs two rows, not an offer.
+  if (
+    !reader &&
+    o.original &&
+    savedTipsEnabled(process.env) &&
+    (await firstTipWay(ctx)).way === 'later'
+  ) {
+    offered = await offerFor(ctx, o.userId, o.now)
+    if (offered.mode === 'save')
+      reader = passkeyAccountFrom(o.original, o.passphrase)?.contractId ?? null
+  }
   if (!reader || !StrKey.isValidContract(reader)) return null
   // Whether the account may have it at all: its start asks for the passkey
   // when this session is too old.
   const consent = await passkeyConsent(ctx, { ...o, reader, sessionId: null })
   if (consent === 'PRACTICE_NOT_PASSKEY') return null
-  if ((await offerFor(ctx, o.userId, o.now)).mode !== 'grant') return null
-  return (await originalCredential(ctx, o.userId))?.credentialId ?? null
+  offered ??= await offerFor(ctx, o.userId, o.now)
+  if (offered.mode === 'none') return null
+  const row = o.original ?? (await originalCredential(ctx, o.userId))
+  return row?.credentialId ?? null
 }
 
 export const offer = query({

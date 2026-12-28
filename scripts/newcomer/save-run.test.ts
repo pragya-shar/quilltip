@@ -268,7 +268,9 @@ describe('a press while a first gift costs too much', () => {
       unopened: true,
       amount: { cents: 100 },
     })
-    // Nothing was asked for that may still land.
+    // From the ask on, the server says whether it is saved.
+    expect(record()).toMatchObject({ saving: true })
+    // No gift was asked for that may still land.
     expect(record()).not.toHaveProperty('askedAt')
     expect(record()).not.toHaveProperty('saved')
     answer({ ok: true, endsAt: ENDS })
@@ -369,6 +371,35 @@ describe('an answer to the ask to save', () => {
       phase: 'saved',
       id: s.asks[0]!.tip.requestId,
     })
+  })
+
+  const record = () =>
+    JSON.parse(localStorage.getItem('qt:first-tip:started') ?? 'null')
+
+  it.each<[string, SaveResult | Error]>([
+    ['none', { ok: 'unknown' }],
+    ['a failure on the way', new Error('chunk')],
+  ])(
+    '%s: the page’s note stays, so a reload asks the server',
+    async (_name, answer) => {
+      await saving(answer)
+      expect(record()).toMatchObject({
+        user: 'reader-1',
+        credentialId: 'cred-1',
+        unopened: true,
+        saving: true,
+      })
+      expect(firstTip.get()).toMatchObject({
+        phase: 'refused',
+        unanswered: true,
+      })
+    }
+  )
+
+  it('a refusal: the note goes, there is nothing to ask', async () => {
+    await saving({ ok: false, reason: 'save-limit' })
+    expect(firstTip.get()).not.toHaveProperty('unanswered')
+    expect(record()).toBeNull()
   })
 
   it('a failure on the way counts as none', async () => {
@@ -727,6 +758,47 @@ describe('the start offered again after a tip that was not sent', () => {
   it('any other signed-in start asks for the gift alone', async () => {
     const s = await start(GRANT, false)
     expect(s.calls).toEqual(['grantGift'])
+  })
+
+  /** What the bar says of the tip under way, each change once. */
+  const barSays = () => {
+    const list: string[] = []
+    ends.push(
+      firstTip.subscribe(() => {
+        const state = firstTip.get()
+        const detail = 'detail' in state ? state.detail : undefined
+        if (detail && detail !== list.at(-1)) list.push(detail)
+      })
+    )
+    return list
+  }
+
+  it.each([
+    ['may not be open', true, words.opening],
+    ['is open', false, words.money],
+  ] as const)(
+    'an account that %s: the bar says first what is under way',
+    async (_account, afterSaved, first) => {
+      const list = barSays()
+      await start(GRANT, afterSaved)
+      expect(list).toEqual([first, words.moneyReady])
+    }
+  )
+
+  it('"Try again" for an account that did not open: the bar says that it opens', async () => {
+    const s = setup({}, GRANT)
+    s.as('reader-1')
+    s.gifts.splice(0, 1, { ok: false, reason: 'account-failed' }, { ok: true })
+    s.flow.open(intent, { signedIn: true, payTo: 'GWRITER' })
+    await settle()
+    s.flow.create()
+    await settle()
+    expect(s.flow.get()).toMatchObject({ reason: 'account-failed' })
+    const list = barSays()
+    s.flow.retry()
+    await settle()
+    expect(s.calls).toEqual(['grantGift', 'retryAccount', 'grantGift'])
+    expect(list).toEqual([words.opening, words.moneyReady])
   })
 
   it.each([

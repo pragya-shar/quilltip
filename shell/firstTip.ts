@@ -198,6 +198,9 @@ type Started = {
    * reloaded page shows it at once, until the server's word of it comes
    * (shell/savedTip.ts). */
   saved?: { endsAt: number; path: string | null; elsewhere?: true }
+  /** The server was asked to save this press's tip: only its own word says
+   * whether it did (`restoreSaving`). */
+  saving?: true
   /** The page stopped waiting and said so: a reloaded page says nothing more
    * of it, and offers the tip again. */
   again?: true
@@ -246,6 +249,7 @@ function readStarted(): Started | null {
         ? { credentialId: parsed.credentialId }
         : {}),
       ...(parsed.unopened ? { unopened: true as const } : {}),
+      ...(parsed.saving ? { saving: true as const } : {}),
       ...(parsed.again ? { again: true as const } : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
       ...(parsed.amount && typeof parsed.amount.cents === 'number'
@@ -354,6 +358,7 @@ function noteStarted(next: FirstTipState) {
     noteAgain(next.id)
     return
   }
+  if (next.phase === 'refused' && next.unanswered) return
   if (next.phase !== 'opening') {
     forgetStarted()
     return
@@ -429,6 +434,13 @@ function noteHeld(
     })
   // Written without it (JSON drops an undefined field).
   else if (kept.held) writeStarted({ ...kept, held: undefined })
+}
+
+/** The ask to save this tip leaves now: it may be saved with no answer. */
+function noteSaveAsked(id: string) {
+  const started = readStarted()
+  const kept = started?.id === id ? stillReaders(started) : null
+  if (kept) writeStarted({ ...kept, saving: true })
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
@@ -582,6 +594,10 @@ paymentsStore.subscribe(() => {
     // A hold for another tab's tip ends here; that tab's record is its own.
     if (elsewhereFor) giftOnWay(false)
     else endGiftWait()
+  }
+  if (askingSaved && reader() !== askingSaved.user) {
+    endAsking()
+    endGiftWait()
   }
   // This tab's own tip, still opening, under another known reader now (a
   // sign-out and a sign-in in another tab): its record is dropped. A
@@ -763,7 +779,83 @@ async function restoreStarted() {
   // Quilltip holds this press's signed tip: what the server says of it
   // comes first.
   if (started.held && now) return restoreHeld(started, started.held, now)
+  if (started.saving && now) return restoreSaving(started, now)
   sayNotSent(started, now)
+}
+
+/** The bar of a reloaded page that asks what became of a first tip: as the
+ * tip on its way, with no press. */
+function showAsking(
+  started: Started,
+  detail: string,
+  more: { words?: string; requestId?: string } = {}
+) {
+  set({
+    phase: 'opening',
+    id: started.id,
+    articleId: started.articleId,
+    passage: started.passage ?? null,
+    amount: started.amount ?? { cents: 100, display: '$1.00', short: '$1' },
+    detail,
+    ...more,
+    ...(started.about ? { about: started.about } : {}),
+  })
+}
+const CHECKING = { words: 'Checking' }
+const FIRST_DETAIL = 'Your first tip'
+const LATER_DETAIL = 'Still waiting for confirmation. No need to send again.'
+
+/** The tip this page asks the server about, and its reader. */
+let askingSaved: { started: Started; user: string; stop: () => void } | null =
+  null
+/** The reader the server last had no saved tip of, on this page: its word
+ * can come before the record is read. */
+let noneSavedFor: string | null = null
+
+/** How long a reloaded page asks before its words say that it still waits. */
+export const SAVED_ASK_SLOW_MS = 10_000
+
+/** The bar shows the tip this page asks about. */
+const showsAsked = (started: Started) => {
+  const state = firstTipState.get()
+  return state.phase === 'opening' && state.id === started.id
+}
+
+/**
+ * A reloaded page whose tip was being saved. The ask may have reached the
+ * server with no answer to the page before: nothing is said of the tip, and
+ * no press is taken, until the server's word of this reader's saved tip
+ * (`firstTipWriter.savedWord`). With no word it asks until the press is too
+ * old to speak of, and then says nothing.
+ */
+function restoreSaving(started: Started, user: string) {
+  if (noneSavedFor === user) return sayNotSent(started, user)
+  const slow = setTimeout(() => {
+    if (showsAsked(started)) showAsking(started, LATER_DETAIL, CHECKING)
+  }, SAVED_ASK_SLOW_MS)
+  const over = setTimeout(
+    () => {
+      endAsking()
+      forgetStarted(started.id)
+    },
+    started.at + GIFT_WAIT_MS - Date.now()
+  )
+  const stop = () => {
+    clearTimeout(slow)
+    clearTimeout(over)
+  }
+  askingSaved = { started, user, stop }
+  showAsking(started, FIRST_DETAIL, CHECKING)
+}
+
+/** The page asks no more, and shows nothing of it. Returns what it asked. */
+function endAsking() {
+  const asked = askingSaved
+  if (!asked) return null
+  askingSaved = null
+  asked.stop()
+  if (showsAsked(asked.started)) set(IDLE)
+  return asked
 }
 
 /** The reloaded page's end of a first tip that was not sent: said once,
@@ -949,18 +1041,8 @@ async function restoreHeld(
       (state.phase === 'idle' || own())
     )
   }
-  const show = (words: string | undefined, detail: string) =>
-    set({
-      phase: 'opening',
-      id: started.id,
-      articleId: started.articleId,
-      passage: started.passage ?? null,
-      amount: started.amount ?? { cents: 100, display: '$1.00', short: '$1' },
-      detail,
-      requestId: held.requestId,
-      ...(words ? { words } : {}),
-      ...(started.about ? { about: started.about } : {}),
-    })
+  const show = (more: { words?: string }, detail: string) =>
+    showAsking(started, detail, { ...more, requestId: held.requestId })
   const stop = () => {
     if (own()) set(IDLE)
   }
@@ -970,7 +1052,7 @@ async function restoreHeld(
   let readEnd = lifeEnd + HELD_PAST_READ_MS
   let anchored = false
   let uncertain = false
-  show('Checking', 'Your first tip')
+  show(CHECKING, FIRST_DETAIL)
   for (;;) {
     const answer = await readHold(held.requestId, user)
     if (!stillOurs()) return stop()
@@ -1011,10 +1093,9 @@ async function restoreHeld(
     }
     if (!uncertain && sinceLoad() >= until) {
       uncertain = true
-      show('Checking', 'Still waiting for confirmation. No need to send again.')
+      show(CHECKING, LATER_DETAIL)
     }
-    if (!uncertain && watching)
-      show(undefined, 'Your first tip is still on its way.')
+    if (!uncertain && watching) show({}, 'Your first tip is still on its way.')
     await new Promise((resolve) =>
       setTimeout(
         resolve,
@@ -1258,6 +1339,20 @@ export const firstTipWriter = {
     return () => {
       if (sessionOf(user) === session) leftTips.leave(session, request)
     }
+  },
+  /** The ask to save the run's tip leaves now. */
+  saveAsked(id: string) {
+    noteSaveAsked(id)
+  },
+  /** The server's word of this reader's saved tip, each time it comes: it has
+   * one to tell of (`some`), or none. It ends the wait of a page that was
+   * reloaded while a tip was being saved. */
+  savedWord(user: string, some: boolean) {
+    noneSavedFor = some ? null : user
+    if (askingSaved?.user !== user) return
+    const { started } = endAsking()!
+    if (some) forgetStarted(started.id)
+    else sayNotSent(started, user)
   },
   /** The request a run of this reader left for this same tip: the new run
    * goes on under it, so the server never holds two. It stays left until the

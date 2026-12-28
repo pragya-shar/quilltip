@@ -283,6 +283,17 @@ export type BalanceView = {
     /** Only beside `first`: the account did not open. The start asks for it
      * before the gift. */
     unopened?: true
+    /** The reader's passkey account did not open, with or without a gift sent
+     * to it. Only while `accountAddress` is null: a wallet linked instead is
+     * the reader's account. Absent: it is open, its first try goes on, or
+     * there is none.
+     * - `soon`: tried again by itself within minutes.
+     * - `trying`: those tries failed, and its gift was sent: tried again each
+     *   hour, for about a day.
+     * - `ended`: not tried again by itself. The reader can ask
+     *   (`passkeyAccountStore.retryMyAccount`), which answers false for an
+     *   account that no try can open. */
+    opening?: 'soon' | 'trying' | 'ended'
   } | null
   limits: {
     perTip: Money

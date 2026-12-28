@@ -15,6 +15,7 @@ import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import { api } from '@/convex/_generated/api'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { useAddedDeposit } from './addedDeposit'
+import { useAskOpening } from './askOpening'
 import { useAskTip } from './askTip'
 import { useSentStart } from './sentStart'
 import type { PocketSource } from './source'
@@ -49,6 +50,7 @@ export const liveSource: PocketSource = {
   useAddMoney: () => null,
   usePasskeyAccount,
   usePracticeAsk,
+  useAskOpening,
   useStopKeys,
   useSentStart: (balance) =>
     useSentStart(

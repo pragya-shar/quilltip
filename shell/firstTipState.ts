@@ -111,6 +111,9 @@ export type FirstTipState =
        * says so: the bar offers the tip again, signed in
        * (`GIFT_UNASKED_ATTR`). */
       again?: true
+      /** The ask to save it had no answer, so it may be saved: the next page
+       * asks the server before it says anything of it. */
+      unanswered?: true
       /** A saved tip that ended: why, in one sentence. */
       why?: string
       about?: FirstTipAbout

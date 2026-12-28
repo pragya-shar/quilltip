@@ -97,6 +97,14 @@ export function finished(
     : null
 }
 
+/**
+ * The steps of a removal, today's and tomorrow's, as part of its screen's key.
+ * Prepared anew, a removal can take another number of them. That is another
+ * screen: it is read out, and a press meant for the old one is not taken.
+ */
+const stepsOf = (a: { totalToday: number; remainingTomorrow: number }) =>
+  `${a.totalToday}-${a.remainingTomorrow}`
+
 const back: Act = { label: 'Back', does: { go: 'home' }, busy: false }
 
 /** What the button of this screen needs for its prompt. */
@@ -208,7 +216,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
         const n = a.totalToday
         const step = a.doneCount + 1
         return screen(
-          `step-${step}`,
+          `step-${step}-of-${stepsOf(a)}`,
           `Step ${step} of ${n}`,
           [
             flow.gave === step ? NEXT_STEP.again : null,
@@ -444,7 +452,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     const oneStep = n === 1 && a.remainingTomorrow === 0
     const added = plan === 'added'
     return screen(
-      'review',
+      `review-${stepsOf(a)}`,
       planHeading(),
       [
         added ? BEFORE_REMOVING.addedEffect : BEFORE_REMOVING.effect,

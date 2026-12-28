@@ -18,6 +18,7 @@ import {
 import { usePocketSource } from '@/lib/pocket/source'
 import { addedDepositWords } from '@/lib/pocket/addedDeposit'
 import { AddMoneyLink } from './money/AddMoneyLink'
+import { BeforeMoney } from './BeforeMoney'
 import { PracticeRefill } from './PracticeRefill'
 import type { AddMoneyProps } from './sheets/AddMoney'
 import { figureWidthStyle, tokenWidth } from './figureWidth'
@@ -41,11 +42,7 @@ import {
 } from './copy'
 import type { BalanceView } from '@/lib/pocket/types'
 import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
-import {
-  ADD_MONEY_LATER,
-  addMoneyWay,
-  PRACTICE_ON_ITS_WAY,
-} from '@/lib/pocket/addMoneyWay'
+import { ADD_MONEY_LATER, addMoneyWay } from '@/lib/pocket/addMoneyWay'
 
 /**
  * What the person can tip with now: one figure, exactly as the money layer
@@ -54,8 +51,9 @@ import {
  * second balance. Add money appears only once the money layer can add money;
  * until then a line says how money arrives today, with a link to the page
  * that does it, for an account a wallet funds (`addMoneyWay`); a passkey
- * account is told adding its own money comes later. When the money layer knows no
- * price, the balance is the exact token amount and no dollar value is shown.
+ * account is told adding its own money comes later, and what else stands
+ * before its first money (`BeforeMoney`). When the money layer knows no price,
+ * the balance is the exact token amount and no dollar value is shown.
  *
  * Practice money from Quilltip is said as such:
  * its exact dollars, no token amount, no wallet and no quick tips, since a
@@ -332,10 +330,9 @@ export function SpendableSection({
             passkey={passkey}
             otherwise={
               <>
-                {balance.practice?.grantWaiting &&
-                !(available && available.cents > 0) ? (
-                  <p className="qt-pocket__fine">{PRACTICE_ON_ITS_WAY}</p>
-                ) : null}
+                {available && available.cents > 0 ? null : (
+                  <BeforeMoney balance={balance} way={way} />
+                )}
                 {/* The figure's own group says testnet: "practice money"
                     alone does not. */}
                 <p className="qt-pocket__fine">
@@ -374,13 +371,18 @@ export function SpendableSection({
             Add testnet money
           </AddMoneyLink>
         </div>
-      ) : status === 'ready' && way === 'later' && !closing ? (
+      ) : status === 'ready' &&
+        (way === 'later' || way === 'not-open') &&
+        !closing ? (
         // A passkey account: no wallet line and no way to its page. Not
         // while closing: the closing words say what it can do then. The
         // wallet's line above names testnet; this one does too.
-        <p className="qt-pocket__fine">
-          {ADD_MONEY_LATER} {TESTNET_NOTE_SHORT}
-        </p>
+        <>
+          <BeforeMoney balance={balance} way={way} />
+          <p className="qt-pocket__fine">
+            {ADD_MONEY_LATER} {TESTNET_NOTE_SHORT}
+          </p>
+        </>
       ) : null}
       {canStart && startSent ? (
         // A start this tab sent, not in the balance read yet: no second

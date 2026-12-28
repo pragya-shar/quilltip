@@ -491,6 +491,38 @@ test('an opened sheet reads a closed account once, and holds a press as the answ
   await expect(heading(page, 'Step 2 of 3 is on its way')).toBeVisible()
 })
 
+test('a removal that takes other steps while its screen stands is read out, and holds a press', async ({
+  page,
+}) => {
+  await openSheet(page, 'two')
+  // It is prepared anew a while before it runs out, by itself: its button
+  // never waits, and no press comes just before the change.
+  await page.evaluate(() => window.__passkeys.holdsFor(7000))
+  await tap(page, 'I lost this passkey')
+  const one = button(page, 'Remove the passkey')
+  await expect(one).toBeVisible()
+  await one.focus()
+  await page.evaluate(() => window.__passkeys.steps(2))
+  await expect(one).toBeFocused()
+  await expect(button(page, 'Approve step 1 of 2')).toBeVisible()
+  const message = sheet(page).locator('.qt-passkeys__message')
+  await expect(message).toBeFocused()
+  await expect(message).toContainText('Finish all 2 steps in one go.')
+
+  await page.evaluate(() => {
+    window.__passkeys.holdsFor(60_000)
+    window.__passkeys.steps(3)
+  })
+  const three = button(page, 'Approve step 1 of 3')
+  await expect(three).toBeVisible()
+  // A finger on its way to what stood there before.
+  await three.tap()
+  await page.waitForTimeout(200)
+  expect(await asked(page)).toEqual(['look'])
+  await tapAfterWait(page, 'Approve step 1 of 3')
+  await expect(heading(page, 'Step 1 of 3 is on its way')).toBeVisible()
+})
+
 test('a passkey added outside Quilltip is removed, and the person’s own stay', async ({
   page,
 }) => {

@@ -609,9 +609,10 @@ export function createFlow(deps: Deps) {
     )
   }
   /** The bar: the tip is taken, and a run starts. An account known to be
-   * open only waits for its practice money. */
+   * open only waits for its practice money. One that is asked for first
+   * (`cheaper`) may not be. */
   const barOpening = () => {
-    stage = account && !notOpen ? 'money' : 'opening'
+    stage = account && !notOpen && !cheaper ? 'money' : 'opening'
     barSay()
     barSlowLater()
   }
@@ -655,7 +656,7 @@ export function createFlow(deps: Deps) {
     }
     beat()
   }
-  const barRefused = (again = false) => {
+  const barRefused = (why?: 'again' | 'unanswered' | false) => {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
@@ -664,7 +665,7 @@ export function createFlow(deps: Deps) {
       phase: 'refused',
       id: tipId(),
       articleId: intent.articleId,
-      ...(again ? { again } : {}),
+      ...(why ? { [why]: true as const } : {}),
     })
   }
   /** The ready tip has no press price: it ends now, unsent, with nothing
@@ -1278,7 +1279,7 @@ export function createFlow(deps: Deps) {
   /** A run that failed on the way: the sheet says what is known of it.
    * `unanswered`: said when the account is there and nothing answered. */
   const runFailed = (error: unknown, unanswered: Refusal = 'network') => {
-    barRefused()
+    barRefused(!!saving && 'unanswered')
     lock.release()
     if (account) {
       // Signed in; the gift had no answer, or this browser kept no key.
@@ -1349,6 +1350,9 @@ export function createFlow(deps: Deps) {
         if (!services.saveFirstTip) return { ok: false, reason: 'save-closed' }
         if (!saving || !sameTip(saving.tip, tip))
           saving = { tip, requestId: crypto.randomUUID() }
+        // Before it leaves: from now a page after this one asks the server
+        // whether the tip is saved.
+        firstTipWriter.saveAsked?.(tipId())
         return services.saveFirstTip({
           tip: {
             requestId: saving.requestId,
@@ -1425,7 +1429,9 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return
       }
       lock.release()
-      barRefused()
+      // No answer is no end: Safari fails a page's requests when a reload
+      // begins, and this page may still run then.
+      barRefused(answer.ok === 'unknown' && 'unanswered')
       const own = reason === 'sign-in-again' ? ownCredential() : null
       if (own) services.readySignIn?.(own)
       set({ name: 'refused', reason })
@@ -1867,7 +1873,7 @@ export function createFlow(deps: Deps) {
       // first and does not call it ready.
       if (reason === 'not-open' && runReader)
         firstTipWriter.accountOpened?.(tipId(), runReader, undefined, true)
-      barRefused(reason === 'not-open' || reason === 'unanswered')
+      barRefused((reason === 'not-open' || reason === 'unanswered') && 'again')
       // A fresh sign-in is asked for: on a signed-in start its passkey's
       // challenge is asked for now, so the sheet's sign-in opens in its tap.
       const own = reason === 'sign-in-again' ? ownCredential() : null
@@ -2756,7 +2762,11 @@ export function createFlow(deps: Deps) {
             lock.release()
             return
           }
-          if (scheduled) return go()
+          if (scheduled) {
+            // The server read it as not open, and opens it again.
+            notOpen = true
+            return go()
+          }
           lock.release()
           set({ name: 'refused', reason })
         }
