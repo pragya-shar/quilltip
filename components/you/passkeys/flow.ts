@@ -77,6 +77,9 @@ export type Flow = {
   begun: boolean
   /** An approval was given here, and it may have reached the server. */
   sent: boolean
+  /** The step of the removal it was given for. The account asks for the same
+   * one again only where that approval did not go through. */
+  gave: number | null
   note: 'cancelled' | 'other' | 'works' | null
   /** The answer to the last press or read here, until the server's own word
    * changes. */
@@ -113,6 +116,7 @@ export const FLOW_START: Flow = {
   added: false,
   begun: false,
   sent: false,
+  gave: null,
   note: null,
   said: null,
   had: null,
@@ -204,6 +208,7 @@ function step(flow: Flow, event: FlowEvent): Flow {
         held: null,
         begun: false,
         sent: false,
+        gave: null,
         note: null,
         said: null,
         had: event.passkeys.passkeys.length,
@@ -219,6 +224,7 @@ function step(flow: Flow, event: FlowEvent): Flow {
               plan: event.at,
               begun: false,
               sent: false,
+              gave: null,
               said: null,
               // Only an open account has a lost passkey to remove, and only a
               // closed one what was added outside Quilltip.
@@ -265,7 +271,18 @@ function step(flow: Flow, event: FlowEvent): Flow {
     case 'lapsed':
       return flow.busy ? flow : { ...flow, held: null }
     case 'press':
-      return flow.busy ? flow : { ...flow, busy: event.step, note: null }
+      return flow.busy
+        ? flow
+        : {
+            ...flow,
+            busy: event.step,
+            note: null,
+            // The answer to it can come after the server's own word.
+            gave:
+              event.step === 'remove' && flow.said?.kind === 'next_step'
+                ? flow.said.doneCount + 1
+                : flow.gave,
+          }
     case 'end': {
       if (flow.busy !== event.step) return flow
       const { result } = event
@@ -278,6 +295,10 @@ function step(flow: Flow, event: FlowEvent): Flow {
         sent:
           flow.sent ||
           (approval && (result.end === 'answered' || result.end === 'silent')),
+        gave:
+          result.end === 'answered' || result.end === 'silent'
+            ? flow.gave
+            : null,
       }
       switch (result.end) {
         case 'next': {

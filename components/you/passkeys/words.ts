@@ -103,6 +103,8 @@ export const BEFORE_ADDING = {
 export const NEXT_STEP = {
   heading: (step: number, of: number) => `Step ${step} of ${of} is on its way`,
   comes: (step: number) => `Step ${step} comes next.`,
+  /** It was approved here, and the account asks for it once more. */
+  again: 'This step did not go through. Approve it again.',
 } as const
 
 /** Said before a passkey is removed: `effect` and `limit` of a lost one, the

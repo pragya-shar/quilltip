@@ -196,6 +196,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           `step-${step}`,
           `Step ${step} of ${n}`,
           [
+            flow.gave === step ? NEXT_STEP.again : null,
             UNFINISHED.other_rule_active.removal,
             n > step ? BEFORE_REMOVING.inOneGo(n) : null,
             a.remainingTomorrow > 0

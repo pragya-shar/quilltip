@@ -645,6 +645,31 @@ test('another sheet goes on with a removal of two steps, without the lost passke
   expect((await again.mine())!.now).toBeNull()
 })
 
+test('a second step that does not go through is asked for once more', async () => {
+  const w = await world({ backup: 'tested' })
+  w.chain.state.rules.push(rule(2, keyOf(w.k1)))
+  w.chain.state.next = 3
+  const s = sheetOf(w)
+  const lost = (await s.mine())!.passkeys.find((k) => !k.here)!
+  await s.live.look({ lost: lost.id })
+  await s.step('remove')
+  w.chain.state.lands = false
+  await s.live.look('open')
+  expect(await s.step('remove')).toMatchObject({
+    answer: { kind: 'waiting' },
+  })
+  await w.chain.fail()
+  // The live read says only that the account is still closed.
+  expect((await s.mine())!.now).toMatchObject({
+    kind: 'unfinished_removal',
+    variant: 'chain_unreadable',
+    cause: 'removal',
+  })
+  expect(await s.live.look('open')).toMatchObject({
+    answer: { kind: 'next_step', doneCount: 1 },
+  })
+})
+
 /** Someone changed the account with another tool, and Quilltip saw it. */
 async function changedOutside(w: World, rules: ResolvedRule[]) {
   const { state, deps } = w.chain

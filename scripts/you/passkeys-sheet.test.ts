@@ -20,6 +20,7 @@ import { screenOf } from '../../components/you/passkeys/screens'
 import {
   ANSWERS,
   BEFORE_ADDING,
+  NEXT_STEP,
   ONLY_HERE,
   ONLY_YOURS,
   UNFINISHED,
@@ -1252,5 +1253,56 @@ test('a test with the wrong passkey says so, and can be pressed again', () => {
     key: 'test',
     note: 'That was not your backup passkey.',
     main: { does: { press: 'test' } },
+  })
+})
+
+describe('a later step of a removal that did not go through', () => {
+  /** Step 1 of 3 is done, and step 2 was approved here. */
+  function second(end: PressEnd = answered(left(2, 3))) {
+    const s = sheet(two)
+    s.look({ lost: OTHER.id })
+    s.looked(step(0, 3))
+    s.ready('remove')
+    s.press('remove')
+    s.server({ now: left(1, 3), passkeys: [HERE] })
+    s.end('remove', answered(left(1, 3)))
+    s.server({ now: closed() })
+    s.look('open')
+    s.looked(step(1, 3))
+    expect(s.text).not.toContain(NEXT_STEP.again)
+    s.ready('remove')
+    s.press('remove')
+    if (end.end === 'answered') s.server({ now: left(2, 3) })
+    s.end('remove', end)
+    return s
+  }
+  /** The account is read, and it asks for this step. */
+  const reads = (s: ReturnType<typeof sheet>, doneCount: number) => {
+    s.server({ now: closed() })
+    s.look('open')
+    s.looked(step(doneCount, 3))
+    return s.screen
+  }
+
+  test('the same step comes back, and says why', () => {
+    const screen = reads(second(), 1)
+    expect(screen.key).toBe('step-2')
+    expect(screen.lines[0]).toBe(NEXT_STEP.again)
+  })
+
+  test('no answer came to the approval, and the same step comes back', () => {
+    expect(reads(second({ end: 'silent' }), 1).lines[0]).toBe(NEXT_STEP.again)
+  })
+
+  test('the next step says nothing of it', () => {
+    const s = second()
+    expect(reads(s, 2).key).toBe('step-3')
+    expect(s.text).not.toContain(NEXT_STEP.again)
+  })
+
+  test('a prompt that was closed approved nothing', () => {
+    const s = second({ end: 'cancelled' })
+    expect(s.screen.key).toBe('step-2')
+    expect(s.text).not.toContain(NEXT_STEP.again)
   })
 })
