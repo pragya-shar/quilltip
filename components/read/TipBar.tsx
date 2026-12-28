@@ -389,6 +389,10 @@ export function TipBar({
   // tip's own words to its end. What stops the next tip (tipping paused, no
   // money left for it, a limit reached, this phone's key) is said after it.
   const underWay = !still && state.phase !== 'found'
+  // The amounts stay as they were at the press too: a tip on its way counts
+  // as spent, and the bar must not move under the finger.
+  const atPress = useRef(amounts)
+  if (!underWay) atPress.current = amounts
   const showDisabledTip = newTipsOff && still && !finalShown
   const pausedAtPress = state.phase === 'failed' && state.code === PRICE_STOP
   const priceRefused =
@@ -1377,7 +1381,7 @@ export function TipBar({
         disabled={showDisabledTip || (newTipsOff && state.phase === 'found')}
         amount={tip.amount ? short(tip.amount) : null}
         // A first tip's bar has none, to its end.
-        amounts={cold === 'on' ? [] : amounts}
+        amounts={cold === 'on' ? [] : atPress.current}
         // Before the layer has loaded they show, and take no press.
         choosing={live !== null}
         onAmountChange={(cents) => {

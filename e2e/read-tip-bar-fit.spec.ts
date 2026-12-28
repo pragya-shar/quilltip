@@ -422,3 +422,64 @@ for (const { width, height, text, wide } of [
         expect((await dock(page).boundingBox())!.height).toBe(usual)
     }
   })
+
+// A tip on its way counts as spent, so the amounts for the next tip change
+// from its press. The bar shows them after it: until then nothing moves. The
+// sizes are those where an amount more or less is a row more or less: a small
+// phone at large text, and Quilltip's own article, whose button is longer.
+for (const [left, cents, after] of [
+  ['less money', 100, ['$0.25', '$0.50', '$1']],
+  ['nothing', 0, []],
+] as const)
+  test(`a tip that leaves ${left} moves neither the bar nor its button, and the amounts of now come after it`, async ({
+    page,
+  }) => {
+    for (const { width, height, text, query } of [
+      { width: 195, height: 422, text: 100, query: '' },
+      { width: 320, height: 568, text: 200, query: '' },
+      // The answer is late: the tip is checked, and the amounts are away.
+      { width: 320, height: 568, text: 200, query: '&pay=late' },
+      { width: 390, height: 664, text: 175, query: '' },
+      { width: 320, height: 568, text: 100, query: '&credit=library' },
+      { width: 390, height: 664, text: 100, query: '&credit=library' },
+    ])
+      await test.step(`${width} by ${height}, ${text}%${query}`, async () => {
+        run = `${test.info().project.name}-${test.info().testId}-${Date.now()}`
+        await open(page, query)
+        await expect(dock(page).locator('[data-live]')).toBeAttached()
+        await resize(page, width, height, text)
+        const amounts = dock(page).locator('.qt-tip__picks label')
+        await expect(amounts).toHaveText(['$1', '$2', '$5'])
+        const boxes = async () => {
+          await atRest(page)
+          const bar = (await dock(page).boundingBox())!
+          return { bar, button: (await tipButton(page).boundingBox())! }
+        }
+        await page.request.post(`/api/hold?run=${run}`)
+        await tipButton(page).tap()
+        await expect(tipButton(page)).toContainText('Sending')
+        const sending = await boxes()
+        await page.evaluate(
+          (cents) =>
+            (
+              window as unknown as { __leavesToSpend: (cents: number) => void }
+            ).__leavesToSpend(cents),
+          cents
+        )
+        expect(await boxes()).toEqual(sending)
+        await expect(tipButton(page)).toContainText('Sending')
+        await expect(amounts).toHaveText(['$1', '$2', '$5'])
+        if (query === '&pay=late') {
+          await expect(tipButton(page)).toContainText('Checking', {
+            timeout: 10_000,
+          })
+          expect((await boxes()).bar).toEqual(sending.bar)
+        }
+        await page.request.post(`/api/release?run=${run}`)
+        await expect(page.locator('.qt-receipt')).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(page.locator('.qt-receipt')).toHaveCount(0)
+        await expect(amounts).toHaveText([...after])
+        await expect(tipButton(page)).toHaveCount(after.length ? 1 : 0)
+      })
+  })

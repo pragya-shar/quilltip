@@ -207,6 +207,36 @@ describe.each(TIPS)('a tip %s', (_, state, words) => {
   )
 })
 
+// A tip on its way counts as spent, so the amounts for the next tip change at
+// once. The bar shows them after the tip: until then nothing in it moves.
+const picks = () =>
+  [...slot().querySelectorAll('.qt-tip__picks label')].map((each) =>
+    each.textContent?.trim()
+  )
+const room = () =>
+  slot().querySelector('.qt-tip')!.hasAttribute('data-picks-room')
+it.each([
+  ['nothing', { blocked: 'balance', amount: null, amounts: [] }],
+  ['less', { amounts: [25, 50, 100].map(money) }],
+] as [string, Partial<TipController>][])(
+  'a tip that leaves %s to tip keeps the amounts of its press, and their room while it is checked',
+  (_left, off) => {
+    const atPress = picks()
+    expect(atPress).toHaveLength(3)
+    render(controller({ state: TIPS[0][1] }))
+    expect(picks()).toEqual(atPress)
+    render(controller({ state: TIPS[0][1], ...off }))
+    expect(picks()).toEqual(atPress)
+    render(controller({ state: TIPS[1][1], ...off }))
+    expect(room()).toBe(true)
+    render(controller({ state: TIPS[4][1], ...off }))
+    expect(picks()).toEqual(atPress)
+    // After it, the amounts of now.
+    render(controller(off))
+    expect(picks()).not.toEqual(atPress)
+  }
+)
+
 it('a tip that was refused is over: what stops the next one is said', () => {
   const state = { phase: 'failed', code: 'TAB_NOT_READY', amount } as const
   render(controller({ state }))

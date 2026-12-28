@@ -141,8 +141,9 @@ export function signInHere(cents: number) {
 /** The money a reader was short of arrived: `window.__moneyArrives()`. */
 ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives = () =>
   signInHere(1840)
-/** An earlier tip took its money: `window.__leavesToSpend(cents)`. The
- * amounts, and the one on the button, are the layer's own for that. */
+/** An earlier tip took its money, or the tip on its way: from its press it
+ * counts as spent. `window.__leavesToSpend(cents)`. The amounts, and the one
+ * on the button, are the layer's own for that; too little for any: none. */
 ;(
   window as unknown as { __leavesToSpend: (cents: number) => void }
 ).__leavesToSpend = (spendableCents) => {
@@ -152,6 +153,10 @@ export function signInHere(cents: number) {
     dailyLeftCents: 10_000,
     spendableCents,
   })
+  if (!amounts.length) {
+    scenario = 'needs-funds'
+    return set({ available: spendableCents })
+  }
   set({
     available: spendableCents,
     left: amounts.map(money),
