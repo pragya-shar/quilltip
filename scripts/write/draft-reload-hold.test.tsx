@@ -315,4 +315,445 @@ describe('editor retirement reload deferral while typing', () => {
       window.removeEventListener('beforeunload', guard)
     }
   })
+
+  it('reloads immediately without holding when the draft is idle and saved', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    gate.swap = () => {}
+    localStorage.setItem(KEY, token('x|s-idle'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    function Editor() {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId: 'x' }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(ConvexProvider, { client: gate }, createElement(Editor))
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    liveSession!.change({ title: 'Idle', doc: doc('Already saved.') })
+    await liveSession!.flushDevice()
+    expect(liveSession!.needsLeaveGuard).toBe(false)
+    // Idle past the quiet window: no active typing and nothing unsaved.
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    localStorage.removeItem(KEY)
+    expect(move.reconcile(gate)).toBe(true)
+    expect(latestHolding).toBe(false)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads immediately without holding when the draft is locked', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    gate.swap = () => {}
+    localStorage.setItem(KEY, token('x|s-locked'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    function Editor() {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId: 'x' }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(ConvexProvider, { client: gate }, createElement(Editor))
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    liveSession!.locked = true
+    expect(liveSession!.locked).toBe(true)
+
+    localStorage.removeItem(KEY)
+    expect(move.reconcile(gate)).toBe(true)
+    expect(latestHolding).toBe(false)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads immediately when another account signs in on the same browser', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    gate.swap = () => {}
+    localStorage.setItem(KEY, token('x|s-switch'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    function Editor() {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId: 'x' }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(ConvexProvider, { client: gate }, createElement(Editor))
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    liveSession!.change({ title: 'Draft', doc: doc('Active edit.') })
+    holdStore = true
+
+    // Account B signs in on another tab: reload happens at once, never held.
+    localStorage.setItem(KEY, token('y|s-other'))
+    expect(move.reconcile(gate)).toBe(true)
+    expect(latestHolding).toBe(false)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not extend the hold on pointer clicks or non-editing keys like Escape and Tab', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    gate.swap = () => {}
+    localStorage.setItem(KEY, token('x|s-noise'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    function Editor() {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId: 'x' }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(ConvexProvider, { client: gate }, createElement(Editor))
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    holdStore = true
+    liveSession!.change({ title: 'Draft', doc: doc('Typing now.') })
+
+    localStorage.removeItem(KEY)
+    expect(move.reconcile(gate)).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // A real edit in a draft field extends the hold; non-editing events do not.
+    const field = document.createElement('textarea')
+    container.appendChild(field)
+    for (let i = 0; i < 2; i++) {
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(700)
+      expect(reloads).toHaveBeenCalledTimes(0)
+      expect(latestHolding).toBe(true)
+    }
+
+    // Non-editing events every 400 ms must NOT keep the hold alive past 1 s.
+    for (let i = 0; i < 4; i++) {
+      window.dispatchEvent(new Event('pointerdown'))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
+      await vi.advanceTimersByTimeAsync(400)
+    }
+    expect(latestHolding).toBe(false)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds the flush wait when emergency storage fails and IndexedDB stalls, showing not-saved without reloading over unsaved words', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    const releaseWrites: Array<() => void> = []
+    store.write = (...args) =>
+      holdStore
+        ? new Promise((resolve) => {
+            releaseWrites.push(() => void baseWrite(...args).then(resolve))
+          })
+        : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    const swaps: GatedConvexClient[] = []
+    gate.swap = (fresh) => swaps.push(fresh)
+    localStorage.setItem(KEY, token('x|s-stall'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    let latestHidden = false
+    let latestSaveStalled = false
+    function Editor({ userId }: { userId: string | null }) {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      latestHidden = handle.hidden
+      latestSaveStalled = Boolean(
+        (handle as { saveStalled?: boolean }).saveStalled
+      )
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: gate },
+          createElement(Editor, { userId: 'x' })
+        )
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    holdStore = true
+    // Emergency storage slot also fails (e.g., quota full / blocked).
+    const origStorageSet = storage.setItem.bind(storage)
+    storage.setItem = () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    }
+    liveSession!.change({ title: 'Draft', doc: doc('Unsaved words.') })
+
+    localStorage.removeItem(KEY)
+    expect(move.reconcile(gate)).toBe(true)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: swaps[0]! },
+          createElement(Editor, { userId: null })
+        )
+      )
+    })
+    expect(latestHolding).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // Advance past quiet window + bounded flush wait: hold MUST end so the
+    // writer sees SignedOutNotice (not-saved), and NO silent reload fires over
+    // unsaved words.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(latestHolding).toBe(false)
+    expect(latestHidden).toBe(true)
+    expect(liveSession!.status.kind === 'not-saved' || latestSaveStalled).toBe(
+      true
+    )
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // Once IndexedDB and storage unstick, the draft finishes saving and
+    // saveStalled clears.
+    storage.setItem = origStorageSet
+    holdStore = false
+    for (const release of releaseWrites) release()
+    await liveSession!.flushDevice()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(liveSession!.needsLeaveGuard).toBe(false)
+    expect(latestSaveStalled).toBe(false)
+  })
+
+  it('reloads /signin on client-side navigation out of a hold when another account signed in meanwhile', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    gate.swap = () => {}
+    localStorage.setItem(KEY, token('x|s-nav'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    function Editor() {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId: 'x' }
+      )
+      liveSession = handle.session
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(ConvexProvider, { client: gate }, createElement(Editor))
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    holdStore = true
+    liveSession!.change({ title: 'Draft', doc: doc('Typing...') })
+
+    localStorage.removeItem(KEY)
+    expect(move.reconcile(gate)).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // Another account signs in while the hold is active, then the writer
+    // navigates client-side to /signin: SignInPage will not reload because
+    // storage is non-empty, so the deferred reload must run here.
+    localStorage.setItem(KEY, token('y|s-new'))
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite%2F1')
+    await act(async () => {
+      root!.unmount()
+    })
+    root = null
+    await vi.advanceTimersByTimeAsync(100)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
 })

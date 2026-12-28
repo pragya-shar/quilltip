@@ -462,7 +462,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             notSaved={
               status.kind === 'not-saved'
                 ? notSavedText(status.sameDraft)
-                : undefined
+                : draft.saveStalled
+                  ? notSavedText()
+                  : undefined
             }
           />
         </div>

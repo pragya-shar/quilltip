@@ -112,7 +112,12 @@ const onSignInPage = () => isSignInPath(window.location.pathname)
  * closed. `move` names the accounts, for the once-only reload; `load`
  * false asks for none (the caller loads the page itself).
  */
-function retire(gate: Gate, move: string, load = true): Promise<null> {
+function retire(
+  gate: Gate,
+  move: string,
+  load = true,
+  anotherAccount = false
+): Promise<null> {
   let closed!: (none: null) => void
   gate.retiring = new Promise<null>((done) => (closed = done))
   gate.retired = true
@@ -145,8 +150,10 @@ function retire(gate: Gate, move: string, load = true): Promise<null> {
   const wantsLoad = load && typeof window !== 'undefined' && !skipLoad
   // Ask any active draft editor before swapping clients so it can keep the
   // writing surface mounted only while typing finishes (never delaying
-  // closing the old connection or stopping sync).
-  const deferred = wantsLoad && deferReload(() => reloadOnce(move))
+  // closing the old connection, stopping sync, or switching to another
+  // account that is already signed in on this browser).
+  const deferred =
+    wantsLoad && !anotherAccount && deferReload(() => reloadOnce(move))
   flushSync(() => gate.swap?.(fresh))
   void gate.close()
   closed(null)
@@ -253,7 +260,7 @@ export function reconcile(gate: Gate): boolean {
   const stored = storedToken(gate)
   const account = stored === undefined ? undefined : tokenAccount(stored)
   if (account !== gate.bound) {
-    void retire(gate, `${gate.bound}>${account}`)
+    void retire(gate, `${gate.bound}>${account}`, true, Boolean(account))
     return true
   }
   if (tokenSubject(stored) !== tokenSubject(gate.handed) && gate.config)
