@@ -3,7 +3,8 @@
 import type { ComponentType } from 'react'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { servicesInstalled } from '../services'
-import FirstTipBody, { type FirstTipProps } from './FirstTip'
+import type { FirstTipProps } from './FirstTip'
+import FirstTipBody from './FirstTipBody'
 
 let LiveBridge: ComponentType | null = null
 

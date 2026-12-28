@@ -1,7 +1,7 @@
 'use client'
 
 import '../newcomer.css'
-import { use, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo } from 'react'
 import { parseIntent } from '@/lib/auth/intent'
 import { registerAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from '@/components/signin/afterSignInSheet'
@@ -16,11 +16,10 @@ import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
 import { SAVED_TIP_DAYS, savedWords } from '@/shell/savedTipWords'
 import type { TipIntent, View } from '../flow'
-import type { Offer } from '../services'
-import { pageFlow } from '../pageFlow'
+import type { NewcomerServices, Offer } from '../services'
+import type { pageFlow } from '../pageFlow'
 import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
-import { newcomerServices } from '../services'
 import { AccountWait } from './AccountWait'
 import { words, type Refusal } from '../words'
 
@@ -61,33 +60,22 @@ type HereRefusal = (typeof HERE_REFUSALS)[number]
 const hereRefusal = (value: unknown): HereRefusal | null =>
   HERE_REFUSALS.find((r) => r === value) ?? null
 
-let services: ReturnType<typeof newcomerServices> | null = null
-/** Loaded once per page; the sheet suspends on it the first time. A load
- * that failed is not kept: the next open asks again. */
-const servicesOnce = () =>
-  (services ??= newcomerServices().catch((error: unknown) => {
-    services = null
-    throw error
-  }))
-
-const IDLE_VIEW: View = { name: 'preparing' }
-
 /** The amount as the button states it ("$1"). */
 const short = (amount: { display: string; short?: string }) =>
   amount.short ?? amount.display
 
-/**
- * A newcomer's first tip (declared in shell/sheets/newcomer.ts; the tip
- * bar opens it with `openFirstTip(intent)`). One decision with the line as
- * the hero: "Create a passkey and tip $1". The tap goes straight to the
- * system's passkey sheet; after it this sheet closes and the bar carries
- * the wait and the result. It comes back only when something stopped the
- * tip, and then says that nothing was sent.
- */
-export default function FirstTipBody({
+/** What the first tip's sheet (./FirstTipBody) shows for `view`. */
+export function FirstTip({
   props,
   close,
-}: SheetBodyProps<FirstTipProps>) {
+  live,
+  flow,
+  view,
+}: SheetBodyProps<FirstTipProps> & {
+  live: NewcomerServices
+  flow: ReturnType<typeof pageFlow>
+  view: View
+}) {
   const pressed = useMemo(() => {
     try {
       const parsed = parseIntent(props?.intent)
@@ -104,9 +92,6 @@ export default function FirstTipBody({
     LINE_ANCHOR.test(props.anchor)
       ? props.anchor
       : null
-  const live = use(servicesOnce())
-  const flow = pageFlow(live)
-  const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
 
   const refusedHere = hereRefusal(props?.refused)
   const pressedBy =

@@ -218,6 +218,24 @@ const waitWordsSeen = (page: Page) =>
 const forwardOnly = (seen: number[]) =>
   expect(seen).toEqual([...new Set(seen)].sort((a, b) => a - b))
 
+/** What the sheet shows, frame by frame, from now until it is gone. */
+const sheetUntilGone = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<string[]>((resolve) => {
+        const seen: string[] = []
+        const tick = () => {
+          const words = document
+            .querySelector<HTMLElement>('.qt-newcomer')
+            ?.innerText.replace(/\s+/g, ' ')
+          if (words === undefined) return resolve(seen)
+          if (seen.at(-1) !== words) seen.push(words)
+          requestAnimationFrame(tick)
+        }
+        tick()
+      })
+  )
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(webAuthnAsFunction)
 })
@@ -655,6 +673,34 @@ test.describe('when it stops', () => {
     await expect(caption(page)).toHaveText('132 tips')
     // Sent once more, with no prompt.
     await sheet(page).getByRole('button', { name: 'Try again' }).tap()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  test('the sheet closes on the words it had, and never offers a passkey to a reader who has one', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?account=fail-once&openMs=300')
+    await pressTip(page)
+    await expect(
+      sheet(page).getByRole('button', { name: 'Create a passkey and tip $1' })
+    ).not.toHaveAttribute('aria-busy', 'true')
+    const first = sheetUntilGone(page)
+    await createPasskey(page)
+    // The passkey is made: "Waiting for your passkey" is the last it says.
+    const made = await first
+    expect(made.at(0)).toContain('Create a passkey and tip')
+    expect(made.at(-1)).toContain('Waiting for your passkey')
+
+    const again = sheet(page).getByRole('button', { name: /^Try again/ })
+    await expect(again).toBeVisible()
+    await page.waitForTimeout(400)
+    const second = sheetUntilGone(page)
+    await again.tap()
+    expect((await second).join(' | ')).not.toContain('Create a passkey')
     await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
     expect(await prompts(page)).toEqual(['create'])
   })

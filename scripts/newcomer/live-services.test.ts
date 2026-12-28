@@ -2810,7 +2810,7 @@ describe('what the first tip loads', () => {
     const files = [
       'components/newcomer/live/services.ts',
       'components/newcomer/flow.ts',
-      'components/newcomer/sheets/FirstTip.tsx',
+      'components/newcomer/sheets/FirstTipBody.tsx',
       'components/read/FirstTipHandoff.tsx',
       'shell/firstTipBar.ts',
     ].flatMap((f) => [...reach(path.resolve(f))])

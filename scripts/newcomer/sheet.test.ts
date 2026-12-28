@@ -92,10 +92,10 @@ const services: NewcomerServices = {
 }
 const defaults = { ...answer }
 
-let FirstTip: (typeof import('@/components/newcomer/sheets/FirstTip'))['default']
+let FirstTip: (typeof import('@/components/newcomer/sheets/FirstTipBody'))['default']
 beforeAll(async () => {
   installNewcomerServices(services)
-  FirstTip = (await import('@/components/newcomer/sheets/FirstTip')).default
+  FirstTip = (await import('@/components/newcomer/sheets/FirstTipBody')).default
 })
 
 let root: Root | null = null
@@ -568,6 +568,44 @@ describe('true words on every view', () => {
       expect(ask).toHaveBeenCalledTimes(scheduled ? 2 : 1)
       expect(notice(el)).toBe(words.refused['account-failed'])
       expect(buttons(el)).toEqual(['Keep reading'])
+    }
+  )
+
+  it.each([
+    'the passkey is made',
+    'Try again for the money',
+    'Try again for the account',
+  ])(
+    'the tip goes on (%s) and the sheet closes: it keeps its last words, and offers no passkey again',
+    async (how) => {
+      const made = how === 'the passkey is made'
+      answer.grantGift = async () => ({
+        ok: false,
+        reason: how.endsWith('money') ? 'retry-later' : 'account-failed',
+      })
+      answer.retryAccount = async () => true
+      let make!: () => void
+      createPasskey.mockImplementationOnce(
+        () => new Promise((done) => (make = () => done({ passkey: 'pk' })))
+      )
+      const el = await show(100)
+      const flow = pageFlow(services)
+      await act(async () => flow.create())
+      await settle()
+      if (!made) {
+        await act(async () => make())
+        await settle()
+        expect(buttons(el)[0]).toMatch(/^Try again/)
+      }
+      const before = text(el)
+      expect(before).not.toContain('Create a passkey')
+      // The bar waits for the money for as long as the sheet is in sight.
+      answer.grantGift = () => new Promise(() => {})
+      await act(async () => (made ? make() : flow.retry()))
+      await settle()
+      expect(flow.get()).toEqual({ name: 'away' })
+      expect(sheetStack.isOpen(FIRST_TIP_SHEET)).toBe(false)
+      expect(text(el)).toBe(before)
     }
   )
 
