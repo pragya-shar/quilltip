@@ -15,8 +15,10 @@ import { createSign } from 'crypto'
 import {
   expect,
   type BrowserContext,
+  type ConsoleMessage,
   type Locator,
   type Page,
+  type WebSocketRoute,
 } from '@playwright/test'
 import { test } from './auth/test'
 import {
@@ -1341,15 +1343,20 @@ test.describe('a returning reader with an expired token', () => {
     const sentAfterOnline: string[] = []
     const errorsAfterOnline: string[] = []
     let socketCount = 0
+    let cutUpToSocket = 0
     let blockRefresh = false
     let blackholeWs = false
     let afterOnline = false
 
     await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
-      socketCount += 1
+      const id = ++socketCount
       const server = ws.connectToServer()
+      // A socket active when the blackout begins stays permanently silent
+      // (half-open), including its server-side close, so heardSocket's 20 s
+      // silent-socket guard is what forces the fresh WebSocket after online.
+      const isCut = () => blackholeWs || id <= cutUpToSocket
       ws.onMessage((message) => {
-        if (blackholeWs) return
+        if (isCut()) return
         if (typeof message === 'string' && message.includes('"Authenticate"')) {
           const parsed = JSON.parse(message) as {
             type?: string
@@ -1366,7 +1373,7 @@ test.describe('a returning reader with an expired token', () => {
         server.send(message)
       })
       server.onMessage((message) => {
-        if (blackholeWs) return
+        if (isCut()) return
         if (
           afterOnline &&
           typeof message === 'string' &&
@@ -1380,6 +1387,10 @@ test.describe('a returning reader with an expired token', () => {
             errorsAfterOnline.push(parsed.error ?? '')
         }
         ws.send(message)
+      })
+      server.onClose((code, reason) => {
+        if (isCut()) return
+        void ws.close({ code, reason })
       })
     })
 
@@ -1415,9 +1426,11 @@ test.describe('a returning reader with an expired token', () => {
       })
       .toBe(true)
 
-    // Cut WebSocket frames for > 20 s (while refreshes stay blocked) so
-    // shortToken expires AND heardSocket's 20 s silent-socket guard triggers.
+    // Cut WebSocket frames and server closes for > 20 s (while refreshes stay
+    // blocked) so shortToken expires AND heardSocket's 20 s silent-socket guard
+    // triggers on a genuinely silent connection.
     blackholeWs = true
+    cutUpToSocket = socketCount
     const offlineAt = Date.now()
     await expect(PROTECTED[0]!.signedIn(page)).toBeHidden({ timeout: 25_000 })
     const remainingSilenceMs = 21_500 - (Date.now() - offlineAt)
@@ -1431,6 +1444,10 @@ test.describe('a returning reader with an expired token', () => {
     await expect(PROTECTED[0]!.signedIn(page)).toBeHidden()
 
     const socketsBeforeOnline = socketCount
+    expect(
+      socketsBeforeOnline,
+      'silent socket stayed open throughout the > 20 s blackout'
+    ).toBe(cutUpToSocket)
     afterOnline = true
     blockRefresh = false
     blackholeWs = false
@@ -1458,6 +1475,267 @@ test.describe('a returning reader with an expired token', () => {
     expect(finalToken).not.toBeNull()
     expect(finalToken === shortToken).toBe(false)
     expect(claimsOf(finalToken!).exp).toBeGreaterThan(Date.now() / 1000 + 60)
+  })
+
+  test('an open tab whose socket closes while offline with an expired token recovers when online', async ({
+    context,
+  }) => {
+    // When the WebSocket is already closed (`disconnected`) before `online`,
+    // Convex's own `online` listener reconnects immediately and replays its
+    // cached expired token in one `Authenticate` before the tab's HTTP token
+    // refresh returns. The backend refuses that single stale `Authenticate`
+    // with `AuthError`, and the client immediately re-authenticates with the
+    // refreshed token without losing the session or reloading the page.
+    //
+    // Holding the post-online refresh until that stale `Authenticate` is
+    // refused makes the ordering deterministic rather than timing-dependent,
+    // while still asserting that at most one refusal happens, that it carried
+    // only the old expired token, and that zero refusals happen after the
+    // fresh token is sent.
+    test.setTimeout(90_000)
+    await countLoads(context)
+    await returningReader(context, 3600)
+    const page = await context.newPage()
+
+    type AuthEvent =
+      | { kind: 'auth'; socketId: number; token: string }
+      | { kind: 'error'; socketId: number; error: string }
+
+    const sentAuthTokens: string[] = []
+    const sentAfterOnline: string[] = []
+    const afterOnlineEvents: AuthEvent[] = []
+    let socketCount = 0
+    let cutUpToSocket = 0
+    let offlineWs = false
+    let blockRefresh = false
+    let holdPostOnlineRefresh = false
+    let afterOnline = false
+    const firstConnection: {
+      ws?: WebSocketRoute
+      server?: ReturnType<WebSocketRoute['connectToServer']>
+    } = {}
+    const heldRefreshResolvers: (() => void)[] = []
+    const releasePostOnlineRefresh = () => {
+      holdPostOnlineRefresh = false
+      while (heldRefreshResolvers.length > 0) heldRefreshResolvers.shift()!()
+    }
+
+    await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+      const id = ++socketCount
+      // Any reconnect attempt while still offline fails immediately (no server
+      // reachable) so the client stays disconnected until `online`.
+      if (offlineWs) {
+        void ws.close({ code: 1006 })
+        return
+      }
+      const server = ws.connectToServer()
+      if (!firstConnection.ws) {
+        firstConnection.ws = ws
+        firstConnection.server = server
+      }
+      const isCut = () => offlineWs || id <= cutUpToSocket
+      ws.onMessage((message) => {
+        if (isCut()) return
+        if (typeof message === 'string' && message.includes('"Authenticate"')) {
+          const parsed = JSON.parse(message) as {
+            type?: string
+            value?: string
+          }
+          if (
+            parsed.type === 'Authenticate' &&
+            typeof parsed.value === 'string'
+          ) {
+            sentAuthTokens.push(parsed.value)
+            if (afterOnline) {
+              sentAfterOnline.push(parsed.value)
+              afterOnlineEvents.push({
+                kind: 'auth',
+                socketId: id,
+                token: parsed.value,
+              })
+            }
+          }
+        }
+        server.send(message)
+      })
+      server.onMessage((message) => {
+        if (isCut()) return
+        let releaseAfterForward = false
+        if (
+          afterOnline &&
+          typeof message === 'string' &&
+          message.includes('"AuthError"')
+        ) {
+          const parsed = JSON.parse(message) as {
+            type?: string
+            error?: string
+          }
+          if (parsed.type === 'AuthError') {
+            afterOnlineEvents.push({
+              kind: 'error',
+              socketId: id,
+              error: parsed.error ?? '',
+            })
+            releaseAfterForward = holdPostOnlineRefresh
+          }
+        }
+        ws.send(message)
+        if (releaseAfterForward) releasePostOnlineRefresh()
+      })
+      server.onClose((code, reason) => {
+        // Hold server-initiated closes while offline so the test drops the
+        // socket deterministically after shortToken expires.
+        if (isCut()) return
+        void ws.close({ code, reason })
+      })
+    })
+
+    let shortToken = ''
+    await page.route('**/api/action', async (route) => {
+      const request = route.request()
+      if (!isRefresh(request.url(), request.postData())) return route.continue()
+      if (blockRefresh) return route.abort('failed')
+      if (!shortToken) {
+        const response = await route.fetch()
+        const json = (await response.json()) as {
+          status?: string
+          value?: { tokens?: { token?: string; refreshToken?: string } }
+        }
+        const realToken = json.value?.tokens?.token
+        if (typeof realToken === 'string') {
+          shortToken = resigned(realToken, 5, 0)
+          json.value!.tokens!.token = shortToken
+          // Block any immediate proactive refresh before shortToken expires.
+          blockRefresh = true
+          return route.fulfill({ response, json })
+        }
+        return route.fulfill({ response })
+      }
+      if (holdPostOnlineRefresh) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            releasePostOnlineRefresh()
+            resolve()
+          }, 3_000)
+          heldRefreshResolvers.push(() => {
+            clearTimeout(timer)
+            resolve()
+          })
+        })
+      }
+      return route.continue()
+    })
+
+    try {
+      await page.goto('/dashboard/stats')
+      await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({
+        timeout: 15_000,
+      })
+      await expect
+        .poll(() => shortToken !== '' && sentAuthTokens.includes(shortToken), {
+          timeout: 15_000,
+        })
+        .toBe(true)
+
+      // Go offline while shortToken expires and sessionClock masks private
+      // views, then close the socket so Convex enters `disconnected` with a
+      // scheduled reconnect before `online` fires.
+      offlineWs = true
+      cutUpToSocket = socketCount
+      await expect(PROTECTED[0]!.signedIn(page)).toBeHidden({ timeout: 25_000 })
+
+      let reconnectLogged = false
+      const onConsole = (msg: ConsoleMessage) => {
+        if (msg.text().includes('Attempting reconnect in'))
+          reconnectLogged = true
+      }
+      page.on('console', onConsole)
+      try {
+        await firstConnection.ws!.close({ code: 1005 })
+        void firstConnection.server?.close()
+        await expect.poll(() => reconnectLogged, { timeout: 10_000 }).toBe(true)
+      } finally {
+        page.off('console', onConsole)
+      }
+
+      expect(
+        await page.evaluate(() =>
+          localStorage.getItem('quilltip:shell:signed-in')
+        )
+      ).toBe('1')
+      await expect(PROTECTED[0]!.signedIn(page)).toBeHidden()
+
+      const socketsBeforeOnline = socketCount
+      afterOnline = true
+      offlineWs = false
+      blockRefresh = false
+      holdPostOnlineRefresh = true
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({
+        timeout: 20_000,
+      })
+      expect(await loadsOf(page)).toBe(1)
+      expect(
+        await page.evaluate(() =>
+          localStorage.getItem('quilltip:shell:signed-in')
+        )
+      ).toBe('1')
+      expect(
+        socketCount,
+        'closed offline socket opened a fresh WebSocket on online'
+      ).toBeGreaterThan(socketsBeforeOnline)
+
+      const isFreshToken = (token: string) =>
+        token !== shortToken && claimsOf(token).exp > Date.now() / 1000 + 60
+      const firstFreshIndex = afterOnlineEvents.findIndex(
+        (event) => event.kind === 'auth' && isFreshToken(event.token)
+      )
+      expect(
+        firstFreshIndex,
+        'freshly refreshed token reached the server'
+      ).toBeGreaterThanOrEqual(0)
+
+      const errorIndices = afterOnlineEvents
+        .map((event, index) => (event.kind === 'error' ? index : -1))
+        .filter((index) => index >= 0)
+      expect(
+        errorIndices.length,
+        'at most one Authenticate refused after online'
+      ).toBeLessThanOrEqual(1)
+      for (const index of errorIndices) {
+        const err = afterOnlineEvents[index]!
+        const authBeforeError = afterOnlineEvents
+          .slice(0, index)
+          .filter(
+            (event): event is Extract<AuthEvent, { kind: 'auth' }> =>
+              event.kind === 'auth' && event.socketId === err.socketId
+          )
+        // Booleans, so a failure prints no token in the job log.
+        expect(
+          authBeforeError.length === 1 &&
+            authBeforeError[0]!.token === shortToken,
+          'refused Authenticate carried only the old expired token'
+        ).toBe(true)
+      }
+      const errorsAfterFresh = afterOnlineEvents
+        .slice(firstFreshIndex + 1)
+        .filter((event) => event.kind === 'error')
+      expect(
+        errorsAfterFresh,
+        'no AuthError after the fresh token was sent'
+      ).toEqual([])
+
+      const finalToken = await storedToken(page)
+      expect(finalToken).not.toBeNull()
+      expect(finalToken === shortToken).toBe(false)
+      expect(claimsOf(finalToken!).exp).toBeGreaterThan(Date.now() / 1000 + 60)
+      expect(
+        sentAfterOnline.includes(finalToken!),
+        'the stored fresh token is the one that reached the server'
+      ).toBe(true)
+    } finally {
+      releasePostOnlineRefresh()
+    }
   })
 })
 
