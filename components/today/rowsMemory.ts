@@ -195,9 +195,12 @@ export function sessionHeld(root: HTMLElement): boolean {
  * parsed, after the shell's pre-paint script in the head. It does what
  * `reservation` and `reserve` do (with `currentPlace`
  * from resume.ts reduced to "an unfinished, started entry with a
- * title and a path"), in plain ES5, and never throws.
+ * title and a path, not in `notOffered`"), in plain ES5, and never throws.
  */
-export function reserveScript(readingKey: string): string {
+export function reserveScript(
+  readingKey: string,
+  notOffered: readonly string[] = []
+): string {
   const j = JSON.stringify
   return (
     // k(l): whether the article is in the skip list (skipListHere).
@@ -205,7 +208,7 @@ export function reserveScript(readingKey: string): string {
     // o(h): the same test as isSitePath in readingPlace.ts.
     `var o=function(h){if(typeof h!=='string'||h.charAt(0)!=='/'||h.charAt(1)==='/')return false;for(var j=0;j<h.length;j++){var c=h.charCodeAt(j);if(c<32||c===127||c===92)return false}try{return new URL(h,'https://site.invalid').origin==='https://site.invalid'}catch(x){return false}};` +
     `var s=localStorage,r=document.documentElement,h=false,i,n,p=JSON.parse(s.getItem(${j(readingKey)})||'[]');` +
-    `if(p&&p.length)for(i=0,n=0;i<p.length&&n<20;i++){var e=p[i];if(!(e&&typeof e==='object'&&typeof e.articleId==='string'&&e.articleId&&o(e.href)&&typeof e.title==='string'&&typeof e.percent==='number'&&isFinite(e.percent)&&typeof e.updatedAt==='number'&&isFinite(e.updatedAt)))continue;n++;if(e.finished!==true&&e.percent>0&&e.title.replace(/\\s/g,'')){h=true;break}}` +
+    `if(p&&p.length)for(i=0,n=0;i<p.length&&n<20;i++){var e=p[i];if(!(e&&typeof e==='object'&&typeof e.articleId==='string'&&e.articleId&&o(e.href)&&typeof e.title==='string'&&typeof e.percent==='number'&&isFinite(e.percent)&&typeof e.updatedAt==='number'&&isFinite(e.updatedAt)))continue;n++;if(e.finished!==true&&e.percent>0&&e.title.replace(/\\s/g,'')${notOffered.length > 0 ? `&&${j(notOffered)}.indexOf(e.articleId)<0` : ''}){h=true;break}}` +
     `if(h)r.setAttribute(${j(RESERVE_ATTR.place)},'');` +
     `var m=JSON.parse(s.getItem(${j(ROWS_MEMORY_KEY)})||'null')||{},l=m.latest;` +
     `if(r.getAttribute(${j(SESSION_ATTR)})==='held'&&(m.tips===true||m.thanks===true||(m.thanks&&typeof m.thanks.at==='number')||m.draft===true||(typeof m.followed==='number'&&Date.now()-m.followed<${FOLLOWED_MS})||(typeof l==='string'&&l&&!k(l))))r.setAttribute(${j(RESERVE_ATTR.own)},'')}catch(e){}`

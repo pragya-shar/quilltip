@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -18,10 +18,14 @@ import { publishDraft } from './publishDraft'
 
 // No network: the Turbo upload is replaced by a recorder.
 const uploads = vi.hoisted(() => [] as ArticleUpload[])
+/** What the service does with the next attempts; after them each one lands. */
+const answers = vi.hoisted(() => [] as (() => Promise<'lands' | 'fails'>)[])
 vi.mock('../../lib/arweave/client', () => ({
   parseWalletKey: () => ({}),
   uploadArticle: async (upload: ArticleUpload) => {
     uploads.push(upload)
+    if ((await answers.shift()?.()) === 'fails')
+      return { success: false, error: 'Service busy' }
     return {
       success: true,
       txId: 'bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U',
@@ -97,6 +101,7 @@ const expectedHash = (
 // decides when the scheduled upload runs and it never runs twice at once.
 beforeEach(() => {
   uploads.length = 0
+  answers.length = 0
   vi.useFakeTimers()
 })
 afterEach(() => {
@@ -177,6 +182,108 @@ test('the Arweave body is the canonical bytes and hashes to contentHash', async 
     arweaveTxId: 'bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U',
     contentHash: hash,
     contentVersion: 1,
+  })
+})
+
+test('a credit written after publishing stops the scheduled upload', async () => {
+  vi.stubEnv('ARWEAVE_ENABLED', 'true')
+  vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')
+  const { t, author, id } = await setup()
+  await publishDraft(author, id, { permanentCopy: true })
+  await t.run((ctx) =>
+    ctx.db.insert('articleCredits', { kind: 'sample', articleId: id })
+  )
+  vi.runOnlyPendingTimers()
+  await t.finishInProgressScheduledFunctions()
+
+  expect(uploads).toHaveLength(0)
+  const row = await t.run((ctx) => ctx.db.get(id))
+  expect(row?.published).toBe(true)
+  expect(row?.arweaveStatus).toBe('failed')
+  expect(row?.arweaveTxId).toBeUndefined()
+})
+
+describe('a credit written while the copy is on its way', () => {
+  /** Published with a copy asked for; its first attempt has begun. */
+  const sending = async (first: () => Promise<'lands' | 'fails'>) => {
+    vi.stubEnv('ARWEAVE_ENABLED', 'true')
+    vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')
+    answers.push(first)
+    const { t, author, id } = await setup()
+    await publishDraft(author, id, { permanentCopy: true })
+    vi.runOnlyPendingTimers()
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+    const row = () => t.run((ctx) => ctx.db.get(id))
+    return {
+      t,
+      row,
+      credit: () =>
+        t.run((ctx) =>
+          ctx.db.insert('articleCredits', { kind: 'sample', articleId: id })
+        ),
+      /** Lets the pauses between attempts pass until the upload has ended. */
+      ended: () =>
+        vi.waitFor(
+          async () => expect((await row())?.arweaveStatus).not.toBe('pending'),
+          { interval: 500, timeout: 20_000 }
+        ),
+      checksToCome: () =>
+        t.run(async (ctx) =>
+          (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+            ({ name }) => name.includes('verifyArweaveUpload')
+          )
+        ),
+    }
+  }
+
+  test('between two attempts: there is no second one', async () => {
+    const { row, credit, ended } = await sending(async () => 'fails')
+    await credit()
+    await ended()
+
+    expect(uploads).toHaveLength(1)
+    expect(await row()).toMatchObject({
+      published: true,
+      arweaveStatus: 'failed',
+    })
+    expect((await row())?.arweaveTxId).toBeUndefined()
+  })
+
+  test('no credit: the second attempt is made, and lands', async () => {
+    const { row, ended, checksToCome } = await sending(async () => 'fails')
+    await ended()
+
+    expect(uploads).toHaveLength(2)
+    expect((await row())?.arweaveStatus).toBe('uploaded')
+    expect(await checksToCome()).toHaveLength(1)
+  })
+
+  test('during an attempt that lands: its id is kept, and no reader sees it', async () => {
+    let land = () => {}
+    const landed = new Promise<void>((resolve) => (land = resolve))
+    const { t, row, credit, ended, checksToCome } = await sending(async () => {
+      await landed
+      return 'lands'
+    })
+    await credit()
+    land()
+    await ended()
+
+    expect(uploads).toHaveLength(1)
+    const stored = await row()
+    expect(stored).toMatchObject({
+      arweaveStatus: 'uploaded',
+      arweaveTxId: 'bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U',
+    })
+    // A checked copy is public, so this one is never marked as checked.
+    expect(await checksToCome()).toEqual([])
+    const read = await t.query(api.articles.getArticleBySlug, {
+      username: 'anchor-writer',
+      slug: stored!.slug,
+    })
+    expect(read).toMatchObject({ credit: { kind: 'sample' } })
+    expect(read?.arweaveTxId).toBeUndefined()
+    expect(read?.arweaveUrl).toBeUndefined()
   })
 })
 

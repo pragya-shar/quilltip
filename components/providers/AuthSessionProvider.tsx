@@ -23,7 +23,7 @@ import { sessions, subscribe, TokenConfirmed } from '@/lib/auth/tokenConfirmed'
 import { tokenSubject } from '@/lib/auth/tokenSubject'
 import { VisiblePair, PrivateView } from '@/lib/auth/privateView'
 import { heardSocket } from './heardSocket'
-import { hasAuthToken } from '@/shell/prePaint'
+import { hasAuthToken, readableStorage } from '@/shell/prePaint'
 
 /** A read that no server has: taken back before one could hear it. Its bare
  * name, which Convex's client takes as well: `makeFunctionReference` brings
@@ -35,11 +35,8 @@ export type AuthConfig = Parameters<ConvexReactClient['setAuth']>
 /** Whether the page starts with no session stored in this browser. False
  * on the server and in a browser that refuses storage. */
 function startsSignedOut(): boolean {
-  try {
-    return !hasAuthToken(window.localStorage)
-  } catch {
-    return false
-  }
+  const s = typeof window === 'undefined' ? null : readableStorage()
+  return s !== null && !hasAuthToken(s)
 }
 
 /**

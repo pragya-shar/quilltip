@@ -185,6 +185,17 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
       /\[project\]\/convex\/_generated\/api\.js\b|node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?convex\/dist\/esm\/server\/(?:index|schema)\.js\b/,
     // No route is excepted.
   },
+  {
+    // Convex's published ESM folder has a package.json of its own that does
+    // not say the files have no side effects, as the package's main one does.
+    // The bundler reads the nearest one, so it kept the validators for pages
+    // that never use them. The patch adds that one word.
+    label:
+      "Convex's validators, about 2 KB on every page (patches/convex@<version>.patch leaves them out: after an upgrade of convex, make the patch again for the new version)",
+    pattern:
+      /node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?convex\/dist\/esm\/values\/validators?\.js\b/,
+    // No route is excepted.
+  },
 ]
 
 /** Text that marks IndexedDB use in built code; a global name survives minification. */

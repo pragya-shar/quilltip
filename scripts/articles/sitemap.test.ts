@@ -3,6 +3,7 @@ import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
+import { tablesRead } from '../chain/fixtures/tablesRead'
 import {
   STATIC_SITEMAP_PATHS,
   buildSitemap,
@@ -44,12 +45,33 @@ test('sitemap data lists published articles only, under current usernames', asyn
   })
 
   const result = await t.query(api.articles.listSitemapEntries, {
-    paginationOpts: { numItems: 50, cursor: null },
+    paginationOpts: { numItems: 100, cursor: null },
   })
   expect(result.page).toEqual([
     { username: 'new-handle', slug: 'out-in-the-world', lastModified: 20 },
   ])
   expect(result.isDone).toBe(true)
+})
+
+test('sitemap data takes one question for each page, and refuses any other before it reads', async () => {
+  const t = convexTest(schema, modules)
+  const ask = (paginationOpts: object) =>
+    t.query(api.articles.listSitemapEntries, {
+      paginationOpts: paginationOpts as { numItems: 100; cursor: null },
+    })
+  const page = { numItems: 100, cursor: null }
+  for (const other of [
+    { ...page, numItems: 99 },
+    { ...page, numItems: 1 },
+    { ...page, numItems: 101 },
+    { ...page, id: 1 },
+    { ...page, endCursor: 'later' },
+    { ...page, maximumRowsRead: 5 },
+  ])
+    expect(
+      await tablesRead(() => expect(ask(other)).rejects.toThrow(/validator/i))
+    ).toEqual([])
+  expect(await tablesRead(() => ask(page))).toEqual(['articles'])
 })
 
 test('sitemap falls back to static public pages without data', () => {

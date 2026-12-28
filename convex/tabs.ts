@@ -30,10 +30,10 @@ import {
 import { readChainEnv } from './lib/chain/env'
 import { requestSettlement } from './lib/chain/settleSchedule'
 import { isHexOfLength } from './lib/chain/ids'
+import { markedLedger } from './lib/chain/ledgerMark'
 import {
   MAX_KEY_LIFETIME_LEDGERS,
   currentLedgerEstimate,
-  indexedLedger,
   TAB_UNACCEPTED_LOOKBACK_MS,
   TAB_UNACCEPTED_MAX_PAGES,
   TAB_UNACCEPTED_PAGE,
@@ -715,7 +715,10 @@ export const getMyTab = query({
     const owned = await myTabAccount(ctx)
     if (!owned) return null
     const { me, account } = owned
-    const ledger = await indexedLedger(ctx, me.chain)
+    // Only which older keys and pairs are listed hangs on it: with a ledger
+    // some minutes old, a key that just ended is listed a little longer. The
+    // event job's own row would have an open page asked again each minute.
+    const ledger = (await markedLedger(ctx, me.chain))?.sequence ?? null
     const minKeyId = await backupMinKeyId(ctx, me.userId)
     const keys = await listedKeys(ctx, account._id, ledger)
     const pairs = await listedPairs(ctx, account._id, keys, ledger)

@@ -258,27 +258,31 @@ export const RENEW_WITHIN_LEDGERS = DAY_LEDGERS
 const HOUR_MS = 60 * 60_000
 const DAY_MS = 24 * HOUR_MS
 
+/** The ledger now for a grant, from the event job's own row; null while that
+ * job is stopped or its clock is unknown. */
+const ledgerForGrant = (
+  ctx: QueryCtx,
+  account: Doc<'tabAccounts'>,
+  now: number
+): Promise<number | null> =>
+  // Practice money is testnet only (`practiceConfig`).
+  currentLedgerEstimate(
+    ctx,
+    { network: 'TESTNET', chainEpoch: account.chainEpoch },
+    now
+  ).catch(() => null)
+
 /**
  * The newest live granted key of the reader's account, by the index: a gift
  * raises it, so the reader keeps tipping with no new key. Null when none has
- * `RAISE_MARGIN_LEDGERS` left, or the indexer's clock is unknown.
+ * `RAISE_MARGIN_LEDGERS` left at `ledger`, or the ledger is unknown (null).
  */
 async function liveGrantedKey(
   ctx: QueryCtx,
   account: Doc<'tabAccounts'>,
-  now: number
+  ledger: number | null
 ): Promise<Doc<'tabSessionKeys'> | null> {
-  let ledger: number
-  try {
-    // Practice money is testnet only (`practiceConfig`).
-    ledger = await currentLedgerEstimate(
-      ctx,
-      { network: 'TESTNET', chainEpoch: account.chainEpoch },
-      now
-    )
-  } catch {
-    return null
-  }
+  if (ledger === null) return null
   const minKeyId = await backupMinKeyIdForAccount(ctx, account.readerAddress)
   const keys = ctx.db
     .query('tabSessionKeys')
@@ -339,13 +343,13 @@ type RefillTarget = { key: Doc<'tabSessionKeys'> | null; refillFor: string }
  * newest live granted key, or a new one the press brings (`key: null`).
  * None while a new key is on its way: the Tab caps that key at the gift it
  * finds, so a raise of the older key landing after it would leave money
- * the newer key cannot spend. */
+ * the newer key cannot spend. `ledgerNow` is asked only for a live key. */
 async function refillTarget(
   ctx: QueryCtx,
   account: Doc<'tabAccounts'>,
   history: Awaited<ReturnType<typeof practiceHistory>>,
   cents: number,
-  now: number,
+  ledgerNow: () => Promise<number | null>,
   to: 'live key' | 'new key'
 ): Promise<RefillTarget | null> {
   if (
@@ -360,7 +364,7 @@ async function refillTarget(
   if (to === 'live key') {
     // The Tab refused to raise that key today. A new key starts afresh.
     if (history.keyCapped) return null
-    key = await liveGrantedKey(ctx, account, now)
+    key = await liveGrantedKey(ctx, account, await ledgerNow())
     if (!key) return null
   }
   return {
@@ -620,13 +624,22 @@ export async function refillOffer(
     /** The reader's session and network, for the new key's consent. */
     sessionId: Id<'authSessions'> | null
     passphrase: string
+    /** The ledger now as this answer has it (`markedLedger`), or null. */
+    ledger: number | null
     now: number
   }
 ): Promise<RefillOffer> {
   const { account, cfg, now } = a
   if (a.left >= cfg.giftCents) return {}
   const targetOf = (to: 'live key' | 'new key') =>
-    refillTarget(ctx, account, a.history, cfg.giftCents, now, to)
+    refillTarget(
+      ctx,
+      account,
+      a.history,
+      cfg.giftCents,
+      async () => a.ledger,
+      to
+    )
   const fresh = await targetOf('new key')
   if (!fresh) return {}
   if (!(await lastCheck(ctx)).ready) return {}
@@ -1378,7 +1391,7 @@ export const reserve = internalMutation({
                   account,
                   history,
                   args.cents,
-                  args.now,
+                  () => ledgerForGrant(ctx, account, args.now),
                   args.devicePublicKey === undefined ? 'live key' : 'new key'
                 )
               : null
@@ -1395,7 +1408,11 @@ export const reserve = internalMutation({
           // there is none to raise or the Tab refused a raise today.
           const live =
             account && !history.keyCapped
-              ? await liveGrantedKey(ctx, account, args.now)
+              ? await liveGrantedKey(
+                  ctx,
+                  account,
+                  await ledgerForGrant(ctx, account, args.now)
+                )
               : null
           if (live) raiseKeyId = live.keyId
           else if (args.devicePublicKey) newKey = true

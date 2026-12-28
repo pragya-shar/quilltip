@@ -28,6 +28,7 @@ import {
   fenceForRetry,
   handledAfter,
 } from './tabEventHandlers'
+import { markLedger } from './ledgerMark'
 import { newDebitBudget, type DebitBudget } from './tabLedger'
 import { listedBalanceContract } from './tokens'
 
@@ -620,6 +621,7 @@ export async function saveCursor(
   }
   if (existing) await ctx.db.replace(existing._id, row)
   else await ctx.db.insert('chainCursor', row)
+  await markLedger(ctx, row)
   logPositionAlerts(row)
   return (await ctx.db
     .query('chainCursor')
@@ -667,6 +669,11 @@ export async function stopCursor(
       ...fields,
     })
   }
+  await markLedger(ctx, {
+    ...fields,
+    network: args.network,
+    chainEpoch: existing?.chainEpoch ?? args.chainEpoch,
+  })
   logIndexerAlert(args.status, {
     reason: args.reason,
     latestLedger: args.latestLedger,

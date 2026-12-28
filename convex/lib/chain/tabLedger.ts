@@ -332,19 +332,6 @@ export async function listedPairs(
   )
 }
 
-/** The indexer's latest ledger for this chain, or null (no time read). */
-export async function indexedLedger(
-  ctx: QueryCtx,
-  chain: Pick<ChainEnv, 'network' | 'chainEpoch'>
-): Promise<number | null> {
-  const cursor = await ctx.db
-    .query('chainCursor')
-    .withIndex('by_network', (q) => q.eq('network', chain.network))
-    .first()
-  if (!cursor || cursor.chainEpoch !== chain.chainEpoch) return null
-  return cursor.latestLedger > 0 ? cursor.latestLedger : null
-}
-
 /**
  * A request priced in dollars (adding money, a device approval's cap) is
  * prepared only while the cached price is younger than a tip's, by this

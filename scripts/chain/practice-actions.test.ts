@@ -3764,6 +3764,47 @@ describe('practice money again with a live granted key', () => {
     expect(scValToNative(sent.args[3] as xdr.ScVal)).toEqual(['Raise', 1])
   })
 
+  it('an offer from an old ledger mark is refused once; the next one gives one gift', async () => {
+    const s = await setup()
+    await liveKey(s, true)
+    await left(s, 100)
+    // The mark says the key has a month left; the event job's row says it has
+    // ended. A page never sees the two this far apart (`ledger-mark.test.ts`).
+    const { mark, end } = await s.t.run(async (ctx) => {
+      const job = (await ctx.db.query('chainCursor').unique())!
+      const key = (await ctx.db.query('tabSessionKeys').unique())!
+      const mark = await ctx.db.insert('ledgerMarks', {
+        network: 'TESTNET',
+        chainEpoch: job.chainEpoch,
+        latestLedger: job.latestLedger,
+        readAt: job.updatedAt,
+        stopped: false,
+      })
+      await ctx.db.patch(job._id, { latestLedger: key.validUntilLedger })
+      return { mark, end: key.validUntilLedger }
+    })
+    const { practice } = await balance(s)
+    expect(practice.refillKeyId).toBe(0)
+    const sent = node.sent.length
+    for (let i = 0; i < 2; i++)
+      expect((await ask(s, practice.refillFor!)).code).toBe(
+        'PRACTICE_REFILL_CHANGED'
+      )
+    expect(await grants(s.t)).toHaveLength(1)
+    expect(node.sent).toHaveLength(sent)
+    // The mark follows: the page is asked again and offers a new key.
+    await s.t.run((ctx) => ctx.db.patch(mark, { latestLedger: end }))
+    const next = (await balance(s)).practice
+    expect(next.refillKeyId).toBeUndefined()
+    const press = next.refillNew!.refillFor
+    const replies = await Promise.all([askNew(s, press), askNew(s, press)])
+    expect(replies.filter((r) => r.code === 'ALLOWED').length).toBeGreaterThan(
+      0
+    )
+    expect(await grants(s.t)).toHaveLength(2)
+    expect(node.sent).toHaveLength(sent + 1)
+  })
+
   it("a press refused at the key's cap sends nothing, and is not offered again that day", async () => {
     const s = await setup()
     await liveKey(s, true)

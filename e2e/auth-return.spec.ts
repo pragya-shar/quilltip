@@ -1481,7 +1481,11 @@ test('a session ended on another device is signed out on the next load', async (
   await elsewhere.action(api.auth.signOut, {})
   await page.reload()
   await expect(signInButton(page)).toBeVisible({ timeout: PROMPT_MS })
-  expect(await storedToken(page)).toBeNull()
+  // The page may load itself again now that its session is gone: a read that
+  // this load interrupts is made again.
+  await expect
+    .poll(() => storedToken(page).catch(() => 'read interrupted'))
+    .toBeNull()
 })
 
 /** How long the sign-out's own load of /signin is held (#608). */

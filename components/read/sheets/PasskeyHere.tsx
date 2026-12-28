@@ -92,6 +92,8 @@ function noteWords(note: StartNote): string {
       return words.pageRetired
     case 'signed-in':
       return words.signedIn
+    case 'storage':
+      return words.storage
     case 'tap-again':
       return words.tapAgain
     case 'lost':

@@ -297,10 +297,11 @@ export function answerFixtureQuery(
             (args.slug === undefined ||
               publishedBySlug(writerHandle, args.slug) !== null)),
       }
-    case 'articles:getArticleBySlug':
-      return {
-        value: publishedBySlug(args.username, args.slug),
-      }
+    case 'articles:getArticleBySlug': {
+      const row = publishedBySlug(args.username, args.slug)
+      // As the real query: the search text is not sent.
+      return { value: row && { ...row, searchContent: undefined } }
+    }
     // The article view's live check: the id and text version only.
     case 'articles:getArticleVersion': {
       const row = publishedBySlug(args.username, args.slug)

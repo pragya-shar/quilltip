@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { expectWholeLetters } from './helpers/letterTails'
-import { setInAWideFont } from './helpers/wideFont'
+import { pastTheEdge } from './helpers/systemAudit'
+import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // Today (`/`) on its fixture server: the real components, rendered on the
 // server and hydrated, in the real application shell. The session and
@@ -291,6 +292,36 @@ test.describe('first visit, signed out', () => {
     await expect(page).toHaveURL(new RegExp(`${href}$`))
   })
 })
+
+for (const [font, wideFont] of FONTS)
+  test(`in large text and ${font}, Search, the account and every button stay on the page and say all their words`, async ({
+    page,
+  }) => {
+    for (const [query, words] of [
+      ['auth=signed-in&latest=some&draft=some', 'Read more'],
+      ['data=empty', 'Write the first article'],
+    ] as const) {
+      await seed(page, { token: query.startsWith('auth') })
+      await page.goto(`/?${query}`)
+      await hydrated(page)
+      if (wideFont) await setInAWideFont(page)
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%'
+      })
+      const button = page.locator('.qt-button', { hasText: words }).first()
+      await expect(button).toBeVisible()
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        const at = `${query} at ${width}`
+        expect(await pastTheEdge(page), at).toEqual([])
+        expect(
+          await unreadableWords(page.locator('.qt-today__top')),
+          at
+        ).toEqual([])
+        expect(await unreadableWords(button), at).toEqual([])
+      }
+    }
+  })
 
 test('More to read shows each first sentence in two lines at most', async ({
   page,
@@ -1921,6 +1952,82 @@ test('a first visit with a stored place: the row shows at once, nothing moves', 
   await expect(place(page)).toBeVisible()
   expect(await titleTop(page)).toBe(await firstTop(page))
   expect(await shift(page)).toBe(0)
+})
+
+test.describe('a place in an article Today leads nobody to', () => {
+  const OTHER = {
+    ...PLACE,
+    articleId: 'otherfixture0001',
+    href: '/ama/the-last-ferry',
+    title: 'The last ferry',
+    updatedAt: 1,
+  }
+  const placeHeld = (page: Page) =>
+    page.evaluate(() =>
+      document.documentElement.hasAttribute('data-today-place')
+    )
+  /** Notes every article "Your place" names at any moment of the visit. */
+  const watchPlace = (page: Page) =>
+    page.addInitScript(() => {
+      const seen = new Set<string>()
+      Object.assign(window, { __places: seen })
+      new MutationObserver(() => {
+        const row = document.querySelector('[data-slot="place"] a')
+        if (row) seen.add(row.getAttribute('href')!)
+      }).observe(document, { childList: true, subtree: true })
+    })
+  const placesSeen = (page: Page) =>
+    page.evaluate(() => [
+      ...(window as unknown as { __places: Set<string> }).__places,
+    ])
+  const arrivals = ['load', 'client'] as const
+
+  for (const arrive of arrivals)
+    test(`no row, no space for one, and the place is kept (${arrive})`, async ({
+      page,
+    }) => {
+      await page.goto(`/?arrive=${arrive}`)
+      await hydrated(page)
+      const free = await titleTop(page)
+      await seed(page, { places: [PLACE] })
+      await watchPlace(page)
+      if (arrive === 'load') await watchShifts(page)
+      await page.goto(`/?arrive=${arrive}&leave=${PLACE.articleId}`)
+      await hydrated(page)
+      await expect(page.locator('#today-title')).toBeVisible()
+      // Later than the session and the rows' own answers.
+      await page.waitForTimeout(700)
+      expect(await placesSeen(page)).toEqual([])
+      await expect(page.getByText(PLACE.title)).toHaveCount(0)
+      expect(await placeHeld(page)).toBe(false)
+      expect(await titleTop(page)).toBe(free)
+      if (arrive === 'load') await still(page)
+      expect(
+        await page.evaluate(
+          () =>
+            JSON.parse(localStorage.getItem('quilltip:reading-position:v2')!)
+              .length
+        )
+      ).toBe(1)
+      // The same browser, when the article is one like any other.
+      await page.goto(`/?arrive=${arrive}`)
+      await expect(place(page)).toHaveAttribute('href', PLACE.href)
+      expect(await placesSeen(page)).toEqual([PLACE.href])
+    })
+
+  for (const arrive of arrivals)
+    test(`the next article being read takes the row (${arrive})`, async ({
+      page,
+    }) => {
+      await seed(page, { places: [PLACE, OTHER] })
+      await watchPlace(page)
+      if (arrive === 'load') await watchShifts(page)
+      await page.goto(`/?arrive=${arrive}&leave=${PLACE.articleId}`)
+      await expect(place(page)).toHaveAttribute('href', OTHER.href)
+      expect(await placesSeen(page)).toEqual([OTHER.href])
+      expect(await placeHeld(page)).toBe(true)
+      if (arrive === 'load') await still(page)
+    })
 })
 
 test.describe('the way to the volunteer form', () => {
