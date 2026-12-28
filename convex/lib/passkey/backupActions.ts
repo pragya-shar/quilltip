@@ -961,7 +961,21 @@ export async function sendInBackupSponsorLine(input: {
     const retry = await input.canRetry()
     if (!retry.ok) return result
     await waitTurn(input.opId, input.priority)
-    result = await input.resendSameApproval(result.txHash, retry.readingLedger)
+    const next = await input.resendSameApproval(
+      result.txHash,
+      retry.readingLedger
+    )
+    // If a concurrent follow-up already sent or closed the operation, the
+    // resend claim reports `BACKUP_BAD_STATE`; return the prior send result
+    // instead of a spurious claim error.
+    if (
+      !next.ok &&
+      next.stage === 'claim' &&
+      next.code === 'BACKUP_BAD_STATE'
+    ) {
+      return result
+    }
+    result = next
   }
   return result
 }

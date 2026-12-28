@@ -5290,5 +5290,38 @@ describe('backup passkey & recovery safeguards', () => {
     expect(followUpDelayMs(5)).toBe(300_000)
     expect(followUpDelayMs(5, { queuedOrSuperseded: true })).toBe(15_000)
     expect(followUpDelayMs(0, { queuedOrSuperseded: true })).toBe(15_000)
+
+    // 7. If a concurrent follow-up worker already moved or closed the op,
+    //    replaceBackupOpTxHash answers stage: 'claim' / BACKUP_BAD_STATE;
+    //    sendInBackupSponsorLine stops and returns the prior send result.
+    let raceResends = 0
+    const firstNotQueued = {
+      ok: false as const,
+      stage: 'send' as const,
+      code: 'BACKUP_TRY_AGAIN_LATER',
+      txHash: 'h-race',
+      notQueued: true,
+      feeStroops: '0',
+    }
+    const raceRes = await sendInBackupSponsorLine({
+      opId: 'op-race',
+      priority: 'recovery',
+      retryDelaysMs: [0, 0],
+      waitForTurn: async () => {},
+      firstSend: async () => firstNotQueued,
+      canRetry: async () => ({ ok: true, readingLedger: 1_015 }),
+      resendSameApproval: async () => {
+        raceResends += 1
+        return {
+          ok: false,
+          stage: 'claim',
+          code: 'BACKUP_BAD_STATE',
+          txHash: 'h-race',
+          feeStroops: '0',
+        }
+      },
+    })
+    expect(raceRes).toEqual(firstNotQueued)
+    expect(raceResends).toBe(1)
   })
 })
