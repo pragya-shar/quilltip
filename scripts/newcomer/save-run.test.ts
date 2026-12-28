@@ -268,8 +268,9 @@ describe('a press while a first gift costs too much', () => {
       unopened: true,
       amount: { cents: 100 },
     })
-    // From the ask on, the server says whether it is saved.
-    expect(record()).toMatchObject({ saving: true })
+    // From the ask on, the server says whether it is saved, by its request.
+    const [asked] = vi.mocked(s.services.saveFirstTip!).mock.calls[0]!
+    expect(record()).toMatchObject({ saving: asked.tip.requestId })
     // No gift was asked for that may still land.
     expect(record()).not.toHaveProperty('askedAt')
     expect(record()).not.toHaveProperty('saved')
@@ -382,12 +383,13 @@ describe('an answer to the ask to save', () => {
   ])(
     '%s: the page’s note stays, so a reload asks the server',
     async (_name, answer) => {
-      await saving(answer)
+      const s = await saving(answer)
       expect(record()).toMatchObject({
         user: 'reader-1',
         credentialId: 'cred-1',
         unopened: true,
-        saving: true,
+        // Under the request the server was asked with.
+        saving: s.asks[0]!.tip.requestId,
       })
       expect(firstTip.get()).toMatchObject({
         phase: 'refused',

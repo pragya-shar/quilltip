@@ -334,6 +334,8 @@ import {
   saveFirstTip,
   type SavedTipDeps,
 } from '../../components/newcomer/live/savedTip'
+import { addMoneyWay, dockAddMoney } from '../../lib/pocket/addMoneyWay'
+import { balanceViewOf } from '../../lib/payments/views'
 import { freshDb } from '../tab/helpers'
 import {
   ACCEPTOR_PUBLIC,
@@ -2560,22 +2562,66 @@ describe('a first tip that can start, and is only saved for now', () => {
     expect(await word(w, other)).toBeUndefined()
   })
 
-  it('an account that waits with its saved tip is not said to have failed', async () => {
+  it('an account that waits with its saved tip is said as not open yet, never as failed, in every browser of the reader', async () => {
     const { w, r } = await highWorld()
-    const opening = async () =>
-      (await as(w, r).query(api.balance.session))?.practice.opening
+    const opening = async (session = r.sessionId) =>
+      (await as(w, r, session).query(api.balance.session))?.practice.opening
     expect(await opening()).toBe('ended')
     const s = await saved(w, r)
-    expect(await opening()).toBeUndefined()
+    const other = await otherSession(w, r)
+    const everywhere = async () => [await opening(), await opening(other)]
+    expect(await everywhere()).toEqual(['soon', 'soon'])
     // Saving is turned off: no tip carries the account any more.
     vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
-    expect(await opening()).toBe('ended')
+    expect(await everywhere()).toEqual(['ended', 'ended'])
     vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
-    await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
-    expect(await opening()).toBeUndefined()
+    expect(await everywhere()).toEqual(['soon', 'soon'])
     // Its tip ended unsent: the account is said as it stands again.
     await drop(w, r, s)
-    expect(await opening()).toBe('soon')
+    expect(await everywhere()).toEqual(['ended', 'ended'])
+    await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
+    expect(await everywhere()).toEqual(['soon', 'soon'])
+  })
+
+  it('no wallet’s money is offered to an account that is not open, whatever its first tip does', async () => {
+    const { w, r } = await highWorld()
+    /** What the Pocket and the tip bar of a browser that has not heard of a
+     * saved tip make of the server's answers. */
+    const offered = async (session: Id<'authSessions'>) => {
+      const page = as(w, r, session)
+      const view = balanceViewOf({
+        authLoading: false,
+        signedIn: true,
+        session: await page.query(api.balance.session),
+        outbox: [],
+        device: 'needs-setup',
+        online: true,
+        now: Date.now(),
+      })
+      const { passkeyAccount } = (await page.query(api.users.getCurrentUser))!
+      return [
+        addMoneyWay(view, passkeyAccount),
+        dockAddMoney(view, passkeyAccount),
+      ]
+    }
+    const never = async (session = r.sessionId) => {
+      for (const stage of ['pending', 'deploying', 'failed'] as const) {
+        await accountIs(w, r, { stage, updatedAt: Date.now() })
+        const now = await offered(session)
+        expect([stage, ...now]).not.toContain('add')
+        expect([stage, ...now]).not.toContain(null)
+      }
+    }
+    await never()
+    const s = await saved(w, r)
+    const other = await otherSession(w, r)
+    await never(other)
+    expect(await offered(other)).toEqual([
+      'not-open',
+      { line: 'Your account is not open yet. Quilltip is trying again.' },
+    ])
+    await drop(w, r, s)
+    await never(other)
   })
 
   it('not for an account that is somebody else’s, nor for a wallet', async () => {
@@ -2663,6 +2709,201 @@ describe('a first tip that can start, and is only saved for now', () => {
       expect(await word(w, r)).toBe(again(r).credentialId)
       const last = await saved(w, r)
       expect(await comes(w, r)).toBe(last.requestId)
+    })
+
+    describe('the next page has the server close it first', () => {
+      const release = (
+        w: World,
+        r: Reader,
+        requestId: string,
+        sessionId = r.sessionId
+      ) => as(w, r, sessionId).mutation(api.savedTips.release, { requestId })
+
+      it('a signature that lands after that is refused, and the press after it is the one tip with the one gift', async () => {
+        const { w, r } = await highWorld()
+        const late = await save(w, r)
+        expect(await release(w, r, late.requestId)).toBe('none')
+        expect(await sign(w, r, late)).toEqual({
+          status: 'ended',
+          reason: 'dropped',
+        })
+        const row = await rowOf(w, late.requestId)
+        expect(row).toMatchObject({ status: 'ended', reason: 'dropped' })
+        expect(row.signature).toBeUndefined()
+        expect(row.signedAt).toBeUndefined()
+        // Nothing is told of a tip that was never saved.
+        expect(await mine(w, r)).toEqual(again(r))
+        expect(await word(w, r)).toBe(again(r).credentialId)
+        const next = await saved(w, r)
+        expect(await sign(w, r, late)).toMatchObject({ status: 'ended' })
+        expect(await comes(w, r)).toBe(next.requestId)
+      })
+
+      it('a signature that landed before: it is saved, and nothing of it changes', async () => {
+        const { w, r } = await highWorld()
+        const s = await saved(w, r)
+        const row = await rowOf(w, s.requestId)
+        expect(await release(w, r, s.requestId)).toBe('signed')
+        expect(await rowOf(w, s.requestId)).toEqual(row)
+        expect(await mine(w, r)).toMatchObject({
+          state: 'saved',
+          requestId: s.requestId,
+        })
+        expect(await comes(w, r)).toBe(s.requestId)
+      })
+
+      it('both at once: the answer is what the tip is', async () => {
+        const { w, r } = await highWorld()
+        const s = await save(w, r)
+        const [signed, released] = await Promise.all([
+          sign(w, r, s),
+          release(w, r, s.requestId),
+        ])
+        expect(released).toBe(signed.status === 'saved' ? 'signed' : 'none')
+        expect((await rowOf(w, s.requestId)).status).toBe(signed.status)
+      })
+
+      it('its first request lands after that: a row nobody signs, never sent and in no one’s way', async () => {
+        for (const cheap of [false, true]) {
+          const { w, r } = await highWorld()
+          const requestId = nextPress()
+          expect(await release(w, r, requestId)).toBe('none')
+          expect((await all(w)).saved).toEqual([])
+          await save(w, r, { requestId })
+          expect(await word(w, r)).toBe(again(r).credentialId)
+          if (cheap) {
+            // The press after it finds the network cheap: a gift of its own,
+            // even while that row is still open.
+            await accountMade(w, r)
+            await feesLow(w)
+            await w.t.run(async (ctx) => {
+              const row = (await ctx.db.query('savedTips').first())!
+              const expiresAt = Date.now() + 10 * MINUTE
+              await ctx.db.patch(row._id, {
+                status: 'unsigned',
+                reason: undefined,
+                endedAt: undefined,
+                expiresAt,
+                nextTryAt: expiresAt,
+              })
+              const key = (
+                await ctx.db.query('passkeyCredentials').collect()
+              ).find((x) => x.userId === r.id)!
+              await ctx.db.patch(key._id, { lastUsedAt: Date.now() })
+            })
+            expect((await offerFor(w, r)).mode).toBe('grant')
+            await during(
+              as(w, r, await otherSession(w, r)).action(
+                api.practice.grantFirst,
+                { devicePublicKey: r.device, extractable: false }
+              )
+            )
+            expect((await rowOf(w, requestId)).status).toBe('unsigned')
+            vi.advanceTimersByTime(10 * MINUTE)
+            await pass(w)
+            const { grants, receipts } = await all(w)
+            expect(grants.filter((g) => g.status !== 'failed')).toHaveLength(1)
+            expect(receipts).toEqual([])
+          } else {
+            const next = await saved(w, r)
+            expect(await comes(w, r)).toBe(next.requestId)
+          }
+          const row = await rowOf(w, requestId)
+          expect(row.status).toBe('ended')
+          expect(row.signedAt).toBeUndefined()
+        }
+      })
+
+      it('asked again after a lost answer: the same answer, and nothing else changes', async () => {
+        const { w, r } = await highWorld()
+        const s = await save(w, r)
+        expect(await release(w, r, s.requestId)).toBe('none')
+        const row = await rowOf(w, s.requestId)
+        vi.advanceTimersByTime(3_000)
+        expect(await release(w, r, s.requestId)).toBe('none')
+        expect(await rowOf(w, s.requestId)).toEqual(row)
+        const next = await saved(w, r)
+        const after = await rowOf(w, next.requestId)
+        expect(await release(w, r, s.requestId)).toBe('none')
+        expect(await rowOf(w, next.requestId)).toEqual(after)
+      })
+
+      it('never signed and out of time: it is not saved', async () => {
+        const { w, r } = await highWorld()
+        const s = await save(w, r)
+        vi.advanceTimersByTime(11 * MINUTE)
+        expect(await release(w, r, s.requestId)).toBe('none')
+        expect(await rowOf(w, s.requestId)).toMatchObject({
+          status: 'ended',
+          reason: 'expired',
+        })
+      })
+
+      it('past its signature the answer is never that it is not saved: sent, ended or out of time, until its reader was told', async () => {
+        const seen = (w: World, r: Reader, requestId: string) =>
+          as(w, r).mutation(api.savedTips.seen, { requestId })
+        const ends: [string, (w: World, r: Reader, s: TipToSave) => unknown][] =
+          [
+            ['sent', (w, r) => comes(w, r)],
+            [
+              'ended',
+              (w, _r, s) =>
+                w.t.mutation(api.savedTips.signedOut, {
+                  requestId: s.requestId,
+                }),
+            ],
+            ['ended', () => vi.advanceTimersByTime(8 * DAY)],
+          ]
+        for (const [state, end] of ends) {
+          const { w, r } = await highWorld()
+          const s = await saved(w, r)
+          await end(w, r, s)
+          expect(await mine(w, r)).toMatchObject({ state })
+          const row = await rowOf(w, s.requestId)
+          expect(await release(w, r, s.requestId)).toBe('signed')
+          expect(await rowOf(w, s.requestId)).toEqual(row)
+          await seen(w, r, s.requestId)
+          const told = await rowOf(w, s.requestId)
+          expect(await release(w, r, s.requestId)).toBe('told')
+          expect(await rowOf(w, s.requestId)).toEqual(told)
+        }
+        // Dropped by the reader, who read of its end with that answer.
+        const { w, r } = await highWorld()
+        const s = await saved(w, r)
+        await drop(w, r, s)
+        expect(await release(w, r, s.requestId)).toBe('told')
+      })
+
+      it('with saving off by then: the page gets its answer all the same', async () => {
+        const { w, r } = await highWorld()
+        const s = await save(w, r)
+        const other = await newcomer(w)
+        const kept = await saved(w, other)
+        vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+        expect(await release(w, r, s.requestId)).toBe('none')
+        expect((await rowOf(w, s.requestId)).status).toBe('ended')
+        expect(await release(w, r, nextPress())).toBe('none')
+        expect(await release(w, other, kept.requestId)).toBe('signed')
+      })
+
+      it('is for the reader’s own tip only, by its request: anyone else gets no answer, and nothing changes', async () => {
+        const { w, r } = await highWorld()
+        const s = await save(w, r)
+        const before = await all(w)
+        const other = await newcomer(w)
+        expect(await errorCode(release(w, other, s.requestId))).toBe(
+          'SAVED_TIP_NOT_FOUND'
+        )
+        expect(
+          await errorCode(
+            w.t.mutation(api.savedTips.release, { requestId: s.requestId })
+          )
+        ).toBe('UNAUTHENTICATED')
+        // Another request of the same reader closes no other tip of theirs.
+        expect(await release(w, r, nextPress())).toBe('none')
+        expect((await all(w)).saved).toEqual(before.saved)
+        expect((await sign(w, r, s)).status).toBe('saved')
+      })
     })
   })
 })

@@ -699,14 +699,16 @@ describe(
     })
 
     describe('the page reloaded while its tip was being saved', () => {
+      const RELEASE = 'savedTips:release'
       const end = () =>
         document.documentElement.hasAttribute('data-first-tip-end')
-      const saving = async (then: SavedTipAnswer[] = []) => {
+      const saving = async (released?: unknown) => {
+        calls.answers[RELEASE] = released
         const before = await page(null)
         before.writer.set(opening())
         writeToken('reader-1|s1')
         before.writer.accountOpened('press-2', 'reader-1', 'pass-2', true)
-        before.writer.saveAsked('press-2')
+        before.writer.saveAsked('press-2', 'request-9')
         // Safari fails the open request as the reload begins, and this page
         // still runs.
         before.writer.set({
@@ -715,8 +717,9 @@ describe(
           articleId: 'a1',
           unanswered: true,
         })
+        expect(names()).toEqual([])
         const after = await page()
-        for (const word of then) after.hearSavedTip(word)
+        await settle()
         return after
       }
       const asks = {
@@ -726,11 +729,12 @@ describe(
         detail: 'Your first tip',
         amount: { cents: 100 },
       }
-      const notSent = {
+      const notSaved = {
         phase: 'refused',
         id: 'press-2',
         notSent: true,
         unconfirmed: true,
+        unsaved: true,
       }
       const marks = () => ({
         marked: marked(),
@@ -738,12 +742,23 @@ describe(
         end: end(),
       })
       const nothing = { marked: false, offered: false, end: false }
+      const NONE = [
+        null,
+        {
+          state: 'again' as const,
+          reader: 'reader-1',
+          credentialId: 'pass-2',
+        },
+      ]
 
-      it('asks first: it says nothing of the tip and offers no other before the server’s word', async () => {
-        const after = await saving()
+      it('has the server close it, by its own request: before the answer nothing is said of the tip, and no other is offered', async () => {
+        const after = await saving(new Promise(() => {}))
+        expect(calls.made).toEqual([
+          { name: RELEASE, args: { requestId: 'request-9' } },
+        ])
         expect(after.store.get()).toMatchObject(asks)
-        expect(marks()).toEqual(nothing)
-        // The word that this reader may start is no word of this tip.
+        // None yet is no answer: its signature may still be under way.
+        for (const word of NONE) after.hearSavedTip(word)
         after.writer.startAgain(
           { user: 'reader-1', credentialId: 'pass-2' },
           'gift'
@@ -752,44 +767,46 @@ describe(
         expect(after.store.get()).toMatchObject(asks)
       })
 
-      it.each<[string, SavedTipAnswer]>([
-        ['none', null],
-        [
-          'none, and that a first tip may start',
-          { state: 'again', reader: 'reader-1', credentialId: 'pass-2' },
-        ],
-      ])(
-        'the server has %s: it was not sent, and one press starts it signed in',
-        async (_name, word) => {
-          const after = await saving([word])
-          expect(after.store.get()).toMatchObject(notSent)
-          expect(marks()).toEqual({ marked: false, offered: true, end: true })
-          expect(after.writer.unaskedCredential()).toEqual({
-            credentialId: 'pass-2',
-            user: 'reader-1',
-            afterSaved: true,
-          })
-          // Its words are not said again later.
-          await vi.advanceTimersByTimeAsync(60_000)
-          expect(after.store.get()).toMatchObject(notSent)
-        }
-      )
+      it('closed: it is not saved, and one press starts it signed in', async () => {
+        const after = await saving('none')
+        expect(after.store.get()).toMatchObject(notSaved)
+        expect(marks()).toEqual({ marked: false, offered: true, end: true })
+        expect(after.writer.unaskedCredential()).toEqual({
+          credentialId: 'pass-2',
+          user: 'reader-1',
+          afterSaved: true,
+        })
+        // Its words are not said again later, and it is not asked for again.
+        for (const word of NONE) after.hearSavedTip(word)
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(after.store.get()).toMatchObject(notSaved)
+        expect(names()).toEqual([RELEASE])
+      })
 
-      it('the server saved it: the page shows the one saved tip, and offers no other', async () => {
-        const after = await saving([answer({ requestId: 'request-9' })])
+      it('signed first: it asks on, and the word of the one saved tip ends it, with no offer', async () => {
+        const after = await saving('signed')
+        for (const word of NONE) after.hearSavedTip(word)
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(after.store.get()).toMatchObject(asks)
+        expect(marks()).toEqual(nothing)
+        after.hearSavedTip(answer({ requestId: 'request-9' }))
         const saved = { phase: 'saved', id: 'request-9', reader: 'reader-1' }
         expect(after.store.get()).toMatchObject(saved)
         expect(marks()).toEqual({ marked: true, offered: false, end: false })
+        const asked = names().length
         await vi.advanceTimersByTimeAsync(11 * 60_000)
+        expect(names()).toHaveLength(asked)
         expect(after.store.get()).toMatchObject(saved)
         expect(record()).toMatchObject({ id: 'request-9', user: 'reader-1' })
         expect(toasts).toEqual([])
       })
 
-      it('it lands after the page was told of none: the saved tip takes the offer’s place', async () => {
-        const after = await saving([null])
-        expect(offered()).toBe(true)
+      it('the word of the saved tip comes before the answer: that answer changes nothing', async () => {
+        let give = (_answer: string) => {}
+        const after = await saving(new Promise((r) => (give = r)))
         after.hearSavedTip(answer({ requestId: 'request-9' }))
+        give('signed')
+        await settle()
         expect(after.store.get()).toMatchObject({
           phase: 'saved',
           id: 'request-9',
@@ -798,35 +815,65 @@ describe(
       })
 
       it('it was sent already: said once, with no offer', async () => {
-        const after = await saving([
-          answer({ requestId: 'request-9', state: 'sent', sentAt: NOW }),
-        ])
+        const after = await saving('signed')
+        after.hearSavedTip(
+          answer({ requestId: 'request-9', state: 'sent', sentAt: NOW })
+        )
         expect(after.store.get()).toEqual({ phase: 'idle' })
         expect(marks()).toEqual(nothing)
         expect(toasts).toHaveLength(1)
         expect(record()).toBeNull()
       })
 
-      it('the word comes before the page has read its note', async () => {
+      it('another page has told of its end: nothing is said of it here', async () => {
+        const after = await saving('told')
+        expect(after.store.get()).toEqual({ phase: 'idle' })
+        expect(marks()).toEqual(nothing)
+        expect(toasts).toEqual([])
+        expect(record()).toBeNull()
+      })
+
+      it('its end is said before the page has read its note: it is not asked about for long', async () => {
         const read = vi.fn(async () => {
           await new Promise((r) => setTimeout(r, 50))
           return { held: [] }
         })
         vi.stubGlobal('navigator', { locks: { query: read } })
         try {
-          const after = await saving([null])
-          expect(after.store.get().phase).toBe('idle')
+          const after = await saving('signed')
+          after.hearSavedTip(
+            answer({ requestId: 'request-9', state: 'sent', sentAt: NOW })
+          )
+          expect(toasts).toHaveLength(1)
           await vi.advanceTimersByTimeAsync(60)
           expect(read).toHaveBeenCalled()
-          expect(after.store.get()).toMatchObject(notSent)
-          expect(offered()).toBe(true)
+          // The server has heard by now that it was read.
+          calls.answers[RELEASE] = 'told'
+          await vi.advanceTimersByTimeAsync(3_000)
+          expect(after.store.get()).toEqual({ phase: 'idle' })
+          expect(marks()).toEqual(nothing)
+          expect(toasts).toHaveLength(1)
+          expect(record()).toBeNull()
         } finally {
           vi.unstubAllGlobals()
         }
       })
 
-      it('no word for long: it says that it still waits, and ends with nothing said', async () => {
-        const after = await saving()
+      it('no answer: it is asked again under the same request, until there is one', async () => {
+        const after = await saving(new Error('network'))
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(after.store.get()).toMatchObject(asks)
+        expect(calls.made).toEqual(
+          Array(3).fill({ name: RELEASE, args: { requestId: 'request-9' } })
+        )
+        calls.answers[RELEASE] = 'none'
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(after.store.get()).toMatchObject(notSaved)
+        expect(offered()).toBe(true)
+      })
+
+      it('a server that cannot answer: it says that it still waits, and ends after the press’s ten minutes with nothing said', async () => {
+        const after = await saving(new Error('Could not find public function'))
         await vi.advanceTimersByTimeAsync(SAVED_ASK_SLOW_MS - 1)
         expect(after.store.get()).toMatchObject(asks)
         await vi.advanceTimersByTimeAsync(1)
@@ -837,21 +884,57 @@ describe(
         await vi.advanceTimersByTimeAsync(10 * 60_000)
         expect(after.store.get()).toEqual({ phase: 'idle' })
         expect(marks()).toEqual(nothing)
+        expect(toasts).toEqual([])
         expect(record()).toBeNull()
-        // The word that comes at last speaks of no press.
-        after.hearSavedTip(null)
+        // It is over: asked no more, and an answer now speaks of no press.
+        const asked = names().length
+        calls.answers[RELEASE] = 'none'
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(names()).toHaveLength(asked)
         expect(after.store.get()).toEqual({ phase: 'idle' })
       })
 
-      it('is asked for its own reader only', async () => {
-        const after = await saving()
+      it('noted by an earlier build, with no request: nothing is claimed, and a saved tip is shown', async () => {
+        const note = () => {
+          const kept = record()
+          localStorage.setItem(
+            'qt:first-tip:started',
+            JSON.stringify({ ...kept, saving: true })
+          )
+        }
+        for (const saved of [false, true]) {
+          localStorage.clear()
+          calls.made.length = 0
+          const before = await page(null)
+          before.writer.set(opening())
+          writeToken('reader-1|s1')
+          before.writer.accountOpened('press-2', 'reader-1', 'pass-2', true)
+          note()
+          const after = await page()
+          for (const word of NONE) after.hearSavedTip(word)
+          expect(after.store.get()).toMatchObject(asks)
+          expect(marks()).toEqual(nothing)
+          if (saved) after.hearSavedTip(answer({ requestId: 'request-9' }))
+          await vi.advanceTimersByTimeAsync(10 * 60_000)
+          expect(after.store.get().phase).toBe(saved ? 'saved' : 'idle')
+          expect(names()).toEqual([])
+          expect(toasts).toEqual([])
+        }
+      })
+
+      it('is asked for its own reader only, and an answer that comes after they left is nobody’s', async () => {
+        let give = (_answer: string) => {}
+        const after = await saving(new Promise((r) => (give = r)))
         expect(after.store.get()).toMatchObject(asks)
         writeToken('reader-2|s2')
         const { paymentsStore } = await import('@/lib/payments/store')
         paymentsStore.readSession()
-        after.hearSavedTip(null)
+        give('none')
+        await vi.advanceTimersByTimeAsync(10_000)
         expect(after.store.get()).toEqual({ phase: 'idle' })
         expect(marks()).toEqual(nothing)
+        expect(toasts).toEqual([])
+        expect(names()).toEqual([RELEASE])
         expect(record()).toBeNull()
       })
     })
