@@ -5806,4 +5806,215 @@ describe('backup passkey & recovery safeguards', () => {
       vi.useRealTimers()
     }
   })
+
+  it('plans a look when a second op fails not_landed_kept_closed after the last rule ended or while only soon-ending rules remain', async () => {
+    const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
+    const PUB_X =
+      '045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032'
+    const KEY_X = signerKeyHexFor(PUB_X, 'dW5rbm93bi1rZXktMTIzNDU2Nzg5MDEyMzQ')!
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    try {
+      const { t, userId, parentId, k1Session } = await seedAccount()
+      await addK2ToAccount(t, userId, k1Session)
+      const k2 = await createK2Session(t, userId, parentId, 0)
+      const R0 = healthyRule(0, KEY_1)
+      const R1 = healthyRule(1, KEY_2)
+      const P2: ResolvedRule = {
+        ...healthyRule(2, KEY_X, 'Policy soon'),
+        policies: [POLICY],
+        policyIds: [1],
+        validUntil: 1_020,
+      }
+      const R3 = healthyRule(3, KEY_X, 'Plain stray')
+
+      // 1. Remove rule 0 first; policy rule 2 (ends at 1020) remains.
+      const p1 = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-not-landed-look',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          ...fixed,
+          nonce: '9601',
+          reading: completeReading(1_005, 4, [R0, R1, P2]),
+          ...EST_REM,
+          now: NOW + 8_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: p1.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: p1.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: 'f6'.repeat(32),
+        ...fixed,
+        reading: completeReading(1_006, 4, [R0, R1, P2]),
+        now: NOW + 9_000,
+        submittedMaxFeeStroops: '100000',
+        sponsorBalanceStroops: '900000000',
+      })
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: p1.opId,
+        ...fixed,
+        reading: completeReading(1_008, 4, [R1, P2]),
+        actualFeeStroops: '100000',
+        now: NOW + 20_000,
+      })
+
+      // 2. Claim a second op (`backup_remove`) for rule 2 while rule 2 is still
+      //    active at ledger 1009; rule 2 stays in the contract's rule map after
+      //    expiring at ledger 1020 so p2 never lands.
+      const p2 = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-not-landed-look',
+          kind: 'backup_remove',
+          targetRuleId: 2,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          ...fixed,
+          nonce: '9602',
+          reading: completeReading(1_009, 4, [R1, P2]),
+          ...EST_REM,
+          now: NOW + 21_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: p2.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: p2.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: 'f7'.repeat(32),
+        ...fixed,
+        reading: completeReading(1_010, 4, [R1, P2]),
+        now: NOW + 22_000,
+        submittedMaxFeeStroops: '100000',
+        sponsorBalanceStroops: '900000000',
+      })
+
+      // While p2 is open, p1's look returns noop.
+      const blocked = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: p1.opId,
+          ...fixed,
+          reading: completeReading(1_021, 4, [R1, P2]),
+          now: NOW + 90_000,
+        }
+      )
+      expect(blocked).toEqual({ state: 'noop' })
+
+      // Case A: p2 fails not_landed_kept_closed at ledger 1071 when P2 (validUntil
+      // 1020) has already ended -> schedules an immediate (0 s) follow-up look on p1.
+      const jobsBeforeA = await t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect()).map(
+          (j) => j._id
+        )
+      )
+      vi.setSystemTime(NOW + 350_000)
+      const failedA = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: p2.opId,
+          ...fixed,
+          reading: completeReading(1_071, 4, [R1, P2]),
+          provenAbsentTxHashes: ['f7'.repeat(32)],
+          now: NOW + 350_000,
+        }
+      )
+      expect(failedA).toEqual({ state: 'not_landed_kept_closed' })
+      const addedA = await t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect())
+          .filter(
+            (j) =>
+              !jobsBeforeA.includes(j._id) &&
+              j.state.kind === 'pending' &&
+              j.name.includes('followUpBackupOp')
+          )
+          .map((j) => Math.round((j.scheduledTime - Date.now()) / 1_000))
+      )
+      expect(addedA).toEqual([0])
+
+      // Case B: another op fails not_landed_kept_closed while only a soon-ending
+      // rule (validUntil 1150 at ledger 1134 -> 17 * 5 = 85 s) remains.
+      const R3Soon: ResolvedRule = { ...R3, validUntil: 1_150 }
+      const p3 = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-not-landed-look',
+          kind: 'backup_remove',
+          targetRuleId: 3,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          ...fixed,
+          nonce: '9603',
+          reading: completeReading(1_072, 5, [R1, R3Soon]),
+          ...EST_REM,
+          now: NOW + 355_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: p3.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: p3.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: 'f8'.repeat(32),
+        ...fixed,
+        reading: completeReading(1_073, 5, [R1, R3Soon]),
+        now: NOW + 356_000,
+        submittedMaxFeeStroops: '100000',
+        sponsorBalanceStroops: '900000000',
+      })
+      const jobsBeforeB = await t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect()).map(
+          (j) => j._id
+        )
+      )
+      vi.setSystemTime(NOW + 700_000)
+      const failedB = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: p3.opId,
+          ...fixed,
+          reading: completeReading(1_134, 5, [R1, R3Soon]),
+          provenAbsentTxHashes: ['f8'.repeat(32)],
+          now: NOW + 700_000,
+        }
+      )
+      expect(failedB).toEqual({ state: 'not_landed_kept_closed' })
+      const addedB = await t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect())
+          .filter(
+            (j) =>
+              !jobsBeforeB.includes(j._id) &&
+              j.state.kind === 'pending' &&
+              j.name.includes('followUpBackupOp')
+          )
+          .map((j) => Math.round((j.scheduledTime - Date.now()) / 1_000))
+      )
+      expect(addedB).toEqual([85])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
