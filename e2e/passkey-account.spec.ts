@@ -20,6 +20,7 @@ import { test } from './auth/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
 import { createCredential } from '../scripts/passkey/authenticator'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
 
@@ -1043,6 +1044,9 @@ test.describe('passkey account', () => {
     await expect(sheet).toContainText(
       'To see or change your passkeys, sign out. Then sign in with a passkey you still have, here or on another device.'
     )
+    // This screen came by itself, once the account was read: presses on it are
+    // held for a second.
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
     await stillPage(page)
     await sheet.getByRole('button', { name: 'Sign out' }).click()
 
