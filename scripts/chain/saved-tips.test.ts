@@ -334,6 +334,8 @@ import {
   saveFirstTip,
   type SavedTipDeps,
 } from '../../components/newcomer/live/savedTip'
+import { addMoneyWay, dockAddMoney } from '../../lib/pocket/addMoneyWay'
+import { balanceViewOf } from '../../lib/payments/views'
 import { freshDb } from '../tab/helpers'
 import {
   ACCEPTOR_PUBLIC,
@@ -2560,22 +2562,66 @@ describe('a first tip that can start, and is only saved for now', () => {
     expect(await word(w, other)).toBeUndefined()
   })
 
-  it('an account that waits with its saved tip is not said to have failed', async () => {
+  it('an account that waits with its saved tip is said as not open yet, never as failed, in every browser of the reader', async () => {
     const { w, r } = await highWorld()
-    const opening = async () =>
-      (await as(w, r).query(api.balance.session))?.practice.opening
+    const opening = async (session = r.sessionId) =>
+      (await as(w, r, session).query(api.balance.session))?.practice.opening
     expect(await opening()).toBe('ended')
     const s = await saved(w, r)
-    expect(await opening()).toBeUndefined()
+    const other = await otherSession(w, r)
+    const everywhere = async () => [await opening(), await opening(other)]
+    expect(await everywhere()).toEqual(['soon', 'soon'])
     // Saving is turned off: no tip carries the account any more.
     vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
-    expect(await opening()).toBe('ended')
+    expect(await everywhere()).toEqual(['ended', 'ended'])
     vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
-    await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
-    expect(await opening()).toBeUndefined()
+    expect(await everywhere()).toEqual(['soon', 'soon'])
     // Its tip ended unsent: the account is said as it stands again.
     await drop(w, r, s)
-    expect(await opening()).toBe('soon')
+    expect(await everywhere()).toEqual(['ended', 'ended'])
+    await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
+    expect(await everywhere()).toEqual(['soon', 'soon'])
+  })
+
+  it('no wallet’s money is offered to an account that is not open, whatever its first tip does', async () => {
+    const { w, r } = await highWorld()
+    /** What the Pocket and the tip bar of a browser that has not heard of a
+     * saved tip make of the server's answers. */
+    const offered = async (session: Id<'authSessions'>) => {
+      const page = as(w, r, session)
+      const view = balanceViewOf({
+        authLoading: false,
+        signedIn: true,
+        session: await page.query(api.balance.session),
+        outbox: [],
+        device: 'needs-setup',
+        online: true,
+        now: Date.now(),
+      })
+      const { passkeyAccount } = (await page.query(api.users.getCurrentUser))!
+      return [
+        addMoneyWay(view, passkeyAccount),
+        dockAddMoney(view, passkeyAccount),
+      ]
+    }
+    const never = async (session = r.sessionId) => {
+      for (const stage of ['pending', 'deploying', 'failed'] as const) {
+        await accountIs(w, r, { stage, updatedAt: Date.now() })
+        const now = await offered(session)
+        expect([stage, ...now]).not.toContain('add')
+        expect([stage, ...now]).not.toContain(null)
+      }
+    }
+    await never()
+    const s = await saved(w, r)
+    const other = await otherSession(w, r)
+    await never(other)
+    expect(await offered(other)).toEqual([
+      'not-open',
+      { line: 'Your account is not open yet. Quilltip is trying again.' },
+    ])
+    await drop(w, r, s)
+    await never(other)
   })
 
   it('not for an account that is somebody else’s, nor for a wallet', async () => {
