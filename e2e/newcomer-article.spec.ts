@@ -2795,6 +2795,12 @@ const saved = (more: Partial<Saved> = {}): Saved => ({
 
 const RECORD = 'qt:first-tip:started'
 
+/** What a reloaded page hears of the tip it was saving: closed now, so it is
+ * not saved (`none`), or signed first. Null: no answer comes. */
+type Released = 'none' | 'signed' | null
+/** What the bar says then. */
+const NOT_SAVED = 'The tip was not sent. You were not charged.'
+
 /** The page, signed in with nothing to tip with, and every call it makes
  * about a saved tip, answered by `drop`: it dropped the tip, it sent it
  * first, or (`lost`) it dropped it and the first answer never came. */
@@ -2807,6 +2813,7 @@ async function openSaved(
     /** What this browser kept: a saved tip, or one whose save was asked for
      * and not answered yet (`saving`). */
     record = false as boolean | 'saving',
+    release = (): Released | Promise<Released> => 'none',
     more = '',
   } = {}
 ) {
@@ -2830,16 +2837,22 @@ async function openSaved(
             passage: null,
             about: { amount: '$1', writer: SAVED.writer, title: SAVED.title },
             ...(record === 'saving'
-              ? { saving: true }
+              ? { saving: SAVED.requestId }
               : { saved: { endsAt: Date.now() + 6 * DAY, path: SAVED.path } }),
           }
         : null,
     }
   )
   const calls: string[] = []
-  await page.route('**/fixture/api/mutation', (route) => {
+  await page.route('**/fixture/api/mutation', async (route) => {
     const { path: name, args } = route.request().postDataJSON()
     calls.push(name)
+    if (name === 'savedTips:release') {
+      const value = await release()
+      return value
+        ? route.fulfill({ json: { status: 'success', value } })
+        : route.abort()
+    }
     expect(JSON.stringify(args)).toContain(SAVED.requestId)
     if (drop === 'lost' && calls.length === 1) return route.abort()
     const end =
@@ -3082,73 +3095,111 @@ test('after a drop, while the server takes another first tip: the bar offers it 
   await expect(offer).toHaveCount(0)
 })
 
-test('reloaded while its tip was being saved: the bar asks, and says it was not sent only on the server’s word', async ({
+/** An answer of the server that comes when the test says so. */
+function later<T>() {
+  let give!: (value: T) => void
+  const answer = new Promise<T>((resolve) => (give = resolve))
+  return { answer, give }
+}
+/** What the page draws from now on that matches `words`, frame by frame. */
+async function drawn(page: Page, words: RegExp) {
+  await page.evaluate((words) => {
+    const seen: string[] = []
+    Object.assign(window, { __drawn: seen })
+    const look = () => {
+      const text = document.body.innerText
+      if (words.test(text)) seen.push(text)
+      requestAnimationFrame(look)
+    }
+    look()
+  }, words)
+  return () =>
+    page.evaluate(() => (window as unknown as { __drawn: string[] }).__drawn)
+}
+const reloadedWhileSaving = {
+  record: 'saving' as const,
+  more: '&firstTip=fixture&firstTipMode=save',
+}
+
+test('reloaded while its tip was being saved: the bar asks, and says that it is not saved only once the server closed it', async ({
   page,
 }, info) => {
-  await openSaved(page, runOf(info), {
-    record: 'saving',
-    more: '&firstTip=fixture&firstTipMode=save',
+  const server = later<Released>()
+  const calls = await openSaved(page, runOf(info), {
+    ...reloadedWhileSaving,
+    release: () => server.answer,
   })
   const addMoney = bar(page).getByRole('button', { name: /^Add money/ })
   const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
   await expect(bar(page)).toContainText('Checking')
   await expect(bar(page)).toContainText('Your first tip')
   await page.screenshot({ path: info.outputPath('asking.png') })
-  // Longer than any answer that is under way: still no word, so no claim.
+  // The server has none yet, and its signature may still be under way: that
+  // is no answer, so there is no claim and no other offer.
+  await hear(page, null)
+  await hear(page, AGAIN)
   await page.waitForTimeout(1_500)
   await expect(bar(page)).toContainText('Checking')
-  await expect(bar(page)).not.toContainText('not sent')
+  await expect(bar(page)).not.toContainText(NOT_SAVED)
   await expect(offer).toHaveCount(0)
   await expect(addMoney).toHaveCount(0)
-  await hear(page, AGAIN)
-  await expect(bar(page)).toContainText(
-    'The tip was not sent. You were not charged.'
-  )
+  const takenBack = await drawn(page, /Saved, not sent/)
+  server.give('none')
+  await expect(bar(page)).toContainText(NOT_SAVED)
   await expect(offer).toBeVisible()
   await expect(addMoney).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('not-sent.png') })
-  // It came by itself: its first second takes no press.
+  // Its signature comes now and is refused: the server's word stays.
+  await hear(page, AGAIN)
   await page.waitForTimeout(1_100)
+  await expect(bar(page)).toContainText(NOT_SAVED)
   await offer.click()
   await expect(page.getByRole('dialog')).toContainText(
     'This $1 will be saved, not sent.'
   )
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog')).toBeHidden()
-  // The first save arrived late after all: one tip, and no offer beside it.
-  await hear(page, saved())
-  await expect(savedButton(page)).toContainText('Saved, not sent')
-  await expect(offer).toHaveCount(0)
-  await expect(bar(page)).not.toContainText('was not sent')
+  expect(await takenBack()).toEqual([])
+  expect(calls).toEqual(['savedTips:release'])
 })
 
-test('reloaded while its tip was being saved, and it was: the bar says saved, never that it was not sent', async ({
+test('reloaded while its tip was being saved, and it was: the bar says saved, never that it is not', async ({
   page,
 }, info) => {
+  const server = later<Released>()
   await openSaved(page, runOf(info), {
-    record: 'saving',
-    more: '&firstTip=fixture&firstTipMode=save',
+    ...reloadedWhileSaving,
+    release: () => server.answer,
   })
   await expect(bar(page)).toContainText('Checking')
-  await page.evaluate(() => {
-    const drawn: string[] = []
-    Object.assign(window, { __drawn: drawn })
-    const look = () => {
-      const text = document.body.innerText
-      if (/was not sent|Tip \$1/.test(text)) drawn.push(text)
-      requestAnimationFrame(look)
-    }
-    look()
-  })
+  const claimed = await drawn(page, /not charged|Tip \$1/)
+  // The page looked first, then the signature landed, then it was asked.
+  await hear(page, AGAIN)
+  server.give('signed')
+  await page.waitForTimeout(500)
+  await expect(bar(page)).toContainText('Checking')
   await hear(page, saved())
   await expect(savedButton(page)).toContainText('Saved, not sent')
   await page.waitForTimeout(500)
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { __drawn: string[] }).__drawn
-    )
-  ).toEqual([])
+  expect(await claimed()).toEqual([])
   await page.screenshot({ path: info.outputPath('saved.png') })
+})
+
+test('reloaded while its tip was being saved, with no answer at first: the bar asks again, and claims nothing before there is one', async ({
+  page,
+}, info) => {
+  let asked = 0
+  const calls = await openSaved(page, runOf(info), {
+    ...reloadedWhileSaving,
+    release: () => (++asked < 3 ? null : 'none'),
+  })
+  await expect(bar(page)).toContainText('Checking')
+  await expect.poll(() => calls).toHaveLength(2)
+  await expect(bar(page)).toContainText('Checking')
+  await expect(bar(page)).not.toContainText(NOT_SAVED)
+  await expect(bar(page)).toContainText(NOT_SAVED)
+  await expect(
+    bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+  ).toBeVisible()
+  expect(calls).toEqual(Array(3).fill('savedTips:release'))
 })
 
 test('an account that did not open: the bar offers the first tip signed in, and its press asks for the account before the gift', async ({
@@ -3510,7 +3561,7 @@ test('after the passkey the tip is not saved: the sheet says so, and that nothin
   await expect(savedButton(page)).toHaveCount(0)
 })
 
-test('the page goes away after the passkey, before the tip is saved: the next one asks, says on the server’s word that nothing was sent and offers the start signed in, until the server says the tip is saved', async ({
+test('the page goes away after the passkey, before the tip is saved: the next one has the server close it, says that it is not saved and offers the start signed in, until the server tells of a saved tip', async ({
   page,
 }, info) => {
   await pressToSave(page, runOf(info), '&saveMs=600000')
@@ -3529,22 +3580,25 @@ test('the page goes away after the passkey, before the tip is saved: the next on
       unopened: true,
     })
   // The same browser, signed in to the account that the passkey made.
+  const server = later<Released>()
   await openSaved(page, runOf(info), {
     more: '&firstTip=fixture&firstTipMode=save',
+    release: () => server.answer,
   })
   const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
   // The save may have reached the server: nothing is claimed or offered yet.
   await expect(bar(page)).toContainText('Checking')
-  await expect(bar(page)).not.toContainText('not sent')
+  await expect(bar(page)).not.toContainText(NOT_SAVED)
   await expect(offer).toHaveCount(0)
   await hear(page, AGAIN)
-  await expect(bar(page)).toContainText('The tip was not sent.')
+  server.give('none')
+  await expect(bar(page)).toContainText(NOT_SAVED)
   await expect(offer).toBeVisible()
   await expect(savedButton(page)).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('gone-before-saved.png') })
   // It came by itself: its first second takes no press.
   await page.waitForTimeout(1_100)
-  // The start is open when the server says that it has the tip after all.
+  // The start is open when the server tells of a tip saved elsewhere.
   await offer.click()
   await expect(start(page)).toContainText('This $1 will be saved, not sent.')
   await expect(
@@ -3555,7 +3609,7 @@ test('the page goes away after the passkey, before the tip is saved: the next on
   await expect(start(page)).toBeHidden()
   await expect(savedButton(page)).toContainText('Saved, not sent')
   await expect(offer).toHaveCount(0)
-  await expect(bar(page)).not.toContainText('The tip was not sent.')
+  await expect(bar(page)).not.toContainText(NOT_SAVED)
   await page.screenshot({ path: info.outputPath('saved-after-all.png') })
 })
 

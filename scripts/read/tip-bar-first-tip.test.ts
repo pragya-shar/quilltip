@@ -2016,6 +2016,18 @@ describe('the other-article sentence', () => {
     ])
   })
 
+  it('a tip that was to be saved is said as not saved', async () => {
+    const { firstTipNotSentElsewhere } = await import('@/shell/firstTipWords')
+    const about = { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' }
+    expect([
+      firstTipNotSentElsewhere(about, true, true),
+      firstTipNotSentElsewhere({ ...about, title: null }, true, true),
+    ]).toEqual([
+      'Your first tip of $1 to Mara Ito for “Field Notes” is not saved. You were not charged.',
+      'Your first tip of $1 to Mara Ito is not saved. You were not charged.',
+    ])
+  })
+
   it("the shell's notice: a short title and one quiet line, either end", async () => {
     const { firstTipEndNotice } = await import('@/shell/firstTipWords')
     const about = { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' }
