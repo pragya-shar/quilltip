@@ -325,6 +325,74 @@ describe('SignOutControl', () => {
     }
   )
 
+  describe('an ending on this device only', () => {
+    const BACK_TO_YOU = '/signin?returnTo=%2Fyou'
+    let assign: ReturnType<typeof vi.spyOn>
+    let replace: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+      replace = vi
+        .spyOn(window.location, 'replace')
+        .mockImplementation(() => {})
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+    })
+    /** Each way a sign-out ends here only: where it then goes. */
+    const endings = {
+      'the server did not confirm it': async () => {
+        const flow = await import('@/shell/signOut/signOutFlow')
+        setSignOutFlowLoader(async () => ({
+          ...flow,
+          leaveHere: async () => 'this-device' as const,
+        }))
+        return ['Sign out']
+      },
+      'its code did not load': async () => {
+        setSignOutFlowLoader(() => Promise.reject(new Error('chunk failed')))
+        return ['Sign out', 'Sign out on this device']
+      },
+    }
+    const goesTo = async (
+      ending: keyof typeof endings,
+      signedOutTo?: string
+    ) => {
+      const presses = await endings[ending]()
+      act(() =>
+        root.render(
+          createElement(SignOutControl, {
+            signOut: async () => {},
+            ...(signedOutTo === undefined ? {} : { signedOutTo }),
+          })
+        )
+      )
+      for (const name of presses)
+        await act(async () => {
+          ;[...document.querySelectorAll('button')]
+            .find((b) => b.textContent === name)!
+            .click()
+          await vi.dynamicImportSettled()
+        })
+      await act(() => vi.waitFor(() => expect(replace).toHaveBeenCalled()))
+      expect(replace).toHaveBeenCalledTimes(1)
+      expect(assign).not.toHaveBeenCalled()
+      return replace.mock.calls[0]![0]
+    }
+
+    for (const ending of Object.keys(endings) as (keyof typeof endings)[]) {
+      it(`${ending}: the sign-in page keeps the way back it was given`, async () => {
+        expect(await goesTo(ending, BACK_TO_YOU)).toBe(BACK_TO_YOU)
+      })
+      it(`${ending}: the sign-in page alone, where none was given`, async () => {
+        expect(await goesTo(ending)).toBe('/signin')
+      })
+      it(`${ending}: the sign-in page, whatever other page was given`, async () => {
+        expect(await goesTo(ending, '/library')).toBe('/signin')
+      })
+    }
+  })
+
   describe('tells whether a sign-out is under way', () => {
     const press = (name: string) =>
       act(async () => {

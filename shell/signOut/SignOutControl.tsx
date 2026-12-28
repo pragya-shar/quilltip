@@ -5,7 +5,11 @@ import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { loadForSignOut, warmSignOutFlowWhenIdle } from './loadSignOutFlow'
 import { savedTipsHere } from './savedTipNote'
-import { endOnThisDevice, UNVERIFIED_SIGN_OUT } from './thisDevice'
+import {
+  endOnThisDevice,
+  signInPageOf,
+  UNVERIFIED_SIGN_OUT,
+} from './thisDevice'
 import type { SignOutWarning } from './types'
 import { useSignOutViewer } from './viewer'
 
@@ -14,7 +18,9 @@ type Flow = Awaited<ReturnType<typeof loadForSignOut>>
 type SignOutControlProps = {
   /** Convex Auth's `useAuthActions().signOut`. */
   signOut: () => Promise<void>
-  /** After the sign-out, the address the full load goes to. */
+  /** After the sign-out, the address the full load goes to. One that ended on
+   * this device only goes to the sign-in page, and to this address only where
+   * it is that page (`signInPageOf`). */
   signedOutTo?: string
   /** The gallery only, whose sign-out signs nobody out: said instead of
    * the load. */
@@ -108,7 +114,7 @@ export function SignOutControl({
         // page, reached with a full page load so no copy of the token
         // stays in memory.
         setLeft(true)
-        window.location.replace('/signin')
+        window.location.replace(signInPageOf(signedOutTo))
         return
       }
       // The account's end is the page's end: a full load, so nothing of
@@ -202,7 +208,7 @@ export function SignOutControl({
             loading={leaving}
             onClick={() => {
               setLeaving(true)
-              void endOnThisDevice(signOut)
+              void endOnThisDevice(signOut, undefined, signedOutTo)
                 .then((ended) => {
                   if (ended) setLeft(true)
                   else failed()
