@@ -1329,8 +1329,7 @@ export function TipBar({
           ? 'on-way'
           : 'unasked'
         : newcomer?.giftOnWay &&
-            practice?.opening !== 'trying' &&
-            practice?.opening !== 'ended'
+            (!practice?.opening || practice.opening === 'soon')
           ? 'on-way'
           : null
     // The first tip offered again is a tip button: it takes no press for a

@@ -17,6 +17,9 @@ export const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
 /** Ended while the account was still opening: only the tip is known. */
 export const FIRST_TIP_NOT_CHARGED =
   'The tip was not sent. You were not charged.'
+/** It was to be saved, and the server says that it is not. Never "not sent"
+ * then: a saved tip is not sent either. */
+export const FIRST_TIP_NOT_SAVED = 'The tip is not saved. You were not charged.'
 /** A signed-in reader's press that its key step ended unsent. */
 export const FIRST_TIP_KEY_NOT_SENT = 'Nothing was sent. Tap to tip again.'
 /** The same ends, said on another article's bar: the tip named. */
@@ -90,11 +93,17 @@ export default function FirstTipView({
       : here
         ? ended.atKey
           ? FIRST_TIP_KEY_NOT_SENT
-          : ended.unconfirmed
-            ? FIRST_TIP_NOT_CHARGED
-            : FIRST_TIP_NOT_SENT
+          : ended.unsaved
+            ? FIRST_TIP_NOT_SAVED
+            : ended.unconfirmed
+              ? FIRST_TIP_NOT_CHARGED
+              : FIRST_TIP_NOT_SENT
         : ended.about
-          ? firstTipNotSentElsewhere(ended.about, !!ended.unconfirmed)
+          ? firstTipNotSentElsewhere(
+              ended.about,
+              !!ended.unconfirmed,
+              !!ended.unsaved
+            )
           : FIRST_TIP_NOT_SENT
   const [seen, setSeen] = useState<{
     id: string

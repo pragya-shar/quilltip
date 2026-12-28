@@ -16,15 +16,19 @@ export const firstTipTitle = (title: string | null) =>
   title && title.length <= TITLE_MAX ? title : null
 const named = firstTipTitle
 
-/** The end of a first tip the store let go unsent, with what is known. */
+/** The end of a first tip the store let go unsent, with what is known.
+ * `unsaved`: it was to be saved, and is not. Never "not sent" then: a saved
+ * tip is not sent either. */
 export function firstTipNotSentElsewhere(
   { amount, writer, title }: FirstTipAbout,
-  unconfirmed: boolean
+  unconfirmed: boolean,
+  unsaved = false
 ) {
   const shown = named(title)
+  const end = unsaved ? 'is not saved' : 'was not sent'
   const tip = shown
-    ? `Your first tip of ${amount} to ${writer} for “${shown}” was not sent.`
-    : `Your first tip of ${amount} to ${writer} was not sent.`
+    ? `Your first tip of ${amount} to ${writer} for “${shown}” ${end}.`
+    : `Your first tip of ${amount} to ${writer} ${end}.`
   return unconfirmed
     ? `${tip} You were not charged.`
     : `Your account is ready. ${tip}`

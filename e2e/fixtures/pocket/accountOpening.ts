@@ -4,8 +4,9 @@
  * view by the money layer, and the server's answer to the press that asks for
  * the account again. With `?scenario=none` or a writer's scenario:
  *
- *   ?account=    soon, trying, ended: how the account that did not open
- *                stands; opening: its first try goes on; open: it is open
+ *   ?account=    soon, trying, ended, waits (for a saved first tip): how
+ *                the account that did not open stands; opening: its first
+ *                try goes on; open: it is open
  *   ?gift-sent   practice money was sent to it
  *   ?first       a first tip can start
  *   ?ask-opening=ok (default: an attempt starts, `soon`), refused (none

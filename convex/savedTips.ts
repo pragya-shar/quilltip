@@ -705,6 +705,37 @@ export const drop = mutation({
 })
 
 /**
+ * The page that was saving this tip is gone (a reload), and the next one asks
+ * what became of it. Its signature may still be under way: a tip that is not
+ * signed yet ends here, and `sign` refuses it from then on. Both write the
+ * same row, so one of them is first, and the answer stays true.
+ *
+ * - `none`: it is not saved, and never will be. Also with no row of it: the
+ *   ask that makes one may still come, and only the page that is gone could
+ *   have signed that.
+ * - `signed`: it was signed first. `mine` tells the reader of it.
+ * - `told`: the reader has read how it ended.
+ *
+ * It works with the switch off, as `drop` does.
+ */
+export const release = mutation({
+  args: { requestId: v.string() },
+  handler: async (ctx, args): Promise<'none' | 'signed' | 'told'> => {
+    const userId = await requireUserId(ctx)
+    const row = await tipOf(ctx, args.requestId)
+    if (!row) return 'none'
+    if (row.userId !== userId)
+      savedError('SAVED_TIP_NOT_FOUND', 'Saved tip not found.')
+    if (row.signedAt !== undefined)
+      return row.seenAt === undefined ? 'signed' : 'told'
+    const now = Date.now()
+    const over = now >= row.expiresAt
+    await endSavedTip(ctx, row, over ? 'expired' : 'dropped', now)
+    return 'none'
+  },
+})
+
+/**
  * The browser that saved a tip has signed out (`shell/signOut/savedTipNote.ts`).
  * A sign-out that never reached the server leaves its session alive, and the
  * tip would still be sent. No sign-in is left to ask with, so the tip's own

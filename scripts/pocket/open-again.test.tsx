@@ -67,7 +67,7 @@ describe('the press', () => {
 
   it('is there only where Quilltip stopped trying, and only with a way to ask', () => {
     const { ask } = heldAsk()
-    for (const opening of [undefined, 'soon', 'trying'] as const) {
+    for (const opening of [undefined, 'soon', 'trying', 'waits'] as const) {
       draw(opening, ask)
       expect(now.press, String(opening)).toBeNull()
     }
@@ -136,6 +136,22 @@ describe('the press', () => {
     draw('ended', ask)
     expect(now.phase).toBe('idle')
     expect(now.press).not.toBeNull()
+  })
+
+  it('a saved first tip the account waits for ends the round: nothing of an earlier press comes back', async () => {
+    for (const tried of [true, false]) {
+      const { ask, calls } = heldAsk()
+      draw(undefined, ask)
+      draw('ended', ask)
+      act(() => now.press!())
+      await answer(() => calls[0]!.yes(tried))
+      draw('soon', ask)
+      draw('waits', ask)
+      expect(now).toEqual({ phase: 'idle', press: null })
+      draw('ended', ask)
+      expect(now.phase).toBe('idle')
+      expect(now.press).not.toBeNull()
+    }
   })
 
   it('no answer: said, and it can be pressed again', async () => {

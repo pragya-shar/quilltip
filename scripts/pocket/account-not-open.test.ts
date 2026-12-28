@@ -25,6 +25,7 @@ const page = (practice: Partial<Practice>) => {
 
 const ON_ITS_WAY = 'Your practice money is on its way.'
 const TRYING = 'Your account is not open yet. Quilltip is trying again.'
+const WAITS = 'Your account opens when Quilltip sends your saved tip.'
 
 describe('the first tries go on', () => {
   it('its practice money was sent: on its way', () => {
@@ -56,6 +57,24 @@ describe('tried again each hour', () => {
   it('none was sent: nothing is said of practice money', () => {
     expect(bar({ opening: 'trying' })).toEqual({ line: TRYING })
     expect(page({ opening: 'trying' })).toBe(TRYING)
+  })
+})
+
+describe('it waits for a saved first tip', () => {
+  it('the same words with and without practice money, and no wallet can fund it', () => {
+    for (const started of [true, false]) {
+      const waits = { started, opening: 'waits' as const }
+      expect(addMoneyWay(view(waits), NOT_PASSKEY)).toBe('not-open')
+      expect(bar(waits)).toEqual({ line: WAITS })
+      expect(page(waits)).toBe(WAITS)
+    }
+  })
+  it('a word this page does not know is an account that is not open, never one to add money to', () => {
+    for (const started of [true, false]) {
+      const later = { started, opening: 'a-later-word' as unknown as 'soon' }
+      expect(addMoneyWay(view(later), NOT_PASSKEY)).toBe('not-open')
+      expect(bar(later)).toEqual({ line: TRYING })
+    }
   })
 })
 

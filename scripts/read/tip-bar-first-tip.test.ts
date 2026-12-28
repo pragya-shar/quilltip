@@ -1977,6 +1977,26 @@ describe('the unsent note says only what is known', () => {
     })
   })
 
+  it('a save that did not come: not saved, here and on another article', async () => {
+    const end = { unconfirmed: true, unsaved: true }
+    const here = await drawNote({ ...end, articleId: 'a1' })
+    act(() => root.unmount())
+    root = createRoot(host)
+    const elsewhere = await drawNote({
+      ...end,
+      id: 'y',
+      articleId: 'a2',
+      about: { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' },
+    })
+    const note = 'The tip is not saved. You were not charged.'
+    const named =
+      'Your first tip of $1 to Mara Ito for “Field Notes” is not saved. You were not charged.'
+    expect([here, elsewhere]).toEqual([
+      { text: note, said: [note] },
+      { text: named, said: [named] },
+    ])
+  })
+
   it('on another article: the first tip named, with what is known', async () => {
     const about = {
       amount: '$1',
@@ -2013,6 +2033,18 @@ describe('the other-article sentence', () => {
     expect([at('x'.repeat(32)), at('x'.repeat(120))]).toEqual([
       `Your first tip of $1 to Mara Ito for “${'x'.repeat(32)}” was not sent. You were not charged.`,
       'Your first tip of $1 to Mara Ito was not sent. You were not charged.',
+    ])
+  })
+
+  it('a tip that was to be saved is said as not saved', async () => {
+    const { firstTipNotSentElsewhere } = await import('@/shell/firstTipWords')
+    const about = { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' }
+    expect([
+      firstTipNotSentElsewhere(about, true, true),
+      firstTipNotSentElsewhere({ ...about, title: null }, true, true),
+    ]).toEqual([
+      'Your first tip of $1 to Mara Ito for “Field Notes” is not saved. You were not charged.',
+      'Your first tip of $1 to Mara Ito is not saved. You were not charged.',
     ])
   })
 
