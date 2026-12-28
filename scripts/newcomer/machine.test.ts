@@ -2221,9 +2221,10 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     await vi.advanceTimersByTimeAsync(
       GRANT_ASK_LIMIT_MS + PENDING_SLOW_RETRY_MS
     )
-    expect({ view: r.flow.get(), bar: firstTip.get().phase }).toEqual({
+    expect({ view: r.flow.get(), bar: firstTip.get() }).toEqual({
       view: { name: 'refused', reason: 'not-open' },
-      bar: 'refused',
+      // Its account may still open: the bar offers the tip again.
+      bar: expect.objectContaining({ phase: 'refused', again: true }),
     })
   })
 
@@ -2244,7 +2245,10 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     await vi.advanceTimersByTimeAsync(
       GRANT_ASK_LIMIT_MS + PENDING_SLOW_RETRY_MS
     )
-    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'unanswered' })
+    expect({ view: r.flow.get(), bar: firstTip.get() }).toEqual({
+      view: { name: 'refused', reason: 'unanswered' },
+      bar: expect.objectContaining({ phase: 'refused', again: true }),
+    })
   })
 
   it('a definite refusal thrown by the grant ends at once, not as a wait', async () => {
@@ -2261,6 +2265,9 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       view: r.flow.get(),
       asks: r.services.grantGift.mock.calls.length,
     }).toEqual({ view: { name: 'refused', reason: 'paused' }, asks: 1 })
+    // The server said no: the bar does not offer the same tip again.
+    expect(firstTip.get()).toMatchObject({ phase: 'refused' })
+    expect(firstTip.get()).not.toHaveProperty('again')
   })
 
   it('a grant that lands after sign-out writes nothing for the next person', async () => {

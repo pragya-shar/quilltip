@@ -192,6 +192,9 @@ type Started = {
    * reloaded page shows it at once, until the server's word of it comes
    * (shell/savedTip.ts). */
   saved?: { endsAt: number; path: string | null; elsewhere?: true }
+  /** The page stopped waiting and said so: a reloaded page says nothing more
+   * of it, and offers the tip again. */
+  again?: true
 }
 
 const localStore = (): Storage | null => {
@@ -225,6 +228,7 @@ function readStarted(): Started | null {
         ? { credentialId: parsed.credentialId }
         : {}),
       ...(parsed.unopened ? { unopened: true as const } : {}),
+      ...(parsed.again ? { again: true as const } : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
       ...(parsed.amount && typeof parsed.amount.cents === 'number'
         ? { amount: parsed.amount }
@@ -326,6 +330,10 @@ function noteStarted(next: FirstTipState) {
         ...(next.elsewhere ? { elsewhere: true } : {}),
       },
     })
+    return
+  }
+  if (next.phase === 'refused' && next.again) {
+    noteAgain(next.id)
     return
   }
   if (next.phase !== 'opening') {
@@ -675,6 +683,8 @@ async function restoreStarted() {
     reader() !== now
   )
     return
+  // Its end was said before the reload: only the way on is left.
+  if (started.again && now) return offerUnasked(started, now)
   // Quilltip holds this press's signed tip: what the server says of it
   // comes first.
   if (started.held && now) return restoreHeld(started, started.held, now)
@@ -704,23 +714,42 @@ function sayNotSent(started: Started, now: string | null) {
   // Signed in, and no grant was sent: nothing can land, and the account may
   // still take its first grant (the server's window, from the press). The
   // bar's press starts it here, signed in: the grant, then the tip.
-  else if (now && started.askedAt === undefined) {
-    unaskedFrom = {
-      at: started.at,
-      user: now,
-      ...(started.credentialId ? { credentialId: started.credentialId } : {}),
-      ...(started.unopened ? { unopened: true } : {}),
-    }
-    giftOnWay(
-      true,
-      started.at + GIFT_WAIT_MS - Date.now(),
-      now,
-      started.id,
-      GIFT_UNASKED_ATTR
-    )
-  }
+  else if (now && started.askedAt === undefined) offerUnasked(started, now)
   // Signed out: the end is said once.
   else forgetStarted(started.id)
+}
+
+/** The bar offers the first tip of this press again, signed in, until the
+ * server's window from the press ends. */
+function offerUnasked(started: Started, user: string) {
+  unaskedFrom = {
+    at: started.at,
+    user,
+    ...(started.credentialId ? { credentialId: started.credentialId } : {}),
+    ...(started.unopened ? { unopened: true } : {}),
+  }
+  giftOnWay(
+    true,
+    started.at + GIFT_WAIT_MS - Date.now(),
+    user,
+    started.id,
+    GIFT_UNASKED_ATTR
+  )
+}
+
+/** The page stopped waiting: nothing was sent, and its account or its gift
+ * may still come. The bar offers the tip again, here and after a reload, for
+ * the same reader. */
+function noteAgain(id: string) {
+  const started = readStarted()
+  const kept = started?.id === id ? stillReaders(started) : null
+  if (!kept?.user || Date.now() - kept.at >= GIFT_WAIT_MS) {
+    forgetStarted()
+    return
+  }
+  // Its hold, if any, was let go (JSON drops an undefined field).
+  writeStarted({ ...kept, held: undefined, again: true })
+  offerUnasked(kept, kept.user)
 }
 
 /** How often a reloaded page reads its held first tip while it waits. */

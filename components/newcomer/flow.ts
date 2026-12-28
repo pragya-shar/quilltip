@@ -628,7 +628,7 @@ export function createFlow(deps: Deps) {
     }
     beat()
   }
-  const barRefused = () => {
+  const barRefused = (again = false) => {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
@@ -637,6 +637,7 @@ export function createFlow(deps: Deps) {
       phase: 'refused',
       id: tipId(),
       articleId: intent.articleId,
+      ...(again ? { again } : {}),
     })
   }
   /** The ready tip has no press price: it ends now, unsent, with nothing
@@ -1678,7 +1679,7 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return
       }
       lock.release()
-      barRefused()
+      barRefused(reason === 'not-open' || reason === 'unanswered')
       // A fresh sign-in is asked for: on a signed-in start its passkey's
       // challenge is asked for now, so the sheet's sign-in opens in its tap.
       const own = reason === 'sign-in-again' ? ownCredential() : null

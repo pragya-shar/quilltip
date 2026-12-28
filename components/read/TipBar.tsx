@@ -1286,6 +1286,7 @@ export function TipBar({
           : FIRST_TIP && newcomer?.giftOnWay
             ? 'on-way'
             : null,
+      practice: balance?.practice,
       onGift: (opener) =>
         signInWith('tip', article.href, opener, () => ways?.openAddMoney(need)),
     })

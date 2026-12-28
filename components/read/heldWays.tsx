@@ -203,7 +203,8 @@ function funds({
   need,
   amount,
   addMoney = 'add',
-  gift,
+  gift: marked,
+  practice,
   onGift,
 }: {
   need: Money | null
@@ -214,8 +215,19 @@ function funds({
   /** Practice money from a first tip left opening (a reload): it may still
    * land, or its grant was never asked for. */
   gift: 'unasked' | 'on-way' | null
+  /** The server's word goes before the mark: money that came, or is coming,
+   * is not asked for again. */
+  practice?: BalanceView['practice']
   onGift: (opener: Element) => void
 }) {
+  const gift =
+    marked !== 'unasked'
+      ? marked
+      : practice?.started
+        ? null
+        : practice?.grantWaiting
+          ? 'on-way'
+          : marked
   if (gift === 'unasked')
     // The account a reload left without its grant: this press asks for it
     // and tips, signed in, with no passkey.

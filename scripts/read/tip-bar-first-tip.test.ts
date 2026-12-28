@@ -271,6 +271,53 @@ describe('the tip bar with the first tip on', () => {
     }
   })
 
+  it.each([
+    [
+      'the practice money is on its way',
+      { started: false, grantWaiting: true },
+      'Your practice money is on its way.',
+    ],
+    [
+      'the practice money came',
+      { started: true, grantWaiting: false },
+      'Your practice money is spent. Adding your own money comes later.',
+    ],
+    [
+      'no practice money yet',
+      { started: false, grantWaiting: false },
+      'Tip $1',
+    ],
+  ])(
+    'a first tip offered again gives way to what the server says: %s',
+    async (_, practice, words) => {
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      act(() => {
+        document.documentElement.setAttribute('data-gift-unasked', '')
+        window.dispatchEvent(new Event('qt:gift-on-way'))
+      })
+      try {
+        render({
+          live: {
+            ...live(controller({ signedOut: null, unavailable: 'no-balance' })),
+            balance: { status: 'ready', limits: null, practice } as never,
+            addMoney: {
+              line: 'Your practice money is spent. Adding your own money comes later.',
+            },
+          },
+        })
+        await flush()
+        expect(
+          (host.querySelector('[data-when="held"]')?.textContent ?? '').trim()
+        ).toBe(words)
+      } finally {
+        act(() => {
+          document.documentElement.removeAttribute('data-gift-unasked')
+          window.dispatchEvent(new Event('qt:gift-on-way'))
+        })
+      }
+    }
+  )
+
   it('practice money on its way after a reload: no "Add money" until the wait ends', async () => {
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
     const { GIFT_ON_WAY_ATTR, GIFT_ON_WAY_EVENT } =

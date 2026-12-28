@@ -499,6 +499,127 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     })
   })
 
+  describe('the page stopped waiting and said that the tip was not sent', () => {
+    const unasked = () =>
+      document.documentElement.hasAttribute('data-gift-unasked')
+    /** Pressed, the account's passkey signed in, the gift asked for (or
+     * not), and the page's limit reached. */
+    async function stoppedWaiting(asked = true) {
+      const before = await page()
+      before.firstTipWriter.set(opening())
+      await signIn(before, 'reader-1')
+      before.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
+      if (asked) before.firstTipWriter.grantAsked('run-1')
+      vi.advanceTimersByTime(3 * 60_000)
+      before.firstTipWriter.set({
+        phase: 'refused',
+        id: 'run-1',
+        articleId: 'a1',
+        again: true,
+      })
+      return before
+    }
+
+    it.each([
+      ['its gift asked for', true],
+      ['its gift not asked for yet', false],
+    ])(
+      'the bar offers the tip again on this page, %s, until the window of the press ends',
+      async (_, asked) => {
+        const store = await stoppedWaiting(asked)
+        const offered = { tip: unasked(), onWay: onWay() }
+        const passkey = store.firstTipWriter.unaskedCredential()
+        vi.advanceTimersByTime(store.GIFT_WAIT_MS - 3 * 60_000 - 1)
+        const nearEnd = unasked()
+        vi.advanceTimersByTime(2)
+        expect({
+          offered,
+          passkey,
+          nearEnd,
+          after: unasked(),
+          record: record(),
+        }).toEqual({
+          offered: { tip: true, onWay: false },
+          passkey: { credentialId: 'cred-1', user: 'reader-1' },
+          nearEnd: true,
+          after: false,
+          record: null,
+        })
+      }
+    )
+
+    it('a reload offers it too, and does not say a second time that it was not sent', async () => {
+      await stoppedWaiting()
+      vi.advanceTimersByTime(60_000)
+      const after = await page('reader-1')
+      const first = { state: after.firstTip.get().phase, tip: unasked() }
+      vi.advanceTimersByTime(after.GIFT_WAIT_MS - 4 * 60_000 + 1)
+      expect({ first, after: unasked(), record: record() }).toEqual({
+        first: { state: 'idle', tip: true },
+        after: false,
+        record: null,
+      })
+    })
+
+    it('once a tip was sent, nothing of it is left, and a reload says nothing', async () => {
+      const store = await stoppedWaiting()
+      store.firstTip.tipSent()
+      const here = { tip: unasked(), record: record() }
+      const after = await page('reader-1')
+      expect({
+        here,
+        reloaded: { state: after.firstTip.get().phase, tip: unasked() },
+      }).toEqual({
+        here: { tip: false, record: null },
+        reloaded: { state: 'idle', tip: false },
+      })
+    })
+
+    it('the same tip tried again keeps the time of the first press', async () => {
+      const store = await stoppedWaiting()
+      const first = JSON.parse(record()!) as { at: number }
+      vi.advanceTimersByTime(60_000)
+      store.firstTipWriter.set(opening('run-2'))
+      const second = JSON.parse(record()!) as { at: number; again?: true }
+      expect({ at: second.at, again: second.again }).toEqual({
+        at: first.at,
+        again: undefined,
+      })
+    })
+
+    it('another reader is offered nothing, on this page and after a reload', async () => {
+      await stoppedWaiting()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      writeToken('reader-2|s2')
+      paymentsStore.readSession()
+      const here = unasked()
+      const after = await page('reader-2')
+      expect({
+        here,
+        reloaded: { state: after.firstTip.get().phase, tip: unasked() },
+        record: record(),
+      }).toEqual({
+        here: false,
+        reloaded: { state: 'idle', tip: false },
+        record: null,
+      })
+    })
+
+    it('an end that the server decided offers nothing again', async () => {
+      const store = await stoppedWaiting()
+      store.firstTipWriter.set(opening('run-2'))
+      store.firstTipWriter.set({
+        phase: 'refused',
+        id: 'run-2',
+        articleId: 'a1',
+      })
+      expect({ tip: unasked(), record: record() }).toEqual({
+        tip: false,
+        record: null,
+      })
+    })
+  })
+
   it('another reader signed in here is told nothing of it', async () => {
     await pressedAndAsked('reader-1')
     const after = await page('reader-2')
