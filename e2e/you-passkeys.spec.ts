@@ -100,6 +100,8 @@ test('a backup is added in three presses, then tested', async ({ page }) => {
   )
   await tapAfterWait(page, 'Test the backup passkey')
   await expect(note(page)).toHaveText('Your backup passkey opens this account.')
+  // The pressed button is gone: this is another screen, read from its top.
+  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
   expect(await asked(page)).toEqual(['create', 'check', 'approve', 'test'])
   await tap(page, 'Back')
   await expect(sheet(page).getByRole('listitem')).toHaveCount(2)
@@ -109,6 +111,19 @@ test('a backup is added in three presses, then tested', async ({ page }) => {
   await expect(money(page)).toContainText(
     'Either of your passkeys opens your balance.'
   )
+})
+
+test('a backup that waits for its test is tested from the first screen', async ({
+  page,
+}) => {
+  await openSheet(page, 'unproven')
+  await tap(page, 'Test the backup passkey')
+  await expect(note(page)).toHaveText('Your backup passkey opens this account.')
+  await expect(button(page, 'Test the backup passkey')).toHaveCount(0)
+  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
+  await expect(sheet(page)).toContainText('Either one opens your balance.')
+  await expect(sheet(page)).not.toContainText('Not tested yet')
+  expect(await asked(page)).toEqual(['test'])
 })
 
 test('a lost passkey is removed step by step, over a close and a reload of the sheet', async ({

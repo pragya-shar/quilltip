@@ -289,6 +289,37 @@ describe('adding a backup', () => {
     })
   })
 
+  test('a test that passed is not asked for again while the list is behind', () => {
+    const s = sheet({ ...one, passkeys: [HERE, { ...OTHER, tested: false }] })
+    expect(s.screen.main?.does).toEqual({ press: 'test' })
+    expect(s.screen.rows[1]?.line).toContain('Not tested yet')
+    const before = s.screen.key
+    s.press('test')
+    s.end(
+      'test',
+      answered({ kind: 'done', action: 'add', onlyStayKeyVerified: false })
+    )
+    const works = s.screen
+    expect(works.main).toBeNull()
+    expect(works.rows[1]?.line).not.toContain('Not tested yet')
+    // Another screen: the focus was on the button that is gone.
+    expect(works.key).not.toBe(before)
+    s.server({ passkeys: [HERE, OTHER] })
+    expect(s.screen).toEqual(works)
+  })
+
+  test('a backup that is not in the list yet is not said to open the balance', () => {
+    const s = sheet(one)
+    s.go('create')
+    s.press('approve')
+    s.end(
+      'approve',
+      answered({ kind: 'done', action: 'add', onlyStayKeyVerified: false })
+    )
+    expect(s.text).not.toMatch(/either one/i)
+    expect(s.screen.main?.does).toEqual({ press: 'test' })
+  })
+
   test('it can land before its own answer arrives', () => {
     const s = sheet(one)
     s.go('create')

@@ -93,14 +93,20 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
   })
   const testNow = act('Test the backup passkey', { press: 'test' })
 
+  // An answer can arrive before the list that shows it: a test that passed is
+  // not asked for again, and a backup not listed yet is not tested.
+  const two = p.passkeys.length > 1
+  const untested =
+    flow.note !== 'works' && (!two || p.passkeys.some((k) => !k.tested))
+
   const end = finished(p, flow)
   if (end?.action === 'add')
-    return p.passkeys.some((k) => !k.tested)
+    return untested
       ? screen('added', 'Backup passkey added', [ANSWERS.test], {
           main: testNow,
           back: { ...back, label: 'Later' },
         })
-      : screen('added', 'Backup passkey added', [HOME.two], { back })
+      : screen('added-tested', 'Backup passkey added', [HOME.two], { back })
   if (end)
     return screen(
       'removed',
@@ -320,14 +326,13 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
 
   function home(): Screen {
     const { passkeys } = p
-    const two = passkeys.length > 1
     // Only the passkey that stays can remove the other one.
     const signedInWithOne = passkeys.some((k) => k.here)
     const title = (k: MyPasskeys['passkeys'][number]) =>
       k.here ? HOME.here : signedInWithOne ? HOME.other : HOME.unknown
-    const untested = two && passkeys.some((k) => !k.tested)
     return screen(
-      'home',
+      // The tested backup takes the button away, and the focus on it.
+      two && untested ? 'home-untested' : 'home',
       null,
       [
         two
@@ -341,7 +346,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           id: k.id,
           title: title(k),
           line: `Added ${dateWords(k.addedAt)}${
-            two && !k.tested ? ` · ${HOME.untested}` : ''
+            two && untested && !k.tested ? ` · ${HOME.untested}` : ''
           }`,
           lost:
             two && signedInWithOne && !k.here
