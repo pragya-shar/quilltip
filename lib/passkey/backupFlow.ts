@@ -26,13 +26,19 @@ export const BACKUP_COPY = {
   differentStore:
     'Save your backup passkey on a different device or in a different password manager, so losing one does not lose both.',
   fullControl:
-    'Either passkey can sign in, tip, withdraw, or remove the other passkey on its own. Using your passkey outside Quilltip can still lock this account permanently.',
+    'Either passkey can sign in, tip, or remove the other passkey on its own. Someone who has an unlocked lost device—or who uses a passkey outside Quilltip—can still move money or lock this account before you remove it.',
+  lostDeviceLimit:
+    'Removing a passkey takes one approval per step. Until every step is finished, someone with that unlocked device can still move money or change passkeys outside Quilltip.',
   rulesScanLimit:
-    'This account has more rules on the network than Quilltip can check safely. Automatic recovery is paused; sign in with your passkey to move your funds to a new account.',
+    'Quilltip cannot remove passkeys from this account because it has more than 1,000 rules on the network. Quilltip can no longer check every rule, so it cannot confirm that a lost passkey is gone.',
   archivedRule:
-    'One older rule on this account is archived on the network, so Quilltip cannot confirm all passkeys automatically right now. Your current passkey still works; restore the archived entry or move to a new account before changing passkeys.',
-  recoveryFeeOverCap:
+    'One older entry on this account is archived on the network, so Quilltip cannot check all passkeys here right now.',
+  /** Only valid when 0 removals have landed on an open account during a non-lost replace. */
+  replaceFeeOverCap:
     'Network fees are too high right now. Nothing changed, and both passkeys still work.',
+  /** Only valid when 0 removals have landed on a lost-device removal. */
+  lostFeeOverCap:
+    'Network fees are too high right now. The lost passkey still works.',
   addFeeOverCap:
     'Network fees are too high right now. Nothing changed, and no passkey was created.',
   addBlockedByRecoveryFee:

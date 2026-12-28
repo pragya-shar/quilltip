@@ -729,10 +729,12 @@ describe('backup passkey client XDR checks, ruleId approvals, and verification c
     expect(BACKUP_COPY.differentStore).toMatch(
       /different device or in a different password manager/i
     )
-    expect(BACKUP_COPY.rulesScanLimit).toMatch(
-      /move your funds to a new account/i
-    )
+    expect(BACKUP_COPY.fullControl).not.toMatch(/withdraw/i)
+    expect(BACKUP_COPY.fullControl).toMatch(/unlocked lost device/i)
+    expect(BACKUP_COPY.rulesScanLimit).toMatch(/more than 1,000/i)
+    expect(BACKUP_COPY.rulesScanLimit).not.toMatch(/move your funds/i)
     expect(BACKUP_COPY.archivedRule).toMatch(/archived on the network/i)
+    expect(BACKUP_COPY.archivedRule).not.toMatch(/move to a new account/i)
   })
 })
 
@@ -981,9 +983,10 @@ describe('complete rule reader and safe-rule classifier', () => {
       if (code.split(' ').filter(Boolean).length !== 6) missing++
     }
     expect(missing).toBe(0)
-    expect(BACKUP_COPY.recoveryFeeOverCap).toMatch(
+    expect(BACKUP_COPY.replaceFeeOverCap).toMatch(
       /nothing changed.*both passkeys still work/i
     )
+    expect(BACKUP_COPY.lostFeeOverCap).toMatch(/lost passkey still works/i)
 
     // F #3: CreateContract(bytes32) and non-UTF-8 CreateContractExternalRef(addr, bytes)
     // decode `of` strictly as Convex-safe strings (never raw Uint8Array/Buffer).
