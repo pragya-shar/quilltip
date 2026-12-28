@@ -2,17 +2,17 @@
 // The passkeys sheet of a session that cannot change the passkeys
 // (components/you/passkeys/PasskeysBody.tsx): what it says, and the way out
 // of that session and back, with the reads and the sign-out stood in.
+import { getFunctionName } from 'convex/server'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { ProfileView } from '../../hooks/profile/useProfile'
 import type { QueryState } from '../../lib/convex/useQueryState'
 import type { MyPasskeys } from '../../lib/passkey/backupAnswers'
 import type { SignOutOutcome } from '../../shell/signOut/session'
 
 const at = vi.hoisted(() => ({
   mine: { status: 'pending' } as unknown,
-  profile: { status: 'loading' } as unknown,
+  user: { status: 'pending' } as unknown,
   supported: true,
   signOut: vi.fn(async () => {}),
 }))
@@ -20,8 +20,10 @@ vi.mock('convex/react', () => ({ useConvex: () => ({}) }))
 vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({ signOut: at.signOut }),
 }))
-vi.mock('@/lib/convex/useQueryState', () => ({ useQueryState: () => at.mine }))
-vi.mock('@/hooks/profile/useProfile', () => ({ useProfile: () => at.profile }))
+vi.mock('@/lib/convex/useQueryState', () => ({
+  useQueryState: (query: never) =>
+    getFunctionName(query) === 'users:getCurrentUser' ? at.user : at.mine,
+}))
 vi.mock('@/lib/passkey/support', async (whole) => ({
   ...(await whole<object>()),
   passkeysSupported: () => at.supported,
@@ -42,21 +44,19 @@ const FIRST: MyPasskeys = {
   passkeys: [{ id: 'a', here: true, tested: true, addedAt: 0 }],
   now: null,
 }
-const profile = (passkeys: boolean) =>
-  ({
-    status: 'ready',
-    passkeys: passkeys ? { addEnabled: true, state: 'one' } : null,
-  }) as unknown as ProfileView
-const read = (data: MyPasskeys | null): QueryState<MyPasskeys | null> => ({
-  status: 'success',
-  data,
+const read = <T>(data: T): QueryState<T> => ({ status: 'success', data })
+const FAILED = { status: 'error', error: new Error('timed out') }
+/** The profile, with what it says of the passkeys. */
+const WITH_PASSKEYS = read({
+  username: 'kim',
+  passkeyBackup: { addEnabled: true, state: 'one' },
 })
 
 let root: Root
 let host: HTMLDivElement
 beforeEach(() => {
   at.mine = read(null)
-  at.profile = profile(true)
+  at.user = WITH_PASSKEYS
   at.supported = true
   at.signOut.mockReset()
   at.signOut.mockImplementation(async () => {})
@@ -104,9 +104,19 @@ describe('a session made with an email and a password', () => {
 
 describe('no passkeys to show', () => {
   test('a read that failed is not called a sign-in without a passkey', () => {
-    at.mine = { status: 'error', error: new Error('timed out') }
+    at.mine = FAILED
     draw()
     expect(host.textContent).toBe(UNREAD)
+  })
+
+  test('nor is one beside a profile that could not be read', () => {
+    at.user = FAILED
+    draw()
+    expect(host.textContent).toBe(UNREAD)
+    // With the passkeys here, the profile is not needed.
+    at.mine = read(FIRST)
+    draw()
+    expect(buttons()).toContain('Add a backup passkey')
   })
 
   // Adding was switched off while the sheet of a single passkey was open.
@@ -115,13 +125,13 @@ describe('no passkeys to show', () => {
     draw()
     expect(buttons()).toContain('Add a backup passkey')
     at.mine = read(null)
-    at.profile = profile(false)
+    at.user = read({ username: 'kim' })
     draw()
     expect(host.textContent).toBe(UNREAD)
   })
 
   test('nothing is said before the profile is read', () => {
-    at.profile = { status: 'loading' }
+    at.user = { status: 'pending' }
     draw()
     expect(host.textContent).toBe('')
     expect(host.querySelector('[aria-busy="true"]')).not.toBeNull()
@@ -134,7 +144,7 @@ describe('the way out and back', () => {
    * sign-out is done. */
   const sessionEnds = () => {
     at.mine = read(null)
-    at.profile = { status: 'signed-out' }
+    at.user = read(null)
     root.render(createElement(LivePasskeys))
   }
   let assign: ReturnType<typeof vi.spyOn>
