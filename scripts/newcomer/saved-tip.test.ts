@@ -922,6 +922,21 @@ describe(
         }
       })
 
+      it('is never asked with another reader’s sign-in, though this page has not heard of it yet', async () => {
+        const after = await saving(undefined)
+        expect(names()).toEqual([RELEASE])
+        writeToken('reader-2|s2')
+        await vi.advanceTimersByTimeAsync(9_000)
+        expect(names()).toEqual([RELEASE])
+        expect(after.store.get()).toMatchObject(asks)
+        // The reader is back: it asks on, and gets its answer.
+        writeToken('reader-1|s1')
+        calls.answers[RELEASE] = 'none'
+        await vi.advanceTimersByTimeAsync(3_001)
+        expect(names()).toEqual([RELEASE, RELEASE])
+        expect(after.store.get()).toMatchObject(notSaved)
+      })
+
       it('is asked for its own reader only, and an answer that comes after they left is nobody’s', async () => {
         let give = (_answer: string) => {}
         const after = await saving(new Promise((r) => (give = r)))
