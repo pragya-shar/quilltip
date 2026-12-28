@@ -93,58 +93,58 @@ const today = (t: Backend, exclude: string[], at = NOW) =>
     return { answer, documents: documentsRead.used, bytes: bytesRead.used }
   })
 
-test.each([
-  // [articles, of how many different times]: pages of 50 begin and end
-  // among equal times, up to a page that is one time only.
-  [30, 6],
-  [120, 9],
-  [230, 40],
-  [230, 3],
-])(
-  'Today opens the same without the small rows of the test accounts: %i articles at %i times',
-  async (size, times) => {
+test.each(
+  [
+    // [articles, of how many different times]: pages of 50 begin and end
+    // among equal times, up to a page that is one time only.
+    [30, 6],
+    [120, 9],
+    [230, 40],
+    [230, 3],
+  ].flatMap(([size, times]) =>
+    [1, 2, 3, 4, 5, 6].map((seed) => [size!, times!, seed] as const)
+  )
+)(
+  'Today opens the same without the small rows of the test accounts: %i articles at %i times, catalogue %i',
+  async (size, times, seed) => {
     let fewer = 0
-    for (let seed = 1; seed <= 6; seed++) {
-      const roll = dice(seed * 7919 + size + times)
-      const t = newTest()
-      const ids = await t.run(async (ctx) => {
-        const writers: Id<'users'>[] = []
-        for (let i = 0; i < 16; i++)
-          writers.push(await writer(ctx, `writer${i}`, roll(10) < 2 + seed))
-        const at = Array.from({ length: times }, () =>
-          // Most before the hour, some in it, one at its first moment.
-          roll(5) ? STARTS - roll(5 * HOUR) : STARTS + roll(HOUR)
-        )
-        at[0] = STARTS
-        const made: Id<'articles'>[] = []
-        for (let i = 0; i < size; i++)
-          made.push(
-            await publish(ctx, writers[roll(16)]!, `a${i}`, {
-              publishedAt: at[roll(times)]!,
-              ...(roll(4) ? {} : { content: body(`a${i}`, 1 + roll(3)) }),
-              ...(roll(20) ? {} : { slug: ' ' }),
-              ...(roll(20) ? {} : { title: 'Untitled' }),
-            })
-          )
-        return made
-      })
-      const lists = [0, 1, 20].map((count) =>
-        Array.from({ length: count }, () => ids[roll(ids.length)]! as string)
+    const roll = dice(seed * 7919 + size + times)
+    const t = newTest()
+    const ids = await t.run(async (ctx) => {
+      const writers: Id<'users'>[] = []
+      for (let i = 0; i < 16; i++)
+        writers.push(await writer(ctx, `writer${i}`, roll(10) < 2 + seed))
+      const at = Array.from({ length: times }, () =>
+        // Most before the hour, some in it, one at its first moment.
+        roll(5) ? STARTS - roll(5 * HOUR) : STARTS + roll(HOUR)
       )
-      const placed = []
-      for (const list of lists) placed.push(await today(t, list))
-      await t.run(async (ctx) => {
-        for (const { _id } of await ctx.db
-          .query('readingRoomArticles')
-          .collect())
-          await ctx.db.delete(_id)
-      })
-      for (const [i, list] of lists.entries()) {
-        const all = await today(t, list)
-        expect(placed[i]!.answer, `catalogue ${seed}`).toEqual(all.answer)
-        expect(all.answer.opening).not.toBeNull()
-        fewer += all.bytes - placed[i]!.bytes
-      }
+      at[0] = STARTS
+      const made: Id<'articles'>[] = []
+      for (let i = 0; i < size; i++)
+        made.push(
+          await publish(ctx, writers[roll(16)]!, `a${i}`, {
+            publishedAt: at[roll(times)]!,
+            ...(roll(4) ? {} : { content: body(`a${i}`, 1 + roll(3)) }),
+            ...(roll(20) ? {} : { slug: ' ' }),
+            ...(roll(20) ? {} : { title: 'Untitled' }),
+          })
+        )
+      return made
+    })
+    const lists = [0, 1, 20].map((count) =>
+      Array.from({ length: count }, () => ids[roll(ids.length)]! as string)
+    )
+    const placed = []
+    for (const list of lists) placed.push(await today(t, list))
+    await t.run(async (ctx) => {
+      for (const { _id } of await ctx.db.query('readingRoomArticles').collect())
+        await ctx.db.delete(_id)
+    })
+    for (const [i, list] of lists.entries()) {
+      const all = await today(t, list)
+      expect(placed[i]!.answer, `catalogue ${seed}`).toEqual(all.answer)
+      expect(all.answer.opening).not.toBeNull()
+      fewer += all.bytes - placed[i]!.bytes
     }
     // The same answers, for less.
     expect(fewer).toBeGreaterThan(0)

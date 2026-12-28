@@ -399,4 +399,6 @@ test('with 4,000 articles of test accounts the walk ends, and keeps inside the l
   })
   expect(walked).toMatchObject({ places: 200, articles: 1 })
   expect(walked.queries).toBeLessThan(1000)
-})
+  // The stand-in database looks through every row for each question, so this
+  // case takes seconds of its own. What the walk costs is counted above.
+}, 30_000)
