@@ -8,6 +8,7 @@ import { ThemeProvider } from '@/components/theme/ThemeProvider'
 import { WalletActivationProvider } from './WalletActivationContext'
 import { WalletProvider } from './WalletProvider'
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
+import { authStorage } from '@/shell/prePaint'
 import { AuthSessionProvider, GatedConvexClient } from './AuthSessionProvider'
 
 // The toaster (sonner, about 9.5 KB gzip) loads after the page, starting at
@@ -59,7 +60,7 @@ export default function Providers({
   client.swap = swap
   return (
     <EarlyScriptContext.Provider value={{ nonce, menu: earlyMenuScript }}>
-      <ConvexAuthProvider client={client}>
+      <ConvexAuthProvider client={client} storage={authStorage()}>
         <AuthSessionProvider>
           <ThemeProvider nonce={nonce}>
             <WalletActivationProvider>

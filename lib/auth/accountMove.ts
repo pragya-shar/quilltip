@@ -29,7 +29,8 @@
  * read, or a stored session that cannot be read, counts as another account.
  */
 import { markRetirement } from '@/shell/signOut/retirement'
-import { FreshSignInRequired } from './moved'
+import { FreshSignInRequired, SignInStorageUnavailable } from './moved'
+import { canSaveSignInStorage } from './storageProbe'
 import { observeEnd, refreshMatching, sessionEnds } from './sessionEnd'
 import { monitorToken, stopMonitoring, watchPages } from './sessionClock'
 import { flushSync } from 'react-dom'
@@ -68,6 +69,8 @@ const currentPath = () =>
   typeof window === 'undefined' ? '' : window.location.pathname
 
 let reloading = false
+/** True while `retire` deferred its reload for an active editor typing hold. */
+let holdingDeferred = false
 /** Path on which a reload was started during this page load, or null. A
  * reload refused on another route (such as an editor `beforeunload` prompt)
  * only counts on that route, never blocking `/signin` or another route later. */
@@ -95,6 +98,7 @@ export function reloadOnce(
     // No session storage: the page-wide guard still holds.
   }
   reloading = true
+  holdingDeferred = false
   reloadingPath = currentPath()
   reload()
   return true
@@ -154,6 +158,7 @@ function retire(
   // stopping sync, or reloading onto another account).
   const deferred =
     wantsLoad && deferReload(() => reloadOnce(move), { anotherAccount })
+  if (deferred) holdingDeferred = true
   flushSync(() => gate.swap?.(fresh))
   void gate.close()
   closed(null)
@@ -254,8 +259,26 @@ export const storedSubject = (gate: Pick<Gate, 'url'>) =>
  * read; a new session of the same account is taken at once. True when the
  * page is retired.
  */
-export function reconcile(gate: Gate): boolean {
-  if (gate.retired) return true
+export function reconcile(gate: Gate, fromWatcher = false): boolean {
+  if (gate.retired) {
+    // Only browser watchers (never `enter()`) act on a retired page whose
+    // reload was deferred for typing: if another account signs in meanwhile,
+    // abort the hold, store the writer's words, and reload at once.
+    if (fromWatcher && holdingDeferred && gate.bound && !reloading) {
+      const stored = storedToken(gate)
+      const account = stored === undefined ? undefined : tokenAccount(stored)
+      const skipLoad =
+        typeof window !== 'undefined' &&
+        onSignInPage() &&
+        (window.location.pathname !== '/signin' || stored !== '')
+      if (account && account !== gate.bound && !skipLoad) {
+        holdingDeferred = false
+        deferReload(() => {}, { anotherAccount: true })
+        reloadOnce(`${gate.bound}>${account}`)
+      }
+    }
+    return true
+  }
   if (!gate.bound) return false
   const stored = storedToken(gate)
   const account = stored === undefined ? undefined : tokenAccount(stored)
@@ -305,13 +328,14 @@ function watch(gate: Gate) {
   // app's, can act on the change and send.
   gate.storage = (event) => {
     if (event.storageArea !== window.localStorage) return
-    if (event.key === null || event.key === tokenKey(gate)) reconcile(gate)
+    if (event.key === null || event.key === tokenKey(gate))
+      reconcile(gate, true)
   }
   window.addEventListener('pageshow', (event) => {
-    if (event.persisted) reconcile(gate)
+    if (event.persisted) reconcile(gate, true)
   })
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') reconcile(gate)
+    if (document.visibilityState === 'visible') reconcile(gate, true)
   })
 }
 
@@ -474,7 +498,17 @@ export async function enter<T>(
     flow !== 'reset-verification' &&
     !(provider === 'passkey' && flow === 'register') &&
     !confirming
+  const createsAccount =
+    (provider === 'passkey' && flow === 'register') ||
+    (provider === 'password' && flow === 'signUp')
   const stored = guarded ? storedToken(gate) : ''
+  // Second guard before creating any new account (passkey registration after
+  // the OS prompt, or email sign-up): if site storage cannot save the new
+  // session, refuse without calling `signIn` or `loadAfresh()` so no account
+  // or sponsored wallet is created with unpersistable tokens. Plain sign-in
+  // to an existing account keeps its existing behaviour below.
+  if (createsAccount && !canSaveSignInStorage())
+    throw new SignInStorageUnavailable()
   if (guarded && (gate.retired || gate.bound || stored !== '')) {
     // On /signin, a password submit whose page is out of date (a stored
     // session on an unbound page, unreadable storage, or an earlier account

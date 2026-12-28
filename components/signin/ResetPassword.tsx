@@ -19,6 +19,10 @@ import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { usePasswordReset } from '@/hooks/auth/usePasswordReset'
 import { recallResetEmail } from '@/lib/auth/passwordReset'
 import {
+  SIGN_IN_STORAGE_UNAVAILABLE,
+  canSaveSignInStorage,
+} from '@/lib/auth/storageProbe'
+import {
   PASSWORD_RULES_ATTRIBUTE,
   passwordRuleMessage,
 } from '@/lib/validations/password-rules'
@@ -116,6 +120,10 @@ export function ResetPassword({
     setErrors(found)
     setFormError(null)
     if (found.email) return focusFirst(found)
+    if (!canSaveSignInStorage()) {
+      setFormError(SIGN_IN_STORAGE_UNAVAILABLE)
+      return
+    }
     const result = await requestCode(value)
     if (result === null) return
     if (result === 'sent') {
@@ -141,6 +149,10 @@ export function ResetPassword({
     setErrors(found)
     setFormError(null)
     if (Object.keys(found).length > 0) return focusFirst(found)
+    if (!canSaveSignInStorage()) {
+      setFormError(SIGN_IN_STORAGE_UNAVAILABLE)
+      return
+    }
     const result = await setNewPassword(values)
     if (result === null) return
     if (result === 'done') {

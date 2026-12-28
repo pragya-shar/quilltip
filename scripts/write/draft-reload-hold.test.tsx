@@ -61,6 +61,16 @@ const origSetItem = Storage.prototype.setItem
 let root: Root | null = null
 let container: HTMLDivElement | null = null
 let reloads: ReturnType<typeof vi.fn<() => void>>
+let addedWindow: [
+  string,
+  EventListenerOrEventListenerObject,
+  boolean | AddEventListenerOptions | undefined,
+][] = []
+let addedDocument: [
+  string,
+  EventListenerOrEventListenerObject,
+  boolean | AddEventListenerOptions | undefined,
+][] = []
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -69,6 +79,20 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/write/new')
   reloads = vi.fn<() => void>()
   vi.spyOn(window.location, 'reload').mockImplementation(reloads)
+  const addW = window.addEventListener.bind(window)
+  vi.spyOn(window, 'addEventListener').mockImplementation(
+    (type: string, listener: EventListenerOrEventListenerObject, options?) => {
+      addedWindow.push([type, listener, options])
+      addW(type, listener, options)
+    }
+  )
+  const addD = document.addEventListener.bind(document)
+  vi.spyOn(document, 'addEventListener').mockImplementation(
+    (type: string, listener: EventListenerOrEventListenerObject, options?) => {
+      addedDocument.push([type, listener, options])
+      addD(type, listener, options)
+    }
+  )
 })
 
 afterEach(async () => {
@@ -81,6 +105,12 @@ afterEach(async () => {
   container?.remove()
   container = null
   Storage.prototype.setItem = origSetItem
+  for (const [type, listener, options] of addedWindow)
+    window.removeEventListener(type, listener, options)
+  addedWindow = []
+  for (const [type, listener, options] of addedDocument)
+    document.removeEventListener(type, listener, options)
+  addedDocument = []
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -954,5 +984,456 @@ describe('editor retirement reload deferral while typing', () => {
       (_, i) => storage.getItem(storage.key(i)!) ?? ''
     ).join('\n')
     expect(dump).toContain('First words. Every last letter kept.')
+  })
+
+  it('aborts an active typing hold, flushes A’s words for A, and reloads at once when another account signs in meanwhile', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    const swaps: GatedConvexClient[] = []
+    gate.swap = (fresh) => swaps.push(fresh)
+    localStorage.setItem(KEY, token('x|s-hold-b'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    let latestHidden = false
+    function Editor({ userId }: { userId: string | null }) {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      latestHidden = handle.hidden
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: gate },
+          createElement(Editor, { userId: 'x' })
+        )
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    holdStore = true
+    liveSession!.change({
+      title: 'Hold A',
+      doc: doc('Typed during sign-out hold.'),
+    })
+
+    // Tab 2 signs out -> page retires and holds while writer is typing.
+    localStorage.removeItem(KEY)
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: null,
+        storageArea: localStorage,
+      })
+    )
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: swaps[0]! },
+          createElement(Editor, { userId: null })
+        )
+      )
+    })
+    expect(gate.retired).toBe(true)
+    expect(latestHolding).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // While the hold is active, Tab 2 signs in as Account B: flushes A's words
+    // under ownerId "x", drops the hold, and reloads at once without waiting.
+    localStorage.setItem(KEY, token('y|s-b2'))
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: token('y|s-b2'),
+        storageArea: localStorage,
+      })
+    )
+    expect(latestHolding).toBe(false)
+    expect(latestHidden).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+    expect(liveSession!.needsLeaveGuard).toBe(false)
+    const dump = Array.from(
+      { length: storage.length },
+      (_, i) => storage.getItem(storage.key(i)!) ?? ''
+    ).join('\n')
+    expect(dump).toContain('Typed during sign-out hold.')
+    expect(dump).toContain('"ownerId":"x"')
+  })
+
+  it('stalled device store plus another account signing in meanwhile asks before leaving instead of dropping words silently', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    const swaps: GatedConvexClient[] = []
+    gate.swap = (fresh) => swaps.push(fresh)
+    localStorage.setItem(KEY, token('x|s-stall-b'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    let latestHidden = false
+    let latestSaveStalled = false
+    function Editor({ userId }: { userId: string | null }) {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      latestHidden = handle.hidden
+      latestSaveStalled = handle.saveStalled
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: gate },
+          createElement(Editor, { userId: 'x' })
+        )
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    holdStore = true
+    storage.setItem = () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    }
+    liveSession!.change({
+      title: 'Stalled A',
+      doc: doc('Unconfirmed words.'),
+    })
+
+    // Sign-out retires page and holds; flush times out into saveStalled (0 reloads).
+    localStorage.removeItem(KEY)
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: null,
+        storageArea: localStorage,
+      })
+    )
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: swaps[0]! },
+          createElement(Editor, { userId: null })
+        )
+      )
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(latestHolding).toBe(false)
+    expect(latestSaveStalled).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // Account B signs in on Tab 2: reload is requested while beforeunload still
+    // guards the unconfirmed words so the browser asks before leaving.
+    let unloadPrevented = false
+    reloads.mockImplementation(() => {
+      const ev = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(ev)
+      unloadPrevented = ev.defaultPrevented
+    })
+    localStorage.setItem(KEY, token('y|s-b-stall'))
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: token('y|s-b-stall'),
+        storageArea: localStorage,
+      })
+    )
+    expect(reloads).toHaveBeenCalledTimes(1)
+    expect(unloadPrevented).toBe(true)
+    expect(liveSession!.needsLeaveGuard).toBe(true)
+    expect(latestHidden).toBe(true)
+  })
+
+  it('keeps an active typing hold undisturbed when the same account signs back in on another tab', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    const swaps: GatedConvexClient[] = []
+    gate.swap = (fresh) => swaps.push(fresh)
+    localStorage.setItem(KEY, token('x|s-same-1'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    function Editor({ userId }: { userId: string | null }) {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: gate },
+          createElement(Editor, { userId: 'x' })
+        )
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    holdStore = true
+    liveSession!.change({ title: 'Same A', doc: doc('Still typing.') })
+
+    localStorage.removeItem(KEY)
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: null,
+        storageArea: localStorage,
+      })
+    )
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: swaps[0]! },
+          createElement(Editor, { userId: null })
+        )
+      )
+    })
+    expect(latestHolding).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // Same account A signs back in on Tab 2: nothing interrupts the hold.
+    localStorage.setItem(KEY, token('x|s-same-2'))
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: token('x|s-same-2'),
+        storageArea: localStorage,
+      })
+    )
+    expect(latestHolding).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // Once typing stops, the normal quiet-window reload finishes once.
+    await vi.advanceTimersByTimeAsync(1_200)
+    expect(latestHolding).toBe(false)
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('sign-in on /signin of a retired page still navigates to returnTo via enter(), not reloadOnce', async () => {
+    vi.resetModules()
+    const assign = vi.fn()
+    vi.spyOn(window.location, 'assign').mockImplementation(assign)
+    window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    const swaps: GatedConvexClient[] = []
+    gate.swap = (fresh) => swaps.push(fresh)
+    localStorage.setItem(KEY, token('x|s-signin'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    // Another account signs in on Tab 2 while on /signin: retired, no auto-reload.
+    localStorage.setItem(KEY, token('y|s-other'))
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: token('y|s-other'),
+        storageArea: localStorage,
+      })
+    )
+    expect(gate.retired).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(0)
+
+    // Unguarded enter() (e.g. passkey register completing on retired /signin)
+    // still navigates to returnTo instead of reloading /signin.
+    const signIn = vi.fn(async () => {
+      localStorage.setItem(KEY, token('z|s-new'))
+      return { signingIn: true }
+    })
+    await expect(
+      move.enter(swaps[0]!, signIn, 'passkey', { flow: 'register' })
+    ).rejects.toThrow('moved')
+    expect(reloads).toHaveBeenCalledTimes(0)
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(String(assign.mock.calls[0]?.[0])).toBe(
+      `${window.location.origin}/write`
+    )
+  })
+
+  it('two tabs passing a session back and forth within the move window do not reload each other', async () => {
+    vi.resetModules()
+    // Simulate a tab that already reloaded on x>y moments ago.
+    sessionStorage.setItem('quilltip:account-moved', `x>y@${Date.now()}`)
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    gate.swap = () => {}
+    localStorage.setItem(KEY, token('x|s-ping'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    function Editor({ userId }: { userId: string | null }) {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId }
+      )
+      liveSession = handle.session
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: gate },
+          createElement(Editor, { userId: 'x' })
+        )
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    holdStore = true
+    liveSession!.change({ title: 'Ping', doc: doc('Active edit.') })
+
+    localStorage.removeItem(KEY)
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: null,
+        storageArea: localStorage,
+      })
+    )
+    // Now Account B appears again within ACCOUNT_MOVE_WINDOW_MS: words flush,
+    // hold drops, and reloadOnce suppresses a bounce-loop reload.
+    localStorage.setItem(KEY, token('y|s-pong'))
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: KEY,
+        newValue: token('y|s-pong'),
+        storageArea: localStorage,
+      })
+    )
+    expect(reloads).toHaveBeenCalledTimes(0)
   })
 })

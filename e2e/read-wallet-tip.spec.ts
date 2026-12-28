@@ -524,6 +524,40 @@ for (const [name, width, height, size, font] of [
     // Once let go: a pressed button is drawn a little smaller.
     await expect.poll(places).toEqual(before)
   })
+
+  test(`${name}: blocked browser storage says why without moving the button or clipping the receipt`, async ({
+    page,
+  }) => {
+    await page.addInitScript(passkeysOffered)
+    const { save, terms } = await toTheReceipt(page)
+    const places = async () => {
+      const [box, button, line] = await Promise.all([
+        receipt(page).boundingBox(),
+        save.boundingBox(),
+        terms.boundingBox(),
+      ])
+      return {
+        coords: [box!.y, box!.height, button!.y, button!.height, line!.y].map(
+          Math.round
+        ),
+        whole:
+          button!.y + button!.height <= box!.y + box!.height + 0.5 &&
+          line!.y >= box!.y - 0.5,
+      }
+    }
+    const before = await places()
+    expect(before.whole).toBe(true)
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => {
+        throw new DOMException('blocked', 'SecurityError')
+      }
+    })
+    await tap(page, save)
+    await expect(save).toContainText(
+      'Site data is blocked. No account was made.'
+    )
+    await expect.poll(places).toEqual(before)
+  })
 }
 
 test('where no passkey can be made, the receipt names the form it opens', async ({
