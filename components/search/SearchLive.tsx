@@ -9,17 +9,13 @@ import { SearchResults } from './SearchResults'
 import { normalizeQuery, searchHref } from './query'
 import type { SearchData, SearchFound } from './types'
 
-/** How long typing must pause before the query is sent, in ms: longer on
- * a touch screen, where keys come slower, so a word is one call, not one
- * per letter. */
-export const SETTLE_MS = { fine: 80, touch: 120 } as const
+/** How long typing must pause before the query is sent, in ms. At a usual
+ * speed a new letter comes in time to hold the search back, so a word is one
+ * or two searches, not one for each letter. Each reads the articles it finds
+ * in full. Enter does not wait. */
+export const SETTLE_MS = 300
 /** The fewest characters typing sends; Enter sends any query. */
 export const SEARCH_MIN_CHARS = 2
-
-const settleMs = () =>
-  typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
-    ? SETTLE_MS.touch
-    : SETTLE_MS.fine
 
 /**
  * The field and what it finds. The server draws the first results for the
@@ -69,7 +65,7 @@ export function SearchLive({ initial }: { initial: SearchData }) {
       setSettled('')
       return
     }
-    const wait = setTimeout(() => setSettled(q), settleMs())
+    const wait = setTimeout(() => setSettled(q), SETTLE_MS)
     return () => clearTimeout(wait)
   }, [text])
 
