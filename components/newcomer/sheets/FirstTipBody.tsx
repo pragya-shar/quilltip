@@ -1,11 +1,12 @@
 'use client'
 
-import { memo, use, useSyncExternalStore } from 'react'
+import { use, useSyncExternalStore } from 'react'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import type { View } from '../flow'
 import { pageFlow } from '../pageFlow'
 import { newcomerServices } from '../services'
-import { FirstTip, type FirstTipProps } from './FirstTip'
+import type { FirstTipProps } from './FirstTip'
+import { ShownFirstTip } from './ShownFirstTip'
 
 let services: ReturnType<typeof newcomerServices> | null = null
 /** Loaded once per page; the sheet suspends on it the first time. A load
@@ -17,14 +18,6 @@ const servicesOnce = () =>
   }))
 
 const IDLE_VIEW: View = { name: 'preparing' }
-
-/** Once the tip goes on (`away`) the bar carries it, and this sheet closes,
- * in sight for a moment more: it keeps what it last showed. Drawn again then,
- * it offered a passkey to a reader who had just made one. */
-const Shown = memo(
-  FirstTip,
-  (last, next) => next.view.name === 'away' && last.props === next.props
-)
 
 /**
  * A newcomer's first tip (declared in shell/sheets/newcomer.ts; the tip
@@ -38,5 +31,5 @@ export default function FirstTipBody(sheet: SheetBodyProps<FirstTipProps>) {
   const live = use(servicesOnce())
   const flow = pageFlow(live)
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
-  return <Shown {...sheet} live={live} flow={flow} view={view} />
+  return <ShownFirstTip {...sheet} live={live} flow={flow} view={view} />
 }
