@@ -73,6 +73,8 @@ const net = vi.hoisted(() => ({
   fnDelay: null as
     | null
     | ((name: string, kind: 'query' | 'mutation') => number),
+  /** How long such a call takes to reach the backend (ms). */
+  fnLate: null as null | ((name: string) => number),
   /** When each delayed backend call was asked and answered, by function
    * name. */
   fnDone: [] as { name: string; asked: number; at: number }[],
@@ -131,7 +133,7 @@ vi.mock('../../convex/practice', async (o) => {
   for (const name of ['grantFirst', 'sendWhenDeployed']) {
     const handler = m[name]._handler
     m[name]._handler = (ctx: Loose, args: unknown) => {
-      if (!net.fnDelay) return handler(ctx, args)
+      if (!net.fnDelay && !net.fnLate) return handler(ctx, args)
       const slow =
         (
           kind: 'query' | 'mutation',
@@ -139,6 +141,8 @@ vi.mock('../../convex/practice', async (o) => {
         ) =>
         async (ref: Loose, a?: unknown) => {
           const name = getFunctionName(ref)
+          const late = net.fnLate?.(name) ?? 0
+          if (late) await new Promise((r) => setTimeout(r, late))
           // The call runs at once; its answer comes this much later.
           const d = net.fnDelay?.(name, kind) ?? 0
           const asked = Date.now()
@@ -491,6 +495,7 @@ async function world(saltByte = 9) {
     lose: null,
     lost: 0,
     fnDelay: null,
+    fnLate: null,
     fnDone: [],
     token: c(22),
     simFeeDeploy: 80_000,
@@ -2972,6 +2977,58 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
     await run(45_000, 100)
     await oneEach(w)
     expect(net.grantSends[0]!.answer).toBe('TRY_AGAIN_LATER')
+    // The next one goes after the pause, not at the end of that turn.
+    const [refused, next] = net.grantSends.map((x) => x.at)
+    expect(next! - refused!).toBeGreaterThanOrEqual(2_500)
+    expect(next! - refused!).toBeLessThan(6_000)
+  })
+
+  /** Somebody else has the treasury's turn for `ms` more. */
+  const treasuryTaken = (w: Awaited<ReturnType<typeof crowd>>, ms: number) =>
+    w.t.run((ctx) =>
+      ctx.db.insert('sendTurns', {
+        account: 'treasury',
+        ref: 'somebody else',
+        run: { kind: 'deploy', rowId: w.readers[0]!.rowId },
+        rank: 1,
+        askedAt: Date.now(),
+        heldAt: Date.now() - 20_000 + ms,
+      })
+    )
+
+  it('the deploy is signed between the claim and the first look at it: the gift still asks for its turn', async () => {
+    const w = await crowd(1)
+    const from = Date.now()
+    await treasuryTaken(w, 10_000)
+    // The claim comes before the deploy is signed, the look after it.
+    net.fate = (step) => (step === 'simulate_deploy' ? { delay: 500 } : {})
+    net.fnLate = (name) => (name === 'practiceStore:reservedGrant' ? 1_000 : 0)
+    await run(8_000, 50)
+    expect(net.contracts.size).toBe(1)
+    expect(net.grantSignatures).toBe(0)
+    net.fnLate = null
+    await run(20_000, 100)
+    await oneEach(w)
+    expect(net.grantSends[0]!.at - from).toBeGreaterThanOrEqual(10_000)
+    expect((await w.grants()).map((g) => g.status)).toEqual(['sent'])
+  })
+
+  it('a gift whose place was lost asks for another in its own check, and is never closed for it', async () => {
+    const w = await crowd(1)
+    await treasuryTaken(w, 20_000)
+    await run(5_000, 100)
+    const [gift] = await w.grants()
+    const place = async () =>
+      (await line(w)).find(({ ref }) => ref === gift!._id)?._id
+    const first = await place()
+    expect(first).toBeDefined()
+    await w.t.run((ctx) => ctx.db.delete(first!))
+    // Its check, 8 s after it was reserved.
+    await run(8_000, 100)
+    expect(await place()).toBeDefined()
+    await run(15_000, 100)
+    await oneEach(w)
+    expect((await w.grants()).map((g) => g.status)).toEqual(['sent'])
   })
 
   it('gifts for accounts that are open already go one after the other too', async () => {
