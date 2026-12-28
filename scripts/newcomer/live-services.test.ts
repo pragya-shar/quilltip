@@ -1405,6 +1405,38 @@ describe('the start, after a sheet closed', () => {
     }).toEqual({ mode: 'none', registrations: 0 })
   })
 
+  it('a reader signed in here: the offer is the whole start, and no registration is asked for', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    flows.length = 0
+    const live = m.liveServices()
+    const early = vi.fn()
+    const prepared = await live.prepare(early, true)
+    const register = flows.find((f) => f.kind === 'register')!
+    expect(register.prepare).not.toHaveBeenCalled()
+    expect(early).toHaveBeenCalledTimes(1)
+    expect(prepared).toMatchObject({ mode: 'grant', keys: 'yes' })
+    // Should this start become a passkey's after all (its session has gone),
+    // the press asks for the challenge.
+    expect(prepared.create).toBe(register)
+    register.hasFresh.mockReturnValueOnce(false)
+    await live.nextChallenge!(prepared.create)
+    expect(register.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('a reader signed in here, on a page whose session was retired: said, as before', async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({
+      convex: { ...c.convex, retired: true } as never,
+      signIn: vi.fn(),
+    })
+    await expect(
+      m.liveServices().prepare(undefined, true)
+    ).rejects.toMatchObject({ kind: 'page-retired' })
+  })
+
   it('with no practice money offered, a passkey whose answer was lost still gets its own sign-in', async () => {
     const m = await load()
     const c = convexWith({ grantFirst: async () => ({}) })
