@@ -400,17 +400,17 @@ async function faultsInEveryView(page: Page, state: string) {
   await expect(sheet(page)).toBeVisible()
   for (const [width, height, text] of VIEWS) {
     await page.setViewportSize({ width, height })
-    await page.evaluate((text) => {
-      document.documentElement.style.fontSize = `${text}%`
+    const size = await page.evaluate(async (text) => {
+      const root = document.documentElement
+      root.style.fontSize = `${text}%`
+      await new Promise(requestAnimationFrame)
+      return getComputedStyle(root.querySelector('.qt-passkeys')!).fontSize
     }, text)
-    let found = await faultsNow(page)
-    // The page can be a frame behind its new size. A fault stays.
-    if (found.length) {
-      await page.waitForTimeout(300)
-      found = await faultsNow(page)
-    }
+    expect(size, `${state} at ${width}, ${text}%`).toBe(`${0.15 * text}px`)
     faults.push(
-      ...found.map((fault) => `${state} at ${width}, ${text}%: ${fault}`)
+      ...(await faultsNow(page)).map(
+        (fault) => `${state} at ${width}, ${text}%: ${fault}`
+      )
     )
   }
   return faults
@@ -436,6 +436,12 @@ for (const [font, wideFont] of FONTS) {
       await steps(
         async (state) => {
           await open(page, state)
+          // Reduced motion still takes 0.01 ms: a new text size goes down the
+          // page by one element a frame, and a new width opens the sheet anew.
+          await page.addStyleTag({
+            content: `*, ::before, ::after, ::backdrop {
+              transition: none !important; animation: none !important }`,
+          })
           if (wideFont) await setInAWideFont(page)
           await row(page).press('Enter')
         },
