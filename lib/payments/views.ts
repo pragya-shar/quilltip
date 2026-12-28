@@ -172,6 +172,10 @@ function practiceOf(
   const { started, grantsOn, grantWaiting, refillKeyId, refillFor, refillNew } =
     session.practice
   const open = session.status === 'open'
+  // Sent to an account that is not open yet: the money is at its address, and
+  // can be used once the account opens. Until then it is on its way.
+  const opening =
+    started && session.status === 'none' && session.accountAddress === null
   const keyHere = open && phone.practiceKeyHere === true
   const keyId = keyHere ? phone.practiceKeyId : undefined
   const offer =
@@ -182,7 +186,13 @@ function practiceOf(
             (open && !keyHere && phone.practiceKeyMissing === true))
         ? { refillNew }
         : null
-  return { started, keyHere, grantsOn, grantWaiting, ...offer }
+  return {
+    started,
+    keyHere,
+    grantsOn,
+    grantWaiting: grantWaiting || opening,
+    ...offer,
+  }
 }
 
 /**
