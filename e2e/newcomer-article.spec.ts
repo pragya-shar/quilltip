@@ -3510,7 +3510,7 @@ test('after the passkey the tip is not saved: the sheet says so, and that nothin
   await expect(savedButton(page)).toHaveCount(0)
 })
 
-test('the page goes away after the passkey, before the tip is saved: it says that nothing was sent and offers the start signed in, until the server says the tip is saved', async ({
+test('the page goes away after the passkey, before the tip is saved: the next one asks, says on the server’s word that nothing was sent and offers the start signed in, until the server says the tip is saved', async ({
   page,
 }, info) => {
   await pressToSave(page, runOf(info), '&saveMs=600000')
@@ -3533,10 +3533,17 @@ test('the page goes away after the passkey, before the tip is saved: it says tha
     more: '&firstTip=fixture&firstTipMode=save',
   })
   const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+  // The save may have reached the server: nothing is claimed or offered yet.
+  await expect(bar(page)).toContainText('Checking')
+  await expect(bar(page)).not.toContainText('not sent')
+  await expect(offer).toHaveCount(0)
+  await hear(page, AGAIN)
   await expect(bar(page)).toContainText('The tip was not sent.')
   await expect(offer).toBeVisible()
   await expect(savedButton(page)).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('gone-before-saved.png') })
+  // It came by itself: its first second takes no press.
+  await page.waitForTimeout(1_100)
   // The start is open when the server says that it has the tip after all.
   await offer.click()
   await expect(start(page)).toContainText('This $1 will be saved, not sent.')
