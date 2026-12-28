@@ -7,7 +7,8 @@ import type { DockRefillState } from './practiceRefill'
  * ever say different things:
  * - `not-open`: its passkey account did not open, which the server calls a
  *   passkey account only once it is open. No wallet can fund it, and a line
- *   says how it stands (`practice.opening`);
+ *   says how it stands (`practice.opening`), also while it `waits` for a
+ *   saved first tip, and for a word of the server this page does not know;
  * - `on-its-way`: only practice money, and a grant of it is on its way;
  * - `later`: only practice money, or a passkey account, which no wallet can
  *   fund: nothing to add with, and a line says it comes later;
@@ -42,6 +43,9 @@ export const PRACTICE_ON_ITS_WAY = 'Your practice money is on its way.'
  * only the reader can ask for it, in the balance (`openAgain.ts`). */
 export const ACCOUNT_TRYING =
   'Your account is not open yet. Quilltip is trying again.'
+/** Its saved first tip opens it (`savedTips`): no other try counts. */
+export const ACCOUNT_WAITS =
+  'Your account opens when Quilltip sends your saved tip.'
 const ACCOUNT_ENDED = 'Your account did not open. Try again in your Pocket.'
 
 /**
@@ -80,11 +84,17 @@ export function dockAddMoney(
   const way = addMoneyWay(balance, passkey)
   if (way === 'add' || way === null) return way
   if (way === 'on-its-way') return { line: PRACTICE_ON_ITS_WAY }
-  if (way === 'not-open')
+  if (way === 'not-open') {
+    const opening = balance.practice?.opening
     return {
       line:
-        balance.practice?.opening === 'ended' ? ACCOUNT_ENDED : ACCOUNT_TRYING,
+        opening === 'ended'
+          ? ACCOUNT_ENDED
+          : opening === 'waits'
+            ? ACCOUNT_WAITS
+            : ACCOUNT_TRYING,
     }
+  }
   // Spent only when none is left: a few cents short of every amount is not.
   const spent =
     (balance.holds === 'practice' || balance.practice?.started === true) &&
