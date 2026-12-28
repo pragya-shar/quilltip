@@ -248,9 +248,13 @@ function step(flow: Flow, event: FlowEvent): Flow {
         held: until ? { step: 'remove', until } : null,
         added,
       }
-      return answer === 'none'
-        ? { ...idle, place: 'home', said: null }
-        : { ...idle, said: answer ?? { kind: 'unclear' } }
+      if (answer !== 'none')
+        return { ...idle, said: answer ?? { kind: 'unclear' } }
+      // What was approved here has ended. The live read can say so later than
+      // this one, and what stood here says how it ended.
+      return flow.sent
+        ? { ...idle, said: flow.said?.kind === 'done' ? flow.said : null }
+        : { ...idle, place: 'home', said: null }
     }
     case 'ready': {
       if (flow.busy) return flow

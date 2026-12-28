@@ -1060,6 +1060,38 @@ test('before adding, three things are said, and once it is added a fourth', () =
   }
 })
 
+describe('the account is read before the live read shows how a change ended', () => {
+  test('a removal that went through is not called unchanged', () => {
+    const s = sheet({ ...two, now: closed('outside') })
+    s.look('added')
+    s.looked(step(0, 1))
+    s.press('remove')
+    s.end(
+      'remove',
+      answered({ kind: 'done', action: 'remove', onlyStayKeyVerified: false })
+    )
+    expect(s.screen.reads).toBe('account')
+    s.look('account')
+    s.looked('none')
+    s.server({ now: null })
+    expect(s.screen.key).toBe('removed')
+  })
+
+  test('a backup with no clear answer goes on where it was', () => {
+    const s = sheet(one)
+    s.go('create')
+    s.press('approve')
+    s.end('approve', { end: 'silent' })
+    expect(s.screen.key).toBe('unclear')
+    s.look('account')
+    s.looked('none')
+    expect(s.screen).toMatchObject({
+      key: 'unchanged',
+      main: { label: 'Try again', does: { go: 'create' } },
+    })
+  })
+})
+
 describe('two tabs', () => {
   test('a change that begins elsewhere takes the place of what stood here', () => {
     const s = sheet(two)
