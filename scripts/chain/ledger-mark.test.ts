@@ -204,6 +204,37 @@ describe('an open page and the event job', () => {
     }
   )
 
+  it('nor the list of keys and pairs (`getMyTab`), which lists a key that ended until the next mark', async () => {
+    const { t, s } = await world('own money')
+    const mine = async () =>
+      (await as(t, s.readerId).query(api.tabs.getMyTab, {}))!
+    const before = await mine()
+    expect(before.keys).toHaveLength(1)
+    const tables = await tablesRead(mine)
+    expect(tables).toContain('ledgerMarks')
+    expect(tables).not.toContain('chainCursor')
+    await minutes(t, 9)
+    expect(await mine()).toEqual(before)
+    // An old key is listed beside the newest 200 only while it is live.
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...key } = (await ctx.db
+        .query('tabSessionKeys')
+        .unique())!
+      await ctx.db.patch(_id, { validUntilLedger: ledgerAt(Date.now()) - 1 })
+      for (let keyId = 1; keyId <= 200; keyId++)
+        await ctx.db.insert('tabSessionKeys', {
+          ...key,
+          keyId,
+          revoked: true,
+        })
+    })
+    const ids = async () => (await mine()).keys.map((key) => key.keyId)
+    expect(await ids()).toHaveLength(201)
+    await minutes(t, 1)
+    expect(await ids()).toHaveLength(200)
+    expect(await ids()).not.toContain(0)
+  })
+
   it('only the gift spent in part is offered more, for its live key', async () => {
     const offers: Record<string, unknown> = {}
     for (const kind of Object.keys(ACCOUNTS) as (keyof typeof ACCOUNTS)[]) {
