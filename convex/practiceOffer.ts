@@ -51,6 +51,7 @@ import {
 } from './lib/practiceConfig'
 import { currentTotal, dayFees, dayRow } from './lib/practiceTotals'
 import { savedOffer } from './lib/savedOffer'
+import { sponsorEnabled } from './lib/sponsor/policy'
 import { feesKeptForSaved, moneyKeptForSaved } from './lib/savedShare'
 import { isRegistrationOpen } from './passkeys'
 import { openAlerts, utcDay } from './practiceStore'
@@ -81,7 +82,7 @@ export function practiceOffer(env: EnvLike): SettingsOffer {
   } catch {
     return NONE
   }
-  if (env.SPONSOR_ENABLED?.trim() !== 'true') return NONE
+  if (!sponsorEnabled(env)) return NONE
   if (!isRegistrationOpen(env)) return NONE
   if (settlementOff(env)) return NONE
   if ((env.TAB_PRE_GRANT_WASM?.trim() ?? '') !== '') return NONE

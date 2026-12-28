@@ -18,10 +18,12 @@ import {
   BACKUP_RENT_RENEW_BELOW_LEDGERS,
 } from '../../convex/lib/passkey/backupRent'
 import {
+  freshBackupEnvelopeMaxTime,
   isSurvivorUsableForLedger,
   probeBackupTxHashes,
   readSponsorBalanceStroops,
   readTabNextKeyId,
+  readTabNextKeyIdAfterLedger,
   runDailyBackupRentRenewal,
   submitSignedBackupCall,
   type BackupActionServer,
@@ -36,9 +38,11 @@ import {
   BACKUP_RECOVERY_MAX_FEE_STROOPS,
   BACKUP_RECOVERY_POOL_DAILY_STROOPS,
   BACKUP_SIG_EXPIRY_LEDGERS,
+  BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS,
   buildSignedAuthEntryForTest,
 } from '../../convex/lib/passkey/backupSponsor'
 import { BACKUP_RECOVERY_LATER_RESERVE_STROOPS } from '../../convex/lib/passkey/removalPlan'
+import { practiceOffer } from '../../convex/practiceOffer'
 import {
   instanceKey,
   ruleKey,
@@ -47,7 +51,13 @@ import {
   type ResolvedRule,
   type RulesReading,
 } from '../../convex/lib/passkey/rules'
-import { Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk'
+import {
+  Account,
+  Keypair,
+  SorobanDataBuilder,
+  nativeToScVal,
+  xdr,
+} from '@stellar/stellar-sdk'
 
 const modules = import.meta.glob('../../convex/**/*.*s')
 
@@ -240,6 +250,7 @@ async function addK2ToAccount(
     expectedWasmHash: WASM_HASH,
     reading: completeReading(ledger + 1, 1, [healthyRule(0, KEY_1, 'Phone')]),
     now: now + 4_000,
+    sponsorBalanceStroops: '900000000',
   })
   const rec = await t.mutation(internal.passkeyBackupStore.reconcileBackupAdd, {
     opId: prep.opId,
@@ -448,9 +459,11 @@ describe('backup passkey & recovery safeguards', () => {
     expect(afterPrep.closed).toBe(false)
     expect(afterPrep.k1Rule?.lifecycle).toBe('proven_usable')
 
-    // 2nd tab cannot open a second op while one is open.
-    await expect(
-      t.mutation(internal.passkeyBackupStore.prepareBackupRemoval, {
+    // Prepared changes lock nobody: another passkey can prepare concurrently
+    // without cancelling K2's prepared op (first claim wins).
+    const otherPrep = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
         userId,
         sessionId: k1Session,
         recoveryId: 'rec-2nd-tab',
@@ -463,8 +476,9 @@ describe('backup passkey & recovery safeguards', () => {
         reading: twoRules,
         ...EST_REM,
         now: NOW + 7_500,
-      })
-    ).rejects.toThrow(/BACKUP_OP_IN_PROGRESS|already in progress/)
+      }
+    )
+    expect(otherPrep.opId).not.toBe(prep.opId)
 
     // Altered signatureExpirationLedger rejected at submit.
     const badExpSigned = buildSignedAuthEntryForTest({
@@ -485,6 +499,8 @@ describe('backup passkey & recovery safeguards', () => {
         expectedWasmHash: WASM_HASH,
         reading: twoRules,
         now: NOW + 8_000,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
       })
     ).rejects.toThrow(/BACKUP_EXPIRY_MISMATCH|expiration ledger/)
 
@@ -517,6 +533,8 @@ describe('backup passkey & recovery safeguards', () => {
         expectedWasmHash: WASM_HASH,
         reading: tamperedApprover,
         now: NOW + 8_500,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
       })
     ).rejects.toThrow(/APPROVER_RULE_UNHEALTHY|modified on chain/)
 
@@ -533,6 +551,8 @@ describe('backup passkey & recovery safeguards', () => {
         expectedWasmHash: WASM_HASH,
         reading: alreadyGone,
         now: NOW + 9_000,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
       })
     ).rejects.toThrow(/TARGET_RULE_NOT_FOUND|already gone/)
   })
@@ -579,6 +599,8 @@ describe('backup passkey & recovery safeguards', () => {
       expectedWasmHash: WASM_HASH,
       reading: twoRules,
       now: NOW + 8_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
 
     // I-15: K1 session ended, K2 session preserved at generation 1!
@@ -737,6 +759,8 @@ describe('backup passkey & recovery safeguards', () => {
         hostileRule,
       ]),
       now: NOW + 11_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     // Rule 0 landed, but policy-guarded rule 2 still active -> stays closed_recovery.
     // Verify unsigned pending grant was closed immediately on submit claim.
@@ -807,6 +831,8 @@ describe('backup passkey & recovery safeguards', () => {
       expectedWasmHash: WASM_HASH,
       reading: completeReading(2_005, 3, [healthyRule(1, KEY_2), hostileRule]),
       now: expNow + 1_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
 
     const expiredHostile: ResolvedRule = {
@@ -1121,6 +1147,8 @@ describe('backup passkey & recovery safeguards', () => {
         healthyRule(1, KEY_2),
       ]),
       now: prepNow + 500,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
 
     // Both k1Session and k2SecondSession are deleted; only k2Session survives,
@@ -1319,6 +1347,8 @@ describe('backup passkey & recovery safeguards', () => {
       txHash: 'cc'.repeat(32),
       reading: completeReading(1_011, 4, fourRules),
       now: NOW + 8_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
       opId: prepDup.opId,
@@ -1364,6 +1394,7 @@ describe('backup passkey & recovery safeguards', () => {
     await moved.t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
       userId: moved.userId,
       now: Date.now() + 6_000,
+      sponsorBalanceStroops: '900000000',
     })
     await moved.t.mutation(internal.passkeyBackupStore.recordBackupRentResult, {
       userId: moved.userId,
@@ -1538,6 +1569,8 @@ describe('backup passkey & recovery safeguards', () => {
         ...fixed,
         reading: both(ledger + 1),
         now: at + 1_000,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
       })
       return prep
     }
@@ -1981,6 +2014,8 @@ describe('backup passkey & recovery safeguards', () => {
       ...fixed,
       reading: both(1_016),
       now: NOW + 13_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     expect(
       await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
@@ -2109,13 +2144,14 @@ describe('backup passkey & recovery safeguards', () => {
     // retry scheduled, operator count +1.
     const claimed = await t.mutation(
       internal.passkeyBackupStore.claimBackupRentPayment,
-      { userId, now: NOW + 6_000 }
+      { userId, now: NOW + 6_000, sponsorBalanceStroops: '900000000' }
     )
     expect(claimed.maxFeeStroops).toBe(BACKUP_RENT_MAX_FEE_STROOPS.toString())
     await expect(
       t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
         userId,
         now: NOW + 6_500,
+        sponsorBalanceStroops: '900000000',
       })
     ).rejects.toThrow(/BACKUP_RENT_IN_PROGRESS/)
     const failedRes = await t.mutation(
@@ -2141,6 +2177,7 @@ describe('backup passkey & recovery safeguards', () => {
     await t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
       userId,
       now: NOW + 8_000,
+      sponsorBalanceStroops: '900000000',
     })
     const liveUntil = 1_005 + BACKUP_RENT_EXTEND_TO_LEDGERS
     const partialRes = await t.mutation(
@@ -2175,10 +2212,12 @@ describe('backup passkey & recovery safeguards', () => {
     await t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
       userId,
       now: NOW + 9_000,
+      sponsorBalanceStroops: '900000000',
     })
     await t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
       userId,
       now: NOW + 3_600_000,
+      sponsorBalanceStroops: '900000000',
     })
     const paidRes = await t.mutation(
       internal.passkeyBackupStore.recordBackupRentResult,
@@ -2327,6 +2366,8 @@ describe('backup passkey & recovery safeguards', () => {
         healthyRule(1, KEY_2),
       ]),
       now: NOW + 3_612_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
       opId: prep.opId,
@@ -2409,6 +2450,8 @@ describe('backup passkey & recovery safeguards', () => {
       ...fixed,
       reading: completeReading(1_021, 3, [R1, RX]),
       now: NOW + 9_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     expect(
       await a.t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
@@ -2474,6 +2517,8 @@ describe('backup passkey & recovery safeguards', () => {
       ...fixed,
       reading: completeReading(1_011, 3, [healthyRule(0, KEY_1), R1, RX]),
       now: NOW + 8_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     expect(
       await b.t.mutation(internal.passkeyBackupStore.reconcileDrift, {
@@ -2563,6 +2608,8 @@ describe('backup passkey & recovery safeguards', () => {
         ...fixed,
         reading: completeReading(1_011, 3, [K1, R1, EX]),
         now: NOW + 8_000,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
       })
       expect(
         await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
@@ -2605,6 +2652,8 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_031, 3, [R1, EX]),
           now: NOW + 31_000,
+          submittedMaxFeeStroops: '45000',
+          sponsorBalanceStroops: '900000000',
         })
         await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
           opId: two.opId,
@@ -2687,7 +2736,10 @@ describe('backup passkey & recovery safeguards', () => {
           minLiveUntilLedger: chainLiveUntil,
         }),
         claim: (c) =>
-          t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, c),
+          t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
+            ...c,
+            sponsorBalanceStroops: '900000000',
+          }),
         pay: async ({ keys, extendTo }) => {
           payCalls += 1
           if (lostAnswerNext) {
@@ -2727,6 +2779,7 @@ describe('backup passkey & recovery safeguards', () => {
     await t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
       userId,
       now: DAY0_NOW + 6_000,
+      sponsorBalanceStroops: '900000000',
     })
     await t.mutation(internal.passkeyBackupStore.recordBackupRentResult, {
       userId,
@@ -2898,6 +2951,8 @@ describe('backup passkey & recovery safeguards', () => {
         ...fixed,
         reading: completeReading(1_011, 3, threeRules),
         now: NOW + 8_000,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
       })
     ).rejects.toThrow(/SPONSOR_DISABLED/)
     expect(await t.run((ctx) => isBackupIntakeClosed(ctx, userId))).toBe(false)
@@ -2913,6 +2968,8 @@ describe('backup passkey & recovery safeguards', () => {
       ...fixed,
       reading: completeReading(1_011, 3, threeRules),
       now: NOW + 8_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     expect((await t.run((ctx) => ctx.db.get(p1.opId)))?.signedEntryB64).toBe(s1)
 
@@ -2924,6 +2981,7 @@ describe('backup passkey & recovery safeguards', () => {
       t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
         userId,
         now: NOW + 8_500,
+        sponsorBalanceStroops: '900000000',
       })
     ).rejects.toThrow(/SPONSOR_DISABLED/)
     const r2 = await t.mutation(
@@ -3025,6 +3083,7 @@ describe('backup passkey & recovery safeguards', () => {
       ...fixed,
       reading: completeReading(1_021, 3, threeRules.slice(1)),
       now: NOW + 13_000,
+      sponsorBalanceStroops: '900000000',
     })
     const done = await t.mutation(
       internal.passkeyBackupStore.reconcileBackupRemoval,
@@ -3105,6 +3164,8 @@ describe('backup passkey & recovery safeguards', () => {
         ...fixed,
         reading: completeReading(1_011, 4, all4),
         now: NOW + 8_000,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
       })
       await s.t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
         opId: p0.opId,
@@ -3169,6 +3230,7 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_021, 4, left),
           now: NOW + 13_000,
+          sponsorBalanceStroops: '900000000',
         }
       )
       expect(res).toMatchObject({
@@ -3198,6 +3260,7 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_021, 4, left),
           now: NOW + 13_000,
+          sponsorBalanceStroops: '900000000',
         }
       )
       expect(res).toMatchObject({
@@ -3215,6 +3278,7 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_021, 4, left),
           now: NOW + 13_100,
+          sponsorBalanceStroops: '900000000',
         })
       ).rejects.toThrow(/BACKUP_BAD_STATE/)
       await w.t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
@@ -3252,6 +3316,7 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_021, 4, left),
           now: NOW + 13_000,
+          sponsorBalanceStroops: '900000000',
         })
       ).rejects.toThrow(/BACKUP_FEE_OVER_CAP/)
 
@@ -3268,6 +3333,7 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_021, 4, left),
           now: NOW + 13_100,
+          sponsorBalanceStroops: '900000000',
         })
       ).rejects.toThrow(/SPONSOR_DISABLED/)
       vi.stubEnv('SPONSOR_ENABLED', 'true')
@@ -3294,6 +3360,7 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_021, 4, left),
           now: NOW + 13_200,
+          sponsorBalanceStroops: '900000000',
         })
       ).rejects.toThrow(/BACKUP_POOL_EXHAUSTED/)
 
@@ -3337,6 +3404,7 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_021, 4, left),
           now: NOW + 13_300,
+          sponsorBalanceStroops: '900000000',
         }
       )
       expect(exact1).toMatchObject({
@@ -3366,6 +3434,7 @@ describe('backup passkey & recovery safeguards', () => {
           ...fixed,
           reading: completeReading(1_021, 4, left),
           now: day2Now + 1_000,
+          sponsorBalanceStroops: '900000000',
         }
       )
       expect(res).toMatchObject({
@@ -3491,6 +3560,8 @@ describe('backup passkey & recovery safeguards', () => {
         strayRule,
       ]),
       now: NOW + 8_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     // Resend twice (sendCount reaches 3) -> retry_over_3 operator alert increments!
     await t.mutation(internal.passkeyBackupStore.replaceBackupOpTxHash, {
@@ -3594,6 +3665,8 @@ describe('backup passkey & recovery safeguards', () => {
         healthyRule(1, KEY_2),
       ]),
       now: NOW + 13_000,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
     })
     await t.mutation(internal.passkeyBackupStore.replaceBackupOpTxHash, {
       opId: notLandPrep.opId,
@@ -3670,6 +3743,7 @@ describe('backup passkey & recovery safeguards', () => {
     await t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
       userId,
       now: NOW + 6_000,
+      sponsorBalanceStroops: '900000000',
     })
     const liveUntil = 1_005 + BACKUP_RENT_EXTEND_TO_LEDGERS
     await t.mutation(internal.passkeyBackupStore.recordBackupRentResult, {
@@ -3830,6 +3904,7 @@ describe('backup passkey & recovery safeguards', () => {
       )
     ).toEqual({
       observedFeeStroops: null,
+      observedFeeTxHashes: [],
       provenAbsentTxHashes: ['h1'],
       anyLanded: false,
     })
@@ -3914,5 +3989,1063 @@ describe('backup passkey & recovery safeguards', () => {
       notQueued: true,
     })
     expect(sendSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps tips closed after a not-landed removal when an unknown rule came and went across all three drift marks and controls', async () => {
+    const PUB_U =
+      '045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032'
+    const KEY_U = signerKeyHexFor(PUB_U, 'dW5rbm93bi1rZXktMTIzNDU2Nzg5MDEyMzQ')!
+    const r0 = healthyRule(0, KEY_1)
+    const r1 = healthyRule(1, KEY_2)
+    const rx = healthyRule(2, KEY_U, 'Unknown')
+    const ex = { ...rx, validUntil: 1_500 }
+
+    async function setupProven() {
+      const s = await seedAccount()
+      await addK2ToAccount(s.t, s.userId, s.k1Session)
+      const k2 = await createK2Session(s.t, s.userId, s.parentId, 0)
+      await s.t.mutation(internal.passkeyBackupStore.markSignerProvenUsable, {
+        userId: s.userId,
+        sessionId: k2,
+        credentialId: CRED_2,
+        ruleId: 1,
+        now: NOW + 6_500,
+      })
+      return { ...s, k2 }
+    }
+
+    // Mark (a): closed for drift earlier, unknown rule removed outside before removal, removal does not land -> stays closed_drift until Tab cut.
+    {
+      const { t, userId, k2 } = await setupProven()
+      await t.mutation(internal.passkeyBackupStore.reconcileDrift, {
+        userId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(1_010, 3, [r0, r1, rx]),
+        now: NOW + 7_000,
+      })
+      const prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-mark-a',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8101',
+          reading: completeReading(1_100, 3, [r0, r1]),
+          ...EST_REM,
+          now: NOW + 8_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: '8101'.padEnd(64, '0'),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(1_101, 3, [r0, r1]),
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 9_000,
+      })
+      const nl = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: prep.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(1_300, 3, [r0, r1]),
+          provenAbsentTxHashes: ['8101'.padEnd(64, '0')],
+          now: NOW + 900_000,
+        }
+      )
+      expect(nl).toEqual({ state: 'not_landed_drift' })
+      const mid = await t.run((ctx) =>
+        ctx.db.query('passkeyAccountGuards').first()
+      )
+      expect(mid?.intakeState).toBe('closed_drift')
+      const opened = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(1_400, 3, [r0, r1]),
+          tabNextKeyId: { nextKeyId: 4, readAtLedger: 1_401 },
+          now: NOW + 1_000_000,
+        }
+      )
+      expect(opened).toMatchObject({ state: 'drift_reopened', minKeyId: 4 })
+    }
+
+    // Mark (b): no prior drift reading, expiring unknown rule on fixed list ends while removal does not land -> stays closed_drift.
+    {
+      const { t, userId, k2 } = await setupProven()
+      const prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-mark-b',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8102',
+          reading: completeReading(1_470, 3, [r0, r1, ex]),
+          ...EST_REM,
+          now: NOW + 8_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: '8102'.padEnd(64, '0'),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(1_471, 3, [r0, r1, ex]),
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 9_000,
+      })
+      const nl = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: prep.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(1_600, 3, [r0, r1, ex]),
+          provenAbsentTxHashes: ['8102'.padEnd(64, '0')],
+          now: NOW + 900_000,
+        }
+      )
+      expect(nl).toEqual({ state: 'not_landed_drift' })
+    }
+
+    // Mark (c): NextId advances while removal is in flight and does not land -> stays closed_drift.
+    {
+      const { t, userId, k2 } = await setupProven()
+      const prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-mark-c',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8103',
+          reading: completeReading(1_010, 3, [r0, r1]),
+          ...EST_REM,
+          now: NOW + 8_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: '8103'.padEnd(64, '0'),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(1_011, 3, [r0, r1]),
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 9_000,
+      })
+      const nl = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: prep.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(1_200, 4, [r0, r1]),
+          provenAbsentTxHashes: ['8103'.padEnd(64, '0')],
+          now: NOW + 900_000,
+        }
+      )
+      expect(nl).toEqual({ state: 'not_landed_drift' })
+    }
+
+    // Control: clean account with no unknown rule (and an already-cut ended rule) reopens without a new cut,
+    // and an unproven key stays added_unproven when its removal does not land.
+    {
+      const { t, userId, k1Session } = await seedAccount()
+      await addK2ToAccount(t, userId, k1Session)
+      const prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k1Session,
+          recoveryId: 'rec-unproven',
+          kind: 'backup_remove',
+          targetRuleId: 1,
+          reason: { kind: 'lost', lostCredentialId: CRED_2 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8104',
+          reading: completeReading(1_010, 2, [r0, r1]),
+          ...EST_REM,
+          now: NOW + 8_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k1Session,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 0,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_1,
+        }),
+        txHash: '8104'.padEnd(64, '0'),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(1_011, 2, [r0, r1]),
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 9_000,
+      })
+      const nl = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: prep.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(1_200, 2, [r0, r1]),
+          provenAbsentTxHashes: ['8104'.padEnd(64, '0')],
+          now: NOW + 900_000,
+        }
+      )
+      expect(nl).toEqual({ state: 'not_landed_reopened' })
+      const k2Rule = await t.run((ctx) =>
+        ctx.db
+          .query('passkeySignerRules')
+          .withIndex('by_credential', (q) => q.eq('credentialId', CRED_2))
+          .unique()
+      )
+      expect(k2Rule?.lifecycle).toBe('added_unproven')
+    }
+  })
+
+  it('enforces the two-passkey cap on concurrent adds, in-flight submitted adds, and duplicate public keys under another credential ID', async () => {
+    const PUB_3 =
+      '04ef844b2dc640d7829e9f55b84ac6aad7e19c92986d68092fbf19d497c868f6f45ffdf26c871f8d3446c7b875bcbcb0dbebbfaba2fb1fcfdba2e15c96ab8c60f5'
+    const CRED_3 = 'Y3JlZC0zLWRlc2lnbjEtMTIzNDU2Nzg5MA'
+    const CRED_1_ALT = 'Y3JlZC0xLWFsdC0xMjM0NTY3ODkwMTIzNA'
+
+    async function enrollCandidate(
+      t: ReturnType<typeof convexTest>,
+      userId: Id<'users'>,
+      sessionId: Id<'authSessions'>,
+      cand: { credentialId: string; publicKeyRaw: string; label: string },
+      now: number
+    ) {
+      const enr = await t.mutation(
+        internal.passkeyBackupStore.beginEnrollment,
+        {
+          userId,
+          sessionId,
+          challenge: `ch-${cand.credentialId}-${now}`,
+          origin: 'https://quilltip.org',
+          rpId: 'quilltip.org',
+          ...EST_ADD,
+          now,
+          allowClosedSwitch: true,
+        }
+      )
+      const proof = await t.mutation(
+        internal.passkeyBackupStore.submitCandidateAndIssueProof,
+        {
+          enrollmentId: enr.enrollmentId,
+          candidate: {
+            credentialId: cand.credentialId,
+            publicKey: `cose-${cand.credentialId}`,
+            publicKeyRaw: cand.publicKeyRaw,
+            userHandle: `uh-${cand.credentialId}`,
+            label: cand.label,
+            counter: 0,
+            backupEligible: false,
+            backedUp: false,
+            aaguid: '00000000-0000-0000-0000-000000000000',
+          },
+          proofChallenge: `proof-${cand.credentialId}-${now}`,
+          now: now + 100,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.completeCandidateProof, {
+        enrollmentId: enr.enrollmentId,
+        proofChallenge: proof.proofChallenge,
+        credentialId: cand.credentialId,
+        now: now + 200,
+      })
+      return enr.enrollmentId
+    }
+
+    // 1. Two adds at once from two sessions of the same account: first claim wins, second is refused.
+    {
+      const { t, userId, parentId, k1Session } = await seedAccount()
+      const k1SecondDevice = await t.run(async (ctx) => {
+        const s = await ctx.db.insert('authSessions', {
+          userId,
+          expirationTime: NOW + 3_600_000,
+        })
+        await ctx.db.insert('passkeySessionBindings', {
+          sessionId: s,
+          userId,
+          parentId,
+          credentialId: CRED_1,
+          generation: 0,
+          verifiedAt: NOW,
+          expiresAt: NOW + 3_600_000,
+        })
+        return s
+      })
+      const enrA = await enrollCandidate(
+        t,
+        userId,
+        k1Session,
+        { credentialId: CRED_2, publicKeyRaw: PUB_2, label: 'Device A' },
+        NOW
+      )
+      const enrB = await enrollCandidate(
+        t,
+        userId,
+        k1SecondDevice,
+        { credentialId: CRED_3, publicKeyRaw: PUB_3, label: 'Device B' },
+        NOW + 300
+      )
+      const oneRule = completeReading(1_000, 1, [healthyRule(0, KEY_1)])
+      const prepA = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupAdd,
+        {
+          userId,
+          sessionId: k1Session,
+          enrollmentId: enrA,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8201',
+          reading: oneRule,
+          ...EST_PREP_ADD,
+          now: NOW + 1_000,
+          allowClosedSwitch: true,
+        }
+      )
+      // Same key preparing again replaces its own prior prepared op; Device B's prepare succeeds and cancels prepA.
+      const prepB = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupAdd,
+        {
+          userId,
+          sessionId: k1SecondDevice,
+          enrollmentId: enrB,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8202',
+          reading: oneRule,
+          ...EST_PREP_ADD,
+          now: NOW + 1_100,
+          allowClosedSwitch: true,
+        }
+      )
+      // Claiming the superseded prepared op fails; claiming prepB succeeds.
+      await expect(
+        t.mutation(internal.passkeyBackupStore.claimBackupAddSubmit, {
+          opId: prepA.opId,
+          userId,
+          sessionId: k1Session,
+          signedEntryB64: buildSignedAuthEntryForTest({
+            preparedEntryB64: prepA.preparedEntryB64,
+            ruleId: 0,
+            verifierContractId: VERIFIER,
+            signerKeyHex: KEY_1,
+          }),
+          txHash: '8201'.padEnd(64, '0'),
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: oneRule,
+          sponsorBalanceStroops: '900000000',
+          now: NOW + 1_200,
+        })
+      ).rejects.toThrow(/BACKUP_BAD_STATE/)
+
+      await t.mutation(internal.passkeyBackupStore.claimBackupAddSubmit, {
+        opId: prepB.opId,
+        userId,
+        sessionId: k1SecondDevice,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prepB.preparedEntryB64,
+          ruleId: 0,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_1,
+        }),
+        txHash: '8202'.padEnd(64, '0'),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: oneRule,
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 1_300,
+      })
+
+      // 2. While prepB is submitted with no outcome yet, a new enrollment/add is refused as already at two passkeys.
+      await expect(
+        t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+          userId,
+          sessionId: k1Session,
+          challenge: 'ch-while-submitted',
+          origin: 'https://quilltip.org',
+          rpId: 'quilltip.org',
+          ...EST_ADD,
+          now: NOW + 2_000,
+          allowClosedSwitch: true,
+        })
+      ).rejects.toThrow(/BACKUP_MAX_KEYS_REACHED/)
+
+      // Even a direct claim against an earlier verified enrollment is refused at claim while prepB is submitted.
+      await expect(
+        t.mutation(internal.passkeyBackupStore.prepareBackupAdd, {
+          userId,
+          sessionId: k1Session,
+          enrollmentId: enrA,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8203',
+          reading: oneRule,
+          ...EST_PREP_ADD,
+          now: NOW + 2_500,
+          allowClosedSwitch: true,
+        })
+      ).rejects.toThrow(/BACKUP_MAX_KEYS_REACHED/)
+
+      // Once prepB settles as not_landed past expiry, adding a second key is allowed again.
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupAdd, {
+        opId: prepB.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(prepB.signatureExpirationLedger + 1, 1, [
+          healthyRule(0, KEY_1),
+        ]),
+        provenAbsentTxHashes: ['8202'.padEnd(64, '0')],
+        now: NOW + 400_000,
+      })
+      const retryPrep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupAdd,
+        {
+          userId,
+          sessionId: k1Session,
+          enrollmentId: enrA,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8204',
+          reading: completeReading(prepB.signatureExpirationLedger + 2, 1, [
+            healthyRule(0, KEY_1),
+          ]),
+          ...EST_PREP_ADD,
+          now: NOW + 401_000,
+          allowClosedSwitch: true,
+        }
+      )
+      expect(retryPrep.opId).toBeTruthy()
+    }
+
+    // 3. Same 65-byte public key under another credential ID: refused as duplicate,
+    //    and two active rules holding the same public key still count as one key (allowing a 2nd distinct key, refusing a 3rd).
+    {
+      const { t, userId, parentId, k1Session } = await seedAccount()
+      await expect(
+        enrollCandidate(
+          t,
+          userId,
+          k1Session,
+          { credentialId: CRED_1_ALT, publicKeyRaw: PUB_1, label: 'Same key' },
+          NOW
+        )
+      ).rejects.toThrow(/BACKUP_DUPLICATE_KEY/)
+
+      // Seed a second active credential row carrying K1's same 65-byte public key.
+      await t.run(async (ctx) => {
+        await ctx.db.patch(parentId, { convertedGeneration: 0 })
+        await ctx.db.insert('passkeySigners', {
+          parentId,
+          credentialId: CRED_1,
+          publicKey: 'cose-k1',
+          publicKeyRaw: PUB_1,
+          userHandle: 'uh-k1',
+          rpId: 'quilltip.org',
+          counter: 1,
+          backupEligible: true,
+          backedUp: true,
+          aaguid: '00000000-0000-0000-0000-000000000000',
+          state: 'active',
+          createdAt: NOW - 10_000,
+          lastUsedAt: NOW - 5_000,
+        })
+        await ctx.db.insert('passkeySigners', {
+          parentId,
+          credentialId: CRED_1_ALT,
+          publicKey: 'cose-k1-alt',
+          publicKeyRaw: PUB_1,
+          userHandle: 'uh-k1-alt',
+          rpId: 'quilltip.org',
+          counter: 1,
+          backupEligible: true,
+          backedUp: true,
+          aaguid: '00000000-0000-0000-0000-000000000000',
+          state: 'active',
+          createdAt: NOW - 9_000,
+          lastUsedAt: NOW - 5_000,
+        })
+      })
+      // Still counts as 1 distinct public key -> adding K2 succeeds.
+      await addK2ToAccount(t, userId, k1Session, 1_010, NOW + 5_000)
+      // Now 2 distinct public keys exist -> adding a 3rd distinct public key is refused.
+      await expect(
+        t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+          userId,
+          sessionId: k1Session,
+          challenge: 'ch-third-key',
+          origin: 'https://quilltip.org',
+          rpId: 'quilltip.org',
+          ...EST_ADD,
+          now: NOW + 20_000,
+          allowClosedSwitch: true,
+        })
+      ).rejects.toThrow(/BACKUP_MAX_KEYS_REACHED/)
+    }
+  })
+
+  it('supports lost-key take-over of an unfinished stray list, keeps stray sessions, queues behind an open old op, uses 110-ledger expiry, and enforces 0.05 margin cap and multi-hash booking', async () => {
+    const PUB_S =
+      '04c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721211e780a5a8c6b29f33ef637f92b28558cf1248545c3cf892f0f5c528cf1f720'
+    const s2 = healthyRule(
+      2,
+      signerKeyHexFor(PUB_S, 'c3RyYXkta2V5LTEyMzQ1Njc4OTA')!,
+      'Stray 2'
+    )
+    const s3 = healthyRule(
+      3,
+      signerKeyHexFor(PUB_S, 'c3RyYXkta2V5LTItMTIzNDU2Nzg5')!,
+      'Stray 3'
+    )
+    const r0 = healthyRule(0, KEY_1)
+    const r1 = healthyRule(1, KEY_2)
+
+    // 1. Margin cap at 0.05 XLM when signed simulation asks <= 0.05 XLM (e.g. 0.04 XLM).
+    {
+      const src = 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7'
+      const simServer = (resourceFee: number): BackupActionServer =>
+        ({
+          getLatestLedger: async () => ({ sequence: 1_020 }),
+          getAccount: async () => new Account(src, '7'),
+          getLedgerEntries: async () => ({ latestLedger: 1_020, entries: [] }),
+          simulateTransaction: async () => ({
+            id: '1',
+            latestLedger: 1_020,
+            events: [],
+            minResourceFee: String(resourceFee),
+            transactionData: new SorobanDataBuilder().setResourceFee(
+              resourceFee
+            ),
+            result: { auth: [], retval: xdr.ScVal.scvVoid() },
+            _parsed: true,
+          }),
+          sendTransaction: async () => ({ status: 'PENDING', hash: 'aa' }),
+          getTransaction: async () => ({ status: 'SUCCESS', ledger: 1_022 }),
+        }) as unknown as BackupActionServer
+
+      const s = await seedAccount()
+      await addK2ToAccount(s.t, s.userId, s.k1Session)
+      const k2 = await createK2Session(s.t, s.userId, s.parentId, 0)
+      const prep = await s.t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId: s.userId,
+          sessionId: k2,
+          recoveryId: 'rec-margin',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8301',
+          reading: completeReading(1_020, 2, [r0, r1]),
+          ...EST_REM,
+          now: NOW + 7_000,
+        }
+      )
+      let feeFor04 = ''
+      await submitSignedBackupCall(
+        {
+          server: simServer(399_900),
+          passphrase: PASSPHRASE,
+          sponsor: Keypair.random(),
+        },
+        {
+          spec: { kind: 'backup_remove', account: ACCOUNT, targetRuleId: 0 },
+          signedEntryB64: prep.preparedEntryB64,
+          maxTime: prep.maxTime,
+          onBeforeSend: async ({ maxFeeStroops }) => {
+            feeFor04 = maxFeeStroops
+            return { sendNow: false }
+          },
+        }
+      )
+      expect(feeFor04).toBe(BACKUP_RECOVERY_LATER_RESERVE_STROOPS.toString())
+
+      let feeOver05 = ''
+      await submitSignedBackupCall(
+        {
+          server: simServer(500_000),
+          passphrase: PASSPHRASE,
+          sponsor: Keypair.random(),
+        },
+        {
+          spec: { kind: 'backup_remove', account: ACCOUNT, targetRuleId: 0 },
+          signedEntryB64: prep.preparedEntryB64,
+          maxTime: prep.maxTime,
+          onBeforeSend: async ({ maxFeeStroops }) => {
+            feeOver05 = maxFeeStroops
+            return { sendNow: false }
+          },
+        }
+      )
+      expect(BigInt(feeOver05)).toBeGreaterThan(
+        BACKUP_RECOVERY_LATER_RESERVE_STROOPS
+      )
+    }
+
+    // 2. Stray claim keeps K2's session; K2 takes over while K1's stray op is still submitted ->
+    //    K2 gets 110-ledger expiry, queued behind K1's op, K1 cannot resend or claim more,
+    //    booking K1's op does not open the account and unlocks markQueuedBackupRemovalSubmitted.
+    {
+      const { t, userId, parentId, k1Session } = await seedAccount()
+      await addK2ToAccount(t, userId, k1Session)
+      const k2Session = await createK2Session(t, userId, parentId, 0)
+      await t.mutation(internal.passkeyBackupStore.markSignerProvenUsable, {
+        userId,
+        sessionId: k2Session,
+        credentialId: CRED_2,
+        ruleId: 1,
+        now: NOW + 6_500,
+      })
+      const four = completeReading(1_010, 4, [r0, r1, s2, s3])
+      const k1Prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k1Session,
+          recoveryId: 'rec-stray',
+          kind: 'backup_remove',
+          targetRuleId: 2,
+          reason: { kind: 'stray' },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8310',
+          reading: four,
+          ...EST_REM,
+          now: NOW + 7_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: k1Prep.opId,
+        userId,
+        sessionId: k1Session,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: k1Prep.preparedEntryB64,
+          ruleId: 0,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_1,
+        }),
+        txHash: '8310'.padEnd(64, '0'),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(1_011, 4, [r0, r1, s2, s3]),
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 8_000,
+      })
+
+      // K2's session stayed alive and updated to the new generation after K1's stray claim.
+      const k2Alive = await t.run(async (ctx) => {
+        const sess = await ctx.db.get(k2Session)
+        const b = await ctx.db
+          .query('passkeySessionBindings')
+          .withIndex('by_session', (q) => q.eq('sessionId', k2Session))
+          .unique()
+        const p = await ctx.db.get(parentId)
+        return Boolean(sess && b && b.generation === p?.convertedGeneration)
+      })
+      expect(k2Alive).toBe(true)
+
+      // K2 takes over with a lost-key list while K1's op is still submitted.
+      const k2Prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2Session,
+          recoveryId: 'rec-takeover',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8311',
+          reading: completeReading(1_015, 4, [r0, r1, s2, s3]),
+          ...EST_REM,
+          now: NOW + 12_000,
+        }
+      )
+      expect(k2Prep.signatureExpirationLedger).toBe(
+        1_015 + BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS
+      )
+      const k2Claim = await t.mutation(
+        internal.passkeyBackupStore.claimBackupRemovalSubmit,
+        {
+          opId: k2Prep.opId,
+          userId,
+          sessionId: k2Session,
+          signedEntryB64: buildSignedAuthEntryForTest({
+            preparedEntryB64: k2Prep.preparedEntryB64,
+            ruleId: 1,
+            verifierContractId: VERIFIER,
+            signerKeyHex: KEY_2,
+          }),
+          txHash: '8311'.padEnd(64, '0'),
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(1_016, 4, [r0, r1, s2, s3]),
+          submittedMaxFeeStroops: '45000',
+          sponsorBalanceStroops: '900000000',
+          now: NOW + 13_000,
+        }
+      )
+      expect(k2Claim.queued).toBe(true)
+      expect(k2Claim.waitingForOpId).toBe(k1Prep.opId)
+
+      // Superseded old stray op cannot be resent and queued op cannot submit while old op is still open.
+      await expect(
+        t.mutation(internal.passkeyBackupStore.replaceBackupOpTxHash, {
+          opId: k1Prep.opId,
+          expectedPreviousTxHash: '8310'.padEnd(64, '0'),
+          newTxHash: '8310b'.padEnd(64, '0'),
+          readingLedger: 1_017,
+          now: NOW + 14_000,
+        })
+      ).rejects.toThrow(/BACKUP_RECOVERY_SUPERSEDED/)
+      await expect(
+        t.mutation(
+          internal.passkeyBackupStore.markQueuedBackupRemovalSubmitted,
+          {
+            opId: k2Prep.opId,
+            txHash: '8311s'.padEnd(64, '0'),
+            readingLedger: 1_017,
+            now: NOW + 14_500,
+          }
+        )
+      ).rejects.toThrow(/BACKUP_OP_IN_PROGRESS/)
+
+      // Settling K1's superseded op books its fee without opening the account, then K2's queued op can transition to submitted.
+      const oldBooked = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: k1Prep.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(1_018, 4, [r0, r1, s3]),
+          actualFeeStroops: '20000',
+          now: NOW + 15_000,
+        }
+      )
+      expect(oldBooked).toEqual({ state: 'superseded_landed' })
+      await t.mutation(
+        internal.passkeyBackupStore.markQueuedBackupRemovalSubmitted,
+        {
+          opId: k2Prep.opId,
+          txHash: '8311s'.padEnd(64, '0'),
+          readingLedger: 1_019,
+          now: NOW + 16_000,
+        }
+      )
+      const k2OpRow = await t.run((ctx) => ctx.db.get(k2Prep.opId))
+      expect(k2OpRow?.status).toBe('submitted')
+      expect(k2OpRow?.txHash).toBe('8311s'.padEnd(64, '0'))
+    }
+
+    // 3. Multi-hash booking: sent twice, one failed for 12,564, other unproven -> books 12,564 + cap;
+    //    and daily job surfaces closed_drift + submitted adds + landed removals awaiting cut;
+    //    and sponsorStore.markSigned + public offer queries respect SPONSOR_SEND_STOP=true.
+    {
+      const { t, userId, k1Session } = await seedAccount()
+      await addK2ToAccount(t, userId, k1Session)
+      const k2 = await createK2Session(
+        t,
+        userId,
+        (await t.run((ctx) => ctx.db.query('passkeyCredentials').first()))!._id,
+        0
+      )
+      const prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-multi-hash',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8320',
+          reading: completeReading(1_010, 2, [r0, r1]),
+          ...EST_REM,
+          now: NOW + 7_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: '8320a'.padEnd(64, '0'),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(1_011, 2, [r0, r1]),
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 8_000,
+      })
+      await t.mutation(internal.passkeyBackupStore.replaceBackupOpTxHash, {
+        opId: prep.opId,
+        expectedPreviousTxHash: '8320a'.padEnd(64, '0'),
+        newTxHash: '8320b'.padEnd(64, '0'),
+        readingLedger: 1_012,
+        now: NOW + 9_000,
+      })
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: prep.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(prep.signatureExpirationLedger + 1, 2, [
+          r0,
+          r1,
+        ]),
+        actualFeeStroops: '12564',
+        provenAbsentTxHashes: [],
+        now: NOW + 600_000,
+      })
+      const dayRow = await t.run((ctx) =>
+        ctx.db
+          .query('passkeyBackupPoolDays')
+          .withIndex('by_day_pool', (q) =>
+            q
+              .eq('day', new Date(NOW + 8_000).toISOString().slice(0, 10))
+              .eq('pool', 'recovery')
+          )
+          .unique()
+      )
+      expect(BigInt(dayRow!.spentStroops)).toBe(
+        BigInt(12_564) + BACKUP_RECOVERY_MAX_FEE_STROOPS
+      )
+
+      // sponsorStore.markSigned and all three public offer reads honor SPONSOR_SEND_STOP=true
+      // while behaving identically when SPONSOR_SEND_STOP is absent.
+      vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
+      vi.stubEnv('CHAIN_V2_ENABLED', 'true')
+      vi.stubEnv('CORE_CONTRACT_ID', VERIFIER)
+      vi.stubEnv('TAB_CONTRACT_ID', POLICY)
+      vi.stubEnv('TOKEN_CONTRACT_ID', ACCOUNT)
+      vi.stubEnv('STELLAR_RPC_URL', 'https://soroban-testnet.stellar.org')
+      vi.stubEnv('STELLAR_NETWORK_PASSPHRASE', PASSPHRASE)
+      await t.run(async (ctx) => {
+        for (const service of ['sponsor', 'practice'] as const) {
+          await ctx.db.insert('signerReadiness', {
+            service,
+            ready: true,
+            failed: [],
+            warnings: [],
+            checkedAt: NOW,
+            readyUntil: NOW + 9e8,
+            fingerprint: 'f',
+          } as never)
+        }
+      })
+      expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(true)
+      expect(
+        (await t.query(api.sponsorStore.passkeyWriterAvailability, {}))
+          .turnOnTips
+      ).toBe(true)
+      const offerEnv = {
+        NEXT_PUBLIC_STELLAR_NETWORK: 'testnet',
+        STELLAR_NETWORK_PASSPHRASE: PASSPHRASE,
+        SPONSOR_ENABLED: 'true',
+        PRACTICE_GRANTS_ENABLED: 'true',
+        TAB_CONTRACT_ID: POLICY,
+        PRACTICE_TREASURY_PUBLIC_KEY: Keypair.random().publicKey(),
+        PASSKEY_REGISTRATION: 'open',
+        SETTLEMENT_ENABLED: 'true',
+      }
+      expect(practiceOffer(offerEnv)).toEqual({ mode: 'grant', giftCents: 500 })
+      const { requestId } = await t.mutation(
+        internal.sponsorStore.reserveDeploy,
+        {
+          reader: ACCOUNT,
+          commitStroops: '100',
+          dailyBudgetStroops: '1000000',
+          now: NOW,
+        }
+      )
+      vi.stubEnv('SPONSOR_SEND_STOP', 'true')
+      expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(
+        false
+      )
+      expect(
+        (await t.query(api.sponsorStore.passkeyWriterAvailability, {}))
+          .turnOnTips
+      ).toBe(false)
+      expect(practiceOffer({ ...offerEnv, SPONSOR_SEND_STOP: 'true' })).toEqual(
+        { mode: 'none', giftCents: null }
+      )
+      await expect(
+        t.mutation(internal.sponsorStore.markSigned, {
+          requestId,
+          txHash: 'ab'.repeat(32),
+          envelopeFee: '100',
+          maxTime: Math.floor(NOW / 1000) + 60,
+          now: NOW,
+        })
+      ).rejects.toThrow(/SPONSOR_SENDING_STOPPED/)
+    }
+
+    // 4. Same-hash resend after TRY_AGAIN_LATER keeps txHashes deduplicated while incrementing sendCount,
+    //    readTabNextKeyIdAfterLedger waits past afterLedger without re-reading rules, and
+    //    freshBackupEnvelopeMaxTime computes a fresh upper bound on resends and queued sends.
+    {
+      vi.stubEnv('SPONSOR_SEND_STOP', '')
+      const { t, userId, parentId, k1Session } = await seedAccount()
+      await addK2ToAccount(t, userId, k1Session)
+      const k2 = await createK2Session(t, userId, parentId, 0)
+      const prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-same-hash-resend',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: '8330',
+          reading: completeReading(1_010, 2, [r0, r1]),
+          ...EST_REM,
+          now: NOW + 7_000,
+        }
+      )
+      const sameHash = '8330a'.padEnd(64, '0')
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: sameHash,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(1_011, 2, [r0, r1]),
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 8_000,
+      })
+      const resent = await t.mutation(
+        internal.passkeyBackupStore.replaceBackupOpTxHash,
+        {
+          opId: prep.opId,
+          expectedPreviousTxHash: sameHash,
+          newTxHash: sameHash,
+          readingLedger: 1_012,
+          now: NOW + 9_000,
+        }
+      )
+      expect(resent.sendCount).toBe(2)
+      const opAfter = await t.run((ctx) => ctx.db.get(prep.opId))
+      expect(opAfter?.txHashes).toEqual([sameHash])
+      expect(opAfter?.sendCount).toBe(2)
+
+      // readTabNextKeyIdAfterLedger retries when the first read lands in the same ledger and succeeds on the next ledger.
+      let simCalls = 0
+      const tabAfter = await readTabNextKeyIdAfterLedger(
+        {
+          simulateTransaction: async () => {
+            simCalls += 1
+            return {
+              latestLedger: simCalls === 1 ? 1_050 : 1_051,
+              result: { retval: xdr.ScVal.scvVoid() },
+            } as never
+          },
+        },
+        {
+          tabContractId: POLICY,
+          passphrase: PASSPHRASE,
+          account: ACCOUNT,
+          afterLedger: 1_050,
+          timeoutMs: 2_000,
+          pollMs: 10,
+        }
+      )
+      expect(simCalls).toBe(2)
+      expect(tabAfter).toEqual({ nextKeyId: 0, readAtLedger: 1_051 })
+
+      // freshBackupEnvelopeMaxTime refreshes maxTime from now instead of reusing a stale prepare maxTime.
+      const laterMs = NOW + 240_000
+      const freshRemove = freshBackupEnvelopeMaxTime({
+        kind: 'backup_remove',
+        signatureExpirationLedger: 1_070,
+        readingLedger: 1_050,
+        nowMs: laterMs,
+      })
+      expect(freshRemove).toBeGreaterThan(Math.floor(laterMs / 1000) + 60)
+      const freshExpire = freshBackupEnvelopeMaxTime({
+        kind: 'backup_expire',
+        signatureExpirationLedger: 1_120,
+        targetValidUntil: 1_121,
+        readingLedger: 1_070,
+        nowMs: laterMs,
+      })
+      expect(freshExpire).toBe(Math.floor(laterMs / 1000) + 150)
+    }
   })
 })

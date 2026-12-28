@@ -1018,4 +1018,107 @@ describe('planBackupRemoval — required three-form removal policy and public-ke
       ).toMatch(/more than 1,000 rule numbers/i)
     })
   })
+
+  describe('stray protection for known keys and take-over rule exclusions', () => {
+    it('refuses stray removal when a known passkey only survives in a dated or policy-bearing rule', () => {
+      const datedK1: ResolvedRule = {
+        ...healthyRule(0, KEY_1),
+        validUntil: 900_000,
+      }
+      expect(
+        errorCode(() =>
+          planBackupRemoval({
+            reason: { kind: 'stray' },
+            opKind: 'backup_remove',
+            reading: completeReading([datedK1, healthyRule(1, KEY_2)]),
+            expectedWasmHash: WASM_HASH,
+            verifierContractId: VERIFIER,
+            accountKeys: [K1, K2_PROVEN],
+            approverCredentialId: CRED_2,
+            targetRuleId: 0,
+          })
+        )
+      ).toBe('BACKUP_TARGET_IS_KNOWN_KEY')
+
+      const policyK1: ResolvedRule = {
+        ...healthyRule(0, KEY_1),
+        policyIds: [1],
+        policies: [POLICY],
+      }
+      expect(
+        errorCode(() =>
+          planBackupRemoval({
+            reason: { kind: 'stray' },
+            opKind: 'backup_remove',
+            reading: completeReading([policyK1, healthyRule(1, KEY_2)]),
+            expectedWasmHash: WASM_HASH,
+            verifierContractId: VERIFIER,
+            accountKeys: [K1, K2_PROVEN],
+            approverCredentialId: CRED_2,
+            targetRuleId: 0,
+          })
+        )
+      ).toBe('BACKUP_TARGET_IS_KNOWN_KEY')
+    })
+
+    it('excludes an in-flight target rule from approver selection and defers it behind the next target during take-over', () => {
+      const k2Dup = healthyRule(4, KEY_2, 'K2 duplicate')
+      const plan = planBackupRemoval({
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        opKind: 'backup_remove',
+        reading: completeReading([
+          healthyRule(0, KEY_1),
+          healthyRule(1, KEY_2),
+          k2Dup,
+        ]),
+        expectedWasmHash: WASM_HASH,
+        verifierContractId: VERIFIER,
+        accountKeys: [K1, K2_PROVEN],
+        approverCredentialId: CRED_2,
+        targetRuleId: 0,
+        excludedApproverRuleId: 1,
+        excludedFirstTargetRuleId: 1,
+      })
+      expect(plan.approverRule.id).toBe(4)
+      expect(plan.orderedTargetRuleIds).toEqual([0, 1])
+
+      // When K1 has two rules and rule 0 is already in flight, rule 2 goes first and rule 0 stays next.
+      const k1Dup = healthyRule(2, KEY_1, 'K1 duplicate')
+      const deferred = planBackupRemoval({
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        opKind: 'backup_remove',
+        reading: completeReading([
+          healthyRule(0, KEY_1),
+          healthyRule(1, KEY_2),
+          k1Dup,
+        ]),
+        expectedWasmHash: WASM_HASH,
+        verifierContractId: VERIFIER,
+        accountKeys: [K1, K2_PROVEN],
+        approverCredentialId: CRED_2,
+        targetRuleId: 2,
+        excludedFirstTargetRuleId: 0,
+      })
+      expect(deferred.orderedTargetRuleIds).toEqual([2, 0])
+      expect(
+        errorCode(() =>
+          planBackupRemoval({
+            reason: { kind: 'lost', lostCredentialId: CRED_1 },
+            opKind: 'backup_remove',
+            reading: completeReading([
+              healthyRule(0, KEY_1),
+              healthyRule(1, KEY_2),
+              k1Dup,
+            ]),
+            expectedWasmHash: WASM_HASH,
+            verifierContractId: VERIFIER,
+            accountKeys: [K1, K2_PROVEN],
+            approverCredentialId: CRED_2,
+            targetRuleId: 0,
+            excludedFirstTargetRuleId: 0,
+          })
+        )
+      ).toBe('BACKUP_TARGET_IN_FLIGHT')
+    })
+  })
 })

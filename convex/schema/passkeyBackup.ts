@@ -36,6 +36,7 @@ export const backupPool = v.union(v.literal('add'), v.literal('recovery'))
 
 export const backupOpStatus = v.union(
   v.literal('prepared'),
+  v.literal('queued'),
   v.literal('submitted'),
   v.literal('landed'),
   v.literal('not_landed'),
@@ -126,9 +127,10 @@ export const passkeyBackupTables = {
     .index('by_expires', ['expiresAt']),
 
   /**
-   * Single open-operation lock (`by_parent_open`), crash/retry journal,
-   * dedicated `'add'` / `'recovery'` pool commitment, per-(user, signer)
-   * recovery quota counter, and server-chosen `signatureExpirationLedger`.
+   * Per-key prepared entries and single active-send lock (`by_parent_open`),
+   * crash/retry journal, dedicated `'add'` / `'recovery'` pool commitment,
+   * per-(user, signer) recovery quota counter, and server-chosen
+   * `signatureExpirationLedger`.
    */
   passkeyBackupOps: defineTable({
     parentId: v.id('passkeyCredentials'),
@@ -167,6 +169,12 @@ export const passkeyBackupTables = {
     sendCount: v.optional(v.number()),
     /** True when this op uses a cap pre-reserved on the recovery's first claim day. */
     reservedFromRecovery: v.optional(v.boolean()),
+    /** True on the first claimed removal of each recovery list (counted toward daily limit). */
+    isFirstInRecovery: v.optional(v.literal(true)),
+    /** Monotonic recovery list sequence number to invalidate superseded lists. */
+    recoveryListSeq: v.optional(v.number()),
+    /** Open superseded op this queued take-over op waits for before sending. */
+    waitingForOpId: v.optional(v.id('passkeyBackupOps')),
     /** True when this op took a raised reserve on today's pool. */
     isRaisedReserve: v.optional(v.boolean()),
     /** Prior reserve day whose 0.05 XLM reserve was returned when raised. */
@@ -286,6 +294,10 @@ export const passkeyBackupTables = {
     intakeState: backupIntakeState,
     closedAt: v.optional(v.number()),
     closedByRecoveryId: v.optional(v.string()),
+    /** Monotonic list number bumped on every new recovery start or take-over. */
+    recoveryListSeq: v.optional(v.number()),
+    /** True when a removal landed in an earlier list before a take-over. */
+    priorLandedInClosure: v.optional(v.boolean()),
     landedRemovalsInRecovery: v.number(),
     /** Fixed rule ids to remove, captured at the first claim of recovery. */
     recoveryTargetRuleIds: v.optional(v.array(v.number())),

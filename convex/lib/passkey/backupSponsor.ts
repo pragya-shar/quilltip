@@ -34,10 +34,16 @@ import {
 
 /** Server-chosen signature expiry (~5 min at ~5 s/ledger). */
 export const BACKUP_SIG_EXPIRY_LEDGERS = 60
+/** Take-over approval lifetime (~9 min) so it outlives an open stray change. */
+export const BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS = 110
+/** Minimum ledgers a take-over approval must outlive an open old change. */
+export const BACKUP_TAKEOVER_MIN_MARGIN_LEDGERS = 12
 /** Prepare lifetime in ms (matches `REQUEST_TTL_MS`). */
 export const BACKUP_PREPARE_TTL_MS = 5 * 60_000
 /** Normal `backup_add`/`backup_remove` tx upper time bound after prepare (s). */
 export const BACKUP_SUBMIT_TIME_BOUND_S = 180
+/** Upper time bound (s) for a take-over removal that may wait for an open op. */
+export const BACKUP_TAKEOVER_SUBMIT_TIME_BOUND_S = 540
 /**
  * Policy-blocked fallback (`backup_expire`): future ledger ahead of latest
  * ledger (~3 min) and shorter `maxTime` (150 s) ending strictly before
@@ -47,6 +53,7 @@ export const BACKUP_EXPIRE_AHEAD_LEDGERS = 36
 export const BACKUP_EXPIRE_MAX_TIME_S = 150
 
 /** Dedicated pool policy limits (separate from first-tip pools). */
+export const BACKUP_MAX_PASSKEYS_PER_ACCOUNT = 2
 export const BACKUP_ADD_PER_USER_DAY = 4
 export const BACKUP_RECOVERY_REMOVALS_PER_SIGNER_DAY = 16 // >= 14 required
 export const BACKUP_ADD_POOL_DAILY_STROOPS = BigInt(50_000_000) // 5 test XLM

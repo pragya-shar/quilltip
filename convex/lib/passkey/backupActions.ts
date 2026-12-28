@@ -24,9 +24,11 @@ import {
 import { sponsorSendingStopped } from '../sponsor/policy'
 import {
   BACKUP_ADD_MAX_FEE_STROOPS,
+  BACKUP_EXPIRE_MAX_TIME_S,
   BACKUP_RECOVERY_MAX_FEE_STROOPS,
   BACKUP_SIGNED_FEE_MARGIN_DEN,
   BACKUP_SIGNED_FEE_MARGIN_NUM,
+  BACKUP_SUBMIT_TIME_BOUND_S,
   bufferedSignedBackupFee,
   buildBackupHostFunction,
   estimateBackupFeeFromUnsigned,
@@ -45,6 +47,7 @@ import {
   type PayBackupRentResult,
   type RentLivesReading,
 } from './backupRent'
+import { BACKUP_RECOVERY_LATER_RESERVE_STROOPS } from './removalPlan'
 import {
   classifyRules,
   instanceKey,
@@ -261,6 +264,74 @@ export async function readTabNextKeyId(
 }
 
 /**
+ * Waits until Stellar advances strictly past `afterLedger` (bounded by
+ * `timeoutMs`, default 15 s) and reads only `Tab.account(reader).next_key_id`,
+ * reusing the caller's already-completed rules reading so recovery/drift
+ * reopening completes on the very next ledger instead of retrying both reads
+ * in the same ledger.
+ */
+export async function readTabNextKeyIdAfterLedger(
+  server: Pick<BackupActionServer, 'simulateTransaction'>,
+  input: {
+    tabContractId: string
+    passphrase: string
+    account: string
+    afterLedger: number
+    timeoutMs?: number
+    pollMs?: number
+  }
+): Promise<{ nextKeyId: number; readAtLedger: number } | null> {
+  const timeoutMs = input.timeoutMs ?? 15_000
+  const pollMs = input.pollMs ?? 1_500
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    const tabRead = await readTabNextKeyId(server, {
+      tabContractId: input.tabContractId,
+      passphrase: input.passphrase,
+      account: input.account,
+    })
+    if (tabRead && tabRead.readAtLedger > input.afterLedger) {
+      return tabRead
+    }
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return null
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, remaining)))
+  }
+}
+
+/**
+ * Computes a fresh outer-envelope `maxTime` (Unix seconds) at each resend or
+ * queued take-over send so the envelope does not carry an expired `maxTime`
+ * from an earlier prepare while the passkey approval is still live.
+ */
+export function freshBackupEnvelopeMaxTime(input: {
+  kind: 'backup_add' | 'backup_remove' | 'backup_expire' | 'backup_rent'
+  signatureExpirationLedger: number
+  targetValidUntil?: number
+  readingLedger: number
+  nowMs: number
+}): number {
+  const nowS = Math.floor(input.nowMs / 1000)
+  if (input.kind === 'backup_expire' && input.targetValidUntil !== undefined) {
+    const remaining = Math.max(1, input.targetValidUntil - input.readingLedger)
+    const boundS = Math.min(
+      BACKUP_EXPIRE_MAX_TIME_S,
+      Math.max(30, remaining * 4)
+    )
+    return nowS + boundS
+  }
+  const remaining = Math.max(
+    1,
+    input.signatureExpirationLedger - input.readingLedger
+  )
+  const boundS = Math.min(
+    BACKUP_SUBMIT_TIME_BOUND_S,
+    Math.max(60, remaining * 6)
+  )
+  return nowS + boundS
+}
+
+/**
  * Probes every transaction hash recorded for a submitted backup/recovery op:
  * - collects any fee actually charged by a `SUCCESS` or `FAILED` transaction;
  * - proves a hash absent ONLY when RPC reports `NOT_FOUND` over a ledger
@@ -275,12 +346,14 @@ export async function probeBackupTxHashes(
   }
 ): Promise<{
   observedFeeStroops: string | null
+  observedFeeTxHashes: string[]
   provenAbsentTxHashes: string[]
   anyLanded: boolean
 }> {
   let totalObservedFee = BigInt(0)
   let anyObservedFee = false
   let anyLanded = false
+  const observedFeeTxHashes: string[] = []
   const provenAbsentTxHashes: string[] = []
   for (const hash of input.txHashes) {
     try {
@@ -291,6 +364,7 @@ export async function probeBackupTxHashes(
         if (fee > BigInt(0)) {
           totalObservedFee += fee
           anyObservedFee = true
+          observedFeeTxHashes.push(hash)
         }
       } else if (got.status === 'NOT_FOUND') {
         const meta = got as {
@@ -315,6 +389,7 @@ export async function probeBackupTxHashes(
   }
   return {
     observedFeeStroops: anyObservedFee ? totalObservedFee.toString() : null,
+    observedFeeTxHashes,
     provenAbsentTxHashes,
     anyLanded,
   }
@@ -501,6 +576,8 @@ export type SubmitSignedBackupResult =
       txHash?: string
       /** True only when RPC explicitly rejected the envelope without queueing it (`TRY_AGAIN_LATER` or `txBadSeq`). */
       notQueued?: boolean
+      /** True when claimed after a take-over and waiting for an open old change to be booked. */
+      queued?: boolean
       estimatedFeeStroops?: string
       feeStroops: string
     }
@@ -523,7 +600,7 @@ export async function submitSignedBackupCall(
       txHash: string
       maxFeeStroops: string
       simFeeStroops: string
-    }) => Promise<void>
+    }) => Promise<{ sendNow?: boolean } | void>
   }
 ): Promise<SubmitSignedBackupResult> {
   const server = resolveActionServer(deps)
@@ -594,7 +671,17 @@ export async function submitSignedBackupCall(
     }
   }
 
-  const maxResourceFee = cap > inclusionFee ? cap - inclusionFee : BigInt(0)
+  // When a removal or expiry simulates at or under the 0.05 XLM later-rule
+  // reserve, stop the resource-fee margin at 0.05 XLM so the existing reserve
+  // covers the signed envelope even when today's recovery pool is empty.
+  const marginCap =
+    input.spec.kind !== 'backup_add' &&
+    totalSimFee <= BACKUP_RECOVERY_LATER_RESERVE_STROOPS &&
+    BACKUP_RECOVERY_LATER_RESERVE_STROOPS < cap
+      ? BACKUP_RECOVERY_LATER_RESERVE_STROOPS
+      : cap
+  const maxResourceFee =
+    marginCap > inclusionFee ? marginCap - inclusionFee : BigInt(0)
   const desiredResourceFee =
     (simResourceFee * BACKUP_SIGNED_FEE_MARGIN_NUM +
       BACKUP_SIGNED_FEE_MARGIN_DEN -
@@ -623,11 +710,20 @@ export async function submitSignedBackupCall(
   // Step 3: Commit the claim mutation only after signed simulation fits cap.
   if (input.onBeforeSend) {
     try {
-      await input.onBeforeSend({
+      const hookResult = await input.onBeforeSend({
         txHash,
         maxFeeStroops: submittedMaxFee.toString(),
         simFeeStroops: totalSimFee.toString(),
       })
+      if (hookResult && hookResult.sendNow === false) {
+        return {
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_QUEUED_AFTER_TAKEOVER',
+          queued: true,
+          feeStroops: '0',
+        }
+      }
     } catch (err) {
       const code =
         typeof (err as { data?: { code?: unknown } })?.data?.code === 'string'

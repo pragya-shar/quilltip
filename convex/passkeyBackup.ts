@@ -22,12 +22,13 @@ import { readChainEnv } from './lib/chain/env'
 import {
   estimateBackupAddFees as runEstimateAddFees,
   estimateBackupRemovalFee as runEstimateRemovalFee,
+  freshBackupEnvelopeMaxTime,
   isSurvivorUsableForLedger,
   payBackupRent,
   probeBackupTxHashes,
   readRentLives,
   readSponsorBalanceStroops,
-  readTabNextKeyId,
+  readTabNextKeyIdAfterLedger,
   resendSignedBackupCall,
   runDailyBackupRentRenewal,
   submitSignedBackupCall,
@@ -221,6 +222,13 @@ export const renewDueBackupRent = internalAction({
       await ctx.scheduler.runAfter(0, internal.passkeyBackup.followUpBackupOp, {
         opId,
       })
+    }
+    for (const userId of alerts.driftUserIds) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.passkeyBackup.reconcileDriftAction,
+        { userId }
+      )
     }
 
     if (!sponsorEnabled()) {
@@ -1003,6 +1011,9 @@ export const submitSignedBackupRemoval = internalAction({
           }
         )
         claimedMaxFee = BigInt(claimed.maxFeeStroops)
+        if (claimed.queued) {
+          return { sendNow: false }
+        }
       },
     })
 
@@ -1021,7 +1032,13 @@ export const submitSignedBackupRemoval = internalAction({
         result = await resendSignedBackupCall(deps, {
           spec,
           signedEntryB64: args.signedEntryB64,
-          maxTime: args.maxTime,
+          maxTime: freshBackupEnvelopeMaxTime({
+            kind: opCtx.op.kind,
+            signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
+            targetValidUntil: opCtx.op.targetValidUntil,
+            readingLedger: currentLedger,
+            nowMs: Date.now(),
+          }),
           maxFeeCapStroops: claimedMaxFee,
           onBeforeResend: async ({ newTxHash }) => {
             await ctx.runMutation(
@@ -1053,12 +1070,13 @@ export const submitSignedBackupRemoval = internalAction({
         }
       )
       if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
-        const tabRead = await readTabNextKeyId(server, {
+        const tabRead = await readTabNextKeyIdAfterLedger(server, {
           tabContractId,
           passphrase,
           account: args.account,
+          afterLedger: rec.afterLedger,
         })
-        if (tabRead && tabRead.readAtLedger > rec.afterLedger) {
+        if (tabRead) {
           await ctx.runMutation(
             internal.passkeyBackupStore.reconcileBackupRemoval,
             {
@@ -1132,6 +1150,7 @@ export const reconcileBackupAddAction = internalAction({
           })
         : {
             observedFeeStroops: null,
+            observedFeeTxHashes: [],
             provenAbsentTxHashes: [],
             anyLanded: false,
           }
@@ -1142,6 +1161,9 @@ export const reconcileBackupAddAction = internalAction({
       expectedWasmHash,
       reading,
       ...(fee !== undefined ? { actualFeeStroops: fee } : {}),
+      ...(args.actualFeeStroops === undefined
+        ? { observedFeeTxHashes: probed.observedFeeTxHashes }
+        : {}),
       provenAbsentTxHashes: probed.provenAbsentTxHashes,
       now,
     })
@@ -1195,6 +1217,7 @@ export const reconcileBackupRemovalAction = internalAction({
           })
         : {
             observedFeeStroops: null,
+            observedFeeTxHashes: [],
             provenAbsentTxHashes: [],
             anyLanded: false,
           }
@@ -1207,17 +1230,21 @@ export const reconcileBackupRemovalAction = internalAction({
         expectedWasmHash,
         reading,
         ...(fee !== undefined ? { actualFeeStroops: fee } : {}),
+        ...(args.actualFeeStroops === undefined
+          ? { observedFeeTxHashes: probed.observedFeeTxHashes }
+          : {}),
         provenAbsentTxHashes: probed.provenAbsentTxHashes,
         now,
       }
     )
     if (first.state === 'awaiting_tab_cut_read' && tabContractId) {
-      const tabRead = await readTabNextKeyId(server, {
+      const tabRead = await readTabNextKeyIdAfterLedger(server, {
         tabContractId,
         passphrase,
         account: opCtx.account,
+        afterLedger: first.afterLedger,
       })
-      if (tabRead && tabRead.readAtLedger > first.afterLedger) {
+      if (tabRead) {
         return ctx.runMutation(
           internal.passkeyBackupStore.reconcileBackupRemoval,
           {
@@ -1273,12 +1300,13 @@ export const reconcileDriftAction = internalAction({
       }
     )
     if (first.state === 'awaiting_tab_cut_read' && tabContractId) {
-      const tabRead = await readTabNextKeyId(server, {
+      const tabRead = await readTabNextKeyIdAfterLedger(server, {
         tabContractId,
         passphrase,
         account: accountCtx.account,
+        afterLedger: first.afterLedger,
       })
-      if (tabRead && tabRead.readAtLedger > first.afterLedger) {
+      if (tabRead) {
         return ctx.runMutation(internal.passkeyBackupStore.reconcileDrift, {
           userId: args.userId,
           verifierContractId,
@@ -1322,15 +1350,21 @@ export const followUpBackupOp = internalAction({
     )
     if (!opCtx) return { state: 'noop' }
 
-    const { op, guard } = opCtx
+    const { op, guard, waitingForOp } = opCtx
     const stillNeedsWork =
       op.status === 'submitted' ||
+      op.status === 'queued' ||
       (op.status === 'landed' &&
         (op.kind === 'backup_remove' || op.kind === 'backup_expire') &&
         guard !== null &&
         guard.intakeState !== 'open' &&
         guard.closedByRecoveryId === op.recoveryId)
     if (!stillNeedsWork) return { state: 'noop' }
+
+    const isSuperseded =
+      op.recoveryListSeq !== undefined &&
+      guard?.recoveryListSeq !== undefined &&
+      op.recoveryListSeq !== guard.recoveryListSeq
 
     // Plan the next look BEFORE asking the network so a thrown RPC request can
     // never break the follow-up chain; cancel it if this pass finishes cleanly.
@@ -1359,6 +1393,162 @@ export const followUpBackupOp = internalAction({
       return { state: 'incomplete' }
     }
 
+    // Queued first removal of a `lost` take-over: wait until the superseded
+    // open old change is booked, then verify survivor usability and send once.
+    if (op.status === 'queued') {
+      if (waitingForOp && waitingForOp.status === 'submitted') {
+        const waitLedgers = Math.max(
+          1,
+          waitingForOp.signatureExpirationLedger - reading.ledger + 1
+        )
+        const delayMs = Math.max(5_000, Math.min(30_000, waitLedgers * 5_000))
+        await cancelNext()
+        if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+          await ctx.scheduler.runAfter(
+            delayMs,
+            internal.passkeyBackup.followUpBackupOp,
+            { opId: args.opId, attempt: attempt + 1 }
+          )
+        }
+        return { state: 'waiting_prior_op' }
+      }
+      if (reading.ledger > op.signatureExpirationLedger) {
+        const expired = await ctx.runMutation(
+          internal.passkeyBackupStore.reconcileBackupRemoval,
+          {
+            opId: args.opId,
+            verifierContractId,
+            expectedWasmHash,
+            reading,
+            now,
+          }
+        )
+        if (expired.state === 'not_landed_drift') {
+          await ctx.scheduler.runAfter(
+            0,
+            internal.passkeyBackup.reconcileDriftAction,
+            { userId: op.userId }
+          )
+        }
+        await cancelNext()
+        return { state: expired.state }
+      }
+      if (
+        !sponsorSendingStopped() &&
+        op.signedEntryB64 &&
+        process.env.SPONSOR_SECRET?.trim()
+      ) {
+        const spec = buildSpecForOp({
+          op,
+          verifierContractId,
+          enrollmentCandidate: opCtx.enrollmentCandidate,
+        })
+        const approver = opCtx.knownSigners.find(
+          (s) => s.credentialId === op.approverCredentialId
+        )
+        if (spec && approver) {
+          const usable = await isSurvivorUsableForLedger(server, {
+            account: opCtx.account,
+            reading,
+            expectedWasmHash: opCtx.wasmHash || expectedWasmHash,
+            verifierContractId,
+            approverCredentialId: approver.credentialId,
+            approverPublicKeyRaw: approver.publicKeyRaw,
+            approverRuleId: op.approverRuleId,
+            requiredLivePastLedger: op.signatureExpirationLedger,
+          })
+          if (usable.usable) {
+            const signCfg = loadBackupSigningConfig({
+              allowRecoveryWhileDisabled: true,
+            })
+            const sent = await submitSignedBackupCall(signCfg.deps, {
+              spec,
+              signedEntryB64: op.signedEntryB64,
+              maxTime: freshBackupEnvelopeMaxTime({
+                kind: op.kind,
+                signatureExpirationLedger: op.signatureExpirationLedger,
+                targetValidUntil: op.targetValidUntil,
+                readingLedger: reading.ledger,
+                nowMs: Date.now(),
+              }),
+              maxFeeCapStroops: BigInt(op.maxFeeStroops),
+              onBeforeSend: async ({ txHash }) => {
+                await ctx.runMutation(
+                  internal.passkeyBackupStore.markQueuedBackupRemovalSubmitted,
+                  {
+                    opId: args.opId,
+                    txHash,
+                    readingLedger: reading.ledger,
+                    now: Date.now(),
+                  }
+                )
+              },
+            })
+            if (sent.ok) {
+              const postReading = await readRules(ask, opCtx.account)
+              const afterSend = await ctx.runMutation(
+                internal.passkeyBackupStore.reconcileBackupRemoval,
+                {
+                  opId: args.opId,
+                  verifierContractId,
+                  expectedWasmHash,
+                  reading: postReading,
+                  actualFeeStroops: sent.feeStroops,
+                  now: Date.now(),
+                }
+              )
+              if (
+                afterSend.state === 'awaiting_tab_cut_read' &&
+                tabContractId
+              ) {
+                const tabRead = await readTabNextKeyIdAfterLedger(server, {
+                  tabContractId,
+                  passphrase,
+                  account: opCtx.account,
+                  afterLedger: afterSend.afterLedger,
+                })
+                if (tabRead) {
+                  const reopened = await ctx.runMutation(
+                    internal.passkeyBackupStore.reconcileBackupRemoval,
+                    {
+                      opId: args.opId,
+                      verifierContractId,
+                      expectedWasmHash,
+                      reading: postReading,
+                      tabNextKeyId: tabRead,
+                      now: Date.now(),
+                    }
+                  )
+                  if (reopened.state === 'completed_and_reopened') {
+                    await cancelNext()
+                  }
+                  return { state: reopened.state }
+                }
+                await cancelNext()
+                if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+                  await ctx.scheduler.runAfter(
+                    FOLLOW_UP_TAB_NEXT_LEDGER_MS,
+                    internal.passkeyBackup.followUpBackupOp,
+                    { opId: args.opId, attempt: attempt + 1 }
+                  )
+                }
+                return { state: 'awaiting_tab_cut_read' }
+              }
+              if (
+                afterSend.state !== 'waiting_rule_expiry' &&
+                afterSend.state !== 'waiting_practice_grants' &&
+                afterSend.state !== 'incomplete'
+              ) {
+                await cancelNext()
+              }
+              return { state: afterSend.state }
+            }
+          }
+        }
+      }
+      return { state: 'queued_waiting' }
+    }
+
     const txHashes =
       op.txHashes && op.txHashes.length > 0
         ? op.txHashes
@@ -1374,6 +1564,7 @@ export const followUpBackupOp = internalAction({
           })
         : {
             observedFeeStroops: null,
+            observedFeeTxHashes: [],
             provenAbsentTxHashes: [],
             anyLanded: false,
           }
@@ -1389,6 +1580,7 @@ export const followUpBackupOp = internalAction({
           ...(probed.observedFeeStroops !== null
             ? { actualFeeStroops: probed.observedFeeStroops }
             : {}),
+          observedFeeTxHashes: probed.observedFeeTxHashes,
           provenAbsentTxHashes: probed.provenAbsentTxHashes,
           now,
         }
@@ -1417,18 +1609,20 @@ export const followUpBackupOp = internalAction({
         ...(probed.observedFeeStroops !== null
           ? { actualFeeStroops: probed.observedFeeStroops }
           : {}),
+        observedFeeTxHashes: probed.observedFeeTxHashes,
         provenAbsentTxHashes: probed.provenAbsentTxHashes,
         now,
       }
     )
 
     if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
-      const tabRead = await readTabNextKeyId(server, {
+      const tabRead = await readTabNextKeyIdAfterLedger(server, {
         tabContractId,
         passphrase,
         account: opCtx.account,
+        afterLedger: rec.afterLedger,
       })
-      if (tabRead && tabRead.readAtLedger > rec.afterLedger) {
+      if (tabRead) {
         const reopened = await ctx.runMutation(
           internal.passkeyBackupStore.reconcileBackupRemoval,
           {
@@ -1458,6 +1652,25 @@ export const followUpBackupOp = internalAction({
     }
 
     if (rec.state === 'waiting_signature_expiry') {
+      // A superseded old op is only read and booked, never sent again; set the
+      // next look straight at its expiry ledger so a queued take-over op is
+      // not delayed behind five-minute backoff.
+      if (isSuperseded) {
+        const waitLedgers = Math.max(
+          1,
+          op.signatureExpirationLedger - reading.ledger + 1
+        )
+        const delayMs = Math.max(5_000, Math.min(30_000, waitLedgers * 5_000))
+        await cancelNext()
+        if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+          await ctx.scheduler.runAfter(
+            delayMs,
+            internal.passkeyBackup.followUpBackupOp,
+            { opId: args.opId, attempt: attempt + 1 }
+          )
+        }
+        return { state: 'waiting_signature_expiry' }
+      }
       // Claimed removal not yet landed before signature expiry: if the latest
       // envelope is NOT_FOUND and sending is not globally stopped, resend the
       // exact same signed approval with a fresh sponsor sequence number (works
@@ -1501,7 +1714,13 @@ export const followUpBackupOp = internalAction({
               const resent = await resendSignedBackupCall(signCfg.deps, {
                 spec,
                 signedEntryB64: op.signedEntryB64,
-                maxTime: op.maxTime,
+                maxTime: freshBackupEnvelopeMaxTime({
+                  kind: op.kind,
+                  signatureExpirationLedger: op.signatureExpirationLedger,
+                  targetValidUntil: op.targetValidUntil,
+                  readingLedger: reading.ledger,
+                  nowMs: Date.now(),
+                }),
                 maxFeeCapStroops: BigInt(op.maxFeeStroops),
                 onBeforeResend: async ({ newTxHash }) => {
                   await ctx.runMutation(
@@ -1533,15 +1752,13 @@ export const followUpBackupOp = internalAction({
                   afterResend.state === 'awaiting_tab_cut_read' &&
                   tabContractId
                 ) {
-                  const tabRead = await readTabNextKeyId(server, {
+                  const tabRead = await readTabNextKeyIdAfterLedger(server, {
                     tabContractId,
                     passphrase,
                     account: opCtx.account,
+                    afterLedger: afterResend.afterLedger,
                   })
-                  if (
-                    tabRead &&
-                    tabRead.readAtLedger > afterResend.afterLedger
-                  ) {
+                  if (tabRead) {
                     const reopened = await ctx.runMutation(
                       internal.passkeyBackupStore.reconcileBackupRemoval,
                       {
@@ -1584,6 +1801,13 @@ export const followUpBackupOp = internalAction({
       return { state: 'waiting_signature_expiry' }
     }
 
+    if (rec.state === 'not_landed_drift') {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.passkeyBackup.reconcileDriftAction,
+        { userId: op.userId }
+      )
+    }
     if (
       rec.state !== 'waiting_rule_expiry' &&
       rec.state !== 'waiting_practice_grants' &&

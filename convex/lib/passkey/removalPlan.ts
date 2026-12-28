@@ -94,6 +94,13 @@ export type RemovalPlanInput = {
    * recovery so no rule added afterward can use pre-reserved recovery caps.
    */
   fixedRecoveryTargets?: readonly number[]
+  /**
+   * Rule id targeted by an open in-flight removal during a take-over: the
+   * staying passkey must not sign with this rule, and the new list must not
+   * target it first (it stays in the list if still active after booking).
+   */
+  excludedApproverRuleId?: number
+  excludedFirstTargetRuleId?: number
 }
 
 export type RemovalPlanResult = {
@@ -192,6 +199,8 @@ export function assertSurvivingApproverUsable(input: {
   approverCredentialId: string
   approverRuleId?: number
   targetRuleId: number
+  fixedRecoveryTargets?: readonly number[]
+  excludedApproverRuleId?: number
 }): {
   complete: Extract<RulesReading, { state: 'complete' }>
   classification: RulesClassification
@@ -256,12 +265,19 @@ export function assertSurvivingApproverUsable(input: {
   const approverMatches = classification.healthy.filter(
     (h) => h.credentialId === input.approverCredentialId
   )
+  const fixedTargetSet = input.fixedRecoveryTargets
+    ? new Set(input.fixedRecoveryTargets)
+    : null
+  const approverPool = approverMatches.filter(
+    (h) =>
+      (fixedTargetSet === null || !fixedTargetSet.has(h.rule.id)) &&
+      h.rule.id !== input.excludedApproverRuleId
+  )
   const approverHealthy =
     input.approverRuleId !== undefined
-      ? approverMatches.find((h) => h.rule.id === input.approverRuleId)
-      : (approverMatches.find(
-          (h) => h.rule.id === approverKey.preferredRuleId
-        ) ?? approverMatches[0])
+      ? approverPool.find((h) => h.rule.id === input.approverRuleId)
+      : (approverPool.find((h) => h.rule.id === approverKey.preferredRuleId) ??
+        approverPool[0])
   if (!approverHealthy) {
     backupError(
       'APPROVER_RULE_UNHEALTHY',
@@ -425,7 +441,42 @@ export function planBackupRemoval(input: RemovalPlanInput): RemovalPlanResult {
       : []
     const afterNamedIds = uniqueSortedAsc([...unknownIds, ...dupIds])
 
-    const orderedTargetRuleIds = [...namedRuleIds, ...afterNamedIds]
+    const orderedNamedIds = [...namedRuleIds]
+    const orderedAfterIds = [...afterNamedIds]
+    const excludedFirst = input.excludedFirstTargetRuleId
+    if (excludedFirst !== undefined) {
+      if (input.targetRuleId === excludedFirst) {
+        backupError(
+          'BACKUP_TARGET_IN_FLIGHT',
+          'That rule already has a removal in flight; remove the next rule first.'
+        )
+      }
+      if (orderedNamedIds.length > 0 && orderedNamedIds[0] === excludedFirst) {
+        if (orderedNamedIds.length === 1) {
+          backupError(
+            'BACKUP_TARGET_IN_FLIGHT',
+            'That rule already has a removal in flight; wait for it to settle first.'
+          )
+        }
+        orderedNamedIds.splice(0, 1)
+        orderedNamedIds.splice(1, 0, excludedFirst)
+      } else if (
+        orderedNamedIds.length === 0 &&
+        orderedAfterIds.length > 0 &&
+        orderedAfterIds[0] === excludedFirst
+      ) {
+        if (orderedAfterIds.length === 1) {
+          backupError(
+            'BACKUP_TARGET_IN_FLIGHT',
+            'That rule already has a removal in flight; wait for it to settle first.'
+          )
+        }
+        orderedAfterIds.splice(0, 1)
+        orderedAfterIds.splice(1, 0, excludedFirst)
+      }
+    }
+
+    const orderedTargetRuleIds = [...orderedNamedIds, ...orderedAfterIds]
     if (orderedTargetRuleIds.length === 0) {
       backupError(
         'BACKUP_NOTHING_TO_REMOVE',
@@ -508,6 +559,25 @@ export function planBackupRemoval(input: RemovalPlanInput): RemovalPlanResult {
       .map((r) => r.id)
       .filter((id) => id !== input.targetRuleId && inScope(id))
   )
+
+  // A rule that carries a known passkey but got an end date, a policy or a
+  // second signer counts as unknown. It may still be the only rule of that
+  // passkey, so "no key is lost" must not take it: the person names that
+  // passkey as lost or replaced instead.
+  const goes = new Set([input.targetRuleId, ...otherUnknownIds])
+  for (const k of input.accountKeys) {
+    if (!k.active) continue
+    const pub = normalizePubKey65(k.publicKeyRaw)
+    if (!pub || healthyPubsAfter.has(pub)) continue
+    if (
+      complete.rules.some((r) => goes.has(r.id) && ruleHoldsPublicKey(r, pub))
+    ) {
+      backupError(
+        'BACKUP_TARGET_IS_KNOWN_KEY',
+        'Every known passkey must stay when removing a stray rule.'
+      )
+    }
+  }
   return {
     complete,
     classification,

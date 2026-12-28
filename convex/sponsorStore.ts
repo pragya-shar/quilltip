@@ -84,6 +84,8 @@ import {
   REPREPARES_PER_HOUR,
   REQUEST_TTL_MS,
   SPONSORED_CALLS,
+  sponsorEnabled,
+  sponsorSendingStopped,
 } from './lib/sponsor/policy'
 import { SUBMIT_TIME_BOUND_S } from './lib/sponsor/run'
 
@@ -776,6 +778,15 @@ export const markSigned = internalMutation({
       sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
     }
     await requireSponsorOrigin(ctx, row)
+    // The last write before the sending: the stop holds here as well when it
+    // was set after this call began. Nothing is signed, so the request closes
+    // as failed and gives its fee back.
+    if (sponsorSendingStopped()) {
+      sponsorError(
+        'SPONSOR_SENDING_STOPPED',
+        'All sponsored sending is stopped.'
+      )
+    }
     if (row.status !== 'submitting') {
       sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
     }
@@ -1145,7 +1156,7 @@ export const noteGiftFee = internalMutation({
 export const passkeyTipAvailable = query({
   args: {},
   handler: async (ctx): Promise<boolean> => {
-    if (process.env.SPONSOR_ENABLED?.trim() !== 'true') return false
+    if (!sponsorEnabled()) return false
     if (process.env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') return false
     return (await signerReadinessRows(ctx)) !== null
   },
@@ -1165,7 +1176,7 @@ export const passkeyWriterAvailability = query({
   returns: v.object({ registration: v.boolean(), turnOnTips: v.boolean() }),
   handler: async (ctx) => {
     const registration = isRegistrationOpen()
-    if (process.env.SPONSOR_ENABLED?.trim() !== 'true') {
+    if (!sponsorEnabled()) {
       return { registration, turnOnTips: false }
     }
     let chainOn = false
