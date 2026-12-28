@@ -1,5 +1,5 @@
 import { v } from 'convex/values'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { query } from './_generated/server'
 import { creditBy } from '../lib/library/credit'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'

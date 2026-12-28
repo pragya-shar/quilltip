@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
@@ -89,9 +90,9 @@ test('Read next fills two public destinations after skipping current, drafts, pl
     await t.query(api.articles.getReadNextArticles, { articleId: ids.current })
   ).toEqual(expected)
   expect(
-    await t
-      .withIdentity({ subject: `${ids.authorId}|session` })
-      .query(api.articles.getReadNextArticles, { articleId: ids.current })
+    await testReader(t, ids.authorId).query(api.articles.getReadNextArticles, {
+      articleId: ids.current,
+    })
   ).toEqual(expected)
   await t.run((ctx) => ctx.db.patch(ids.first, { published: false }))
   expect(

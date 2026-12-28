@@ -28,13 +28,18 @@
  * A retired page never takes a token again. A token whose account does not
  * read, or a stored session that cannot be read, counts as another account.
  */
+import { markRetirement } from '@/shell/signOut/retirement'
 import { FreshSignInRequired } from './moved'
+import { observeEnd, refreshMatching, sessionEnds } from './sessionEnd'
+import { monitorToken, stopMonitoring, watchPages } from './sessionClock'
 import { flushSync } from 'react-dom'
 import type {
   AuthConfig,
   GatedConvexClient,
 } from '@/components/providers/AuthSessionProvider'
 import { refuseSessionWrites } from './retiredSessionWrites'
+import { leaveWhenQuiet, wouldWarn } from './leaveWhenQuiet'
+import { deferReload } from './reloadHold'
 import { tokenAccount, tokenSubject } from './tokenSubject'
 
 export { tokenAccount } from './tokenSubject'
@@ -107,10 +112,19 @@ const onSignInPage = () => isSignInPath(window.location.pathname)
  * closed. `move` names the accounts, for the once-only reload; `load`
  * false asks for none (the caller loads the page itself).
  */
-function retire(gate: Gate, move: string, load = true): Promise<null> {
+function retire(
+  gate: Gate,
+  move: string,
+  load = true,
+  anotherAccount = false
+): Promise<null> {
   let closed!: (none: null) => void
   gate.retiring = new Promise<null>((done) => (closed = done))
   gate.retired = true
+  if (page === gate) {
+    sessionEnds.clearAwaiting(tokenSubject(gate.handed))
+    stopMonitoring()
+  }
   refuseOwnSession(gate)
   // The connection ends now, before anything else of the page can act on
   // the change: an ended connection sends nothing, and its auth stops, so
@@ -126,16 +140,24 @@ function retire(gate: Gate, move: string, load = true): Promise<null> {
   const fresh = new Client(gate.url, (gate as { options?: unknown }).options)
   fresh.retired = true
   fresh.bound = gate.bound
-  flushSync(() => gate.swap?.(fresh))
-  void gate.close()
-  closed(null)
   // On /signin, reload its own address (keeping returnTo) as soon as the
   // page turns out to be signed out; keep /signin/reset (never reload over
   // its confirmation) and /signin with another account stored as before.
   const skipLoad =
+    typeof window !== 'undefined' &&
     onSignInPage() &&
     (window.location.pathname !== '/signin' || storedToken(gate) !== '')
-  if (load && typeof window !== 'undefined' && !skipLoad) reloadOnce(move)
+  const wantsLoad = load && typeof window !== 'undefined' && !skipLoad
+  // Ask any active draft editor before swapping clients so it can flush words
+  // synchronously on an account switch or hold briefly while active typing
+  // finishes on a sign-out (never delaying closing the old connection,
+  // stopping sync, or reloading onto another account).
+  const deferred =
+    wantsLoad && deferReload(() => reloadOnce(move), { anotherAccount })
+  flushSync(() => gate.swap?.(fresh))
+  void gate.close()
+  closed(null)
+  if (wantsLoad && !deferred) reloadOnce(move)
   return gate.retiring
 }
 
@@ -152,6 +174,19 @@ export function reloadFreshSignIn(): boolean {
   const previous = reloadingPath
   reloading = true
   reloadingPath = path
+  // Wait briefly if a page-level beforeunload guard (such as Convex Auth's
+  // in-flight token refresh) is still active so reloading /signin never
+  // triggers a spurious "Leave page?" dialog.
+  if (typeof window !== 'undefined' && wouldWarn(window)) {
+    void leaveWhenQuiet(() => {
+      try {
+        window.location.reload()
+      } catch {
+        reloadingPath = previous
+      }
+    })
+    return true
+  }
   try {
     window.location.reload()
   } catch {
@@ -225,7 +260,7 @@ export function reconcile(gate: Gate): boolean {
   const stored = storedToken(gate)
   const account = stored === undefined ? undefined : tokenAccount(stored)
   if (account !== gate.bound) {
-    void retire(gate, `${gate.bound}>${account}`)
+    void retire(gate, `${gate.bound}>${account}`, true, Boolean(account))
     return true
   }
   if (tokenSubject(stored) !== tokenSubject(gate.handed) && gate.config)
@@ -257,6 +292,13 @@ export function signedOut(): void {
 function watch(gate: Gate) {
   if (watched.has(gate) || typeof window === 'undefined') return
   watched.add(gate)
+  const subject = () => (gate.retired ? null : tokenSubject(gate.handed))
+  if ('watchQuery' in gate) watchPages(gate as GatedConvexClient, subject)
+  if ('mutation' in gate && 'action' in gate) {
+    const client = gate as GatedConvexClient
+    client.mutation = observeEnd(subject, client.mutation.bind(client))
+    client.action = observeEnd(subject, client.action.bind(client))
+  }
   page = gate
   // Through the client's own listener, the page's first (components/
   // providers/AuthSessionProvider.tsx): before the auth library's, or the
@@ -298,12 +340,26 @@ export async function checked(
   config: AuthConfig,
   args: Parameters<AuthConfig[0]>[0]
 ): Promise<string | null | undefined> {
+  return checkedWithHold(gate, config, args, false)
+}
+
+async function checkedWithHold(
+  gate: Gate,
+  config: AuthConfig,
+  args: Parameters<AuthConfig[0]>[0],
+  fromEnded: boolean
+): Promise<string | null | undefined> {
   if (gate.retired) return gate.retiring ?? null
   gate.config = config
   watch(gate)
   const held = await config[0](args)
   if (gate.retired) return gate.retiring ?? null
   if (!held) {
+    // Only mark `'retired'` once the server actually ended the session and
+    // cleared stored auth. Network errors and non-retirement nulls leave
+    // `quilltip:shell:signed-in` untouched.
+    if (fromEnded && storedToken(gate) === '')
+      markRetirement(window.localStorage)
     // A bound page whose fetcher now returns nothing: reconcile only acts if
     // the stored session is actually gone or belongs to another account, so
     // a dropped network, slow refresh, or rejected token still in storage
@@ -317,8 +373,38 @@ export async function checked(
     if (!account) return null
     gate.bound = account
   } else if (account !== gate.bound)
-    return retire(gate, `${gate.bound}>${account}`)
+    return retire(gate, `${gate.bound}>${account}`, true, Boolean(account))
+  if (
+    token === held &&
+    token !== gate.handed &&
+    (args.forceRefreshToken ||
+      (!gate.handed && 'keepsToken' in gate && gate.keepsToken))
+  ) {
+    // Keep private views masked until the open connection's server handshake
+    // accepts the refreshed token (no window between forgetDeadline and setAuth).
+    const nextPair = tokenSubject(token)
+    if (fromEnded && nextPair) sessionEnds.awaitingServer(nextPair, token)
+    monitorToken(token)
+  }
   gate.handed = token
+  // If Convex's tryToReauthenticate stopped the socket before throwing on an
+  // offline refresh, setConfig's resumeSocket() is a no-op on a 'stopped'
+  // socket. Call tryRestart() in the next task (after setConfig has called
+  // authenticate(token)); it is a strict no-op unless the socket is 'stopped'.
+  if (
+    !args.forceRefreshToken &&
+    sessionEnds.isAwaiting(tokenSubject(token), token)
+  ) {
+    setTimeout(() => {
+      if (gate.retired) return
+      const ws = (
+        gate as unknown as {
+          sync?: { webSocketManager?: { tryRestart?(): void } }
+        }
+      ).sync?.webSocketManager
+      ws?.tryRestart?.()
+    }, 0)
+  }
   return token
 }
 
@@ -416,4 +502,56 @@ export async function enter<T>(
     throw new AccountMoved()
   }
   return result
+}
+
+// Maps a one-shot server-confirmation wrapper back to the provider's original
+// `onChange` so repeated silent refreshes never nest wrappers.
+const originalOnChange = new WeakMap<
+  NonNullable<AuthConfig[1]>,
+  AuthConfig[1]
+>()
+
+// A server retirement is not a voluntary sign-out. Ask the existing SDK
+// fetcher once through `checkedWithHold` so:
+// 1. A live session pushes its fresh token to the open WebSocket via
+//    `gate.setAuth`, keeping private views masked until the server accepts it.
+// 2. A network error (or null without clearing storage) never flips
+//    `quilltip:shell:signed-in` to `'retired'`.
+// 3. Only when the server actually ends the session (clearing storage) does
+//    `checkedWithHold` write `'retired'` before retirement/reload.
+export async function refreshEndedSession(pair: string) {
+  const gate = page
+  if (!gate?.config || gate.retired) return
+  await refreshMatching(
+    pair,
+    () => (gate.retired ? null : gate.handed),
+    () => storedSubject(gate),
+    async () => {
+      const config = gate.config!
+      const next = await checkedWithHold(
+        gate,
+        config,
+        { forceRefreshToken: true },
+        true
+      )
+      if (typeof next === 'string' && next.length > 0 && !gate.retired) {
+        const nextPair = tokenSubject(next) ?? pair
+        const [fetchToken, maybeWrapped, onRefreshChange] = config
+        const onChange =
+          (maybeWrapped && originalOnChange.get(maybeWrapped)) ?? maybeWrapped
+        let settled = false
+        const onAccepted: NonNullable<AuthConfig[1]> = (isAuthenticated) => {
+          if (!settled) {
+            settled = true
+            sessionEnds.serverAnswered(nextPair, next, isAuthenticated)
+            if (nextPair !== pair)
+              sessionEnds.serverAnswered(pair, next, isAuthenticated)
+          }
+          onChange?.(isAuthenticated)
+        }
+        originalOnChange.set(onAccepted, onChange)
+        gate.setAuth(fetchToken, onAccepted, onRefreshChange)
+      }
+    }
+  )
 }

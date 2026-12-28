@@ -714,8 +714,8 @@ const again = (r: Reader) => ({
   reader: r.id,
   credentialId: `cred-${r.seed[0]! - 100}`,
 })
-const offerFor = (w: World, r?: Reader) =>
-  (r ? as(w, r) : w.t).query(api.practiceOffer.offer, {})
+const offerFor = (w: World, r?: Reader, sessionId?: Id<'authSessions'>) =>
+  (r ? as(w, r, sessionId) : w.t).query(api.practiceOffer.offer, {})
 
 /** The real clock, from before a test stands its own in its place. */
 const realTimeout = globalThis.setTimeout
@@ -1039,6 +1039,55 @@ describe('saving and signing', () => {
     expect(article?.tipCount ?? 0).toBe(0)
     expect((await offerFor(w, r)).mode).toBe('none')
     expect((await offerFor(w)).mode).toBe('save')
+  })
+
+  it('on a text Quilltip put up itself, Quilltip is who is paid, to the end', async () => {
+    const { w, r } = await highWorld()
+    const other = await newcomer(w)
+    await w.t.run((ctx) =>
+      ctx.db.insert('articleCredits', {
+        kind: 'library',
+        author: 'Joseph Conrad',
+        work: 'Landfalls and Departures',
+        book: 'The Mirror of the Sea',
+        year: 1906,
+        shortened: true,
+        sourceName: 'Wikisource',
+        sourceUrl: 'https://en.wikisource.org/wiki/The_Mirror_of_the_Sea',
+        articleId: w.articleId,
+      })
+    )
+    const credited = await saved(w, r)
+    const ordinary = await saved(w, other, { articleId: w.otherArticleId })
+    // The money goes where it went: only the name is another.
+    expect([credited.writer, ordinary.writer]).toEqual([WRITER, WRITER])
+    const told = async () => [await mine(w, r), await mine(w, other)]
+    expect(await told()).toMatchObject([
+      { state: 'saved', writer: 'Quilltip' },
+      { state: 'saved', writer: 'A Writer' },
+    ])
+    expect((await rowOf(w, credited.requestId)).writerName).toBe('Quilltip')
+    expect((await rowOf(w, ordinary.requestId)).writerName).toBe('A Writer')
+
+    await feesLow(w)
+    for (let i = 0; i < 2; i++) {
+      await pass(w)
+      vi.advanceTimersByTime(10 * MINUTE)
+      await checks(w)
+    }
+    expect(await told()).toMatchObject([
+      { state: 'sent', writer: 'Quilltip' },
+      { state: 'sent', writer: 'A Writer' },
+    ])
+    // With the article gone, the same: from the credit, and from the row.
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(w.articleId, { published: false })
+      await ctx.db.patch(w.otherArticleId, { published: false })
+    })
+    expect(await told()).toMatchObject([
+      { path: null, writer: 'Quilltip' },
+      { path: null, writer: 'A Writer' },
+    ])
   })
 
   it('the same press again is the same tip: a lost answer never makes a second', async () => {
@@ -1803,7 +1852,7 @@ describe('the reader’s session', () => {
     it('its first request arrives after the sign-out: refused, and nothing is kept', async () => {
       const { w, r } = await highWorld()
       await signOut(w, r)
-      expect(await errorCode(save(w, r))).toBe('SIGN_IN_AGAIN')
+      expect(await errorCode(save(w, r))).toBe('SESSION_RETIRED')
       expect(await neverSent(w)).toEqual([])
     })
 
@@ -1811,15 +1860,15 @@ describe('the reader’s session', () => {
       const { w, r } = await highWorld()
       const s = await save(w, r)
       await signOut(w, r)
-      expect(await errorCode(sign(w, r, s))).toBe('SIGN_IN_AGAIN')
+      expect(await errorCode(sign(w, r, s))).toBe('SESSION_RETIRED')
       const row = await rowOf(w, s.requestId)
       expect(row.status).toBe('unsigned')
       expect(row.signature).toBeUndefined()
-      // Asked once more, as after a lost answer: the same.
-      expect((await save(w, r, { requestId: s.requestId })).status).toBe(
-        'unsigned'
+      // Asked once more, as after a lost answer: the retired session is refused.
+      expect(await errorCode(save(w, r, { requestId: s.requestId }))).toBe(
+        'SESSION_RETIRED'
       )
-      expect(await errorCode(sign(w, r, s))).toBe('SIGN_IN_AGAIN')
+      expect(await errorCode(sign(w, r, s))).toBe('SESSION_RETIRED')
       expect(await neverSent(w)).toHaveLength(1)
     })
 
@@ -1827,8 +1876,8 @@ describe('the reader’s session', () => {
       const { w, r } = await highWorld()
       const s = await saved(w, r)
       await signOut(w, r)
-      // The page that had no answer asks again: a dead tip stays dead.
-      await sign(w, r, s)
+      // The page that had no answer asks again under its retired session: refused, and a dead tip stays dead.
+      expect(await errorCode(sign(w, r, s))).toBe('SESSION_RETIRED')
       expect(await neverSent(w)).toMatchObject([{ reason: 'signed-out' }])
     })
 
@@ -1837,8 +1886,8 @@ describe('the reader’s session', () => {
       const s = await save(w, r)
       await signOut(w, r)
       const back = await usePasskey(w, r, null)
-      expect(await errorCode(sign(w, r, s))).toBe('SIGN_IN_AGAIN')
-      expect(await errorCode(save(w, r))).toBe('SIGN_IN_AGAIN')
+      expect(await errorCode(sign(w, r, s))).toBe('SESSION_RETIRED')
+      expect(await errorCode(save(w, r))).toBe('SESSION_RETIRED')
       expect(await mine(w, r, back)).not.toMatchObject({ state: 'saved' })
       expect(await neverSent(w)).toHaveLength(1)
     })
@@ -3263,8 +3312,9 @@ describe('each step asked by itself', () => {
       const x = await ready()
       await feesHigh(x.w)
       expect((await offerFor(x.w, x.r)).mode).toBe('none')
+      const next = await otherSession(x.w, x.r)
       await x.w.t.run((ctx) => ctx.db.delete(x.r.sessionId))
-      expect((await offerFor(x.w, x.r)).mode).toBe('save')
+      expect((await offerFor(x.w, x.r, next)).mode).toBe('save')
     })
   })
 
@@ -3728,6 +3778,7 @@ describe('each step asked by itself', () => {
       const tip = await row(x)
       return x.w.t.run((ctx) =>
         prepareTabTip(ctx, {
+          sessionId: tip.sessionId,
           userId: x.r.id,
           requestId: o.requestId ?? tip.requestId,
           articleId: tip.articleId,

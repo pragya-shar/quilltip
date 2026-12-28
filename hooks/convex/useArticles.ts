@@ -1,4 +1,8 @@
-import { usePaginatedQuery, useQueries, useQuery } from 'convex/react'
+import {
+  usePublicQuery,
+  useVisibleQuery as useQuery,
+} from '@/lib/convex/useQueryState'
+import { usePaginatedQuery, useQueries } from 'convex/react'
 import type { FunctionArgs, FunctionReference } from 'convex/server'
 import { useEffect, useMemo } from 'react'
 import { rankReadingRoomWriters } from '@/convex/lib/articleBrowseSort'
@@ -12,7 +16,7 @@ import type { Id } from '@/types/convex'
 function useReadingRoomSearchSupport(enabled: boolean) {
   // An empty bookmark request works with both deployed API versions and reads
   // no articles. Wait for it before selecting the search protocol.
-  const capability = useQuery(
+  const capability = usePublicQuery(
     api.articles.listArticles,
     enabled ? { bookmarkIds: [] } : 'skip'
   )
@@ -81,11 +85,11 @@ export function useReadingRoomWriterOptions(enabled: boolean) {
 }
 
 export function useBrowseTags(limit = 12) {
-  return useQuery(api.articles.listBrowseTags, { limit })
+  return usePublicQuery(api.articles.listBrowseTags, { limit })
 }
 
 export function useBrowseAuthors(limit: number | 'skip' = 20) {
-  return useQuery(
+  return usePublicQuery(
     api.articles.listBrowseAuthors,
     limit === 'skip' ? 'skip' : { limit }
   )
@@ -125,7 +129,7 @@ export function useCreatorWorkspaceSummary() {
 }
 
 export function useReadNextArticles(articleId: Id<'articles'> | undefined) {
-  return useQuery(
+  return usePublicQuery(
     api.articles.getReadNextArticles,
     articleId ? { articleId } : 'skip'
   )

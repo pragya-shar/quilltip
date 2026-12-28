@@ -1,7 +1,7 @@
 'use client'
 
 import { Suspense, useEffect, useRef, useState } from 'react'
-import { useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { Check, ShoppingBasket } from 'lucide-react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'

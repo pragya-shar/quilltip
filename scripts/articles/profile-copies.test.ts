@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { Keypair, Networks } from '@stellar/stellar-sdk'
 import { convexTest } from 'convex-test'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -76,7 +77,7 @@ async function fixture(source: typeof atLimit) {
       updatedAt: 1,
     })
   )
-  return { t, userId, writer: t.withIdentity({ subject: userId + '|fixture' }) }
+  return { t, userId, writer: testReader(t, userId) }
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>

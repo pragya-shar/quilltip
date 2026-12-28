@@ -5,6 +5,7 @@
  * submit per request, the record of a sent transaction, the budget
  * commitments, and the public readiness answer.
  */
+import { signedInFixture, fixtureCaller } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
@@ -41,7 +42,7 @@ async function user(
   address: string | null,
   verified = true
 ): Promise<Id<'users'>> {
-  return t.run((ctx) =>
+  const id = await t.run((ctx) =>
     ctx.db.insert('users', {
       username: `u${Math.random().toString(16).slice(2, 10)}`,
       email: `${Math.random().toString(16).slice(2)}@example.test`,
@@ -56,6 +57,8 @@ async function user(
       updatedAt: NOW,
     })
   )
+  await signedInFixture(t, id)
+  return id
 }
 
 const reserveArgs = (userId: Id<'users'>, now = NOW, budget = BUDGET) => ({
@@ -76,18 +79,21 @@ async function prepared(
   fee = '1000',
   budget = BUDGET
 ) {
-  const { requestId } = await t.mutation(
+  const { requestId } = await fixtureCaller(t, userId).mutation(
     internal.sponsorStore.reserve,
     reserveArgs(userId, now, budget)
   )
-  await t.mutation(internal.sponsorStore.recordPrepared, {
-    requestId,
-    entries: ['AAAA'],
-    maxExpiration: 1000,
-    commitStroops: fee,
-    dailyBudgetStroops: budget,
-    now,
-  })
+  await fixtureCaller(t, userId).mutation(
+    internal.sponsorStore.recordPrepared,
+    {
+      requestId,
+      entries: ['AAAA'],
+      maxExpiration: 1000,
+      commitStroops: fee,
+      dailyBudgetStroops: budget,
+      now,
+    }
+  )
   return requestId
 }
 
@@ -98,12 +104,12 @@ async function signed(
   fee = '1000',
   now = NOW
 ) {
-  await t.mutation(internal.sponsorStore.claim, {
+  await fixtureCaller(t, userId).mutation(internal.sponsorStore.claim, {
     requestId,
     userId,
     kind: 'balance',
   })
-  await t.mutation(internal.sponsorStore.markSigned, {
+  await fixtureCaller(t, userId).mutation(internal.sponsorStore.markSigned, {
     requestId,
     txHash: `h${requestId.slice(0, 8)}`,
     envelopeFee: fee,
@@ -161,7 +167,10 @@ describe('who the sponsor serves', () => {
   it('serves a verified passkey account and binds the request to it', async () => {
     const t = convexTest(schema, modules)
     const id = await user(t, PASSKEY)
-    const r = await t.mutation(internal.sponsorStore.reserve, reserveArgs(id))
+    const r = await fixtureCaller(t, id).mutation(
+      internal.sponsorStore.reserve,
+      reserveArgs(id)
+    )
     expect(r.reader).toBe(PASSKEY)
     const row = await t.run((ctx) =>
       ctx.db
@@ -181,7 +190,12 @@ describe('who the sponsor serves', () => {
       await user(t, null),
     ]) {
       expect(
-        await code(t.mutation(internal.sponsorStore.reserve, reserveArgs(id)))
+        await code(
+          fixtureCaller(t, id).mutation(
+            internal.sponsorStore.reserve,
+            reserveArgs(id)
+          )
+        )
       ).toBe('SPONSOR_READER_NOT_PASSKEY')
     }
   })
@@ -193,7 +207,7 @@ describe('who the sponsor serves', () => {
     const requestId = await prepared(t, owner)
     expect(
       await code(
-        t.mutation(internal.sponsorStore.claim, {
+        fixtureCaller(t, other).mutation(internal.sponsorStore.claim, {
           requestId,
           userId: other,
           kind: 'balance',
@@ -202,7 +216,7 @@ describe('who the sponsor serves', () => {
     ).toBe('SPONSOR_UNKNOWN_REQUEST')
     expect(
       await code(
-        t.mutation(internal.sponsorStore.claim, {
+        fixtureCaller(t, owner).mutation(internal.sponsorStore.claim, {
           requestId,
           userId: owner,
           kind: 'balance',
@@ -219,19 +233,25 @@ describe('limits per user and for the day', () => {
     for (let i = 0; i < PER_USER_PER_HOUR; i++) {
       expect(
         await code(
-          t.mutation(internal.sponsorStore.reserve, reserveArgs(id, NOW + i))
+          fixtureCaller(t, id).mutation(
+            internal.sponsorStore.reserve,
+            reserveArgs(id, NOW + i)
+          )
         )
       ).toBe('ALLOWED')
     }
     expect(
       await code(
-        t.mutation(internal.sponsorStore.reserve, reserveArgs(id, NOW + 10))
+        fixtureCaller(t, id).mutation(
+          internal.sponsorStore.reserve,
+          reserveArgs(id, NOW + 10)
+        )
       )
     ).toBe('SPONSOR_RATE_LIMITED')
     // The next hour opens the window again.
     expect(
       await code(
-        t.mutation(
+        fixtureCaller(t, id).mutation(
           internal.sponsorStore.reserve,
           reserveArgs(id, NOW + 3_600_001)
         )
@@ -247,7 +267,7 @@ describe('limits per user and for the day', () => {
       for (let i = 0; i < PER_USER_PER_HOUR; i++) {
         if (
           (await code(
-            t.mutation(
+            fixtureCaller(t, id).mutation(
               internal.sponsorStore.reserve,
               reserveArgs(id, NOW + h * 3_600_001 + i)
             )
@@ -264,7 +284,7 @@ describe('limits per user and for the day', () => {
     const a = await user(t, PASSKEY)
     const b = await user(t, StrKey.encodeContract(Buffer.alloc(32, 9)))
     const requestId = await prepared(t, a)
-    await t.mutation(internal.sponsorStore.claim, {
+    await fixtureCaller(t, a).mutation(internal.sponsorStore.claim, {
       requestId,
       userId: a,
       kind: 'balance',
@@ -277,7 +297,10 @@ describe('limits per user and for the day', () => {
     })
     expect(
       await code(
-        t.mutation(internal.sponsorStore.reserve, reserveArgs(b, NOW + 1))
+        fixtureCaller(t, b).mutation(
+          internal.sponsorStore.reserve,
+          reserveArgs(b, NOW + 1)
+        )
       )
     ).toBe('SPONSOR_BUDGET_REACHED')
     expect(
@@ -293,7 +316,7 @@ describe('limits per user and for the day', () => {
     // The next UTC day starts a new budget.
     expect(
       await code(
-        t.mutation(
+        fixtureCaller(t, b).mutation(
           internal.sponsorStore.reserve,
           reserveArgs(b, NOW + 86_400_000)
         )
@@ -339,7 +362,7 @@ describe('one submit per request, before it expires', () => {
     const requestId = await prepared(t, id)
     expect(
       await code(
-        t.mutation(internal.sponsorStore.claim, {
+        fixtureCaller(t, id).mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
           kind: 'balance',
@@ -348,7 +371,7 @@ describe('one submit per request, before it expires', () => {
     ).toBe('ALLOWED')
     expect(
       await code(
-        t.mutation(internal.sponsorStore.claim, {
+        fixtureCaller(t, id).mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
           kind: 'balance',
@@ -360,13 +383,13 @@ describe('one submit per request, before it expires', () => {
   it('refuses a request that was never prepared', async () => {
     const t = convexTest(schema, modules)
     const id = await user(t, PASSKEY)
-    const { requestId } = await t.mutation(
+    const { requestId } = await fixtureCaller(t, id).mutation(
       internal.sponsorStore.reserve,
       reserveArgs(id)
     )
     expect(
       await code(
-        t.mutation(internal.sponsorStore.claim, {
+        fixtureCaller(t, id).mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
           kind: 'balance',
@@ -381,18 +404,22 @@ describe('one submit per request, before it expires', () => {
     const requestId = await prepared(t, id)
     const claim = () =>
       code(
-        t.mutation(internal.sponsorStore.claim, {
+        fixtureCaller(t, id).mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
           kind: 'balance',
         })
       )
-    // The store's own clock decides; the caller passes none.
-    vi.setSystemTime(NOW + REQUEST_TTL_MS)
+    // The fixture clock advances by a commit tick even under fake timers.
+    const end = await t.run(
+      async (ctx) => (await ctx.db.query('sponsoredCalls').unique())!.expiresAt
+    )
+    expect(end - NOW).toBeGreaterThanOrEqual(REQUEST_TTL_MS)
+    vi.setSystemTime(end)
     expect(await claim()).toBe('SPONSOR_EXPIRED')
-    vi.setSystemTime(NOW + REQUEST_TTL_MS + 1)
+    vi.setSystemTime(end + 1)
     expect(await claim()).toBe('SPONSOR_EXPIRED')
-    vi.setSystemTime(NOW + REQUEST_TTL_MS - 1)
+    vi.setSystemTime(end - 1)
     expect(await claim()).toBe('ALLOWED')
   })
 
@@ -408,7 +435,7 @@ describe('one submit per request, before it expires', () => {
     await prepared(t, b, NOW + REQUEST_TTL_MS + 10, '2000100', '2500000')
     expect(
       await code(
-        t.mutation(internal.sponsorStore.claim, {
+        fixtureCaller(t, a).mutation(internal.sponsorStore.claim, {
           requestId: first,
           userId: a,
           kind: 'balance',
@@ -421,7 +448,7 @@ describe('one submit per request, before it expires', () => {
     const t = convexTest(schema, modules)
     const id = await user(t, PASSKEY)
     const requestId = await prepared(t, id)
-    await t.mutation(internal.sponsorStore.claim, {
+    await fixtureCaller(t, id).mutation(internal.sponsorStore.claim, {
       requestId,
       userId: id,
       kind: 'balance',
@@ -537,15 +564,17 @@ describe('a sent transaction is never lost', () => {
       now: NOW,
     }
     // Prepared but not claimed: refused, so nothing would be sent.
-    expect(await code(t.mutation(internal.sponsorStore.markSigned, args))).toBe(
-      'SPONSOR_BAD_STATE'
-    )
-    await t.mutation(internal.sponsorStore.claim, {
+    expect(
+      await code(
+        fixtureCaller(t, id).mutation(internal.sponsorStore.markSigned, args)
+      )
+    ).toBe('SPONSOR_BAD_STATE')
+    await fixtureCaller(t, id).mutation(internal.sponsorStore.claim, {
       requestId: r,
       userId: id,
       kind: 'balance',
     })
-    await t.mutation(internal.sponsorStore.markSigned, args)
+    await fixtureCaller(t, id).mutation(internal.sponsorStore.markSigned, args)
     const row = await t.run((ctx) =>
       ctx.db
         .query('sponsoredCalls')
@@ -567,7 +596,7 @@ describe('a sent transaction is never lost', () => {
     const r1 = await prepared(t, id, old)
     await signed(t, id, r1, '1000', old)
     const r2 = await prepared(t, id, NOW)
-    await t.mutation(internal.sponsorStore.claim, {
+    await fixtureCaller(t, id).mutation(internal.sponsorStore.claim, {
       requestId: r2,
       userId: id,
       kind: 'balance',
@@ -592,7 +621,7 @@ describe('the budget holds what open requests may cost', () => {
     const a = await user(t, PASSKEY)
     const b = await user(t, StrKey.encodeContract(Buffer.alloc(32, 14)))
     const first = await prepared(t, a, NOW, '900', '1000')
-    await t.mutation(internal.sponsorStore.claim, {
+    await fixtureCaller(t, a).mutation(internal.sponsorStore.claim, {
       requestId: first,
       userId: a,
       kind: 'balance',
@@ -701,7 +730,7 @@ describe('the public answer for the newcomer sheet', () => {
     vi.stubEnv('OPS_USER_IDS', ops)
     try {
       await record(t, false)
-      const as = (id: Id<'users'>) => t.withIdentity({ subject: `${id}|s` })
+      const as = (id: Id<'users'>) => fixtureCaller(t, id)
       expect(
         await as(other).query(api.sponsorStore.getSignerReadiness, {})
       ).toBeNull()
@@ -731,12 +760,12 @@ describe('the order of checks', () => {
     try {
       const id = await user(t, PASSKEY)
       for (let i = 0; i < PER_USER_PER_HOUR; i++) {
-        await t.mutation(
+        await fixtureCaller(t, id).mutation(
           internal.sponsorStore.reserve,
           reserveArgs(id, Date.now() + i)
         )
       }
-      const asUser = t.withIdentity({ subject: `${id}|session` })
+      const asUser = fixtureCaller(t, id)
       // Over the hourly limit with no secret set: the limit answers, not the key.
       expect(
         await code(
@@ -752,4 +781,73 @@ describe('the order of checks', () => {
       vi.unstubAllEnvs()
     }
   })
+})
+
+describe.each(['retired', 'second'] as const)('sponsor origin %s', (mode) => {
+  it.each(['prepare', 'claim', 'sign'] as const)(
+    'a different or retired session before sponsor %s leaves the prior record unchanged',
+    async (stage) => {
+      const t = convexTest(schema, modules)
+      const userId = await user(t, PASSKEY)
+      let client = fixtureCaller(t, userId)
+      const requestId =
+        stage === 'prepare'
+          ? (
+              await client.mutation(
+                internal.sponsorStore.reserve,
+                reserveArgs(userId)
+              )
+            ).requestId
+          : await prepared(t, userId)
+      const claim = () =>
+        client.mutation(internal.sponsorStore.claim, {
+          requestId,
+          userId,
+          kind: 'balance',
+        })
+      if (stage === 'sign') await claim()
+      const read = () => t.run((ctx) => ctx.db.query('sponsoredCalls').unique())
+      const before = await read()
+      if (mode === 'retired')
+        await t.run(async (ctx) => {
+          const origin = await ctx.db
+            .query('sponsoredCallOrigins')
+            .withIndex('by_call', (q) => q.eq('callId', before!._id))
+            .unique()
+          await ctx.db.delete(origin!.sessionId)
+        })
+      else {
+        const second = await t.run((ctx) =>
+          ctx.db.insert('authSessions', {
+            userId,
+            expirationTime: Date.now() + 86400000,
+          })
+        )
+        client = t.withIdentity({ subject: userId + '|' + second })
+      }
+      const work =
+        stage === 'prepare'
+          ? client.mutation(internal.sponsorStore.recordPrepared, {
+              requestId,
+              entries: ['AAAA'],
+              maxExpiration: 1000,
+              commitStroops: '1000',
+              dailyBudgetStroops: BUDGET,
+              now: NOW,
+            })
+          : stage === 'claim'
+            ? claim()
+            : client.mutation(internal.sponsorStore.markSigned, {
+                requestId,
+                txHash: 'a'.repeat(64),
+                envelopeFee: '1000',
+                maxTime: Math.floor(NOW / 1000) + 120,
+                now: NOW,
+              })
+      await expect(work).rejects.toThrow(
+        mode === 'retired' ? 'SESSION_RETIRED' : 'Sign in again'
+      )
+      expect(await read()).toEqual(before)
+    }
+  )
 })

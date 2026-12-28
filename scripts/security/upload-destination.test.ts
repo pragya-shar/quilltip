@@ -12,6 +12,7 @@
  * and the policy comes from the real `proxy()`.
  */
 import { convexTest } from 'convex-test'
+import { testReader } from '../chain/fixtures/liveCaller'
 import type { ConvexReactClient } from 'convex/react'
 import type { FunctionReference } from 'convex/server'
 import { NextRequest } from 'next/server'
@@ -81,7 +82,7 @@ async function signedInClient() {
       updatedAt: 1,
     })
   )
-  const writer = t.withIdentity({ subject: `${userId}|session` })
+  const writer = testReader(t, userId)
   return {
     action: (reference: FunctionReference<'action'>, args: object) =>
       writer.action(reference, args),

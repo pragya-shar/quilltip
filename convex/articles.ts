@@ -18,7 +18,7 @@ import {
   internalMutation,
   type QueryCtx,
 } from './_generated/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import {
   READING_ROOM_HYDRATION_SIZE,
   READING_ROOM_SCAN_SIZE,
@@ -70,7 +70,11 @@ import {
   paginateReadingRoomMatches,
 } from './lib/articleBrowseSort'
 import { extractTextFromTiptapJson } from './lib/tiptapContent'
-import { loadTestAccountIds } from './lib/testAccounts'
+import {
+  loadTestAccountIds,
+  placesOf,
+  publishedAround,
+} from './lib/testAccounts'
 import { scheduleShareReconcile } from './shares'
 import { forgetDraftClientIds } from './lib/write/clientIds'
 import { nextUpdatedAt } from './lib/write/clock'
@@ -564,8 +568,9 @@ const READ_NEXT_PASSED = 200
 
 // Small public reader projection. Keep selection bounded and check that each
 // destination is readable before counting it toward the two end-matter rows.
-// A test account's article is passed over and does not use up the selection;
-// the writer is read here anyway, so the check costs no read of its own.
+// A test account's article does not use up the selection. Most of them are
+// never loaded (`publishedAround`); one that is loaded is passed over here.
+// The article being read is always loaded, because it counts as looked at.
 export const getReadNextArticles = query({
   args: { articleId: v.id('articles') },
   returns: v.array(
@@ -582,11 +587,10 @@ export const getReadNextArticles = query({
     const authors = new Map<Id<'users'>, Doc<'users'> | null>()
     let scanned = 0
     let passed = 0
-    const candidates = ctx.db
-      .query('articles')
-      .withIndex('by_published_date', (q) => q.eq('published', true))
-      .order('desc')
-    for await (const article of candidates) {
+    const places = (await placesOf(ctx, await loadTestAccountIds(ctx))).filter(
+      (place) => place.articleId !== articleId
+    )
+    for await (const article of publishedAround(ctx, places)) {
       if (++scanned > READ_NEXT_SCAN) break
       if (article._id === articleId || !isArticleListingReady(article)) continue
       if (!authors.has(article.authorId))

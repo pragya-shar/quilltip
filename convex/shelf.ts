@@ -3,7 +3,7 @@ import {
   paginationOptsValidator,
   paginationResultValidator,
 } from 'convex/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { query } from './_generated/server'
 import { writtenBy } from './lib/articleCredit'
 

@@ -9,7 +9,10 @@ const { query, mutate } = vi.hoisted(() => ({
   mutate: vi.fn(),
 }))
 vi.mock('convex/react', () => ({
-  useQuery: query,
+  useQuery_experimental: (options: { query: unknown; args: unknown }) => {
+    query(options.query, options.args)
+    return { status: 'pending' }
+  },
   useMutation: () => mutate,
 }))
 

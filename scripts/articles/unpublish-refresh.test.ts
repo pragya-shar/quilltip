@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -90,9 +91,9 @@ test('setAllArticlesToDraft leaves the address', async () => {
 test('a handle change moves the address to the new handle', async () => {
   const { t, ids, route } = await setup()
   const before = await route()
-  await t
-    .withIdentity({ subject: `${ids.writer}|session` })
-    .mutation(api.handles.changeHandle, { handle: 'writer_two' })
+  await testReader(t, ids.writer).mutation(api.handles.changeHandle, {
+    handle: 'writer_two',
+  })
   await t.finishAllScheduledFunctions(vi.runAllTimers)
   expect(await route()).toEqual({ kind: 'moved', username: 'writer_two' })
   // Same article, same stored copy, new address: its own cache entry, since
@@ -106,9 +107,9 @@ test('a freed slug taken by a later article gets its own version', async () => {
   const { t, ids, route } = await setup({ title: 'Untitled' })
   const before = await route()
   await t.mutation(internal.articles.unpublishArticlesWithPlaceholderTitles, {})
-  await t
-    .withIdentity({ subject: `${ids.writer}|session` })
-    .mutation(api.articles.deleteArticle, { id: ids.live })
+  await testReader(t, ids.writer).mutation(api.articles.deleteArticle, {
+    id: ids.live,
+  })
   const later: Id<'articles'> = await t.run((ctx) =>
     ctx.db.insert('articles', {
       title: 'A later article',

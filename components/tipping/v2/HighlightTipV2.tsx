@@ -1,7 +1,7 @@
 'use client'
 
 import { Suspense, useId, useState } from 'react'
-import { useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { Heart } from 'lucide-react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'

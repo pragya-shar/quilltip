@@ -16,7 +16,7 @@
  * so a bad contract setting elsewhere does not stop them.
  */
 import { ConvexError, v } from 'convex/values'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import type { Doc, Id } from './_generated/dataModel'
 import { mutation, query, type QueryCtx } from './_generated/server'
 import { creditOf } from './lib/articleCredit'

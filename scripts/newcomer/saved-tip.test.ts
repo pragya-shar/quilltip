@@ -224,7 +224,7 @@ describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
       stopped: 'Quick tips were turned off for this device.',
       'article-gone': 'The article was taken down.',
       'text-changed': 'The article changed after you saved it.',
-      'payout-changed': 'The writer changed where tips are paid.',
+      'payout-changed': 'Where this tip is paid has changed.',
       price: 'The price of Lumens changed too much.',
       reset: 'Quilltip’s test contracts were replaced.',
       account: 'Your account changed after you saved it.',

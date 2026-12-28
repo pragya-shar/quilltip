@@ -52,7 +52,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from './_generated/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId, liveIdentity, originLive } from './lib/liveSession'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import { opsUserIds } from './chain/indexer'
@@ -282,6 +282,9 @@ export const reserve = internalMutation({
     now: v.number(),
   },
   handler: async (ctx, args) => {
+    const origin = await liveIdentity(ctx)
+    if (!origin || origin.userId !== args.userId)
+      throw new Error('Not authenticated')
     if (args.key) requireProtectedKey(args.key.extractable)
     const registersKey =
       args.call === 'open_session' || args.call === 'register_key'
@@ -301,7 +304,7 @@ export const reserve = internalMutation({
     await checkBudgetOpen(ctx, day, BigInt(args.dailyBudgetStroops))
     await consumeBalanceLimits(ctx, args.userId, args.now)
     const requestId = randomRequestId()
-    await ctx.db.insert('sponsoredCalls', {
+    const callId = await ctx.db.insert('sponsoredCalls', {
       requestId,
       userId: args.userId,
       reader,
@@ -318,6 +321,10 @@ export const reserve = internalMutation({
       expiresAt: Date.now() + REQUEST_TTL_MS,
       createdAt: args.now,
       updatedAt: args.now,
+    })
+    await ctx.db.insert('sponsoredCallOrigins', {
+      callId,
+      sessionId: origin.sessionId,
     })
     return { requestId, reader }
   },
@@ -372,6 +379,9 @@ export const reserveRegistration = internalMutation({
         arweaveId: string | null
       }
   > => {
+    const origin = await liveIdentity(ctx)
+    if (!origin || origin.userId !== args.userId)
+      throw new Error('Not authenticated')
     const c = await passkeyAuthorContext(ctx, args.userId, args.articleId)
     const reader = c.verifiedAddress
     const row = await chainArticleFor(ctx, c.article._id, c.chain.chainEpoch)
@@ -513,7 +523,7 @@ export const reserveRegistration = internalMutation({
       maxTime: Math.ceil(expiresAt / 1000) + SUBMIT_TIME_BOUND_S + 60,
     })
     const e = submission.expectedArticle!
-    await ctx.db.insert('sponsoredCalls', {
+    const callId = await ctx.db.insert('sponsoredCalls', {
       requestId,
       userId: args.userId,
       reader,
@@ -537,6 +547,10 @@ export const reserveRegistration = internalMutation({
       expiresAt,
       createdAt: args.now,
       updatedAt: args.now,
+    })
+    await ctx.db.insert('sponsoredCallOrigins', {
+      callId,
+      sessionId: origin.sessionId,
     })
     return {
       alreadyOn: false,
@@ -562,6 +576,34 @@ async function byRequest(
   return row
 }
 
+// Deployment is a server job. A reader's approval is specific to the
+// session that requested it through the last commitment before send.
+async function requireSponsorOrigin(
+  ctx: MutationCtx,
+  row: Doc<'sponsoredCalls'>
+) {
+  if (row.call !== 'deploy') {
+    const [caller, origin] = await Promise.all([
+      liveIdentity(ctx),
+      ctx.db
+        .query('sponsoredCallOrigins')
+        .withIndex('by_call', (q) => q.eq('callId', row._id))
+        .unique(),
+    ])
+    if (
+      !caller ||
+      !origin ||
+      caller.userId !== row.userId ||
+      caller.sessionId !== origin.sessionId ||
+      !(await originLive(ctx, {
+        userId: row.userId,
+        sessionId: origin.sessionId,
+      }))
+    )
+      throw new Error('Sign in again')
+  }
+}
+
 /**
  * Stores the prepared entries and commits the most the call may cost
  * (`commitStroops`: its cap plus the inclusion fee) against the day.
@@ -579,7 +621,14 @@ export const recordPrepared = internalMutation({
   },
   handler: async (ctx, args) => {
     const row = await byRequest(ctx, args.requestId)
-    if (row.funding || row.status !== 'reserved') {
+    if (row.funding) {
+      sponsorError(
+        'SPONSOR_BAD_STATE',
+        'The request is not awaiting preparation.'
+      )
+    }
+    await requireSponsorOrigin(ctx, row)
+    if (row.status !== 'reserved') {
       sponsorError(
         'SPONSOR_BAD_STATE',
         'The request is not awaiting preparation.'
@@ -684,6 +733,7 @@ export const claim = internalMutation({
     if (now >= row.expiresAt) {
       sponsorError('SPONSOR_EXPIRED', 'The request expired. Nothing was sent.')
     }
+    await requireSponsorOrigin(ctx, row)
     if (kind === 'register_article') {
       // The article is read again before anything is signed: one deleted,
       // unpublished or no longer the caller's after the prepare is not
@@ -718,7 +768,11 @@ export const markSigned = internalMutation({
   },
   handler: async (ctx, args) => {
     const row = await byRequest(ctx, args.requestId)
-    if (row.funding || row.status !== 'submitting') {
+    if (row.funding) {
+      sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
+    }
+    await requireSponsorOrigin(ctx, row)
+    if (row.status !== 'submitting') {
       sponsorError('SPONSOR_BAD_STATE', 'The request is not being submitted.')
     }
     await requireOriginalRoute(ctx, row.reader, row.amount)

@@ -1,7 +1,7 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useRef } from 'react'
-import { useConvexAuth } from 'convex/react'
 import type { FunctionReference, FunctionReturnType } from 'convex/server'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 
@@ -38,7 +38,7 @@ type OwnQuery = FunctionReference<'query', 'public', Record<string, never>>
 export function useSessionQuery<Query extends OwnQuery>(
   query: Query
 ): FunctionReturnType<Query> | null | undefined {
-  const { isLoading, isAuthenticated } = useConvexAuth()
+  const { isLoading, isAuthenticated } = useVisibleAuth()
   const answer = useSteadyQuery(
     query as OwnQuery,
     isAuthenticated ? {} : 'skip'

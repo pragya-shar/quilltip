@@ -67,7 +67,11 @@ export function useMyPasskeyAccount(): {
 export function useWriterPasskeyAvailability():
   | PasskeyAvailability
   | undefined {
-  const answer = useQueryState(api.sponsorStore.passkeyWriterAvailability, {})
+  const answer = useQueryState(
+    api.sponsorStore.passkeyWriterAvailability,
+    {},
+    { callerIndependent: true }
+  )
   if (answer.status === 'pending') return undefined
   return answer.status === 'success' ? answer.data : NOT_YET
 }

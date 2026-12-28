@@ -155,7 +155,7 @@ it('wallet prepares refuse before attempting an account write even if rollback c
 it('the sponsor store refuses before attempting a rate-limit or request write', async () => {
   const t = convexTest(schema, modules)
   const s = await seed(t, { open: false })
-  await t.run(async (ctx) => {
+  await as(t, s.readerId).run(async (ctx) => {
     await ctx.db.patch(s.readerId, {
       stellarAddress: StrKey.encodeContract(Buffer.alloc(32, 7)),
       stellarAddressVerifiedAt: Date.now(),

@@ -19,9 +19,11 @@ import {
   useId,
   useSyncExternalStore,
 } from 'react'
+import { VisiblePair, PrivateView } from '@/lib/auth/privateView'
 import { tipAmount } from './money'
 import { targetKey } from './target'
 import {
+  CLEARED,
   figuresOf,
   figuresShown,
   paymentsStore,
@@ -152,8 +154,10 @@ function pressEarly(id: string, cents: number) {
  * shell on the page nothing will answer, so the control says so at once
  * (`absent`) and a host keeps its other tip path instead of waiting.
  */
-export function shellController(id: string): TipController {
-  const state = paymentsStore.get()
+export function shellController(
+  id: string,
+  state = paymentsStore.get()
+): TipController {
   const absent = state.shells === 0
   const signedOut = !absent && state.auth === 'signed-out'
   const failed = !absent && state.engine === 'failed'
@@ -227,12 +231,37 @@ function heldController(id: string, seen: TipController): TipController {
 }
 
 function useStore<T>(select: (s: PaymentsState) => T): T {
-  return useSyncExternalStore(
-    paymentsStore.subscribe,
-    () => select(paymentsStore.get()),
-    () => select(paymentsStore.get())
-  )
+  const visibility = useContext(PrivateView)
+  const pair = useContext(VisiblePair)
+  const snapshot = () => {
+    const s = paymentsStore.get()
+    if (
+      visibility === 'signed-out' &&
+      s.auth === 'signed-out' &&
+      s.owner === null &&
+      s.session === null
+    )
+      return select(s)
+    if (
+      visibility === 'current' &&
+      (pair === undefined || (pair !== null && pair === s.session))
+    )
+      return select(s)
+    return select({
+      ...s,
+      auth: visibility === 'signed-out' ? 'signed-out' : 'loading',
+      ...CLEARED,
+      held: null,
+    })
+  }
+  return useSyncExternalStore(paymentsStore.subscribe, snapshot, snapshot)
 }
+
+/** Visible payments owner for the active session, or null while hidden. */
+export const useVisibleOwner = () => useStore((s) => s.owner)
+
+/** Visible payments reader (surviving a same-reader session transition), or null while hidden. */
+export const useVisibleReader = () => useStore((s) => readerIn(s))
 
 /** Controllers made here, not by the engine: one per id, stable between
  * reads. `seen`: the held one it was made from. */
@@ -260,7 +289,7 @@ function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
     const cached = shellControllers.get(id)
     if (cached && cached.key === key && cached.seen === seen)
       return cached.value
-    const value = seen ? heldController(id, seen) : shellController(id)
+    const value = seen ? heldController(id, seen) : shellController(id, s)
     shellControllers.set(id, { key, seen, value })
     return value
   })

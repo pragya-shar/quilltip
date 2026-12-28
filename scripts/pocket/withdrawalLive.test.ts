@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
+import { PrivateView, type Visibility } from '../../lib/auth/privateView'
 import { fakePayments } from '../../lib/payments/fake'
 import { money } from '../../lib/payments/money'
 import { liveSource } from '../../lib/pocket/liveSource'
@@ -79,13 +80,19 @@ const ready: WithdrawalStatus = {
   canRequest: true,
 }
 
-function readPocket() {
+function readPocket(visibility: Visibility = 'current') {
   let withdrawal: ReturnType<typeof usePocketWithdrawal> = null
   function Read() {
     withdrawal = usePocketWithdrawal(liveSource, liveEarnings())
     return null
   }
-  renderToString(createElement(Read))
+  renderToString(
+    createElement(
+      PrivateView.Provider,
+      { value: visibility },
+      createElement(Read)
+    )
+  )
   return withdrawal!
 }
 
@@ -121,6 +128,17 @@ beforeEach(() => {
   })
   useQuery.mockImplementation((reference, args) => readStatus(reference, args))
 })
+
+it.each(['checking', 'signed-out'] as const)(
+  'withholds a previously ready withdrawal when the session is %s',
+  (visibility) => {
+    expect(readPocket().walletNow?.()).toBe(address)
+    useQuery.mockClear()
+    expect(readPocket(visibility)).toBeNull()
+    expect(useQuery).not.toHaveBeenCalled()
+    expect(mutate).not.toHaveBeenCalled()
+  }
+)
 
 it('passes the confirmed backend address and the page bound user to the mutation', async () => {
   await readPocket().start(currentOpening)

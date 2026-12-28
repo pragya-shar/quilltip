@@ -8,6 +8,7 @@ import type { Id } from '../../convex/_generated/dataModel'
 import type { ArticleCredit } from '../../convex/lib/articleCredit'
 import schema from '../../convex/schema'
 import { SHARE_CODE_SECRET_ENV } from '../../convex/shares'
+import { testReader } from '../chain/fixtures/liveCaller'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -96,7 +97,7 @@ async function site() {
     }
     return { reader, accounts, ids }
   })
-  const signedIn = t.withIdentity({ subject: `${made.reader}|session` })
+  const signedIn = testReader(t, made.reader)
   return { t, signedIn, ...made }
 }
 beforeEach(async () => {

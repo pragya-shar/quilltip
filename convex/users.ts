@@ -1,7 +1,7 @@
 import { ConvexError, v } from 'convex/values'
 import { verifiedTipFilter } from './lib/verifiedTips'
 import { query, mutation } from './_generated/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { syncReadingRoomWriter } from './lib/readingRoomIndex'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { dropPhotoCopy } from './lib/photoCopy'

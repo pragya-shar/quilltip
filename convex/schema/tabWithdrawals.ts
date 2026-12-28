@@ -71,4 +71,11 @@ export const withdrawalTables = {
     used: v.number(),
     userId: v.optional(v.id('users')),
   }),
+
+  // Originating session for each withdrawal job (dedicated table so
+  // `tabWithdrawals` keeps its existing shape for clean rollbacks).
+  tabWithdrawalOrigins: defineTable({
+    withdrawalId: v.id('tabWithdrawals'),
+    sessionId: v.id('authSessions'),
+  }).index('by_withdrawal', ['withdrawalId']),
 }

@@ -21,8 +21,8 @@ import {
   syncTipCountsForReceipt,
   type TipSource,
 } from './lib/counts/sync'
-import { getAuthUserId } from '@convex-dev/auth/server'
 import { writtenBy } from './lib/articleCredit'
+import { getAuthUserId } from './lib/liveSession'
 import {
   MIN_CONTRIBUTORS,
   publicArticleOf,

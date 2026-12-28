@@ -3,6 +3,7 @@
 // (deleteOldPhoto, convex/lib/uploadReferences.ts), and stays whenever
 // something else can still show it or that cannot be told. The last test is
 // the count of the files left from before (convex/photoFiles.ts).
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
@@ -51,7 +52,7 @@ async function setup() {
     userId: await ctx.db.insert('users', user('noor')),
     other: await ctx.db.insert('users', user('kim')),
   }))
-  const me = t.withIdentity({ subject: `${userId}|session` })
+  const me = testReader(t, userId)
   const choose = (storageId: Id<'_storage'>) =>
     me.mutation(api.uploads.updateUserAvatar, {
       storageId,

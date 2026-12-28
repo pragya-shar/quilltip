@@ -260,7 +260,7 @@ describe('a token whose session has ended', () => {
     for (const password of ['no', PASSWORD])
       expect(
         await code(kim.action(api.confirm.confirmPassword, { password }))
-      ).toBe('NOT_SIGNED_IN')
+      ).toBe('SESSION_RETIRED')
     expect(await counted()).toEqual(before)
     expect(await rows(t)).toEqual([])
   })

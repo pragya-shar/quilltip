@@ -4,6 +4,7 @@
  * an account made minutes ago that still has its generated handle, by the
  * server's clock: whatever the browser kept, no other account takes them.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -42,7 +43,7 @@ async function account(username: string, name?: string) {
       updatedAt: START,
     })
   )
-  const me = t.withIdentity({ subject: `${id}|session` })
+  const me = testReader(t, id)
   const row = () => t.run((ctx) => ctx.db.get(id))
   return { t, me, row }
 }

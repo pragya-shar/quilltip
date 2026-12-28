@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nativeToScVal } from '@stellar/stellar-sdk'
@@ -700,12 +701,13 @@ describe('reconciliation from events', () => {
     const t = convexTest(schema, modules)
     const s = await seedArticle(t)
     const prepared = await prepareTip(t, s.readerId, s.articleId, s.authorId)
-    await t
-      .withIdentity({ subject: `${s.readerId}|session` })
-      .mutation(api.chain.submissions.recordSendFailed, {
+    await testReader(t, s.readerId).mutation(
+      api.chain.submissions.recordSendFailed,
+      {
         submissionId: prepared.submissionId,
         reason: 'send_error',
-      })
+      }
+    )
     const chain = fakeChain()
     chain.state.events = [
       tippedEvent(START + 1, { clientRef: prepared.clientRefs[0] }),
@@ -717,11 +719,12 @@ describe('reconciliation from events', () => {
       needsReview: true,
       lastError: 'event_after_failure',
     })
-    const status = await t
-      .withIdentity({ subject: `${s.readerId}|session` })
-      .query(api.chain.submissions.getSubmissionStatus, {
+    const status = await testReader(t, s.readerId).query(
+      api.chain.submissions.getSubmissionStatus,
+      {
         submissionId: prepared.submissionId,
-      })
+      }
+    )
     expect(status?.canRetry).toBe(false)
   })
 
@@ -1100,7 +1103,7 @@ describe('configuration, guard and ops status', () => {
     const s = await seedArticle(t)
     fakeChain()
     await poll(t)
-    const reader = t.withIdentity({ subject: `${s.readerId}|session` })
+    const reader = testReader(t, s.readerId)
     expect(await t.query(api.chain.indexer.getIndexerStatus, {})).toBeNull()
     expect(
       await reader.query(api.chain.indexer.getIndexerStatus, {})

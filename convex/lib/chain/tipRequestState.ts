@@ -446,7 +446,8 @@ export async function hasUncertainChoice(
 export async function recentOutcomes(
   ctx: QueryCtx,
   userId: Id<'users'>,
-  articleId?: Id<'articles'>
+  articleId?: Id<'articles'>,
+  sessionId?: Id<'authSessions'>
 ) {
   const now = Date.now()
   const { items, more } = await recentRows(ctx, userId, articleId)
@@ -485,7 +486,23 @@ export async function recentOutcomes(
       result.state === 'uncertain' ||
       result.state === 'pending' ||
       ('mayRefresh' in result && result.mayRefresh)
+    // Only an ordinary prepare from another session gets the short wait.
+    // No session identifier leaves the server.
+    const owner =
+      articleId &&
+      sessionId &&
+      row?.tabPrepare &&
+      row.status === 'PREPARED' &&
+      result.state === 'pending'
+        ? await ctx.db
+            .query('tabPrepareOwners')
+            .withIndex('by_prepare', (q) => q.eq('prepareId', row._id))
+            .unique()
+        : null
     outcomes.push({
+      ...(owner && owner.sessionId !== sessionId
+        ? { priorSession: true as const }
+        : {}),
       requestId: item.requestId!,
       articleId: item.articleId,
       amountCents: item.amountCents,

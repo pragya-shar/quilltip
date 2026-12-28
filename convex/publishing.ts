@@ -3,7 +3,7 @@
  * tips on as a separate step; `registrationState` tells the Publish sheet and
  * the tip context where that step stands.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import { v } from 'convex/values'
 import type { Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'

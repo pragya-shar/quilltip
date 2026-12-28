@@ -5,6 +5,7 @@
  * ready" with its own code; no return value or log line holds secret
  * material; a corrected secret counts without a redeploy.
  */
+import { testReader, signedInFixture } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Buffer } from 'buffer'
@@ -137,8 +138,7 @@ async function seed(t: T) {
   })
 }
 
-const as = (t: T, userId: Id<'users'>) =>
-  t.withIdentity({ subject: `${userId}|session` })
+const as = (t: T, userId: Id<'users'>) => testReader(t, userId)
 
 async function errorCode(promise: Promise<unknown>): Promise<string> {
   try {
@@ -1270,6 +1270,7 @@ describe('a Tab state that is no longer refreshed', () => {
     })
     const reads = async () =>
       (await t.query(api.chain.config.getChainConfig, {})).tabReady
+    await signedInFixture(t, s.readerId)
     // The state was read at T0 and no refresh has been stored since.
     vi.setSystemTime(T0 + 135 * MIN)
     expect(await topUpWithFreshPrice(t, s.readerId)).toBe('no error')

@@ -10,7 +10,7 @@
  * - `recheckPending` takes over after `maxTime + 10 min`: rule (b) from indexed
  *   events, then the expiry rule tied to indexer coverage.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'

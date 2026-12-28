@@ -127,6 +127,45 @@ test('a text written to test the site says so', async ({ page }) => {
   await expect(page.locator('body')).not.toContainText('Tomás')
 })
 
+for (const { width, height, text, wide } of [
+  { width: 390, height: 844, text: 100 },
+  { width: 320, height: 568, text: 100 },
+  { width: 320, height: 568, text: 200 },
+  { width: 320, height: 568, text: 200, wide: true },
+] as { width: number; height: number; text: number; wide?: boolean }[])
+  test(`under a text older than its book stands where it was printed first, and nobody can choose it as a line, ${width} by ${height} at ${text}%${wide ? ' in a wide font' : ''}`, async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'Phone sizes on the touch projects')
+    await open(page, '&credit=earlier')
+    if (wide) await setInAWideFont(page)
+    await resize(page, width, height, text)
+    await expect(page.locator('.qt-read__byline')).toContainText('1757')
+    const print = page.getByText(
+      'First printed in Poor Richard’s almanac for 1758, on sale in October 1757.',
+      { exact: true }
+    )
+    const last = page.locator('#read-body > :last-child')
+    const chosen = page.locator('mark.qt-mark[data-state="chosen"]')
+    await print.evaluate((line) => line.scrollIntoView({ block: 'center' }))
+    expect(await cutWords(page, 'article > .qt-read__credit')).toEqual([])
+    const [before, line, name] = await Promise.all(
+      [last, print, page.locator('.qt-read__end-name')].map((part) =>
+        part.boundingBox()
+      )
+    )
+    expect(line!.y).toBeGreaterThanOrEqual(before!.y + before!.height)
+    expect(name!.y).toBeGreaterThanOrEqual(line!.y + line!.height)
+    // A tap on its words, and on the words of the text above it.
+    await print.tap({ position: { x: 24, y: 8 } })
+    await page.waitForTimeout(400)
+    await expect(chosen).toHaveCount(0)
+    await last.evaluate((line) => line.scrollIntoView({ block: 'center' }))
+    await last.tap({ position: { x: 24, y: 8 } })
+    await expect(chosen).not.toHaveCount(0)
+    await expect(print).toBeVisible()
+  })
+
 test('a shared line of it is sent on with its author, and never as on Quilltip', async ({
   page,
 }) => {

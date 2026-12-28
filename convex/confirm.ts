@@ -17,7 +17,7 @@
  *   does not match), TOO_MANY_ATTEMPTS.
  */
 import { ConvexError, v } from 'convex/values'
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId, liveIdentity } from './lib/liveSession'
 import { checkAccountPassword } from './lib/passwordWork'
 import {
   action,
@@ -84,9 +84,9 @@ export const recordConfirmation = internalMutation({
 export const confirmPassword = action({
   args: { password: v.string() },
   handler: async (ctx, { password }): Promise<{ fresh: boolean }> => {
-    const userId = await getAuthUserId(ctx)
-    const sessionId = await getAuthSessionId(ctx)
-    if (!userId || !sessionId) throw new ConvexError('NOT_SIGNED_IN')
+    const identity = await liveIdentity(ctx)
+    if (!identity) throw new ConvexError('NOT_SIGNED_IN')
+    const { userId, sessionId } = identity
     // The session first: a signed-out token checks no password, so it can
     // neither probe one nor reset the failed-attempt count.
     const accountId: string | null | 'NO_SESSION' = await ctx.runQuery(

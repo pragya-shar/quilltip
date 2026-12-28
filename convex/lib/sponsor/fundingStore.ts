@@ -3,8 +3,9 @@
  * endpoint. The caller supplies the server's signer/backup policy, never a
  * client assertion. Re-read it inside every transaction granting authority.
  */
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import { ConvexError } from 'convex/values'
 import { Asset, StrKey, xdr } from '@stellar/stellar-sdk'
+import { liveIdentity, type LiveIdentity } from '../liveSession'
 import { internal } from '../../_generated/api'
 import { FUNDING_CHECK, heldForReview, retryAt } from './fundingQueue'
 import type { Doc, Id } from '../../_generated/dataModel'
@@ -97,19 +98,34 @@ export function asAdd(row: Row | null): Add {
   return row as Add
 }
 
+const ENDED_SESSION_CODES = new Set([
+  'SESSION_RETIRED',
+  'SESSION_EXPIRED',
+  'SIGN_IN_AGAIN',
+  'NOT_SIGNED_IN',
+])
+
+function isEndedSession(error: unknown): boolean {
+  if (!(error instanceof ConvexError)) return false
+  if (typeof error.data === 'string') return ENDED_SESSION_CODES.has(error.data)
+  if (error.data && typeof error.data === 'object' && 'code' in error.data) {
+    const code = (error.data as { code?: unknown }).code
+    return typeof code === 'string' && ENDED_SESSION_CODES.has(code)
+  }
+  return false
+}
+
 async function owner(ctx: QueryCtx, policy: SignerPolicy) {
-  const userId = await getAuthUserId(ctx)
-  const raw = await getAuthSessionId(ctx)
-  const sessionId = raw && ctx.db.normalizeId('authSessions', raw)
-  const session = sessionId ? await ctx.db.get(sessionId) : null
-  if (
-    !userId ||
-    !sessionId ||
-    !session ||
-    session.userId !== userId ||
-    !(session.expirationTime > Date.now())
-  )
-    return { kind: 'blocked', reason: 'sign-in' } as const
+  let identity: LiveIdentity | null
+  try {
+    identity = await liveIdentity(ctx, true)
+  } catch (error) {
+    if (isEndedSession(error))
+      return { kind: 'blocked', reason: 'sign-in' } as const
+    throw error
+  }
+  if (!identity) return { kind: 'blocked', reason: 'sign-in' } as const
+  const { userId, sessionId } = identity
   const chain = readChainEnv()
   const { network, chainEpoch, tabContractId, tokenContractId, passphrase } =
     chain

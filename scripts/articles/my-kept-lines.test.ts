@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -62,9 +63,10 @@ async function setUp(published = true) {
 
 test("the reader's own lines only, with their offsets and text, in order", async () => {
   const { t, reader, articleId } = await setUp()
-  const lines = await t
-    .withIdentity({ subject: `${reader}|session` })
-    .query(api.highlights.getMyKeptLines, { articleId })
+  const lines = await testReader(t, reader).query(
+    api.highlights.getMyKeptLines,
+    { articleId }
+  )
   expect(lines.map((l) => l.text)).toEqual([
     'Kept in public.',
     'Kept privately.',
@@ -87,9 +89,10 @@ test('none signed out, and none on a draft of another writer', async () => {
   ).toEqual([])
   const draft = await setUp(false)
   expect(
-    await draft.t
-      .withIdentity({ subject: `${draft.reader}|session` })
-      .query(api.highlights.getMyKeptLines, { articleId: draft.articleId })
+    await testReader(draft.t, draft.reader).query(
+      api.highlights.getMyKeptLines,
+      { articleId: draft.articleId }
+    )
   ).toEqual([])
 })
 
@@ -115,9 +118,10 @@ test('at most 500 lines of each kind, the first ones by place', async () => {
           updatedAt: 1,
         })
   })
-  const lines = await t
-    .withIdentity({ subject: `${reader}|session` })
-    .query(api.highlights.getMyKeptLines, { articleId })
+  const lines = await testReader(t, reader).query(
+    api.highlights.getMyKeptLines,
+    { articleId }
+  )
   // Two of each kind were there before: the read stops at the bound.
   expect(lines).toHaveLength(2 * MY_KEPT_LINES_LIMIT)
 })

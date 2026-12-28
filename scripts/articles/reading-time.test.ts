@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
@@ -72,7 +73,7 @@ test('saved draft edits set the reading estimate published to the Reading Room, 
       updatedAt: 1,
     })
   )
-  const author = t.withIdentity({ subject: `${authorId}|session` })
+  const author = testReader(t, authorId)
   const title = 'Counting the minutes'
   const id = await author.mutation(api.articles.saveDraft, {
     title,

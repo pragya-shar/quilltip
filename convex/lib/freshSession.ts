@@ -13,7 +13,7 @@
  * same session and the same user only.
  */
 
-import { getAuthSessionId } from '@convex-dev/auth/server'
+import { getAuthSessionId } from './liveSession'
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 

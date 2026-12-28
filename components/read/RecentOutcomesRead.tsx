@@ -1,7 +1,8 @@
 'use client'
 
+import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useEffect } from 'react'
-import { useConvexAuth, useQuery } from 'convex/react'
+import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { api } from '@/lib/convex/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { watchChoiceDeadlines, type RecentOutcome } from './pendingElsewhere'
@@ -21,7 +22,7 @@ export function RecentOutcomesRead({
   articleId: Id<'articles'>
   onOutcomes: (outcomes: readonly RecentOutcome[] | undefined) => void
 }) {
-  const { isAuthenticated } = useConvexAuth()
+  const { isAuthenticated } = useVisibleAuth()
   const recent = useQuery(
     api.tabs.recentTipOutcomes,
     isAuthenticated ? { articleId } : 'skip'

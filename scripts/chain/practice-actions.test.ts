@@ -5,6 +5,7 @@
  * a grant's record before its send, what the client is told, and how the
  * reconciler closes grants. Each test names the rule it proves.
  */
+import { signedInFixture } from './fixtures/liveCaller'
 import { bindFixtureSession } from './fixtures/passkeySession'
 import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
@@ -3684,6 +3685,7 @@ describe('practice money again with a live granted key', () => {
     const pending = await s.t.run((ctx) =>
       ctx.db.insert('practiceGrants', {
         userId: s.id,
+        sessionId: s.sessionId,
         reader: READER,
         kind: 'gift',
         keyId: 0,
@@ -5754,9 +5756,7 @@ describe("the balance session's practice fields", () => {
       started: false,
       grantWaiting: false,
     })
-    expect(
-      await practiceOf(t.withIdentity({ subject: `${other}|s9` }))
-    ).toMatchObject({
+    expect(await practiceOf(await signedInFixture(t, other))).toMatchObject({
       started: true,
       grantWaiting: true,
     })

@@ -17,7 +17,7 @@
  * above, from its own position (`tabContractCursors`) and inside its own time
  * bounds (`followContracts`). No fault of it reaches the run's own result.
  */
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from '../lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import { internal } from '../_generated/api'
 import type { Doc } from '../_generated/dataModel'

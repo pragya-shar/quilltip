@@ -1,5 +1,6 @@
 import { unstable_cache } from 'next/cache'
 import { api } from '@/convex/_generated/api'
+import { windowOf } from '@/convex/lib/todayOpening'
 import { publicQuery } from '@/lib/seo/publicQuery'
 import {
   PUBLIC_READ_FILL_MS,
@@ -11,14 +12,25 @@ import type { TodayData, TodayResult } from './types'
 const MINUTE_MS = 60_000
 
 /**
+ * The time Today is asked for: the last moment of the hour, not this minute.
+ * `opening` uses it for the hour, and to leave out articles published later,
+ * of which there are none, so the answer is the same. Asked for a new time
+ * each minute, the backend would read every article again each minute; for one
+ * time an hour it keeps its answer until something that it read changes.
+ */
+const askedFor = (now: number) => windowOf(now).endsAt - 1
+
+/**
  * Seconds the answer for a reader with no skip list may be reused. The
  * opening changes once per UTC hour; this short reuse bounds how long an
  * unpublished article can stay on Today (60 s) and spares the backend a
- * round trip on most requests. The key stays the minute, not the hour:
- * the hour's own articles are read up to the moment rendered, so a newly
- * published article shows within a minute when the list has room (or opens
- * Today when nothing older exists), and joins the hour's order at the next
- * UTC hour. Only answers are stored, so "unreachable" is never cached. The
+ * call on most requests. This copy is kept by the minute, although the
+ * question is the same for the whole hour (`askedFor`): kept by the hour, a
+ * copy whose 60 s are over would be shown once more to the next visitor,
+ * however long after. So an article published in the hour shows within a
+ * minute when the list has room (or opens Today when nothing older exists),
+ * and joins the hour's order at the next UTC hour; a hidden one is gone as
+ * soon. Only answers are stored, so "unreachable" is never cached. The
  * page stops waiting at the read limit, but the cached read may still finish
  * and fill the cache for the next visitors, up to `PUBLIC_READ_FILL_MS`, when
  * its request is aborted (`publicQuery`).
@@ -29,7 +41,7 @@ const REUSE_SECONDS = 60
 const cachedOpening = unstable_cache(
   async (minute: number): Promise<TodayResult> =>
     publicQuery(PUBLIC_READ_FILL_MS, api.today.opening, {
-      at: minute * MINUTE_MS,
+      at: askedFor(minute * MINUTE_MS),
     }),
   ['today-opening-v3'],
   { revalidate: REUSE_SECONDS }
@@ -55,7 +67,7 @@ export async function readToday(
       skip.length === 0
         ? await withinReadLimit(cachedOpening(minute))
         : await publicQuery(READ_LIMIT_MS, api.today.opening, {
-            at: minute * MINUTE_MS,
+            at: askedFor(now),
             exclude: [...skip],
           })
     return { status: 'ready', result }

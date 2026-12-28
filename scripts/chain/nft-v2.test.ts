@@ -5,6 +5,7 @@
  * the NFT event handlers (replay, reordering, orphans, non-user owners), the
  * metadata query, and v1 rows.
  */
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import {
@@ -149,8 +150,7 @@ async function seed(t: T) {
 }
 type Seeded = Awaited<ReturnType<typeof seed>>
 
-const as = (t: T, userId: Id<'users'>) =>
-  t.withIdentity({ subject: `${userId}|session` })
+const as = (t: T, userId: Id<'users'>) => testReader(t, userId)
 
 async function errorOf(promise: Promise<unknown>) {
   const error = await promise.then(

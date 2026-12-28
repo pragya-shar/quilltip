@@ -33,7 +33,6 @@
  * before the ceremony, so a device is not left with a passkey for nothing.
  */
 import { HOLD_LIFE_MS } from './lib/chain/firstTipHold'
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
 import { checkAccountPassword } from './lib/passwordWork'
 import { StrKey } from '@stellar/stellar-sdk'
 import { ConvexError, v } from 'convex/values'
@@ -65,7 +64,13 @@ import {
   type CallerGate,
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
-import { callerSignedIn, insertSessionBinding } from './lib/liveSession'
+import {
+  callerSignedIn,
+  getAuthUserId,
+  insertSessionBinding,
+  liveIdentity,
+  previousSessionId,
+} from './lib/liveSession'
 import { readChainEnv } from './lib/chain/env'
 import { savedTipToMove } from './lib/chain/savedReader'
 import { savedTipsEnabled } from './lib/chain/savedTip'
@@ -603,9 +608,9 @@ export const beginAddPasskey = mutation({
   }),
   handler: async (ctx, args) => {
     addsOpen()
-    const userId = await getAuthUserId(ctx)
-    const sessionId = await getAuthSessionId(ctx)
-    if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
+    const identity = await liveIdentity(ctx)
+    if (!identity) fail('NOT_SIGNED_IN', 'Sign in first.')
+    const { userId, sessionId } = identity
     // Fresh: signed in, or confirmed with the password, in the last ten
     // minutes, on this session (lib/freshSession.ts).
     if (!(await hasFreshSession(ctx, userId))) {
@@ -1017,7 +1022,7 @@ async function bindSession(
   )
     fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
   const userId = row.userId
-  const previous = await getAuthSessionId(ctx)
+  const previous = await previousSessionId(ctx)
   // Read before the SDK deletes the session it was saved in.
   const saved = savedTipsEnabled()
     ? await savedTipToMove(ctx, {
@@ -1382,9 +1387,9 @@ export const addPasskey = action({
   },
   returns: v.object({ withAccount: v.boolean() }),
   handler: async (ctx, args): Promise<{ withAccount: boolean }> => {
-    const userId = await getAuthUserId(ctx)
-    const sessionId = await getAuthSessionId(ctx)
-    if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
+    const identity = await liveIdentity(ctx)
+    if (!identity) fail('NOT_SIGNED_IN', 'Sign in first.')
+    const { userId, sessionId } = identity
     try {
       // Before the password check and the challenge: a closed switch writes
       // nothing.
@@ -1695,7 +1700,19 @@ export const pruneSessionBindings = internalMutation({
       .query('passkeySessionBindings')
       .withIndex('by_expires', (q) => q.lte('expiresAt', now))
       .take(PRUNE_PAGE)
-    for (const binding of expired) await ctx.db.delete(binding._id)
+    for (const binding of expired) {
+      // Never leave a live session behind as an unbound password session.
+      const session = await ctx.db.get(binding.sessionId)
+      if (session) {
+        if (
+          session.userId !== binding.userId ||
+          session.expirationTime !== binding.expiresAt
+        )
+          throw new ConvexError('SIGN_IN_AGAIN')
+        await ctx.db.delete(binding.sessionId)
+      }
+      await ctx.db.delete(binding._id)
+    }
     if (expired.length === PRUNE_PAGE || abandoned.length === PRUNE_PAGE)
       await ctx.scheduler.runAfter(
         0,

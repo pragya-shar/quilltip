@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 // Runs under vitest (`bun run test:reader`, scripts/articles/convex.config.mts).
 // The rows shelf.keptLines reads stay bounded, whatever the caller asks.
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -59,7 +60,7 @@ async function seed(t: ReturnType<typeof convexTest>, lines: number) {
 test('an end cursor cannot lift the page limit of keptLines', async () => {
   const t = convexTest(schema, modules)
   const me = await seed(t, KEPT_PAGE_LIMIT * 2 + 20)
-  const asMe = t.withIdentity({ subject: `${me}|session` })
+  const asMe = testReader(t, me)
   const first = await asMe.query(api.shelf.keptLines, {
     paginationOpts: { numItems: KEPT_PAGE_LIMIT, cursor: null },
   })
@@ -82,7 +83,7 @@ test('an end cursor cannot lift the page limit of keptLines', async () => {
 test('a page size that is not a number reads a bounded page', async () => {
   const t = convexTest(schema, modules)
   const me = await seed(t, KEPT_PAGE_LIMIT + 5)
-  const asMe = t.withIdentity({ subject: `${me}|session` })
+  const asMe = testReader(t, me)
   const sizes: number[] = []
   for (const numItems of [NaN, Infinity, -Infinity, -3, 0, 0.5, 7.9])
     sizes.push(

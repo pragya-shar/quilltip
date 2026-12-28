@@ -5,6 +5,7 @@
  * that device's own copy from the first moment. Only the caller's own id
  * comes back, and it is written in the same mutation as the desk row.
  */
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -47,8 +48,8 @@ async function setup() {
   return {
     t,
     ids,
-    writer: t.withIdentity({ subject: `${ids.writer}|session` }),
-    other: t.withIdentity({ subject: `${ids.other}|session` }),
+    writer: testReader(t, ids.writer),
+    other: testReader(t, ids.other),
   }
 }
 

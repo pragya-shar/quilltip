@@ -1095,6 +1095,29 @@ export async function sequenceTaken(ctx: QueryCtx, row: TipRow) {
 
 /** Atomically close only a prepare that can no longer be submitted.
  * An acceptance wins the race even if its response never reached the device. */
+async function prepareOwner(ctx: MutationCtx, prepareId: TipRow['_id']) {
+  return ctx.db
+    .query('tabPrepareOwners')
+    .withIndex('by_prepare', (q) => q.eq('prepareId', prepareId))
+    .unique()
+}
+export async function requireOriginatingSession(
+  ctx: MutationCtx,
+  prepareId: TipRow['_id'],
+  sessionId: Id<'authSessions'> | null | undefined
+) {
+  const owner = await prepareOwner(ctx, prepareId)
+  if (!owner || owner.sessionId !== sessionId)
+    tabError(
+      'TAB_PREPARE_EXPIRED',
+      'This preparation belongs to another session.'
+    )
+  return owner
+}
+async function removePrepareOwner(ctx: MutationCtx, prepareId: TipRow['_id']) {
+  const owner = await prepareOwner(ctx, prepareId)
+  if (owner) await ctx.db.delete(owner._id)
+}
 export async function releaseTabPrepare(ctx: MutationCtx, row: TipRow) {
   if (
     row.channel !== 'tab' ||
@@ -1111,6 +1134,7 @@ export async function releaseTabPrepare(ctx: MutationCtx, row: TipRow) {
     .first()
   if (receipt) return false
   const now = Date.now()
+  await removePrepareOwner(ctx, row._id)
   await patchTipRow(ctx, row._id, {
     status: 'EXPIRED',
     failureReason: TAB_NOT_ACCEPTED,
@@ -1211,6 +1235,7 @@ export function tabChoiceRows(
 export async function prepareTabTip(
   ctx: MutationCtx,
   args: {
+    sessionId: Id<'authSessions'> | undefined
     userId: Id<'users'>
     requestId: string
     replacesRequestId?: string
@@ -1312,6 +1337,8 @@ export async function prepareTabTip(
     }
     if (existing.status === 'EXPIRED')
       tabError('TAB_PREPARE_EXPIRED', 'The prepared tip expired.')
+    if (existing.status === 'PREPARED')
+      await requireOriginatingSession(ctx, existing._id, args.sessionId)
     return prepareResponse(ctx, existing, true)
   }
 
@@ -1401,6 +1428,8 @@ export async function prepareTabTip(
     tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
   }
   if (prior) {
+    if (replacing && prior.status === 'PREPARED')
+      await requireOriginatingSession(ctx, prior._id, args.sessionId)
     const canRetire = replacing
       ? prior.requestId === args.replacesRequestId &&
         prior.replacedByRequestId === undefined &&
@@ -1419,6 +1448,7 @@ export async function prepareTabTip(
     }
   }
 
+  if (!args.sessionId) throw new ConvexError('SESSION_RETIRED')
   const clientRef = signed?.clientRef ?? newClientRefHex()
   const tabPrepare = {
     tabAccountId: check.account._id,
@@ -1475,6 +1505,10 @@ export async function prepareTabTip(
   } else {
     rowId = await ctx.db.insert('tips', common)
   }
+  await ctx.db.insert('tabPrepareOwners', {
+    prepareId: rowId,
+    sessionId: args.sessionId,
+  })
   // Only the explicit pre-sign refresh continues this press. A stale
   // sequence retired for a different press must not point at that press.
   if (replacing && prior) {
@@ -1647,6 +1681,7 @@ function isReceiptShape(value: unknown): value is StoredReceipt {
 export async function submitTabTip(
   ctx: MutationCtx,
   args: {
+    sessionId: Id<'authSessions'> | undefined
     userId: Id<'users'>
     prepareId: Id<'tips'> | Id<'highlightTips'>
     receipt: StoredReceipt
@@ -1701,6 +1736,7 @@ export async function submitTabTip(
   if (row.status !== 'PREPARED') {
     tabError('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.')
   }
+  const owner = await requireOriginatingSession(ctx, row._id, args.sessionId)
   if (args.now > row.createdAt + TAB_PREPARE_TTL_MS) {
     tabError(
       'TAB_PREPARE_EXPIRED',
@@ -1858,6 +1894,7 @@ export async function submitTabTip(
     acceptedDay: utcDay(now),
     updatedAt: now,
   })
+  await ctx.db.delete(owner._id)
   await patchTipRow(ctx, row._id, {
     status: 'ACCEPTED',
     tabReceiptId: receiptId,
@@ -2024,6 +2061,7 @@ export async function expireUnacceptedTabTipsPage(
       kept.push(row._id)
       continue
     }
+    await removePrepareOwner(ctx, row._id)
     await patchTipRow(ctx, row._id, {
       status: 'EXPIRED',
       failureReason: TAB_NOT_ACCEPTED,

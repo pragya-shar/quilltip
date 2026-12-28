@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { expect, test } from 'vitest'
@@ -47,8 +48,8 @@ async function setup(published: boolean) {
   return {
     t,
     ids,
-    author: t.withIdentity({ subject: `${ids.author}|session` }),
-    reader: t.withIdentity({ subject: `${ids.reader}|session` }),
+    author: testReader(t, ids.author),
+    reader: testReader(t, ids.reader),
   }
 }
 

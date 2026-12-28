@@ -1,4 +1,4 @@
-import { getAuthSessionId } from '@convex-dev/auth/server'
+import { originLive } from './lib/liveSession'
 import { Asset, StrKey } from '@stellar/stellar-sdk'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
@@ -270,7 +270,7 @@ export const request = mutation({
   handler: async (ctx, args): Promise<View> => {
     if (!withdrawalEnabled()) return view('off')
     const me = await caller(ctx)
-    const sessionId = await getAuthSessionId(ctx)
+    const sessionId = me?.sessionId
     const session = sessionId && (await ctx.db.get(sessionId))
     if (
       me?.userId !== args.expectedUserId ||
@@ -309,6 +309,10 @@ export const request = mutation({
       active: true,
       state: 'queued',
       updatedAt: now,
+    })
+    await ctx.db.insert('tabWithdrawalOrigins', {
+      withdrawalId: jobId,
+      sessionId: me.sessionId,
     })
     await ctx.scheduler.runAfter(0, internal.tabSettler.settleDue, {
       withdrawalWake: true,
@@ -353,6 +357,20 @@ async function finish(
 
 async function stopReason(ctx: QueryCtx, job: Withdrawal, chain: ChainEnv) {
   if (!withdrawalEnabled()) return 'withdrawal_off'
+  if (!job.dispatched) {
+    const origin = await ctx.db
+      .query('tabWithdrawalOrigins')
+      .withIndex('by_withdrawal', (q) => q.eq('withdrawalId', job._id))
+      .unique()
+    if (
+      !origin ||
+      !(await originLive(ctx, {
+        userId: job.userId,
+        sessionId: origin.sessionId,
+      }))
+    )
+      return 'request_expired'
+  }
   if (!matchesWithdrawalChain(job, chain)) return 'chain_changed'
   if (!job.dispatched && Date.now() - job._creationTime >= CLAIM_QUEUE_MS) {
     return 'request_expired'

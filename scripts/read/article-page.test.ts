@@ -45,6 +45,7 @@ vi.mock('@/components/read/balanceCaption.css', () => ({}))
 // The islands render on the server with no backend: no answers yet.
 vi.mock('convex/react', () => ({
   useQuery: () => undefined,
+  useQuery_experimental: () => ({ status: 'pending' }),
   useMutation: () => async () => null,
   useConvexAuth: () => ({ isLoading: true, isAuthenticated: false }),
 }))

@@ -5,6 +5,7 @@
  * has a position of its own, and no fault of it or of the list changes what
  * the run does for XLM.
  */
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nativeToScVal } from '@stellar/stellar-sdk'
@@ -973,9 +974,7 @@ describe('the indexer status', () => {
     )
     vi.stubEnv('OPS_USER_IDS', userId)
     const status = () =>
-      t
-        .withIdentity({ subject: `${userId}|session` })
-        .query(api.chain.indexer.getIndexerStatus, {})
+      testReader(t, userId).query(api.chain.indexer.getIndexerStatus, {})
     const listed = { tabContractId: USDC_TAB, firstLedger: START }
     expect(await status()).toMatchObject({
       cursor: { lastLedger: LEDGER + 100 },

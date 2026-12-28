@@ -43,7 +43,7 @@
  */
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { liveIdentity } from './liveSession'
 import { readChainEnv } from './chain/env'
 import { compareOwnMoney, type OwnMoney } from './chain/moneyMoves'
 import type { TabReceiptStatus } from './chain/schema'
@@ -60,6 +60,7 @@ import {
   receiptIsIndexed,
   tabReceiptEvidence,
 } from './chain/tabLedger'
+import { CREDITED_PAYEE, creditsOnce } from './creditedPayee'
 import { verifiedStellarAddress } from './walletVerification'
 
 type EnvLike = Record<string, string | undefined>
@@ -145,6 +146,7 @@ export function settlementExpectation(env: EnvLike = process.env): {
 // Shared reads
 
 export type Caller = {
+  sessionId: Id<'authSessions'>
   userId: Id<'users'>
   user: Doc<'users'>
   /** The verified Stellar address on this network, or null. */
@@ -153,13 +155,15 @@ export type Caller = {
 }
 
 export async function caller(ctx: QueryCtx): Promise<Caller | null> {
-  const userId = await getAuthUserId(ctx)
-  if (!userId) return null
+  const identity = await liveIdentity(ctx)
+  if (!identity) return null
+  const { userId, sessionId } = identity
   const user = await ctx.db.get(userId)
   if (!user) return null
   const chain = readChainEnv()
   return {
     userId,
+    sessionId,
     user,
     address: verifiedStellarAddress(user, chain.passphrase),
     chain,
@@ -234,14 +238,21 @@ export function receiptDisplayStatus(
     : receipt.status
 }
 
-/** Project a wallet history page only. Never change the rows used for totals. */
+/**
+ * Project a wallet history page only. Never change the rows used for totals.
+ * A sent tip on a text that Quilltip put up itself names Quilltip, who is
+ * paid, and not the account's name that the row keeps.
+ */
 export async function historyTips<T extends Tip>(
   ctx: QueryCtx,
   rows: T[],
   side: 'sent' | 'received'
 ): Promise<T[]> {
+  const credits = creditsOnce(ctx)
   const visible = await Promise.all(
     rows.map(async (tip) => {
+      if (side === 'sent' && (await credits(tip.articleId)))
+        tip = { ...tip, authorName: CREDITED_PAYEE }
       if (tip.channel !== 'tab') return tip
       // This field belongs to direct tips. A tab links through the receipt
       // in reader activity only, never through a cached row or to a writer.

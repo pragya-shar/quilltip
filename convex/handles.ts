@@ -9,7 +9,7 @@ import {
 } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { internal } from './_generated/api'
-import { getAuthUserId } from '@convex-dev/auth/server'
+import { getAuthUserId } from './lib/liveSession'
 import {
   MAX_RETIRED_HANDLES,
   handleBaseFromName,

@@ -428,11 +428,14 @@ describe("the first tip's prepare from its grant", () => {
       articleId: s.articleId,
       amountCents: 10,
     }
-    const made = await t.mutation(internal.practiceStore.prepareFirstTip, {
-      ...fields,
-      userId: s.readerId,
-      keyId: 0,
-    })
+    const made = await as(t, s.readerId).mutation(
+      internal.practiceStore.prepareFirstTip,
+      {
+        ...fields,
+        userId: s.readerId,
+        keyId: 0,
+      }
+    )
     // Prepared, not accepted: nothing counts yet.
     expect(
       (await t.run((ctx) => ctx.db.get(made.prepareId as Id<'tips'>)))?.status
@@ -457,6 +460,36 @@ describe("the first tip's prepare from its grant", () => {
     )
     expect(accepted.status).toBe('ACCEPTED')
   })
+  it.each([true, false])(
+    'preserves a committed receipt only if acceptance preceded retirement (%s)',
+    async (acceptedFirst) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const p = await prepare(t, s)
+      const submitArgs = {
+        prepareId: p.prepareId,
+        receipt: p.receipt,
+        signature: sign(p),
+      }
+      if (acceptedFirst) expect((await submit(t, s, p)).status).toBe('ACCEPTED')
+      const next = await t.run(async (ctx) => {
+        const session = await ctx.db
+          .query('authSessions')
+          .withIndex('userId', (q) => q.eq('userId', s.readerId))
+          .unique()
+        await ctx.db.delete(session!._id)
+        return ctx.db.insert('authSessions', {
+          userId: s.readerId,
+          expirationTime: Date.now() + 60_000,
+        })
+      })
+      const nextReader = t.withIdentity({ subject: s.readerId + '|' + next })
+      const result = nextReader.mutation(api.tabs.submitTip, submitArgs)
+      if (acceptedFirst) expect((await result).alreadyAccepted).toBe(true)
+      else expect(await errorCode(result)).toBe('TAB_PREPARE_EXPIRED')
+      expect(await receiptStatuses(t)).toHaveLength(acceptedFirst ? 1 : 0)
+    }
+  )
 })
 
 describe('rejections', () => {
@@ -10039,4 +10072,38 @@ describe('tab tips that were never accepted (#706)', () => {
       order: 'desc',
     })
   })
+})
+
+it('a new session can prepare again after six minutes without a sweep', async () => {
+  const t = convexTest(schema, modules)
+  const s = await seed(t)
+  const p = await prepare(t, s)
+  const next = await t.run((ctx) =>
+    ctx.db.insert('authSessions', {
+      userId: s.readerId,
+      expirationTime: Date.now() + 3600000,
+    })
+  )
+  const reader = t.withIdentity({ subject: s.readerId + '|' + next })
+  const attempt = () =>
+    reader.mutation(api.tabs.prepareTip, {
+      requestId: 'new-press',
+      articleId: s.articleId,
+      amountCents: 10,
+      keyId: 0,
+    })
+  const age = async (ms: number) =>
+    t.run((ctx) =>
+      ctx.db.patch(p.prepareId as Id<'tips'>, { createdAt: Date.now() - ms })
+    )
+  await age(360000)
+  expect(await errorCode(attempt())).toBe('TAB_TIP_PENDING')
+  const read = () =>
+    reader.query(api.tabs.recentTipOutcomes, { articleId: s.articleId })
+  expect((await read())?.outcomes[0]).toMatchObject({
+    priorSession: true,
+    blocksForMs: 1,
+  })
+  await age(360001)
+  expect((await attempt()).prepareId).not.toBe(p.prepareId)
 })
