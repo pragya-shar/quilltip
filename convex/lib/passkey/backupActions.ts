@@ -1033,13 +1033,16 @@ export async function sendInBackupSponsorLine(input: {
       return result
     }
     if (delayMs > 0) await sleep(delayMs)
-    const retry = await input.canRetry()
-    if (!retry.ok) return result
-    await waitTurn(input.opId, input.priority)
-    const next = await input.resendSameApproval(
-      result.txHash,
-      retry.readingLedger
-    )
+    let next: SubmitSignedBackupResult
+    try {
+      const retry = await input.canRetry()
+      if (!retry.ok) return result
+      await waitTurn(input.opId, input.priority)
+      next = await input.resendSameApproval(result.txHash, retry.readingLedger)
+    } catch {
+      // The node could not be read before the retry; follow-up sends it later.
+      return result
+    }
     // If a concurrent follow-up already sent or closed the operation, the
     // resend claim reports `BACKUP_BAD_STATE`; return the prior send result
     // instead of a spurious claim error.

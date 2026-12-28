@@ -52,6 +52,7 @@ import {
   BACKUP_RENT_TURN_WAIT_MS,
   claimBackupRentWhenLineFree,
   runDailyBackupRentRenewal,
+  sendInBackupSponsorLine,
   submitSignedBackupCall,
   type BackupActionServer,
 } from '../../convex/lib/passkey/backupActions'
@@ -2733,5 +2734,86 @@ describe('backup passkeys and rent in the sponsor sending line', () => {
       []
     )
     expect((await t.run((ctx) => ctx.db.get(prep.opId)))?.status).toBe('queued')
+  })
+
+  it('keeps waiting when sending stops after claim, and keeps the first send answer if a retry read fails', async () => {
+    const r0 = healthyRule(0, KEY_1, 'Phone')
+    const r1 = healthyRule(1, KEY_2, 'Laptop')
+    const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+    const { t, userId, k1Session } = await seedTwoKeyAccount()
+    net.reading = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+    const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+      userId,
+      sessionId: k1Session,
+      recoveryId: 'rec-stop-after-claim',
+      kind: 'backup_remove',
+      targetRuleId: 2,
+      reason: { kind: 'stray' },
+      reading: net.reading,
+      approverRuleId: 0,
+      approverKeyHex: KEY_1,
+    })
+    net.onBeforeGetAccount = async () => {
+      const row = await t.run((ctx) => ctx.db.get(prep.opId))
+      if (row?.status === 'queued') vi.stubEnv('SPONSOR_SEND_STOP', 'true')
+    }
+    const stoppedRes = await t.action(
+      internal.passkeyBackup.submitSignedBackupRemoval,
+      {
+        opId: prep.opId,
+        userId,
+        sessionId: k1Session,
+        kind: 'backup_remove',
+        account: ACCOUNT,
+        targetRuleId: 2,
+        signedEntryB64,
+        maxTime: prep.maxTime,
+        now: NOW,
+      }
+    )
+    expect(stoppedRes).toMatchObject({
+      ok: false,
+      stage: 'pending',
+      queued: true,
+      code: 'BACKUP_WAITING_TURN',
+    })
+    expect((await t.run((ctx) => ctx.db.get(prep.opId)))?.status).toBe('queued')
+    expect(net.sendCalls).toBe(0)
+    expect(await t.run((ctx) => ctx.db.query('sendTurns').collect())).toEqual(
+      []
+    )
+    vi.stubEnv('SPONSOR_SEND_STOP', '')
+
+    const refused = {
+      ok: false as const,
+      stage: 'send' as const,
+      code: 'BACKUP_TRY_AGAIN_LATER',
+      txHash: 'ab'.repeat(32),
+      notQueued: true,
+      feeStroops: '0',
+    }
+    const down = async () => {
+      throw new Error('node down')
+    }
+    const line = {
+      opId: 'op',
+      priority: 'recovery' as const,
+      firstSend: async () => refused,
+      retryDelaysMs: [0],
+    }
+    expect(
+      await sendInBackupSponsorLine({
+        ...line,
+        canRetry: down,
+        resendSameApproval: async () => refused,
+      })
+    ).toEqual(refused)
+    expect(
+      await sendInBackupSponsorLine({
+        ...line,
+        canRetry: async () => ({ ok: true as const, readingLedger: 1 }),
+        resendSameApproval: down,
+      })
+    ).toEqual(refused)
   })
 })
