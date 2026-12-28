@@ -182,9 +182,10 @@ const priceEndsSoon = (price: { at: number } | null): boolean =>
  * - `practice`: `started` (the first grant was sent, or a granted key is
  *   indexed; true after it is spent), `grantsOn` (practice money is on) and
  *   `grantWaiting` (a daily grant would wait for the index now), as
- *   `practiceStatus` defines them. `first`: only for an open passkey account
- *   that never had a gift or a balance, while a first gift would be given:
- *   its passkey. The first tip may start again (`firstTipAgain`).
+ *   `practiceStatus` defines them. `first`: only for a passkey account that
+ *   never had a gift or a balance, while a first gift would be given: its
+ *   passkey. The first tip may start again (`firstTipAgain`). With no
+ *   `accountAddress` beside it, the account did not open yet.
  * - `ledger`: a ledger the event job read and when, for device-key expiry
  *   without a Stellar RPC read. The client counts on from it. It is up to
  *   about ten minutes old, and about one near a key's end, an unlock or the
@@ -245,7 +246,6 @@ export const session = query({
       const practice = await practiceStatus(ctx, me.userId)
       // Only an account that never had a balance or a gift, and waits for none.
       const first =
-        me.address &&
         chain.tabContractId &&
         !account &&
         practice.grantsOn &&
@@ -253,7 +253,7 @@ export const session = query({
         !practice.grantWaiting
           ? await firstTipAgain(ctx, {
               userId: me.userId,
-              reader: me.address,
+              address: me.address,
               passphrase: chain.passphrase,
               now: Date.now(),
             })

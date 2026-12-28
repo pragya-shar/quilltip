@@ -152,12 +152,13 @@ the next UTC midnight in local time only for a current-day limit. A hold still
 using yesterday's counter has no future reset to show. A reset does not
 guarantee a gift. Never ask a reader to repeat an uncertain payment.
 
-### An open account whose first gift never came
+### An account whose first gift never came
 
 `balance.session` gives `practice.first` (the id of the account's own passkey)
 to a reader who may start their first tip again:
 
-- their account is open, belongs to a passkey, and never had a balance;
+- their account belongs to a passkey and never had a balance. It is open, or it
+  did not open and no automatic retry is to come;
 - no gift ever reached it, and none is on its way;
 - a first gift would be given now (`practiceOffer.firstTipAgain`).
 
@@ -166,6 +167,11 @@ it counts against the connection and the day like any other, and then sends its
 own tip. A sign-in older than ten minutes asks for the passkey once. The word
 goes when a gift is asked for. If that gift can no longer land, the reconciler
 closes it and the word comes back.
+
+With an account that did not open, `accountAddress` is null in the same answer.
+The press then asks for the deploy first (`passkeyAccountStore.retryMyAccount`,
+at most five times an hour for one reader) and for the gift after it. The gift
+waits for that deploy, whatever stopped the one before.
 
 ## A grant before the passkey account is deployed
 

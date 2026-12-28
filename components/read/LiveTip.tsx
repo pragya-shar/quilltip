@@ -472,19 +472,22 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     tippedLines,
   ])
   useEffect(() => () => onLive(null), [onLive])
-  // An open account whose first gift never came: the bar offers the first tip
-  // again, for as long as the server says so.
+  // An account whose first gift never came: the bar offers the first tip
+  // again, for as long as the server says so. One that did not open is asked
+  // for first (`unopened`).
   const reader = session?.split('|')[0]
   const first = FIRST_TIP ? balance.practice?.first : undefined
+  const unopened = balance.practice?.unopened
   useEffect(() => {
     if (!reader || !first) return
-    const say = (from: { user: string; credentialId: string } | null) =>
+    const again = { user: reader, credentialId: first, unopened }
+    const say = (from: typeof again | null) =>
       void import('@/shell/firstTip').then(({ firstTipWriter }) =>
         firstTipWriter.startAgain(from, 'gift')
       )
-    say({ user: reader, credentialId: first })
+    say(again)
     return () => say(null)
-  }, [reader, first])
+  }, [reader, first, unopened])
   return (
     <>
       <LiveBoundary retry onError={recentUnread}>

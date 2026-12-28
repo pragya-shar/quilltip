@@ -25,7 +25,6 @@ import {
   mutation,
   type MutationCtx,
 } from './_generated/server'
-import { savedTipsEnabled } from './lib/chain/savedTip'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import { noteFeeRefused } from './lib/feeWait'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
@@ -797,18 +796,18 @@ export const retryMyAccount = mutation({
       60 * 60_000
     )
     if (!limit.ok) return false
-    // The network can be cheap again, and the gift is asked for right after
-    // this: it waits for the new attempt, and is not refused for the fee that
-    // stopped the last one.
-    if (savedTipsEnabled() && row.account.error === 'SPONSOR_FEE_OVER_CAP')
-      await ctx.db.patch(row._id, {
-        account: {
-          ...row.account,
-          error: undefined,
-          retrying: true,
-          updatedAt: Date.now(),
-        },
-      })
+    // The gift is asked for right after this: it waits for the new attempt,
+    // and is not refused for what stopped the last one. The network can be
+    // cheap again. Any other cause stays on the row, for `passkeyAccountOf`.
+    const { error } = row.account
+    await ctx.db.patch(row._id, {
+      account: {
+        ...row.account,
+        error: error === 'SPONSOR_FEE_OVER_CAP' ? undefined : error,
+        retrying: true,
+        updatedAt: Date.now(),
+      },
+    })
     await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
       rowId: row._id,
     })

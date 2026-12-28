@@ -249,7 +249,23 @@ describe('practice grant information', () => {
         }),
       }).practice
     expect(none('pass-1')?.first).toBe('pass-1')
+    expect(none('pass-1')).not.toHaveProperty('unopened')
     expect(none()).not.toHaveProperty('first')
+  })
+  it('says that the account did not open, only beside that word', () => {
+    const practice = { started: false, grantsOn: true, grantWaiting: false }
+    const none = (first?: string) =>
+      balanceViewOf({
+        ...input,
+        session: session({
+          status: 'none',
+          accountAddress: null,
+          wallet: null,
+          practice: { ...practice, ...(first ? { first } : {}) },
+        }),
+      }).practice
+    expect(none('pass-1')).toMatchObject({ first: 'pass-1', unopened: true })
+    expect(none()).not.toHaveProperty('unopened')
   })
   it('offers none with no live key here, on a balance being withdrawn, or with no offer', () => {
     const offered = {

@@ -43,7 +43,7 @@ import { liveSavedTip } from './lib/chain/savedReader'
 import { SAVED_DAYS, savedTipsEnabled } from './lib/chain/savedTip'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { firstTipWay } from './lib/feeWait'
-import { originalCredential } from './lib/passkey/accountOf'
+import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
 import { passkeyConsent } from './lib/passkey/sessionCredential'
 import { tokensFor } from './lib/practiceTokens'
 import {
@@ -185,28 +185,43 @@ export async function offerFor(
     : NONE
 }
 
+/** The address of a passkey account that did not open, once its deploy is not
+ * tried any more. Null for one that is still being tried: it may open. */
+async function notOpened(
+  ctx: QueryCtx,
+  o: { userId: Id<'users'>; passphrase: string }
+): Promise<string | null> {
+  const account = await passkeyAccountOf(ctx, o.userId, o.passphrase)
+  return account?.stage === 'failed' && !account.willRetry
+    ? account.contractId
+    : null
+}
+
 /**
- * The passkey of a reader whose account is open and never had its first gift,
- * when a first gift would be given now: their first tip may start again, and
- * its start signs in with this passkey only. Else null. For a caller that
- * knows the account has had no balance and that no gift of theirs was sent or
- * waits (`balance.session`). Nothing is reserved by it: each start counts
- * against the limits as any other does.
+ * The passkey of a reader who never had their first gift, when one would be
+ * given now: their first tip may start again, and its start signs in with this
+ * passkey only. Their account is open, or it did not open and no try is to
+ * come. Else null. For a caller that knows the account has had no balance and
+ * that no gift of theirs was sent or waits (`balance.session`). Nothing is
+ * reserved or opened by it: each start counts against the limits as any other
+ * does.
  */
 export async function firstTipAgain(
   ctx: QueryCtx,
   o: {
     userId: Id<'users'>
-    /** Their verified address: a wallet's never gets a first gift. */
-    reader: string
+    /** Their verified address: a wallet's never gets a first gift. Null: none
+     * yet, as for an account that did not open. */
+    address: string | null
     passphrase: string
     now: number
   }
 ): Promise<string | null> {
-  if (!StrKey.isValidContract(o.reader)) return null
+  const reader = o.address ?? (await notOpened(ctx, o))
+  if (!reader || !StrKey.isValidContract(reader)) return null
   // Whether the account may have it at all: its start asks for the passkey
   // when this session is too old.
-  const consent = await passkeyConsent(ctx, { ...o, sessionId: null })
+  const consent = await passkeyConsent(ctx, { ...o, reader, sessionId: null })
   if (consent === 'PRACTICE_NOT_PASSKEY') return null
   if ((await offerFor(ctx, o.userId, o.now)).mode !== 'grant') return null
   return (await originalCredential(ctx, o.userId))?.credentialId ?? null

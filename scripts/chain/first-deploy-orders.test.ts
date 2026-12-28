@@ -3899,4 +3899,346 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
     expect(await counted()).toEqual([...full, [false, gift!.amount]])
     expect(net.grants.size).toBe(1)
   })
+
+  describe('after an account that did not open', () => {
+    /** The network's price, as the next checks read it. */
+    const checked = async (
+      w: Awaited<ReturnType<typeof world>>,
+      deployFee: number
+    ) => {
+      net.simFeeDeploy = deployFee
+      await w.t.run(async (ctx) => {
+        const price = await ctx.db.query('xlmPriceCache').first()
+        await ctx.db.patch(price!._id, { fetchedAt: Date.now() })
+      })
+      void w.t.action(internal.sponsor.checkReadiness)
+      void w.t.action(internal.practice.checkReadiness)
+      await run(3_000, 100)
+    }
+    const DEAR = 2_000_000
+    const LOW = 80_000
+    const accountOf = (
+      w: Awaited<ReturnType<typeof world>>,
+      r: Pick<Reader, 'rowId'>
+    ) => w.t.run(async (ctx) => (await ctx.db.get(r.rowId))!.account!)
+    /** The page's start: the account first, then its gift, asked for again
+     * while the account opens. */
+    const startOf = (w: Awaited<ReturnType<typeof world>>, r: Reader) => {
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      return async (gate?: Loose) => {
+        const retried = await as.mutation(
+          api.passkeyAccountStore.retryMyAccount,
+          {}
+        )
+        const waits = ['PRACTICE_ACCOUNT_WAITING', 'PRACTICE_PENDING']
+        const asked: string[] = []
+        do {
+          if (asked.length) await new Promise((ok) => setTimeout(ok, 3_000))
+          asked.push(await tabs(w, r).ask(r.device, gate))
+        } while (asked.length < 20 && waits.includes(asked.at(-1)!))
+        return { retried, said: asked.at(-1) }
+      }
+    }
+    /** One account and one gift, after the first press's gift was closed. */
+    const oneOfEach = async (
+      w: Awaited<ReturnType<typeof world>>,
+      r: Reader
+    ) => {
+      expect([...net.contracts.keys()]).toEqual([r.contractId])
+      expect(net.grantSends).toHaveLength(1)
+      expect(net.grants.size).toBe(1)
+      expect((await mine(w, r)).map((g) => g.status)).toEqual([
+        'failed',
+        'sent',
+      ])
+    }
+    /** The reader signs in with the same passkey again. */
+    const signedIn = async (
+      w: Awaited<ReturnType<typeof world>>,
+      r: Reader
+    ): Promise<Reader> => {
+      const sessionId = await w.t.run(async (ctx) => {
+        const id = await ctx.db.insert('authSessions', {
+          userId: r.userId,
+          expirationTime: Date.now() + 864e5,
+        })
+        const made = (await ctx.db.get(id))!._creationTime
+        await ctx.db.patch(r.rowId, { lastUsedAt: made })
+        await bindFixtureSession(ctx, id)
+        return id
+      })
+      return { ...r, sessionId }
+    }
+    /** Their account cost more than Quilltip pays, at every try. */
+    const shut = async () => {
+      const w = await world()
+      vi.stubEnv('PASSKEY_REGISTRATION', 'open')
+      const r = await reader(w, 1)
+      net.simFeeDeploy = DEAR
+      void w.t.action(internal.passkeyDeploy.deploy, { rowId: r.rowId })
+      const first = tabs(w, r).ask()
+      await run(14 * 60_000, 1_000)
+      expect(await first).toBe('PRACTICE_ACCOUNT_FEE')
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'failed',
+        attempts: 5,
+        retrying: false,
+        error: 'SPONSOR_FEE_OVER_CAP',
+      })
+      expect(net.deploySends).toEqual([])
+      return { w, r }
+    }
+
+    it('no word while the network costs too much, and the word once it is low again', async () => {
+      const { w, r } = await shut()
+      const { word } = tabs(w, r)
+      await checked(w, DEAR)
+      expect(await word()).toBeUndefined()
+      await checked(w, LOW)
+      expect(await word()).toBe(passkeyOf(1))
+      // Not an open account: its page asks for the account first.
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      expect((await as.query(api.balance.session))!.accountAddress).toBeNull()
+      // Nothing is started or held by the word.
+      expect(net.deploySends).toEqual([])
+      expect((await mine(w, r)).map((g) => g.status)).toEqual(['failed'])
+    })
+
+    it('the start opens the account and gives the one gift', async () => {
+      const { w, r: before } = await shut()
+      await checked(w, LOW)
+      const r = await signedIn(w, before)
+      const { word } = tabs(w, r)
+      const started = startOf(w, r)()
+      await run(300, 50)
+      // Under way: nothing more is offered beside it.
+      expect(await word()).toBeUndefined()
+      await run(30_000, 100)
+      expect(await started).toEqual({ retried: true, said: 'ALLOWED' })
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'deployed',
+        contractId: before.contractId,
+        attempts: 6,
+      })
+      await oneOfEach(w, r)
+      expect(await word()).toBeUndefined()
+    })
+
+    it('two pages start at once: one account, one gift', async () => {
+      const { w, r: before } = await shut()
+      await checked(w, LOW)
+      const r = await signedIn(w, before)
+      const both = [
+        startOf(w, r)(),
+        startOf(w, { ...r, device: 'cd'.repeat(32) })(),
+      ]
+      await run(80_000, 100)
+      const said = (await Promise.all(both)).map((x) => x.said)
+      expect(said.filter((x) => x === 'ALLOWED')).toHaveLength(1)
+      expect(net.deploySends).toHaveLength(1)
+      await oneOfEach(w, r)
+    })
+
+    it('one that will still be tried is not offered, and not opened twice', async () => {
+      const w = await world()
+      vi.stubEnv('PASSKEY_REGISTRATION', 'open')
+      const r = await reader(w, 1)
+      const { word } = tabs(w, r)
+      net.simFeeDeploy = DEAR
+      void w.t.action(internal.passkeyDeploy.deploy, { rowId: r.rowId })
+      // Three tries failed, the next one is minutes away.
+      await run(60_000, 100)
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'failed',
+        retrying: true,
+      })
+      await checked(w, LOW)
+      expect(await word()).toBeUndefined()
+      // The next try is under way, or sent.
+      for (let waited = 0; waited < 130; waited++) {
+        if ((await accountOf(w, r)).stage === 'deploying') break
+        await run(1_000, 50)
+      }
+      expect((await accountOf(w, r)).stage).toBe('deploying')
+      expect(await word()).toBeUndefined()
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      expect(
+        await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      ).toBe(false)
+      await run(20_000, 100)
+      expect((await accountOf(w, r)).stage).toBe('deployed')
+      expect(net.deploySends).toHaveLength(1)
+      expect(net.contracts.size).toBe(1)
+    })
+
+    it('it costs too much again at the press: nothing is sent, and the word goes', async () => {
+      const { w, r: before } = await shut()
+      await checked(w, LOW)
+      const r = await signedIn(w, before)
+      const { word } = tabs(w, r)
+      expect(await word()).toBe(passkeyOf(1))
+      net.simFeeDeploy = DEAR
+      const started = startOf(w, r)()
+      await run(30_000, 100)
+      expect(await started).toEqual({
+        retried: true,
+        said: 'PRACTICE_ACCOUNT_FEE',
+      })
+      expect(net.deploySends).toEqual([])
+      expect(net.grantSends).toEqual([])
+      expect((await accountOf(w, r)).retrying).toBe(false)
+      await checked(w, DEAR)
+      expect(await word()).toBeUndefined()
+      // At most five tries in an hour, and none is left over by the last.
+      for (let press = 2; press <= 7; press++) {
+        const next = startOf(w, r)()
+        await run(10_000, 100)
+        expect(await next).toEqual({
+          retried: press <= 5,
+          said: 'PRACTICE_ACCOUNT_FEE',
+        })
+      }
+      expect((await accountOf(w, r)).attempts).toBe(10)
+      expect(net.deploySends).toEqual([])
+    })
+
+    it('the limits of a first gift hold: its connection, and the day', async () => {
+      const { w, r: before } = await shut()
+      await checked(w, LOW)
+      const r = await signedIn(w, before)
+      const { word } = tabs(w, r)
+      const secret = 'first gift fixture'
+      vi.stubEnv('PASSKEY_GATE_SECRET', secret)
+      vi.stubEnv('CONVEX_CLOUD_URL', 'https://example.convex.cloud')
+      const over = async (ip: string) =>
+        (await gateFor(
+          new Request('https://example.test/api/practice/first', {
+            headers: { 'x-vercel-forwarded-for': ip },
+          }),
+          'practice-first',
+          { VERCEL: '1', PASSKEY_GATE_SECRET: secret }
+        ))!
+      const home = await over('192.0.2.1')
+      const daily = practiceConfig(process.env).dailyBudgetStroops.toString()
+      await w.t.run((ctx) =>
+        ctx.db.insert('practiceFirstConnections', {
+          caller: home.caller,
+          day: new Date(home.at).toISOString().slice(0, 10),
+          reservedStroops: daily,
+        })
+      )
+      const started = startOf(w, r)(home)
+      await run(30_000, 100)
+      expect(await started).toEqual({
+        retried: true,
+        said: 'PRACTICE_CONNECTION_LIMIT',
+      })
+      expect(net.grantSends).toEqual([])
+      // Its account is open now: the word goes on, for the gift alone.
+      expect(await word()).toBe(passkeyOf(1))
+      // The day's money is given out.
+      await w.t.run(async (ctx) => {
+        const day = new Date().toISOString().slice(0, 10)
+        const row = await ctx.db
+          .query('practiceDays')
+          .filter((q) => q.eq(q.field('day'), day))
+          .first()
+        if (row) await ctx.db.patch(row._id, { givenStroops: daily })
+        else
+          await ctx.db.insert('practiceDays', {
+            day,
+            givenStroops: daily,
+          } as never)
+      })
+      expect(await word()).toBeUndefined()
+      const late = tabs(w, r).ask(r.device, await over('198.51.100.7'))
+      await run(5_000, 100)
+      expect(await late).toBe('PRACTICE_BUSY')
+      expect(net.grantSends).toEqual([])
+    })
+
+    it('stopped by another cause: the start waits for the new try, not for the old answer', async () => {
+      const { w, r: before } = await shut()
+      await checked(w, LOW)
+      await w.t.run(async (ctx) => {
+        const { account } = (await ctx.db.get(before.rowId))!
+        await ctx.db.patch(before.rowId, {
+          account: { ...account!, error: 'DEPLOY_STUCK' },
+        })
+      })
+      const r = await signedIn(w, before)
+      expect(await tabs(w, r).word()).toBe(passkeyOf(1))
+      const started = startOf(w, r)()
+      await run(30_000, 100)
+      expect(await started).toEqual({ retried: true, said: 'ALLOWED' })
+      await oneOfEach(w, r)
+    })
+
+    it('an address that holds something else: no word, and no gift after a new try', async () => {
+      const { w, r: before } = await shut()
+      await checked(w, LOW)
+      await w.t.run(async (ctx) => {
+        const { account } = (await ctx.db.get(before.rowId))!
+        await ctx.db.patch(before.rowId, {
+          account: { ...account!, error: 'NOT_OUR_CREATION' },
+        })
+      })
+      net.contracts.set(before.contractId, 1)
+      const r = await signedIn(w, before)
+      expect(await tabs(w, r).word()).toBeUndefined()
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      expect(
+        await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      ).toBe(true)
+      // At once, before the new try has found it again.
+      const early = tabs(w, r).ask()
+      await run(30_000, 100)
+      expect(await early).toBe('PRACTICE_NOT_PASSKEY')
+      expect(net.deploySends).toEqual([])
+      expect(net.grantSends).toEqual([])
+      expect(await tabs(w, r).word()).toBeUndefined()
+    })
+
+    it.each([
+      [
+        'another way to sign in',
+        (w: Loose, r: Reader) =>
+          w.t.run((ctx: Loose) =>
+            ctx.db.insert('authAccounts', {
+              userId: r.userId,
+              provider: 'password',
+              providerAccountId: 'mail',
+            })
+          ),
+      ],
+      [
+        'a wallet for its address',
+        (w: Loose, r: Reader) =>
+          w.t.run((ctx: Loose) =>
+            ctx.db.patch(r.userId, {
+              stellarAddress: Keypair.random().publicKey(),
+              stellarAddressVerifiedAt: Date.now(),
+              stellarAddressVerifiedNetwork: PASS,
+            })
+          ),
+      ],
+      [
+        'practice money that is off',
+        () => void vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false'),
+      ],
+      [
+        'new accounts that are off',
+        () => void vi.stubEnv('PASSKEY_REGISTRATION', 'closed'),
+      ],
+    ] as [string, (w: Loose, r: Reader) => unknown][])(
+      'no word with %s',
+      async (_, change) => {
+        const { w, r } = await shut()
+        await checked(w, LOW)
+        expect(await tabs(w, r).word()).toBe(passkeyOf(1))
+        await change(w, r)
+        expect(await tabs(w, r).word()).toBeUndefined()
+      }
+    )
+  })
 })

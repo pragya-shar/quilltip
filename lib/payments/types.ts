@@ -271,10 +271,13 @@ export type BalanceView = {
        * past that time. */
       signedInUntil: number | null
     }
-    /** The account is open and never had its first gift, and one would be
-     * given now: the first tip may start again, signed in with this passkey
-     * only (`practiceOffer.firstTipAgain`). */
+    /** The account never had its first gift, and one would be given now: the
+     * first tip may start again, signed in with this passkey only
+     * (`practiceOffer.firstTipAgain`). */
     first?: string
+    /** Only beside `first`: the account did not open. The start asks for it
+     * before the gift. */
+    unopened?: true
   } | null
   limits: {
     perTip: Money
