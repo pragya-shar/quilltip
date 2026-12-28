@@ -639,7 +639,9 @@ describe('press-time storage probe across sign-in, sign-up, email code, and firs
           saveBtn.click()
         })
         expect(hoisted.passkeyRun).not.toHaveBeenCalled()
-        expect(host.textContent).toContain(SIGN_IN_STORAGE_UNAVAILABLE)
+        expect(host.textContent).toContain(
+          'Site data is blocked. No account was made.'
+        )
       } finally {
         restore()
       }
