@@ -35,6 +35,7 @@
  *   generation, and closes intake as `closed_drift`.
  */
 import { v } from 'convex/values'
+import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
@@ -43,6 +44,7 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { endSavedTip } from './lib/chain/savedTip'
+import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
 import { failGrant } from './practiceStore'
 import {
   accountGeneration,
@@ -51,6 +53,7 @@ import {
 } from './lib/passkey/accountOf'
 import { hasOpenOrReservedPracticeGrant } from './lib/passkey/backupCut'
 import {
+  BACKUP_ADD_BALANCE_FLOOR_STROOPS,
   BACKUP_ADD_FEE_OVER_CAP_MESSAGE,
   BACKUP_ADD_MAX_FEE_STROOPS,
   BACKUP_ADD_PER_USER_DAY,
@@ -58,6 +61,7 @@ import {
   BACKUP_EXPIRE_AHEAD_LEDGERS,
   BACKUP_EXPIRE_MAX_TIME_S,
   BACKUP_PREPARE_TTL_MS,
+  BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
   BACKUP_RECOVERY_FEE_OVER_CAP_MESSAGE,
   BACKUP_RECOVERY_MAX_FEE_STROOPS,
   BACKUP_RECOVERY_POOL_DAILY_STROOPS,
@@ -65,7 +69,6 @@ import {
   BACKUP_SIG_EXPIRY_LEDGERS,
   BACKUP_SUBMIT_TIME_BOUND_S,
   assertAddSafeOnReading,
-  assertRemovalSafeOnReading,
   backupError,
   buildPreparedBackupEntry,
   enforceBackupFeeCap,
@@ -81,8 +84,18 @@ import {
   needsBackupRentRenewal,
 } from './lib/passkey/backupRent'
 import {
+  planBackupRemoval,
+  planRaisedRecoveryReserve,
+  planRecoveryReserves,
+  recoveryRuleReserveStroops,
+  removalReasonValidator,
+  type KnownAccountKey,
+  type RemovalReason,
+} from './lib/passkey/removalPlan'
+import {
   classifyRules,
-  onlySurvivorRemains,
+  distinctHealthyPublicKeys,
+  recoveryTargetsCleared,
   signerKeyHexFor,
   type HealthyRule,
   type RulesReading,
@@ -93,6 +106,14 @@ const ENROLLMENT_TTL_MS = 10 * 60_000
 const DAY_MS = 24 * 60 * 60_000
 /** Longer than the restore + extend transactions of one rent payment take. */
 const BACKUP_RENT_PENDING_MS = 10 * 60_000
+/** Initial delay before self-scheduled reconciliation looks at a submitted op. */
+const BACKUP_FOLLOW_UP_DELAY_MS = 15_000
+/** Short delay after add lands before post-add 90-day rent payment runs. */
+const BACKUP_POST_ADD_RENT_DELAY_MS = 2_000
+/** Unfinished recoveries older than 24 h increment the operator alert count. */
+const BACKUP_RECOVERY_ALERT_AGE_MS = 24 * 60 * 60_000
+/** 14 days at ~5 s/ledger (14 * 17,280): switch-off rent alert threshold. */
+const BACKUP_RENT_SWITCH_OFF_ALERT_LEDGERS = 241_920
 
 /** `PASSKEY_BACKUP` stays closed/absent unless explicitly enabled in tests. */
 export function backupAddEnabled(
@@ -108,6 +129,171 @@ function utcDay(now: number): string {
 function startOfNextUtcDay(now: number): number {
   const d = new Date(now)
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)
+}
+
+/**
+ * Enforces the global sending stop (`SPONSOR_SEND_STOP`) and `SPONSOR_ENABLED`.
+ * Reading, booking, and reopening past signature expiry never call this guard.
+ */
+function assertSponsorAllowedForSend(opts: {
+  allowWhileDisabled?: boolean
+}): void {
+  if (sponsorSendingStopped()) {
+    backupError('SPONSOR_SENDING_STOPPED', 'All sponsored sending is stopped.')
+  }
+  if (!opts.allowWhileDisabled && !sponsorEnabled()) {
+    backupError('SPONSOR_DISABLED', 'The fee sponsor is off.')
+  }
+}
+
+function parseNonNegativeStroops(raw: string): bigint {
+  if (!/^\d+$/.test(raw)) {
+    backupError('BACKUP_INVALID_BALANCE', 'Sponsor balance must be stroops.')
+  }
+  return BigInt(raw)
+}
+
+function assertSponsorBalanceFloor(
+  balanceStroops: string | undefined,
+  floorStroops: bigint,
+  requiredCommitStroops: bigint
+): void {
+  if (balanceStroops === undefined) return
+  const balance = parseNonNegativeStroops(balanceStroops)
+  if (balance < floorStroops + requiredCommitStroops) {
+    backupError(
+      'BACKUP_SPONSOR_BALANCE_LOW',
+      'Sponsor account balance is below the safety floor for this operation.'
+    )
+  }
+}
+
+/** Always prefer the account's own stored birth wasm hash over a global setting. */
+function effectiveWasmHash(
+  parent: Doc<'passkeyCredentials'>,
+  fallbackWasmHash: string
+): string {
+  return parent.account?.birthWasmHash || fallbackWasmHash
+}
+
+function sameRemovalReason(
+  a: RemovalReason | undefined,
+  b: RemovalReason
+): boolean {
+  if (!a || a.kind !== b.kind) return false
+  if (a.kind === 'lost' && b.kind === 'lost') {
+    return a.lostCredentialId === b.lostCredentialId
+  }
+  if (a.kind === 'replace' && b.kind === 'replace') {
+    return a.replaceCredentialId === b.replaceCredentialId
+  }
+  return true
+}
+
+function samePublicKey65(a: string, b: string): boolean {
+  const pa = a.toLowerCase().slice(0, 130)
+  const pb = b.toLowerCase().slice(0, 130)
+  return pa.length === 130 && pb.length === 130 && pa === pb
+}
+
+async function incrementBackupOpAlert(
+  ctx: MutationCtx,
+  kind: 'retry_over_3' | 'recovery_over_24h' | 'rent_under_14d_switch_off',
+  now: number,
+  delta = 1
+): Promise<number> {
+  if (delta <= 0) return 0
+  const day = utcDay(now)
+  const row = await ctx.db
+    .query('passkeyBackupOpAlerts')
+    .withIndex('by_day_kind', (q) => q.eq('day', day).eq('kind', kind))
+    .unique()
+  const nextCount = (row?.count ?? 0) + delta
+  if (row) {
+    await ctx.db.patch(row._id, { count: nextCount, updatedAt: now })
+  } else {
+    await ctx.db.insert('passkeyBackupOpAlerts', {
+      day,
+      kind,
+      count: nextCount,
+      updatedAt: now,
+    })
+  }
+  console.warn(
+    JSON.stringify({
+      code: 'BACKUP_OP_ALERT',
+      kind,
+      day,
+      count: nextCount,
+    })
+  )
+  return nextCount
+}
+
+/**
+ * Every key stored for `parent` (active, quarantined, or retired) with its
+ * usability state and whether it was removed in the current recovery.
+ */
+async function allAccountKeys(
+  ctx: QueryCtx,
+  parent: Doc<'passkeyCredentials'>,
+  guard: Doc<'passkeyAccountGuards'> | null
+): Promise<KnownAccountKey[]> {
+  const [activeList, signers, ruleRows] = await Promise.all([
+    knownActiveSigners(ctx, parent),
+    ctx.db
+      .query('passkeySigners')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .collect(),
+    ctx.db
+      .query('passkeySignerRules')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .collect(),
+  ])
+  const activeSet = new Set(activeList.map((s) => s.credentialId))
+  const ruleByCred = new Map(ruleRows.map((r) => [r.credentialId, r]))
+  const byCred = new Map<string, KnownAccountKey>()
+  const inRecovery =
+    guard?.intakeState === 'closed_recovery' &&
+    guard.recoveryStartedAt !== undefined
+  const recoveryNamedCred =
+    guard?.recoveryReason?.kind === 'lost'
+      ? guard.recoveryReason.lostCredentialId
+      : guard?.recoveryReason?.kind === 'replace'
+        ? guard.recoveryReason.replaceCredentialId
+        : undefined
+
+  const addEntry = (credentialId: string, publicKeyRaw: string) => {
+    if (byCred.has(credentialId)) return
+    const rule = ruleByCred.get(credentialId)
+    const active = activeSet.has(credentialId)
+    const proven = rule ? rule.lifecycle !== 'added_unproven' : true
+    const removedInCurrentRecovery =
+      inRecovery &&
+      !active &&
+      (credentialId === recoveryNamedCred ||
+        (rule?.quarantinedAt !== undefined &&
+          rule.quarantinedAt >= guard!.recoveryStartedAt!) ||
+        (rule?.retiredAt !== undefined &&
+          rule.retiredAt >= guard!.recoveryStartedAt!))
+    byCred.set(credentialId, {
+      credentialId,
+      publicKeyRaw: publicKeyRaw.toLowerCase(),
+      active,
+      proven,
+      ...(rule
+        ? { preferredRuleId: rule.ruleId }
+        : credentialId === parent.credentialId
+          ? { preferredRuleId: 0 }
+          : {}),
+      removedInCurrentRecovery,
+    })
+  }
+
+  addEntry(parent.credentialId, parent.publicKeyRaw)
+  for (const s of signers) addEntry(s.credentialId, s.publicKeyRaw)
+  for (const r of ruleRows) addEntry(r.credentialId, r.publicKeyRaw)
+  return [...byCred.values()]
 }
 
 /**
@@ -304,12 +490,15 @@ async function assertNoOpenOp(
   )
 }
 
-async function checkBackupPoolBudget(
+async function availableBackupPoolStroops(
   ctx: QueryCtx,
   pool: 'add' | 'recovery',
   day: string,
-  commitStroops: bigint
-): Promise<void> {
+  opts?: {
+    excludeOpId?: Id<'passkeyBackupOps'>
+    extraReleasedStroops?: bigint
+  }
+): Promise<bigint> {
   const limit =
     pool === 'add'
       ? BACKUP_ADD_POOL_DAILY_STROOPS
@@ -324,7 +513,14 @@ async function checkBackupPoolBudget(
     .withIndex('by_pool_day', (q) => q.eq('pool', pool).eq('day', day))
     .collect()
   let committed = openOps
-    .filter((o) => o.feeState === 'reserved' || o.feeState === 'open')
+    .filter(
+      (o) =>
+        o._id !== opts?.excludeOpId &&
+        (o.feeState === 'reserved' || o.feeState === 'open') &&
+        // Prepared ops for a rule already reserved on `guard.recoveryRuleReserves`
+        // do not double-count that reserve until submission transfers it.
+        !(o.status === 'prepared' && o.reservedFromRecovery === true)
+    )
     .reduce((sum, o) => sum + BigInt(o.maxFeeStroops), BigInt(0))
   // In-flight rent-ahead payments whose fee is not yet known are booked at
   // their ceiling against the `'add'` pool until settled.
@@ -339,7 +535,34 @@ async function checkBackupPoolBudget(
       }
     }
   }
-  if (spent + committed + commitStroops > limit) {
+  // Remaining per-rule recovery reserves held on `passkeyAccountGuards` for
+  // this UTC day count against the `'recovery'` pool until claimed or cleared.
+  if (pool === 'recovery') {
+    const guards = await ctx.db
+      .query('passkeyAccountGuards')
+      .withIndex('by_reserved_day', (q) => q.eq('recoveryReservedDay', day))
+      .collect()
+    for (const g of guards) {
+      for (const entry of g.recoveryRuleReserves ?? []) {
+        committed += BigInt(entry.reserveStroops)
+      }
+    }
+  }
+  return limit - (spent + committed) + (opts?.extraReleasedStroops ?? BigInt(0))
+}
+
+async function checkBackupPoolBudget(
+  ctx: QueryCtx,
+  pool: 'add' | 'recovery',
+  day: string,
+  commitStroops: bigint,
+  opts?: {
+    excludeOpId?: Id<'passkeyBackupOps'>
+    extraReleasedStroops?: bigint
+  }
+): Promise<void> {
+  const available = await availableBackupPoolStroops(ctx, pool, day, opts)
+  if (available < commitStroops) {
     backupError(
       'BACKUP_POOL_EXHAUSTED',
       'The daily sponsor budget for this passkey pool is reached.'
@@ -502,6 +725,8 @@ export const beginEnrollment = internalMutation({
      * passkey exists if over recovery cap or recovery pool room.
      */
     estimatedRemovalFeeStroops: v.string(),
+    /** Optional live sponsor balance in stroops; enforces add/recovery floors. */
+    sponsorBalanceStroops: v.optional(v.string()),
     now: v.number(),
     allowClosedSwitch: v.optional(v.boolean()),
   },
@@ -509,6 +734,7 @@ export const beginEnrollment = internalMutation({
     if (!args.allowClosedSwitch && !backupAddEnabled()) {
       backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
     }
+    assertSponsorAllowedForSend({})
     const { parent, account, network } = await requireDeployedParent(
       ctx,
       args.userId
@@ -558,6 +784,16 @@ export const beginEnrollment = internalMutation({
       message:
         'Network fees for recovery are too high right now. Nothing changed, and no passkey was created.',
     })
+    assertSponsorBalanceFloor(
+      args.sponsorBalanceStroops,
+      BACKUP_ADD_BALANCE_FLOOR_STROOPS,
+      addCommit + rentCommit
+    )
+    assertSponsorBalanceFloor(
+      args.sponsorBalanceStroops,
+      BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
+      removalCommit
+    )
     await checkBackupPoolBudget(ctx, 'add', day, addCommit + rentCommit)
     await checkBackupPoolBudget(ctx, 'recovery', day, removalCommit)
 
@@ -711,6 +947,7 @@ export const prepareBackupAdd = internalMutation({
     estimatedFeeStroops: v.string(),
     estimatedRentFeeStroops: v.string(),
     estimatedRemovalFeeStroops: v.string(),
+    sponsorBalanceStroops: v.optional(v.string()),
     now: v.number(),
     allowClosedSwitch: v.optional(v.boolean()),
   },
@@ -718,6 +955,7 @@ export const prepareBackupAdd = internalMutation({
     if (!args.allowClosedSwitch && !backupAddEnabled()) {
       backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
     }
+    assertSponsorAllowedForSend({})
     const { parent, account } = await requireDeployedParent(ctx, args.userId)
     const binding = await requireApproverBinding(
       ctx,
@@ -790,6 +1028,16 @@ export const prepareBackupAdd = internalMutation({
       message:
         'Network fees for recovery are too high right now. Nothing changed, and no passkey was created.',
     })
+    assertSponsorBalanceFloor(
+      args.sponsorBalanceStroops,
+      BACKUP_ADD_BALANCE_FLOOR_STROOPS,
+      addCommit + rentCommit
+    )
+    assertSponsorBalanceFloor(
+      args.sponsorBalanceStroops,
+      BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
+      removalCommit
+    )
     await checkBackupPoolBudget(ctx, 'add', day, addCommit + rentCommit)
     await checkBackupPoolBudget(ctx, 'recovery', day, removalCommit)
 
@@ -801,7 +1049,7 @@ export const prepareBackupAdd = internalMutation({
     })
     const checked = assertAddSafeOnReading({
       reading: args.reading as RulesReading,
-      expectedWasmHash: args.expectedWasmHash,
+      expectedWasmHash: effectiveWasmHash(parent, args.expectedWasmHash),
       verifierContractId: args.verifierContractId,
       knownSigners: known,
       approverCredentialId: binding.credentialId,
@@ -872,9 +1120,11 @@ export const claimBackupAddSubmit = internalMutation({
     verifierContractId: v.string(),
     expectedWasmHash: v.string(),
     reading: rulesReadingValidator,
+    sponsorBalanceStroops: v.optional(v.string()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
+    assertSponsorAllowedForSend({})
     const op = await ctx.db.get(args.opId)
     if (
       !op ||
@@ -888,6 +1138,11 @@ export const claimBackupAddSubmit = internalMutation({
     if (args.now >= op.createdAt + BACKUP_PREPARE_TTL_MS) {
       backupError('BACKUP_OP_EXPIRED', 'Prepared operation expired.')
     }
+    assertSponsorBalanceFloor(
+      args.sponsorBalanceStroops,
+      BACKUP_ADD_BALANCE_FLOOR_STROOPS,
+      BigInt(op.maxFeeStroops)
+    )
     const { parent } = await requireDeployedParent(ctx, args.userId)
     const binding = await requireApproverBinding(
       ctx,
@@ -927,7 +1182,7 @@ export const claimBackupAddSubmit = internalMutation({
     )!
     assertAddSafeOnReading({
       reading: args.reading as RulesReading,
-      expectedWasmHash: args.expectedWasmHash,
+      expectedWasmHash: effectiveWasmHash(parent, args.expectedWasmHash),
       verifierContractId: args.verifierContractId,
       knownSigners: known,
       approverCredentialId: op.approverCredentialId,
@@ -946,10 +1201,18 @@ export const claimBackupAddSubmit = internalMutation({
     })
     await ctx.db.patch(op._id, {
       status: 'submitted',
+      signedEntryB64: args.signedEntryB64,
       txHash: args.txHash,
+      txHashes: [args.txHash],
+      sendCount: 1,
       feeState: 'open',
       updatedAt: args.now,
     })
+    await ctx.scheduler.runAfter(
+      BACKUP_FOLLOW_UP_DELAY_MS,
+      internal.passkeyBackup.followUpBackupOp,
+      { opId: op._id }
+    )
     return { txHash: args.txHash }
   },
 })
@@ -961,6 +1224,12 @@ export const reconcileBackupAdd = internalMutation({
     expectedWasmHash: v.string(),
     reading: rulesReadingValidator,
     actualFeeStroops: v.optional(v.string()),
+    /**
+     * Transaction hashes proven not to be in any ledger past
+     * `signatureExpirationLedger`. Fee is booked as `absent` (0) only when
+     * every hash submitted for this op appears here.
+     */
+    provenAbsentTxHashes: v.optional(v.array(v.string())),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -1048,6 +1317,8 @@ export const reconcileBackupAdd = internalMutation({
       await ctx.db.patch(op._id, {
         status: 'landed',
         open: undefined,
+        signedEntryB64: undefined,
+        landedLedger: reading.ledger,
         targetRuleId: foundRule.id,
         actualFeeStroops: fee.toString(),
         feeState: 'paid',
@@ -1080,6 +1351,15 @@ export const reconcileBackupAdd = internalMutation({
           updatedAt: args.now,
         })
       }
+      // Automatically schedule post-add 90-day rent payment when sponsoring is
+      // enabled (never when SPONSOR_ENABLED is off or SPONSOR_SEND_STOP is on).
+      if (sponsorEnabled()) {
+        await ctx.scheduler.runAfter(
+          BACKUP_POST_ADD_RENT_DELAY_MS,
+          internal.passkeyBackup.payPostAddBackupRent,
+          { userId: op.userId }
+        )
+      }
       return { state: 'landed' as const, ruleId: foundRule.id }
     }
 
@@ -1096,22 +1376,34 @@ export const reconcileBackupAdd = internalMutation({
       }
       return { state: 'waiting_signature_expiry' as const }
     }
-    // A transaction that reached a ledger and failed still paid its fee;
-    // charge the pool when actualFeeStroops is present.
-    if (observedFee !== null) {
-      await addBackupPoolSpend(ctx, 'add', op.day, observedFee)
+    const allHashes =
+      op.txHashes && op.txHashes.length > 0
+        ? op.txHashes
+        : op.txHash
+          ? [op.txHash]
+          : []
+    const absentSet = new Set(args.provenAbsentTxHashes ?? [])
+    const allProvenAbsent =
+      observedFee === null &&
+      allHashes.length > 0 &&
+      allHashes.every((h) => absentSet.has(h))
+    if (allProvenAbsent) {
       await ctx.db.patch(op._id, {
         status: 'not_landed',
         open: undefined,
-        actualFeeStroops: observedFee.toString(),
-        feeState: 'paid',
+        signedEntryB64: undefined,
+        feeState: 'absent',
         updatedAt: args.now,
       })
     } else {
+      const charged = observedFee ?? BigInt(op.maxFeeStroops)
+      await addBackupPoolSpend(ctx, 'add', op.day, charged)
       await ctx.db.patch(op._id, {
         status: 'not_landed',
         open: undefined,
-        feeState: 'absent',
+        signedEntryB64: undefined,
+        actualFeeStroops: charged.toString(),
+        feeState: 'paid',
         updatedAt: args.now,
       })
     }
@@ -1195,18 +1487,25 @@ export const prepareBackupRemoval = internalMutation({
     kind: v.union(v.literal('backup_remove'), v.literal('backup_expire')),
     targetRuleId: v.number(),
     /**
-     * True for lost-device recovery, allowing an `added_unproven` survivor to
-     * remove the lost key directly (on-chain `__check_auth` proves it). False
-     * for voluntary replacement, which requires the surviving rule to already
-     * be `proven_usable`.
+     * Required three-form reason:
+     * - `{ kind: 'lost', lostCredentialId }`: lost-device recovery (unproven
+     *   survivor may sign; every rule carrying that 65-byte public key goes
+     *   first, then unknown/extra rules).
+     * - `{ kind: 'stray' }`: remove an unknown rule or duplicate healthy rule
+     *   while keeping every known key active (signing key must be proven).
+     * - `{ kind: 'replace', replaceCredentialId }`: voluntary removal of
+     *   another known key (signing key must be proven; every rule carrying
+     *   that 65-byte public key goes first, then unknown rules).
      */
-    lostDevice: v.boolean(),
+    reason: removalReasonValidator,
     verifierContractId: v.string(),
     expectedWasmHash: v.string(),
     nonce: v.string(),
     reading: rulesReadingValidator,
     /** Required simulated call fee estimate (stroops); refused if over cap. */
     estimatedFeeStroops: v.string(),
+    /** Optional live sponsor balance in stroops; enforces recovery floor. */
+    sponsorBalanceStroops: v.optional(v.string()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -1220,94 +1519,182 @@ export const prepareBackupRemoval = internalMutation({
     )
     await assertNoOpenOp(ctx, parent._id, args.sessionId, args.now)
 
-    const day = utcDay(args.now)
-    // Check simulated fee against the recovery ceiling before inserting any op
-    // or prompting. Guard, signer rows, op and pool stay untouched on refusal.
-    const feeCommit = enforceBackupFeeCap({
+    const guard = await ctx.db
+      .query('passkeyAccountGuards')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .unique()
+    const isContinuation =
+      guard?.intakeState === 'closed_recovery' &&
+      guard.landedRemovalsInRecovery > 0
+
+    if (isContinuation) {
+      if (
+        guard.recoveryApproverCredentialId !== undefined &&
+        binding.credentialId !== guard.recoveryApproverCredentialId
+      ) {
+        backupError(
+          'SIGN_IN_AGAIN',
+          'Finish recovery using the same passkey that started it.'
+        )
+      }
+      if (!sameRemovalReason(guard.recoveryReason, args.reason)) {
+        backupError(
+          'BACKUP_RECOVERY_REASON_MISMATCH',
+          'Continue recovery with the same reason that started it.'
+        )
+      }
+    }
+
+    const reservedEntry = isContinuation
+      ? guard.recoveryRuleReserves?.find((e) => e.ruleId === args.targetRuleId)
+      : undefined
+    // A rule with a pre-reserved cap in a started recovery (at least one
+    // removal landed) may proceed while SPONSOR_ENABLED is off, unless the
+    // global SPONSOR_SEND_STOP is on. New recoveries, deferred rules, and
+    // newly appeared rules require SPONSOR_ENABLED to be on.
+    assertSponsorAllowedForSend({
+      allowWhileDisabled: Boolean(isContinuation && reservedEntry),
+    })
+
+    const today = utcDay(args.now)
+    const estimatedFee = parsePositiveStroops(args.estimatedFeeStroops)
+    if (estimatedFee === null) {
+      backupError('BACKUP_INVALID_FEE', 'Fee estimate must be positive.')
+    }
+    enforceBackupFeeCap({
       kind: args.kind,
-      day,
+      day: today,
       estimatedFeeStroops: args.estimatedFeeStroops,
       capStroops: BACKUP_RECOVERY_MAX_FEE_STROOPS,
       message: BACKUP_RECOVERY_FEE_OVER_CAP_MESSAGE,
     })
 
-    // Per-(user, surviving signer) recovery quota (>= 14 removals) so the lost
-    // phone cannot burn the survivor's recovery allowance.
-    const recentRecoveries = (
-      await ctx.db
-        .query('passkeyBackupOps')
-        .withIndex('by_user_signer_created', (q) =>
-          q
-            .eq('userId', args.userId)
-            .eq('approverCredentialId', binding.credentialId)
-            .gte('createdAt', args.now - DAY_MS)
+    // Daily per-signer quota applies only to starting a recovery; later steps
+    // of an already-started recovery list are outside the daily count of 16.
+    if (!isContinuation) {
+      const recentRecoveries = (
+        await ctx.db
+          .query('passkeyBackupOps')
+          .withIndex('by_user_signer_created', (q) =>
+            q
+              .eq('userId', args.userId)
+              .eq('approverCredentialId', binding.credentialId)
+              .gte('createdAt', args.now - DAY_MS)
+          )
+          .collect()
+      ).filter(
+        (o) =>
+          (o.kind === 'backup_remove' || o.kind === 'backup_expire') &&
+          o.status !== 'cancelled'
+      )
+      if (recentRecoveries.length >= BACKUP_RECOVERY_REMOVALS_PER_SIGNER_DAY) {
+        backupError(
+          'BACKUP_RECOVERY_LIMIT',
+          'Daily recovery removal limit reached for this passkey.'
         )
-        .collect()
-    ).filter(
-      (o) =>
-        (o.kind === 'backup_remove' || o.kind === 'backup_expire') &&
-        o.status !== 'cancelled'
-    )
-    if (recentRecoveries.length >= BACKUP_RECOVERY_REMOVALS_PER_SIGNER_DAY) {
-      backupError(
-        'BACKUP_RECOVERY_LIMIT',
-        'Daily recovery removal limit reached for this passkey.'
-      )
-    }
-    await checkBackupPoolBudget(ctx, 'recovery', day, feeCommit)
-
-    const known = await knownActiveSigners(ctx, parent)
-    const approverKnown = known.find(
-      (s) => s.credentialId === binding.credentialId
-    )
-    if (!approverKnown) {
-      backupError('APPROVER_RULE_UNHEALTHY', 'Signing passkey is not active.')
-    }
-    // Voluntary replacement requires the surviving key to already be
-    // proven_usable; lost-device recovery allows an added_unproven survivor to
-    // sign removal of the lost rule because on-chain __check_auth proves it.
-    if (!args.lostDevice && approverKnown.lifecycle === 'added_unproven') {
-      backupError(
-        'BACKUP_SURVIVOR_UNPROVEN',
-        'Use your new passkey to sign in and prove it works before removing the older passkey voluntarily.'
-      )
+      }
     }
 
-    const checked = assertRemovalSafeOnReading({
-      reading: args.reading as RulesReading,
-      expectedWasmHash: args.expectedWasmHash,
+    const accountKeys = await allAccountKeys(ctx, parent, guard)
+    const wasmHash = effectiveWasmHash(parent, args.expectedWasmHash)
+    const readingObj = args.reading as RulesReading
+    // In a started recovery, finish the fixed target list first. If every rule
+    // in the fixed list is already gone/ended and a new rule appeared later,
+    // allow planning that new rule only while SPONSOR_ENABLED is on.
+    let fixedRecoveryTargets: readonly number[] | undefined
+    if (isContinuation && guard.recoveryTargetRuleIds !== undefined) {
+      const activeIds =
+        readingObj.state === 'complete'
+          ? new Set(
+              readingObj.rules
+                .filter(
+                  (r) =>
+                    r.validUntil === null || r.validUntil >= readingObj.ledger
+                )
+                .map((r) => r.id)
+            )
+          : null
+      const fixedStillActive =
+        activeIds === null ||
+        guard.recoveryTargetRuleIds.some((id) => activeIds.has(id))
+      if (fixedStillActive) {
+        fixedRecoveryTargets = guard.recoveryTargetRuleIds
+      } else {
+        assertSponsorAllowedForSend({ allowWhileDisabled: false })
+      }
+    }
+
+    const planned = planBackupRemoval({
+      reason: args.reason,
+      opKind: args.kind,
+      reading: readingObj,
+      expectedWasmHash: wasmHash,
       verifierContractId: args.verifierContractId,
-      knownSigners: known,
+      accountKeys,
       approverCredentialId: binding.credentialId,
-      preferredApproverRuleId: approverKnown.ruleId,
       targetRuleId: args.targetRuleId,
-      kind: args.kind,
+      ...(fixedRecoveryTargets !== undefined ? { fixedRecoveryTargets } : {}),
     })
 
-    const targetHealthy = checked.classification.healthy.find(
-      (h) => h.rule.id === args.targetRuleId
-    )
-    // Never set targetCredentialId when the target rule holds the approver's
-    // own credential or when another active healthy rule still holds that same
-    // credential (e.g., duplicate rule for the surviving key). Removing a
-    // duplicate rule must never quarantine or retire the survivor.
-    const targetCredentialStillKept =
-      targetHealthy !== undefined &&
-      (targetHealthy.credentialId === binding.credentialId ||
-        checked.classification.healthy.some(
-          (h) =>
-            h.rule.id !== args.targetRuleId &&
-            h.credentialId === targetHealthy.credentialId
-        ))
-    const targetCredentialId =
-      targetHealthy && !targetCredentialStillKept
-        ? targetHealthy.credentialId
-        : undefined
+    let opDay = today
+    let maxFeeStroops: bigint
+    let reservedFromRecovery = false
+    let promptsTodayCount = 1
+    let deferredCount = 0
+
+    if (!isContinuation) {
+      const availableRecovery = await availableBackupPoolStroops(
+        ctx,
+        'recovery',
+        today
+      )
+      const reserves = planRecoveryReserves({
+        orderedTargetRuleIds: planned.orderedTargetRuleIds,
+        rules: planned.complete.rules,
+        availablePoolStroops: availableRecovery,
+      })
+      assertSponsorBalanceFloor(
+        args.sponsorBalanceStroops,
+        BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
+        reserves.totalReservedStroops
+      )
+      maxFeeStroops = reserves.firstRuleReserveStroops
+      promptsTodayCount = reserves.reservedRuleIds.length
+      deferredCount = reserves.deferredRuleIds.length
+    } else if (reservedEntry) {
+      opDay = guard.recoveryReservedDay ?? today
+      maxFeeStroops = BigInt(reservedEntry.reserveStroops)
+      reservedFromRecovery = true
+      assertSponsorBalanceFloor(
+        args.sponsorBalanceStroops,
+        BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
+        maxFeeStroops
+      )
+      promptsTodayCount = (guard.recoveryRuleReserves ?? []).length
+      deferredCount = (guard.recoveryDeferredRuleIds ?? []).length
+    } else {
+      // Deferred rule or later-appeared rule: requires today's pool room.
+      const baseReserve = recoveryRuleReserveStroops({
+        isFirstInRecovery: false,
+        hasPolicy: planned.targetRule.policies.length > 0,
+      })
+      const commit = estimatedFee > baseReserve ? estimatedFee : baseReserve
+      await checkBackupPoolBudget(ctx, 'recovery', today, commit)
+      assertSponsorBalanceFloor(
+        args.sponsorBalanceStroops,
+        BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
+        commit
+      )
+      maxFeeStroops = commit
+      promptsTodayCount = 1
+      deferredCount = Math.max(0, planned.orderedTargetRuleIds.length - 1)
+    }
+
     const signatureExpirationLedger =
-      checked.complete.ledger + BACKUP_SIG_EXPIRY_LEDGERS
+      planned.complete.ledger + BACKUP_SIG_EXPIRY_LEDGERS
     const targetValidUntil =
       args.kind === 'backup_expire'
-        ? checked.complete.ledger + BACKUP_EXPIRE_AHEAD_LEDGERS
+        ? planned.complete.ledger + BACKUP_EXPIRE_AHEAD_LEDGERS
         : undefined
     const maxTime =
       Math.floor(args.now / 1000) +
@@ -1338,22 +1725,26 @@ export const prepareBackupRemoval = internalMutation({
       recoveryId: args.recoveryId,
       kind: args.kind,
       pool: 'recovery',
-      day,
+      day: opDay,
       open: true,
       approverCredentialId: binding.credentialId,
-      approverRuleId: checked.approverRule.id,
+      approverRuleId: planned.approverRule.id,
       approverSessionId: args.sessionId,
       targetRuleId: args.targetRuleId,
-      ...(targetCredentialId ? { targetCredentialId } : {}),
+      ...(planned.targetCredentialId
+        ? { targetCredentialId: planned.targetCredentialId }
+        : {}),
+      reason: args.reason,
       ...(targetValidUntil !== undefined ? { targetValidUntil } : {}),
       preparedEntryB64,
       preparedNonce: args.nonce,
       signatureExpirationLedger,
       maxTime,
-      preparedLedger: checked.complete.ledger,
-      preparedNextId: checked.complete.next,
-      preparedCount: checked.complete.count,
-      maxFeeStroops: feeCommit.toString(),
+      preparedLedger: planned.complete.ledger,
+      preparedNextId: planned.complete.next,
+      preparedCount: planned.complete.count,
+      maxFeeStroops: maxFeeStroops.toString(),
+      ...(reservedFromRecovery ? { reservedFromRecovery: true } : {}),
       feeState: 'reserved',
       status: 'prepared',
       createdAt: args.now,
@@ -1363,16 +1754,19 @@ export const prepareBackupRemoval = internalMutation({
     return {
       opId,
       account,
-      approverRuleId: checked.approverRule.id,
+      approverRuleId: planned.approverRule.id,
       targetRuleId: args.targetRuleId,
       ...(targetValidUntil !== undefined ? { targetValidUntil } : {}),
       preparedEntryB64,
       signatureExpirationLedger,
       maxTime,
+      orderedTargetRuleIds: planned.orderedTargetRuleIds,
+      promptsTodayCount,
+      deferredCount,
       // Full-rule disclosure for the UI.
       activeOtherRules: [
-        ...checked.classification.healthy
-          .filter((h) => h.rule.id !== checked.approverRule.id)
+        ...planned.classification.healthy
+          .filter((h) => h.rule.id !== planned.approverRule.id)
           .map((h) => ({
             id: h.rule.id,
             name: h.rule.name,
@@ -1380,7 +1774,7 @@ export const prepareBackupRemoval = internalMutation({
             known: true,
             credentialId: h.credentialId,
           })),
-        ...checked.classification.unknownActive.map((r) => ({
+        ...planned.classification.unknownActive.map((r) => ({
           id: r.id,
           name: r.name,
           type: r.type,
@@ -1393,18 +1787,20 @@ export const prepareBackupRemoval = internalMutation({
 })
 
 /**
- * Atomic submit claim only after a fresh complete account reading and checked
+ * Atomic submit claim only after a fresh complete account reading, checked
  * signed-entry verification (including exact server-chosen
- * `signatureExpirationLedger`).
+ * `signatureExpirationLedger`), sponsor/balance checks, and per-rule reserve
+ * or raised-reserve reservation.
  *
- * Atomically:
- * 1. Marks op `submitted` with `txHash`;
- * 2. Quarantines target Quilltip signer(s);
- * 3. Ends non-survivor waiting/unsigned `savedTips` as `'stopped'`;
- * 4. Advances `convertedGeneration`, deletes non-survivor sessions & refresh
- *    tokens, and updates the survivor's own session binding to the new
- *    generation;
- * 5. Sets `passkeyAccountGuards.intakeState = 'closed_recovery'`.
+ * Atomically in one write:
+ * 1. Fixes the recovery target list & reserves per-rule caps (first claim), or
+ *    transfers/raises the single rule's reserve (continuation claim);
+ * 2. Marks op `submitted` with `signedEntryB64`, `txHash`, `txHashes`, `sendCount`;
+ * 3. Quarantines target Quilltip signer(s);
+ * 4. Ends non-survivor waiting/unsigned `savedTips` and unsigned `practiceGrants`;
+ * 5. Advances `convertedGeneration` preserving only the submitting session;
+ * 6. Sets `passkeyAccountGuards.intakeState = 'closed_recovery'`;
+ * 7. Schedules `followUpBackupOp` so reconciliation never relies on the caller.
  */
 export const claimBackupRemovalSubmit = internalMutation({
   args: {
@@ -1416,6 +1812,10 @@ export const claimBackupRemovalSubmit = internalMutation({
     verifierContractId: v.string(),
     expectedWasmHash: v.string(),
     reading: rulesReadingValidator,
+    /** Full max fee of the signed transaction (base fee + buffered resource fee). */
+    submittedMaxFeeStroops: v.optional(v.string()),
+    /** Live sponsor native XLM balance in stroops read right before claim. */
+    sponsorBalanceStroops: v.optional(v.string()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -1425,7 +1825,9 @@ export const claimBackupRemovalSubmit = internalMutation({
       (op.kind !== 'backup_remove' && op.kind !== 'backup_expire') ||
       op.userId !== args.userId ||
       op.status !== 'prepared' ||
-      !op.open
+      !op.open ||
+      !op.reason ||
+      op.targetRuleId === undefined
     ) {
       backupError('BACKUP_BAD_STATE', 'Prepared removal operation not found.')
     }
@@ -1447,33 +1849,109 @@ export const claimBackupRemovalSubmit = internalMutation({
       backupError('SIGN_IN_AGAIN', 'Originating session does not match.')
     }
 
-    const known = await knownActiveSigners(ctx, parent)
-    const approverSigner = known.find(
-      (s) => s.credentialId === op.approverCredentialId
-    )
-    const approverKeyHex = approverSigner
-      ? signerKeyHexFor(
-          approverSigner.publicKeyRaw,
-          approverSigner.credentialId
+    const existingGuard = await ctx.db
+      .query('passkeyAccountGuards')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .unique()
+    const isContinuation =
+      existingGuard?.intakeState === 'closed_recovery' &&
+      existingGuard.landedRemovalsInRecovery > 0
+
+    if (isContinuation) {
+      if (
+        existingGuard.recoveryApproverCredentialId !== undefined &&
+        op.approverCredentialId !== existingGuard.recoveryApproverCredentialId
+      ) {
+        backupError(
+          'SIGN_IN_AGAIN',
+          'Finish recovery using the same passkey that started it.'
         )
+      }
+      if (!sameRemovalReason(existingGuard.recoveryReason, op.reason)) {
+        backupError(
+          'BACKUP_RECOVERY_REASON_MISMATCH',
+          'Recovery reason changed since recovery started.'
+        )
+      }
+    }
+
+    const reservedEntry = isContinuation
+      ? existingGuard.recoveryRuleReserves?.find(
+          (e) => e.ruleId === op.targetRuleId
+        )
+      : undefined
+    assertSponsorAllowedForSend({
+      allowWhileDisabled: Boolean(isContinuation && reservedEntry),
+    })
+
+    // Ensure at most one open raised-reserve op exists for this account.
+    const parentOps = await ctx.db
+      .query('passkeyBackupOps')
+      .withIndex('by_parent_open', (q) =>
+        q.eq('parentId', parent._id).eq('open', true)
+      )
+      .collect()
+    if (
+      parentOps.some(
+        (other) => other._id !== op._id && other.isRaisedReserve === true
+      )
+    ) {
+      backupError(
+        'BACKUP_OP_IN_PROGRESS',
+        'Another raised-reserve removal is already open on this account.'
+      )
+    }
+
+    const accountKeys = await allAccountKeys(ctx, parent, existingGuard)
+    const approverKey = accountKeys.find(
+      (k) => k.active && k.credentialId === op.approverCredentialId
+    )
+    const approverKeyHex = approverKey
+      ? signerKeyHexFor(approverKey.publicKeyRaw, approverKey.credentialId)
       : null
-    if (!approverKeyHex) {
+    if (!approverKey || !approverKeyHex) {
       backupError('APPROVER_RULE_UNHEALTHY', 'Approver key unavailable.')
     }
 
-    // Fresh complete account re-read before mutating anything (catches stale
-    // tabs and tampered approver rules).
-    const checked = assertRemovalSafeOnReading({
-      reading: args.reading as RulesReading,
-      expectedWasmHash: args.expectedWasmHash,
+    const wasmHash = effectiveWasmHash(parent, args.expectedWasmHash)
+    const readingObj = args.reading as RulesReading
+    let fixedRecoveryTargets: readonly number[] | undefined
+    if (isContinuation && existingGuard.recoveryTargetRuleIds !== undefined) {
+      const activeIds =
+        readingObj.state === 'complete'
+          ? new Set(
+              readingObj.rules
+                .filter(
+                  (r) =>
+                    r.validUntil === null || r.validUntil >= readingObj.ledger
+                )
+                .map((r) => r.id)
+            )
+          : null
+      const fixedStillActive =
+        activeIds === null ||
+        existingGuard.recoveryTargetRuleIds.some((id) => activeIds.has(id))
+      if (fixedStillActive) {
+        fixedRecoveryTargets = existingGuard.recoveryTargetRuleIds
+      } else {
+        assertSponsorAllowedForSend({ allowWhileDisabled: false })
+      }
+    }
+
+    // Fresh complete account re-read & strict ordering check before mutating DB.
+    const planned = planBackupRemoval({
+      reason: op.reason,
+      opKind: op.kind,
+      reading: readingObj,
+      expectedWasmHash: wasmHash,
       verifierContractId: args.verifierContractId,
-      knownSigners: known,
+      accountKeys,
       approverCredentialId: op.approverCredentialId,
       approverRuleId: op.approverRuleId,
-      targetRuleId: op.targetRuleId!,
-      kind: op.kind,
+      targetRuleId: op.targetRuleId,
+      ...(fixedRecoveryTargets !== undefined ? { fixedRecoveryTargets } : {}),
     })
-    if (checked.approverRule.id !== op.approverRuleId) {
+    if (planned.approverRule.id !== op.approverRuleId) {
       backupError(
         'APPROVER_RULE_UNHEALTHY',
         'Approver rule changed since preparation.'
@@ -1481,9 +1959,21 @@ export const claimBackupRemovalSubmit = internalMutation({
     }
 
     // Second guard at claim: refuse if op tries to quarantine the approver's
-    // own credential.
-    if (op.targetCredentialId === op.approverCredentialId) {
-      backupError('LAST_SIGNER_GUARD', 'Cannot quarantine the signing passkey.')
+    // own public key.
+    if (op.targetCredentialId) {
+      const targetKey = accountKeys.find(
+        (k) => k.credentialId === op.targetCredentialId
+      )
+      if (
+        op.targetCredentialId === op.approverCredentialId ||
+        (targetKey &&
+          samePublicKey65(targetKey.publicKeyRaw, approverKey.publicKeyRaw))
+      ) {
+        backupError(
+          'LAST_SIGNER_GUARD',
+          'Cannot quarantine the signing passkey.'
+        )
+      }
     }
 
     // Cryptographic & exact server-chosen signatureExpirationLedger check.
@@ -1498,40 +1988,178 @@ export const claimBackupRemovalSubmit = internalMutation({
       approverSignerKeyHex: approverKeyHex,
     })
 
+    const today = utcDay(args.now)
+    let submittedFee: bigint | null = null
+    if (args.submittedMaxFeeStroops !== undefined) {
+      submittedFee = parsePositiveStroops(args.submittedMaxFeeStroops)
+      if (submittedFee === null) {
+        backupError('BACKUP_INVALID_FEE', 'Fee estimate must be positive.')
+      }
+    }
+
+    // Per-rule recovery reserve & raised-reserve calculation before mutating DB.
+    let finalOpDay = today
+    let finalMaxFeeStroops: bigint
+    let finalReservedFromRecovery = false
+    let finalIsRaisedReserve = false
+    let finalRaisedFromReserveDay: string | undefined
+    let nextRecoveryTargetRuleIds: number[]
+    let nextRecoveryReservedDay: string
+    let nextRecoveryRuleReserves: Array<{
+      ruleId: number
+      reserveStroops: string
+    }>
+    let nextRecoveryDeferredRuleIds: number[]
+
+    if (!isContinuation) {
+      if (
+        submittedFee !== null &&
+        submittedFee > BACKUP_RECOVERY_MAX_FEE_STROOPS
+      ) {
+        backupError('BACKUP_FEE_OVER_CAP', BACKUP_RECOVERY_FEE_OVER_CAP_MESSAGE)
+      }
+      const availableRecovery = await availableBackupPoolStroops(
+        ctx,
+        'recovery',
+        today,
+        { excludeOpId: op._id }
+      )
+      const reserves = planRecoveryReserves({
+        orderedTargetRuleIds: planned.orderedTargetRuleIds,
+        rules: planned.complete.rules,
+        availablePoolStroops: availableRecovery,
+      })
+      assertSponsorBalanceFloor(
+        args.sponsorBalanceStroops,
+        BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
+        reserves.totalReservedStroops
+      )
+      finalOpDay = today
+      finalMaxFeeStroops = reserves.firstRuleReserveStroops
+      nextRecoveryTargetRuleIds = planned.orderedTargetRuleIds
+      nextRecoveryReservedDay = today
+      nextRecoveryRuleReserves = reserves.reservedRuleIds
+        .slice(1)
+        .map((ruleId) => ({
+          ruleId,
+          reserveStroops: reserves.reservedByRule[ruleId]!,
+        }))
+      nextRecoveryDeferredRuleIds = reserves.deferredRuleIds
+    } else if (reservedEntry) {
+      const existingReserve = BigInt(reservedEntry.reserveStroops)
+      const neededFee = submittedFee ?? existingReserve
+      const reservedDay = existingGuard.recoveryReservedDay ?? today
+      const sameDay = reservedDay === today
+      const availableToday = await availableBackupPoolStroops(
+        ctx,
+        'recovery',
+        today,
+        {
+          excludeOpId: op._id,
+          extraReleasedStroops: sameDay ? existingReserve : BigInt(0),
+        }
+      )
+      const decision = planRaisedRecoveryReserve({
+        existingReserveStroops: existingReserve,
+        neededFeeStroops: neededFee,
+        sponsorEnabled: sponsorEnabled(),
+        availableTodayPoolStroops: availableToday,
+      })
+      if (decision.kind === 'keep') {
+        finalOpDay = reservedDay
+        finalMaxFeeStroops = decision.reserveStroops
+        finalReservedFromRecovery = true
+      } else {
+        finalOpDay = today
+        finalMaxFeeStroops = decision.newReserveStroops
+        finalReservedFromRecovery = false
+        finalIsRaisedReserve = true
+        finalRaisedFromReserveDay = reservedDay
+      }
+      assertSponsorBalanceFloor(
+        args.sponsorBalanceStroops,
+        BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
+        finalMaxFeeStroops
+      )
+      nextRecoveryTargetRuleIds =
+        existingGuard.recoveryTargetRuleIds ?? planned.orderedTargetRuleIds
+      nextRecoveryReservedDay = reservedDay
+      nextRecoveryRuleReserves = (
+        existingGuard.recoveryRuleReserves ?? []
+      ).filter((e) => e.ruleId !== op.targetRuleId)
+      nextRecoveryDeferredRuleIds = (
+        existingGuard.recoveryDeferredRuleIds ?? []
+      ).filter((id) => id !== op.targetRuleId)
+    } else {
+      // Deferred rule or later-appeared rule: requires switch on and today's pool.
+      assertSponsorAllowedForSend({ allowWhileDisabled: false })
+      const neededFee = submittedFee ?? BigInt(op.maxFeeStroops)
+      if (neededFee > BACKUP_RECOVERY_MAX_FEE_STROOPS) {
+        backupError('BACKUP_FEE_OVER_CAP', BACKUP_RECOVERY_FEE_OVER_CAP_MESSAGE)
+      }
+      await checkBackupPoolBudget(ctx, 'recovery', today, neededFee, {
+        excludeOpId: op._id,
+      })
+      assertSponsorBalanceFloor(
+        args.sponsorBalanceStroops,
+        BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
+        neededFee
+      )
+      finalOpDay = today
+      finalMaxFeeStroops = neededFee
+      const prevTargets = existingGuard.recoveryTargetRuleIds ?? []
+      nextRecoveryTargetRuleIds = prevTargets.includes(op.targetRuleId)
+        ? prevTargets
+        : [...prevTargets, op.targetRuleId]
+      nextRecoveryReservedDay = existingGuard.recoveryReservedDay ?? today
+      nextRecoveryRuleReserves = existingGuard.recoveryRuleReserves ?? []
+      nextRecoveryDeferredRuleIds = (
+        existingGuard.recoveryDeferredRuleIds ?? []
+      ).filter((id) => id !== op.targetRuleId)
+    }
+
     // Ensure converted schema rows exist before quarantining.
     await ensureConvertedWithBirthSigner(ctx, parent, args.now)
 
-    // 1. Mark op submitted.
+    // 1. Mark op submitted and store signedEntryB64 + txHashes + sendCount.
     await ctx.db.patch(op._id, {
       status: 'submitted',
+      day: finalOpDay,
+      maxFeeStroops: finalMaxFeeStroops.toString(),
+      reservedFromRecovery: finalReservedFromRecovery ? true : undefined,
+      isRaisedReserve: finalIsRaisedReserve ? true : undefined,
+      raisedFromReserveDay: finalRaisedFromReserveDay,
+      signedEntryB64: args.signedEntryB64,
       txHash: args.txHash,
+      txHashes: [args.txHash],
+      sendCount: 1,
       feeState: 'open',
       updatedAt: args.now,
     })
 
-    // 2. Quarantine target Quilltip signer if the removed rule is a known signer
-    //    AND no other active healthy rule still holds that same credential.
-    if (op.targetCredentialId) {
-      const stillHeldElsewhere = checked.classification.healthy.some(
-        (h) =>
-          h.rule.id !== op.targetRuleId &&
-          h.credentialId === op.targetCredentialId
-      )
-      if (!stillHeldElsewhere) {
-        const targetRuleRow = await ctx.db
-          .query('passkeySignerRules')
-          .withIndex('by_credential', (q) =>
-            q.eq('credentialId', op.targetCredentialId!)
-          )
-          .unique()
-        if (targetRuleRow && targetRuleRow.parentId === parent._id) {
-          await ctx.db.patch(targetRuleRow._id, {
-            lifecycle: 'quarantined',
-            quarantinedAt: args.now,
-            quarantinedByOpId: op._id,
-            updatedAt: args.now,
-          })
-        }
+    // 2. Quarantine target Quilltip signer if the recovery names a known key
+    //    (never the approver's public key).
+    const quarantineCred = planned.quarantineCredentialId
+    if (quarantineCred && quarantineCred !== op.approverCredentialId) {
+      const targetRuleRow = await ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_credential', (q) => q.eq('credentialId', quarantineCred))
+        .unique()
+      if (
+        targetRuleRow &&
+        targetRuleRow.parentId === parent._id &&
+        !samePublicKey65(
+          targetRuleRow.publicKeyRaw,
+          approverKey.publicKeyRaw
+        ) &&
+        targetRuleRow.lifecycle !== 'retired'
+      ) {
+        await ctx.db.patch(targetRuleRow._id, {
+          lifecycle: 'quarantined',
+          quarantinedAt: targetRuleRow.quarantinedAt ?? args.now,
+          quarantinedByOpId: targetRuleRow.quarantinedByOpId ?? op._id,
+          updatedAt: args.now,
+        })
       }
     }
 
@@ -1553,8 +2181,6 @@ export const claimBackupRemovalSubmit = internalMutation({
     // 3b. Close any unsigned pending practice grants via `failGrant` so day
     //     budget, day fees, and waiting savedTip links are refunded cleanly
     //     and recovery does not wait for the 10-minute unsigned timeout.
-    //     Already-signed grants (with `txHash`) stay tracked until they land
-    //     or expire.
     const pendingGrants = await ctx.db
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
@@ -1577,19 +2203,23 @@ export const claimBackupRemovalSubmit = internalMutation({
       [args.sessionId]
     )
 
-    // 5. Close intake (`closed_recovery`).
-    const existingGuard = await ctx.db
-      .query('passkeyAccountGuards')
-      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
-      .unique()
+    // 5. Close intake (`closed_recovery`) and store fixed target list & reserves.
     if (existingGuard) {
       await ctx.db.patch(existingGuard._id, {
         intakeState: 'closed_recovery',
         closedAt: existingGuard.closedAt ?? args.now,
         closedByRecoveryId: op.recoveryId,
-        lastSnapshotLedger: checked.complete.ledger,
-        lastSnapshotNextId: checked.complete.next,
-        lastSnapshotCount: checked.complete.count,
+        recoveryTargetRuleIds: nextRecoveryTargetRuleIds,
+        recoveryReason: existingGuard.recoveryReason ?? op.reason,
+        recoveryApproverCredentialId:
+          existingGuard.recoveryApproverCredentialId ?? op.approverCredentialId,
+        recoveryReservedDay: nextRecoveryReservedDay,
+        recoveryRuleReserves: nextRecoveryRuleReserves,
+        recoveryDeferredRuleIds: nextRecoveryDeferredRuleIds,
+        recoveryStartedAt: existingGuard.recoveryStartedAt ?? args.now,
+        lastSnapshotLedger: planned.complete.ledger,
+        lastSnapshotNextId: planned.complete.next,
+        lastSnapshotCount: planned.complete.count,
         updatedAt: args.now,
       })
     } else {
@@ -1601,14 +2231,33 @@ export const claimBackupRemovalSubmit = internalMutation({
         closedAt: args.now,
         closedByRecoveryId: op.recoveryId,
         landedRemovalsInRecovery: 0,
-        lastSnapshotLedger: checked.complete.ledger,
-        lastSnapshotNextId: checked.complete.next,
-        lastSnapshotCount: checked.complete.count,
+        recoveryTargetRuleIds: nextRecoveryTargetRuleIds,
+        recoveryReason: op.reason,
+        recoveryApproverCredentialId: op.approverCredentialId,
+        recoveryReservedDay: nextRecoveryReservedDay,
+        recoveryRuleReserves: nextRecoveryRuleReserves,
+        recoveryDeferredRuleIds: nextRecoveryDeferredRuleIds,
+        recoveryStartedAt: args.now,
+        lastSnapshotLedger: planned.complete.ledger,
+        lastSnapshotNextId: planned.complete.next,
+        lastSnapshotCount: planned.complete.count,
         updatedAt: args.now,
       })
     }
 
-    return { txHash: args.txHash, nextGeneration }
+    // 6. Schedule self-reconciliation in the same atomic write.
+    await ctx.scheduler.runAfter(
+      BACKUP_FOLLOW_UP_DELAY_MS,
+      internal.passkeyBackup.followUpBackupOp,
+      { opId: op._id }
+    )
+
+    return {
+      txHash: args.txHash,
+      nextGeneration,
+      maxFeeStroops: finalMaxFeeStroops.toString(),
+      raisedReserve: finalIsRaisedReserve,
+    }
   },
 })
 
@@ -1618,6 +2267,12 @@ export const claimBackupRemovalSubmit = internalMutation({
  * the action may rebuild the outer envelope with a fresh sponsor sequence
  * number carrying the same signed entry, record the new `txHash` here before
  * signing, and resend while `readingLedger < signatureExpirationLedger`.
+ *
+ * - Always enforces `SPONSOR_SEND_STOP`.
+ * - Adds are never resent while `SPONSOR_ENABLED` is off; claimed removals
+ *   may finish resending while `SPONSOR_ENABLED` is off.
+ * - Preserves every submitted hash in `txHashes` and increments the operator
+ *   alert count at >= 3 sendings.
  */
 export const replaceBackupOpTxHash = internalMutation({
   args: {
@@ -1635,6 +2290,9 @@ export const replaceBackupOpTxHash = internalMutation({
         'Backup operation is not awaiting resend.'
       )
     }
+    assertSponsorAllowedForSend({
+      allowWhileDisabled: op.kind !== 'backup_add',
+    })
     if (op.txHash !== args.expectedPreviousTxHash) {
       backupError(
         'BACKUP_BAD_STATE',
@@ -1650,18 +2308,38 @@ export const replaceBackupOpTxHash = internalMutation({
     if (!args.newTxHash || args.newTxHash === op.txHash) {
       backupError('BACKUP_BAD_STATE', 'Replacement transaction hash invalid.')
     }
+    const existingHashes =
+      op.txHashes && op.txHashes.length > 0
+        ? op.txHashes
+        : op.txHash
+          ? [op.txHash]
+          : []
+    const nextHashes = existingHashes.includes(args.newTxHash)
+      ? existingHashes
+      : [...existingHashes, args.newTxHash]
+    const nextSendCount = (op.sendCount ?? existingHashes.length) + 1
     await ctx.db.patch(op._id, {
       txHash: args.newTxHash,
+      txHashes: nextHashes,
+      sendCount: nextSendCount,
       updatedAt: args.now,
     })
-    return { opId: op._id, txHash: args.newTxHash }
+    if (nextSendCount >= 3) {
+      await incrementBackupOpAlert(ctx, 'retry_over_3', args.now)
+    }
+    return {
+      opId: op._id,
+      txHash: args.newTxHash,
+      sendCount: nextSendCount,
+    }
   },
 })
 
 /**
  * Reconciles a submitted `backup_remove` or `backup_expire`, or completes the
  * post-drain Tab voucher cut once `latestLedger > targetValidUntil` and zero
- * open/reserved practice gifts remain.
+ * open/reserved practice gifts remain. Never requires `SPONSOR_ENABLED` or
+ * `SPONSOR_SEND_STOP` to be off.
  */
 export const reconcileBackupRemoval = internalMutation({
   args: {
@@ -1670,7 +2348,7 @@ export const reconcileBackupRemoval = internalMutation({
     expectedWasmHash: v.string(),
     reading: rulesReadingValidator,
     /**
-     * When all non-survivor rules are gone/ended and zero open/reserved
+     * When every rule in the recovery list is gone/ended and zero open/reserved
      * practice grants exist, caller passes `Tab.account(reader).next_key_id`
      * read at a ledger strictly greater than `reading.ledger`.
      */
@@ -1681,6 +2359,12 @@ export const reconcileBackupRemoval = internalMutation({
       })
     ),
     actualFeeStroops: v.optional(v.string()),
+    /**
+     * Transaction hashes proven absent from every ledger past
+     * `signatureExpirationLedger`. Fee is booked as `absent` (0) only when
+     * every hash in `op.txHashes` appears here.
+     */
+    provenAbsentTxHashes: v.optional(v.array(v.string())),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -1703,9 +2387,7 @@ export const reconcileBackupRemoval = internalMutation({
 
     // Only reconcile an active `submitted` op, or a `landed` op whose own
     // recovery is still waiting to finish its cut/reopen (with no newer open
-    // op taking over). Re-reading an older `not_landed` or already-completed
-    // op must be a strict no-op so it can never reopen a newer recovery or
-    // raise `minKeyId` again.
+    // op taking over).
     let canReconcile = op.status === 'submitted'
     if (
       !canReconcile &&
@@ -1726,6 +2408,7 @@ export const reconcileBackupRemoval = internalMutation({
       return { state: 'noop' as const }
     }
 
+    const wasmHash = effectiveWasmHash(parent, args.expectedWasmHash)
     const targetRule = reading.rules.find((r) => r.id === op.targetRuleId)
     const landedNow =
       op.status === 'landed' ||
@@ -1752,28 +2435,43 @@ export const reconcileBackupRemoval = internalMutation({
           untilLedger: op.signatureExpirationLedger,
         }
       }
-      if (observedFee !== null) {
-        await addBackupPoolSpend(ctx, 'recovery', op.day, observedFee)
+      const allHashes =
+        op.txHashes && op.txHashes.length > 0
+          ? op.txHashes
+          : op.txHash
+            ? [op.txHash]
+            : []
+      const absentSet = new Set(args.provenAbsentTxHashes ?? [])
+      const allProvenAbsent =
+        observedFee === null &&
+        allHashes.length > 0 &&
+        allHashes.every((h) => absentSet.has(h))
+      if (allProvenAbsent) {
         await ctx.db.patch(op._id, {
           status: 'not_landed',
           open: undefined,
-          actualFeeStroops: observedFee.toString(),
-          feeState: 'paid',
+          signedEntryB64: undefined,
+          isRaisedReserve: undefined,
+          feeState: 'absent',
           updatedAt: args.now,
         })
       } else {
+        const charged = observedFee ?? BigInt(op.maxFeeStroops)
+        await addBackupPoolSpend(ctx, 'recovery', op.day, charged)
         await ctx.db.patch(op._id, {
           status: 'not_landed',
           open: undefined,
-          feeState: 'absent',
+          signedEntryB64: undefined,
+          isRaisedReserve: undefined,
+          actualFeeStroops: charged.toString(),
+          feeState: 'paid',
           updatedAt: args.now,
         })
       }
       if (guard.landedRemovalsInRecovery === 0) {
         // Zero landed removals in this recovery -> lift quarantine created by
-        // this op, then re-classify the reading to check whether drift was
-        // already present or arrived during the removal. Never reopen an
-        // account with uncut drift without taking the Tab cut first.
+        // this op, release all pre-reserved recovery caps, and re-classify
+        // against the account's own code hash to check for uncut drift.
         const quarantined = (
           await ctx.db
             .query('passkeySignerRules')
@@ -1790,7 +2488,7 @@ export const reconcileBackupRemoval = internalMutation({
         }
         const knownAfter = await knownActiveSigners(ctx, parent)
         const reclassified = classifyRules(reading, {
-          expectedWasmHash: args.expectedWasmHash,
+          expectedWasmHash: wasmHash,
           verifierContractId: args.verifierContractId,
           knownSigners: knownAfter,
         })
@@ -1818,6 +2516,13 @@ export const reconcileBackupRemoval = internalMutation({
           intakeState: drift ? 'closed_drift' : 'open',
           closedAt: drift ? (guard.closedAt ?? args.now) : undefined,
           closedByRecoveryId: undefined,
+          recoveryTargetRuleIds: undefined,
+          recoveryReason: undefined,
+          recoveryApproverCredentialId: undefined,
+          recoveryReservedDay: undefined,
+          recoveryRuleReserves: undefined,
+          recoveryDeferredRuleIds: undefined,
+          recoveryStartedAt: undefined,
           lastSnapshotLedger: reading.ledger,
           lastSnapshotNextId: reading.next,
           lastSnapshotCount: reading.count,
@@ -1827,7 +2532,33 @@ export const reconcileBackupRemoval = internalMutation({
           ? { state: 'not_landed_drift' as const }
           : { state: 'not_landed_reopened' as const }
       }
-      // An earlier removal already landed -> stay closed_recovery.
+      // An earlier removal already landed -> stay closed_recovery. If this
+      // rule's pre-reserved cap went completely unspent (`allProvenAbsent`),
+      // restore it to `guard.recoveryRuleReserves`; otherwise move the rule to
+      // `guard.recoveryDeferredRuleIds` so the same cap is never spent twice.
+      if (op.targetRuleId !== undefined) {
+        const prevReserves = guard.recoveryRuleReserves ?? []
+        const prevDeferred = guard.recoveryDeferredRuleIds ?? []
+        if (allProvenAbsent && op.reservedFromRecovery === true) {
+          const nextReserves = prevReserves.some(
+            (e) => e.ruleId === op.targetRuleId
+          )
+            ? prevReserves
+            : [
+                ...prevReserves,
+                { ruleId: op.targetRuleId, reserveStroops: op.maxFeeStroops },
+              ]
+          await ctx.db.patch(guard._id, {
+            recoveryRuleReserves: nextReserves,
+            updatedAt: args.now,
+          })
+        } else if (!prevDeferred.includes(op.targetRuleId)) {
+          await ctx.db.patch(guard._id, {
+            recoveryDeferredRuleIds: [...prevDeferred, op.targetRuleId],
+            updatedAt: args.now,
+          })
+        }
+      }
       return { state: 'not_landed_kept_closed' as const }
     }
 
@@ -1842,38 +2573,60 @@ export const reconcileBackupRemoval = internalMutation({
       await ctx.db.patch(op._id, {
         status: 'landed',
         open: undefined,
+        signedEntryB64: undefined,
+        isRaisedReserve: undefined,
+        landedLedger: reading.ledger,
         actualFeeStroops: fee.toString(),
         feeState: 'paid',
         updatedAt: args.now,
       })
+
+      // On-chain `__check_auth` just proved the signing passkey works: promote
+      // an `added_unproven` survivor to `proven_usable` atomically.
+      const approverRuleRow = await ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_credential', (q) =>
+          q.eq('credentialId', op.approverCredentialId)
+        )
+        .unique()
+      if (
+        approverRuleRow &&
+        approverRuleRow.parentId === parent._id &&
+        approverRuleRow.lifecycle === 'added_unproven'
+      ) {
+        await ctx.db.patch(approverRuleRow._id, {
+          lifecycle: 'proven_usable',
+          provenAt: args.now,
+          updatedAt: args.now,
+        })
+      }
+
       if (
         op.targetCredentialId &&
         op.targetCredentialId !== op.approverCredentialId
       ) {
-        // Confirm targetCredentialId is not still active on another healthy
-        // rule on the account before retiring it.
+        // Retire targetCredentialId only when zero active rules on chain still
+        // hold its 65-byte P-256 public key (regardless of credential ID).
         const targetRuleRow = await ctx.db
           .query('passkeySignerRules')
           .withIndex('by_credential', (q) =>
             q.eq('credentialId', op.targetCredentialId!)
           )
           .unique()
-        const targetKeyHex = targetRuleRow
-          ? signerKeyHexFor(targetRuleRow.publicKeyRaw, op.targetCredentialId)
-          : null
-        const stillOnHealthyRule =
-          targetKeyHex !== null &&
+        const targetPub65 =
+          targetRuleRow?.publicKeyRaw.toLowerCase().slice(0, 130) ?? ''
+        const stillActiveOnChain =
+          targetPub65.length === 130 &&
           reading.rules.some(
             (r) =>
-              r.type === 'Default' &&
-              r.validUntil === null &&
-              r.policies.length === 0 &&
-              r.signers.length === 1 &&
-              r.signers[0]?.kind === 'External' &&
-              r.signers[0].verifier === args.verifierContractId &&
-              r.signers[0].keyHex.toLowerCase() === targetKeyHex.toLowerCase()
+              (r.validUntil === null || r.validUntil >= reading.ledger) &&
+              r.signers.some(
+                (s) =>
+                  s.kind === 'External' &&
+                  s.keyHex.slice(0, 130).toLowerCase() === targetPub65
+              )
           )
-        if (!stillOnHealthyRule) {
+        if (!stillActiveOnChain) {
           const signerRow = await ctx.db
             .query('passkeySigners')
             .withIndex('by_credential', (q) =>
@@ -1916,33 +2669,53 @@ export const reconcileBackupRemoval = internalMutation({
       }
     }
 
-    // Re-classify all rules on the account to verify only the survivor stays.
+    // Re-classify all rules on the account against its own code hash.
     const known = await knownActiveSigners(ctx, parent)
     const classification = classifyRules(reading, {
-      expectedWasmHash: args.expectedWasmHash,
+      expectedWasmHash: wasmHash,
       verifierContractId: args.verifierContractId,
       knownSigners: known,
     })
     await syncHealthyRuleIds(ctx, parent._id, classification.healthy, args.now)
-    const survivorOnly = onlySurvivorRemains(
-      reading,
-      classification,
-      op.approverCredentialId
-    )
-    if (!survivorOnly) {
+
+    const targetRuleIds =
+      guard.recoveryTargetRuleIds ??
+      (op.targetRuleId !== undefined ? [op.targetRuleId] : [])
+    const cleared = recoveryTargetsCleared(reading, classification, {
+      targetRuleIds,
+      approverCredentialId: op.approverCredentialId,
+    })
+    if (!cleared) {
+      const activeIds = new Set(
+        reading.rules
+          .filter(
+            (r) => r.validUntil === null || r.validUntil >= reading.ledger
+          )
+          .map((r) => r.id)
+      )
+      const remainingTargetRuleIds = targetRuleIds.filter((id) =>
+        activeIds.has(id)
+      )
+      const remainingSet = new Set([
+        ...remainingTargetRuleIds,
+        ...classification.unknownActive.map((r) => r.id),
+      ])
       return {
         state: 'more_rules_remain' as const,
-        remainingActiveCount:
-          classification.unknownActive.length +
-          classification.healthy.filter(
-            (h) => h.credentialId !== op.approverCredentialId
-          ).length,
+        remainingActiveCount: remainingSet.size,
+        remainingTargetRuleIds,
       }
     }
 
-    // Wait until zero open or reserved-not-yet-signed practice grants exist
-    // before taking the Tab next_key_id snapshot.
-    if (await hasOpenOrReservedPracticeGrant(ctx, op.userId)) {
+    // Wait until zero open practice grants exist (a sent grant with a known
+    // ledger strictly earlier than `tabReadLedger` does not wait for indexing).
+    if (
+      await hasOpenOrReservedPracticeGrant(
+        ctx,
+        op.userId,
+        args.tabNextKeyId?.readAtLedger ?? reading.ledger
+      )
+    ) {
       return { state: 'waiting_practice_grants' as const }
     }
 
@@ -1959,6 +2732,45 @@ export const reconcileBackupRemoval = internalMutation({
       }
     }
 
+    // Retire any quarantined signers whose 65-byte public key now has zero
+    // active rules left on chain (covers multi-rule keys & expired rules).
+    const quarantinedRules = (
+      await ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+        .collect()
+    ).filter((r) => r.lifecycle === 'quarantined')
+    for (const qr of quarantinedRules) {
+      const qPub = qr.publicKeyRaw.toLowerCase().slice(0, 130)
+      const stillOnChain =
+        qPub.length === 130 &&
+        reading.rules.some(
+          (r) =>
+            (r.validUntil === null || r.validUntil >= reading.ledger) &&
+            r.signers.some(
+              (s) =>
+                s.kind === 'External' &&
+                s.keyHex.slice(0, 130).toLowerCase() === qPub
+            )
+        )
+      if (!stillOnChain) {
+        const sr = await ctx.db
+          .query('passkeySigners')
+          .withIndex('by_credential', (q) =>
+            q.eq('credentialId', qr.credentialId)
+          )
+          .unique()
+        if (sr && sr.parentId === parent._id) {
+          await ctx.db.patch(sr._id, { state: 'retired' })
+        }
+        await ctx.db.patch(qr._id, {
+          lifecycle: 'retired',
+          retiredAt: args.now,
+          updatedAt: args.now,
+        })
+      }
+    }
+
     const endedRuleIds = classification.ended.map((r) => r.id)
     const nextMinKeyId = Math.max(
       guard.minKeyId ?? 0,
@@ -1969,6 +2781,13 @@ export const reconcileBackupRemoval = internalMutation({
       closedAt: undefined,
       closedByRecoveryId: undefined,
       landedRemovalsInRecovery: 0,
+      recoveryTargetRuleIds: undefined,
+      recoveryReason: undefined,
+      recoveryApproverCredentialId: undefined,
+      recoveryReservedDay: undefined,
+      recoveryRuleReserves: undefined,
+      recoveryDeferredRuleIds: undefined,
+      recoveryStartedAt: undefined,
       minKeyId: nextMinKeyId,
       cutAt: args.now,
       cutByCredentialId: op.approverCredentialId,
@@ -1978,18 +2797,20 @@ export const reconcileBackupRemoval = internalMutation({
       lastSnapshotCount: reading.count,
       updatedAt: args.now,
     })
-    // Back to 1 surviving passkey -> clear `hasLivingBackup` so the daily
-    // batch stops checking it; page-open renewal covers only the 3 surviving
-    // entries.
-    const rentRow = await ctx.db
-      .query('passkeyBackupRent')
-      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
-      .unique()
-    if (rentRow) {
-      await ctx.db.patch(rentRow._id, {
-        hasLivingBackup: false,
-        updatedAt: args.now,
-      })
+    // Count distinct 65-byte public keys (not rules) to decide whether a
+    // living backup still exists (e.g. a stray-rule removal keeps both keys,
+    // while a single survivor in two rules has only one key left).
+    if (distinctHealthyPublicKeys(classification).size <= 1) {
+      const rentRow = await ctx.db
+        .query('passkeyBackupRent')
+        .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+        .unique()
+      if (rentRow) {
+        await ctx.db.patch(rentRow._id, {
+          hasLivingBackup: false,
+          updatedAt: args.now,
+        })
+      }
     }
     return {
       state: 'completed_and_reopened' as const,
@@ -2001,6 +2822,41 @@ export const reconcileBackupRemoval = internalMutation({
 
 // ---------------------------------------------------------------------------
 // 4. Outside-removal & drift reconciliation
+
+/** One plain `Default` rule that holds only this passkey. */
+function isPlainRuleOf(
+  rule: Extract<RulesReading, { state: 'complete' }>['rules'][number],
+  verifierContractId: string,
+  keyHex: string
+): boolean {
+  const signer = rule.signers[0]
+  return (
+    rule.type === 'Default' &&
+    rule.validUntil === null &&
+    rule.policies.length === 0 &&
+    rule.signers.length === 1 &&
+    signer?.kind === 'External' &&
+    signer.verifier === verifierContractId &&
+    signer.keyHex.toLowerCase() === keyHex
+  )
+}
+
+/** The passkey of an add that was sent and is not recorded yet. */
+async function submittedAddKeyHex(
+  ctx: QueryCtx,
+  op: Doc<'passkeyBackupOps'> | null
+): Promise<string | null> {
+  if (!op || op.kind !== 'backup_add' || op.status !== 'submitted') return null
+  const candidate = op.enrollmentId
+    ? (await ctx.db.get(op.enrollmentId))?.candidate
+    : undefined
+  return candidate
+    ? (signerKeyHexFor(
+        candidate.publicKeyRaw,
+        candidate.credentialId
+      )?.toLowerCase() ?? null)
+    : null
+}
 
 export const reconcileDrift = internalMutation({
   args: {
@@ -2028,12 +2884,41 @@ export const reconcileDrift = internalMutation({
       return { state: 'incomplete' as const }
     }
     const { parent, account } = await requireDeployedParent(ctx, args.userId)
+    const existingGuard = await ctx.db
+      .query('passkeyAccountGuards')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .unique()
+    const ops = await ctx.db
+      .query('passkeyBackupOps')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .collect()
+    // A node that is behind still shows the account as it was before our last
+    // change. Such a reading proves nothing: it must not retire a passkey that
+    // was added after it, nor close tips over one that was removed.
+    const knownThrough = Math.max(
+      existingGuard?.lastSnapshotLedger ?? 0,
+      ...ops.map((o) => o.landedLedger ?? 0)
+    )
+    if (reading.ledger < knownThrough) {
+      return { state: 'stale_reading' as const, afterLedger: knownThrough }
+    }
+    const openOp = ops.find((o) => o.open) ?? null
     const known = await knownActiveSigners(ctx, parent)
+    const wasmHash = effectiveWasmHash(parent, args.expectedWasmHash)
     const classification = classifyRules(reading, {
-      expectedWasmHash: args.expectedWasmHash,
+      expectedWasmHash: wasmHash,
       verifierContractId: args.verifierContractId,
       knownSigners: known,
     })
+
+    // The rule of our own add is on the account before `reconcileBackupAdd`
+    // records it. It is expected, so it is no drift.
+    const addedKeyHex = await submittedAddKeyHex(ctx, openOp)
+    const unknownActive = classification.unknownActive.filter(
+      (r) =>
+        addedKeyHex === null ||
+        !isPlainRuleOf(r, args.verifierContractId, addedKeyHex)
+    )
 
     // Keep stored rule numbers in sync when a healthy rule moved outside
     // Quilltip (e.g., removed and re-added under a new rule id).
@@ -2051,35 +2936,34 @@ export const reconcileDrift = internalMutation({
     const hasDrift =
       !classification.wasmMatches ||
       missingSigners.length > 0 ||
-      classification.unknownActive.length > 0
-
-    const existingGuard = await ctx.db
-      .query('passkeyAccountGuards')
-      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
-      .unique()
+      unknownActive.length > 0
 
     if (!hasDrift) {
       const endedRuleIds = classification.ended.map((r) => r.id)
       // On a clean reading while `closed_drift` — or a `closed_recovery` whose
-      // remaining other rule ended on its own so no sent op can finish it —
-      // take the same post-drain Tab cut (`next_key_id` at a strictly later
-      // ledger, zero open/reserved practice grants) before reopening.
-      const openOp = await ctx.db
-        .query('passkeyBackupOps')
-        .withIndex('by_parent_open', (q) =>
-          q.eq('parentId', parent._id).eq('open', true)
-        )
-        .first()
+      // target list is now completely cleared (e.g. an expiring rule ended on
+      // its own) with no submitted op in flight — take the same post-drain Tab
+      // cut (`next_key_id` at a strictly later ledger, zero open practice
+      // grants) before reopening.
       const recoveryIsOver =
         existingGuard?.intakeState === 'closed_recovery' &&
         existingGuard.landedRemovalsInRecovery > 0 &&
-        classification.healthy.length === 1 &&
-        openOp?.status !== 'submitted'
+        openOp?.status !== 'submitted' &&
+        recoveryTargetsCleared(reading, classification, {
+          targetRuleIds: existingGuard.recoveryTargetRuleIds ?? [],
+          approverCredentialId: existingGuard.recoveryApproverCredentialId,
+        })
       if (
         existingGuard &&
         (existingGuard.intakeState === 'closed_drift' || recoveryIsOver)
       ) {
-        if (await hasOpenOrReservedPracticeGrant(ctx, args.userId)) {
+        if (
+          await hasOpenOrReservedPracticeGrant(
+            ctx,
+            args.userId,
+            args.tabNextKeyId?.readAtLedger ?? reading.ledger
+          )
+        ) {
           return { state: 'waiting_practice_grants' as const }
         }
         if (
@@ -2106,17 +2990,39 @@ export const reconcileDrift = internalMutation({
             .query('passkeySignerRules')
             .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
             .collect()
-        ).filter(
-          (r) =>
-            r.lifecycle === 'quarantined' && r.quarantinedByOpId === undefined
-        )
+        ).filter((r) => r.lifecycle === 'quarantined')
         for (const r of quarantinedDriftRules) {
-          await ctx.db.patch(r._id, {
-            lifecycle: 'retired',
-            retiredAt: args.now,
-            updatedAt: args.now,
-          })
+          const qPub = r.publicKeyRaw.toLowerCase().slice(0, 130)
+          const stillOnChain =
+            qPub.length === 130 &&
+            reading.rules.some(
+              (rule) =>
+                (rule.validUntil === null ||
+                  rule.validUntil >= reading.ledger) &&
+                rule.signers.some(
+                  (s) =>
+                    s.kind === 'External' &&
+                    s.keyHex.slice(0, 130).toLowerCase() === qPub
+                )
+            )
+          if (!stillOnChain) {
+            const sr = await ctx.db
+              .query('passkeySigners')
+              .withIndex('by_credential', (q) =>
+                q.eq('credentialId', r.credentialId)
+              )
+              .unique()
+            if (sr && sr.parentId === parent._id) {
+              await ctx.db.patch(sr._id, { state: 'retired' })
+            }
+            await ctx.db.patch(r._id, {
+              lifecycle: 'retired',
+              retiredAt: args.now,
+              updatedAt: args.now,
+            })
+          }
         }
+        const distinctPubs = distinctHealthyPublicKeys(classification)
         const nextMinKeyId = Math.max(
           existingGuard.minKeyId ?? 0,
           args.tabNextKeyId.nextKeyId
@@ -2126,18 +3032,29 @@ export const reconcileDrift = internalMutation({
           closedAt: undefined,
           closedByRecoveryId: undefined,
           landedRemovalsInRecovery: 0,
+          recoveryTargetRuleIds: undefined,
+          recoveryReason: undefined,
+          recoveryApproverCredentialId: undefined,
+          recoveryReservedDay: undefined,
+          recoveryRuleReserves: undefined,
+          recoveryDeferredRuleIds: undefined,
+          recoveryStartedAt: undefined,
           minKeyId: nextMinKeyId,
           cutAt: args.now,
-          ...(classification.healthy.length === 1
+          ...(distinctPubs.size === 1
             ? { cutByCredentialId: classification.healthy[0]!.credentialId }
-            : {}),
+            : existingGuard.recoveryApproverCredentialId
+              ? {
+                  cutByCredentialId: existingGuard.recoveryApproverCredentialId,
+                }
+              : {}),
           endedRuleIds,
           lastSnapshotLedger: reading.ledger,
           lastSnapshotNextId: reading.next,
           lastSnapshotCount: reading.count,
           updatedAt: args.now,
         })
-        if (classification.healthy.length <= 1) {
+        if (distinctPubs.size <= 1) {
           const rentRow = await ctx.db
             .query('passkeyBackupRent')
             .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
@@ -2265,7 +3182,7 @@ export const reconcileDrift = internalMutation({
     return {
       state: 'drift_detected' as const,
       missingCredentials: missingSigners.map((m) => m.credentialId),
-      unknownActiveRuleIds: classification.unknownActive.map((r) => r.id),
+      unknownActiveRuleIds: unknownActive.map((r) => r.id),
     }
   },
 })
@@ -2353,9 +3270,11 @@ export const claimBackupRentPayment = internalMutation({
   args: {
     userId: v.id('users'),
     maxFeeStroops: v.optional(v.string()),
+    sponsorBalanceStroops: v.optional(v.string()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
+    assertSponsorAllowedForSend({})
     const { parent, account } = await requireDeployedParent(ctx, args.userId)
     const day = utcDay(args.now)
     const existing = await ctx.db
@@ -2367,7 +3286,10 @@ export const claimBackupRentPayment = internalMutation({
     // BACKUP_RENT_PENDING_MS, and if an earlier attempt was abandoned without
     // reporting its outcome, book its ceiling before starting a fresh claim.
     if (existing?.pendingOpDay !== undefined) {
-      if (args.now < existing.updatedAt + BACKUP_RENT_PENDING_MS) {
+      if (
+        args.now <
+        (existing.pendingSince ?? existing.updatedAt) + BACKUP_RENT_PENDING_MS
+      ) {
         backupError(
           'BACKUP_RENT_IN_PROGRESS',
           'A rent payment for this account is already under way.'
@@ -2395,12 +3317,18 @@ export const claimBackupRentPayment = internalMutation({
       code: 'BACKUP_RENT_FEE_OVER_CAP',
       message: BACKUP_ADD_FEE_OVER_CAP_MESSAGE,
     })
+    assertSponsorBalanceFloor(
+      args.sponsorBalanceStroops,
+      BACKUP_ADD_BALANCE_FLOOR_STROOPS,
+      commit
+    )
     await checkBackupPoolBudget(ctx, 'add', day, commit)
 
     if (existing) {
       await ctx.db.patch(existing._id, {
         pendingOpDay: day,
         pendingMaxFeeStroops: commit.toString(),
+        pendingSince: args.now,
         attempts: existing.attempts + 1,
         updatedAt: args.now,
       })
@@ -2421,6 +3349,7 @@ export const claimBackupRentPayment = internalMutation({
       renewAtLedger: 0,
       pendingOpDay: day,
       pendingMaxFeeStroops: commit.toString(),
+      pendingSince: args.now,
       attempts: 1,
       failureCount: 0,
       updatedAt: args.now,
@@ -2440,6 +3369,12 @@ export const recordBackupRentResult = internalMutation({
     estimatedFeeStroops: v.optional(v.string()),
     txHash: v.optional(v.string()),
     error: v.optional(v.string()),
+    /**
+     * False when this try stopped before it claimed the payment. A claim still
+     * on the row is then an earlier one whose outcome nobody reported: it
+     * stays, so that its ceiling is counted.
+     */
+    claimed: v.optional(v.boolean()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -2573,8 +3508,9 @@ export const recordBackupRentResult = internalMutation({
           : row.status === 'paid' && args.error === 'BACKUP_POOL_EXHAUSTED'
             ? 'due'
             : 'unpaid',
-      pendingOpDay: undefined,
-      pendingMaxFeeStroops: undefined,
+      ...(args.claimed === false
+        ? {}
+        : { pendingOpDay: undefined, pendingMaxFeeStroops: undefined }),
       failureCount: nextFailureCount,
       lastError: (args.error ?? 'RENT_FAILED').slice(0, 200),
       ...(args.txHash !== undefined ? { lastTxHash: args.txHash } : {}),
@@ -2663,7 +3599,7 @@ async function selectDueBackupRentRows(
       if (seen.has(r._id)) continue
       if (
         r.pendingOpDay !== undefined &&
-        input.now < r.updatedAt + BACKUP_RENT_PENDING_MS
+        input.now < (r.pendingSince ?? r.updatedAt) + BACKUP_RENT_PENDING_MS
       ) {
         continue
       }
@@ -2672,9 +3608,7 @@ async function selectDueBackupRentRows(
     }
   }
 
-  // 1. Unpaid rows that have never failed yet (`nextRetryAt === undefined`) or
-  //    whose retry time has arrived (`nextRetryAt <= now`), skipping future
-  //    retries by index so failing accounts never starve due accounts behind them.
+  // 1. Fresh unpaid/due rows that have never failed yet (`nextRetryAt === undefined`).
   for (const status of ['unpaid', 'due'] as const) {
     if (out.length >= cap) break
     const freshUnretried = await ctx.db
@@ -2687,6 +3621,27 @@ async function selectDueBackupRentRows(
       )
       .take(cap - out.length)
     push(freshUnretried)
+  }
+
+  // 2. Paid rows strictly below 45 days left (`renewAtLedger < currentLedger`).
+  //    Taking due paid rows BEFORE previously-failed retries ensures 20 daily
+  //    failing accounts never hide healthy paid accounts behind them.
+  if (out.length < cap && input.currentLedger !== undefined) {
+    const duePaid = await ctx.db
+      .query('passkeyBackupRent')
+      .withIndex('by_living_status_renew', (q) =>
+        q
+          .eq('hasLivingBackup', true)
+          .eq('status', 'paid')
+          .lt('renewAtLedger', input.currentLedger!)
+      )
+      .take(cap - out.length)
+    push(duePaid)
+  }
+
+  // 3. Previously-failed unpaid/due rows whose retry time has arrived
+  //    (`0 <= nextRetryAt <= now`), filling any remaining batch slots.
+  for (const status of ['unpaid', 'due'] as const) {
     if (out.length >= cap) break
     const retryReady = await ctx.db
       .query('passkeyBackupRent')
@@ -2699,21 +3654,6 @@ async function selectDueBackupRentRows(
       )
       .take(cap - out.length)
     push(retryReady)
-  }
-
-  // 2. Paid rows strictly below 45 days left (`renewAtLedger < currentLedger`).
-  //    Exactly 45 days left (`renewAtLedger === currentLedger`) is not due yet.
-  if (out.length < cap && input.currentLedger !== undefined) {
-    const duePaid = await ctx.db
-      .query('passkeyBackupRent')
-      .withIndex('by_living_status_renew', (q) =>
-        q
-          .eq('hasLivingBackup', true)
-          .eq('status', 'paid')
-          .lt('renewAtLedger', input.currentLedger!)
-      )
-      .take(cap - out.length)
-    push(duePaid)
   }
   return out
 }
@@ -2782,13 +3722,135 @@ export const rentAccountContext = internalQuery({
       .query('passkeyBackupRent')
       .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
       .unique()
+    const envWasm =
+      process.env.SPONSOR_ACCOUNT_WASM_HASH?.trim().toLowerCase() ?? ''
     return {
       account: parent.account.contractId,
       network: parent.account.network,
-      wasmHash: parent.account.birthWasmHash ?? '',
+      wasmHash: parent.account.birthWasmHash ?? envWasm,
       knownSigners,
       rentRow,
     }
+  },
+})
+
+/** Loads op + account context for self-scheduled follow-up & reconciliation actions. */
+export const getBackupOpForFollowUp = internalQuery({
+  args: { opId: v.id('passkeyBackupOps') },
+  handler: async (ctx, args) => {
+    const op = await ctx.db.get(args.opId)
+    if (!op) return null
+    const parent = await ctx.db.get(op.parentId)
+    if (!parent || !parent.account || parent.account.stage !== 'deployed') {
+      return null
+    }
+    const [guard, knownSigners] = await Promise.all([
+      ctx.db
+        .query('passkeyAccountGuards')
+        .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+        .unique(),
+      knownActiveSigners(ctx, parent),
+    ])
+    const enrollment = op.enrollmentId
+      ? await ctx.db.get(op.enrollmentId)
+      : null
+    return {
+      op,
+      account: parent.account.contractId,
+      wasmHash: parent.account.birthWasmHash ?? '',
+      guard,
+      knownSigners,
+      enrollmentCandidate: enrollment?.candidate ?? null,
+    }
+  },
+})
+
+/**
+ * Records daily operator alerts and returns still-submitted op IDs on open
+ * recoveries so the daily job acts as the safety net below self-scheduled
+ * follow-ups:
+ * - `recovery_over_24h`: unfinished recoveries open longer than 24 hours;
+ * - `rent_under_14d_switch_off`: living backup accounts under 14 days rent left
+ *   when `SPONSOR_ENABLED` is off or `SPONSOR_SEND_STOP` is on.
+ */
+export const recordDailyBackupAlerts = internalMutation({
+  args: {
+    currentLedger: v.optional(v.number()),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const openRecoveries = await ctx.db
+      .query('passkeyAccountGuards')
+      .withIndex('by_intake', (q) => q.eq('intakeState', 'closed_recovery'))
+      .take(100)
+    let staleRecoveries = 0
+    const openSubmittedOpIds: Id<'passkeyBackupOps'>[] = []
+    for (const g of openRecoveries) {
+      const started = g.recoveryStartedAt ?? g.closedAt
+      if (
+        started !== undefined &&
+        args.now - started > BACKUP_RECOVERY_ALERT_AGE_MS
+      ) {
+        staleRecoveries += 1
+      }
+      const openOp = await ctx.db
+        .query('passkeyBackupOps')
+        .withIndex('by_parent_open', (q) =>
+          q.eq('parentId', g.parentId).eq('open', true)
+        )
+        .first()
+      if (openOp && openOp.status === 'submitted') {
+        openSubmittedOpIds.push(openOp._id)
+      }
+    }
+    if (staleRecoveries > 0) {
+      await incrementBackupOpAlert(
+        ctx,
+        'recovery_over_24h',
+        args.now,
+        staleRecoveries
+      )
+    }
+
+    let lowRentSwitchOff = 0
+    if (!sponsorEnabled() && args.currentLedger !== undefined) {
+      const livingRent = await ctx.db
+        .query('passkeyBackupRent')
+        .withIndex('by_living_renew', (q) => q.eq('hasLivingBackup', true))
+        .take(100)
+      for (const r of livingRent) {
+        if (
+          r.minLiveUntilLedger === undefined ||
+          r.minLiveUntilLedger - args.currentLedger <
+            BACKUP_RENT_SWITCH_OFF_ALERT_LEDGERS
+        ) {
+          lowRentSwitchOff += 1
+        }
+      }
+      if (lowRentSwitchOff > 0) {
+        await incrementBackupOpAlert(
+          ctx,
+          'rent_under_14d_switch_off',
+          args.now,
+          lowRentSwitchOff
+        )
+      }
+    }
+    return {
+      staleRecoveries,
+      lowRentSwitchOff,
+      openSubmittedOpIds,
+    }
+  },
+})
+
+export const backupOpAlerts = internalQuery({
+  args: { day: v.string() },
+  handler: async (ctx, args) => {
+    return ctx.db
+      .query('passkeyBackupOpAlerts')
+      .withIndex('by_day_kind', (q) => q.eq('day', args.day))
+      .collect()
   },
 })
 
@@ -2860,6 +3922,20 @@ export const guardState = internalQuery({
         .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
         .unique(),
     ])
-    return { guard, rules, openOp, rent }
+    const stopped = sponsorSendingStopped()
+    const enabled = sponsorEnabled()
+    return {
+      guard,
+      rules,
+      openOp,
+      rent,
+      sponsorEnabled: enabled,
+      sponsorStopped: stopped,
+      stopReason: stopped
+        ? ('SPONSOR_SENDING_STOPPED' as const)
+        : !enabled
+          ? ('SPONSOR_DISABLED' as const)
+          : null,
+    }
   },
 })

@@ -49,6 +49,20 @@ export const backupIntakeState = v.union(
   v.literal('closed_drift')
 )
 
+export const backupRemovalReason = v.union(
+  v.object({
+    kind: v.literal('lost'),
+    lostCredentialId: v.string(),
+  }),
+  v.object({
+    kind: v.literal('stray'),
+  }),
+  v.object({
+    kind: v.literal('replace'),
+    replaceCredentialId: v.string(),
+  })
+)
+
 export const passkeyBackupTables = {
   /**
    * Maps each passkey signer of a backup-enabled account to its on-chain
@@ -132,10 +146,14 @@ export const passkeyBackupTables = {
     approverSessionId: v.id('authSessions'),
     targetRuleId: v.optional(v.number()),
     targetCredentialId: v.optional(v.string()),
+    /** Required three-form removal reason for `backup_remove`/`backup_expire`. */
+    reason: v.optional(backupRemovalReason),
     /** For `backup_expire`: target future ledger (`latestLedger + 36`). */
     targetValidUntil: v.optional(v.number()),
     /** Prepared unsigned Soroban auth entry (base64 XDR). */
     preparedEntryB64: v.string(),
+    /** Signed Soroban auth entry kept while submitted for resends; deleted on close. */
+    signedEntryB64: v.optional(v.string()),
     /** Prepared nonce (decimal string of i64) for exact match on submit. */
     preparedNonce: v.string(),
     /** Server-chosen signature expiration ledger (`latestLedger + 60`). */
@@ -143,12 +161,24 @@ export const passkeyBackupTables = {
     /** Prepared transaction upper time bound (Unix seconds). */
     maxTime: v.number(),
     txHash: v.optional(v.string()),
+    /** Every submitted transaction hash for this op (initial + resends). */
+    txHashes: v.optional(v.array(v.string())),
+    /** Count of submitted envelopes for this op (operator alert at >= 3). */
+    sendCount: v.optional(v.number()),
+    /** True when this op uses a cap pre-reserved on the recovery's first claim day. */
+    reservedFromRecovery: v.optional(v.boolean()),
+    /** True when this op took a raised reserve on today's pool. */
+    isRaisedReserve: v.optional(v.boolean()),
+    /** Prior reserve day whose 0.05 XLM reserve was returned when raised. */
+    raisedFromReserveDay: v.optional(v.string()),
     /** Latest ledger at prepare, plus snapshot summary (`next`, `count`). */
     preparedLedger: v.number(),
     preparedNextId: v.number(),
     preparedCount: v.number(),
     maxFeeStroops: v.string(),
     actualFeeStroops: v.optional(v.string()),
+    /** Ledger of the reading that showed this change on the account. */
+    landedLedger: v.optional(v.number()),
     feeState: v.union(
       v.literal('reserved'),
       v.literal('open'),
@@ -186,6 +216,22 @@ export const passkeyBackupTables = {
   }).index('by_day_kind', ['day', 'kind']),
 
   /**
+   * Daily operator alert counts for retries (>= 3 sendings), recoveries open
+   * longer than 24 h, and living backup accounts under 14 days rent left while
+   * the sponsor switch is off.
+   */
+  passkeyBackupOpAlerts: defineTable({
+    day: v.string(),
+    kind: v.union(
+      v.literal('retry_over_3'),
+      v.literal('recovery_over_24h'),
+      v.literal('rent_under_14d_switch_off')
+    ),
+    count: v.number(),
+    updatedAt: v.number(),
+  }).index('by_day_kind', ['day', 'kind']),
+
+  /**
    * 90-day rent-ahead tracking for accounts with a living backup passkey.
    * `by_living_renew` lets the daily job check in one indexed read whether any
    * backup account exists; `by_living_status_renew` and `by_living_status_retry`
@@ -203,6 +249,8 @@ export const passkeyBackupTables = {
     coveredEntries: v.optional(v.number()),
     pendingOpDay: v.optional(v.string()),
     pendingMaxFeeStroops: v.optional(v.string()),
+    /** Start of the payment under way: one payment at a time per account. */
+    pendingSince: v.optional(v.number()),
     attempts: v.number(),
     failureCount: v.number(),
     lastError: v.optional(v.string()),
@@ -239,6 +287,27 @@ export const passkeyBackupTables = {
     closedAt: v.optional(v.number()),
     closedByRecoveryId: v.optional(v.string()),
     landedRemovalsInRecovery: v.number(),
+    /** Fixed rule ids to remove, captured at the first claim of recovery. */
+    recoveryTargetRuleIds: v.optional(v.array(v.number())),
+    /** Stored three-form reason & named key for the recovery in progress. */
+    recoveryReason: v.optional(backupRemovalReason),
+    /** Credential id of the surviving passkey that started this recovery. */
+    recoveryApproverCredentialId: v.optional(v.string()),
+    /** UTC day on which caps for `recoveryTargetRuleIds` were pre-reserved. */
+    recoveryReservedDay: v.optional(v.string()),
+    /** Per-rule remaining reserves from `recoveryReservedDay`. */
+    recoveryRuleReserves: v.optional(
+      v.array(
+        v.object({
+          ruleId: v.number(),
+          reserveStroops: v.string(),
+        })
+      )
+    ),
+    /** Rule ids in `recoveryTargetRuleIds` deferred for the next UTC day. */
+    recoveryDeferredRuleIds: v.optional(v.array(v.number())),
+    /** Timestamp when this recovery started (for > 24 h operator alerts). */
+    recoveryStartedAt: v.optional(v.number()),
     /** Every Tab device key `< minKeyId` is refused / treated as revoked. */
     minKeyId: v.optional(v.number()),
     cutAt: v.optional(v.number()),
@@ -256,5 +325,7 @@ export const passkeyBackupTables = {
   })
     .index('by_parent', ['parentId'])
     .index('by_user', ['userId'])
-    .index('by_account', ['account']),
+    .index('by_account', ['account'])
+    .index('by_reserved_day', ['recoveryReservedDay'])
+    .index('by_intake', ['intakeState']),
 }

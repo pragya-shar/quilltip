@@ -1326,6 +1326,21 @@ export const recordSignIn = internalMutation({
         lastUsedAt: now,
       })
       await ctx.db.patch(args.rowId, { lastUsedAt: now })
+      const ruleRow = await ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_credential', (q) => q.eq('credentialId', credId))
+        .unique()
+      if (
+        ruleRow &&
+        ruleRow.parentId === row._id &&
+        ruleRow.lifecycle === 'added_unproven'
+      ) {
+        await ctx.db.patch(ruleRow._id, {
+          lifecycle: 'proven_usable',
+          provenAt: now,
+          updatedAt: now,
+        })
+      }
     } else {
       await ctx.db.patch(args.rowId, {
         counter: args.counter,

@@ -481,15 +481,20 @@ export const startSnapshot = internalMutation({
     if (run) await ctx.db.replace(run._id, fresh)
     else await ctx.db.insert('countsSnapshotRuns', fresh)
     await ctx.scheduler.runAfter(0, internal.counts.snapshotStep, {})
-    // Daily rent-ahead renewal check: read one indexed row for accounts with a
-    // living backup passkey. When none exist, schedule nothing and make zero
-    // external calls; otherwise schedule the renewal action so it reads the
-    // current ledger before deciding which accounts fell below 45 days left.
+    // Daily rent-ahead renewal & stale-recovery alert check: read bounded
+    // indexed rows for living backup rent or open recoveries. When neither
+    // exists, schedule nothing and make zero external calls.
     const anyBackupRent = await ctx.db
       .query('passkeyBackupRent')
       .withIndex('by_living_renew', (q) => q.eq('hasLivingBackup', true))
       .first()
-    if (anyBackupRent) {
+    const anyOpenRecovery = anyBackupRent
+      ? null
+      : await ctx.db
+          .query('passkeyAccountGuards')
+          .withIndex('by_intake', (q) => q.eq('intakeState', 'closed_recovery'))
+          .first()
+    if (anyBackupRent || anyOpenRecovery) {
       await ctx.scheduler.runAfter(
         0,
         internal.passkeyBackup.renewDueBackupRent,

@@ -146,6 +146,7 @@ import type * as lib_passkey_callerGate from "../lib/passkey/callerGate.js";
 import type * as lib_passkey_config from "../lib/passkey/config.js";
 import type * as lib_passkey_deploy from "../lib/passkey/deploy.js";
 import type * as lib_passkey_messages from "../lib/passkey/messages.js";
+import type * as lib_passkey_removalPlan from "../lib/passkey/removalPlan.js";
 import type * as lib_passkey_rules from "../lib/passkey/rules.js";
 import type * as lib_passkey_sessionCredential from "../lib/passkey/sessionCredential.js";
 import type * as lib_passkey_signInChallenge from "../lib/passkey/signInChallenge.js";
@@ -413,6 +414,7 @@ declare const fullApi: ApiFromModules<{
   "lib/passkey/config": typeof lib_passkey_config;
   "lib/passkey/deploy": typeof lib_passkey_deploy;
   "lib/passkey/messages": typeof lib_passkey_messages;
+  "lib/passkey/removalPlan": typeof lib_passkey_removalPlan;
   "lib/passkey/rules": typeof lib_passkey_rules;
   "lib/passkey/sessionCredential": typeof lib_passkey_sessionCredential;
   "lib/passkey/signInChallenge": typeof lib_passkey_signInChallenge;

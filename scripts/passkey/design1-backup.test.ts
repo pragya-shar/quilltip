@@ -1,5 +1,5 @@
 import { convexTest } from 'convex-test'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -17,22 +17,37 @@ import {
   BACKUP_RENT_MAX_FEE_STROOPS,
   BACKUP_RENT_RENEW_BELOW_LEDGERS,
 } from '../../convex/lib/passkey/backupRent'
-import { runDailyBackupRentRenewal } from '../../convex/lib/passkey/backupActions'
 import {
+  isSurvivorUsableForLedger,
+  probeBackupTxHashes,
+  readSponsorBalanceStroops,
+  readTabNextKeyId,
+  runDailyBackupRentRenewal,
+  submitSignedBackupCall,
+  type BackupActionServer,
+} from '../../convex/lib/passkey/backupActions'
+import {
+  BACKUP_ADD_BALANCE_FLOOR_STROOPS,
   BACKUP_ADD_MAX_FEE_STROOPS,
   BACKUP_ADD_POOL_DAILY_STROOPS,
   BACKUP_EXPIRE_AHEAD_LEDGERS,
   BACKUP_EXPIRE_MAX_TIME_S,
+  BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS,
   BACKUP_RECOVERY_MAX_FEE_STROOPS,
   BACKUP_RECOVERY_POOL_DAILY_STROOPS,
   BACKUP_SIG_EXPIRY_LEDGERS,
   buildSignedAuthEntryForTest,
 } from '../../convex/lib/passkey/backupSponsor'
+import { BACKUP_RECOVERY_LATER_RESERVE_STROOPS } from '../../convex/lib/passkey/removalPlan'
 import {
+  instanceKey,
+  ruleKey,
+  signerKey,
   signerKeyHexFor,
   type ResolvedRule,
   type RulesReading,
 } from '../../convex/lib/passkey/rules'
+import { Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk'
 
 const modules = import.meta.glob('../../convex/**/*.*s')
 
@@ -267,6 +282,14 @@ async function createK2Session(
 }
 
 describe('backup passkey & recovery safeguards', () => {
+  beforeEach(() => {
+    vi.stubEnv('SPONSOR_ENABLED', 'true')
+    vi.stubEnv('SPONSOR_SEND_STOP', '')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
   it('keeps PASSKEY_BACKUP closed by default while recovery stays open on 2-key accounts', async () => {
     const { t, userId, parentId, k1Session } = await seedAccount()
     await expect(
@@ -292,7 +315,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-closed-switch',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '2001',
@@ -327,7 +350,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-vol-1',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: false,
+        reason: { kind: 'replace', replaceCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '2002',
@@ -345,7 +368,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-self',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '2003',
@@ -371,7 +394,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-vol-ok',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: false,
+        reason: { kind: 'replace', replaceCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '2004',
@@ -401,7 +424,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-s7',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '3001',
@@ -433,7 +456,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-2nd-tab',
         kind: 'backup_remove',
         targetRuleId: 1,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_2 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '3002',
@@ -531,7 +554,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-s10',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '4001',
@@ -682,7 +705,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-hostile',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '5001',
@@ -736,9 +759,10 @@ describe('backup passkey & recovery safeguards', () => {
         now: NOW + 12_000,
       }
     )
-    expect(afterR0).toEqual({
+    expect(afterR0).toMatchObject({
       state: 'more_rules_remain',
       remainingActiveCount: 1,
+      remainingTargetRuleIds: [2],
     })
 
     // Step 2: K2 expires hostile rule 2 using backup_expire (+36 ledgers, maxTime +150 s).
@@ -751,7 +775,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-hostile',
         kind: 'backup_expire',
         targetRuleId: 2,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '5002',
@@ -1066,7 +1090,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-b-points',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         verifierContractId: VERIFIER,
         expectedWasmHash: WASM_HASH,
         nonce: '8001',
@@ -1248,6 +1272,14 @@ describe('backup passkey & recovery safeguards', () => {
       expectedWasmHash: WASM_HASH,
     }
 
+    // Prove K2 first so voluntary stray removal of duplicate K2 rule 2 is allowed.
+    await t.mutation(internal.passkeyBackupStore.markSignerProvenUsable, {
+      userId,
+      sessionId: k2Session,
+      credentialId: CRED_2,
+      ruleId: 1,
+      now: NOW + 6_500,
+    })
     // Duplicate K2 rule (rule 2) and a CreateContract(hash) rule (rule 3, hex in `of`).
     const byHash: ResolvedRule = {
       ...healthyRule(3, KEY_1, 'make a contract'),
@@ -1267,7 +1299,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-f-dup',
         kind: 'backup_remove',
         targetRuleId: 2,
-        lostDevice: true,
+        reason: { kind: 'stray' },
         nonce: '9002',
         reading: completeReading(1_010, 4, fourRules),
         ...EST_REM,
@@ -1296,6 +1328,7 @@ describe('backup passkey & recovery safeguards', () => {
         healthyRule(0, KEY_1),
         healthyRule(1, KEY_2),
       ]),
+      tabNextKeyId: { nextKeyId: 1, readAtLedger: 1_013 },
       now: NOW + 9_000,
     })
     // K2 stays active (never quarantined or retired) and can immediately remove rule 0.
@@ -1303,12 +1336,12 @@ describe('backup passkey & recovery safeguards', () => {
       internal.passkeyBackupStore.prepareBackupRemoval,
       {
         ...common,
-        recoveryId: 'rec-f-dup',
+        recoveryId: 'rec-f-dup-2',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         nonce: '9003',
-        reading: completeReading(1_013, 4, [
+        reading: completeReading(1_014, 4, [
           healthyRule(0, KEY_1),
           healthyRule(1, KEY_2),
         ]),
@@ -1483,7 +1516,7 @@ describe('backup passkey & recovery safeguards', () => {
           recoveryId: `rec-${n}`,
           kind: 'backup_remove',
           targetRuleId: 0,
-          lostDevice: true,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
           ...fixed,
           nonce: n,
           reading: both(ledger),
@@ -1813,7 +1846,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-6b',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         ...fixed,
         nonce: '6001',
         reading: both(1_010),
@@ -1876,7 +1909,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-6b-retry',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         ...fixed,
         nonce: '6010',
         reading: both(1_011),
@@ -1895,7 +1928,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-6b-retry',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         ...fixed,
         nonce: '6011',
         reading: both(1_012),
@@ -1926,7 +1959,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-6a',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         ...fixed,
         nonce: '6002',
         reading: both(1_015),
@@ -2266,7 +2299,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-8e',
         kind: 'backup_remove',
         targetRuleId: 0,
-        lostDevice: true,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
         ...fixed,
         nonce: '8801',
         reading: completeReading(2_000, 2, [
@@ -2331,6 +2364,13 @@ describe('backup passkey & recovery safeguards', () => {
     const a = await seedAccount()
     await addK2ToAccount(a.t, a.userId, a.k1Session)
     const aK2 = await createK2Session(a.t, a.userId, a.parentId, 0)
+    await a.t.mutation(internal.passkeyBackupStore.markSignerProvenUsable, {
+      userId: a.userId,
+      sessionId: aK2,
+      credentialId: CRED_2,
+      ruleId: 1,
+      now: NOW + 6_500,
+    })
     expect(
       await a.t.mutation(internal.passkeyBackupStore.reconcileDrift, {
         userId: a.userId,
@@ -2347,7 +2387,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-drift-1',
         kind: 'backup_remove',
         targetRuleId: 2,
-        lostDevice: true,
+        reason: { kind: 'stray' },
         ...fixed,
         nonce: '7101',
         reading: completeReading(1_020, 3, [R1, RX]),
@@ -2397,6 +2437,13 @@ describe('backup passkey & recovery safeguards', () => {
     const b = await seedAccount()
     await addK2ToAccount(b.t, b.userId, b.k1Session)
     const bK2 = await createK2Session(b.t, b.userId, b.parentId, 0)
+    await b.t.mutation(internal.passkeyBackupStore.markSignerProvenUsable, {
+      userId: b.userId,
+      sessionId: bK2,
+      credentialId: CRED_2,
+      ruleId: 1,
+      now: NOW + 6_500,
+    })
     const bPrep = await b.t.mutation(
       internal.passkeyBackupStore.prepareBackupRemoval,
       {
@@ -2405,7 +2452,7 @@ describe('backup passkey & recovery safeguards', () => {
         recoveryId: 'rec-drift-2',
         kind: 'backup_remove',
         targetRuleId: 2,
-        lostDevice: true,
+        reason: { kind: 'stray' },
         ...fixed,
         nonce: '7102',
         reading: completeReading(1_010, 3, [healthyRule(0, KEY_1), R1, RX]),
@@ -2494,7 +2541,7 @@ describe('backup passkey & recovery safeguards', () => {
           recoveryId: 'rec-strand-1',
           kind: 'backup_remove',
           targetRuleId: 0,
-          lostDevice: true,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
           ...fixed,
           nonce: '7201',
           reading: completeReading(1_010, 3, [K1, R1, EX]),
@@ -2535,7 +2582,7 @@ describe('backup passkey & recovery safeguards', () => {
           recoveryId: how.includes('same') ? 'rec-strand-1' : 'rec-strand-2',
           kind: 'backup_remove',
           targetRuleId: 2,
-          lostDevice: true,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
           ...fixed,
           nonce: '7202',
           reading: completeReading(1_030, 3, [R1, EX]),
@@ -2773,5 +2820,1099 @@ describe('backup passkey & recovery safeguards', () => {
     // Day 139 (next UTC day, fresh pool): retries and pays once!
     expect(await runDay(139)).toMatchObject({ checked: 1, paid: 1 })
     expect(payCalls).toBe(3)
+  })
+
+  it('enforces SPONSOR_ENABLED and SPONSOR_SEND_STOP across adds, rent, started recoveries, resends, and read-only reopen', async () => {
+    const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
+    const { t, userId, parentId, k1Session } = await seedAccount()
+
+    // With SPONSOR_ENABLED off: enrollment and add refuse before creating rows.
+    vi.stubEnv('SPONSOR_ENABLED', 'false')
+    await expect(
+      t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+        userId,
+        sessionId: k1Session,
+        challenge: 'ch-off',
+        origin: 'https://quilltip.org',
+        rpId: 'quilltip.org',
+        ...EST_ADD,
+        now: NOW,
+        allowClosedSwitch: true,
+      })
+    ).rejects.toThrow(/SPONSOR_DISABLED/)
+    expect(
+      await t.query(internal.passkeyBackupStore.guardState, { userId })
+    ).toMatchObject({
+      sponsorEnabled: false,
+      sponsorStopped: false,
+      stopReason: 'SPONSOR_DISABLED',
+    })
+
+    // Turn sponsor on, add K2 -> reconcileBackupAdd schedules payPostAddBackupRent automatically.
+    vi.stubEnv('SPONSOR_ENABLED', 'true')
+    await addK2ToAccount(t, userId, k1Session)
+    const afterAddScheduled = await t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).map(
+        (x) => x.name
+      )
+    )
+    expect(afterAddScheduled).toContain('passkeyBackup:followUpBackupOp')
+    expect(afterAddScheduled).toContain('passkeyBackup:payPostAddBackupRent')
+
+    const k2 = await createK2Session(t, userId, parentId, 0)
+    const stray = healthyRule(2, KEY_2, 'extra copy')
+    const threeRules = [healthyRule(0, KEY_1), healthyRule(1, KEY_2), stray]
+
+    // Prepare first removal (rules [0, 2]), then turn SPONSOR_ENABLED off before claim ->
+    // claim refuses and account stays open.
+    const p1 = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k2,
+        recoveryId: 'rec-sw',
+        kind: 'backup_remove',
+        targetRuleId: 0,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        ...fixed,
+        nonce: '8101',
+        reading: completeReading(1_010, 3, threeRules),
+        ...EST_REM,
+        now: NOW + 7_000,
+      }
+    )
+    const s1 = buildSignedAuthEntryForTest({
+      preparedEntryB64: p1.preparedEntryB64,
+      ruleId: 1,
+      verifierContractId: VERIFIER,
+      signerKeyHex: KEY_2,
+    })
+    vi.stubEnv('SPONSOR_ENABLED', 'false')
+    await expect(
+      t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: p1.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: s1,
+        txHash: '10'.repeat(32),
+        ...fixed,
+        reading: completeReading(1_011, 3, threeRules),
+        now: NOW + 8_000,
+      })
+    ).rejects.toThrow(/SPONSOR_DISABLED/)
+    expect(await t.run((ctx) => isBackupIntakeClosed(ctx, userId))).toBe(false)
+
+    // Turn sponsor on to claim step 1 -> stores signedEntryB64, reserves rule 2 at 0.05, schedules followUp.
+    vi.stubEnv('SPONSOR_ENABLED', 'true')
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: p1.opId,
+      userId,
+      sessionId: k2,
+      signedEntryB64: s1,
+      txHash: '10'.repeat(32),
+      ...fixed,
+      reading: completeReading(1_011, 3, threeRules),
+      now: NOW + 8_000,
+    })
+    expect((await t.run((ctx) => ctx.db.get(p1.opId)))?.signedEntryB64).toBe(s1)
+
+    // Turn SPONSOR_ENABLED off AFTER claim:
+    // - claimed removal resend (`replaceBackupOpTxHash`) still works!
+    // - rent claim refuses with SPONSOR_DISABLED!
+    vi.stubEnv('SPONSOR_ENABLED', 'false')
+    await expect(
+      t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
+        userId,
+        now: NOW + 8_500,
+      })
+    ).rejects.toThrow(/SPONSOR_DISABLED/)
+    const r2 = await t.mutation(
+      internal.passkeyBackupStore.replaceBackupOpTxHash,
+      {
+        opId: p1.opId,
+        expectedPreviousTxHash: '10'.repeat(32),
+        newTxHash: '11'.repeat(32),
+        readingLedger: 1_012,
+        now: NOW + 9_000,
+      }
+    )
+    expect(r2.sendCount).toBe(2)
+
+    // Global SPONSOR_SEND_STOP=true blocks even claimed removal resends!
+    vi.stubEnv('SPONSOR_SEND_STOP', 'true')
+    expect(
+      await t.query(internal.passkeyBackupStore.guardState, { userId })
+    ).toMatchObject({
+      sponsorEnabled: false,
+      sponsorStopped: true,
+      stopReason: 'SPONSOR_SENDING_STOPPED',
+    })
+    await expect(
+      t.mutation(internal.passkeyBackupStore.replaceBackupOpTxHash, {
+        opId: p1.opId,
+        expectedPreviousTxHash: '11'.repeat(32),
+        newTxHash: '12'.repeat(32),
+        readingLedger: 1_013,
+        now: NOW + 9_500,
+      })
+    ).rejects.toThrow(/SPONSOR_SENDING_STOPPED/)
+
+    // Reading and booking still proceed while SPONSOR_SEND_STOP=true!
+    // Step 1 lands, deletes signedEntryB64, promotes K2 to proven_usable, and keeps rule 2 pre-reserved.
+    const landed1 = await t.mutation(
+      internal.passkeyBackupStore.reconcileBackupRemoval,
+      {
+        opId: p1.opId,
+        ...fixed,
+        reading: completeReading(1_015, 3, threeRules.slice(1)),
+        actualFeeStroops: '250000',
+        now: NOW + 10_000,
+      }
+    )
+    expect(landed1).toMatchObject({
+      state: 'more_rules_remain',
+      remainingTargetRuleIds: [2],
+    })
+    const op1After = await t.run((ctx) => ctx.db.get(p1.opId))
+    expect(op1After?.signedEntryB64).toBeUndefined()
+    const k2RuleAfter = await t.run((ctx) =>
+      ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_credential', (q) => q.eq('credentialId', CRED_2))
+        .unique()
+    )
+    expect(k2RuleAfter?.lifecycle).toBe('proven_usable')
+
+    // Clear global stop while keeping SPONSOR_ENABLED=false:
+    // A new session of the SAME surviving passkey finishes pre-reserved rule 2 even with switch off!
+    vi.stubEnv('SPONSOR_SEND_STOP', '')
+    const k2FreshSession = await createK2Session(
+      t,
+      userId,
+      parentId,
+      1,
+      NOW + 11_000
+    )
+    const p2 = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k2FreshSession,
+        recoveryId: 'rec-sw',
+        kind: 'backup_remove',
+        targetRuleId: 2,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        ...fixed,
+        nonce: '8102',
+        reading: completeReading(1_020, 3, threeRules.slice(1)),
+        ...EST_REM,
+        now: NOW + 12_000,
+      }
+    )
+    expect(p2.targetRuleId).toBe(2)
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: p2.opId,
+      userId,
+      sessionId: k2FreshSession,
+      signedEntryB64: buildSignedAuthEntryForTest({
+        preparedEntryB64: p2.preparedEntryB64,
+        ruleId: 1,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_2,
+      }),
+      txHash: '20'.repeat(32),
+      submittedMaxFeeStroops: BACKUP_RECOVERY_LATER_RESERVE_STROOPS.toString(),
+      ...fixed,
+      reading: completeReading(1_021, 3, threeRules.slice(1)),
+      now: NOW + 13_000,
+    })
+    const done = await t.mutation(
+      internal.passkeyBackupStore.reconcileBackupRemoval,
+      {
+        opId: p2.opId,
+        ...fixed,
+        reading: completeReading(1_025, 3, [healthyRule(1, KEY_2)]),
+        actualFeeStroops: '18000',
+        tabNextKeyId: { nextKeyId: 2, readAtLedger: 1_026 },
+        now: NOW + 14_000,
+      }
+    )
+    expect(done).toMatchObject({ state: 'completed_and_reopened', minKeyId: 2 })
+  })
+
+  it('covers all 10 raised-reserve cases across same day, next UTC day, switch off, cap/pool boundaries, double claim, and zero retry jobs on wait', async () => {
+    const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
+    const DAY1 = '2025-06-15'
+    const DAY2 = '2025-06-16'
+    const DAY_MS = 24 * 60 * 60_000
+
+    const poolSpent = (
+      t: Awaited<ReturnType<typeof seedAccount>>['t'],
+      day: string
+    ) =>
+      t.run(async (ctx) => {
+        const row = await ctx.db
+          .query('passkeyBackupPoolDays')
+          .withIndex('by_day_pool', (q) =>
+            q.eq('day', day).eq('pool', 'recovery')
+          )
+          .unique()
+        return BigInt(row?.spentStroops ?? '0')
+      })
+
+    const setupStartedTwoLater = async () => {
+      const s = await seedAccount(NOW)
+      await addK2ToAccount(s.t, s.userId, s.k1Session, 1_000, NOW)
+      const k2 = await createK2Session(
+        s.t,
+        s.userId,
+        s.parentId,
+        0,
+        NOW + 6_000
+      )
+      const r0 = healthyRule(0, KEY_1)
+      const r1 = healthyRule(1, KEY_2)
+      const r2 = healthyRule(2, KEY_2, 'extra-2')
+      const r3 = healthyRule(3, KEY_2, 'extra-3')
+      const all4 = [r0, r1, r2, r3]
+      const p0 = await s.t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId: s.userId,
+          sessionId: k2,
+          recoveryId: 'rec-5b',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          ...fixed,
+          nonce: '501',
+          reading: completeReading(1_010, 4, all4),
+          ...EST_REM,
+          now: NOW + 7_000,
+        }
+      )
+      await s.t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: p0.opId,
+        userId: s.userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: p0.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: '50'.repeat(32),
+        ...fixed,
+        reading: completeReading(1_011, 4, all4),
+        now: NOW + 8_000,
+      })
+      await s.t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: p0.opId,
+        ...fixed,
+        reading: completeReading(1_015, 4, [r1, r2, r3]),
+        actualFeeStroops: '1000000',
+        now: NOW + 9_000,
+      })
+      // Prepare step 2 (rule 2, pre-reserved at 0.05 on DAY1; rule 3 also pre-reserved at 0.05 on DAY1).
+      const prepareStep2 = async (at: number, nonce: string) => {
+        const sess = await createK2Session(
+          s.t,
+          s.userId,
+          s.parentId,
+          1,
+          at - 500
+        )
+        const p2 = await s.t.mutation(
+          internal.passkeyBackupStore.prepareBackupRemoval,
+          {
+            userId: s.userId,
+            sessionId: sess,
+            recoveryId: 'rec-5b',
+            kind: 'backup_remove',
+            targetRuleId: 2,
+            reason: { kind: 'lost', lostCredentialId: CRED_1 },
+            ...fixed,
+            nonce,
+            reading: completeReading(1_020, 4, [r1, r2, r3]),
+            ...EST_REM,
+            now: at,
+          }
+        )
+        const signed = buildSignedAuthEntryForTest({
+          preparedEntryB64: p2.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        })
+        return { p2, sess, signed, left: [r1, r2, r3], after2: [r1, r3] }
+      }
+      return { ...s, prepareStep2 }
+    }
+
+    // 1. Exact 0.05 (500_000) stays at 0.05 on DAY1 (not raised), even with switch off.
+    {
+      const w = await setupStartedTwoLater()
+      const { p2, sess, signed, left } = await w.prepareStep2(
+        NOW + 12_000,
+        '511'
+      )
+      vi.stubEnv('SPONSOR_ENABLED', 'false')
+      const res = await w.t.mutation(
+        internal.passkeyBackupStore.claimBackupRemovalSubmit,
+        {
+          opId: p2.opId,
+          userId: w.userId,
+          sessionId: sess,
+          signedEntryB64: signed,
+          txHash: '51'.repeat(32),
+          submittedMaxFeeStroops: '500000',
+          ...fixed,
+          reading: completeReading(1_021, 4, left),
+          now: NOW + 13_000,
+        }
+      )
+      expect(res).toMatchObject({
+        maxFeeStroops: '500000',
+        raisedReserve: false,
+      })
+      vi.stubEnv('SPONSOR_ENABLED', 'true')
+    }
+
+    // 2 & 9. 1 stroop more (500_001) raises on today; booked with actualFeeStroops;
+    //    8. second concurrent claim on same opId is refused cleanly.
+    {
+      const w = await setupStartedTwoLater()
+      const { p2, sess, signed, left, after2 } = await w.prepareStep2(
+        NOW + 12_000,
+        '512'
+      )
+      const res = await w.t.mutation(
+        internal.passkeyBackupStore.claimBackupRemovalSubmit,
+        {
+          opId: p2.opId,
+          userId: w.userId,
+          sessionId: sess,
+          signedEntryB64: signed,
+          txHash: '52'.repeat(32),
+          submittedMaxFeeStroops: '500001',
+          ...fixed,
+          reading: completeReading(1_021, 4, left),
+          now: NOW + 13_000,
+        }
+      )
+      expect(res).toMatchObject({
+        maxFeeStroops: '500001',
+        raisedReserve: true,
+      })
+      await expect(
+        w.t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+          opId: p2.opId,
+          userId: w.userId,
+          sessionId: sess,
+          signedEntryB64: signed,
+          txHash: '52'.repeat(32),
+          submittedMaxFeeStroops: '500001',
+          ...fixed,
+          reading: completeReading(1_021, 4, left),
+          now: NOW + 13_100,
+        })
+      ).rejects.toThrow(/BACKUP_BAD_STATE/)
+      await w.t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: p2.opId,
+        ...fixed,
+        reading: completeReading(1_025, 4, after2),
+        actualFeeStroops: '412345',
+        now: NOW + 14_000,
+      })
+      expect(await poolSpent(w.t, DAY1)).toBe(BigInt(1_412_345))
+    }
+
+    // 3, 4, 5, 6, 10. 1.00 exact taken; 1.00 + 1 stroop waits; switch off waits;
+    // pool 1 stroop short waits; none schedules a job or changes state on wait.
+    {
+      const w = await setupStartedTwoLater()
+      const { p2, sess, signed, left } = await w.prepareStep2(
+        NOW + 12_000,
+        '513'
+      )
+      const scheduledBefore = await w.t.run(
+        async (ctx) =>
+          (await ctx.db.system.query('_scheduled_functions').collect()).length
+      )
+
+      // 4. 10_000_001 -> refused BACKUP_FEE_OVER_CAP, zero jobs added.
+      await expect(
+        w.t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+          opId: p2.opId,
+          userId: w.userId,
+          sessionId: sess,
+          signedEntryB64: signed,
+          txHash: '53'.repeat(32),
+          submittedMaxFeeStroops: '10000001',
+          ...fixed,
+          reading: completeReading(1_021, 4, left),
+          now: NOW + 13_000,
+        })
+      ).rejects.toThrow(/BACKUP_FEE_OVER_CAP/)
+
+      // 5. Switch off with 500_001 -> refused SPONSOR_DISABLED.
+      vi.stubEnv('SPONSOR_ENABLED', 'false')
+      await expect(
+        w.t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+          opId: p2.opId,
+          userId: w.userId,
+          sessionId: sess,
+          signedEntryB64: signed,
+          txHash: '53'.repeat(32),
+          submittedMaxFeeStroops: '500001',
+          ...fixed,
+          reading: completeReading(1_021, 4, left),
+          now: NOW + 13_100,
+        })
+      ).rejects.toThrow(/SPONSOR_DISABLED/)
+      vi.stubEnv('SPONSOR_ENABLED', 'true')
+
+      // 6. Pool 1 stroop short for 10_000_000 (rule 3 still holds 500_000 on DAY1,
+      //    so spent = 89_500_001 leaves 100M - 89_500_001 - 500_000 = 9_999_999!).
+      await w.t.run(async (ctx) => {
+        const row = await ctx.db
+          .query('passkeyBackupPoolDays')
+          .withIndex('by_day_pool', (q) =>
+            q.eq('day', DAY1).eq('pool', 'recovery')
+          )
+          .unique()
+        await ctx.db.patch(row!._id, { spentStroops: '89500001' })
+      })
+      await expect(
+        w.t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+          opId: p2.opId,
+          userId: w.userId,
+          sessionId: sess,
+          signedEntryB64: signed,
+          txHash: '53'.repeat(32),
+          submittedMaxFeeStroops: '10000000',
+          ...fixed,
+          reading: completeReading(1_021, 4, left),
+          now: NOW + 13_200,
+        })
+      ).rejects.toThrow(/BACKUP_POOL_EXHAUSTED/)
+
+      // 10. Zero scheduled jobs added and op still prepared after all three waits.
+      const afterWaits = await w.t.run(async (ctx) => ({
+        jobs: (await ctx.db.system.query('_scheduled_functions').collect())
+          .length,
+        opStatus: (await ctx.db.get(p2.opId))?.status,
+        reserves: (await ctx.db.query('passkeyAccountGuards').first())
+          ?.recoveryRuleReserves,
+      }))
+      expect(afterWaits).toEqual({
+        jobs: scheduledBefore,
+        opStatus: 'prepared',
+        reserves: [
+          { ruleId: 2, reserveStroops: '500000' },
+          { ruleId: 3, reserveStroops: '500000' },
+        ],
+      })
+
+      // 3. Free 1 stroop (spent = 89_500_000 -> available = 10_000_000 after releasing rule 2's 500_000):
+      //    exact 10_000_000 succeeds!
+      await w.t.run(async (ctx) => {
+        const row = await ctx.db
+          .query('passkeyBackupPoolDays')
+          .withIndex('by_day_pool', (q) =>
+            q.eq('day', DAY1).eq('pool', 'recovery')
+          )
+          .unique()
+        await ctx.db.patch(row!._id, { spentStroops: '89500000' })
+      })
+      const exact1 = await w.t.mutation(
+        internal.passkeyBackupStore.claimBackupRemovalSubmit,
+        {
+          opId: p2.opId,
+          userId: w.userId,
+          sessionId: sess,
+          signedEntryB64: signed,
+          txHash: '53'.repeat(32),
+          submittedMaxFeeStroops: '10000000',
+          ...fixed,
+          reading: completeReading(1_021, 4, left),
+          now: NOW + 13_300,
+        }
+      )
+      expect(exact1).toMatchObject({
+        maxFeeStroops: '10000000',
+        raisedReserve: true,
+      })
+    }
+
+    // 7. First claim yesterday (DAY1), raise rule 2 today (DAY2):
+    //    DAY1 drops rule 2's 0.05 while keeping rule 3's 0.05; DAY2 takes the raised fee!
+    {
+      const w = await setupStartedTwoLater()
+      const day2Now = NOW + DAY_MS + 10_000
+      const { p2, sess, signed, left, after2 } = await w.prepareStep2(
+        day2Now,
+        '514'
+      )
+      const res = await w.t.mutation(
+        internal.passkeyBackupStore.claimBackupRemovalSubmit,
+        {
+          opId: p2.opId,
+          userId: w.userId,
+          sessionId: sess,
+          signedEntryB64: signed,
+          txHash: '54'.repeat(32),
+          submittedMaxFeeStroops: '786000',
+          ...fixed,
+          reading: completeReading(1_021, 4, left),
+          now: day2Now + 1_000,
+        }
+      )
+      expect(res).toMatchObject({
+        maxFeeStroops: '786000',
+        raisedReserve: true,
+      })
+      const mid = await w.t.run(async (ctx) => ({
+        op: await ctx.db.get(p2.opId),
+        guard: await ctx.db.query('passkeyAccountGuards').first(),
+      }))
+      expect(mid.op?.day).toBe(DAY2)
+      expect(mid.op?.raisedFromReserveDay).toBe(DAY1)
+      expect(mid.guard?.recoveryReservedDay).toBe(DAY1)
+      expect(mid.guard?.recoveryRuleReserves).toEqual([
+        { ruleId: 3, reserveStroops: '500000' },
+      ])
+      await w.t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: p2.opId,
+        ...fixed,
+        reading: completeReading(1_025, 4, after2),
+        actualFeeStroops: '681000',
+        now: day2Now + 2_000,
+      })
+      expect(await poolSpent(w.t, DAY1)).toBe(BigInt(1_000_000))
+      expect(await poolSpent(w.t, DAY2)).toBe(BigInt(681_000))
+    }
+  })
+
+  it('tracks multi-hash fee proof, retry/24h/switch-off alerts, sponsor balance floors, distinct public-key counts, stray reopen keeping both keys, and sign-in usability proof', async () => {
+    const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
+    const { t, userId, parentId, k1Session } = await seedAccount()
+
+    // Balance floor enforcement: 20.187 XLM fails add (needs 20 + 1.2 = 21.2 XLM),
+    // succeeds when sufficient, and 20.187 XLM succeeds for recovery (floor 5 XLM).
+    await expect(
+      t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+        userId,
+        sessionId: k1Session,
+        challenge: 'ch-bal-low',
+        origin: 'https://quilltip.org',
+        rpId: 'quilltip.org',
+        ...EST_ADD,
+        sponsorBalanceStroops: (
+          BACKUP_ADD_BALANCE_FLOOR_STROOPS + BigInt(1_870_000)
+        ).toString(),
+        now: NOW,
+        allowClosedSwitch: true,
+      })
+    ).rejects.toThrow(/BACKUP_SPONSOR_BALANCE_LOW/)
+
+    await addK2ToAccount(t, userId, k1Session)
+
+    // Verified WebAuthn sign-in via passkeys.recordSignIn promotes added_unproven K2 -> proven_usable.
+    const k2Signer = await t.run((ctx) =>
+      ctx.db
+        .query('passkeySigners')
+        .withIndex('by_credential', (q) => q.eq('credentialId', CRED_2))
+        .unique()
+    )
+    await t.mutation(internal.passkeys.recordSignIn, {
+      rowId: parentId,
+      signerRowId: k2Signer!._id,
+      counter: 1,
+      backedUp: false,
+      nonce: 'signin-proof-k2',
+      origin: 'https://quilltip.org',
+      rpId: 'quilltip.org',
+      expiresAt: Date.now() + 60_000,
+    })
+    const k2Rule = await t.run((ctx) =>
+      ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_credential', (q) => q.eq('credentialId', CRED_2))
+        .unique()
+    )
+    expect(k2Rule?.lifecycle).toBe('proven_usable')
+
+    // Removing a stray rule keeps BOTH known keys active and keeps hasLivingBackup=true.
+    const k2 = await createK2Session(t, userId, parentId, 0)
+    const strayRule = healthyRule(
+      2,
+      signerKeyHexFor(PUB_1, 'c3RyYXkta2V5LTEyMzQ1Njc4OTA')!,
+      'stray'
+    )
+    const strayPrep = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k2,
+        recoveryId: 'rec-stray',
+        kind: 'backup_remove',
+        targetRuleId: 2,
+        reason: { kind: 'stray' },
+        ...fixed,
+        nonce: '9101',
+        reading: completeReading(1_010, 3, [
+          healthyRule(0, KEY_1),
+          healthyRule(1, KEY_2),
+          strayRule,
+        ]),
+        ...EST_REM,
+        sponsorBalanceStroops: (
+          BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS + BigInt(151_870_000)
+        ).toString(),
+        now: NOW + 7_000,
+      }
+    )
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: strayPrep.opId,
+      userId,
+      sessionId: k2,
+      signedEntryB64: buildSignedAuthEntryForTest({
+        preparedEntryB64: strayPrep.preparedEntryB64,
+        ruleId: 1,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_2,
+      }),
+      txHash: 'aa11'.padEnd(64, '0'),
+      ...fixed,
+      reading: completeReading(1_011, 3, [
+        healthyRule(0, KEY_1),
+        healthyRule(1, KEY_2),
+        strayRule,
+      ]),
+      now: NOW + 8_000,
+    })
+    // Resend twice (sendCount reaches 3) -> retry_over_3 operator alert increments!
+    await t.mutation(internal.passkeyBackupStore.replaceBackupOpTxHash, {
+      opId: strayPrep.opId,
+      expectedPreviousTxHash: 'aa11'.padEnd(64, '0'),
+      newTxHash: 'aa22'.padEnd(64, '0'),
+      readingLedger: 1_012,
+      now: NOW + 8_500,
+    })
+    const thirdSend = await t.mutation(
+      internal.passkeyBackupStore.replaceBackupOpTxHash,
+      {
+        opId: strayPrep.opId,
+        expectedPreviousTxHash: 'aa22'.padEnd(64, '0'),
+        newTxHash: 'aa33'.padEnd(64, '0'),
+        readingLedger: 1_013,
+        now: NOW + 9_000,
+      }
+    )
+    expect(thirdSend.sendCount).toBe(3)
+    const alertsAfter3 = await t.query(
+      internal.passkeyBackupStore.backupOpAlerts,
+      { day: '2025-06-15' }
+    )
+    expect(alertsAfter3.find((a) => a.kind === 'retry_over_3')?.count).toBe(1)
+
+    // Unindexed sent practice grant at ledger 500 does not block Tab cut at 1_016.
+    await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId,
+        reader: ACCOUNT,
+        kind: 'session',
+        amount: '50000000',
+        day: '2025-05-15',
+        status: 'sent',
+        txHash: '5e'.repeat(32),
+        ledger: 500,
+        keyId: 0,
+        createdAt: NOW - 30 * 86_400_000,
+        updatedAt: NOW - 30 * 86_400_000,
+      })
+    )
+    const strayDone = await t.mutation(
+      internal.passkeyBackupStore.reconcileBackupRemoval,
+      {
+        opId: strayPrep.opId,
+        ...fixed,
+        reading: completeReading(1_015, 3, [
+          healthyRule(0, KEY_1),
+          healthyRule(1, KEY_2),
+        ]),
+        actualFeeStroops: '21000',
+        tabNextKeyId: { nextKeyId: 1, readAtLedger: 1_016 },
+        now: NOW + 10_000,
+      }
+    )
+    expect(strayDone).toMatchObject({ state: 'completed_and_reopened' })
+    const rentStillLiving = await t.query(
+      internal.passkeyBackupStore.backupRentState,
+      { userId, currentLedger: 1_020 }
+    )
+    expect(rentStillLiving?.hasLivingBackup).toBe(true)
+
+    // Multi-hash not_landed proof: absent ONLY when EVERY hash in txHashes is proven absent.
+    const k2Gen1 = await createK2Session(t, userId, parentId, 1, NOW + 11_000)
+    const notLandPrep = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k2Gen1,
+        recoveryId: 'rec-absent',
+        kind: 'backup_remove',
+        targetRuleId: 0,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        ...fixed,
+        nonce: '9102',
+        reading: completeReading(1_020, 3, [
+          healthyRule(0, KEY_1),
+          healthyRule(1, KEY_2),
+        ]),
+        ...EST_REM,
+        now: NOW + 12_000,
+      }
+    )
+    const h1 = 'bb11'.padEnd(64, '0')
+    const h2 = 'bb22'.padEnd(64, '0')
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: notLandPrep.opId,
+      userId,
+      sessionId: k2Gen1,
+      signedEntryB64: buildSignedAuthEntryForTest({
+        preparedEntryB64: notLandPrep.preparedEntryB64,
+        ruleId: 1,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_2,
+      }),
+      txHash: h1,
+      ...fixed,
+      reading: completeReading(1_021, 3, [
+        healthyRule(0, KEY_1),
+        healthyRule(1, KEY_2),
+      ]),
+      now: NOW + 13_000,
+    })
+    await t.mutation(internal.passkeyBackupStore.replaceBackupOpTxHash, {
+      opId: notLandPrep.opId,
+      expectedPreviousTxHash: h1,
+      newTxHash: h2,
+      readingLedger: 1_022,
+      now: NOW + 14_000,
+    })
+
+    // Daily alerts > 24 h open recovery + switch-off low rent (< 14 days).
+    vi.stubEnv('SPONSOR_ENABLED', 'false')
+    const dailyAlerts = await t.mutation(
+      internal.passkeyBackupStore.recordDailyBackupAlerts,
+      { currentLedger: 1_025, now: NOW + 25 * 60 * 60_000 }
+    )
+    expect(dailyAlerts).toMatchObject({
+      staleRecoveries: 1,
+      lowRentSwitchOff: 1,
+      openSubmittedOpIds: [notLandPrep.opId],
+    })
+    vi.stubEnv('SPONSOR_ENABLED', 'true')
+
+    // Settle past signatureExpirationLedger proving BOTH hashes absent -> feeState='absent', 0 charged,
+    // AND passing a newer global expectedWasmHash still uses the account's own birthWasmHash!
+    const reopened = await t.mutation(
+      internal.passkeyBackupStore.reconcileBackupRemoval,
+      {
+        opId: notLandPrep.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: 'ff'.repeat(32),
+        reading: completeReading(notLandPrep.signatureExpirationLedger + 1, 3, [
+          healthyRule(0, KEY_1),
+          healthyRule(1, KEY_2),
+        ]),
+        provenAbsentTxHashes: [h1, h2],
+        now: NOW + 900_000,
+      }
+    )
+    expect(reopened).toEqual({ state: 'not_landed_reopened' })
+    expect((await t.run((ctx) => ctx.db.get(notLandPrep.opId)))?.feeState).toBe(
+      'absent'
+    )
+
+    // Outside removal of K1 leaving K2 in TWO healthy rules counts as 1 public key:
+    // reconcileDrift reopens with cutByCredentialId=CRED_2 and hasLivingBackup=false.
+    const dupK2 = [healthyRule(1, KEY_2), healthyRule(2, KEY_2, 'dup')]
+    await t.mutation(internal.passkeyBackupStore.reconcileDrift, {
+      userId,
+      ...fixed,
+      reading: completeReading(2_000, 4, dupK2),
+      now: NOW + 1_000_000,
+    })
+    const driftDone = await t.mutation(
+      internal.passkeyBackupStore.reconcileDrift,
+      {
+        userId,
+        ...fixed,
+        reading: completeReading(2_000, 4, dupK2),
+        tabNextKeyId: { nextKeyId: 3, readAtLedger: 2_001 },
+        now: NOW + 1_010_000,
+      }
+    )
+    expect(driftDone).toMatchObject({ state: 'drift_reopened', minKeyId: 3 })
+    const finalState = await t.query(internal.passkeyBackupStore.guardState, {
+      userId,
+    })
+    expect(finalState?.guard?.cutByCredentialId).toBe(CRED_2)
+    expect(finalState?.rent?.hasLivingBackup).toBe(false)
+  })
+
+  it('fairly schedules due paid rent accounts ahead of 20 daily-failing retries', async () => {
+    const { t, userId, parentId, k1Session } = await seedAccount()
+    await addK2ToAccount(t, userId, k1Session)
+    await t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
+      userId,
+      now: NOW + 6_000,
+    })
+    const liveUntil = 1_005 + BACKUP_RENT_EXTEND_TO_LEDGERS
+    await t.mutation(internal.passkeyBackupStore.recordBackupRentResult, {
+      userId,
+      ok: true,
+      minLiveUntilLedger: liveUntil,
+      verifiedAtLedger: 1_006,
+      coveredEntries: 5,
+      actualFeeStroops: '1440000',
+      txHash: '77'.repeat(32),
+      now: NOW + 7_000,
+    })
+    // Insert 20 accounts whose hourly retry is already due 24 h later.
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 20; i++) {
+        await ctx.db.insert('passkeyBackupRent', {
+          parentId,
+          userId,
+          account: `daily-fail-${i}`,
+          status: 'unpaid',
+          hasLivingBackup: true,
+          renewAtLedger: 0,
+          attempts: 9,
+          failureCount: 9,
+          nextRetryAt: NOW + 3_600_000,
+          updatedAt: NOW,
+        })
+      }
+    })
+    const batch = await t.query(
+      internal.passkeyBackupStore.dueBackupRentBatch,
+      {
+        currentLedger: liveUntil - 700_000,
+        now: NOW + 86_400_000,
+      }
+    )
+    expect(batch.map((r) => r.account)).toContain(ACCOUNT)
+  })
+
+  it('verifies action-layer helpers for survivor usability, read-only Tab next_key_id, balance reader, tx hash proof, and global send stop', async () => {
+    const kInst = instanceKey(ACCOUNT)
+    const kRule = ruleKey(ACCOUNT, 1)
+    const kSign = signerKey(ACCOUNT, 2)
+    const reading = completeReading(1_000, 2, [healthyRule(1, KEY_2)])
+
+    // 1. Survivor usability check: all 3 entries strictly past signatureExpirationLedger -> usable.
+    const liveServer = {
+      getLedgerEntries: async () => ({
+        latestLedger: 1_000,
+        entries: [
+          { key: kInst, liveUntilLedgerSeq: 1_100 },
+          { key: kRule, liveUntilLedgerSeq: 1_100 },
+          { key: kSign, liveUntilLedgerSeq: 1_100 },
+        ],
+      }),
+    }
+    expect(
+      await isSurvivorUsableForLedger(liveServer, {
+        account: ACCOUNT,
+        reading,
+        expectedWasmHash: WASM_HASH,
+        verifierContractId: VERIFIER,
+        approverCredentialId: CRED_2,
+        approverPublicKeyRaw: PUB_2,
+        approverRuleId: 1,
+        requiredLivePastLedger: 1_060,
+      })
+    ).toEqual({ usable: true, minLiveUntilLedger: 1_100 })
+
+    // Too short TTL (=== requiredLivePastLedger) or RPC error -> unusable, send nothing.
+    expect(
+      await isSurvivorUsableForLedger(
+        {
+          getLedgerEntries: async () => ({
+            latestLedger: 1_000,
+            entries: [
+              { key: kInst, liveUntilLedgerSeq: 1_100 },
+              { key: kRule, liveUntilLedgerSeq: 1_060 },
+              { key: kSign, liveUntilLedgerSeq: 1_100 },
+            ],
+          }),
+        },
+        {
+          account: ACCOUNT,
+          reading,
+          expectedWasmHash: WASM_HASH,
+          verifierContractId: VERIFIER,
+          approverCredentialId: CRED_2,
+          approverPublicKeyRaw: PUB_2,
+          approverRuleId: 1,
+          requiredLivePastLedger: 1_060,
+        }
+      )
+    ).toEqual({ usable: false, reason: 'survivor_ttl_too_short' })
+
+    // 2. Read-only Tab.account(reader).next_key_id: None -> 0; ReaderAccount -> next_key_id.
+    expect(
+      await readTabNextKeyId(
+        {
+          simulateTransaction: async () =>
+            ({
+              latestLedger: 2_005,
+              result: { retval: xdr.ScVal.scvVoid() },
+            }) as never,
+        },
+        { tabContractId: POLICY, passphrase: PASSPHRASE, account: ACCOUNT }
+      )
+    ).toEqual({ nextKeyId: 0, readAtLedger: 2_005 })
+
+    expect(
+      await readTabNextKeyId(
+        {
+          simulateTransaction: async () =>
+            ({
+              latestLedger: 2_006,
+              result: {
+                retval: nativeToScVal({
+                  balance: BigInt(0),
+                  next_key_id: 7,
+                  withdraw_unlock: 0,
+                }),
+              },
+            }) as never,
+        },
+        { tabContractId: POLICY, passphrase: PASSPHRASE, account: ACCOUNT }
+      )
+    ).toEqual({ nextKeyId: 7, readAtLedger: 2_006 })
+
+    // 3. Sponsor balance reader via getAccountEntry.
+    const sponsor = Keypair.random()
+    expect(
+      await readSponsorBalanceStroops(
+        {
+          getAccountEntry: async () => ({ balance: '250000000' }),
+        } as unknown as BackupActionServer,
+        sponsor.publicKey()
+      )
+    ).toBe('250000000')
+
+    // 4. Multi-hash proof: NOT_FOUND proves absent only when node history covers [preparedLedger, signatureExpirationLedger].
+    expect(
+      await probeBackupTxHashes(
+        {
+          getTransaction: async (hash) =>
+            (hash === 'h1'
+              ? { status: 'NOT_FOUND', oldestLedger: 990, latestLedger: 1_070 }
+              : {
+                  status: 'NOT_FOUND',
+                  oldestLedger: 1_005,
+                  latestLedger: 1_070,
+                }) as never,
+        },
+        {
+          txHashes: ['h1', 'h2'],
+          preparedLedger: 1_000,
+          signatureExpirationLedger: 1_060,
+        }
+      )
+    ).toEqual({
+      observedFeeStroops: null,
+      provenAbsentTxHashes: ['h1'],
+      anyLanded: false,
+    })
+
+    // 5. submitSignedBackupCall stops on SPONSOR_SEND_STOP=true before sendTransaction is called.
+    const sendSpy = vi.fn()
+    const fakeServer: BackupActionServer = {
+      getLatestLedger: async () => ({ sequence: 1_010 }),
+      getAccount: async () =>
+        ({
+          accountId: () => sponsor.publicKey(),
+          sequenceNumber: () => '10',
+          incrementSequenceNumber: () => undefined,
+        }) as never,
+      getLedgerEntries: async () => ({ latestLedger: 1_010, entries: [] }),
+      simulateTransaction: async () =>
+        ({
+          transactionData: {
+            build: () =>
+              new xdr.SorobanTransactionData({
+                ext: xdr.ExtensionPoint.fromXDR(Buffer.alloc(4, 0)),
+                resources: new xdr.SorobanResources({
+                  footprint: new xdr.LedgerFootprint({
+                    readOnly: [],
+                    readWrite: [],
+                  }),
+                  instructions: 100,
+                  diskReadBytes: 0,
+                  writeBytes: 0,
+                }),
+                resourceFee: xdr.Int64.fromString('200000'),
+              }),
+          },
+        }) as never,
+      sendTransaction: sendSpy as never,
+      getTransaction: async () => ({ status: 'NOT_FOUND' }) as never,
+    }
+    const prepEntry = buildSignedAuthEntryForTest({
+      preparedEntryB64: await (async () => {
+        const s = await seedAccount()
+        await addK2ToAccount(s.t, s.userId, s.k1Session)
+        const k2 = await createK2Session(s.t, s.userId, s.parentId, 0)
+        const p = await s.t.mutation(
+          internal.passkeyBackupStore.prepareBackupRemoval,
+          {
+            userId: s.userId,
+            sessionId: k2,
+            recoveryId: 'rec-stop-send',
+            kind: 'backup_remove',
+            targetRuleId: 0,
+            reason: { kind: 'lost', lostCredentialId: CRED_1 },
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            nonce: '9999',
+            reading: completeReading(1_010, 2, [
+              healthyRule(0, KEY_1),
+              healthyRule(1, KEY_2),
+            ]),
+            ...EST_REM,
+            now: NOW + 7_000,
+          }
+        )
+        return p.preparedEntryB64
+      })(),
+      ruleId: 1,
+      verifierContractId: VERIFIER,
+      signerKeyHex: KEY_2,
+    })
+    vi.stubEnv('SPONSOR_SEND_STOP', 'true')
+    const stoppedRes = await submitSignedBackupCall(
+      { server: fakeServer, passphrase: PASSPHRASE, sponsor },
+      {
+        spec: { kind: 'backup_remove', account: ACCOUNT, targetRuleId: 0 },
+        signedEntryB64: prepEntry,
+        maxTime: Math.floor(NOW / 1000) + 180,
+      }
+    )
+    expect(stoppedRes).toMatchObject({
+      ok: false,
+      stage: 'send',
+      code: 'SPONSOR_SENDING_STOPPED',
+      notQueued: true,
+    })
+    expect(sendSpy).not.toHaveBeenCalled()
   })
 })

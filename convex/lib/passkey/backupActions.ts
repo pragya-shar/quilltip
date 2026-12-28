@@ -9,14 +9,19 @@
  */
 import { Buffer } from 'buffer'
 import {
+  Account,
+  Address,
   BASE_FEE,
+  Contract,
   Keypair,
   Operation,
   SorobanDataBuilder,
   TransactionBuilder,
   rpc,
+  scValToNative,
   xdr,
 } from '@stellar/stellar-sdk'
+import { sponsorSendingStopped } from '../sponsor/policy'
 import {
   BACKUP_ADD_MAX_FEE_STROOPS,
   BACKUP_RECOVERY_MAX_FEE_STROOPS,
@@ -40,7 +45,17 @@ import {
   type PayBackupRentResult,
   type RentLivesReading,
 } from './backupRent'
-import type { KnownSigner, RulesReading } from './rules'
+import {
+  classifyRules,
+  instanceKey,
+  ruleKey,
+  signerKey,
+  type KnownSigner,
+  type RulesReading,
+} from './rules'
+
+/** Any valid Stellar account works as the source of a read-only view simulation. */
+const VIEW_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
 
 /**
  * Stand-in max-size key bytes (65-byte uncompressed P-256 generator point +
@@ -54,6 +69,255 @@ const STANDIN_LABEL = 'Backup passkey label'
 
 export type BackupActionServer = BackupRentServer & {
   getLatestLedger(): Promise<{ sequence: number }>
+  getAccountEntry?(address: string): Promise<{ balance: unknown }>
+}
+
+function isTxBadSeqResult(errorResult: unknown): boolean {
+  if (!errorResult || typeof errorResult !== 'object') return false
+  const r = (errorResult as { result?: unknown }).result
+  if (typeof r === 'function') {
+    try {
+      const inner = (r as () => { switch?: () => { name?: string } })()
+      if (inner?.switch?.()?.name === 'txBadSeq') return true
+    } catch {
+      // Ignore malformed errorResult.
+    }
+  }
+  if (r && typeof r === 'object' && 'type' in r) {
+    return (r as { type?: unknown }).type === 'txBadSeq'
+  }
+  return false
+}
+
+/**
+ * Reads the sponsor account's native XLM balance in stroops directly from RPC.
+ * Falls back to `getLedgerEntries` on `LedgerKey.account` when a minimal test
+ * server omits `getAccountEntry`.
+ */
+export async function readSponsorBalanceStroops(
+  server: BackupActionServer,
+  sponsorPublicKey: string
+): Promise<string> {
+  if (typeof server.getAccountEntry === 'function') {
+    const entry = await server.getAccountEntry(sponsorPublicKey)
+    const raw = (entry as { balance?: unknown }).balance
+    const val = typeof raw === 'function' ? (raw as () => unknown)() : raw
+    const str = String(val)
+    if (/^\d+$/.test(str)) return str
+  }
+  const key = xdr.LedgerKey.account(
+    new xdr.LedgerKeyAccount({
+      accountId: Keypair.fromPublicKey(sponsorPublicKey).xdrPublicKey(),
+    })
+  )
+  const res = await server.getLedgerEntries(key)
+  const first = res.entries?.[0] as
+    | { val?: xdr.LedgerEntryData | string }
+    | undefined
+  if (!first?.val) {
+    throw new Error('Sponsor account ledger entry not found.')
+  }
+  const data =
+    typeof first.val === 'string'
+      ? xdr.LedgerEntryData.fromXDR(first.val, 'base64')
+      : first.val
+  if (data.type !== 'account') {
+    throw new Error('Ledger entry is not an account entry.')
+  }
+  const str = String(data.value.balance)
+  if (!/^\d+$/.test(str)) {
+    throw new Error('Could not parse sponsor balance stroops.')
+  }
+  return str
+}
+
+/**
+ * Verifies right before each removal submission that the staying passkey is
+ * still usable on the ledger:
+ * - complete account reading whose wasm matches the account's own hash;
+ * - approver's rule is healthy (`Default`, no end date, 1 External signer, no
+ *   policy);
+ * - all three persistent entries (`instanceKey`, `ruleKey`, `signerKey`) live
+ *   strictly past `requiredLivePastLedger` (the approval's last ledger).
+ * Any read failure or expiry returns `{ usable: false }` so nothing is sent.
+ */
+export async function isSurvivorUsableForLedger(
+  server: Pick<BackupActionServer, 'getLedgerEntries'>,
+  input: {
+    account: string
+    reading: RulesReading
+    expectedWasmHash: string
+    verifierContractId: string
+    approverCredentialId: string
+    approverPublicKeyRaw: string
+    approverRuleId: number
+    requiredLivePastLedger: number
+  }
+): Promise<
+  | { usable: true; minLiveUntilLedger: number }
+  | { usable: false; reason: string }
+> {
+  if (input.reading.state !== 'complete') {
+    return { usable: false, reason: 'reading_incomplete' }
+  }
+  const classification = classifyRules(input.reading, {
+    expectedWasmHash: input.expectedWasmHash,
+    verifierContractId: input.verifierContractId,
+    knownSigners: [
+      {
+        credentialId: input.approverCredentialId,
+        publicKeyRaw: input.approverPublicKeyRaw,
+      },
+    ],
+  })
+  if (!classification.wasmMatches) {
+    return { usable: false, reason: 'wasm_mismatch' }
+  }
+  const approverHealthy = classification.healthy.find(
+    (h) =>
+      h.credentialId === input.approverCredentialId &&
+      h.rule.id === input.approverRuleId
+  )
+  if (!approverHealthy) {
+    return { usable: false, reason: 'approver_rule_unhealthy' }
+  }
+  const signerId = approverHealthy.rule.signerIds[0]
+  if (signerId === undefined || !Number.isInteger(signerId)) {
+    return { usable: false, reason: 'approver_signer_missing' }
+  }
+  const keys = [
+    instanceKey(input.account),
+    ruleKey(input.account, input.approverRuleId),
+    signerKey(input.account, signerId),
+  ]
+  try {
+    const lives = await readRentLives(server, keys)
+    if (
+      lives.entries.length !== 3 ||
+      lives.minLiveUntilLedger === null ||
+      lives.entries.some((e) => e.archived || e.liveUntilLedgerSeq === null)
+    ) {
+      return { usable: false, reason: 'survivor_entry_archived' }
+    }
+    if (lives.minLiveUntilLedger <= input.requiredLivePastLedger) {
+      return { usable: false, reason: 'survivor_ttl_too_short' }
+    }
+    return { usable: true, minLiveUntilLedger: lives.minLiveUntilLedger }
+  } catch {
+    return { usable: false, reason: 'survivor_read_failed' }
+  }
+}
+
+/**
+ * Read-only view of `Tab.account(reader).next_key_id` requiring no sponsor
+ * secret and no `SPONSOR_ENABLED` switch. A reader with no Tab account (`None`)
+ * returns `{ nextKeyId: 0, readAtLedger }` so recovery can always reopen.
+ */
+export async function readTabNextKeyId(
+  server: Pick<BackupActionServer, 'simulateTransaction'>,
+  input: {
+    tabContractId: string
+    passphrase: string
+    account: string
+  }
+): Promise<{ nextKeyId: number; readAtLedger: number } | null> {
+  try {
+    const tx = new TransactionBuilder(new Account(VIEW_SOURCE, '0'), {
+      fee: BASE_FEE,
+      networkPassphrase: input.passphrase,
+    })
+      .addOperation(
+        new Contract(input.tabContractId).call(
+          'account',
+          new Address(input.account).toScVal()
+        )
+      )
+      .setTimeout(30)
+      .build()
+    const sim = await server.simulateTransaction(tx)
+    if (rpc.Api.isSimulationError(sim) || rpc.Api.isSimulationRestore(sim)) {
+      return null
+    }
+    const readAtLedger = Number(sim.latestLedger)
+    if (!Number.isInteger(readAtLedger) || readAtLedger <= 0) return null
+    const retval = sim.result?.retval
+    if (!retval || retval.type === 'scvVoid') {
+      return { nextKeyId: 0, readAtLedger }
+    }
+    const native = scValToNative(retval) as unknown
+    if (native === null || native === undefined) {
+      return { nextKeyId: 0, readAtLedger }
+    }
+    if (typeof native === 'object' && 'next_key_id' in native) {
+      const n = Number((native as { next_key_id: unknown }).next_key_id)
+      if (Number.isInteger(n) && n >= 0) {
+        return { nextKeyId: n, readAtLedger }
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Probes every transaction hash recorded for a submitted backup/recovery op:
+ * - collects any fee actually charged by a `SUCCESS` or `FAILED` transaction;
+ * - proves a hash absent ONLY when RPC reports `NOT_FOUND` over a ledger
+ *   history window covering `[preparedLedger, signatureExpirationLedger]`.
+ */
+export async function probeBackupTxHashes(
+  server: Pick<BackupActionServer, 'getTransaction'>,
+  input: {
+    txHashes: readonly string[]
+    preparedLedger: number
+    signatureExpirationLedger: number
+  }
+): Promise<{
+  observedFeeStroops: string | null
+  provenAbsentTxHashes: string[]
+  anyLanded: boolean
+}> {
+  let totalObservedFee = BigInt(0)
+  let anyObservedFee = false
+  let anyLanded = false
+  const provenAbsentTxHashes: string[] = []
+  for (const hash of input.txHashes) {
+    try {
+      const got = await server.getTransaction(hash)
+      if (got.status === 'SUCCESS' || got.status === 'FAILED') {
+        if (got.status === 'SUCCESS') anyLanded = true
+        const fee = readFeeChargedFromResult(got, BigInt(0))
+        if (fee > BigInt(0)) {
+          totalObservedFee += fee
+          anyObservedFee = true
+        }
+      } else if (got.status === 'NOT_FOUND') {
+        const meta = got as {
+          latestLedger?: unknown
+          oldestLedger?: unknown
+        }
+        const latest = Number(meta.latestLedger ?? 0)
+        const oldest = Number(meta.oldestLedger ?? Number.MAX_SAFE_INTEGER)
+        if (
+          Number.isInteger(oldest) &&
+          Number.isInteger(latest) &&
+          oldest <= input.preparedLedger &&
+          latest > input.signatureExpirationLedger
+        ) {
+          provenAbsentTxHashes.push(hash)
+        }
+      }
+    } catch {
+      // Transport error proves nothing about this hash; leave it unproven so
+      // pool accounting stays conservative.
+    }
+  }
+  return {
+    observedFeeStroops: anyObservedFee ? totalObservedFee.toString() : null,
+    provenAbsentTxHashes,
+    anyLanded,
+  }
 }
 
 export type BackupActionDeps = {
@@ -235,6 +499,8 @@ export type SubmitSignedBackupResult =
       code: string
       detail?: string
       txHash?: string
+      /** True only when RPC explicitly rejected the envelope without queueing it (`TRY_AGAIN_LATER` or `txBadSeq`). */
+      notQueued?: boolean
       estimatedFeeStroops?: string
       feeStroops: string
     }
@@ -251,6 +517,8 @@ export async function submitSignedBackupCall(
     spec: BackupInvocationSpec
     signedEntryB64: string
     maxTime: number
+    /** Optional tighter cap (e.g. a pre-reserved 0.05 XLM cap while sponsor switch is off). */
+    maxFeeCapStroops?: bigint
     onBeforeSend?: (prepared: {
       txHash: string
       maxFeeStroops: string
@@ -259,10 +527,14 @@ export async function submitSignedBackupCall(
   }
 ): Promise<SubmitSignedBackupResult> {
   const server = resolveActionServer(deps)
-  const cap =
+  const defaultCap =
     input.spec.kind === 'backup_add'
       ? BACKUP_ADD_MAX_FEE_STROOPS
       : BACKUP_RECOVERY_MAX_FEE_STROOPS
+  const cap =
+    input.maxFeeCapStroops !== undefined && input.maxFeeCapStroops < defaultCap
+      ? input.maxFeeCapStroops
+      : defaultCap
   const signedEntry = xdr.SorobanAuthorizationEntry.fromXDR(
     input.signedEntryB64,
     'base64'
@@ -306,7 +578,17 @@ export async function submitSignedBackupCall(
       ok: false,
       stage: 'cap',
       code: 'BACKUP_FEE_OVER_CAP',
-      detail: `Signed simulation fee ${totalSimFee} exceeds cap ${cap}`,
+      detail: `Signed simulation fee ${totalSimFee} exceeds cap ${defaultCap}`,
+      estimatedFeeStroops: totalSimFee.toString(),
+      feeStroops: '0',
+    }
+  }
+  if (totalSimFee > cap) {
+    return {
+      ok: false,
+      stage: 'cap',
+      code: 'BACKUP_FEE_OVER_CAP',
+      detail: `Signed simulation fee ${totalSimFee} exceeds active cap ${cap}`,
       estimatedFeeStroops: totalSimFee.toString(),
       feeStroops: '0',
     }
@@ -362,15 +644,43 @@ export async function submitSignedBackupCall(
     }
   }
 
-  // Step 4: Send transaction; handle ERROR and TRY_AGAIN_LATER immediately.
-  const sent = await server.sendTransaction(finalTx)
-  if (sent.status === 'ERROR') {
+  // Step 4: Re-check the global stop right before handing the envelope to RPC.
+  if (sponsorSendingStopped()) {
     return {
       ok: false,
       stage: 'send',
-      code: 'BACKUP_SEND_ERROR',
+      code: 'SPONSOR_SENDING_STOPPED',
+      detail: 'All sponsored sending is stopped.',
+      txHash,
+      notQueued: true,
+      feeStroops: '0',
+    }
+  }
+
+  let sent: Awaited<ReturnType<BackupActionServer['sendTransaction']>>
+  try {
+    sent = await server.sendTransaction(finalTx)
+  } catch (err) {
+    // Once sendTransaction has been called, the network may have received the
+    // transaction; treat a transport throw as pending so follow-up reconciles.
+    return {
+      ok: false,
+      stage: 'pending',
+      code: 'BACKUP_TX_PENDING',
+      detail: err instanceof Error ? err.message : String(err),
+      txHash,
+      feeStroops: '0',
+    }
+  }
+  if (sent.status === 'ERROR') {
+    const badSeq = isTxBadSeqResult(sent.errorResult)
+    return {
+      ok: false,
+      stage: 'send',
+      code: badSeq ? 'BACKUP_TX_BAD_SEQ' : 'BACKUP_SEND_ERROR',
       detail: sent.errorResult ? String(sent.errorResult) : 'send rejected',
       txHash,
+      ...(badSeq ? { notQueued: true } : {}),
       feeStroops: '0',
     }
   }
@@ -381,6 +691,7 @@ export async function submitSignedBackupCall(
       code: 'BACKUP_TRY_AGAIN_LATER',
       detail: 'RPC returned TRY_AGAIN_LATER; transaction was not accepted',
       txHash,
+      notQueued: true,
       feeStroops: '0',
     }
   }
@@ -399,7 +710,19 @@ export async function submitSignedBackupCall(
   const pollMs = deps.pollMs ?? 1_000
   const deadline = Date.now() + (deps.confirmTimeoutMs ?? 45_000)
   while (true) {
-    const got = await server.getTransaction(txHash)
+    let got: Awaited<ReturnType<BackupActionServer['getTransaction']>>
+    try {
+      got = await server.getTransaction(txHash)
+    } catch (err) {
+      return {
+        ok: false,
+        stage: 'pending',
+        code: 'BACKUP_TX_PENDING',
+        detail: err instanceof Error ? err.message : String(err),
+        txHash,
+        feeStroops: '0',
+      }
+    }
     if (got.status === 'SUCCESS') {
       const fee = readFeeChargedFromResult(got, submittedMaxFee)
       return {
@@ -431,6 +754,36 @@ export async function submitSignedBackupCall(
     }
     await new Promise((r) => setTimeout(r, pollMs))
   }
+}
+
+/**
+ * Rebuilds a fresh outer envelope around the SAME passkey-signed authorization
+ * entry (`signedEntryB64`) with a fresh sponsor sequence number, bounded by the
+ * claimed operation's reserved cap (`maxFeeCapStroops`). Calls `onBeforeResend`
+ * (which persists `newTxHash` in `op.txHashes` and enforces `SPONSOR_SEND_STOP`
+ * and `< signatureExpirationLedger`) strictly before sending.
+ */
+export async function resendSignedBackupCall(
+  deps: BackupActionDeps,
+  input: {
+    spec: BackupInvocationSpec
+    signedEntryB64: string
+    maxTime: number
+    maxFeeCapStroops: bigint
+    onBeforeResend: (prepared: {
+      newTxHash: string
+      maxFeeStroops: string
+    }) => Promise<void>
+  }
+): Promise<SubmitSignedBackupResult> {
+  return submitSignedBackupCall(deps, {
+    spec: input.spec,
+    signedEntryB64: input.signedEntryB64,
+    maxTime: input.maxTime,
+    maxFeeCapStroops: input.maxFeeCapStroops,
+    onBeforeSend: ({ txHash, maxFeeStroops }) =>
+      input.onBeforeResend({ newTxHash: txHash, maxFeeStroops }),
+  })
 }
 
 export type DailyRentDueItem<UserId> = {
@@ -480,6 +833,8 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
   now: number
   limit?: number
   verifierContractId: string
+  /** The pinned code hash, for an account that stored none at its creation. */
+  expectedWasmHash?: string
   getLatestLedger: () => Promise<number>
   listDue: (args: {
     currentLedger: number
@@ -505,9 +860,14 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
     estimatedFeeStroops?: string
     txHash?: string
     error?: string
+    claimed?: boolean
     now: number
   }) => Promise<unknown>
 }): Promise<DailyRentRenewalSummary> {
+  const startedAt = Date.now()
+  // The time of each step, not of the start: a batch can run for minutes, and
+  // the claim of one payment holds for ten minutes from its own start.
+  const at = () => deps.now + (Date.now() - startedAt)
   const currentLedger = await deps.getLatestLedger()
   const due = await deps.listDue({
     currentLedger,
@@ -525,15 +885,18 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
   }
   if (due.length === 0) return summary
 
-  for (const item of due) {
+  let claimed = false
+  const renewOne = async (
+    item: DailyRentDueItem<UserId>
+  ): Promise<'next' | 'stop'> => {
     const ctx = await deps.getAccountContext(item.userId)
-    if (!ctx || ctx.knownSigners.length < 2) continue
+    if (!ctx || ctx.knownSigners.length < 2) return 'next'
 
     const reading = await deps.readAccountRules(ctx.account)
     const keysRes = backupRentKeys({
       account: ctx.account,
       reading,
-      expectedWasmHash: ctx.wasmHash,
+      expectedWasmHash: ctx.wasmHash || (deps.expectedWasmHash ?? ''),
       verifierContractId: deps.verifierContractId,
       knownSigners: ctx.knownSigners,
     })
@@ -543,10 +906,11 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
         userId: item.userId,
         ok: false,
         error: keysRes.ok ? 'RENT_INCOMPLETE_KEYS' : `RENT_${keysRes.reason}`,
-        now: deps.now,
+        claimed: false,
+        now: at(),
       })
       summary.failed += 1
-      continue
+      return 'next'
     }
 
     // Read all entry end dates right before paying. If an earlier lost-answer
@@ -567,40 +931,43 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
         minLiveUntilLedger: lives.minLiveUntilLedger!,
         verifiedAtLedger: lives.latestLedger,
         coveredEntries: lives.entries.length,
-        now: deps.now,
+        now: at(),
       })
       summary.alreadyPaid += 1
-      continue
+      return 'next'
     }
 
     try {
-      await deps.claim({ userId: item.userId, now: deps.now })
+      await deps.claim({ userId: item.userId, now: at() })
+      claimed = true
     } catch (err) {
       const code = errorCodeOf(err)
       if (code === 'BACKUP_RENT_IN_PROGRESS') {
         summary.skippedInProgress += 1
-        continue
+        return 'next'
       }
       if (code === 'BACKUP_POOL_EXHAUSTED') {
         await deps.recordResult({
           userId: item.userId,
           ok: false,
           error: 'BACKUP_POOL_EXHAUSTED',
+          claimed: false,
           estimatedFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS.toString(),
-          now: deps.now,
+          now: at(),
         })
         summary.poolExhausted = true
         summary.failed += 1
-        break
+        return 'stop'
       }
       await deps.recordResult({
         userId: item.userId,
         ok: false,
         error: code ?? 'BACKUP_RENT_CLAIM_FAILED',
-        now: deps.now,
+        claimed: false,
+        now: at(),
       })
       summary.failed += 1
-      continue
+      return 'next'
     }
 
     const paid = await deps.pay({
@@ -617,7 +984,7 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
         coveredEntries: paid.entries.length,
         actualFeeStroops: paid.feeStroops,
         txHash: paid.txHash,
-        now: deps.now,
+        now: at(),
       })
       summary.paid += 1
     } else if (paid.stage === 'pending') {
@@ -637,9 +1004,33 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
           ? { estimatedFeeStroops: paid.estimatedFeeStroops }
           : {}),
         ...(paid.txHash !== undefined ? { txHash: paid.txHash } : {}),
-        now: deps.now,
+        now: at(),
       })
       summary.failed += 1
+    }
+    return 'next'
+  }
+
+  for (const item of due) {
+    claimed = false
+    try {
+      if ((await renewOne(item)) === 'stop') break
+    } catch {
+      // One account whose reading or payment throws must not stop the ones
+      // behind it. After a claim the outcome is unknown: the claim stays, and
+      // the next run reads the end dates first. Before it, note the failure.
+      summary.failed += 1
+      if (!claimed) {
+        await deps
+          .recordResult({
+            userId: item.userId,
+            ok: false,
+            error: 'RENT_READ_FAILED',
+            claimed: false,
+            now: at(),
+          })
+          .catch(() => undefined)
+      }
     }
   }
   return summary

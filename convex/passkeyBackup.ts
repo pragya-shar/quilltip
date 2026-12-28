@@ -1,22 +1,34 @@
 'use node'
 /**
  * Internal Convex actions for backup passkey fee estimation, sponsored rule
- * submission, post-add 90-day rent payment, and the daily rent-ahead renewal
+ * submission, post-add and page-open 90-day rent payment, self-scheduled
+ * follow-up/reconciliation, drift reconciliation, and the daily rent & alert
  * job scheduled from `counts.startSnapshot`.
  *
  * All exports are `internalAction`; nothing public is exposed while
  * `PASSKEY_BACKUP` remains off.
+ *
+ * Read/reconcile actions use `loadBackupReadConfig()` (requiring neither
+ * `SPONSOR_SECRET` nor `SPONSOR_ENABLED`), so reading, booking, and reopening
+ * past signature expiry always keep working even while sponsoring is off or
+ * `SPONSOR_SEND_STOP=true`.
  */
 import { Keypair, StrKey, rpc, xdr } from '@stellar/stellar-sdk'
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
+import type { Id } from './_generated/dataModel'
 import { internalAction } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import {
   estimateBackupAddFees as runEstimateAddFees,
   estimateBackupRemovalFee as runEstimateRemovalFee,
+  isSurvivorUsableForLedger,
   payBackupRent,
+  probeBackupTxHashes,
   readRentLives,
+  readSponsorBalanceStroops,
+  readTabNextKeyId,
+  resendSignedBackupCall,
   runDailyBackupRentRenewal,
   submitSignedBackupCall,
   type BackupActionDeps,
@@ -26,34 +38,53 @@ import {
   type DailyRentRenewalSummary,
   type SubmitSignedBackupResult,
 } from './lib/passkey/backupActions'
-import type { Id } from './_generated/dataModel'
 import {
   BACKUP_RENT_EXTEND_TO_LEDGERS,
   BACKUP_RENT_MAX_FEE_STROOPS,
   backupRentKeys,
+  needsBackupRentRenewal,
 } from './lib/passkey/backupRent'
-import { readRules, type AskLedgerEntries } from './lib/passkey/rules'
+import {
+  BACKUP_RECOVERY_MAX_FEE_STROOPS,
+  type BackupInvocationSpec,
+} from './lib/passkey/backupSponsor'
+import {
+  classifyRules,
+  readRules,
+  signerKeyHexFor,
+  type AskLedgerEntries,
+} from './lib/passkey/rules'
+import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
 
-function loadBackupChainConfig(): {
+const FOLLOW_UP_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 300_000]
+const FOLLOW_UP_TAB_NEXT_LEDGER_MS = 6_000
+const FOLLOW_UP_MAX_ATTEMPTS = 288 // ~24 h; daily job is the net below it.
+
+type BackupReadConfig = {
   server: BackupActionServer
-  deps: BackupActionDeps
+  passphrase: string
+  tabContractId: string | null
   verifierContractId: string
   expectedWasmHash: string
   ask: AskLedgerEntries
-} {
+}
+
+type BackupSigningConfig = BackupReadConfig & {
+  sponsor: Keypair
+  deps: BackupActionDeps
+}
+
+function loadBackupReadConfig(): BackupReadConfig {
   const env = readChainEnv()
-  const secret = process.env.SPONSOR_SECRET?.trim() ?? ''
   const verifierContractId = process.env.SPONSOR_ACCOUNT_VERIFIER?.trim() ?? ''
   const expectedWasmHash =
     process.env.SPONSOR_ACCOUNT_WASM_HASH?.trim().toLowerCase() ?? ''
-  if (!secret) throw new Error('SPONSOR_SECRET is not set.')
   if (!StrKey.isValidContract(verifierContractId)) {
     throw new Error('SPONSOR_ACCOUNT_VERIFIER is not a valid contract.')
   }
   if (!/^[0-9a-f]{64}$/.test(expectedWasmHash)) {
     throw new Error('SPONSOR_ACCOUNT_WASM_HASH is not a valid 64-hex hash.')
   }
-  const sponsor = Keypair.fromSecret(secret)
   const server = new rpc.Server(env.rpcUrl, {
     allowHttp: env.rpcUrl.startsWith('http://'),
   }) as unknown as BackupActionServer
@@ -75,17 +106,103 @@ function loadBackupChainConfig(): {
   }
   return {
     server,
-    deps: { server, passphrase: env.passphrase, sponsor },
+    passphrase: env.passphrase,
+    tabContractId: env.tabContractId,
     verifierContractId,
     expectedWasmHash,
     ask,
   }
 }
 
+function loadBackupSigningConfig(opts?: {
+  allowRecoveryWhileDisabled?: boolean
+}): BackupSigningConfig {
+  if (sponsorSendingStopped()) {
+    throw new Error('SPONSOR_SENDING_STOPPED')
+  }
+  if (!opts?.allowRecoveryWhileDisabled && !sponsorEnabled()) {
+    throw new Error('SPONSOR_DISABLED')
+  }
+  const readCfg = loadBackupReadConfig()
+  const secret = process.env.SPONSOR_SECRET?.trim() ?? ''
+  if (!secret) throw new Error('SPONSOR_SECRET is not set.')
+  const sponsor = Keypair.fromSecret(secret)
+  return {
+    ...readCfg,
+    sponsor,
+    deps: { server: readCfg.server, passphrase: readCfg.passphrase, sponsor },
+  }
+}
+
+function followUpDelayMs(attempt: number): number {
+  const idx = Math.max(
+    0,
+    Math.min(attempt, FOLLOW_UP_RETRY_DELAYS_MS.length - 1)
+  )
+  return FOLLOW_UP_RETRY_DELAYS_MS[idx]!
+}
+
+function buildSpecForOp(input: {
+  op: {
+    kind: 'backup_add' | 'backup_remove' | 'backup_expire' | 'backup_rent'
+    account: string
+    targetRuleId?: number
+    targetValidUntil?: number
+  }
+  verifierContractId: string
+  enrollmentCandidate: {
+    credentialId: string
+    publicKeyRaw: string
+    label: string
+  } | null
+}): BackupInvocationSpec | null {
+  if (input.op.kind === 'backup_add') {
+    const c = input.enrollmentCandidate
+    if (!c) return null
+    const keyHex = signerKeyHexFor(c.publicKeyRaw, c.credentialId)
+    if (!keyHex) return null
+    return {
+      kind: 'backup_add',
+      account: input.op.account,
+      verifierContractId: input.verifierContractId,
+      name: c.label,
+      signerKeyHex: keyHex,
+    }
+  }
+  if (
+    input.op.kind === 'backup_remove' &&
+    input.op.targetRuleId !== undefined
+  ) {
+    return {
+      kind: 'backup_remove',
+      account: input.op.account,
+      targetRuleId: input.op.targetRuleId,
+    }
+  }
+  if (
+    input.op.kind === 'backup_expire' &&
+    input.op.targetRuleId !== undefined &&
+    input.op.targetValidUntil !== undefined
+  ) {
+    return {
+      kind: 'backup_expire',
+      account: input.op.account,
+      targetRuleId: input.op.targetRuleId,
+      targetValidUntil: input.op.targetValidUntil,
+    }
+  }
+  return null
+}
+
 /**
- * Daily renewal action scheduled by `counts.startSnapshot` only when at least
- * one living-backup rent row exists. Reads the current ledger first, then
- * renews due accounts (< 45 days left) sequentially up to 90 days ahead.
+ * Daily renewal and alert action scheduled by `counts.startSnapshot` only when
+ * at least one living-backup rent row or open recovery exists.
+ *
+ * Always learns `currentLedger` via read-only config and records operator
+ * alerts (`recovery_over_24h` and, when sponsoring is off,
+ * `rent_under_14d_switch_off`), plus schedules follow-ups for any stranded
+ * submitted recovery ops. Pays rent only when `SPONSOR_ENABLED=true` and
+ * `SPONSOR_SEND_STOP` is not `true`.
  */
 export const renewDueBackupRent = internalAction({
   args: {
@@ -93,13 +210,39 @@ export const renewDueBackupRent = internalAction({
     now: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<DailyRentRenewalSummary> => {
-    const { server, deps, verifierContractId, ask } = loadBackupChainConfig()
     const now = args.now ?? Date.now()
+    const readCfg = loadBackupReadConfig()
+    const currentLedger = (await readCfg.server.getLatestLedger()).sequence
+    const alerts = await ctx.runMutation(
+      internal.passkeyBackupStore.recordDailyBackupAlerts,
+      { currentLedger, now }
+    )
+    for (const opId of alerts.openSubmittedOpIds) {
+      await ctx.scheduler.runAfter(0, internal.passkeyBackup.followUpBackupOp, {
+        opId,
+      })
+    }
+
+    if (!sponsorEnabled()) {
+      return {
+        currentLedger,
+        checked: 0,
+        paid: 0,
+        alreadyPaid: 0,
+        skippedInProgress: 0,
+        poolExhausted: false,
+        failed: 0,
+      }
+    }
+
+    const { server, sponsor, deps, verifierContractId, expectedWasmHash, ask } =
+      loadBackupSigningConfig()
     return runDailyBackupRentRenewal<Id<'users'>>({
       now,
       limit: args.limit,
       verifierContractId,
-      getLatestLedger: async () => (await server.getLatestLedger()).sequence,
+      expectedWasmHash,
+      getLatestLedger: async () => currentLedger,
       listDue: async (q): Promise<readonly DailyRentDueItem<Id<'users'>>[]> =>
         ctx.runQuery(internal.passkeyBackupStore.dueBackupRentBatch, q),
       getAccountContext: async (
@@ -110,8 +253,16 @@ export const renewDueBackupRent = internalAction({
         }),
       readAccountRules: (account) => readRules(ask, account),
       readLives: (keys) => readRentLives(server, keys),
-      claim: async (c): Promise<unknown> =>
-        ctx.runMutation(internal.passkeyBackupStore.claimBackupRentPayment, c),
+      claim: async (c): Promise<unknown> => {
+        const sponsorBalanceStroops = await readSponsorBalanceStroops(
+          server,
+          sponsor.publicKey()
+        )
+        return ctx.runMutation(
+          internal.passkeyBackupStore.claimBackupRentPayment,
+          { ...c, sponsorBalanceStroops }
+        )
+      },
       pay: (p) => payBackupRent(deps, p),
       recordResult: async (r): Promise<unknown> =>
         ctx.runMutation(internal.passkeyBackupStore.recordBackupRentResult, r),
@@ -119,7 +270,11 @@ export const renewDueBackupRent = internalAction({
   },
 })
 
-/** Pre-passkey fee estimates (add, 90-day rent, removal) for enrollment. */
+/**
+ * Pre-passkey fee estimates (add, 90-day rent, removal) for enrollment.
+ * Reads the account's current active rules first so accounts whose original
+ * rule 0 was removed in a past recovery probe an actual living rule id.
+ */
 export const estimateBackupAddFees = internalAction({
   args: {
     userId: v.id('users'),
@@ -135,9 +290,25 @@ export const estimateBackupAddFees = internalAction({
         estimatedRemovalFeeStroops: string
         unsignedAddStroops: string
         unsignedRemoveStroops: string
+        sponsorBalanceStroops: string
+        removalProbeRuleId: number
       }
     | { ok: false; code: string; detail: string }
   > => {
+    if (sponsorSendingStopped()) {
+      return {
+        ok: false as const,
+        code: 'SPONSOR_SENDING_STOPPED',
+        detail: 'All sponsored sending is stopped.',
+      }
+    }
+    if (!sponsorEnabled()) {
+      return {
+        ok: false as const,
+        code: 'SPONSOR_DISABLED',
+        detail: 'The fee sponsor is off.',
+      }
+    }
     const accountCtx: DailyRentAccountContext | null = await ctx.runQuery(
       internal.passkeyBackupStore.rentAccountContext,
       { userId: args.userId }
@@ -149,11 +320,47 @@ export const estimateBackupAddFees = internalAction({
         detail: 'Account is not deployed.',
       }
     }
-    const { deps, verifierContractId } = loadBackupChainConfig()
-    return runEstimateAddFees(deps, {
-      account: accountCtx.account,
+    const { server, sponsor, deps, verifierContractId, expectedWasmHash, ask } =
+      loadBackupSigningConfig()
+    const reading = await readRules(ask, accountCtx.account)
+    if (reading.state !== 'complete') {
+      return {
+        ok: false as const,
+        code: 'RULES_INCOMPLETE_OR_ARCHIVED',
+        detail: 'Could not read every rule of this account on the network.',
+      }
+    }
+    const classification = classifyRules(reading, {
+      expectedWasmHash: accountCtx.wasmHash || expectedWasmHash,
       verifierContractId,
+      knownSigners: accountCtx.knownSigners,
     })
+    const activeRule =
+      classification.healthy[0]?.rule ??
+      reading.rules.find(
+        (r) => r.validUntil === null || r.validUntil >= reading.ledger
+      )
+    if (!activeRule) {
+      return {
+        ok: false as const,
+        code: 'BACKUP_SIM_FAILED',
+        detail: 'No active rule found on account for fee estimation.',
+      }
+    }
+    const [est, sponsorBalanceStroops] = await Promise.all([
+      runEstimateAddFees(deps, {
+        account: accountCtx.account,
+        verifierContractId,
+        removalProbeRuleId: activeRule.id,
+      }),
+      readSponsorBalanceStroops(server, sponsor.publicKey()),
+    ])
+    if (!est.ok) return est
+    return {
+      ...est,
+      sponsorBalanceStroops,
+      removalProbeRuleId: activeRule.id,
+    }
   },
 })
 
@@ -169,13 +376,29 @@ export const estimateBackupRemovalFee = internalAction({
     ctx,
     args
   ): Promise<
-    | { ok: true; estimatedFeeStroops: string; unsignedFeeStroops: string }
+    | {
+        ok: true
+        estimatedFeeStroops: string
+        unsignedFeeStroops: string
+        sponsorBalanceStroops: string
+      }
     | { ok: false; code: string; detail: string }
   > => {
-    const accountCtx: DailyRentAccountContext | null = await ctx.runQuery(
-      internal.passkeyBackupStore.rentAccountContext,
-      { userId: args.userId }
-    )
+    if (sponsorSendingStopped()) {
+      return {
+        ok: false as const,
+        code: 'SPONSOR_SENDING_STOPPED',
+        detail: 'All sponsored sending is stopped.',
+      }
+    }
+    const [accountCtx, state] = await Promise.all([
+      ctx.runQuery(internal.passkeyBackupStore.rentAccountContext, {
+        userId: args.userId,
+      }),
+      ctx.runQuery(internal.passkeyBackupStore.guardState, {
+        userId: args.userId,
+      }),
+    ])
     if (!accountCtx) {
       return {
         ok: false as const,
@@ -183,7 +406,23 @@ export const estimateBackupRemovalFee = internalAction({
         detail: 'Account is not deployed.',
       }
     }
-    const { deps } = loadBackupChainConfig()
+    const allowRecoveryWhileDisabled = Boolean(
+      state?.guard?.intakeState === 'closed_recovery' &&
+      state.guard.landedRemovalsInRecovery > 0 &&
+      state.guard.recoveryRuleReserves?.some(
+        (e) => e.ruleId === args.targetRuleId
+      )
+    )
+    if (!allowRecoveryWhileDisabled && !sponsorEnabled()) {
+      return {
+        ok: false as const,
+        code: 'SPONSOR_DISABLED',
+        detail: 'The fee sponsor is off.',
+      }
+    }
+    const { server, sponsor, deps } = loadBackupSigningConfig({
+      allowRecoveryWhileDisabled,
+    })
     if (args.kind === 'backup_expire') {
       if (args.targetValidUntil === undefined) {
         return {
@@ -192,24 +431,35 @@ export const estimateBackupRemovalFee = internalAction({
           detail: 'targetValidUntil is required for backup_expire.',
         }
       }
-      return runEstimateRemovalFee(deps, {
-        kind: 'backup_expire',
+      const [est, sponsorBalanceStroops] = await Promise.all([
+        runEstimateRemovalFee(deps, {
+          kind: 'backup_expire',
+          account: accountCtx.account,
+          targetRuleId: args.targetRuleId,
+          targetValidUntil: args.targetValidUntil,
+        }),
+        readSponsorBalanceStroops(server, sponsor.publicKey()),
+      ])
+      if (!est.ok) return est
+      return { ...est, sponsorBalanceStroops }
+    }
+    const [est, sponsorBalanceStroops] = await Promise.all([
+      runEstimateRemovalFee(deps, {
+        kind: 'backup_remove',
         account: accountCtx.account,
         targetRuleId: args.targetRuleId,
-        targetValidUntil: args.targetValidUntil,
-      })
-    }
-    return runEstimateRemovalFee(deps, {
-      kind: 'backup_remove',
-      account: accountCtx.account,
-      targetRuleId: args.targetRuleId,
-    })
+      }),
+      readSponsorBalanceStroops(server, sponsor.publicKey()),
+    ])
+    if (!est.ok) return est
+    return { ...est, sponsorBalanceStroops }
   },
 })
 
 /**
  * Pays 90-day rent ahead for one account after a backup passkey add lands.
- * Computes the 5 persistent entries server-side from a fresh complete reading.
+ * Computes the 5 persistent entries server-side from a fresh complete reading
+ * and checks entry end dates before paying so a duplicate call never pays twice.
  */
 export const payPostAddBackupRent = internalAction({
   args: {
@@ -219,7 +469,16 @@ export const payPostAddBackupRent = internalAction({
   handler: async (
     ctx,
     args
-  ): Promise<{ ok: true; txHash: string } | { ok: false; code: string }> => {
+  ): Promise<
+    | { ok: true; txHash?: string; alreadyPaid?: boolean }
+    | { ok: false; code: string }
+  > => {
+    if (sponsorSendingStopped()) {
+      return { ok: false as const, code: 'SPONSOR_SENDING_STOPPED' }
+    }
+    if (!sponsorEnabled()) {
+      return { ok: false as const, code: 'SPONSOR_DISABLED' }
+    }
     const now = args.now ?? Date.now()
     const accountCtx: DailyRentAccountContext | null = await ctx.runQuery(
       internal.passkeyBackupStore.rentAccountContext,
@@ -228,8 +487,8 @@ export const payPostAddBackupRent = internalAction({
     if (!accountCtx) {
       return { ok: false as const, code: 'BACKUP_NO_ACCOUNT' }
     }
-    const { deps, verifierContractId, expectedWasmHash, ask } =
-      loadBackupChainConfig()
+    const { server, sponsor, deps, verifierContractId, expectedWasmHash, ask } =
+      loadBackupSigningConfig()
     const reading = await readRules(ask, accountCtx.account)
     const keysRes = backupRentKeys({
       account: accountCtx.account,
@@ -246,14 +505,43 @@ export const payPostAddBackupRent = internalAction({
           userId: args.userId,
           ok: false,
           error: keysRes.ok ? 'RENT_INCOMPLETE_KEYS' : `RENT_${keysRes.reason}`,
+          claimed: false,
           now,
         }
       )
       return { ok: false as const, code: 'RENT_INCOMPLETE_KEYS' }
     }
 
+    const lives = await readRentLives(server, keysRes.keys)
+    const allLive =
+      lives.entries.length === keysRes.keys.length &&
+      lives.minLiveUntilLedger !== null &&
+      lives.entries.every((e) => !e.archived && e.liveUntilLedgerSeq !== null)
+    if (
+      allLive &&
+      !needsBackupRentRenewal(lives.minLiveUntilLedger, lives.latestLedger)
+    ) {
+      await ctx.runMutation(
+        internal.passkeyBackupStore.recordBackupRentResult,
+        {
+          userId: args.userId,
+          ok: true,
+          minLiveUntilLedger: lives.minLiveUntilLedger!,
+          verifiedAtLedger: lives.latestLedger,
+          coveredEntries: lives.entries.length,
+          now,
+        }
+      )
+      return { ok: true as const, alreadyPaid: true }
+    }
+
+    const sponsorBalanceStroops = await readSponsorBalanceStroops(
+      server,
+      sponsor.publicKey()
+    )
     await ctx.runMutation(internal.passkeyBackupStore.claimBackupRentPayment, {
       userId: args.userId,
+      sponsorBalanceStroops,
       now,
     })
     const paid = await payBackupRent(deps, {
@@ -300,8 +588,155 @@ export const payPostAddBackupRent = internalAction({
 })
 
 /**
+ * Page-open rent renewal for one account (covers both 2-key 5-entry accounts
+ * and 1-key 3-entry accounts after a recovery) when fewer than 45 days remain
+ * and `SPONSOR_ENABLED=true`.
+ */
+export const renewAccountBackupRentIfDue = internalAction({
+  args: {
+    userId: v.id('users'),
+    now: v.optional(v.number()),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{
+    state:
+      | 'sponsor_off'
+      | 'no_account'
+      | 'not_due'
+      | 'in_progress'
+      | 'paid'
+      | 'failed'
+    txHash?: string
+    code?: string
+  }> => {
+    if (!sponsorEnabled()) {
+      return {
+        state: 'sponsor_off' as const,
+        code: sponsorSendingStopped()
+          ? 'SPONSOR_SENDING_STOPPED'
+          : 'SPONSOR_DISABLED',
+      }
+    }
+    const now = args.now ?? Date.now()
+    const accountCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.rentAccountContext,
+      { userId: args.userId }
+    )
+    if (!accountCtx || accountCtx.knownSigners.length === 0) {
+      return { state: 'no_account' as const }
+    }
+    const { server, sponsor, deps, verifierContractId, expectedWasmHash, ask } =
+      loadBackupSigningConfig()
+    const reading = await readRules(ask, accountCtx.account)
+    const keysRes = backupRentKeys({
+      account: accountCtx.account,
+      reading,
+      expectedWasmHash: accountCtx.wasmHash || expectedWasmHash,
+      verifierContractId,
+      knownSigners: accountCtx.knownSigners,
+    })
+    const expectedEntries = 1 + 2 * accountCtx.knownSigners.length
+    if (!keysRes.ok || keysRes.keys.length < expectedEntries) {
+      return {
+        state: 'failed' as const,
+        code: keysRes.ok ? 'RENT_INCOMPLETE_KEYS' : `RENT_${keysRes.reason}`,
+      }
+    }
+    const lives = await readRentLives(server, keysRes.keys)
+    const allLive =
+      lives.entries.length === keysRes.keys.length &&
+      lives.minLiveUntilLedger !== null &&
+      lives.entries.every((e) => !e.archived && e.liveUntilLedgerSeq !== null)
+    if (
+      allLive &&
+      !needsBackupRentRenewal(lives.minLiveUntilLedger, lives.latestLedger)
+    ) {
+      if (accountCtx.rentRow) {
+        await ctx.runMutation(
+          internal.passkeyBackupStore.recordBackupRentResult,
+          {
+            userId: args.userId,
+            ok: true,
+            minLiveUntilLedger: lives.minLiveUntilLedger!,
+            verifiedAtLedger: lives.latestLedger,
+            coveredEntries: lives.entries.length,
+            now,
+          }
+        )
+      }
+      return { state: 'not_due' as const }
+    }
+    try {
+      const sponsorBalanceStroops = await readSponsorBalanceStroops(
+        server,
+        sponsor.publicKey()
+      )
+      await ctx.runMutation(
+        internal.passkeyBackupStore.claimBackupRentPayment,
+        {
+          userId: args.userId,
+          sponsorBalanceStroops,
+          now,
+        }
+      )
+    } catch (err) {
+      const code =
+        typeof (err as { data?: { code?: unknown } })?.data?.code === 'string'
+          ? String((err as { data: { code: string } }).data.code)
+          : 'BACKUP_RENT_CLAIM_FAILED'
+      if (code === 'BACKUP_RENT_IN_PROGRESS') {
+        return { state: 'in_progress' as const, code }
+      }
+      return { state: 'failed' as const, code }
+    }
+    const paid = await payBackupRent(deps, {
+      keys: keysRes.keys,
+      extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
+      maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,
+    })
+    if (paid.ok) {
+      await ctx.runMutation(
+        internal.passkeyBackupStore.recordBackupRentResult,
+        {
+          userId: args.userId,
+          ok: true,
+          minLiveUntilLedger: paid.minLiveUntilLedger,
+          verifiedAtLedger: paid.verifiedAtLedger,
+          coveredEntries: paid.entries.length,
+          actualFeeStroops: paid.feeStroops,
+          txHash: paid.txHash,
+          now,
+        }
+      )
+      return { state: 'paid' as const, txHash: paid.txHash }
+    }
+    if (paid.stage === 'pending') {
+      return { state: 'in_progress' as const, code: paid.code }
+    }
+    await ctx.runMutation(internal.passkeyBackupStore.recordBackupRentResult, {
+      userId: args.userId,
+      ok: false,
+      error: paid.code,
+      ...(BigInt(paid.feeStroops) > BigInt(0)
+        ? { actualFeeStroops: paid.feeStroops }
+        : {}),
+      ...(paid.estimatedFeeStroops !== undefined
+        ? { estimatedFeeStroops: paid.estimatedFeeStroops }
+        : {}),
+      ...(paid.txHash !== undefined ? { txHash: paid.txHash } : {}),
+      now,
+    })
+    return { state: 'failed' as const, code: paid.code }
+  },
+})
+
+/**
  * Simulates a signed `backup_add` call with its real signature, checks the
- * add cap, claims submission only after the cap holds, and submits to RPC.
+ * add cap and sponsor balance floor, claims submission only after the cap
+ * holds, submits to RPC, and immediately reconciles if confirmed so post-add
+ * 90-day rent payment starts automatically.
  */
 export const submitSignedBackupAdd = internalAction({
   args: {
@@ -317,8 +752,26 @@ export const submitSignedBackupAdd = internalAction({
   },
   handler: async (ctx, args): Promise<SubmitSignedBackupResult> => {
     const now = args.now ?? Date.now()
-    const { deps, verifierContractId, expectedWasmHash, ask } =
-      loadBackupChainConfig()
+    if (sponsorSendingStopped()) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'SPONSOR_SENDING_STOPPED',
+        detail: 'All sponsored sending is stopped.',
+        feeStroops: '0',
+      }
+    }
+    if (!sponsorEnabled()) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'SPONSOR_DISABLED',
+        detail: 'The fee sponsor is off.',
+        feeStroops: '0',
+      }
+    }
+    const { server, sponsor, deps, verifierContractId, expectedWasmHash, ask } =
+      loadBackupSigningConfig()
     const result = await submitSignedBackupCall(deps, {
       spec: {
         kind: 'backup_add',
@@ -330,7 +783,10 @@ export const submitSignedBackupAdd = internalAction({
       signedEntryB64: args.signedEntryB64,
       maxTime: args.maxTime,
       onBeforeSend: async ({ txHash }) => {
-        const freshReading = await readRules(ask, args.account)
+        const [freshReading, sponsorBalanceStroops] = await Promise.all([
+          readRules(ask, args.account),
+          readSponsorBalanceStroops(server, sponsor.publicKey()),
+        ])
         await ctx.runMutation(
           internal.passkeyBackupStore.claimBackupAddSubmit,
           {
@@ -342,12 +798,23 @@ export const submitSignedBackupAdd = internalAction({
             verifierContractId,
             expectedWasmHash,
             reading: freshReading,
+            sponsorBalanceStroops,
             now,
           }
         )
       },
     })
-    if (!result.ok && result.stage === 'cap') {
+    if (result.ok) {
+      const postReading = await readRules(ask, args.account)
+      await ctx.runMutation(internal.passkeyBackupStore.reconcileBackupAdd, {
+        opId: args.opId,
+        verifierContractId,
+        expectedWasmHash,
+        reading: postReading,
+        actualFeeStroops: result.feeStroops,
+        now: Date.now(),
+      })
+    } else if (result.stage === 'cap') {
       await ctx.runMutation(
         internal.passkeyBackupStore.recordBackupFeeRefusal,
         {
@@ -372,8 +839,10 @@ export const submitSignedBackupAdd = internalAction({
 
 /**
  * Simulates a signed `backup_remove` or `backup_expire` call with its real
- * signature, checks the recovery cap BEFORE calling `claimBackupRemovalSubmit`,
- * and cancels cleanly without closing intake if the fee exceeds the cap.
+ * signature, verifies the staying passkey is usable on the ledger right before
+ * sending, checks the active cap (and raised-reserve rules in the store) BEFORE
+ * claiming submission, handles immediate `NotQueued` resend on the same signed
+ * approval, and reconciles on confirmation.
  */
 export const submitSignedBackupRemoval = internalAction({
   args: {
@@ -390,8 +859,104 @@ export const submitSignedBackupRemoval = internalAction({
   },
   handler: async (ctx, args): Promise<SubmitSignedBackupResult> => {
     const now = args.now ?? Date.now()
-    const { deps, verifierContractId, expectedWasmHash, ask } =
-      loadBackupChainConfig()
+    if (sponsorSendingStopped()) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'SPONSOR_SENDING_STOPPED',
+        detail: 'All sponsored sending is stopped.',
+        feeStroops: '0',
+      }
+    }
+    const opCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.getBackupOpForFollowUp,
+      { opId: args.opId }
+    )
+    if (!opCtx) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'BACKUP_BAD_STATE',
+        detail: 'Prepared removal operation not found.',
+        feeStroops: '0',
+      }
+    }
+    const isPreReservedContinuation = Boolean(
+      opCtx.guard?.intakeState === 'closed_recovery' &&
+      opCtx.guard.landedRemovalsInRecovery > 0 &&
+      opCtx.guard.recoveryRuleReserves?.some(
+        (e) => e.ruleId === args.targetRuleId
+      )
+    )
+    if (!isPreReservedContinuation && !sponsorEnabled()) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'SPONSOR_DISABLED',
+        detail: 'The fee sponsor is off.',
+        feeStroops: '0',
+      }
+    }
+
+    const {
+      server,
+      sponsor,
+      deps,
+      passphrase,
+      tabContractId,
+      verifierContractId,
+      expectedWasmHash,
+      ask,
+    } = loadBackupSigningConfig({
+      allowRecoveryWhileDisabled: isPreReservedContinuation,
+    })
+
+    // Right before each removal, verify the staying passkey is readable and
+    // usable on the ledger past the approval's signatureExpirationLedger.
+    const approver = opCtx.knownSigners.find(
+      (s) => s.credentialId === opCtx.op.approverCredentialId
+    )
+    if (!approver) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'APPROVER_RULE_UNHEALTHY',
+        detail: 'Staying passkey is not active.',
+        feeStroops: '0',
+      }
+    }
+    let preReading
+    try {
+      preReading = await readRules(ask, args.account)
+    } catch {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'RULES_INCOMPLETE_OR_ARCHIVED',
+        detail: 'Could not read account rules before removal.',
+        feeStroops: '0',
+      }
+    }
+    const usable = await isSurvivorUsableForLedger(server, {
+      account: args.account,
+      reading: preReading,
+      expectedWasmHash: opCtx.wasmHash || expectedWasmHash,
+      verifierContractId,
+      approverCredentialId: approver.credentialId,
+      approverPublicKeyRaw: approver.publicKeyRaw,
+      approverRuleId: opCtx.op.approverRuleId,
+      requiredLivePastLedger: opCtx.op.signatureExpirationLedger,
+    })
+    if (!usable.usable) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'APPROVER_RULE_UNHEALTHY',
+        detail: usable.reason,
+        feeStroops: '0',
+      }
+    }
+
     const spec =
       args.kind === 'backup_expire'
         ? {
@@ -405,13 +970,23 @@ export const submitSignedBackupRemoval = internalAction({
             account: args.account,
             targetRuleId: args.targetRuleId,
           }
-    const result = await submitSignedBackupCall(deps, {
+    const maxFeeCapStroops =
+      !sponsorEnabled() && isPreReservedContinuation
+        ? BigInt(opCtx.op.maxFeeStroops)
+        : BACKUP_RECOVERY_MAX_FEE_STROOPS
+
+    let claimedMaxFee = maxFeeCapStroops
+    let result = await submitSignedBackupCall(deps, {
       spec,
       signedEntryB64: args.signedEntryB64,
       maxTime: args.maxTime,
-      onBeforeSend: async ({ txHash }) => {
-        const freshReading = await readRules(ask, args.account)
-        await ctx.runMutation(
+      maxFeeCapStroops,
+      onBeforeSend: async ({ txHash, maxFeeStroops }) => {
+        const [freshReading, sponsorBalanceStroops] = await Promise.all([
+          readRules(ask, args.account),
+          readSponsorBalanceStroops(server, sponsor.publicKey()),
+        ])
+        const claimed = await ctx.runMutation(
           internal.passkeyBackupStore.claimBackupRemovalSubmit,
           {
             opId: args.opId,
@@ -422,12 +997,82 @@ export const submitSignedBackupRemoval = internalAction({
             verifierContractId,
             expectedWasmHash,
             reading: freshReading,
+            submittedMaxFeeStroops: maxFeeStroops,
+            sponsorBalanceStroops,
             now,
           }
         )
+        claimedMaxFee = BigInt(claimed.maxFeeStroops)
       },
     })
-    if (!result.ok && result.stage === 'cap') {
+
+    // Explicit NotQueued (TRY_AGAIN_LATER or txBadSeq) after claim: resend the
+    // exact same signed approval once immediately with a fresh sponsor seq.
+    if (
+      !result.ok &&
+      result.stage === 'send' &&
+      result.notQueued &&
+      result.txHash &&
+      !sponsorSendingStopped()
+    ) {
+      const prevHash = result.txHash
+      const currentLedger = (await server.getLatestLedger()).sequence
+      if (currentLedger < opCtx.op.signatureExpirationLedger) {
+        result = await resendSignedBackupCall(deps, {
+          spec,
+          signedEntryB64: args.signedEntryB64,
+          maxTime: args.maxTime,
+          maxFeeCapStroops: claimedMaxFee,
+          onBeforeResend: async ({ newTxHash }) => {
+            await ctx.runMutation(
+              internal.passkeyBackupStore.replaceBackupOpTxHash,
+              {
+                opId: args.opId,
+                expectedPreviousTxHash: prevHash,
+                newTxHash,
+                readingLedger: currentLedger,
+                now: Date.now(),
+              }
+            )
+          },
+        })
+      }
+    }
+
+    if (result.ok) {
+      const postReading = await readRules(ask, args.account)
+      const rec = await ctx.runMutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: args.opId,
+          verifierContractId,
+          expectedWasmHash,
+          reading: postReading,
+          actualFeeStroops: result.feeStroops,
+          now: Date.now(),
+        }
+      )
+      if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
+        const tabRead = await readTabNextKeyId(server, {
+          tabContractId,
+          passphrase,
+          account: args.account,
+        })
+        if (tabRead && tabRead.readAtLedger > rec.afterLedger) {
+          await ctx.runMutation(
+            internal.passkeyBackupStore.reconcileBackupRemoval,
+            {
+              opId: args.opId,
+              verifierContractId,
+              expectedWasmHash,
+              reading: postReading,
+              tabNextKeyId: tabRead,
+              now: Date.now(),
+            }
+          )
+        }
+      }
+    } else if (result.stage === 'cap') {
       await ctx.runMutation(
         internal.passkeyBackupStore.recordBackupFeeRefusal,
         {
@@ -447,5 +1092,505 @@ export const submitSignedBackupRemoval = internalAction({
       )
     }
     return result
+  },
+})
+
+/**
+ * Read-only reconciliation caller for a submitted `backup_add`. Needs neither
+ * `SPONSOR_ENABLED` nor `SPONSOR_SECRET`.
+ */
+export const reconcileBackupAddAction = internalAction({
+  args: {
+    opId: v.id('passkeyBackupOps'),
+    actualFeeStroops: v.optional(v.string()),
+    now: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<{ state: string; ruleId?: number }> => {
+    const now = args.now ?? Date.now()
+    const opCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.getBackupOpForFollowUp,
+      { opId: args.opId }
+    )
+    if (!opCtx || opCtx.op.kind !== 'backup_add') {
+      return { state: 'noop' }
+    }
+    const { server, verifierContractId, expectedWasmHash, ask } =
+      loadBackupReadConfig()
+    const reading = await readRules(ask, opCtx.account)
+    const txHashes =
+      opCtx.op.txHashes && opCtx.op.txHashes.length > 0
+        ? opCtx.op.txHashes
+        : opCtx.op.txHash
+          ? [opCtx.op.txHash]
+          : []
+    const probed =
+      txHashes.length > 0
+        ? await probeBackupTxHashes(server, {
+            txHashes,
+            preparedLedger: opCtx.op.preparedLedger,
+            signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
+          })
+        : {
+            observedFeeStroops: null,
+            provenAbsentTxHashes: [],
+            anyLanded: false,
+          }
+    const fee = args.actualFeeStroops ?? probed.observedFeeStroops ?? undefined
+    return ctx.runMutation(internal.passkeyBackupStore.reconcileBackupAdd, {
+      opId: args.opId,
+      verifierContractId,
+      expectedWasmHash,
+      reading,
+      ...(fee !== undefined ? { actualFeeStroops: fee } : {}),
+      provenAbsentTxHashes: probed.provenAbsentTxHashes,
+      now,
+    })
+  },
+})
+
+/**
+ * Read-only reconciliation caller for a submitted/landed `backup_remove` or
+ * `backup_expire`. Needs neither `SPONSOR_ENABLED` nor `SPONSOR_SECRET`, and
+ * fetches `Tab.account(reader).next_key_id` (0 when `None`) when ready to cut.
+ */
+export const reconcileBackupRemovalAction = internalAction({
+  args: {
+    opId: v.id('passkeyBackupOps'),
+    actualFeeStroops: v.optional(v.string()),
+    now: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<{ state: string; minKeyId?: number }> => {
+    const now = args.now ?? Date.now()
+    const opCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.getBackupOpForFollowUp,
+      { opId: args.opId }
+    )
+    if (
+      !opCtx ||
+      (opCtx.op.kind !== 'backup_remove' && opCtx.op.kind !== 'backup_expire')
+    ) {
+      return { state: 'noop' }
+    }
+    const {
+      server,
+      passphrase,
+      tabContractId,
+      verifierContractId,
+      expectedWasmHash,
+      ask,
+    } = loadBackupReadConfig()
+    const reading = await readRules(ask, opCtx.account)
+    const txHashes =
+      opCtx.op.txHashes && opCtx.op.txHashes.length > 0
+        ? opCtx.op.txHashes
+        : opCtx.op.txHash
+          ? [opCtx.op.txHash]
+          : []
+    const probed =
+      txHashes.length > 0
+        ? await probeBackupTxHashes(server, {
+            txHashes,
+            preparedLedger: opCtx.op.preparedLedger,
+            signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
+          })
+        : {
+            observedFeeStroops: null,
+            provenAbsentTxHashes: [],
+            anyLanded: false,
+          }
+    const fee = args.actualFeeStroops ?? probed.observedFeeStroops ?? undefined
+    const first = await ctx.runMutation(
+      internal.passkeyBackupStore.reconcileBackupRemoval,
+      {
+        opId: args.opId,
+        verifierContractId,
+        expectedWasmHash,
+        reading,
+        ...(fee !== undefined ? { actualFeeStroops: fee } : {}),
+        provenAbsentTxHashes: probed.provenAbsentTxHashes,
+        now,
+      }
+    )
+    if (first.state === 'awaiting_tab_cut_read' && tabContractId) {
+      const tabRead = await readTabNextKeyId(server, {
+        tabContractId,
+        passphrase,
+        account: opCtx.account,
+      })
+      if (tabRead && tabRead.readAtLedger > first.afterLedger) {
+        return ctx.runMutation(
+          internal.passkeyBackupStore.reconcileBackupRemoval,
+          {
+            opId: args.opId,
+            verifierContractId,
+            expectedWasmHash,
+            reading,
+            tabNextKeyId: tabRead,
+            now: Date.now(),
+          }
+        )
+      }
+    }
+    return first
+  },
+})
+
+/**
+ * Read-only drift reconciliation caller. Needs neither `SPONSOR_ENABLED` nor
+ * `SPONSOR_SECRET`, and fetches `Tab.account(reader).next_key_id` (0 when
+ * `None`) when reopening a clean reading from `closed_drift` or completed
+ * `closed_recovery`.
+ */
+export const reconcileDriftAction = internalAction({
+  args: {
+    userId: v.id('users'),
+    now: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<{ state: string; minKeyId?: number }> => {
+    const now = args.now ?? Date.now()
+    const accountCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.rentAccountContext,
+      { userId: args.userId }
+    )
+    if (!accountCtx) return { state: 'no_account' }
+    const {
+      server,
+      passphrase,
+      tabContractId,
+      verifierContractId,
+      expectedWasmHash,
+      ask,
+    } = loadBackupReadConfig()
+    const reading = await readRules(ask, accountCtx.account)
+    const first = await ctx.runMutation(
+      internal.passkeyBackupStore.reconcileDrift,
+      {
+        userId: args.userId,
+        verifierContractId,
+        expectedWasmHash,
+        reading,
+        now,
+      }
+    )
+    if (first.state === 'awaiting_tab_cut_read' && tabContractId) {
+      const tabRead = await readTabNextKeyId(server, {
+        tabContractId,
+        passphrase,
+        account: accountCtx.account,
+      })
+      if (tabRead && tabRead.readAtLedger > first.afterLedger) {
+        return ctx.runMutation(internal.passkeyBackupStore.reconcileDrift, {
+          userId: args.userId,
+          verifierContractId,
+          expectedWasmHash,
+          reading,
+          tabNextKeyId: tabRead,
+          now: Date.now(),
+        })
+      }
+    }
+    return first
+  },
+})
+
+/**
+ * Self-scheduled follow-up worker started in the exact same write that claims
+ * submission of a backup add or recovery removal.
+ *
+ * Always plans the next look BEFORE asking the network when the op is still
+ * active, so a thrown RPC request can never terminate the follow-up chain.
+ * - While `< signatureExpirationLedger`: reconciles landed ops, and for
+ *   claimed removals whose envelope was not queued, resends the same signed
+ *   approval (even when `SPONSOR_ENABLED` is off, unless `SPONSOR_SEND_STOP`
+ *   is on), after verifying survivor usability.
+ * - Past `signatureExpirationLedger`: books fees across every submitted hash
+ *   and reopens the account cleanly via read-only config with no sponsor
+ *   secret or switch required.
+ */
+export const followUpBackupOp = internalAction({
+  args: {
+    opId: v.id('passkeyBackupOps'),
+    attempt: v.optional(v.number()),
+    now: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<{ state: string }> => {
+    const attempt = args.attempt ?? 0
+    const now = args.now ?? Date.now()
+    const opCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.getBackupOpForFollowUp,
+      { opId: args.opId }
+    )
+    if (!opCtx) return { state: 'noop' }
+
+    const { op, guard } = opCtx
+    const stillNeedsWork =
+      op.status === 'submitted' ||
+      (op.status === 'landed' &&
+        (op.kind === 'backup_remove' || op.kind === 'backup_expire') &&
+        guard !== null &&
+        guard.intakeState !== 'open' &&
+        guard.closedByRecoveryId === op.recoveryId)
+    if (!stillNeedsWork) return { state: 'noop' }
+
+    // Plan the next look BEFORE asking the network so a thrown RPC request can
+    // never break the follow-up chain; cancel it if this pass finishes cleanly.
+    const nextJobId =
+      attempt < FOLLOW_UP_MAX_ATTEMPTS
+        ? await ctx.scheduler.runAfter(
+            followUpDelayMs(attempt),
+            internal.passkeyBackup.followUpBackupOp,
+            { opId: args.opId, attempt: attempt + 1 }
+          )
+        : null
+    const cancelNext = async () => {
+      if (nextJobId) await ctx.scheduler.cancel(nextJobId)
+    }
+
+    const {
+      server,
+      passphrase,
+      tabContractId,
+      verifierContractId,
+      expectedWasmHash,
+      ask,
+    } = loadBackupReadConfig()
+    const reading = await readRules(ask, opCtx.account)
+    if (reading.state !== 'complete') {
+      return { state: 'incomplete' }
+    }
+
+    const txHashes =
+      op.txHashes && op.txHashes.length > 0
+        ? op.txHashes
+        : op.txHash
+          ? [op.txHash]
+          : []
+    const probed =
+      txHashes.length > 0
+        ? await probeBackupTxHashes(server, {
+            txHashes,
+            preparedLedger: op.preparedLedger,
+            signatureExpirationLedger: op.signatureExpirationLedger,
+          })
+        : {
+            observedFeeStroops: null,
+            provenAbsentTxHashes: [],
+            anyLanded: false,
+          }
+
+    if (op.kind === 'backup_add') {
+      const rec = await ctx.runMutation(
+        internal.passkeyBackupStore.reconcileBackupAdd,
+        {
+          opId: args.opId,
+          verifierContractId,
+          expectedWasmHash,
+          reading,
+          ...(probed.observedFeeStroops !== null
+            ? { actualFeeStroops: probed.observedFeeStroops }
+            : {}),
+          provenAbsentTxHashes: probed.provenAbsentTxHashes,
+          now,
+        }
+      )
+      if (
+        rec.state !== 'waiting_signature_expiry' &&
+        rec.state !== 'incomplete'
+      ) {
+        await cancelNext()
+      }
+      return { state: rec.state }
+    }
+
+    if (op.kind !== 'backup_remove' && op.kind !== 'backup_expire') {
+      await cancelNext()
+      return { state: 'noop' }
+    }
+
+    const rec = await ctx.runMutation(
+      internal.passkeyBackupStore.reconcileBackupRemoval,
+      {
+        opId: args.opId,
+        verifierContractId,
+        expectedWasmHash,
+        reading,
+        ...(probed.observedFeeStroops !== null
+          ? { actualFeeStroops: probed.observedFeeStroops }
+          : {}),
+        provenAbsentTxHashes: probed.provenAbsentTxHashes,
+        now,
+      }
+    )
+
+    if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
+      const tabRead = await readTabNextKeyId(server, {
+        tabContractId,
+        passphrase,
+        account: opCtx.account,
+      })
+      if (tabRead && tabRead.readAtLedger > rec.afterLedger) {
+        const reopened = await ctx.runMutation(
+          internal.passkeyBackupStore.reconcileBackupRemoval,
+          {
+            opId: args.opId,
+            verifierContractId,
+            expectedWasmHash,
+            reading,
+            tabNextKeyId: tabRead,
+            now: Date.now(),
+          }
+        )
+        if (reopened.state === 'completed_and_reopened') {
+          await cancelNext()
+        }
+        return { state: reopened.state }
+      }
+      // Need a strictly later ledger than `reading.ledger`: reschedule quickly.
+      await cancelNext()
+      if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+        await ctx.scheduler.runAfter(
+          FOLLOW_UP_TAB_NEXT_LEDGER_MS,
+          internal.passkeyBackup.followUpBackupOp,
+          { opId: args.opId, attempt: attempt + 1 }
+        )
+      }
+      return { state: 'awaiting_tab_cut_read' }
+    }
+
+    if (rec.state === 'waiting_signature_expiry') {
+      // Claimed removal not yet landed before signature expiry: if the latest
+      // envelope is NOT_FOUND and sending is not globally stopped, resend the
+      // exact same signed approval with a fresh sponsor sequence number (works
+      // even when SPONSOR_ENABLED is off) after confirming survivor usability.
+      const latestHash = op.txHash
+      if (
+        !probed.anyLanded &&
+        probed.observedFeeStroops === null &&
+        op.signedEntryB64 &&
+        latestHash &&
+        !sponsorSendingStopped() &&
+        reading.ledger < op.signatureExpirationLedger
+      ) {
+        const latestGot = await server
+          .getTransaction(latestHash)
+          .catch(() => null)
+        if (latestGot && latestGot.status === 'NOT_FOUND') {
+          const spec = buildSpecForOp({
+            op,
+            verifierContractId,
+            enrollmentCandidate: opCtx.enrollmentCandidate,
+          })
+          const approver = opCtx.knownSigners.find(
+            (s) => s.credentialId === op.approverCredentialId
+          )
+          if (spec && approver && process.env.SPONSOR_SECRET?.trim()) {
+            const usable = await isSurvivorUsableForLedger(server, {
+              account: opCtx.account,
+              reading,
+              expectedWasmHash: opCtx.wasmHash || expectedWasmHash,
+              verifierContractId,
+              approverCredentialId: approver.credentialId,
+              approverPublicKeyRaw: approver.publicKeyRaw,
+              approverRuleId: op.approverRuleId,
+              requiredLivePastLedger: op.signatureExpirationLedger,
+            })
+            if (usable.usable) {
+              const signCfg = loadBackupSigningConfig({
+                allowRecoveryWhileDisabled: true,
+              })
+              const resent = await resendSignedBackupCall(signCfg.deps, {
+                spec,
+                signedEntryB64: op.signedEntryB64,
+                maxTime: op.maxTime,
+                maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                onBeforeResend: async ({ newTxHash }) => {
+                  await ctx.runMutation(
+                    internal.passkeyBackupStore.replaceBackupOpTxHash,
+                    {
+                      opId: args.opId,
+                      expectedPreviousTxHash: latestHash,
+                      newTxHash,
+                      readingLedger: reading.ledger,
+                      now: Date.now(),
+                    }
+                  )
+                },
+              })
+              if (resent.ok) {
+                const postReading = await readRules(ask, opCtx.account)
+                const afterResend = await ctx.runMutation(
+                  internal.passkeyBackupStore.reconcileBackupRemoval,
+                  {
+                    opId: args.opId,
+                    verifierContractId,
+                    expectedWasmHash,
+                    reading: postReading,
+                    actualFeeStroops: resent.feeStroops,
+                    now: Date.now(),
+                  }
+                )
+                if (
+                  afterResend.state === 'awaiting_tab_cut_read' &&
+                  tabContractId
+                ) {
+                  const tabRead = await readTabNextKeyId(server, {
+                    tabContractId,
+                    passphrase,
+                    account: opCtx.account,
+                  })
+                  if (
+                    tabRead &&
+                    tabRead.readAtLedger > afterResend.afterLedger
+                  ) {
+                    const reopened = await ctx.runMutation(
+                      internal.passkeyBackupStore.reconcileBackupRemoval,
+                      {
+                        opId: args.opId,
+                        verifierContractId,
+                        expectedWasmHash,
+                        reading: postReading,
+                        tabNextKeyId: tabRead,
+                        now: Date.now(),
+                      }
+                    )
+                    if (reopened.state === 'completed_and_reopened') {
+                      await cancelNext()
+                    }
+                    return { state: reopened.state }
+                  }
+                  await cancelNext()
+                  if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+                    await ctx.scheduler.runAfter(
+                      FOLLOW_UP_TAB_NEXT_LEDGER_MS,
+                      internal.passkeyBackup.followUpBackupOp,
+                      { opId: args.opId, attempt: attempt + 1 }
+                    )
+                  }
+                  return { state: 'awaiting_tab_cut_read' }
+                }
+                if (
+                  afterResend.state !== 'waiting_rule_expiry' &&
+                  afterResend.state !== 'waiting_practice_grants' &&
+                  afterResend.state !== 'incomplete'
+                ) {
+                  await cancelNext()
+                }
+                return { state: afterResend.state }
+              }
+            }
+          }
+        }
+      }
+      return { state: 'waiting_signature_expiry' }
+    }
+
+    if (
+      rec.state !== 'waiting_rule_expiry' &&
+      rec.state !== 'waiting_practice_grants' &&
+      rec.state !== 'incomplete'
+    ) {
+      await cancelNext()
+    }
+    return { state: rec.state }
   },
 })
