@@ -13,23 +13,24 @@ import {
   rowLine,
 } from '../../components/you/passkeys/rowWords'
 import { screenOf } from '../../components/you/passkeys/screens'
-import type {
-  MyPasskeys,
-  OwnPasskey,
-  PasskeyAnswer,
-  UnfinishedVariant,
-} from '../../components/you/passkeys/types'
 import { ANSWERS, ONLY_YOURS } from '../../components/you/passkeys/words'
 import {
-  passkeySummary,
-  type PasskeySummary,
-} from '../../lib/profile/passkeySummary'
+  groupBackupCode,
+  KNOWN_BACKUP_CODES,
+  type BackupAnswer,
+  type BackupUnfinishedVariant,
+  type MyPasskeys,
+  type PasskeyBackupSummary,
+} from '../../lib/passkey/backupAnswers'
+import { passkeySummary } from '../../lib/profile/passkeySummary'
+
+type OwnPasskey = MyPasskeys['passkeys'][number]
 
 const HERE: OwnPasskey = { id: 'a', here: true, tested: true, addedAt: 0 }
 const OTHER: OwnPasskey = { id: 'b', here: false, tested: true, addedAt: 1 }
 const one: MyPasskeys = { addEnabled: true, passkeys: [HERE], now: null }
 const two: MyPasskeys = { ...one, passkeys: [HERE, OTHER] }
-const step = (doneCount: number, totalToday: number): PasskeyAnswer => ({
+const step = (doneCount: number, totalToday: number): BackupAnswer => ({
   kind: 'next_step',
   doneCount,
   totalToday,
@@ -54,7 +55,7 @@ function sheet(start: MyPasskeys) {
     },
     go: (to: 'home' | 'create') => send({ type: 'go', to, passkeys: mine }),
     look: (review: boolean) => send({ type: 'look', review }),
-    looked: (answer: PasskeyAnswer | null) => send({ type: 'looked', answer }),
+    looked: (answer: BackupAnswer | null) => send({ type: 'looked', answer }),
     press: (name: PromptStep) => send({ type: 'press', step: name }),
     end: (name: PromptStep, result: PressEnd) =>
       send({ type: 'end', step: name, result }),
@@ -67,12 +68,12 @@ function sheet(start: MyPasskeys) {
     },
   }
 }
-const answered = (answer: PasskeyAnswer | null): PressEnd => ({
+const answered = (answer: BackupAnswer | null): PressEnd => ({
   end: 'answered',
   answer,
 })
 
-const VARIANTS: UnfinishedVariant[] = [
+const VARIANTS: BackupUnfinishedVariant[] = [
   'only_stay_key',
   'other_rule_active',
   'chain_unreadable',
@@ -90,7 +91,7 @@ const UNFINISHED_ALL = VARIANTS.flatMap((variant) =>
     )
   )
 )
-const ALL: PasskeyAnswer[] = [
+const ALL: BackupAnswer[] = [
   { kind: 'waiting' },
   { kind: 'needs_test' },
   { kind: 'done', action: 'add', onlyStayKeyVerified: false },
@@ -101,19 +102,22 @@ const ALL: PasskeyAnswer[] = [
   step(1, 3),
   { kind: 'retry_now' },
   { kind: 'retry_now', duplicate: true },
-  { kind: 'retry_later', lostStillWorks: false },
-  { kind: 'retry_later', lostStillWorks: true },
-  { kind: 'retry_tomorrow', lostStillWorks: true },
+  { kind: 'retry_later', context: 'lost', lostStillWorks: false },
+  { kind: 'retry_later', context: 'lost', lostStillWorks: true },
+  { kind: 'retry_tomorrow', context: 'lost', lostStillWorks: true },
   { kind: 'sign_in_again', why: 'fresh_required' },
   { kind: 'sign_in_again', why: 'session_ended' },
   { kind: 'already_two' },
   { kind: 'busy' },
-  { kind: 'cannot_here' },
+  { kind: 'cannot_here', reason: 'too_many_rules' },
+  { kind: 'cannot_here', reason: 'archived_or_incomplete' },
+  { kind: 'cannot_here', reason: 'account_changed' },
+  { kind: 'cannot_here', reason: 'last_passkey' },
   ...UNFINISHED_ALL,
 ]
 
 /** The answer to a press that removes the other passkey. */
-function afterRemoving(answer: PasskeyAnswer | null) {
+function afterRemoving(answer: BackupAnswer | null) {
   const s = sheet(two)
   s.look(true)
   s.looked(step(0, 1))
@@ -174,7 +178,11 @@ describe('the sentences', () => {
 
   test('a person who lost a device hears that its passkey still works', () => {
     expect(
-      afterRemoving({ kind: 'retry_tomorrow', lostStillWorks: true }).text
+      afterRemoving({
+        kind: 'retry_tomorrow',
+        context: 'lost',
+        lostStillWorks: true,
+      }).text
     ).toBe(
       'Not possible right now Quilltip cannot do this right now, and nothing changed. The lost passkey still works. Try again tomorrow.'
     )
@@ -195,6 +203,21 @@ describe('the sentences', () => {
       expect(s.screen.main?.label ?? '').not.toMatch(/removal/i)
     }
   })
+})
+
+test('every code of the server ends in a screen of this sheet', () => {
+  for (const code of KNOWN_BACKUP_CODES)
+    for (const accountClosed of [false, true]) {
+      const answer = groupBackupCode(code, {
+        context: 'lost',
+        accountClosed,
+        nextStep: { doneCount: 1, totalToday: 2 },
+      })
+      expect(answer, code).not.toBeNull()
+      const { heading, lines } = afterRemoving(answer).screen
+      expect(heading, code).not.toBeNull()
+      expect(lines.join(' '), code).not.toBe('')
+    }
 })
 
 describe('an unfinished removal', () => {
@@ -389,7 +412,11 @@ describe('two tabs', () => {
   })
 
   test('an answer to an earlier press never outlives the server’s newer word', () => {
-    const s = afterRemoving({ kind: 'retry_later', lostStillWorks: true })
+    const s = afterRemoving({
+      kind: 'retry_later',
+      context: 'lost',
+      lostStillWorks: true,
+    })
     s.server({ now: { kind: 'waiting' } })
     expect(s.screen.key).toBe('waiting')
   })
@@ -407,7 +434,9 @@ describe('two tabs', () => {
 })
 
 describe('the lines that lead there', () => {
-  const summary = (over: Partial<PasskeySummary>): PasskeySummary => ({
+  const summary = (
+    over: Partial<PasskeyBackupSummary>
+  ): PasskeyBackupSummary => ({
     addEnabled: true,
     state: 'one',
     ...over,

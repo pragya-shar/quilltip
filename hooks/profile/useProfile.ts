@@ -4,10 +4,8 @@ import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useSyncExternalStore } from 'react'
 import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { api } from '@/lib/convex/api'
-import {
-  passkeySummary,
-  type PasskeySummary,
-} from '@/lib/profile/passkeySummary'
+import type { PasskeyBackupSummary } from '@/lib/passkey/backupAnswers'
+import { passkeySummary } from '@/lib/profile/passkeySummary'
 import {
   pendingProfile,
   withPending,
@@ -27,7 +25,7 @@ export type ProfileView =
        * null when the backend does not say (one older than the field). */
       passkeyAccount: boolean | null
       /** The account's passkeys in short; null: nothing to show. */
-      passkeys: PasskeySummary | null
+      passkeys: PasskeyBackupSummary | null
     }
 
 /** The signed-in person's own profile (`users.getCurrentUser`). */

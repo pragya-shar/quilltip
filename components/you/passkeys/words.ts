@@ -1,4 +1,4 @@
-import type { PasskeyAnswer } from './types'
+import type { BackupAnswer } from '@/lib/passkey/backupAnswers'
 
 /**
  * Every sentence for an answer of the server, in one place: eleven in all. An
@@ -31,7 +31,7 @@ export type AnswerWords = keyof typeof ANSWERS
 export const ONLY_YOURS =
   'Only your passkey can move money from this account now.'
 
-type Unfinished = Extract<PasskeyAnswer, { kind: 'unfinished_removal' }>
+type Unfinished = Extract<BackupAnswer, { kind: 'unfinished_removal' }>
 
 export const UNFINISHED = {
   only_stay_key: `${ONLY_YOURS} Quilltip sends nothing from it until this is finished.`,

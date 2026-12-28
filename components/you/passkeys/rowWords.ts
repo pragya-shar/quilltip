@@ -1,4 +1,4 @@
-import type { PasskeySummary } from '@/lib/profile/passkeySummary'
+import type { PasskeyBackupSummary } from '@/lib/passkey/backupAnswers'
 
 /** With two passkeys, in place of the only-passkey sentence. */
 export const EITHER_PASSKEY =
@@ -11,12 +11,14 @@ export const UNTESTED_BACKUP =
  * nothing here says the person's own is the only one. */
 const STILL_OPEN = 'Another passkey may still be able to move your balance.'
 
-const closed = (s: PasskeySummary) =>
+const closed = (s: PasskeyBackupSummary) =>
   s.state === 'closed_removal' || s.state === 'closed_outside'
 
 /** The sentence about money for these passkeys. Null: one passkey, or nothing
  * known, and the only-passkey sentence stands. */
-export function passkeysSentence(s: PasskeySummary | null): string | null {
+export function passkeysSentence(
+  s: PasskeyBackupSummary | null
+): string | null {
   if (!s || s.state === 'one') return null
   if (s.state === 'two') return EITHER_PASSKEY
   if (s.state === 'unproven') return UNTESTED_BACKUP
@@ -29,7 +31,7 @@ export function passkeysSentence(s: PasskeySummary | null): string | null {
 }
 
 /** The row's second line. */
-export function rowLine(s: PasskeySummary): string {
+export function rowLine(s: PasskeyBackupSummary): string {
   if (closed(s) && s.closedMode === 'wait') return 'Being checked'
   switch (s.state) {
     case 'one':

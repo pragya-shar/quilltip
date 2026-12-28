@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from 'react'
 import type { PressEnd, PromptStep } from './flow'
-import type { MyPasskeys, PasskeyAnswer } from './types'
+import type { MyPasskeys, BackupAnswer } from '@/lib/passkey/backupAnswers'
 
 /** The signed-in person's passkeys, with whose they are: an answer is only
  * ever its own reader's. */
@@ -21,7 +21,7 @@ export type PasskeysSource = {
   press(step: PromptStep, signal: AbortSignal): Promise<PressEnd>
   /** Reads the account now: the plan for removing the other passkey, or how
    * an open change stands. Null: no clear answer. Never rejects. */
-  look(): Promise<PasskeyAnswer | null>
+  look(): Promise<BackupAnswer | null>
   signIn(): void
 }
 

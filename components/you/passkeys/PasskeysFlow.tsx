@@ -10,7 +10,7 @@ import { FLOW_START, flowNext, nowKey } from './flow'
 import { PasskeyRows } from './PasskeyRows'
 import { screenOf, type Does } from './screens'
 import type { PasskeysSource } from './source'
-import type { MyPasskeys } from './types'
+import type { MyPasskeys } from '@/lib/passkey/backupAnswers'
 
 /** An approval that was answered, with no word of it in the live read: after
  * this long the account is read. */

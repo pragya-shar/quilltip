@@ -1,4 +1,4 @@
-import type { MyPasskeys, PasskeyAnswer } from './types'
+import type { MyPasskeys, BackupAnswer } from '@/lib/passkey/backupAnswers'
 
 /**
  * What the sheet itself knows: where the person is, the prompt that is open
@@ -16,7 +16,7 @@ export type PressEnd =
   /** The prompt is done and the next one is ready. */
   | { end: 'next' }
   /** The server's answer; null: one this page does not know. */
-  | { end: 'answered'; answer: PasskeyAnswer | null }
+  | { end: 'answered'; answer: BackupAnswer | null }
   /** The person closed the prompt. Nothing was sent. */
   | { end: 'cancelled' }
   /** The password manager holds a passkey of this account already. */
@@ -27,7 +27,7 @@ export type PressEnd =
 export type Place = 'home' | 'create' | 'check' | 'approve' | 'review'
 
 /** `held` and `unclear` are this page's own. */
-export type Said = PasskeyAnswer | { kind: 'held' } | { kind: 'unclear' }
+export type Said = BackupAnswer | { kind: 'held' } | { kind: 'unclear' }
 
 export type Flow = {
   place: Place
@@ -51,7 +51,7 @@ export type FlowEvent =
   /** Reads what removing the other passkey takes, or how an open change
    * stands. `review`: the person asked to remove one. */
   | { type: 'look'; review: boolean }
-  | { type: 'looked'; answer: PasskeyAnswer | null }
+  | { type: 'looked'; answer: BackupAnswer | null }
   | { type: 'press'; step: PromptStep }
   | { type: 'end'; step: PromptStep; result: PressEnd }
 
@@ -70,7 +70,7 @@ export const nowKey = (p: MyPasskeys) =>
 
 /** A change that has begun: it is shown whatever the person was doing. A plan
  * with no step done has changed nothing. */
-export const isOpen = (a: PasskeyAnswer | null): boolean =>
+export const isOpen = (a: BackupAnswer | null): boolean =>
   a?.kind === 'waiting' ||
   a?.kind === 'unfinished_removal' ||
   (a?.kind === 'next_step' && a.doneCount > 0)

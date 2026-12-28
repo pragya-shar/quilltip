@@ -20,11 +20,12 @@ import type {
   PasskeysSource,
 } from '../../../components/you/passkeys/source'
 import type {
+  BackupAnswer,
   MyPasskeys,
-  OwnPasskey,
-  PasskeyAnswer,
-} from '../../../components/you/passkeys/types'
-import type { PasskeySummary } from '../../../lib/profile/passkeySummary'
+  PasskeyBackupSummary,
+} from '../../../lib/passkey/backupAnswers'
+
+type OwnPasskey = MyPasskeys['passkeys'][number]
 
 const FIRST: OwnPasskey = {
   id: 'first',
@@ -39,8 +40,8 @@ const BACKUP: OwnPasskey = {
   addedAt: Date.UTC(2026, 11, 28, 12),
 }
 const unfinished = (
-  over: Partial<Extract<PasskeyAnswer, { kind: 'unfinished_removal' }>> = {}
-): PasskeyAnswer => ({
+  over: Partial<Extract<BackupAnswer, { kind: 'unfinished_removal' }>> = {}
+): BackupAnswer => ({
   kind: 'unfinished_removal',
   variant: 'other_rule_active',
   costReason: false,
@@ -48,7 +49,7 @@ const unfinished = (
   mode: 'act',
   ...over,
 })
-const step = (doneCount: number, totalToday: number): PasskeyAnswer => ({
+const step = (doneCount: number, totalToday: number): BackupAnswer => ({
   kind: 'next_step',
   doneCount,
   totalToday,
@@ -56,7 +57,7 @@ const step = (doneCount: number, totalToday: number): PasskeyAnswer => ({
   nextUsesEndDate: false,
 })
 
-const OPEN: Record<string, PasskeyAnswer> = {
+const OPEN: Record<string, BackupAnswer> = {
   waiting: { kind: 'waiting' },
   step: step(1, 3),
   act: unfinished(),
@@ -86,7 +87,7 @@ function first(state: string): MyPasskeys {
 function summaryOf(
   mine: MyPasskeys,
   changing: 'add' | 'remove' | null = null
-): PasskeySummary {
+): PasskeyBackupSummary {
   const { now, passkeys, addEnabled } = mine
   // The account closes with the approval, before the network confirms it.
   if (now?.kind === 'waiting' && changing === 'remove')
@@ -116,7 +117,7 @@ export type PasskeysControl = {
   /** The next press ends so, in place of what it would do. */
   endNext: (end: PressEnd) => void
   /** The next read answers so. */
-  lookNext: (answer: PasskeyAnswer | null) => void
+  lookNext: (answer: BackupAnswer | null) => void
   /** Presses and reads wait for `release`. */
   hold: () => void
   release: () => void
@@ -141,7 +142,7 @@ const ANSWER_MS = 60
 
 export function passkeysFixture(
   state: string | null,
-  tell: (summary: PasskeySummary) => void
+  tell: (summary: PasskeyBackupSummary) => void
 ): PasskeysSource {
   let mine = first(state ?? 'one')
   let read: PasskeysRead = state
@@ -151,8 +152,10 @@ export function passkeysFixture(
   let done = 0
   let changing: 'add' | 'remove' | null = null
   let forced: PressEnd | null = null
-  let forcedLook: { answer: PasskeyAnswer | null } | null =
-    state === 'cannot' ? { answer: { kind: 'cannot_here' } } : null
+  let forcedLook: { answer: BackupAnswer | null } | null =
+    state === 'cannot'
+      ? { answer: { kind: 'cannot_here', reason: 'too_many_rules' } }
+      : null
   let held: Promise<void> | null = null
   let release = () => {}
   const asked: string[] = []
@@ -164,7 +167,7 @@ export function passkeysFixture(
     listeners.forEach((l) => l())
     tell(summaryOf(mine, changing))
   }
-  const answered = (answer: PasskeyAnswer): PressEnd => ({
+  const answered = (answer: BackupAnswer): PressEnd => ({
     end: 'answered',
     answer,
   })

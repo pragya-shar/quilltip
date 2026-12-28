@@ -7,6 +7,7 @@ import {
   pastTheEdge,
 } from './helpers/systemAudit'
 import {
+  FONTS,
   setInAWideFont,
   sheetHeadFaults,
   unreadableWords,
@@ -100,8 +101,9 @@ test('a backup is added in three presses, then tested', async ({ page }) => {
   await tapAfterWait(page, 'Test the backup passkey')
   await expect(note(page)).toHaveText('Your backup passkey opens this account.')
   expect(await asked(page)).toEqual(['create', 'check', 'approve', 'test'])
+  await tap(page, 'Back')
   await expect(sheet(page).getByRole('listitem')).toHaveCount(2)
-  await sheet(page).getByRole('button', { name: 'Close' }).tap()
+  await tap(page, 'Close')
   await expect(sheet(page)).toHaveCount(0)
   await expect(row(page)).toContainText('2 passkeys')
   await expect(money(page)).toContainText(
@@ -133,7 +135,7 @@ test('a lost passkey is removed step by step, over a close and a reload of the s
 
   await land(page)
   await expect(heading(page, 'Step 2 of 3')).toBeVisible()
-  await sheet(page).getByRole('button', { name: 'Close' }).tap()
+  await tapAfterWait(page, 'Close')
   await expect(sheet(page)).toHaveCount(0)
   await expect(row(page)).toContainText('Finish removing a passkey')
   await page.waitForTimeout(SETTLE_MS + 50)
@@ -314,95 +316,105 @@ test('what Quilltip cannot do here it says, with no promise about the lost one',
   expect(await asked(page)).toEqual(['look'])
 })
 
-/** Walks through every state, with the keyboard, and names what does not
- * read whole or is out of reach. */
-async function faultsOfEveryState(page: Page, setUp: () => Promise<void>) {
+const VIEWS = [
+  [320, 640, 100],
+  [320, 640, 200],
+  [390, 844, 100],
+  [390, 844, 200],
+  [768, 1024, 100],
+  [768, 1024, 200],
+  [1440, 900, 100],
+  [1440, 900, 200],
+  // An iPhone at 200% Page Zoom.
+  [201, 357, 100],
+] as const
+
+/** The words and buttons of the open sheet that do not read whole, and the
+ * buttons no finger reaches. */
+async function faultsNow(page: Page) {
+  const found = [
+    ...(await sheetHeadFaults(sheet(page))),
+    ...(await unreadableWords(sheet(page).locator('.qt-passkeys'))),
+    ...(await pastTheEdge(page)),
+  ]
+  const { height } = page.viewportSize()!
+  for (const b of await sheet(page).getByRole('button').all()) {
+    await b.scrollIntoViewIfNeeded()
+    const box = (await b.boundingBox())!
+    const name = (await b.textContent()) || 'Close'
+    if (box.height < 43.5) found.push(`${name}: ${box.height} px high`)
+    if (box.y < -0.5 || box.y + box.height > height + 0.5)
+      found.push(`${name}: out of reach`)
+  }
+  return found
+}
+
+async function faultsInEveryView(page: Page, state: string) {
   const faults: string[] = []
-  const check = async (state: string) => {
-    await expect(sheet(page)).toBeVisible()
-    const found = [
-      ...(await sheetHeadFaults(sheet(page))),
-      ...(await unreadableWords(sheet(page).locator('.qt-passkeys'))),
-      ...(await pastTheEdge(page)),
-    ]
-    for (const b of await sheet(page).getByRole('button').all()) {
-      await b.scrollIntoViewIfNeeded()
-      const box = (await b.boundingBox())!
-      const view = page.viewportSize()!
-      const name = (await b.textContent()) || 'Close'
-      if (box.height < 43.5) found.push(`${name}: ${box.height} px high`)
-      if (box.y < -0.5 || box.y + box.height > view.height + 0.5)
-        found.push(`${name}: out of reach`)
+  await expect(sheet(page)).toBeVisible()
+  for (const [width, height, text] of VIEWS) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate((text) => {
+      document.documentElement.style.fontSize = `${text}%`
+    }, text)
+    let found = await faultsNow(page)
+    // The page can be a frame behind its new size. A fault stays.
+    if (found.length) {
+      await page.waitForTimeout(300)
+      found = await faultsNow(page)
     }
-    faults.push(...found.map((fault) => `${state}: ${fault}`))
+    faults.push(
+      ...found.map((fault) => `${state} at ${width}, ${text}%: ${fault}`)
+    )
   }
-  const start = async (state: string) => {
-    await open(page, state)
-    await setUp()
-    await row(page).press('Enter')
-  }
-  const enter = async (name: string, then: string) => {
-    await button(page, name).press('Enter')
-    await expect(heading(page, then)).toBeVisible()
-  }
-  for (const [state] of STATES) {
-    await start(state)
-    await check(state)
-  }
-  await start('one')
-  await enter('Add a backup passkey', 'Add a backup passkey')
-  await check('before adding')
-  await enter('Create the backup passkey', 'Use it once')
-  await check('use it once')
-  await enter('Use the new passkey', 'Approve it')
-  await check('approve it')
-  await enter('Approve the backup passkey', 'Waiting for Stellar testnet')
-  await land(page)
-  await expect(heading(page, 'Backup passkey added')).toBeVisible()
-  await check('added')
-  await start('two')
-  await page.evaluate(() => window.__passkeys.steps(3))
-  await enter('I lost this passkey', 'Remove the lost passkey')
-  await expect(button(page, 'Approve step 1 of 3')).toBeVisible()
-  await check('before removing')
-  await start('cannot')
-  await enter('I lost this passkey', 'Not possible here')
-  await check('cannot')
   return faults
 }
 
-test.describe('every state reads whole', () => {
-  test.beforeEach(({}, info) => {
+for (const [font, wideFont] of FONTS)
+  test(`every state reads whole from 201 to 1440, and at 200% text, in ${font}`, async ({
+    page,
+  }, info) => {
     test.skip(!/-768$/.test(info.project.name), 'views set here')
+    test.slow()
+    // Nothing moves, so nothing is measured on its way.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const faults: string[] = []
+    const check = async (state: string) =>
+      void faults.push(...(await faultsInEveryView(page, state)))
+    const start = async (state: string) => {
+      await open(page, state)
+      if (wideFont) await setInAWideFont(page)
+      await row(page).press('Enter')
+    }
+    const enter = async (name: string, then: string) => {
+      await button(page, name).press('Enter')
+      await expect(heading(page, then)).toBeVisible()
+    }
+    for (const [state] of STATES) {
+      await start(state)
+      await check(state)
+    }
+    await start('one')
+    await enter('Add a backup passkey', 'Add a backup passkey')
+    await check('before adding')
+    await enter('Create the backup passkey', 'Use it once')
+    await check('use it once')
+    await enter('Use the new passkey', 'Approve it')
+    await check('approve it')
+    await enter('Approve the backup passkey', 'Waiting for Stellar testnet')
+    await land(page)
+    await expect(heading(page, 'Backup passkey added')).toBeVisible()
+    await check('added')
+    await start('two')
+    await page.evaluate(() => window.__passkeys.steps(3))
+    await enter('I lost this passkey', 'Remove the lost passkey')
+    await expect(button(page, 'Approve step 1 of 3')).toBeVisible()
+    await check('before removing')
+    await start('cannot')
+    await enter('I lost this passkey', 'Not possible here')
+    await check('cannot')
+    expect(faults).toEqual([])
   })
-  for (const [width, height, text, wideFont] of [
-    [320, 640, 100, false],
-    [320, 640, 200, false],
-    [320, 640, 200, true],
-    [390, 844, 100, false],
-    [390, 844, 200, false],
-    [768, 1024, 100, false],
-    [768, 1024, 200, false],
-    [1440, 900, 100, false],
-    [1440, 900, 200, false],
-    // An iPhone at 200% Page Zoom.
-    [201, 357, 100, true],
-  ] as const)
-    test(`at ${width}, text ${text}%${wideFont ? ', in a wide font' : ''}`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width, height })
-      // Measured at rest: a sheet grows a little as it opens.
-      await page.emulateMedia({ reducedMotion: 'reduce' })
-      const faults = await faultsOfEveryState(page, async () => {
-        await page.evaluate((text) => {
-          document.documentElement.style.fontSize = `${text}%`
-        }, text)
-        if (wideFont) await setInAWideFont(page)
-      })
-      expect(faults).toEqual([])
-    })
-})
 
 test('its words and controls have the contrast they need', async ({ page }) => {
   for (const state of ['unproven', 'waiting', 'step']) {

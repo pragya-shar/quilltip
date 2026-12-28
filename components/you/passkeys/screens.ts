@@ -1,5 +1,5 @@
 import { isOpen, type Flow, type PromptStep, type Said } from './flow'
-import type { MyPasskeys, OwnPasskey, PasskeyAnswer } from './types'
+import type { BackupAnswer, MyPasskeys } from '@/lib/passkey/backupAnswers'
 import {
   ANSWERS,
   BEFORE_ADDING,
@@ -114,7 +114,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       }
     )
 
-  const open = (a: PasskeyAnswer): Screen | null => {
+  const open = (a: BackupAnswer): Screen | null => {
     switch (a.kind) {
       case 'waiting':
         return screen(
@@ -289,7 +289,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     })
   }
 
-  function review(a: Extract<PasskeyAnswer, { kind: 'next_step' }>): Screen {
+  function review(a: Extract<BackupAnswer, { kind: 'next_step' }>): Screen {
     const n = a.totalToday
     return screen(
       'review',
@@ -317,7 +317,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     const two = passkeys.length > 1
     // Only the passkey that stays can remove the other one.
     const signedInWithOne = passkeys.some((k) => k.here)
-    const title = (k: OwnPasskey) =>
+    const title = (k: MyPasskeys['passkeys'][number]) =>
       k.here ? HOME.here : signedInWithOne ? HOME.other : HOME.unknown
     const untested = two && passkeys.some((k) => !k.tested)
     return screen(
