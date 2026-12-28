@@ -161,17 +161,51 @@ describe("the minute's look", () => {
     }
   )
 
+  it('begins a run of the event poll each minute, unless one is under way', async () => {
+    const POLL = 'poll chain events'
+    vi.stubEnv('INDEXER_START_LEDGER', '6000000')
+    const t = world()
+    expect(await look(t)).toEqual([POLL])
+    const lease = await t.run(({ db }) => db.query('chainLeases').unique())
+    const starts = () =>
+      t.run(async ({ db }) =>
+        (await db.system.query('_scheduled_functions').collect()).map(
+          ({ name, args }) => ({ name, args })
+        )
+      )
+    const begun = { holder: lease!.holder, at: T0, position: null }
+    const run = { name: 'chain/indexer:pollEvents', args: [{ begun }] }
+    expect(await starts()).toEqual([run])
+    vi.setSystemTime(T0 + MIN)
+    expect(await look(t)).toEqual([])
+    vi.setSystemTime(T0 + 2 * MIN)
+    expect(await look(t)).toEqual([POLL])
+    // Its settings cannot be read: the run says so itself, as each minute
+    // before, and has no lease that could keep the next one out.
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.stubEnv('INDEXER_START_LEDGER', 'soon')
+    vi.setSystemTime(T0 + 4 * MIN)
+    expect(await look(t)).toEqual([POLL])
+    expect((await starts())[2]).toEqual({ ...run, args: [{}] })
+    expect(
+      (await t.run(({ db }) => db.query('chainLeases').unique()))!.expiresAt
+    ).toBeLessThan(T0 + 4 * MIN)
+    vi.stubEnv('INDEXER_START_LEDGER', '')
+    expect(await look(t)).toEqual([])
+  })
+
   it('starts a job whose question fails, and still asks the others', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const t = world()
     await insert(t, 'practiceGrants', { status: 'pending', updatedAt: 0 })
-    // The wallet sweep's question reads the chain settings; the rest do not.
+    // The poll and the wallet sweep read the chain settings; the rest do not.
     vi.stubEnv('CORE_CONTRACT_ID', 'not a contract')
     expect(await look(t)).toEqual([
+      'poll chain events',
       'sweep wallet tips',
       'reconcile practice grants',
     ])
-    expect(warn).toHaveBeenCalledOnce()
+    expect(warn).toHaveBeenCalledTimes(2)
   })
 
   describe('with settlement on', () => {

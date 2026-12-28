@@ -16,8 +16,13 @@ import { prepareTipSubmission } from '../../convex/lib/chain/submissionStore'
 import { articleIdHex, articleRefHex } from '../../convex/lib/chain/ids'
 import { acquireLease } from '../../convex/lib/chain/lease'
 import {
+  BEGUN_MAX_AGE_MS,
+  INDEXER_LEASE_TTL_MS,
+  POLL_MISSED_MS,
+  beginPoll,
   isMissingContractError,
   ledgerOfCursor,
+  type BegunRun,
 } from '../../convex/chain/indexer'
 import { fakeRpcFetch, seedAddress } from './fixtures'
 import {
@@ -85,6 +90,8 @@ function fakeChain() {
     failGetEventsAfter: Infinity,
     getEventsCalls: 0,
     reorderPages: false,
+    /** How long the network takes for one getEvents call. */
+    getEventsMs: 0,
     /** Stellar RPC scans at most this many ledgers per getEvents call. */
     scanLimit: 10_000,
   }
@@ -114,6 +121,7 @@ function fakeChain() {
     }
     if (method === 'getEvents') {
       state.getEventsCalls++
+      if (state.getEventsMs) vi.setSystemTime(Date.now() + state.getEventsMs)
       if (state.getEventsCalls > state.failGetEventsAfter) {
         return { httpStatus: 503 }
       }
@@ -603,6 +611,151 @@ describe('paging and the cursor', () => {
       })
     ).rejects.toThrow(/lease/i)
     expect((await cursor(t))!.lastLedger).toBe(START + 100)
+  })
+
+  describe('a run that the look began', () => {
+    const begin = (t: T) =>
+      t.run((ctx) => beginPoll(ctx as never)) as Promise<BegunRun | null>
+    const run = (t: T, begun: BegunRun) =>
+      t.action(internal.chain.indexer.pollEvents, { begun })
+    const lease = (t: T) => t.run((ctx) => ctx.db.query('chainLeases').unique())
+    const later = (ms: number) => vi.setSystemTime(Date.now() + ms)
+
+    it('has the lease and the position, reads on from there, and gives the lease back', async () => {
+      const t = convexTest(schema, modules)
+      const chain = fakeChain()
+      chain.state.events = [
+        tippedEvent(START + 5, { clientRef: 'a'.repeat(32) }),
+      ]
+      const first = (await begin(t))!
+      expect(first.position).toBeNull()
+      expect(await lease(t)).toMatchObject({
+        holder: first.holder,
+        expiresAt: T0 + INDEXER_LEASE_TTL_MS,
+      })
+      // Nobody else begins one meanwhile.
+      expect(await begin(t)).toBeNull()
+      expect(await poll(t)).toEqual({ status: 'skipped', reason: 'lease_held' })
+      vi.setSystemTime(first.at + BEGUN_MAX_AGE_MS)
+      expect(await run(t, first)).toMatchObject({ status: 'ok', stored: 1 })
+      // The lease was not taken again: it still ran from the look's moment.
+      expect(await lease(t)).toMatchObject({
+        holder: first.holder,
+        expiresAt: 0,
+      })
+      const second = (await begin(t))!
+      expect(second.position).toEqual({
+        chainEpoch: 'testnet-idx',
+        status: 'OK',
+        lastLedger: START + 100,
+        cursor: (await cursor(t))!.cursor,
+      })
+      expect(await run(t, second)).toMatchObject({ status: 'ok', stored: 0 })
+      const asked = chain.fetch.calls.filter((c) => c.method === 'getEvents')
+      expect(asked[1]!.params).toMatchObject({
+        pagination: { cursor: second.position!.cursor },
+      })
+    })
+
+    it('reads from the replay start that is stored, and only that', async () => {
+      const t = convexTest(schema, modules)
+      const chain = fakeChain()
+      await poll(t)
+      await t.mutation(internal.chain.indexer.replayFrom, {
+        fromLedger: START + 7,
+      })
+      const begun = (await begin(t))!
+      expect(begun.position).toMatchObject({ startLedger: START + 7 })
+      expect(begun.position!.cursor).toBeUndefined()
+      await run(t, begun)
+      const asked = chain.fetch.calls.filter((c) => c.method === 'getEvents')
+      expect(asked[1]!.params).toMatchObject({ startLedger: START + 7 })
+    })
+
+    it('reads nothing more after a reset of the network', async () => {
+      const t = convexTest(schema, modules)
+      const chain = fakeChain()
+      await poll(t)
+      chain.state.latestLedger = START - 50
+      expect(await run(t, (await begin(t))!)).toMatchObject({
+        status: 'stopped',
+      })
+      chain.state.latestLedger = START + 200
+      expect(await run(t, (await begin(t))!)).toEqual({
+        status: 'stopped',
+        reason: 'reset_detected',
+      })
+      expect(chain.state.getEventsCalls).toBe(1)
+    })
+
+    it('stops at the end of the time that its lease began', async () => {
+      const t = convexTest(schema, modules)
+      const chain = fakeChain()
+      chain.state.scanLimit = 10
+      chain.state.getEventsMs = 28_000
+      const begun = (await begin(t))!
+      vi.setSystemTime(begun.at + BEGUN_MAX_AGE_MS)
+      await run(t, begun)
+      // 5 s, 33 s and then 61 s after the lease began: no third page.
+      expect(chain.state.getEventsCalls).toBe(2)
+    })
+
+    it('that starts late takes the lease and reads the position again', async () => {
+      const t = convexTest(schema, modules)
+      const chain = fakeChain()
+      await poll(t)
+      const begun = (await begin(t))!
+      await t.mutation(internal.chain.indexer.replayFrom, {
+        fromLedger: START + 3,
+      })
+      vi.setSystemTime(begun.at + BEGUN_MAX_AGE_MS + 1)
+      expect(await run(t, begun)).toMatchObject({ status: 'ok' })
+      const asked = chain.fetch.calls.filter((c) => c.method === 'getEvents')
+      expect(asked[1]!.params).toMatchObject({ startLedger: START + 3 })
+    })
+
+    it('that starts after another run took the lease leaves it to that one', async () => {
+      const t = convexTest(schema, modules)
+      const chain = fakeChain()
+      const begun = (await begin(t))!
+      later(INDEXER_LEASE_TTL_MS + 1)
+      const other = (await begin(t))!
+      expect(await run(t, begun)).toEqual({
+        status: 'skipped',
+        reason: 'lease_held',
+      })
+      expect(chain.fetch.calls).toEqual([])
+      expect((await lease(t))!.holder).toBe(other.holder)
+      expect((await lease(t))!.expiresAt).toBeGreaterThan(Date.now())
+    })
+
+    it('is started every ten minutes only when the look has not', async () => {
+      const t = convexTest(schema, modules)
+      fakeChain()
+      const missed = () => t.mutation(internal.chain.indexer.pollIfMissed, {})
+      const started = () =>
+        t.run((ctx) => ctx.db.system.query('_scheduled_functions').collect())
+      // No position yet: nothing ever ran.
+      expect(await missed()).toBe(true)
+      expect(await started()).toMatchObject([
+        {
+          name: 'chain/indexer:pollEvents',
+          args: [{ begun: { holder: (await lease(t))!.holder, at: T0 } }],
+        },
+      ])
+      // That run is under way.
+      expect(await missed()).toBe(false)
+      await t.finishInProgressScheduledFunctions()
+      later(INDEXER_LEASE_TTL_MS)
+      await poll(t)
+      later(POLL_MISSED_MS - 1)
+      expect(await missed()).toBe(false)
+      later(1)
+      expect(await missed()).toBe(true)
+      vi.stubEnv('INDEXER_START_LEDGER', '')
+      later(60 * 60_000)
+      expect(await missed()).toBe(false)
+    })
   })
 
   it('skips events of failed calls and of other contracts', async () => {

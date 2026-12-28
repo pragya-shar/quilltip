@@ -341,8 +341,9 @@ Every function that reads the chain calls `assertBackendTestnet()` first. The
 or no contract is configured. The one-time backfill
 `chain/backfill:setContractVersionV1` is a dry run unless `apply` is `true`.
 
-**Event indexer.** The `poll chain events` cron runs every minute under the
-`indexer` lease. It stores each contract event once (keyed by its RPC id),
+**Event indexer.** `idleLook:look` starts `chain/indexer:pollEvents` every
+minute, under the `indexer` lease. The `poll chain events` cron starts it when
+no run has ended for 5 minutes. A run stores each contract event once (keyed by its RPC id),
 dispatches it, and saves the cursor in the same mutation. Statuses:
 
 - `LAGGING`: more than 720 ledgers (about 1 hour) behind; logs

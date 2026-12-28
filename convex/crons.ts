@@ -104,10 +104,11 @@ crons.interval(
 
 // Payments v2: index contract events (section 6.5). Does nothing until the
 // contract IDs and INDEXER_START_LEDGER are set; runs under the indexer lease.
+// The look starts it each minute. This one starts it if the look has not.
 crons.interval(
   'poll chain events',
-  { minutes: 1 },
-  internal.chain.indexer.pollEvents,
+  { minutes: 10 },
+  internal.chain.indexer.pollIfMissed,
   {}
 )
 
