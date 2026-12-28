@@ -705,6 +705,49 @@ test('a passkey added outside Quilltip is removed, and both of the person’s ow
   expect(mine.now).toBeNull()
 })
 
+test('with the switch off, the list still shows how a change ended', async () => {
+  const removing = await world({ backup: 'tested' })
+  vi.stubEnv('PASSKEY_BACKUP', '')
+  const s = sheetOf(removing)
+  const lost = (await s.mine())!.passkeys.find((k) => !k.here)!
+  await s.live.look({ lost: lost.id })
+  expect(await s.step('remove')).toEqual(done('remove', true))
+  expect(await s.mine()).toMatchObject({
+    addEnabled: false,
+    passkeys: [{ here: true }],
+    now: null,
+  })
+  expect(await s.live.look('account')).toEqual({ answer: 'none' })
+})
+
+test('with the switch off, the list still shows how an outside change ended', async () => {
+  const one = await world()
+  const stranger = await newPasskey('c3RyYW5nZXI')
+  await changedOutside(one, [
+    ...one.chain.state.rules,
+    rule(1, keyOf(stranger)),
+  ])
+  vi.stubEnv('PASSKEY_BACKUP', '')
+  const s = sheetOf(one)
+  await s.live.look('added')
+  expect(await s.step('remove')).toEqual(done('remove', true))
+  expect(await s.mine()).toMatchObject({ passkeys: [{}], now: null })
+})
+
+test('with the switch turned off meanwhile, a backup that is not added leaves the list', async () => {
+  const adding = await world()
+  const s = sheetOf(adding)
+  adding.chain.state.lands = false
+  for (const name of ['create', 'check', 'approve'] as const) await s.step(name)
+  vi.stubEnv('PASSKEY_BACKUP', '')
+  expect((await s.mine())!.now).toEqual({ kind: 'waiting' })
+  await adding.chain.fail()
+  expect(await s.mine()).toMatchObject({
+    passkeys: [{ here: true }],
+    now: null,
+  })
+})
+
 test('what does not go through leaves the list as it was, and no word of a change', async () => {
   const removing = await world({ backup: 'tested' })
   const s = sheetOf(removing)
