@@ -750,6 +750,33 @@ describe('true words on every view', () => {
     expect(text(el)).not.toContain('passkey')
   })
 
+  for (const [cents, rest] of [
+    [
+      100,
+      'This $1 comes out of it, and the rest is ready to tip from this phone.',
+    ],
+    [500, 'This tip uses all of it.'],
+  ] as const)
+    it(`a signed-in reader whose account did not open, ${cents} cents: it is never called ready`, async () => {
+      const { firstTipWriter } = await import('@/shell/firstTip')
+      const asked = vi
+        .spyOn(firstTipWriter, 'unaskedCredential')
+        .mockReturnValue({
+          credentialId: 'cred-a',
+          user: 'user-a',
+          afterSaved: true,
+        })
+      try {
+        const el = await show(cents, { signedIn: true })
+        expect(notice(el)).toBe(
+          `Quilltip gives you $5 of practice money. ${rest}`
+        )
+        expect(text(el)).not.toContain('account is ready')
+      } finally {
+        asked.mockRestore()
+      }
+    })
+
   it('a signed-in start before its offer answers: no passkey words, and nothing to press', async () => {
     answer.prepare = () => new Promise<Prepared>(() => {})
     const el = await show(100, { signedIn: true })
@@ -1841,5 +1868,70 @@ describe('the writer the sheet was opened for', () => {
     await act(async () => pageFlow(services).create())
     await settle()
     expect((asked[0] as { payTo?: unknown }).payTo).toBeNull()
+  })
+})
+
+describe('the focus when a press on the start ends without a passkey', () => {
+  /** The start in an open dialog, its button in focus and pressed. */
+  async function pressed(ends: () => void) {
+    const el = await show(100)
+    const dialog = document.createElement('dialog')
+    dialog.innerHTML =
+      '<h2 data-modal-title tabindex="-1">Tip this line</h2><button>Close</button>'
+    document.body.append(dialog)
+    dialog.append(el)
+    dialog.showModal()
+    const primary = el.querySelector<HTMLElement>(
+      '.qt-newcomer__actions button'
+    )!
+    primary.focus()
+    expect(document.activeElement).toBe(primary)
+    ends()
+    await act(async () => primary.click())
+    await settle()
+    return primary
+  }
+
+  it('the window was closed: the button stays, and keeps it', async () => {
+    const primary = await pressed(() =>
+      createPasskey.mockRejectedValueOnce(new NewcomerError('cancelled'))
+    )
+    expect(document.activeElement).toBe(primary)
+  })
+
+  // The button is gone: on words in the sheet, and never on another button:
+  // the key that was pressed may still be down.
+  it.each<[string, () => void, string]>([
+    [
+      'the account did not open',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('network-full'))
+      },
+      words.accountFailedTitle,
+    ],
+    [
+      'another tab has the first tip',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('second-tab'))
+      },
+      'Tip this line',
+    ],
+    [
+      'practice money ran out while the start stood open',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('expired'))
+        answer.prepare = async () => ({
+          create: 'c',
+          mode: 'none',
+          gift: money(500),
+          perTip: money(500),
+        })
+      },
+      'Tip this line',
+    ],
+  ])('%s: it goes to a title in the sheet', async (_name, ends, at) => {
+    const primary = await pressed(ends)
+    expect(primary.isConnected).toBe(false)
+    expect(document.activeElement?.textContent).toBe(at)
   })
 })

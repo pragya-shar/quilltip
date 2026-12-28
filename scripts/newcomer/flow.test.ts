@@ -311,6 +311,83 @@ describe('an offer that ages while the sheet stands open', () => {
   })
 })
 
+describe('the button says what its press does, whenever the offer changes', () => {
+  const offer = (create: unknown, mode: Prepared['mode'] = 'grant') =>
+    ({ create, mode, gift, perTip }) as Prepared
+  /** The button's words: drawn when the flow tells, as the sheet draws them. */
+  const drawn = (s: ReturnType<typeof setup>) => {
+    let again = s.flow.asksAgain()
+    s.flow.subscribe(() => {
+      again = s.flow.asksAgain()
+    })
+    return () => (again ? 'Try again' : 'the passkey')
+  }
+  /** An open start whose passkey window ended in `kind`. */
+  const ended = async (
+    kind: 'network' | 'expired',
+    over: Partial<NewcomerServices>
+  ) => {
+    const createPasskey = vi
+      .fn()
+      .mockRejectedValueOnce(new NewcomerError(kind))
+      .mockResolvedValue({ passkey: 'pk' })
+    const s = await opened(setup({ createPasskey, ...over }))
+    s.flow.create()
+    await tick()
+    return { ...s, createPasskey, says: drawn(s) }
+  }
+
+  it('the passkey window ended offline, and the offer ages: "Try again" at once, and its press asks again', async () => {
+    const next = later<Prepared>()
+    const s = await ended('network', {
+      prepare: vi
+        .fn()
+        .mockResolvedValueOnce(offer('one'))
+        .mockReturnValueOnce(next.promise),
+    })
+    expect([s.flow.get(), s.says()]).toEqual([
+      { name: 'start', note: 'offline' },
+      'the passkey',
+    ])
+    s.timers.find((t) => t.ms === PREPARED_MAX_MS)!.run()
+    expect(s.says()).toBe('Try again')
+    s.flow.create()
+    expect(s.flow.get()).toEqual({ name: 'preparing' })
+    next.resolve(offer('two'))
+    await tick()
+    expect([s.flow.get(), s.says()]).toEqual([
+      { name: 'start', note: null },
+      'the passkey',
+    ])
+    expect(s.createPasskey).toHaveBeenCalledTimes(1)
+  })
+
+  it('the challenge ran out at the passkey window, and practice money is gone: the sheet says so', async () => {
+    const s = await ended('expired', {
+      prepare: vi
+        .fn()
+        .mockResolvedValueOnce(offer('one'))
+        .mockResolvedValueOnce(offer(null, 'none')),
+    })
+    expect(s.flow.get()).toEqual({ name: 'no-gift', why: 'practice' })
+  })
+
+  it('the challenge ran out at the passkey window: the note stays, and the next press opens it again with the new one', async () => {
+    const s = await ended('expired', {
+      prepare: vi
+        .fn()
+        .mockResolvedValueOnce(offer('one'))
+        .mockResolvedValueOnce(offer('two')),
+    })
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'cancelled' })
+    s.flow.create()
+    expect(s.createPasskey).toHaveBeenLastCalledWith(
+      'two',
+      expect.any(Function)
+    )
+  })
+})
+
 describe('a line chosen before the press', () => {
   it('makes the plain offer reads only: no challenge until a press opens the sheet', async () => {
     const s = setup({ warm: vi.fn() })

@@ -50,10 +50,14 @@ export const SPONSORED_CALLS: readonly SponsoredCall[] = [
  * 434,817 to 456,105 (by the length of the passkey's credential id). The
  * signed call costs more: the simulation does not run the passkey's
  * signature check. The caps leave room for the rate of 10,000 a KB that
- * applies when the state reaches its target size.
+ * applies when the state reaches its target size. Signed there by a passkey
+ * that never signed before, on a local network with testnet's limits on 28
+ * December 2026: a first `open_session` 7,631,666, a first `deposit`
+ * 6,646,423, a `register_key` on an existing balance 3,178,253, `revoke_key`
+ * 2,193,654.
  */
 export const RESOURCE_FEE_CAP: Record<SponsoredCall, bigint> = {
-  open_session: BigInt(7_000_000),
+  open_session: BigInt(8_500_000),
   deposit: BigInt(7_000_000),
   register_key: BigInt(7_000_000),
   revoke_key: BigInt(2_500_000),

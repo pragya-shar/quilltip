@@ -447,9 +447,30 @@ function deviceOf(): Partial<
  * holds no live key for it; `practiceKey=unread`: this browser's keys were
  * not read; `practiceLeft=<cents>`: what is left of it before a grant. */
 const holds = params.get('holds') === 'practice' ? 'practice' : null
+/** `window.__firstTipAgain(true)`: the server's word that this reader, whose
+ * account did not open, may start the first tip again; false takes it back. */
+let againNow = false
+;(
+  window as unknown as { __firstTipAgain: (now: boolean) => void }
+).__firstTipAgain = (now) => {
+  againNow = now
+  cachedBalance = null
+  set({})
+}
 const practiceLeft = params.get('practiceLeft')
 const practiceKey = params.get('practiceKey')
 const practiceOf = (left: Money = money(0)): Partial<BalanceView> => {
+  if (againNow)
+    return {
+      practice: {
+        started: false,
+        keyHere: false,
+        grantsOn: true,
+        grantWaiting: false,
+        first: 'fixture-passkey',
+        unopened: true,
+      },
+    }
   if (!holds) return {}
   const landed = refilled === 'landed'
   const keyHere = !practiceKey || (landed && scenario !== 'device')

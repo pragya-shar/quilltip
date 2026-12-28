@@ -199,7 +199,14 @@ function practiceOf(
     grantsOn,
     grantWaiting: grantWaiting || opening,
     ...offer,
-    ...(first ? { first } : {}),
+    ...(first
+      ? {
+          first,
+          ...(session.accountAddress === null
+            ? { unopened: true as const }
+            : {}),
+        }
+      : {}),
   }
 }
 

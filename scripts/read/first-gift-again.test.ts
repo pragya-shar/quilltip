@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-// A reader whose account opened and whose first gift never came: the server
-// says in their balance that the first tip may start again, and the bar offers
-// it. The real bar and its live code, as the reader island wires them; the
+// A reader whose first gift never came, with an open account or one that did
+// not open: the server says in their balance that the first tip may start
+// again, and the bar offers it. The real bar and its live code, as the reader island wires them; the
 // balance is the test's.
 import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -214,6 +214,35 @@ afterEach(async () => {
   localStorage.clear()
   vi.restoreAllMocks()
   vi.useRealTimers()
+})
+
+describe('an account that did not open', () => {
+  it('the bar offers the tip, and its start asks for the account first', async () => {
+    const did = { ...NO_GIFT, first: 'pass-1', unopened: true }
+    await says(did)
+    expect(control()).toBe('Tip $1')
+    expect(passkey()).toEqual({
+      credentialId: 'pass-1',
+      user: READER,
+      afterSaved: true,
+    })
+    // Tried again: the word is off while it opens.
+    await says(NO_GIFT)
+    expect(control()).not.toContain('Tip $1')
+    expect(passkey()).toBeNull()
+    // Open, and its gift did not come: only the gift is asked for.
+    await says({ ...NO_GIFT, first: 'pass-1' })
+    expect(control()).toBe('Tip $1')
+    expect(passkey()).toEqual({ credentialId: 'pass-1', user: READER })
+  })
+
+  it('it opens while the word stays: the start no longer asks for it', async () => {
+    await says({ ...NO_GIFT, first: 'pass-1', unopened: true })
+    expect(passkey()).toHaveProperty('afterSaved', true)
+    await says({ ...NO_GIFT, first: 'pass-1' })
+    expect(control()).toBe('Tip $1')
+    expect(passkey()).toEqual({ credentialId: 'pass-1', user: READER })
+  })
 })
 
 describe('an open account whose first gift never came', () => {

@@ -14,6 +14,7 @@ import { Button } from '@/system/components/Button'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
+import { focusDestination } from '@/system/inputModality'
 import { SAVED_TIP_DAYS, savedWords } from '@/shell/savedTipWords'
 import type { TipIntent, View } from '../flow'
 import type { NewcomerServices, Offer } from '../services'
@@ -138,6 +139,20 @@ export function FirstTip({
   }, [flow])
   // The live answer may change while the sheet is open.
   useEffect(() => flow.watch(), [flow])
+  // The view changed in the open sheet, and the button that had the focus went
+  // with it: the focus goes to the new view's title, or to the sheet's. On the
+  // page behind, Safari's Tab reaches nothing here. Never to a button: the key
+  // that brought the change may still be down.
+  useEffect(() => {
+    const sheet = document
+      .querySelector('.qt-newcomer')
+      ?.closest<HTMLElement>('dialog[open]')
+    if (!sheet || sheet.contains(document.activeElement)) return
+    focusDestination(
+      sheet.querySelector<HTMLElement>('.qt-newcomer__title') ??
+        sheet.querySelector<HTMLElement>('[data-modal-title]')
+    )
+  }, [view])
   // Signed in from another tab while this sheet waits (that tab made the
   // account): nothing is left to do here. The sheet closes, and the line
   // stays chosen for this tab's own next press.
@@ -894,6 +909,7 @@ export function FirstTip({
       // from the sheet's props before the flow's open has run.
       const asGift =
         flow.signedInStart() || (signedIn && view.name === 'preparing')
+      const opened = !flow.unopened()
       // No answer from the server (offline, a limit, or another failure):
       // the primary asks again, and sends nothing.
       const offlineFirst = flow.asksAgain()
@@ -924,7 +940,9 @@ export function FirstTip({
       // comes. They state nothing: the sentence only measures them.
       const unread =
         !offer && view.name === 'preparing'
-          ? (asGift ? words.noticeReady : words.notice)('$5', tip)
+          ? asGift
+            ? words.noticeReady('$5', tip, opened)
+            : words.notice('$5', tip)
           : null
       const notice =
         !offer || !gift
@@ -934,10 +952,16 @@ export function FirstTip({
               ? savedWords.noticeOver
               : savedWords.notice(tip, gift, offer.days ?? SAVED_TIP_DAYS)
             : over
-              ? (asGift ? words.noticeReadyOver : words.noticeOver)(gift)
+              ? asGift
+                ? words.noticeReadyOver(gift, opened)
+                : words.noticeOver(gift)
               : intent.amount.cents === offer.gift.cents
-                ? (asGift ? words.noticeReadyAll : words.noticeAll)(gift)
-                : (asGift ? words.noticeReady : words.notice)(gift, tip)
+                ? asGift
+                  ? words.noticeReadyAll(gift, opened)
+                  : words.noticeAll(gift)
+                : asGift
+                  ? words.noticeReady(gift, tip, opened)
+                  : words.notice(gift, tip)
       return (
         <div className="qt-newcomer" data-view={view.name}>
           {to}
