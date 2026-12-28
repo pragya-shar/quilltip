@@ -14,7 +14,7 @@ import { CreditByline } from './CreditByline'
 import { FirstPrint } from './FirstPrint'
 import { NextLibraryText } from './NextLibraryText'
 import { tipFirstPaint } from './tipFirstPaint'
-import { nextLibraryText } from '@/lib/library/nextText'
+import { pathOf, type LibraryText } from '@/lib/library/texts'
 import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
 import {
@@ -41,6 +41,8 @@ type ArticleViewProps = {
   /** The body as server HTML (`renderReadingHtml`). */
   bodyHtml: string
   readNext: ReadNextItem[]
+  /** Under a text of the Library: the next one, which stands first. */
+  libraryNext: LibraryText | null
   /** The money layer's public tip terms, for the tip bar's first paint;
    * undefined when not read in time. */
   tipTerms?: PublicTerms
@@ -65,20 +67,15 @@ export function ArticleView({
   article,
   bodyHtml,
   readNext,
+  libraryNext,
   tipTerms,
   shared,
   placeShared,
 }: ArticleViewProps) {
-  // Under a text of the Library, the next one comes first, and once: until
-  // its account is marked, the list can hold it as an article too.
-  const libraryNext =
-    article.credit?.from.kind === 'library'
-      ? nextLibraryText(article.writer.username, article.slug)
-      : null
+  // The next text of the Library is named once: until its account is marked,
+  // the list can hold it as an article too.
   const articlesNext = libraryNext
-    ? readNext.filter(
-        ({ href }) => href !== `/${libraryNext.handle}/${libraryNext.slug}`
-      )
+    ? readNext.filter(({ href }) => href !== pathOf(libraryNext))
     : readNext
   return (
     <PushedScreen>

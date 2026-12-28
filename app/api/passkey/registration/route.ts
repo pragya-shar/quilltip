@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '@/convex/_generated/api'
 import { sameOrigin } from '@/lib/passkey/callerAddress'
+import { retryOnWriteConflict } from '@/lib/passkey/occRetry'
 import { codeOf, gateFor } from '@/lib/passkey/routeGate'
 
 // The challenge to create a passkey account, fetched through this site so
@@ -21,10 +22,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, code: 'PASSKEY_UNAVAILABLE' })
   }
   const gate = await gateFor(request, 'passkey')
+  const client = new ConvexHttpClient(url)
   try {
-    const begun = await new ConvexHttpClient(url).mutation(
-      api.passkeys.beginRegistration,
-      gate ? { origin, gate } : { origin }
+    const begun = await retryOnWriteConflict(() =>
+      client.mutation(
+        api.passkeys.beginRegistration,
+        gate ? { origin, gate } : { origin }
+      )
     )
     return NextResponse.json({ ok: true, begun })
   } catch (error) {

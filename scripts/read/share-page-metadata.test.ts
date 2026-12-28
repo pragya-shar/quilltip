@@ -18,6 +18,7 @@ vi.mock('@/components/read/ArticleView', () => ({ ArticleView: () => null }))
 vi.mock('@/components/read/readNext', () => ({
   readNextBudget: () => 0,
   readNextFor: async () => [],
+  libraryNextFor: async () => null,
 }))
 vi.mock('@/components/read/tipState', () => ({
   articleTippable: async () => false,

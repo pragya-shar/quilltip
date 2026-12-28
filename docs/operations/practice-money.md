@@ -146,11 +146,26 @@ press owns the live hold, the page needs a fresh connection proof. A lost
 reply leaves the reservation counted until its outcome is known.
 
 The public offer checks shared readiness and cannot predict whether this
-connection has room. A refusal (`PRACTICE_CONNECTION_LIMIT`) offers
-**Keep reading**. It shows the next UTC midnight in local time only for a
-current-day limit. A hold still using yesterday's counter has no future
-reset to show. A reset does not guarantee a gift. Never ask a reader to
-repeat an uncertain payment.
+connection has room. A refusal (`PRACTICE_CONNECTION_LIMIT`) says that the
+reader can tip over another connection, and offers **Keep reading**. It shows
+the next UTC midnight in local time only for a current-day limit. A hold still
+using yesterday's counter has no future reset to show. A reset does not
+guarantee a gift. Never ask a reader to repeat an uncertain payment.
+
+### An open account whose first gift never came
+
+`balance.session` gives `practice.first` (the id of the account's own passkey)
+to a reader who may start their first tip again:
+
+- their account is open, belongs to a passkey, and never had a balance;
+- no gift ever reached it, and none is on its way;
+- a first gift would be given now (`practiceOffer.firstTipAgain`).
+
+The article bar then offers **Tip $1** again. That press asks for the gift, so
+it counts against the connection and the day like any other, and then sends its
+own tip. A sign-in older than ten minutes asks for the passkey once. The word
+goes when a gift is asked for. If that gift can no longer land, the reconciler
+closes it and the word comes back.
 
 ## A grant before the passkey account is deployed
 

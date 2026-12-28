@@ -31,7 +31,7 @@ import { noteFeeRefused } from './lib/feeWait'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
 import { originalCredential } from './lib/passkey/accountOf'
-import { LAND_MARGIN_MS, NOT_LANDED } from './lib/passkey/deploy'
+import { LAND_MARGIN_MS, NOT_LANDED, canPass } from './lib/passkey/deploy'
 import { askTurn, leaveTurn } from './lib/sponsor/turns'
 
 /** Most automatic attempts before the account waits for a manual retry. */
@@ -59,6 +59,21 @@ const SWEEP_PENDING_GAP_MS = 6_000
  * the sweep covered `pending` rows, so the sweep never deploys a backlog.
  */
 const SWEEP_PENDING_MAX_AGE_MS = 24 * 60 * 60_000
+/**
+ * A `failed` account whose gift was sent is tried again this long after its
+ * last attempt, at most this many times more, and never once a day has
+ * passed since the last one.
+ */
+export const GIFTED_RETRY_MS = 60 * 60_000
+export const GIFTED_ATTEMPTS = 24
+const GIFTED_MAX_AGE_MS = 24 * 60 * 60_000
+/**
+ * The sponsor's calls read for one address: more than every attempt it can
+ * have in the time the node keeps a result (each attempt stores one call,
+ * and one more for each send the node did not queue). A list cut short could
+ * leave out the one deploy that landed.
+ */
+const OUR_DEPLOYS = 200
 /**
  * Conflicts that mean the address cannot become this passkey's account, so
  * a new salt (and the sponsor's current key) gives it another: another user
@@ -156,6 +171,10 @@ function held(
  * `takeover`: only attempt `takeover`, still `deploying` (a run inside a
  * request that stopped; `checkInlineDeploy`).
  *
+ * `after`: only while the account has had this many attempts (the sweep's
+ * hourly one, scheduled some seconds ahead). An attempt in between, the
+ * person's own, was the retry.
+ *
  * Accounts are opened one at a time (`lib/sponsor/turns.ts`): while another
  * send has the sponsor's turn, this one waits in line and claims nothing. The
  * account is still opening then, and its turn starts its run.
@@ -168,11 +187,13 @@ export const claimDeploy = internalMutation({
     takeover: v.optional(v.number()),
     /** With `takeover`: the address that attempt held. */
     contractId: v.optional(v.string()),
+    after: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.rowId)
     const a = row?.account
     if (!row || !a) return null
+    if (args.after !== undefined && a.attempts !== args.after) return null
     const now = Date.now()
     if (args.takeover !== undefined) {
       // Only the attempt a stopped run left: the same address and number,
@@ -423,7 +444,12 @@ export const waitingTarget = internalQuery({
  *   attempt, so a row its own late run took meanwhile is left to that run
  *   and its outcome. A younger row is left to its own run. At most
  *   `SWEEP_PENDING_PAGE` a run, oldest first, one ledger apart; none older
- *   than `SWEEP_PENDING_MAX_AGE_MS`.
+ *   than `SWEEP_PENDING_MAX_AGE_MS`;
+ * - accounts that `failed` with their practice money already sent to them:
+ *   the reader reads that it is on its way, and has nothing to press. One
+ *   attempt an hour (`GIFTED_RETRY_MS`), in what the accounts above leave of
+ *   the same `SWEEP_PENDING_PAGE`, when the cause can pass (`canPass`).
+ *   After `GIFTED_ATTEMPTS`, or a day without an attempt, none.
  */
 export const sweepStuckDeploys = internalMutation({
   args: {},
@@ -473,6 +499,38 @@ export const sweepStuckDeploys = internalMutation({
         i * SWEEP_PENDING_GAP_MS,
         internal.passkeyDeploy.deploy,
         { rowId: row._id, firstOnly: true }
+      )
+      restarted++
+    }
+    let places = SWEEP_PENDING_PAGE - lost.length
+    if (!places) return restarted
+    const failed = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_deploy_stage', (q) =>
+        q
+          .eq('account.stage', 'failed')
+          .gt('account.updatedAt', now - GIFTED_MAX_AGE_MS)
+          .lt('account.updatedAt', now - GIFTED_RETRY_MS)
+      )
+      .take(SWEEP_PAGE)
+    for (const row of failed) {
+      const a = row.account!
+      if (!places) break
+      if (
+        a.attempts >= MAX_DEPLOY_ATTEMPTS + GIFTED_ATTEMPTS ||
+        !canPass(a.error)
+      )
+        continue
+      const gift = await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_reader', (q) => q.eq('reader', a.contractId))
+        .filter((q) => q.eq(q.field('status'), 'sent'))
+        .first()
+      if (!gift) continue
+      await ctx.scheduler.runAfter(
+        (SWEEP_PENDING_PAGE - places--) * SWEEP_PENDING_GAP_MS,
+        internal.passkeyDeploy.deploy,
+        { rowId: row._id, after: a.attempts }
       )
       restarted++
     }
@@ -707,7 +765,7 @@ export const ourDeploys = internalQuery({
       .query('sponsoredCalls')
       .withIndex('by_reader', (q) => q.eq('reader', args.contractId))
       .order('desc')
-      .take(20)
+      .take(OUR_DEPLOYS)
     return rows
       .filter((r) => r.call === 'deploy' && r.txHash)
       .map((r) => ({

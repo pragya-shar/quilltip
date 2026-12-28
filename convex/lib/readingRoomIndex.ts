@@ -74,7 +74,11 @@ export async function syncReadingRoomWriter(
     await ctx.db.patch(row._id, next)
 }
 
-async function articleIndexRow(ctx: QueryCtx, articleId: Id<'articles'>) {
+/** An article's row in the index: there only while it is published. */
+export async function articleIndexRow(
+  ctx: Pick<QueryCtx, 'db'>,
+  articleId: Id<'articles'>
+) {
   return ctx.db
     .query('readingRoomArticles')
     .withIndex('by_article', (q) => q.eq('articleId', articleId))

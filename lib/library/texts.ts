@@ -348,6 +348,12 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
   },
 ]
 
+/** Where a text is read. */
+export const pathOf = ({
+  handle,
+  slug,
+}: Pick<LibraryText, 'handle' | 'slug'>): string => `/${handle}/${slug}`
+
 /** The first print of a credited text, where its book came out later. */
 export const firstPrintOf = (
   credit: Pick<LibraryText, 'author' | 'work'>

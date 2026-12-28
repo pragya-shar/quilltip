@@ -48,6 +48,10 @@ export const withdrawalLater =
 export const earningsStayHere = 'Your earnings stay here.'
 export const passkeyWithdrawalLater =
   'Withdrawing to a passkey account comes later. Your earnings stay yours here.'
+/** Beside the figure "Paid to your passkey account": Quilltip offers no way
+ * to send money on from that account. When it does, this line goes. */
+export const passkeyPaidStays =
+  'What was paid to your passkey account is yours. You cannot send it on from there yet.'
 /** Quilltip's withdrawal is off, and the writer's wallet can withdraw what
  * has arrived (`walletCollect` is `collect`). */
 export const walletCollectLine =

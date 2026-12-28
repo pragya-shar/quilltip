@@ -283,9 +283,9 @@ const sent = async (page: Page, run: string) => {
   return { requests, accepted }
 }
 
-/** A tap on the line about two pesos. */
-async function tapPesos(page: Page) {
-  const at = await page.evaluate(() => {
+/** A point on the line about two pesos, brought well above the bar. */
+const pesosAt = (page: Page) =>
+  page.evaluate(() => {
     const text = document.createRange()
     text.selectNodeContents(document.querySelectorAll('#read-body p')[1]!)
     const { top } = text.getClientRects()[0]!
@@ -293,7 +293,10 @@ async function tapPesos(page: Page) {
     const line = text.getClientRects()[0]!
     return { x: line.left + 60, y: line.top + line.height / 2 }
   })
-  await page.touchscreen.tap(at.x, at.y)
+/** A tap on the line about two pesos. */
+async function tapPesos(page: Page) {
+  const { x, y } = await pesosAt(page)
+  await page.touchscreen.tap(x, y)
 }
 
 /** A tap on the sentence that starts with `phrase`. */
@@ -516,6 +519,46 @@ test('a signed-out press with no line chosen asks for the passkey on that tap, a
   expect(JSON.stringify(accepted)).not.toContain(PESOS)
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
+
+// The line opens the bar over its resting row, so a press meant for the row,
+// or for the text beside it, can land on what the open bar has there.
+for (const place of ['the resting row', 'the button’s place'] as const)
+  for (const after of [0, 15, 30])
+    test(`signed out, a line is tapped, and ${after} ms later ${place}: nothing is sent without a passkey`, async ({
+      page,
+    }, info) => {
+      await signedOut(page, runOf(info), '', { resting: true })
+      const line = await pesosAt(page)
+      let target = rest(page).getByRole('link', { name: 'Tip the article' })
+      if (place === 'the button’s place') {
+        // Seen once, then the line is let go and the bar rests again.
+        await page.touchscreen.tap(line.x, line.y)
+        target = tip(page)
+        await expect(target).toHaveAccessibleName('Tip Tomás $1')
+      }
+      await page.waitForTimeout(400)
+      const { x, y, width, height } = (await target.boundingBox())!
+      if (place === 'the button’s place') {
+        await page.touchscreen.tap(line.x, line.y)
+        await expect(tip(page)).toBeHidden()
+        await page.waitForTimeout(400)
+      }
+      void page.touchscreen.tap(line.x, line.y)
+      if (after) await new Promise((next) => setTimeout(next, after))
+      await page.touchscreen.tap(x + width / 2, y + height / 2)
+      await page.waitForTimeout(1_500)
+      // At most the browser's own passkey sheet, asked for on that press.
+      const { asked } = await passkey(page)
+      expect(asked).toBeLessThanOrEqual(place === 'the resting row' ? 0 : 1)
+      expect((await asks(page)).active).not.toContain(false)
+      const none = { requests: 0, accepted: [] }
+      expect(await sent(page, runOf(info))).toEqual(none)
+      if (asked) await answer(page, 'cancelled')
+      await page.waitForTimeout(600)
+      expect(await sent(page, runOf(info))).toEqual(none)
+      await expect(receipt(page)).toHaveCount(0)
+      expect((await passkey(page)).asked).toBe(asked)
+    })
 
 test('a press with no line whose challenge is late: the sheet takes it over', async ({
   page,

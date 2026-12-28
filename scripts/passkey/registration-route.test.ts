@@ -130,6 +130,25 @@ describe('the registration route', () => {
     const other = await post({ 'x-vercel-forwarded-for': '203.0.113.7' })
     expect(await other.json()).toEqual({ ok: false, code: 'PASSKEY_FAILED' })
   })
+
+  it('retries beginRegistration on a Convex write conflict and succeeds', async () => {
+    let tries = 0
+    answer = async () => {
+      tries += 1
+      if (tries <= 2) {
+        throw new Error(
+          'Documents read from or written to the "rateLimits" table changed while this mutation was being run and on every subsequent retry.'
+        )
+      }
+      return { challengeId: 'c-after-occ' }
+    }
+    const res = await post({ 'x-vercel-forwarded-for': '203.0.113.7' })
+    expect(await res.json()).toEqual({
+      ok: true,
+      begun: { challengeId: 'c-after-occ' },
+    })
+    expect(tries).toBe(3)
+  })
 })
 
 describe('a sign-in challenge bound to one passkey', () => {

@@ -108,12 +108,19 @@ function lockHeldElsewhere() {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  // No server unless a case brings its own: a page that reads a hold gets no
+  // answer at once and waits on this case's clock. A real request ends later,
+  // and its page then read on inside another case.
+  vi.stubGlobal('fetch', async () => {
+    throw new Error('offline')
+  })
   window.localStorage.clear()
   document.documentElement.removeAttribute('data-gift-on-way')
   document.documentElement.removeAttribute('data-first-tip-end')
 })
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   window.localStorage.clear()
   delete (window.navigator as { locks?: unknown }).locks
 })

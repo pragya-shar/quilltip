@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -510,7 +511,10 @@ export function LineEngine({
       anchor: root ? anchorAt(root, chosen.startOffset) : null,
     }
   }, [])
-  useEffect(() => {
+  // In the draw itself: the bar cancels a press while its line is not the
+  // chosen one (`selectionMatches`). Told in a later task, a press soon after
+  // the tap or key that chose the line came in between and did nothing.
+  useLayoutEffect(() => {
     onPassage(passage ? lineOf(passage) : null)
   }, [passage, onPassage, lineOf])
 

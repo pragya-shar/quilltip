@@ -28,7 +28,9 @@ const words = (html: string) =>
     .replace(/\s+/g, ' ')
 
 it('lists every text with its author and year, and one link to each', () => {
-  const html = renderToStaticMarkup(createElement(LibraryTexts))
+  const html = renderToStaticMarkup(
+    createElement(LibraryTexts, { texts: LIBRARY_TEXTS })
+  )
   const text = words(html)
   expect(text).toContain('26 texts in the public domain, chosen by Quilltip.')
   expect(text).toContain('Tips here go to Quilltip, not to the authors.')
@@ -36,6 +38,14 @@ it('lists every text with its author and year, and one link to each', () => {
     expect(text).toContain(`${title} ${author} · ${year} Read more`)
     expect(html.split(`href="/${handle}/${slug}"`)).toHaveLength(2)
   }
+})
+
+it('says how many it lists', () => {
+  const html = renderToStaticMarkup(
+    createElement(LibraryTexts, { texts: LIBRARY_TEXTS.slice(3) })
+  )
+  expect(words(html)).toContain('23 texts in the public domain')
+  expect(html.match(/Read more: /g)).toHaveLength(23)
 })
 
 it('its address is open to all, in the sitemap while it is open, and leads nowhere else', () => {

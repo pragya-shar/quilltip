@@ -310,6 +310,90 @@ describe('a turn that nobody ends', () => {
     expect(await l.started()).toHaveLength(3)
   })
 
+  /** A turn of a run that takes a stopped attempt over, whose run was lost. */
+  const lostTakeover = async (now: object) => {
+    const l = newLine('sponsor')
+    const rowId = await l.run(async (ctx) => {
+      const userId = await ctx.db.insert('users', {
+        username: 'stopped',
+        createdAt: 0,
+        updatedAt: 0,
+      } as never)
+      return ctx.db.insert('passkeyCredentials', {
+        userId,
+        credentialId: 'cred',
+        publicKey: 'pk',
+        publicKeyRaw: 'pk',
+        userHandle: 'h',
+        rpId: 'localhost',
+        counter: 0,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '0',
+        createdAt: 0,
+        lastUsedAt: 0,
+        account: {
+          stage: 'deploying',
+          attempts: 2,
+          contractId: 'CSTOPPED',
+          deployer: 'G',
+          salt: 's',
+          network: 'n',
+          updatedAt: 0,
+          ...now,
+        },
+      } as never)
+    })
+    const runs = () =>
+      l.t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect())
+          .filter((j) => j.name.startsWith('passkeyDeploy'))
+          .map((j) => ({ at: seconds(j.scheduledTime), args: j.args[0] }))
+      )
+    const over = async (when: number) => {
+      at(when)
+      const turn = (await l.rows()).find((r) => r.ref === 'CSTOPPED')!._id
+      await l.t.mutation(internal.sendTurns.watch, { turn })
+    }
+    await l.ask('a')
+    await l.run((ctx) =>
+      askTurn(ctx, {
+        account: 'sponsor',
+        ref: 'CSTOPPED',
+        run: { kind: 'deploy', rowId, takeover: 2 },
+      })
+    )
+    at(1)
+    await l.leave('a')
+    await over(21)
+    const args = { rowId, takeover: 2, contractId: 'CSTOPPED' }
+    return { l, runs, over, args }
+  }
+
+  it('a lost run that was to take a stopped attempt over gets one more turn too, and only one', async () => {
+    const { l, runs, over, args } = await lostTakeover({})
+    expect(await runs()).toEqual([
+      { at: 1, args },
+      { at: 21, args },
+    ])
+    await over(41)
+    expect(await runs()).toHaveLength(2)
+    expect(await l.rows()).toEqual([])
+  })
+
+  it.each([
+    ['another attempt holds the account', { attempts: 3 }],
+    ['the attempt waits for the deploy it sent', { waitingUntil: T0 }],
+    ['the attempt was recorded as failed', { stage: 'failed', retrying: true }],
+    ['the attempt was given back', { stage: 'pending', attempts: 0 }],
+    ['the account is open', { stage: 'deployed' }],
+    ['the account has another address', { contractId: 'COTHER' }],
+  ])('%s: a run that takes over gets no other turn', async (_name, now) => {
+    const { l, runs } = await lostTakeover(now)
+    expect(await runs()).toHaveLength(1)
+    expect(await l.rows()).toEqual([])
+  })
+
   it('its watch is late: the next one that asks moves the line on, in its order', async () => {
     const l = newLine()
     await l.ask('stuck')

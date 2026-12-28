@@ -4,7 +4,11 @@ import { notFound, permanentRedirect } from 'next/navigation'
 import { ArticleView } from '@/components/read/ArticleView'
 import { loadArticle } from '@/components/read/loadArticle'
 import { toReadArticle } from '@/components/read/readModel'
-import { readNextBudget, readNextFor } from '@/components/read/readNext'
+import {
+  libraryNextFor,
+  readNextBudget,
+  readNextFor,
+} from '@/components/read/readNext'
 import { PREVIEW_CARD_SIZE } from '@/components/read/shareCardSize'
 import {
   articleTippable,
@@ -218,17 +222,20 @@ export default async function SharePage({ params }: SharePageProps) {
     ? ((await headers()).get(NONCE_HEADER) ?? undefined)
     : undefined
   const left = readNextBudget(Date.now() - loaded.startedAt)
-  const [readNext, tippable, tipTerms, walletTippable] = await Promise.all([
-    readNextFor(article._id, left),
-    articleTippable(article._id, left),
-    publicTipTerms(left),
-    articleWalletTippable(article._id, left),
-  ])
+  const [readNext, libraryNext, tippable, tipTerms, walletTippable] =
+    await Promise.all([
+      readNextFor(article._id, left),
+      libraryNextFor(article, left),
+      articleTippable(article._id, left),
+      publicTipTerms(left),
+      articleWalletTippable(article._id, left),
+    ])
   return (
     <ArticleView
       article={{ ...toReadArticle(article), tippable, walletTippable }}
       bodyHtml={marked ?? html}
       readNext={readNext}
+      libraryNext={libraryNext}
       tipTerms={tipTerms}
       shared={shared}
       placeShared={marked ? { nonce } : undefined}
