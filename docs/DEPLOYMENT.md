@@ -272,6 +272,15 @@ needs no secret. It fails when:
   [Tips that need a person](operations/chain-runbook.md#tips-that-need-a-person).
   A failed or capped read can return `null`. Check the private lists even
   after a passing run, since a closed receipt can still have a fee dispute.
+- `GET /api/health` answers `jobsLook: false`: for more than 20 minutes the
+  look that starts the timed jobs each minute (`idleLook:look`) has not run to
+  its end, or could not ask one of the jobs whether it has work. Each of those
+  jobs also starts on its own every 10 or 30 minutes, so their work is late,
+  not lost. Follow
+  [When the look stopped](operations/chain-runbook.md#when-the-look-stopped).
+  The check waits 90 seconds and asks again before it believes a `false`:
+  after the release that brought this field, the first look can be a minute
+  away. An unknown `null` passes, also from a backend without the field;
 - once the site serves the head of `main`, `GET /api/practice/first` fails
   to return HTTP 200 with the JSON boolean `true`. This checks the trusted
   caller header and agreement on the passkey gate secret without a grant,
