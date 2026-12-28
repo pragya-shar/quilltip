@@ -3363,6 +3363,102 @@ export const reconcileBackupRemoval = internalMutation({
           })
         }
       }
+      // If a planned expiry look returned noop while this second op was open,
+      // and every remaining rule has now ended (or ends within the horizon)
+      // with no other active op in flight, plan the look again so the account
+      // does not stay closed until the daily job.
+      if (
+        guard.intakeState !== 'open' &&
+        guard.closedByRecoveryId === op.recoveryId
+      ) {
+        const otherOpen = (
+          await ctx.db
+            .query('passkeyBackupOps')
+            .withIndex('by_parent_open', (q) =>
+              q.eq('parentId', parent._id).eq('open', true)
+            )
+            .collect()
+        ).some(
+          (o) =>
+            o._id !== op._id &&
+            (o.status === 'submitted' || o.status === 'queued')
+        )
+        if (!otherOpen) {
+          const knownAfterFail = await knownActiveSigners(ctx, parent)
+          const classAfterFail = classifyRules(reading, {
+            expectedWasmHash: wasmHash,
+            verifierContractId: args.verifierContractId,
+            knownSigners: knownAfterFail,
+          })
+          const fixedIds =
+            guard.recoveryTargetRuleIds ??
+            (op.targetRuleId !== undefined ? [op.targetRuleId] : [])
+          const clearedAfterFail = recoveryTargetsCleared(
+            reading,
+            classAfterFail,
+            {
+              targetRuleIds: fixedIds,
+              approverCredentialId: guard.recoveryApproverCredentialId,
+            }
+          )
+          let lookDelayMs: number | null = null
+          if (clearedAfterFail) {
+            lookDelayMs = 0
+          } else {
+            const activeIdsAfterFail = new Set(
+              reading.rules
+                .filter(
+                  (r) => r.validUntil === null || r.validUntil >= reading.ledger
+                )
+                .map((r) => r.id)
+            )
+            const remSet = new Set([
+              ...fixedIds.filter((id) => activeIdsAfterFail.has(id)),
+              ...classAfterFail.unknownActive.map((r) => r.id),
+            ])
+            const remRules = reading.rules.filter((r) => remSet.has(r.id))
+            const expiryHorizon =
+              reading.ledger + BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS + 1
+            if (
+              remRules.length > 0 &&
+              remRules.every(
+                (r) => r.validUntil !== null && r.validUntil <= expiryHorizon
+              )
+            ) {
+              const lastEnd = Math.max(...remRules.map((r) => r.validUntil!))
+              const waitLedgers = Math.max(1, lastEnd - reading.ledger + 1)
+              lookDelayMs = waitLedgers * 5_000
+            }
+          }
+          if (lookDelayMs !== null) {
+            const landedOp = (
+              await ctx.db
+                .query('passkeyBackupOps')
+                .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+                .order('desc')
+                .collect()
+            ).find(
+              (o) =>
+                o.status === 'landed' &&
+                o.recoveryId === op.recoveryId &&
+                (o.kind === 'backup_remove' || o.kind === 'backup_expire')
+            )
+            if (landedOp) {
+              await ctx.scheduler.runAfter(
+                lookDelayMs,
+                internal.passkeyBackup.followUpBackupOp,
+                { opId: landedOp._id }
+              )
+            } else {
+              await ctx.scheduler.runAfter(
+                lookDelayMs,
+                internal.passkeyBackup.reconcileDriftAction,
+                { userId: op.userId }
+              )
+            }
+          }
+        }
+      }
       return { state: 'not_landed_kept_closed' as const }
     }
 
