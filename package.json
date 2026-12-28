@@ -206,6 +206,7 @@
     "bigint-buffer@^1.1.5": "file:./patches/portable-bigint-buffer"
   },
   "patchedDependencies": {
-    "@ardrive/turbo-sdk@2.1.2": "patches/@ardrive%2Fturbo-sdk@2.1.2.patch"
+    "@ardrive/turbo-sdk@2.1.2": "patches/@ardrive%2Fturbo-sdk@2.1.2.patch",
+    "convex@1.48.0": "patches/convex@1.48.0.patch"
   }
 }

@@ -1,0 +1,9 @@
+diff --git a/dist/esm/package.json b/dist/esm/package.json
+index 1632c2c4df6894a83b70fa949fb32a9d4881adf9..d1a9e3be779176bc0a5a23b5686ae6a084f018f2 100644
+--- a/dist/esm/package.json
++++ b/dist/esm/package.json
+@@ -1 +1 @@
+-{"type": "module"}
+\ No newline at end of file
++{"type": "module", "sideEffects": false}
+\ No newline at end of file
