@@ -1434,6 +1434,29 @@ test.describe('after the first tip', () => {
 })
 
 /** Every control on the sheet can be pressed, nothing scrolls sideways. */
+/** Everything the tip button says from now on, in order. What it said while a
+ * slow machine took a picture is read too. */
+async function tipSays(page: Page) {
+  await page.evaluate(() => {
+    const said: string[] = []
+    Object.assign(window, { __tipSaid: said })
+    new MutationObserver(() => {
+      const button = document.querySelector<HTMLElement>('.qt-tip__button')
+      const words = button?.innerText.replace(/\s+/g, ' ').trim()
+      if (words && words !== said.at(-1)) said.push(words)
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    })
+  })
+  return () =>
+    page.evaluate(() =>
+      (window as unknown as { __tipSaid: string[] }).__tipSaid.join(' | ')
+    )
+}
+
 async function layoutHolds(page: Page, scope: Locator) {
   const width = page.viewportSize()!.width
   const overflow = await page.evaluate(
@@ -1556,10 +1579,11 @@ test.describe('@layout', () => {
     await expect(primary).toBeInViewport({ ratio: 1 })
     await layoutHolds(page, sheet(page))
     await page.screenshot({ path: info.outputPath('start.png') })
+    const said = await tipSays(page)
     await createPasskey(page)
-    await expect(tipButton(page)).toContainText('Opening your account')
+    await expect.poll(said).toContain('Opening your account')
     await page.screenshot({ path: info.outputPath('taken.png') })
-    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    await expect.poll(said, { timeout: 15_000 }).toContain('Sent')
     await page.waitForTimeout(900)
     await page.screenshot({ path: info.outputPath('sent.png') })
     await layoutHolds(page, page.locator('body'))
