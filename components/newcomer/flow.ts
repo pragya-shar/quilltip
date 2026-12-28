@@ -748,16 +748,14 @@ export function createFlow(deps: Deps) {
         unready()
         return
       }
-      void prepare(stays).then(
-        () => {
-          if (view.name === 'start') showStart(view.note)
-        },
-        () => {
-          // Nothing says that the old offer still holds.
-          disposePrepared()
-          if (view.name === 'start') set({ ...view })
-        }
-      )
+      // With the offer gone, a button under "You are offline" says "Try
+      // again": drawn now, not only with the answer.
+      if (asksAgain()) set({ ...view })
+      void prepare(stays).then(startAgain, () => {
+        // Nothing says that the old offer still holds.
+        disposePrepared()
+        if (view.name === 'start') set({ ...view })
+      })
     })
   }
   /** `arm`, for whoever wants it. */
@@ -935,6 +933,11 @@ export function createFlow(deps: Deps) {
       else createNow()
     }
     repeating = false
+  }
+  /** A new offer came under a start that shows: drawn as that offer has it,
+   * under the same note. */
+  const startAgain = () => {
+    if (view.name === 'start') showStart(view.note)
   }
   /** The start again, on the offer that is here or a new one. */
   const startOver = () => {
@@ -1533,6 +1536,11 @@ export function createFlow(deps: Deps) {
           resolve(decided)
         }
       })
+      /** It came, and may still be used: a "no" always, a "yes" while the
+       * press is young enough for its tip. The reader was told nothing yet. */
+      const heard = () =>
+        decided !== null &&
+        (decided.ok !== true || now() - pressedAt < FIRST_TIP_FOR_MS)
       /** The gift is here, and the ask's answer is not: the next one leaves
        * at once. */
       let beside = false
@@ -1746,6 +1754,14 @@ export function createFlow(deps: Deps) {
         // Another reader signed in meanwhile (another tab): this run's
         // grant is never asked under their session.
         if (readerGone()) return
+        // The wait may have ended in that pause: the half minute of a waking,
+        // or a sleep past what a press is good for. Nobody would wait for the
+        // answer to an ask now, so none leaves.
+        const last = until > limit ? until : startedAt + FIRST_TIP_FOR_MS
+        if (now() > last && !heard() && !askOnWaking()) {
+          unanswered = true
+          break
+        }
         gift = await ask()
       }
       sleep.close()
@@ -2461,9 +2477,10 @@ export function createFlow(deps: Deps) {
           }
           if (kind === 'expired') {
             // The challenge ran out while the sheet stood open: a new one,
-            // and the reader presses again.
+            // and the reader presses again. The practice money may be gone
+            // by then: the sheet says so. With no answer the next press asks.
             prepared = null
-            void prepare().catch(() => {})
+            void prepare().then(startAgain, () => {})
           }
           const note: StartNote =
             kind === 'cancelled' || kind === 'expired'
