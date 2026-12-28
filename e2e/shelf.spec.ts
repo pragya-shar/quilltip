@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { expectWholeLetters } from './helpers/letterTails'
 import { pastTheEdge } from './helpers/systemAudit'
-import { setInAWideFont, unreadableWords } from './helpers/wideFont'
+import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // The Shelf (`/shelf`) on its fixture server: the real components, rendered
 // on the server and hydrated in the real shell. The account (auth, tips,
@@ -128,6 +128,31 @@ test.describe('with script', () => {
         expect(await pastTheEdge(page), at).toEqual([])
         await link.scrollIntoViewIfNeeded()
         await page.screenshot({ path: info.outputPath(`empty-${width}.png`) })
+      }
+    })
+
+  for (const [font, wideFont] of FONTS)
+    test(`in large text and ${font}, every button of a signed-in shelf stays on the page and says all its words`, async ({
+      page,
+    }) => {
+      for (const [query, words] of [
+        ['kept=more', 'Show more kept lines'],
+        ['kept=more', 'All in Balance'],
+        ['tips=unavailable&kept=unavailable', 'Try again'],
+      ] as const) {
+        await page.goto(`/shelf?auth=signed-in&${query}`)
+        const button = page.locator('.qt-button', { hasText: words }).first()
+        await expect(button).toBeVisible()
+        if (wideFont) await setInAWideFont(page)
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '200%'
+        })
+        for (const width of [320, 390]) {
+          await page.setViewportSize({ width, height: 844 })
+          const at = `${words} at ${width}`
+          expect(await pastTheEdge(page), at).toEqual([])
+          expect(await unreadableWords(button), at).toEqual([])
+        }
       }
     })
 
