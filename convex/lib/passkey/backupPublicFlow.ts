@@ -48,6 +48,7 @@ import {
 
 const enc = new TextEncoder()
 const PROVE_KEY_LABEL = 'quilltip passkey backup prove v1\n'
+const CONFIRM_KEY_LABEL = 'quilltip passkey session confirm v1\n'
 const ENROLLMENT_HANDLE_LABEL = 'quilltip passkey backup userHandle v1\n'
 const NEUTRAL_ON_CHAIN_RULE_NAME = 'backup'
 
@@ -63,6 +64,7 @@ const INSPECT_PER_MIN = 12
 const ADD_START_PER_10_MIN = 6
 const ADD_START_PER_DAY = 20
 const PROVE_PER_10_MIN = 4
+const CONFIRM_PER_10_MIN = 6
 const ONE_MINUTE_MS = 60_000
 const TEN_MINUTES_MS = 10 * 60_000
 const ONE_DAY_MS = 24 * 60 * 60_000
@@ -71,6 +73,7 @@ export type PublicRemovalReasonInput =
   | { kind: 'lost'; passkeyId: string }
   | { kind: 'replace'; passkeyId: string }
   | { kind: 'stray' }
+  | { kind: 'continue' }
 
 export type ChainReadResult = {
   reading: RulesReading
@@ -153,6 +156,10 @@ export type BackupPublicChainDeps = {
   }): Promise<SubmitBackupActionResult>
   reconcileDrift(userId: Id<'users'>): Promise<{ state: string }>
   scheduleRentRenewal(userId: Id<'users'>): Promise<void>
+  recordConfirmation(input: {
+    userId: Id<'users'>
+    sessionId: Id<'authSessions'>
+  }): Promise<void>
   logDetail(line: {
     source: string
     code: string
@@ -183,6 +190,9 @@ export function defaultChainDeps(ctx: ActionCtx): BackupPublicChainDeps {
         internal.passkeyBackup.renewAccountBackupRentIfDue,
         { userId }
       )
+    },
+    recordConfirmation: async (input) => {
+      await ctx.runMutation(internal.confirm.recordConfirmation, input)
     },
     logDetail: async (line) => {
       await ctx.scheduler.runAfter(0, internal.sponsorStore.logDetail, line)
@@ -271,6 +281,7 @@ type CallerContextOk = {
   wasmHash: string
   addEnabled: boolean
   freshSession: boolean
+  latestConfirmationAt: number | null
   approver: {
     credentialId: string
     publicKey: string
@@ -357,6 +368,25 @@ function resolveRemovalReason(
   | { ok: false; code: string } {
   if (input.kind === 'stray') {
     return { ok: true, reason: { kind: 'stray' }, context: 'stray' }
+  }
+  if (input.kind === 'continue') {
+    if (
+      caller.guard?.intakeState === 'closed_recovery' &&
+      caller.guard.recoveryReason
+    ) {
+      return {
+        ok: true,
+        reason: caller.guard.recoveryReason,
+        context: caller.guard.recoveryReason.kind,
+      }
+    }
+    if (
+      caller.guard?.intakeState === 'closed_drift' ||
+      caller.guard?.intakeState === 'closed_recovery'
+    ) {
+      return { ok: true, reason: { kind: 'stray' }, context: 'stray' }
+    }
+    return { ok: false, code: 'BACKUP_NOTHING_TO_REMOVE' }
   }
   const found =
     caller.passkeys.find((p) => p.id === input.passkeyId) ??
@@ -575,12 +605,7 @@ export async function runInspectAccount(
   if (!allowed) {
     return {
       ok: false,
-      answer: groupBackupCode('BACKUP_TRY_AGAIN_LATER', {
-        context: caller.closed ? 'lost' : 'add',
-        accountClosed: caller.closed !== null,
-        closedCause: caller.closed?.cause,
-        closedMode: caller.closed?.mode,
-      }),
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
     }
   }
 
@@ -1016,10 +1041,13 @@ export async function runCompleteAddProofAndPrepare(
       ok: true
       opId: Id<'passkeyBackupOps'>
       account: string
+      network: string
+      verifierContractId: string
       approverRuleId: number
       approverCredentialId: string
       approverPublicKey: string
       preparedEntryB64: string
+      preparedLedger: number
       signatureExpirationLedger: number
       maxTime: number
       targetName: string
@@ -1145,14 +1173,22 @@ export async function runCompleteAddProofAndPrepare(
       }
     }
 
+    const preparedLedger =
+      chainRead.reading.state === 'complete'
+        ? chainRead.reading.ledger
+        : prepared.signatureExpirationLedger - 60
+
     return {
       ok: true,
       opId: prepared.opId,
       account: prepared.account,
+      network: caller.network,
+      verifierContractId: chainRead.verifierContractId,
       approverRuleId: prepared.approverRuleId,
       approverCredentialId: caller.approver.credentialId,
       approverPublicKey: caller.approver.publicKeyRaw,
       preparedEntryB64: prepared.preparedEntryB64,
+      preparedLedger,
       signatureExpirationLedger: prepared.signatureExpirationLedger,
       maxTime: prepared.maxTime,
       targetName: enrollment.candidate.label,
@@ -1278,7 +1314,9 @@ export async function runPreviewRemoval(
   if (!resolved.ok) {
     return {
       ok: false,
-      answer: groupBackupCode(resolved.code, { context: reasonInput.kind }),
+      answer: groupBackupCode(resolved.code, {
+        context: reasonInput.kind === 'continue' ? 'stray' : reasonInput.kind,
+      }),
     }
   }
 
@@ -1386,12 +1424,15 @@ export async function runPrepareRemoval(
       recoveryId: string
       kind: 'backup_remove' | 'backup_expire'
       account: string
+      network: string
+      verifierContractId: string
       approverRuleId: number
       approverCredentialId: string
       approverPublicKey: string
       targetRuleId: number
       targetValidUntil?: number
       preparedEntryB64: string
+      preparedLedger: number
       signatureExpirationLedger: number
       maxTime: number
       step: Extract<BackupAnswer, { kind: 'next_step' }>
@@ -1407,7 +1448,9 @@ export async function runPrepareRemoval(
   if (!resolved.ok) {
     return {
       ok: false,
-      answer: groupBackupCode(resolved.code, { context: input.reason.kind }),
+      answer: groupBackupCode(resolved.code, {
+        context: input.reason.kind === 'continue' ? 'stray' : input.reason.kind,
+      }),
     }
   }
 
@@ -1519,6 +1562,8 @@ export async function runPrepareRemoval(
       recoveryId,
       kind,
       account: prepared.account,
+      network: caller.network,
+      verifierContractId: chainRead.verifierContractId,
       approverRuleId: prepared.approverRuleId,
       approverCredentialId: caller.approver.credentialId,
       approverPublicKey: caller.approver.publicKeyRaw,
@@ -1527,6 +1572,7 @@ export async function runPrepareRemoval(
         ? { targetValidUntil: prepared.targetValidUntil }
         : {}),
       preparedEntryB64: prepared.preparedEntryB64,
+      preparedLedger: plan.ledger,
       signatureExpirationLedger: prepared.signatureExpirationLedger,
       maxTime: prepared.maxTime,
       step: {
@@ -1904,6 +1950,291 @@ export async function runCompleteProveBackup(
       answer: await mapFailure(
         deps,
         'passkeyBackupPublic.completeProveBackup',
+        error,
+        { context: 'add' }
+      ),
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. In-place session confirmation for passkey accounts (`fresh_required`)
+// ---------------------------------------------------------------------------
+
+type ConfirmPayload = {
+  v: 1
+  p: 'sessionConfirm'
+  u: string
+  s: string
+  c: string
+  o: string
+  r: string
+  i: number
+  e: number
+  n: string
+}
+
+async function confirmMacKey(
+  env: Record<string, string | undefined>
+): Promise<CryptoKey> {
+  const secret = env.JWT_PRIVATE_KEY
+  if (!secret) throw new PasskeyConfigError('JWT_PRIVATE_KEY is not set.')
+  const raw = await crypto.subtle.digest(
+    'SHA-256',
+    enc.encode(CONFIRM_KEY_LABEL + secret)
+  )
+  return crypto.subtle.importKey(
+    'raw',
+    raw,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  )
+}
+
+export async function issueConfirmToken(
+  env: Record<string, string | undefined>,
+  input: {
+    userId: string
+    sessionId: string
+    credentialId: string
+    origin: string
+    rpId: string
+    now: number
+  }
+): Promise<{ token: string; challenge: string; expiresAt: number }> {
+  const nonce = new Uint8Array(16)
+  crypto.getRandomValues(nonce)
+  const payload: ConfirmPayload = {
+    v: 1,
+    p: 'sessionConfirm',
+    u: input.userId,
+    s: input.sessionId,
+    c: input.credentialId,
+    o: input.origin,
+    r: input.rpId,
+    i: input.now,
+    e: input.now + CHALLENGE_TTL_MS,
+    n: isoBase64URL.fromBuffer(nonce),
+  }
+  const body = isoBase64URL.fromUTF8String(JSON.stringify(payload))
+  const mac = await crypto.subtle.sign(
+    'HMAC',
+    await confirmMacKey(env),
+    enc.encode(body)
+  )
+  const token = `${body}.${isoBase64URL.fromBuffer(new Uint8Array(mac))}`
+  return {
+    token,
+    challenge: await proveChallengeOf(token),
+    expiresAt: payload.e,
+  }
+}
+
+export async function openConfirmToken(
+  env: Record<string, string | undefined>,
+  token: string,
+  expected: {
+    userId: string
+    sessionId: string
+    credentialId: string
+    now: number
+  }
+): Promise<{
+  origin: string
+  rpId: string
+  challenge: string
+  issuedAt: number
+  expiresAt: number
+}> {
+  const fail = () =>
+    new PasskeyRefusal('BACKUP_PROOF_INVALID', 'Confirm challenge is invalid.')
+  const parts = token.split('.')
+  if (
+    parts.length !== 2 ||
+    !isoBase64URL.isBase64URL(parts[0]!) ||
+    !isoBase64URL.isBase64URL(parts[1]!) ||
+    token.length > 2600
+  ) {
+    throw fail()
+  }
+  const [body, mac] = parts as [string, string]
+  const ok = await crypto.subtle.verify(
+    'HMAC',
+    await confirmMacKey(env),
+    isoBase64URL.toBuffer(mac),
+    enc.encode(body)
+  )
+  if (!ok) throw fail()
+  let payload: ConfirmPayload
+  try {
+    payload = JSON.parse(isoBase64URL.toUTF8String(body)) as ConfirmPayload
+  } catch {
+    throw fail()
+  }
+  if (
+    payload.v !== 1 ||
+    payload.p !== 'sessionConfirm' ||
+    payload.u !== expected.userId ||
+    payload.s !== expected.sessionId ||
+    payload.c !== expected.credentialId ||
+    typeof payload.o !== 'string' ||
+    typeof payload.r !== 'string' ||
+    !Number.isFinite(payload.i) ||
+    !Number.isFinite(payload.e)
+  ) {
+    throw fail()
+  }
+  if (expected.now >= payload.e) {
+    throw new PasskeyRefusal('BACKUP_OP_EXPIRED', 'Confirm challenge expired.')
+  }
+  return {
+    origin: payload.o,
+    rpId: payload.r,
+    challenge: await proveChallengeOf(token),
+    issuedAt: payload.i,
+    expiresAt: payload.e,
+  }
+}
+
+export async function runBeginConfirmSession(
+  ctx: ActionCtx,
+  identity: { userId: Id<'users'>; sessionId: Id<'authSessions'> } | null,
+  origin: string,
+  deps: BackupPublicChainDeps
+): Promise<
+  | {
+      ok: true
+      token: string
+      challenge: string
+      rpId: string
+      credentialId: string
+      timeout: number
+      expiresAt: number
+    }
+  | { ok: false; answer: BackupAnswer | null }
+> {
+  const now = deps.now()
+  const caller = await loadCaller(ctx, identity, now)
+  if (!caller.ok) {
+    return {
+      ok: false,
+      answer: groupBackupCode(caller.code, { context: 'add' }),
+    }
+  }
+  const allowed = await ctx.runMutation(
+    internal.passkeyBackupStore.consumeBackupPublicLimit,
+    {
+      key: `backup-confirm:${caller.userId}`,
+      max: CONFIRM_PER_10_MIN,
+      windowMs: TEN_MINUTES_MS,
+      now,
+    }
+  )
+  if (!allowed) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_RATE_LIMITED', { context: 'add' }),
+    }
+  }
+  try {
+    const cfg = passkeyConfig(deps.env())
+    if (!originAllowed(cfg, origin)) {
+      return { ok: false, answer: groupBackupCode('BACKUP_INVALID_ACCOUNT') }
+    }
+    const rpId = rpIdFor(cfg, origin)
+    const issued = await issueConfirmToken(deps.env(), {
+      userId: String(caller.userId),
+      sessionId: String(caller.sessionId),
+      credentialId: caller.approver.credentialId,
+      origin,
+      rpId,
+      now,
+    })
+    return {
+      ok: true,
+      token: issued.token,
+      challenge: issued.challenge,
+      rpId,
+      credentialId: caller.approver.credentialId,
+      timeout: WEBAUTHN_TIMEOUT_MS,
+      expiresAt: issued.expiresAt,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      answer: await mapFailure(
+        deps,
+        'passkeyBackupPublic.beginConfirmSession',
+        error,
+        { context: 'add' }
+      ),
+    }
+  }
+}
+
+export async function runCompleteConfirmSession(
+  ctx: ActionCtx,
+  identity: { userId: Id<'users'>; sessionId: Id<'authSessions'> } | null,
+  input: { token: string; responseJson: string },
+  deps: BackupPublicChainDeps
+): Promise<
+  { ok: true; fresh: true } | { ok: false; answer: BackupAnswer | null }
+> {
+  const now = deps.now()
+  const caller = await loadCaller(ctx, identity, now)
+  if (!caller.ok) {
+    return {
+      ok: false,
+      answer: groupBackupCode(caller.code, { context: 'add' }),
+    }
+  }
+  try {
+    const opened = await openConfirmToken(deps.env(), input.token, {
+      userId: String(caller.userId),
+      sessionId: String(caller.sessionId),
+      credentialId: caller.approver.credentialId,
+      now,
+    })
+    // Single-use: once a confirmation at or after `issuedAt` has been recorded
+    // on this session, this token cannot be replayed.
+    if (
+      caller.latestConfirmationAt !== null &&
+      opened.issuedAt <= caller.latestConfirmationAt
+    ) {
+      return {
+        ok: false,
+        answer: groupBackupCode('BACKUP_PROOF_INVALID', { context: 'add' }),
+      }
+    }
+    const response = parseResponse<AuthenticationResponseJSON>(
+      input.responseJson
+    )
+    await checkAssertion(
+      response,
+      {
+        challenge: opened.challenge,
+        origin: opened.origin,
+        rpId: opened.rpId,
+      },
+      {
+        credentialId: caller.approver.credentialId,
+        publicKey: caller.approver.publicKey,
+        counter: caller.approver.counter,
+        userHandle: caller.approver.userHandle,
+      }
+    )
+    await deps.recordConfirmation({
+      userId: caller.userId,
+      sessionId: caller.sessionId,
+    })
+    return { ok: true, fresh: true }
+  } catch (error) {
+    return {
+      ok: false,
+      answer: await mapFailure(
+        deps,
+        'passkeyBackupPublic.completeConfirmSession',
         error,
         { context: 'add' }
       ),

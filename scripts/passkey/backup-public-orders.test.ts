@@ -31,8 +31,10 @@ import type { Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx } from '../../convex/_generated/server'
 import {
   openProveToken,
+  runBeginConfirmSession,
   runBeginProveBackup,
   runCompleteAddProofAndPrepare,
+  runCompleteConfirmSession,
   runCompleteProveBackup,
   runInspectAccount,
   runPrepareRemoval,
@@ -45,6 +47,7 @@ import {
   type BackupPublicChainDeps,
   type ChainReadResult,
 } from '../../convex/lib/passkey/backupPublicFlow'
+import { checkRegistration } from '../../convex/lib/passkey/webauthn'
 import { buildSignedAuthEntryForTest } from '../../convex/lib/passkey/backupSponsor'
 import {
   signerKeyHexFor,
@@ -253,6 +256,7 @@ function makeDeps(
     }),
     reconcileDrift: async () => ({ state: 'clean' }),
     scheduleRentRenewal: async () => {},
+    recordConfirmation: async () => {},
     logDetail: async (line) => {
       logs.push(line)
     },
@@ -400,9 +404,12 @@ describe('Step 1 public backup passkey API & orders', () => {
     )
     expect(prep.ok).toBe(true)
     if (!prep.ok) return
-    // Neutral on-chain rule name — never user-typed text.
+    // Neutral on-chain rule name — never user-typed text — plus preparedLedger/verifier/network.
     expect(prep.targetName).toBe('backup')
     expect(prep.approverRuleId).toBe(0)
+    expect(prep.preparedLedger).toBe(1_000)
+    expect(prep.verifierContractId).toBe(VERIFIER)
+    expect(prep.network).toBe(PASSPHRASE)
 
     // Cancel prepared op (as when the user dismisses the approve prompt) and
     // re-prepare the same verified candidate without re-creating or re-checking!
@@ -686,6 +693,9 @@ describe('Step 1 public backup passkey API & orders', () => {
     expect(prepared.kind).toBe('backup_expire')
     expect(prepared.targetRuleId).toBe(0)
     expect(prepared.targetValidUntil).toBe(2_036)
+    expect(prepared.preparedLedger).toBe(2_000)
+    expect(prepared.verifierContractId).toBe(VERIFIER)
+    expect(prepared.network).toBe(PASSPHRASE)
     expect(prepared.step.nextUsesEndDate).toBe(true)
 
     // Cancel prepared op via public mutation works cleanly.
@@ -1041,5 +1051,787 @@ describe('Step 1 public backup passkey API & orders', () => {
       canTakeOverStray: false,
       answer: { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
     })
+  })
+
+  it('supports continue reason across reloads/tabs, matches preview/prepare refusals, handles clean closed_drift with needsReconcile, and never claims lostStillWorks on inspectAccount rate limit', async () => {
+    const { t, userId, parentId } = await seedPrimaryAccount()
+    const act = makeActionCtx(t)
+
+    // Seed a 2-step lost recovery where K1 is already quarantined after step 1 landed
+    // (rule 0 removed, stray rule 2 remains alongside staying K2 rule 1).
+    const { k2Session } = await t.run(async (ctx) => {
+      await ctx.db.patch(parentId, { convertedGeneration: 1 })
+      await ctx.db.insert('passkeySigners', {
+        parentId,
+        credentialId: CRED_1,
+        publicKey: 'cose-k1',
+        publicKeyRaw: PUB_1,
+        userHandle: 'uh-k1',
+        rpId: RP_ID,
+        counter: 1,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        state: 'retired',
+        createdAt: NOW,
+        lastUsedAt: NOW,
+      })
+      await ctx.db.insert('passkeySigners', {
+        parentId,
+        credentialId: CRED_2,
+        publicKey: 'cose-k2',
+        publicKeyRaw: PUB_2,
+        userHandle: 'uh-k2',
+        rpId: RP_ID,
+        counter: 1,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        state: 'active',
+        createdAt: NOW + 100,
+        lastUsedAt: NOW + 100,
+      })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_1,
+        publicKeyRaw: PUB_1,
+        ruleId: 0,
+        lifecycle: 'quarantined',
+        quarantinedAt: NOW + 200,
+        label: 'primary',
+        createdAt: NOW,
+        updatedAt: NOW + 200,
+      })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_2,
+        publicKeyRaw: PUB_2,
+        ruleId: 1,
+        lifecycle: 'proven_usable',
+        provenAt: NOW + 100,
+        label: 'backup',
+        createdAt: NOW + 100,
+        updatedAt: NOW + 100,
+      })
+      const k2Session = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId: k2Session,
+        userId,
+        parentId,
+        credentialId: CRED_2,
+        generation: 1,
+        verifiedAt: NOW + 200,
+        expiresAt: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeyAccountGuards', {
+        parentId,
+        userId,
+        account: ACCOUNT,
+        intakeState: 'closed_recovery',
+        closedAt: NOW + 200,
+        recoveryStartedAt: NOW + 200,
+        closedByRecoveryId: 'rec-2step',
+        recoveryApproverCredentialId: CRED_2,
+        recoveryReason: { kind: 'lost', lostCredentialId: CRED_1 },
+        recoveryTargetRuleIds: [0, 2],
+        recoveryRuleReserves: [{ ruleId: 2, reserveStroops: '10000000' }],
+        landedRemovalsInRecovery: 1,
+        updatedAt: NOW + 300,
+      })
+      return { k2Session }
+    })
+
+    const k2Id = { userId, sessionId: k2Session }
+    const asK2 = t.withIdentity({ subject: `${userId}|${k2Session}` })
+    // Reloaded sheet sees ONLY K2 (quarantined K1 is absent from myPasskeys).
+    const view = (await asK2.query(api.passkeyBackupPublic.myPasskeys, {}))!
+    expect(view.passkeys).toHaveLength(1)
+    expect(view.passkeys[0]!.here).toBe(true)
+
+    const strayKey = '04' + 'cd'.repeat(64) + '22'.repeat(16)
+    const state = {
+      now: NOW + 500,
+      reading: completeReading(2_010, 3, [
+        healthyRule(1, KEY_2),
+        healthyRule(2, strayKey, 'stray'),
+      ]),
+      logs: [] as Array<{ source: string; code: string; detail: string }>,
+    }
+    const deps = makeDeps(state)
+
+    // Wrong reason ('stray' during a 'lost' recovery): preview AND prepare MUST agree!
+    const strayPreview = await runPreviewRemoval(
+      act,
+      k2Id,
+      { kind: 'stray' },
+      deps
+    )
+    const strayPrepare = await runPrepareRemoval(
+      act,
+      k2Id,
+      { reason: { kind: 'stray' } },
+      deps
+    )
+    expect(strayPreview).toEqual({
+      ok: false,
+      answer: { kind: 'retry_now', lostStillWorks: false },
+    })
+    expect(strayPrepare).toEqual(strayPreview)
+
+    // { kind: 'continue' } resolves guard.recoveryReason on server -> both preview and prepare succeed!
+    const contPreview = await runPreviewRemoval(
+      act,
+      k2Id,
+      { kind: 'continue' },
+      deps
+    )
+    expect(contPreview).toEqual({
+      ok: true,
+      recoveryId: 'rec-2step',
+      targetCount: 1,
+      isTakeover: false,
+      answer: {
+        kind: 'next_step',
+        doneCount: 1,
+        totalToday: 2,
+        remainingTomorrow: 0,
+        nextUsesEndDate: false,
+      },
+    })
+    const contPrep = await runPrepareRemoval(
+      act,
+      k2Id,
+      { reason: { kind: 'continue' } },
+      deps
+    )
+    expect(contPrep.ok).toBe(true)
+    if (!contPrep.ok) return
+    expect(contPrep.recoveryId).toBe('rec-2step')
+    expect(contPrep.targetRuleId).toBe(2)
+    expect(contPrep.step).toEqual({
+      kind: 'next_step',
+      doneCount: 1,
+      totalToday: 2,
+      remainingTomorrow: 0,
+      nextUsesEndDate: false,
+    })
+
+    // 13th inspectAccount call within 1 minute on closed_recovery -> lostStillWorks MUST be false!
+    for (let i = 0; i < 12; i++) {
+      const okInspect = await runInspectAccount(act, k2Id, deps)
+      expect(okInspect.ok).toBe(true)
+    }
+    const limitedRecovery = await runInspectAccount(act, k2Id, deps)
+    expect(limitedRecovery).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+
+    // Switch guard to closed_drift with ONLY the staying passkey left on chain:
+    // both { kind: 'continue' } and { kind: 'stray' } MUST return retry_now + needsReconcile
+    // (never cannot_here / last_passkey), and rate-limited inspectAccount still has lostStillWorks: false.
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('passkeyAccountGuards').collect()).find(
+        (x) => x.parentId === parentId
+      )!
+      await ctx.db.patch(g._id, {
+        intakeState: 'closed_drift',
+        closedByRecoveryId: undefined,
+        recoveryReason: undefined,
+        recoveryTargetRuleIds: undefined,
+        recoveryRuleReserves: undefined,
+        landedRemovalsInRecovery: 0,
+      })
+    })
+    state.reading = completeReading(2_020, 3, [healthyRule(1, KEY_2)])
+    const driftCont = await runPreviewRemoval(
+      act,
+      k2Id,
+      { kind: 'continue' },
+      deps
+    )
+    const driftStray = await runPreviewRemoval(
+      act,
+      k2Id,
+      { kind: 'stray' },
+      deps
+    )
+    const driftPrep = await runPrepareRemoval(
+      act,
+      k2Id,
+      { reason: { kind: 'continue' } },
+      deps
+    )
+    const expectedReconcile = {
+      ok: false,
+      answer: {
+        kind: 'retry_now',
+        lostStillWorks: false,
+        needsReconcile: true,
+      },
+    }
+    expect(driftCont).toEqual(expectedReconcile)
+    expect(driftStray).toEqual(expectedReconcile)
+    expect(driftPrep).toEqual(expectedReconcile)
+
+    const limitedDrift = await runInspectAccount(act, k2Id, deps)
+    expect(limitedDrift).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+  })
+
+  it('confirms a stale passkey session in place (single-use dedicated token) so startAddBackup proceeds without signing out', async () => {
+    const k1Created = await createCredential({
+      challenge: 'seed-k1-ch',
+      origin: ORIGIN,
+      rpId: RP_ID,
+      userHandle: 'uh-real-k1',
+    })
+    const k1Verified = await checkRegistration(k1Created.response, {
+      challenge: 'seed-k1-ch',
+      origin: ORIGIN,
+      rpId: RP_ID,
+    })
+    const k1KeyHex = signerKeyHexFor(
+      k1Verified.publicKeyRaw,
+      k1Verified.credentialId
+    )!
+
+    const t = convexTest(schema, modules)
+    const { userId, sessionId } = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert('users', {
+        username: 'stale_reader',
+        usernameLower: 'stale_reader',
+        name: 'Stale Reader',
+        stellarAddress: ACCOUNT,
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+        stellarAddressVerifiedAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      const parentId = await ctx.db.insert('passkeyCredentials', {
+        userId,
+        credentialId: k1Verified.credentialId,
+        publicKey: k1Verified.publicKey,
+        publicKeyRaw: k1Verified.publicKeyRaw,
+        userHandle: 'uh-real-k1',
+        rpId: RP_ID,
+        counter: k1Verified.counter,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        account: {
+          contractId: ACCOUNT,
+          salt: '22'.repeat(32),
+          deployer: 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7',
+          network: PASSPHRASE,
+          stage: 'deployed',
+          attempts: 1,
+          birthWasmHash: WASM_HASH,
+          updatedAt: NOW,
+        },
+        createdAt: NOW,
+        lastUsedAt: NOW,
+      })
+      const sessionId = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId,
+        userId,
+        parentId,
+        credentialId: k1Verified.credentialId,
+        generation: 0,
+        verifiedAt: NOW,
+        expiresAt: NOW + 3_600_000,
+      })
+      return { userId, sessionId }
+    })
+
+    const act = makeActionCtx(t)
+    const id = { userId, sessionId }
+    const state = {
+      now: NOW + 15 * 60_000,
+      reading: completeReading(3_000, 1, [healthyRule(0, k1KeyHex)]),
+      logs: [] as Array<{ source: string; code: string; detail: string }>,
+    }
+    vi.setSystemTime(state.now)
+    const deps = makeDeps(state, {
+      recordConfirmation: async (input) => {
+        await t.mutation(internal.confirm.recordConfirmation, input)
+      },
+    })
+
+    // At minute 15 (> 10 min): startAddBackup asks for fresh_required.
+    expect(await runStartAddBackup(act, id, ORIGIN, deps)).toEqual({
+      ok: false,
+      answer: { kind: 'sign_in_again', why: 'fresh_required' },
+    })
+
+    // beginConfirmSession issues a dedicated sessionConfirm token targeting K1.
+    const begun = await runBeginConfirmSession(act, id, ORIGIN, deps)
+    expect(begun.ok).toBe(true)
+    if (!begun.ok) return
+    expect(begun.credentialId).toBe(k1Verified.credentialId)
+
+    // Token MUST be refused by both signIn and backupProve verifiers (domain separation).
+    await expect(
+      openSignInChallenge(deps.env(), begun.token, state.now)
+    ).rejects.toThrow()
+    await expect(
+      openProveToken(deps.env(), begun.token, {
+        userId: String(userId),
+        sessionId: String(sessionId),
+        credentialId: k1Verified.credentialId,
+        now: state.now,
+      })
+    ).rejects.toThrow()
+
+    // Complete confirmation with K1's real WebAuthn assertion (advance 1 s so at > issuedAt).
+    const assertion = await getAssertion(k1Created.credential, {
+      challenge: begun.challenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+    })
+    state.now += 1_000
+    vi.setSystemTime(state.now)
+    const confirmed = await runCompleteConfirmSession(
+      act,
+      id,
+      { token: begun.token, responseJson: JSON.stringify(assertion) },
+      deps
+    )
+    expect(confirmed).toEqual({ ok: true, fresh: true })
+
+    // Replaying the exact same confirm token MUST be refused (single-use).
+    const replay = await runCompleteConfirmSession(
+      act,
+      id,
+      { token: begun.token, responseJson: JSON.stringify(assertion) },
+      deps
+    )
+    expect(replay).toEqual({
+      ok: false,
+      answer: { kind: 'retry_now', lostStillWorks: false },
+    })
+
+    // Same session is now fresh -> startAddBackup succeeds without signing out!
+    const started = await runStartAddBackup(act, id, ORIGIN, deps)
+    expect(started.ok).toBe(true)
+  })
+
+  it('refuses forged backup proof signature, cross-session proof token, unverified/expired/foreign/ended omitted-response add continuation, and rule retired or deleted mid-proof', async () => {
+    const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+    const act = makeActionCtx(t)
+    const id = { userId, sessionId }
+    const state = {
+      now: NOW + 1_000,
+      reading: completeReading(1_000, 1, [healthyRule(0, KEY_1)]),
+      logs: [] as Array<{ source: string; code: string; detail: string }>,
+    }
+
+    // Start add and submit K2 candidate (enrollment is now awaiting_proof, NOT verified).
+    const started = await runStartAddBackup(act, id, ORIGIN, makeDeps(state))
+    expect(started.ok).toBe(true)
+    if (!started.ok) return
+    const k2Created = await createCredential({
+      challenge: started.options.challenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+      userHandle: started.options.user.id,
+    })
+    const cand = await runSubmitAddCandidate(
+      act,
+      id,
+      {
+        enrollmentId: started.enrollmentId,
+        responseJson: JSON.stringify(k2Created.response),
+      },
+      makeDeps(state)
+    )
+    expect(cand.ok).toBe(true)
+    if (!cand.ok) return
+
+    // Case 3a: responseJson omitted while enrollment is still awaiting_proof -> refused BEFORE any chain/fee read, no op created.
+    let earlyReads = 0
+    const countReadDeps = (s = state) =>
+      makeDeps(s, {
+        readAccountRules: async () => {
+          earlyReads += 1
+          return {
+            reading: s.reading,
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            sponsorBalanceStroops: '900000000',
+          }
+        },
+      })
+    const omittedUnverified = await runCompleteAddProofAndPrepare(
+      act,
+      id,
+      { enrollmentId: started.enrollmentId },
+      countReadDeps()
+    )
+    expect(omittedUnverified).toEqual({
+      ok: false,
+      answer: { kind: 'retry_now', lostStillWorks: false },
+    })
+    expect(earlyReads).toBe(0)
+    expect(
+      await t.run((ctx) => ctx.db.query('passkeyBackupOps').collect())
+    ).toHaveLength(0)
+
+    // Complete proof once -> enrollment becomes verified and prepares op 1.
+    const proofResp = await getAssertion(k2Created.credential, {
+      challenge: cand.proofChallenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+    })
+    const prep = await runCompleteAddProofAndPrepare(
+      act,
+      id,
+      {
+        enrollmentId: started.enrollmentId,
+        responseJson: JSON.stringify(proofResp),
+      },
+      makeDeps(state)
+    )
+    expect(prep.ok).toBe(true)
+    if (!prep.ok) return
+
+    // Cancel prepared op so only enrollment checks decide whether re-prepare is allowed.
+    await t
+      .withIdentity({ subject: `${userId}|${sessionId}` })
+      .mutation(api.passkeyBackupPublic.cancelPrepared, { opId: prep.opId })
+
+    // Case 3b: responseJson omitted when verified enrollment is expired -> refused before any chain read.
+    const expiredRes = await runCompleteAddProofAndPrepare(
+      act,
+      id,
+      { enrollmentId: started.enrollmentId },
+      countReadDeps({ ...state, now: started.expiresAt })
+    )
+    expect(expiredRes).toEqual({
+      ok: false,
+      answer: { kind: 'retry_now', lostStillWorks: false },
+    })
+    expect(earlyReads).toBe(0)
+
+    // Case 3c: responseJson omitted by another account -> refused.
+    const otherAccount = await t.run(async (ctx) => {
+      const otherUserId = await ctx.db.insert('users', {
+        username: 'other_reader',
+        usernameLower: 'other_reader',
+        name: 'Other Reader',
+        stellarAddress:
+          'CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K',
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+        stellarAddressVerifiedAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      const otherParentId = await ctx.db.insert('passkeyCredentials', {
+        userId: otherUserId,
+        credentialId: 'b3RoZXItY3JlZC0xMjM0NTY3ODkw',
+        publicKey: 'cose-other',
+        publicKeyRaw: PUB_2,
+        userHandle: 'uh-other',
+        rpId: RP_ID,
+        counter: 1,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        account: {
+          contractId:
+            'CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K',
+          salt: '33'.repeat(32),
+          deployer: 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7',
+          network: PASSPHRASE,
+          stage: 'deployed',
+          attempts: 1,
+          birthWasmHash: WASM_HASH,
+          updatedAt: NOW,
+        },
+        createdAt: NOW,
+        lastUsedAt: NOW,
+      })
+      const otherSessionId = await ctx.db.insert('authSessions', {
+        userId: otherUserId,
+        expirationTime: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId: otherSessionId,
+        userId: otherUserId,
+        parentId: otherParentId,
+        credentialId: 'b3RoZXItY3JlZC0xMjM0NTY3ODkw',
+        generation: 0,
+        verifiedAt: NOW,
+        expiresAt: NOW + 3_600_000,
+      })
+      return { userId: otherUserId, sessionId: otherSessionId }
+    })
+    const foreignRes = await runCompleteAddProofAndPrepare(
+      act,
+      otherAccount,
+      { enrollmentId: started.enrollmentId },
+      countReadDeps()
+    )
+    expect(foreignRes).toEqual({
+      ok: false,
+      answer: { kind: 'retry_now', lostStillWorks: false },
+    })
+    expect(earlyReads).toBe(0)
+
+    // Case 3c (same account, different live session): responseJson omitted -> refused.
+    const sameUserOtherSession = await t.run(async (ctx) => {
+      const s = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId: s,
+        userId,
+        parentId,
+        credentialId: CRED_1,
+        generation: 0,
+        verifiedAt: NOW,
+        expiresAt: NOW + 3_600_000,
+      })
+      return s
+    })
+    const siblingAddRes = await runCompleteAddProofAndPrepare(
+      act,
+      { userId, sessionId: sameUserOtherSession },
+      { enrollmentId: started.enrollmentId },
+      countReadDeps()
+    )
+    expect(siblingAddRes).toEqual({
+      ok: false,
+      answer: { kind: 'retry_now', lostStillWorks: false },
+    })
+    expect(earlyReads).toBe(0)
+
+    // Case 3d: responseJson omitted after the initiator session ended -> refused.
+    const endedSessionId = await t.run(async (ctx) => {
+      const s = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: NOW + 500, // already expired at state.now = NOW + 1_000
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId: s,
+        userId,
+        parentId,
+        credentialId: CRED_1,
+        generation: 0,
+        verifiedAt: NOW,
+        expiresAt: NOW + 500,
+      })
+      return s
+    })
+    const endedRes = await runCompleteAddProofAndPrepare(
+      act,
+      { userId, sessionId: endedSessionId },
+      { enrollmentId: started.enrollmentId },
+      makeDeps(state)
+    )
+    expect(endedRes).toEqual({
+      ok: false,
+      answer: { kind: 'sign_in_again', why: 'session_ended' },
+    })
+
+    // Now land K2 as added_unproven so we can test proof security cases 1, 2, and 4.
+    const rePrepped = await runCompleteAddProofAndPrepare(
+      act,
+      id,
+      { enrollmentId: started.enrollmentId },
+      makeDeps(state)
+    )
+    expect(rePrepped.ok).toBe(true)
+    if (!rePrepped.ok) return
+    const signedAdd = buildSignedAuthEntryForTest({
+      preparedEntryB64: rePrepped.preparedEntryB64,
+      ruleId: 0,
+      verifierContractId: VERIFIER,
+      signerKeyHex: KEY_1,
+    })
+    const landed = await runSubmitAdd(
+      act,
+      id,
+      { opId: rePrepped.opId, signedEntryB64: signedAdd },
+      makeDeps(state, {
+        submitSignedAdd: async (args) => {
+          await t.mutation(internal.passkeyBackupStore.claimBackupAddSubmit, {
+            opId: args.opId,
+            userId: args.userId,
+            sessionId: args.sessionId,
+            signedEntryB64: args.signedEntryB64,
+            txHash: 'cc'.repeat(32),
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            reading: state.reading,
+            now: state.now,
+            sponsorBalanceStroops: '900000000',
+          })
+          state.reading = completeReading(1_002, 2, [
+            healthyRule(0, KEY_1),
+            healthyRule(1, rePrepped.targetSignerKeyHex, 'backup'),
+          ])
+          await t.mutation(internal.passkeyBackupStore.reconcileBackupAdd, {
+            opId: args.opId,
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            reading: state.reading,
+            actualFeeStroops: '100000',
+            now: state.now + 1_000,
+          })
+          return { ok: true, txHash: 'cc'.repeat(32), feeStroops: '100000' }
+        },
+      })
+    )
+    expect(landed.ok).toBe(true)
+
+    const readK2Rule = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.query('passkeySignerRules').collect()).find(
+          (r) => r.credentialId === k2Created.credential.id
+        )
+      )
+    expect((await readK2Rule())?.lifecycle).toBe('added_unproven')
+
+    const deps = makeDeps(state)
+    const begun = await runBeginProveBackup(act, id, ORIGIN, deps)
+    expect(begun.ok).toBe(true)
+    if (!begun.ok) return
+
+    // Case 1: assertion carries K2's exact credential id, but is signed by a different key -> refused, nothing marked.
+    const impostor = await createCredential({
+      challenge: 'impostor-ch',
+      origin: ORIGIN,
+      rpId: RP_ID,
+      userHandle: 'uh-impostor',
+    })
+    const forgedAssertion = await getAssertion(k2Created.credential, {
+      challenge: begun.challenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+      signWith: impostor.credential.keys,
+    })
+    expect(forgedAssertion.id).toBe(k2Created.credential.id)
+    const forgedRes = await runCompleteProveBackup(
+      act,
+      id,
+      { token: begun.token, responseJson: JSON.stringify(forgedAssertion) },
+      deps
+    )
+    expect(forgedRes.ok).toBe(false)
+    expect((await readK2Rule())?.lifecycle).toBe('added_unproven')
+
+    // Case 2: proof token belonging to another live session of the SAME account -> refused, nothing marked.
+    const siblingSessionId = await t.run(async (ctx) => {
+      const s = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId: s,
+        userId,
+        parentId,
+        credentialId: CRED_1,
+        generation: 0,
+        verifiedAt: NOW + 500,
+        expiresAt: NOW + 3_600_000,
+      })
+      return s
+    })
+    await expect(
+      openProveToken(deps.env(), begun.token, {
+        userId: String(userId),
+        sessionId: String(siblingSessionId),
+        credentialId: k2Created.credential.id,
+        now: state.now,
+      })
+    ).rejects.toThrow()
+    const validK2Assertion = await getAssertion(k2Created.credential, {
+      challenge: begun.challenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+    })
+    const wrongSessionRes = await runCompleteProveBackup(
+      act,
+      { userId, sessionId: siblingSessionId },
+      { token: begun.token, responseJson: JSON.stringify(validK2Assertion) },
+      deps
+    )
+    expect(wrongSessionRes.ok).toBe(false)
+    expect((await readK2Rule())?.lifecycle).toBe('added_unproven')
+
+    // Case 4a: rule is retired in DB between readAccountRules and markUnprovenBackupTested -> refused, stays retired.
+    const retiredMidFlight = await runCompleteProveBackup(
+      act,
+      id,
+      { token: begun.token, responseJson: JSON.stringify(validK2Assertion) },
+      makeDeps(state, {
+        readAccountRules: async () => {
+          await t.run(async (ctx) => {
+            const rule = (
+              await ctx.db.query('passkeySignerRules').collect()
+            ).find((r) => r.credentialId === k2Created.credential.id)!
+            await ctx.db.patch(rule._id, {
+              lifecycle: 'retired',
+              retiredAt: state.now,
+            })
+          })
+          return {
+            reading: state.reading,
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            sponsorBalanceStroops: '900000000',
+          }
+        },
+      })
+    )
+    expect(retiredMidFlight.ok).toBe(false)
+    const ruleAfterRetire = await readK2Rule()
+    expect(ruleAfterRetire?.lifecycle).toBe('retired')
+    expect(ruleAfterRetire?.provenAt).toBeUndefined()
+
+    // Case 4b: rule is deleted (gone) in DB between readAccountRules and markUnprovenBackupTested -> refused, nothing marked.
+    await t.run(async (ctx) => {
+      const rule = (await ctx.db.query('passkeySignerRules').collect()).find(
+        (r) => r.credentialId === k2Created.credential.id
+      )!
+      await ctx.db.patch(rule._id, {
+        lifecycle: 'added_unproven',
+        retiredAt: undefined,
+      })
+    })
+    const deletedMidFlight = await runCompleteProveBackup(
+      act,
+      id,
+      { token: begun.token, responseJson: JSON.stringify(validK2Assertion) },
+      makeDeps(state, {
+        readAccountRules: async () => {
+          await t.run(async (ctx) => {
+            const rule = (
+              await ctx.db.query('passkeySignerRules').collect()
+            ).find((r) => r.credentialId === k2Created.credential.id)!
+            await ctx.db.delete(rule._id)
+          })
+          return {
+            reading: state.reading,
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            sponsorBalanceStroops: '900000000',
+          }
+        },
+      })
+    )
+    expect(deletedMidFlight.ok).toBe(false)
+    expect(await readK2Rule()).toBeNull()
   })
 })
