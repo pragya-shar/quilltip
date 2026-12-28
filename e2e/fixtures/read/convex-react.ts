@@ -302,7 +302,8 @@ type QueryAnswer =
 /**
  * As lib/convex/useQueryState reads it: the receipt's Follow. Sheets this
  * page declares and never opens here (Write's Publish) ask through it too:
- * never answered.
+ * never answered. The account is asked for here as well, and answers when
+ * `useQuery` answers it: `acct=slow` and `kind=late` hold it back.
  */
 export function useQuery_experimental({
   query,
@@ -325,8 +326,6 @@ export function useQuery_experimental({
   const read = useAnswer(query, args)
   if (args === 'skip') return { status: 'pending' }
   switch (getFunctionName(query)) {
-    case 'users:getCurrentUser':
-      return { status: 'success', data: meNow }
     case 'follows:state':
       if (follow === 'silent') return { status: 'pending' }
       if (failed)
