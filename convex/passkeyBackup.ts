@@ -1842,9 +1842,11 @@ export const reconcileBackupRemovalAction = internalAction({
 export const reconcileDriftAction = internalAction({
   args: {
     userId: v.id('users'),
+    attempt: v.optional(v.number()),
     now: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ state: string; minKeyId?: number }> => {
+    const attempt = args.attempt ?? 0
     const now = args.now ?? Date.now()
     const accountCtx = await ctx.runQuery(
       internal.passkeyBackupStore.rentAccountContext,
@@ -1878,15 +1880,45 @@ export const reconcileDriftAction = internalAction({
         afterLedger: first.afterLedger,
       })
       if (tabRead) {
-        return ctx.runMutation(internal.passkeyBackupStore.reconcileDrift, {
-          userId: args.userId,
-          verifierContractId,
-          expectedWasmHash,
-          reading,
-          tabNextKeyId: tabRead,
-          now: Date.now(),
-        })
+        const second = await ctx.runMutation(
+          internal.passkeyBackupStore.reconcileDrift,
+          {
+            userId: args.userId,
+            verifierContractId,
+            expectedWasmHash,
+            reading,
+            tabNextKeyId: tabRead,
+            now: Date.now(),
+          }
+        )
+        if (second.state === 'awaiting_tab_cut_read' && attempt < 40) {
+          await ctx.scheduler.runAfter(
+            FOLLOW_UP_TAB_NEXT_LEDGER_MS,
+            internal.passkeyBackup.reconcileDriftAction,
+            { userId: args.userId, attempt: attempt + 1 }
+          )
+        } else if (second.state === 'waiting_practice_grants' && attempt < 40) {
+          await ctx.scheduler.runAfter(
+            15_000,
+            internal.passkeyBackup.reconcileDriftAction,
+            { userId: args.userId, attempt: attempt + 1 }
+          )
+        }
+        return second
       }
+      if (attempt < 40) {
+        await ctx.scheduler.runAfter(
+          FOLLOW_UP_TAB_NEXT_LEDGER_MS,
+          internal.passkeyBackup.reconcileDriftAction,
+          { userId: args.userId, attempt: attempt + 1 }
+        )
+      }
+    } else if (first.state === 'waiting_practice_grants' && attempt < 40) {
+      await ctx.scheduler.runAfter(
+        15_000,
+        internal.passkeyBackup.reconcileDriftAction,
+        { userId: args.userId, attempt: attempt + 1 }
+      )
     }
     return first
   },

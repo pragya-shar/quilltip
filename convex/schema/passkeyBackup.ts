@@ -333,19 +333,6 @@ export const passkeyBackupTables = {
     lastSnapshotLedger: v.optional(v.number()),
     lastSnapshotNextId: v.optional(v.number()),
     lastSnapshotCount: v.optional(v.number()),
-    /**
-     * Non-actionable wait recorded by reconcilers when Quilltip finishes on its
-     * own with no further passkey approval required (derived from stored rows,
-     * never a clock). Cleared by every write that reopens intake or leaves an
-     * actionable step.
-     */
-    waitKind: v.optional(
-      v.union(
-        v.literal('rule_expiry'),
-        v.literal('practice_grants'),
-        v.literal('tab_cut')
-      )
-    ),
     updatedAt: v.number(),
   })
     .index('by_parent', ['parentId'])
@@ -353,4 +340,22 @@ export const passkeyBackupTables = {
     .index('by_account', ['account'])
     .index('by_reserved_day', ['recoveryReservedDay'])
     .index('by_intake', ['intakeState']),
+
+  /**
+   * Dedicated wait-state row for closed accounts, kept in its own table rather
+   * than adding a field to `passkeyAccountGuards` (preserving clean rollback to
+   * release 63). Read only while `passkeyAccountGuards.intakeState !== 'open'`.
+   * Present only when Quilltip will finish on its own with no further passkey
+   * approval required; deleted on every write that reopens intake or leaves an
+   * actionable step.
+   */
+  passkeyAccountWaits: defineTable({
+    parentId: v.id('passkeyCredentials'),
+    waitKind: v.union(
+      v.literal('rule_expiry'),
+      v.literal('practice_grants'),
+      v.literal('tab_cut')
+    ),
+    updatedAt: v.number(),
+  }).index('by_parent', ['parentId']),
 }

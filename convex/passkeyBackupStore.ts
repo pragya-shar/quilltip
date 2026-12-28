@@ -109,9 +109,74 @@ import {
   recoveryTargetsCleared,
   signerKeyHexFor,
   type HealthyRule,
+  type RulesClassification,
   type RulesReading,
 } from './lib/passkey/rules'
 import { backupVerificationCode } from '../lib/passkey/backupVerificationCode'
+
+type AccountWaitKind = 'rule_expiry' | 'practice_grants' | 'tab_cut'
+
+/**
+ * Maintains the dedicated `passkeyAccountWaits` row in one place so every
+ * reconciler and claim transition either records a scheduled non-actionable
+ * wait or deletes the row cleanly.
+ */
+async function syncAccountWait(
+  ctx: MutationCtx,
+  parentId: Id<'passkeyCredentials'>,
+  waitKind: AccountWaitKind | null,
+  now: number
+): Promise<void> {
+  const existing = await ctx.db
+    .query('passkeyAccountWaits')
+    .withIndex('by_parent', (q) => q.eq('parentId', parentId))
+    .unique()
+  if (waitKind === null) {
+    if (existing) await ctx.db.delete(existing._id)
+    return
+  }
+  if (!existing) {
+    await ctx.db.insert('passkeyAccountWaits', {
+      parentId,
+      waitKind,
+      updatedAt: now,
+    })
+  } else if (existing.waitKind !== waitKind) {
+    await ctx.db.patch(existing._id, { waitKind, updatedAt: now })
+  }
+}
+
+/**
+ * True only when there is at least one active remaining rule to clear
+ * (fixed recovery targets plus unknown active rules) AND every single one of
+ * them already has a `validUntil` within the expiry-look horizon.
+ */
+function remainingEndingSoonLedger(
+  reading: Extract<RulesReading, { state: 'complete' }>,
+  classification: RulesClassification,
+  targetRuleIds: readonly number[]
+): number | undefined {
+  const activeIds = new Set(
+    reading.rules
+      .filter((r) => r.validUntil === null || r.validUntil >= reading.ledger)
+      .map((r) => r.id)
+  )
+  const remainingSet = new Set([
+    ...targetRuleIds.filter((id) => activeIds.has(id)),
+    ...classification.unknownActive.map((r) => r.id),
+  ])
+  const remainingRules = reading.rules.filter((r) => remainingSet.has(r.id))
+  const expiryHorizon = reading.ledger + BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS + 1
+  if (
+    remainingRules.length > 0 &&
+    remainingRules.every(
+      (r) => r.validUntil !== null && r.validUntil <= expiryHorizon
+    )
+  ) {
+    return Math.max(...remainingRules.map((r) => r.validUntil!))
+  }
+  return undefined
+}
 
 const ENROLLMENT_TTL_MS = 10 * 60_000
 const DAY_MS = 24 * 60 * 60_000
@@ -2854,7 +2919,6 @@ export const claimBackupRemovalSubmit = internalMutation({
         lastSnapshotLedger: planned.complete.ledger,
         lastSnapshotNextId: planned.complete.next,
         lastSnapshotCount: planned.complete.count,
-        waitKind: undefined,
         updatedAt: args.now,
       })
     } else {
@@ -2880,6 +2944,7 @@ export const claimBackupRemovalSubmit = internalMutation({
         updatedAt: args.now,
       })
     }
+    await syncAccountWait(ctx, parent._id, null, args.now)
 
     // 6. Schedule self-reconciliation in the same atomic write. When queued
     //    behind an open superseded op, aim the look right at the old
@@ -3553,9 +3618,9 @@ export const reconcileBackupRemoval = internalMutation({
           lastSnapshotLedger: reading.ledger,
           lastSnapshotNextId: reading.next,
           lastSnapshotCount: reading.count,
-          waitKind: undefined,
           updatedAt: args.now,
         })
+        await syncAccountWait(ctx, parent._id, null, args.now)
         return drift
           ? { state: 'not_landed_drift' as const }
           : { state: 'not_landed_reopened' as const }
@@ -3686,12 +3751,7 @@ export const reconcileBackupRemoval = internalMutation({
           }
         }
       }
-      if (guard.waitKind !== nextWaitKind) {
-        await ctx.db.patch(guard._id, {
-          waitKind: nextWaitKind,
-          updatedAt: args.now,
-        })
-      }
+      await syncAccountWait(ctx, parent._id, nextWaitKind ?? null, args.now)
       return { state: 'not_landed_kept_closed' as const }
     }
 
@@ -3800,26 +3860,6 @@ export const reconcileBackupRemoval = internalMutation({
       })
     }
 
-    // For `backup_expire`, the target key still works up to and including
-    // `validUntil`. Wait strictly past `validUntil` before taking the cut.
-    if (
-      op.kind === 'backup_expire' &&
-      targetRule &&
-      targetRule.validUntil !== null &&
-      reading.ledger <= targetRule.validUntil
-    ) {
-      if (guard.waitKind !== 'rule_expiry') {
-        await ctx.db.patch(guard._id, {
-          waitKind: 'rule_expiry',
-          updatedAt: args.now,
-        })
-      }
-      return {
-        state: 'waiting_rule_expiry' as const,
-        untilLedger: targetRule.validUntil,
-      }
-    }
-
     // Re-classify all rules on the account against its own code hash.
     const known = await knownActiveSigners(ctx, parent)
     const classification = classifyRules(reading, {
@@ -3827,11 +3867,39 @@ export const reconcileBackupRemoval = internalMutation({
       verifierContractId: args.verifierContractId,
       knownSigners: known,
     })
-    await syncHealthyRuleIds(ctx, parent._id, classification.healthy, args.now)
 
     const targetRuleIds =
       guard.recoveryTargetRuleIds ??
       (op.targetRuleId !== undefined ? [op.targetRuleId] : [])
+
+    // For `backup_expire`, the target key still works up to and including
+    // `validUntil`. Wait strictly past `validUntil` before taking the cut.
+    // Record `'rule_expiry'` wait ONLY when every remaining active rule also
+    // ends within the horizon (never while another unstarted rule awaits user
+    // approval).
+    if (
+      op.kind === 'backup_expire' &&
+      targetRule &&
+      targetRule.validUntil !== null &&
+      reading.ledger <= targetRule.validUntil
+    ) {
+      const allEndSoon =
+        remainingEndingSoonLedger(reading, classification, targetRuleIds) !==
+        undefined
+      await syncAccountWait(
+        ctx,
+        parent._id,
+        allEndSoon ? 'rule_expiry' : null,
+        args.now
+      )
+      return {
+        state: 'waiting_rule_expiry' as const,
+        untilLedger: targetRule.validUntil,
+      }
+    }
+
+    await syncHealthyRuleIds(ctx, parent._id, classification.healthy, args.now)
+
     const cleared = recoveryTargetsCleared(reading, classification, {
       targetRuleIds,
       approverCredentialId: op.approverCredentialId,
@@ -3872,33 +3940,27 @@ export const reconcileBackupRemoval = internalMutation({
             reading.ledger > op.targetValidUntil &&
             (guard.lastSnapshotLedger ?? 0) <= op.targetValidUntil))
       if (shouldScheduleExpiryLook) {
-        await ctx.db.patch(guard._id, {
-          ...(!transitionedToLanded
-            ? {
-                lastSnapshotLedger: reading.ledger,
-                lastSnapshotNextId: reading.next,
-                lastSnapshotCount: reading.count,
-              }
-            : {}),
-          waitKind: 'rule_expiry',
-          updatedAt: args.now,
-        })
+        if (!transitionedToLanded) {
+          await ctx.db.patch(guard._id, {
+            lastSnapshotLedger: reading.ledger,
+            lastSnapshotNextId: reading.next,
+            lastSnapshotCount: reading.count,
+            updatedAt: args.now,
+          })
+        }
         const waitLedgers = Math.max(1, nextExpiryLedger - reading.ledger + 1)
         await ctx.scheduler.runAfter(
           waitLedgers * 5_000,
           internal.passkeyBackup.followUpBackupOp,
           { opId: op._id }
         )
-      } else {
-        const nextMoreWait =
-          nextExpiryLedger !== undefined ? ('rule_expiry' as const) : undefined
-        if (guard.waitKind !== nextMoreWait) {
-          await ctx.db.patch(guard._id, {
-            waitKind: nextMoreWait,
-            updatedAt: args.now,
-          })
-        }
       }
+      await syncAccountWait(
+        ctx,
+        parent._id,
+        nextExpiryLedger !== undefined ? 'rule_expiry' : null,
+        args.now
+      )
       return {
         state: 'more_rules_remain' as const,
         remainingActiveCount: remainingSet.size,
@@ -3921,12 +3983,7 @@ export const reconcileBackupRemoval = internalMutation({
         args.tabNextKeyId?.readAtLedger ?? reading.ledger
       )
     ) {
-      if (guard.waitKind !== 'practice_grants') {
-        await ctx.db.patch(guard._id, {
-          waitKind: 'practice_grants',
-          updatedAt: args.now,
-        })
-      }
+      await syncAccountWait(ctx, parent._id, 'practice_grants', args.now)
       return { state: 'waiting_practice_grants' as const }
     }
 
@@ -3937,12 +3994,7 @@ export const reconcileBackupRemoval = internalMutation({
       !Number.isInteger(args.tabNextKeyId.nextKeyId) ||
       args.tabNextKeyId.nextKeyId < 0
     ) {
-      if (guard.waitKind !== 'tab_cut') {
-        await ctx.db.patch(guard._id, {
-          waitKind: 'tab_cut',
-          updatedAt: args.now,
-        })
-      }
+      await syncAccountWait(ctx, parent._id, 'tab_cut', args.now)
       return {
         state: 'awaiting_tab_cut_read' as const,
         afterLedger: reading.ledger,
@@ -4013,9 +4065,9 @@ export const reconcileBackupRemoval = internalMutation({
       lastSnapshotLedger: reading.ledger,
       lastSnapshotNextId: reading.next,
       lastSnapshotCount: reading.count,
-      waitKind: undefined,
       updatedAt: args.now,
     })
+    await syncAccountWait(ctx, parent._id, null, args.now)
     // Count distinct 65-byte public keys (not rules) to decide whether a
     // living backup still exists (e.g. a stray-rule removal keeps both keys,
     // while a single survivor in two rules has only one key left).
@@ -4187,12 +4239,7 @@ export const reconcileDrift = internalMutation({
             args.tabNextKeyId?.readAtLedger ?? reading.ledger
           )
         ) {
-          if (existingGuard.waitKind !== 'practice_grants') {
-            await ctx.db.patch(existingGuard._id, {
-              waitKind: 'practice_grants',
-              updatedAt: args.now,
-            })
-          }
+          await syncAccountWait(ctx, parent._id, 'practice_grants', args.now)
           return { state: 'waiting_practice_grants' as const }
         }
         if (
@@ -4201,12 +4248,7 @@ export const reconcileDrift = internalMutation({
           !Number.isInteger(args.tabNextKeyId.nextKeyId) ||
           args.tabNextKeyId.nextKeyId < 0
         ) {
-          if (existingGuard.waitKind !== 'tab_cut') {
-            await ctx.db.patch(existingGuard._id, {
-              waitKind: 'tab_cut',
-              updatedAt: args.now,
-            })
-          }
+          await syncAccountWait(ctx, parent._id, 'tab_cut', args.now)
           return {
             state: 'awaiting_tab_cut_read' as const,
             afterLedger: reading.ledger,
@@ -4292,9 +4334,9 @@ export const reconcileDrift = internalMutation({
           lastSnapshotLedger: reading.ledger,
           lastSnapshotNextId: reading.next,
           lastSnapshotCount: reading.count,
-          waitKind: undefined,
           updatedAt: args.now,
         })
+        await syncAccountWait(ctx, parent._id, null, args.now)
         if (distinctPubs.size <= 1) {
           const rentRow = await ctx.db
             .query('passkeyBackupRent')
@@ -4393,6 +4435,14 @@ export const reconcileDrift = internalMutation({
       )
     }
 
+    const preserveRecoveryExpiryWait =
+      existingGuard?.intakeState === 'closed_recovery' &&
+      missingSigners.length === 0 &&
+      remainingEndingSoonLedger(
+        reading,
+        classification,
+        existingGuard.recoveryTargetRuleIds ?? []
+      ) !== undefined
     if (existingGuard) {
       await ctx.db.patch(existingGuard._id, {
         intakeState:
@@ -4403,7 +4453,6 @@ export const reconcileDrift = internalMutation({
         lastSnapshotLedger: reading.ledger,
         lastSnapshotNextId: reading.next,
         lastSnapshotCount: reading.count,
-        waitKind: undefined,
         updatedAt: args.now,
       })
     } else {
@@ -4420,6 +4469,12 @@ export const reconcileDrift = internalMutation({
         updatedAt: args.now,
       })
     }
+    await syncAccountWait(
+      ctx,
+      parent._id,
+      preserveRecoveryExpiryWait ? 'rule_expiry' : null,
+      args.now
+    )
 
     return {
       state: 'drift_detected' as const,

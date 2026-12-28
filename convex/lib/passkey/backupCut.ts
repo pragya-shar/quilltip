@@ -17,11 +17,8 @@ import type {
   BackupClosedState,
   PasskeyBackupSummary,
 } from '../../../lib/passkey/backupAnswers'
-import {
-  accountGeneration,
-  activeSignerByCredential,
-  originalCredential,
-} from './accountOf'
+import { accountGeneration, activeSignerByCredential } from './accountOf'
+import { isStellarAddressVerified } from '../walletVerification'
 
 export async function accountGuardByUser(
   ctx: QueryCtx,
@@ -305,7 +302,11 @@ export async function backupClosedStatus(
 ): Promise<BackupClosedState | null> {
   if (!guard || guard.intakeState === 'open') return null
   const cause = guard.intakeState === 'closed_drift' ? 'outside' : 'removal'
-  if (guard.waitKind !== undefined) {
+  const waitRow = await ctx.db
+    .query('passkeyAccountWaits')
+    .withIndex('by_parent', (q) => q.eq('parentId', guard.parentId))
+    .unique()
+  if (waitRow !== null) {
     return { mode: 'wait', cause }
   }
   const openOps = await ctx.db
@@ -334,24 +335,47 @@ export async function backupClosedStatus(
 }
 
 /**
- * Compact `/you` summary piggybacked on `users.getCurrentUser`.
+ * Resolves both `passkeyAccount` and compact `passkeyBackup` summary for
+ * `users.getCurrentUser` with a single `passkeyCredentials` (`by_user`) read
+ * and exact `hasPasskeyAccount` semantics.
  *
- * Returned ONLY when `PASSKEY_BACKUP` is enabled OR the passkey account has
- * more than one active passkey (including an unproven backup) OR intake is
- * closed (`closed_recovery` / `closed_drift`). Returns `undefined` for every
- * normal single-passkey open account while the switch is off so switch-off
- * responses stay byte-for-byte unchanged.
+ * `passkeyBackup` is returned ONLY when `PASSKEY_BACKUP` is enabled OR the
+ * passkey account has more than one active passkey (including an unproven
+ * backup) OR intake is closed (`closed_recovery` / `closed_drift`). Returns
+ * `undefined` for every normal single-passkey open account while the switch is
+ * off so switch-off responses stay byte-for-byte unchanged.
  */
-export async function passkeyBackupSummaryForUser(
+export async function passkeyUserSummary(
   ctx: QueryCtx,
-  userId: Id<'users'>
-): Promise<PasskeyBackupSummary | undefined> {
-  const parent = await originalCredential(ctx, userId)
-  if (!parent || parent.account?.stage !== 'deployed') return undefined
+  user: Doc<'users'>
+): Promise<{
+  passkeyAccount: boolean
+  passkeyBackup?: PasskeyBackupSummary
+}> {
+  const rows = await ctx.db
+    .query('passkeyCredentials')
+    .withIndex('by_user', (q) => q.eq('userId', user._id))
+    .take(2)
+  const passkeyAccount =
+    rows.length > 1 ||
+    rows.some((row) => {
+      const a = row.account
+      if (!a) return false
+      if (a.stage === 'pending' || a.stage === 'deploying') return true
+      return (
+        a.stage === 'deployed' &&
+        user.stellarAddress === a.contractId &&
+        isStellarAddressVerified(user, a.network)
+      )
+    })
+  const parent = rows.length === 1 ? rows[0]! : null
+  if (!passkeyAccount || !parent || parent.account?.stage !== 'deployed') {
+    return { passkeyAccount }
+  }
 
   const addEnabled = backupAddEnabled()
   const [guard, rules] = await Promise.all([
-    accountGuardByUser(ctx, userId),
+    accountGuardByUser(ctx, user._id),
     ctx.db
       .query('passkeySignerRules')
       .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
@@ -372,20 +396,23 @@ export async function passkeyBackupSummaryForUser(
   }
 
   if (!addEnabled && !closed && !hasUnproven && distinctPubs.size < 2) {
-    return undefined
+    return { passkeyAccount }
   }
   if (closed) {
     return {
-      addEnabled,
-      state: closed.cause === 'outside' ? 'closed_outside' : 'closed_removal',
-      closedMode: closed.mode,
+      passkeyAccount,
+      passkeyBackup: {
+        addEnabled,
+        state: closed.cause === 'outside' ? 'closed_outside' : 'closed_removal',
+        closedMode: closed.mode,
+      },
     }
   }
   if (hasUnproven) {
-    return { addEnabled, state: 'unproven' }
+    return { passkeyAccount, passkeyBackup: { addEnabled, state: 'unproven' } }
   }
   if (distinctPubs.size >= 2) {
-    return { addEnabled, state: 'two' }
+    return { passkeyAccount, passkeyBackup: { addEnabled, state: 'two' } }
   }
-  return { addEnabled, state: 'one' }
+  return { passkeyAccount, passkeyBackup: { addEnabled, state: 'one' } }
 }

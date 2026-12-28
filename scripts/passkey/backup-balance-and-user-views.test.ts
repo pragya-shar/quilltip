@@ -1,13 +1,21 @@
 /// <reference types="vite/client" />
 /**
  * Verifies the Step 1 view fields piggybacked on `balance.session` and
- * `users.getCurrentUser`:
+ * `users.getCurrentUser`, plus every `passkeyAccountWaits` write through the
+ * real `claimBackupRemovalSubmit`, `reconcileBackupRemoval`, and
+ * `reconcileDrift` mutations:
  * - No guard or `open` guard preserves today's exact answer (no `backupClosed`
  *   field; no `passkeyBackup` field on 1-key open accounts when switch is off).
  * - Each closed state (`closed_recovery` / `closed_drift`, `'act'` / `'wait'`)
  *   in both `status: 'none'` and `status: 'open'` answers of `balance.session`.
  * - `'wait'` transitions to `'act'` strictly by a stored row write (never a
- *   clock).
+ *   clock), including `prepared` ops, superseded-recovery ops, and rules kept
+ *   for tomorrow (`recoveryDeferredRuleIds`).
+ * - Real reconciler transitions: multi-step `backup_expire` + intervening
+ *   `reconcileDrift`, first-of-two `backup_expire` leaving second actionable,
+ *   last step `not_landed_kept_closed`, `waiting_practice_grants`,
+ *   `awaiting_tab_cut_read`, and clean wait deletion on every reopen/claim so
+ *   a subsequent closure never starts with a stale `'wait'`.
  * - Practice first-gift and refill offers disappear while closed and return
  *   once intake reopens, while `started`, `grantsOn`, `grantWaiting`, and
  *   `giftCents` remain intact.
@@ -19,8 +27,15 @@ import { convexTest } from 'convex-test'
 import { StrKey } from '@stellar/stellar-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
+import { backupClosedStatus } from '../../convex/lib/passkey/backupCut'
+import { buildSignedAuthEntryForTest } from '../../convex/lib/passkey/backupSponsor'
+import {
+  signerKeyHexFor,
+  type ResolvedRule,
+  type RulesReading,
+} from '../../convex/lib/passkey/rules'
 import {
   EPOCH,
   LEDGER,
@@ -35,11 +50,81 @@ import { bindFixtureSession } from '../chain/fixtures/passkeySession'
 type T = ReturnType<typeof convexTest>
 const PASSPHRASE = 'Test SDF Network ; September 2015'
 const TREASURY_PUB = 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7'
+const VERIFIER = 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'
+const POLICY = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
+const WASM_HASH = 'c514d35e'.padEnd(64, 'a')
 const DAY = 86_400_000
 const XLM = BigInt(10_000_000)
 const NOW = T0
-const PUB_1 = '04' + '11'.repeat(64)
-const PUB_2 = '04' + '22'.repeat(64)
+const PUB_1 =
+  '046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'
+const PUB_2 =
+  '047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1'
+const CRED_1 = 'Y3JlZC0xLWRlc2lnbjEtMTIzNDU2Nzg5MA'
+const CRED_2 = 'Y3JlZC0yLWRlc2lnbjEtMTIzNDU2Nzg5MA'
+const KEY_1 = signerKeyHexFor(PUB_1, CRED_1)!
+const KEY_2 = signerKeyHexFor(PUB_2, CRED_2)!
+const EST_ADD = {
+  estimatedAddFeeStroops: '462942',
+  estimatedRentFeeStroops: '2031364',
+  estimatedRemovalFeeStroops: '358476',
+}
+const EST_PREP_ADD = {
+  estimatedFeeStroops: '462942',
+  estimatedRentFeeStroops: '2031364',
+  estimatedRemovalFeeStroops: '358476',
+}
+const EST_REM = { estimatedFeeStroops: '358476' }
+
+function healthyRule(
+  id: number,
+  keyHex: string,
+  name = `Key ${id}`
+): ResolvedRule {
+  return {
+    id,
+    type: 'Default',
+    of: [],
+    name,
+    validUntil: null,
+    signerIds: [id + 1],
+    policyIds: [],
+    signers: [{ kind: 'External', verifier: VERIFIER, keyHex }],
+    policies: [],
+  }
+}
+
+function policyRule(
+  id: number,
+  validUntil: number | null = null
+): ResolvedRule {
+  return {
+    id,
+    type: 'Default',
+    of: [],
+    name: `x${id}`,
+    validUntil,
+    signerIds: [id + 1],
+    policyIds: [1],
+    signers: [{ kind: 'External', verifier: VERIFIER, keyHex: KEY_1 }],
+    policies: [POLICY],
+  }
+}
+
+function completeReading(
+  ledger: number,
+  next: number,
+  rules: ResolvedRule[]
+): RulesReading {
+  return {
+    state: 'complete',
+    ledger,
+    next,
+    count: rules.length,
+    wasm: WASM_HASH,
+    rules,
+  }
+}
 
 function makeCredential(
   userId: Id<'users'>,
@@ -61,10 +146,11 @@ function makeCredential(
     account: {
       contractId: account,
       salt: '00'.repeat(32),
-      deployer: 'G',
+      deployer: TREASURY_PUB,
       network: PASSPHRASE,
       stage: 'deployed' as const,
       attempts: 1,
+      birthWasmHash: WASM_HASH,
       updatedAt: at,
     },
     createdAt: at,
@@ -107,7 +193,7 @@ async function seedReadinessAndPrice(t: T, at = NOW) {
 
 async function seedOpenReaderWithLowPractice(t: T) {
   const s = await seed(t)
-  const credId = 'cred-open-1'
+  const credId = CRED_1
   let parentId!: Id<'passkeyCredentials'>
   let sessionId!: Id<'authSessions'>
   await t.run(async (ctx) => {
@@ -127,8 +213,6 @@ async function seedOpenReaderWithLowPractice(t: T) {
     const sess = (await ctx.db.get(sessionId))!
     await ctx.db.patch(parentId, { lastUsedAt: sess._creationTime })
     await bindFixtureSession(ctx, sessionId)
-    // Mark reader's tab account as holding $1 of practice money (< $5 gift)
-    // with one granted key so `refillOffer` is eligible.
     const tab = (await ctx.db.query('tabAccounts').collect()).find(
       (a) => a.userId === s.readerId
     )!
@@ -178,7 +262,7 @@ async function seedOpenReaderWithLowPractice(t: T) {
 
 async function seedNoneReaderPasskey(t: T) {
   const account = StrKey.encodeContract(Buffer.alloc(32, 42))
-  const credId = 'cred-none-1'
+  const credId = CRED_1
   let userId!: Id<'users'>
   let parentId!: Id<'passkeyCredentials'>
   let sessionId!: Id<'authSessions'>
@@ -227,6 +311,131 @@ async function seedNoneReaderPasskey(t: T) {
   }
 }
 
+async function setWaitRow(
+  t: T,
+  parentId: Id<'passkeyCredentials'>,
+  waitKind: 'rule_expiry' | 'practice_grants' | 'tab_cut' | null
+) {
+  await t.run(async (ctx) => {
+    const existing = (await ctx.db.query('passkeyAccountWaits').collect()).find(
+      (w) => w.parentId === parentId
+    )
+    if (waitKind === null) {
+      if (existing) await ctx.db.delete(existing._id)
+      return
+    }
+    if (existing) await ctx.db.patch(existing._id, { waitKind, updatedAt: NOW })
+    else
+      await ctx.db.insert('passkeyAccountWaits', {
+        parentId,
+        waitKind,
+        updatedAt: NOW,
+      })
+  })
+}
+
+async function setupTwoKeyReconcilerWorld() {
+  const t = convexTest(schema, modules)
+  const n = await seedNoneReaderPasskey(t)
+  const enr = await t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+    userId: n.userId,
+    sessionId: n.sessionId,
+    challenge: 'ch-enr-1',
+    origin: 'https://quilltip.org',
+    rpId: 'quilltip.org',
+    ...EST_ADD,
+    now: NOW,
+    allowClosedSwitch: true,
+  })
+  const proof = await t.mutation(
+    internal.passkeyBackupStore.submitCandidateAndIssueProof,
+    {
+      enrollmentId: enr.enrollmentId,
+      candidate: {
+        credentialId: CRED_2,
+        publicKey: 'cose-k2',
+        publicKeyRaw: PUB_2,
+        userHandle: 'uh-k2',
+        label: 'backup',
+        counter: 0,
+        backupEligible: false,
+        backedUp: false,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+      },
+      proofChallenge: 'proof-ch-2',
+      now: NOW + 1_000,
+    }
+  )
+  await t.mutation(internal.passkeyBackupStore.completeCandidateProof, {
+    enrollmentId: enr.enrollmentId,
+    proofChallenge: proof.proofChallenge,
+    credentialId: CRED_2,
+    now: NOW + 2_000,
+  })
+  const prep = await t.mutation(internal.passkeyBackupStore.prepareBackupAdd, {
+    userId: n.userId,
+    sessionId: n.sessionId,
+    enrollmentId: enr.enrollmentId,
+    verifierContractId: VERIFIER,
+    expectedWasmHash: WASM_HASH,
+    nonce: '1001',
+    reading: completeReading(1_000, 1, [healthyRule(0, KEY_1)]),
+    ...EST_PREP_ADD,
+    now: NOW + 3_000,
+    allowClosedSwitch: true,
+  })
+  const signed = buildSignedAuthEntryForTest({
+    preparedEntryB64: prep.preparedEntryB64,
+    ruleId: 0,
+    verifierContractId: VERIFIER,
+    signerKeyHex: KEY_1,
+  })
+  await t.mutation(internal.passkeyBackupStore.claimBackupAddSubmit, {
+    opId: prep.opId,
+    userId: n.userId,
+    sessionId: n.sessionId,
+    signedEntryB64: signed,
+    txHash: 'aa'.repeat(32),
+    verifierContractId: VERIFIER,
+    expectedWasmHash: WASM_HASH,
+    reading: completeReading(1_001, 1, [healthyRule(0, KEY_1)]),
+    now: NOW + 4_000,
+    sponsorBalanceStroops: '900000000',
+  })
+  const added = await t.mutation(
+    internal.passkeyBackupStore.reconcileBackupAdd,
+    {
+      opId: prep.opId,
+      verifierContractId: VERIFIER,
+      expectedWasmHash: WASM_HASH,
+      reading: completeReading(1_002, 2, [
+        healthyRule(0, KEY_1),
+        healthyRule(1, KEY_2),
+      ]),
+      actualFeeStroops: '100000',
+      now: NOW + 5_000,
+    }
+  )
+  expect(added).toEqual({ state: 'landed', ruleId: 1 })
+  const k2Session = await t.run(async (ctx) => {
+    const s = await ctx.db.insert('authSessions', {
+      userId: n.userId,
+      expirationTime: NOW + DAY,
+    })
+    await ctx.db.insert('passkeySessionBindings', {
+      sessionId: s,
+      userId: n.userId,
+      parentId: n.parentId,
+      credentialId: CRED_2,
+      generation: 0,
+      verifiedAt: NOW + 6_000,
+      expiresAt: NOW + DAY,
+    })
+    return s
+  })
+  return { t, ...n, k2Session }
+}
+
 describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', () => {
   withTabEnv()
 
@@ -237,6 +446,7 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
     vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
     vi.stubEnv('PRACTICE_TREASURY_PUBLIC_KEY', TREASURY_PUB)
     vi.stubEnv('SPONSOR_ENABLED', 'true')
+    vi.stubEnv('SPONSOR_SEND_STOP', '')
     vi.stubEnv('PASSKEY_REGISTRATION', 'open')
     vi.stubEnv('SETTLEMENT_ENABLED', 'true')
     vi.stubEnv('TAB_PRE_GRANT_WASM', '')
@@ -290,7 +500,7 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
     expect('backupClosed' in openWithOpenGuard).toBe(false)
   })
 
-  it('reports act and wait for each closed state in both status:none and status:open answers, and transitions wait->act by row write alone', async () => {
+  it('reports act/wait in both none and open answers, enforces prepared/other-recovery/deferred rules, and never depends on the clock', async () => {
     for (const which of ['none', 'open'] as const) {
       const t = convexTest(schema, modules)
       const ctxInfo =
@@ -308,7 +518,6 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
               }
             })()
 
-      // 1. closed_drift with no waitKind -> { mode: 'act', cause: 'outside' }
       const guardId = await t.run((ctx) =>
         ctx.db.insert('passkeyAccountGuards', {
           parentId: ctxInfo.parentId,
@@ -324,27 +533,27 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
       expect(res.status).toBe(which)
       expect(res.backupClosed).toEqual({ mode: 'act', cause: 'outside' })
 
-      // 2. closed_drift with waitKind:'tab_cut' -> { mode: 'wait', cause: 'outside' }
-      await t.run((ctx) => ctx.db.patch(guardId, { waitKind: 'tab_cut' }))
+      await setWaitRow(t, ctxInfo.parentId, 'tab_cut')
       res = (await ctxInfo.reader.query(api.balance.session, {}))!
       expect(res.backupClosed).toEqual({ mode: 'wait', cause: 'outside' })
 
-      // 3. closed_recovery with a single-step submitted op -> { mode: 'wait', cause: 'removal' }
+      await setWaitRow(t, ctxInfo.parentId, null)
       await t.run((ctx) =>
         ctx.db.patch(guardId, {
           intakeState: 'closed_recovery',
-          closedByRecoveryId: 'rec-1',
+          closedByRecoveryId: 'rec-active',
           recoveryTargetRuleIds: [0],
           landedRemovalsInRecovery: 0,
-          waitKind: undefined,
         })
       )
+
+      // Rule 1: a `prepared` (unsent) op NEVER causes 'wait'.
       const opId = await t.run((ctx) =>
         ctx.db.insert('passkeyBackupOps', {
           parentId: ctxInfo.parentId,
           userId: ctxInfo.userId,
           account: ctxInfo.account,
-          recoveryId: 'rec-1',
+          recoveryId: 'rec-active',
           kind: 'backup_remove',
           pool: 'recovery',
           day: '2026-12-28',
@@ -362,65 +571,618 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
           preparedCount: 2,
           maxFeeStroops: '10000000',
           feeState: 'reserved',
-          status: 'submitted',
+          status: 'prepared',
           createdAt: NOW,
           updatedAt: NOW,
         })
       )
       res = (await ctxInfo.reader.query(api.balance.session, {}))!
+      expect(res.backupClosed).toEqual({ mode: 'act', cause: 'removal' })
+
+      // Rule 2: a `submitted` op from a DIFFERENT (superseded) recovery NEVER causes 'wait'.
+      await t.run((ctx) =>
+        ctx.db.patch(opId, { status: 'submitted', recoveryId: 'rec-old' })
+      )
+      res = (await ctxInfo.reader.query(api.balance.session, {}))!
+      expect(res.backupClosed).toEqual({ mode: 'act', cause: 'removal' })
+
+      // Matching recovery + final step submitted -> 'wait'.
+      await t.run((ctx) => ctx.db.patch(opId, { recoveryId: 'rec-active' }))
+      res = (await ctxInfo.reader.query(api.balance.session, {}))!
       expect(res.backupClosed).toEqual({ mode: 'wait', cause: 'removal' })
 
-      // Advancing time alone NEVER flips 'wait' to 'act' (zero clock dependency).
+      // Advancing clock alone NEVER flips 'wait' to 'act'.
       vi.setSystemTime(NOW + 12 * 60 * 60_000)
       res = (await ctxInfo.reader.query(api.balance.session, {}))!
       expect(res.backupClosed).toEqual({ mode: 'wait', cause: 'removal' })
 
-      // A row write closing the op without reopening flips 'wait' -> 'act'.
+      // Rule 3: a rule kept for tomorrow (`recoveryDeferredRuleIds`) means 'act'.
+      await t.run((ctx) =>
+        ctx.db.patch(guardId, { recoveryDeferredRuleIds: [4] })
+      )
+      res = (await ctxInfo.reader.query(api.balance.session, {}))!
+      expect(res.backupClosed).toEqual({ mode: 'act', cause: 'removal' })
+
+      // Clearing deferred rule returns to 'wait'; closing op flips 'wait' -> 'act'.
+      await t.run((ctx) =>
+        ctx.db.patch(guardId, { recoveryDeferredRuleIds: undefined })
+      )
+      res = (await ctxInfo.reader.query(api.balance.session, {}))!
+      expect(res.backupClosed).toEqual({ mode: 'wait', cause: 'removal' })
+
       await t.run((ctx) =>
         ctx.db.patch(opId, { status: 'not_landed', open: undefined })
       )
       res = (await ctxInfo.reader.query(api.balance.session, {}))!
       expect(res.backupClosed).toEqual({ mode: 'act', cause: 'removal' })
 
-      // Multi-step op (step 1 of 2 submitted) is 'act' because a 2nd approval is needed.
-      await t.run((ctx) =>
-        ctx.db.patch(guardId, { recoveryTargetRuleIds: [0, 3] })
-      )
-      await t.run((ctx) =>
-        ctx.db.patch(opId, { status: 'submitted', open: true })
-      )
-      res = (await ctxInfo.reader.query(api.balance.session, {}))!
-      expect(res.backupClosed).toEqual({ mode: 'act', cause: 'removal' })
-
-      // Reconciler waitKind ('rule_expiry') shows 'wait', and clearing flips to 'act'.
-      await t.run((ctx) =>
-        ctx.db.patch(opId, { status: 'landed', open: undefined })
-      )
-      await t.run((ctx) => ctx.db.patch(guardId, { waitKind: 'rule_expiry' }))
-      res = (await ctxInfo.reader.query(api.balance.session, {}))!
-      expect(res.backupClosed).toEqual({ mode: 'wait', cause: 'removal' })
-
-      await t.run((ctx) => ctx.db.patch(guardId, { waitKind: undefined }))
-      res = (await ctxInfo.reader.query(api.balance.session, {}))!
-      expect(res.backupClosed).toEqual({ mode: 'act', cause: 'removal' })
-
-      // Reopening removes backupClosed cleanly.
-      await t.run((ctx) =>
-        ctx.db.patch(guardId, {
-          intakeState: 'open',
-          waitKind: undefined,
-          closedByRecoveryId: undefined,
-          recoveryTargetRuleIds: undefined,
-        })
-      )
-      res = (await ctxInfo.reader.query(api.balance.session, {}))!
-      expect('backupClosed' in res).toBe(false)
       vi.setSystemTime(NOW)
     }
   })
 
+  it('real reconcilers maintain passkeyAccountWaits accurately across multi-step expire, daily drift look, practice grants, not-landed, and clean reopen', async () => {
+    let nonceSeq = 6000
+    const modeOf = (t: T, userId: Id<'users'>) =>
+      t.run(async (ctx) => {
+        const g = (await ctx.db.query('passkeyAccountGuards').collect()).find(
+          (x) => x.userId === userId
+        )
+        const m = await backupClosedStatus(ctx, g ?? null)
+        return m ? `${m.mode}/${m.cause}` : 'open'
+      })
+    const waitKindOf = (t: T, parentId: Id<'passkeyCredentials'>) =>
+      t.run(async (ctx) => {
+        const rows = (
+          await ctx.db.query('passkeyAccountWaits').collect()
+        ).filter((w) => w.parentId === parentId)
+        return rows.length === 1 ? rows[0]!.waitKind : null
+      })
+    const waitRowCount = (t: T, parentId: Id<'passkeyCredentials'>) =>
+      t.run(
+        async (ctx) =>
+          (await ctx.db.query('passkeyAccountWaits').collect()).filter(
+            (w) => w.parentId === parentId
+          ).length
+      )
+    const sendStep = async (
+      t: T,
+      w: { userId: Id<'users'>; k2Session: Id<'authSessions'> },
+      kind: 'backup_remove' | 'backup_expire',
+      target: number,
+      ledger: number,
+      next: number,
+      rules: ResolvedRule[],
+      at: number,
+      recoveryId = 'rec-real'
+    ) => {
+      const prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId: w.userId,
+          sessionId: w.k2Session,
+          recoveryId,
+          kind,
+          targetRuleId: target,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          nonce: String(++nonceSeq),
+          reading: completeReading(ledger, next, rules),
+          ...EST_REM,
+          now: at,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId: w.userId,
+        sessionId: w.k2Session,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: String(nonceSeq).padStart(64, '0'),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(ledger, next, rules),
+        now: at + 1_000,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+      })
+      return prep
+    }
+
+    // Way 1: 2-step removal (remove 0, expire 2) + intervening daily reconcileDrift
+    // preserves 'wait/removal', then waiting_practice_grants -> 'wait/removal',
+    // awaiting_tab_cut_read -> 'wait/removal', completed_and_reopened -> 'open'
+    // with 0 leftover wait rows!
+    {
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      expect(await modeOf(t, userId)).toBe('open')
+
+      const a = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        0,
+        2_000,
+        3,
+        [healthyRule(0, KEY_1), healthyRule(1, KEY_2), policyRule(2)],
+        NOW + 10_000
+      )
+      // Step 1 of 2 sent -> 'act' (2nd step still needs user approval).
+      expect(await modeOf(t, userId)).toBe('act/removal')
+
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: a.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(2_002, 3, [
+          healthyRule(1, KEY_2),
+          policyRule(2),
+        ]),
+        now: NOW + 12_000,
+      })
+      expect(await modeOf(t, userId)).toBe('act/removal')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+
+      const e = await sendStep(
+        t,
+        w,
+        'backup_expire',
+        2,
+        2_005,
+        3,
+        [healthyRule(1, KEY_2), policyRule(2)],
+        NOW + 13_000
+      )
+      // Final step 2 of 2 sent -> 'wait'.
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+
+      const end = e.targetValidUntil!
+      const landedExp = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: e.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_010, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+          ]),
+          now: NOW + 40_000,
+        }
+      )
+      expect(landedExp.state).toBe('waiting_rule_expiry')
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+      expect(await waitRowCount(t, parentId)).toBe(1)
+
+      // An intervening daily reconcileDrift MUST NOT clobber 'wait/removal' to 'act'!
+      const driftDuringWait = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_012, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+          ]),
+          now: NOW + 50_000,
+        }
+      )
+      expect(driftDuringWait.state).toBe('drift_detected')
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+
+      // Insert a pending practice grant -> waiting_practice_grants keeps 'wait/removal'.
+      const grantId = await t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId,
+          reader: w.account,
+          kind: 'gift',
+          amount: String(XLM),
+          cents: 500,
+          day: '2026-12-28',
+          status: 'pending',
+          createdAt: NOW + 60_000,
+          updatedAt: NOW + 60_000,
+        })
+      )
+      const waitGrant = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: e.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(end + 1, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+          ]),
+          now: NOW + 190_000,
+        }
+      )
+      expect(waitGrant.state).toBe('waiting_practice_grants')
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+      expect(await waitKindOf(t, parentId)).toBe('practice_grants')
+
+      await t.run((ctx) => ctx.db.patch(grantId, { status: 'failed' }))
+      const waitCut = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: e.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(end + 1, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+          ]),
+          now: NOW + 200_000,
+        }
+      )
+      expect(waitCut.state).toBe('awaiting_tab_cut_read')
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+      expect(await waitKindOf(t, parentId)).toBe('tab_cut')
+
+      const done = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: e.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(end + 1, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+          ]),
+          tabNextKeyId: { nextKeyId: 4, readAtLedger: end + 2 },
+          now: NOW + 210_000,
+        }
+      )
+      expect(done.state).toBe('completed_and_reopened')
+      expect(await modeOf(t, userId)).toBe('open')
+      // Crucial: wait row deleted on reopen so a future closure never starts with a stale 'wait'!
+      expect(await waitRowCount(t, parentId)).toBe(0)
+    }
+
+    // Way 2: First of 2 rules ends via backup_expire while rule 3 is NOT started.
+    // Even though reconcileBackupRemoval returns waiting_rule_expiry, mode MUST
+    // be 'act/removal' because the reader can approve rule 3 immediately!
+    {
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_expire',
+        2,
+        2_000,
+        4,
+        [healthyRule(1, KEY_2), policyRule(2), policyRule(3)],
+        NOW + 10_000,
+        'rec-way2'
+      )
+      const end = a.targetValidUntil!
+      expect(await modeOf(t, userId)).toBe('act/removal')
+
+      const r = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: a.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_004, 4, [
+            healthyRule(1, KEY_2),
+            policyRule(2, end),
+            policyRule(3),
+          ]),
+          now: NOW + 30_000,
+        }
+      )
+      expect(r.state).toBe('waiting_rule_expiry')
+      expect(await modeOf(t, userId)).toBe('act/removal')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+
+      // Reader approves rule 3 immediately -> now final step is submitted -> 'wait/removal'.
+      await sendStep(
+        t,
+        w,
+        'backup_expire',
+        3,
+        2_006,
+        4,
+        [healthyRule(1, KEY_2), policyRule(2, end), policyRule(3)],
+        NOW + 40_000,
+        'rec-way2'
+      )
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+    }
+
+    // Way 3: Last step fails past signature expiry (not_landed_kept_closed) ->
+    // flips cleanly from 'wait/removal' to 'act/removal' with 0 wait rows.
+    {
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        0,
+        2_000,
+        3,
+        [healthyRule(0, KEY_1), healthyRule(1, KEY_2), policyRule(2)],
+        NOW + 10_000,
+        'rec-way3'
+      )
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: a.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(2_002, 3, [
+          healthyRule(1, KEY_2),
+          policyRule(2),
+        ]),
+        now: NOW + 12_000,
+      })
+      const b = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        2,
+        2_005,
+        3,
+        [healthyRule(1, KEY_2), policyRule(2)],
+        NOW + 13_000,
+        'rec-way3'
+      )
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+
+      const failed = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: b.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_200, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2),
+          ]),
+          now: NOW + 900_000,
+        }
+      )
+      expect(failed.state).toBe('not_landed_kept_closed')
+      expect(await modeOf(t, userId)).toBe('act/removal')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+    }
+
+    // Way 4: Drift detected -> clean reading waits on practice grant
+    // ('wait/outside', practice_grants) -> awaits tab cut ('wait/outside',
+    // tab_cut) -> drift_reopened deletes wait row cleanly.
+    {
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const det = await t.mutation(internal.passkeyBackupStore.reconcileDrift, {
+        userId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(2_000, 2, [healthyRule(1, KEY_2)]),
+        now: NOW + 10_000,
+      })
+      expect(det.state).toBe('drift_detected')
+      expect(await modeOf(t, userId)).toBe('act/outside')
+
+      const grantId = await t.run((ctx) =>
+        ctx.db.insert('practiceGrants', {
+          userId,
+          reader: w.account,
+          kind: 'gift',
+          amount: String(XLM),
+          cents: 500,
+          day: '2026-12-28',
+          status: 'pending',
+          createdAt: NOW + 12_000,
+          updatedAt: NOW + 12_000,
+        })
+      )
+      const waitGrant = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_001, 2, [healthyRule(1, KEY_2)]),
+          now: NOW + 14_000,
+        }
+      )
+      expect(waitGrant.state).toBe('waiting_practice_grants')
+      expect(await modeOf(t, userId)).toBe('wait/outside')
+      expect(await waitKindOf(t, parentId)).toBe('practice_grants')
+
+      await t.run((ctx) => ctx.db.patch(grantId, { status: 'failed' }))
+      const waitCut = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_001, 2, [healthyRule(1, KEY_2)]),
+          now: NOW + 15_000,
+        }
+      )
+      expect(waitCut.state).toBe('awaiting_tab_cut_read')
+      expect(await modeOf(t, userId)).toBe('wait/outside')
+      expect(await waitKindOf(t, parentId)).toBe('tab_cut')
+      expect(await waitRowCount(t, parentId)).toBe(1)
+
+      const reopened = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_001, 2, [healthyRule(1, KEY_2)]),
+          tabNextKeyId: { nextKeyId: 2, readAtLedger: 2_002 },
+          now: NOW + 20_000,
+        }
+      )
+      expect(reopened.state).toBe('drift_reopened')
+      expect(await modeOf(t, userId)).toBe('open')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+    }
+
+    // Way 5: Claiming a multi-step removal clears any prior wait row, and a
+    // non-landed first step reopening/drifting also leaves zero wait rows.
+    {
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      await setWaitRow(t, parentId, 'tab_cut')
+      const a = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        0,
+        2_000,
+        3,
+        [healthyRule(0, KEY_1), healthyRule(1, KEY_2), policyRule(2)],
+        NOW + 10_000,
+        'rec-way5'
+      )
+      // Claim MUST clear prior wait row so step 1 of 2 is 'act/removal'.
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/removal')
+
+      // If a stale wait row somehow existed when step 1 expires unlanded,
+      // not_landed_drift MUST delete it so the account is 'act/outside'.
+      await setWaitRow(t, parentId, 'tab_cut')
+      const missed = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: a.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_200, 3, [
+            healthyRule(0, KEY_1),
+            healthyRule(1, KEY_2),
+            policyRule(2),
+          ]),
+          now: NOW + 900_000,
+        }
+      )
+      expect(missed.state).toBe('not_landed_drift')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/outside')
+    }
+
+    // Way 6: Remaining rule already ending within horizon sets 'rule_expiry' on
+    // both more_rules_remain and not_landed_kept_closed; if the lost key later
+    // strips its own validUntil, reconcileDrift clears the wait back to 'act'.
+    {
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        0,
+        2_000,
+        3,
+        [healthyRule(0, KEY_1), healthyRule(1, KEY_2), policyRule(2, 2_030)],
+        NOW + 10_000,
+        'rec-way6a'
+      )
+      const afterA = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: a.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_002, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, 2_030),
+          ]),
+          now: NOW + 12_000,
+        }
+      )
+      expect(afterA.state).toBe('more_rules_remain')
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+      expect(await waitKindOf(t, parentId)).toBe('rule_expiry')
+
+      // Hostile: rule 2 strips its own validUntil -> reconcileDrift MUST clear
+      // the wait row so the reader sees 'act/removal' again.
+      const stripped = await t.mutation(
+        internal.passkeyBackupStore.reconcileDrift,
+        {
+          userId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_010, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, null),
+          ]),
+          now: NOW + 20_000,
+        }
+      )
+      expect(stripped.state).toBe('drift_detected')
+      expect(await waitRowCount(t, parentId)).toBe(0)
+      expect(await modeOf(t, userId)).toBe('act/removal')
+    }
+    {
+      const w = await setupTwoKeyReconcilerWorld()
+      const { t, userId, parentId } = w
+      const a = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        0,
+        2_000,
+        3,
+        [healthyRule(0, KEY_1), healthyRule(1, KEY_2), policyRule(2, 2_090)],
+        NOW + 10_000,
+        'rec-way6b'
+      )
+      await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+        opId: a.opId,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: completeReading(2_002, 3, [
+          healthyRule(1, KEY_2),
+          policyRule(2, 2_090),
+        ]),
+        now: NOW + 12_000,
+      })
+      const b = await sendStep(
+        t,
+        w,
+        'backup_remove',
+        2,
+        2_005,
+        3,
+        [healthyRule(1, KEY_2), policyRule(2, 2_090)],
+        NOW + 13_000,
+        'rec-way6b'
+      )
+      // Step 2 expires unlanded at ledger 2_070 (> sigExp 2_065), by which time
+      // rule 2 (validUntil 2_090 <= 2_070 + 36) ends within horizon -> 'wait'.
+      const missedB = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: b.opId,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: completeReading(2_070, 3, [
+            healthyRule(1, KEY_2),
+            policyRule(2, 2_090),
+          ]),
+          now: NOW + 350_000,
+        }
+      )
+      expect(missedB.state).toBe('not_landed_kept_closed')
+      expect(await waitKindOf(t, parentId)).toBe('rule_expiry')
+      expect(await modeOf(t, userId)).toBe('wait/removal')
+    }
+  })
+
   it('suppresses practice first-gift and refill offers while closed and restores both on reopen', async () => {
-    // 1. status: 'none' -> practice.first suppressed while closed, back when open.
     const tNone = convexTest(schema, modules)
     const n = await seedNoneReaderPasskey(tNone)
     const beforeNone = (await n.reader.query(api.balance.session, {}))!
@@ -455,7 +1217,6 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
     expect('backupClosed' in reopenedNone).toBe(false)
     expect(reopenedNone.practice.first).toBe(n.credId)
 
-    // 2. status: 'open' -> refillOffer suppressed while closed, back when open.
     const tOpen = convexTest(schema, modules)
     const o = await seedOpenReaderWithLowPractice(tOpen)
     const beforeOpen = (await o.reader.query(api.balance.session, {}))!
@@ -499,17 +1260,14 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
     const t = convexTest(schema, modules)
     const n = await seedNoneReaderPasskey(t)
 
-    // Switch off + 1 key + open -> absent (switch-off parity).
     let me = (await n.reader.query(api.users.getCurrentUser, {}))!
     expect(me.passkeyAccount).toBe(true)
     expect('passkeyBackup' in me).toBe(false)
 
-    // Switch on + 1 key + open -> { addEnabled: true, state: 'one' }.
     vi.stubEnv('PASSKEY_BACKUP', 'true')
     me = (await n.reader.query(api.users.getCurrentUser, {}))!
     expect(me.passkeyBackup).toEqual({ addEnabled: true, state: 'one' })
 
-    // Add unproven 2nd key, then turn switch OFF -> still visible as 'unproven'!
     const rule2Id = await t.run(async (ctx) => {
       await ctx.db.insert('passkeySignerRules', {
         parentId: n.parentId,
@@ -523,7 +1281,7 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
       })
       return ctx.db.insert('passkeySignerRules', {
         parentId: n.parentId,
-        credentialId: 'cred-backup-2',
+        credentialId: CRED_2,
         publicKeyRaw: PUB_2,
         ruleId: 1,
         lifecycle: 'added_unproven',
@@ -536,14 +1294,12 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
     me = (await n.reader.query(api.users.getCurrentUser, {}))!
     expect(me.passkeyBackup).toEqual({ addEnabled: false, state: 'unproven' })
 
-    // Proven 2nd key with switch OFF -> still visible as 'two'!
     await t.run((ctx) =>
       ctx.db.patch(rule2Id, { lifecycle: 'proven_usable', provenAt: NOW })
     )
     me = (await n.reader.query(api.users.getCurrentUser, {}))!
     expect(me.passkeyBackup).toEqual({ addEnabled: false, state: 'two' })
 
-    // Closed removal with switch OFF -> visible with closedMode.
     const guardId = await t.run((ctx) =>
       ctx.db.insert('passkeyAccountGuards', {
         parentId: n.parentId,
@@ -552,10 +1308,10 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
         intakeState: 'closed_recovery',
         closedAt: NOW,
         landedRemovalsInRecovery: 1,
-        waitKind: 'tab_cut',
         updatedAt: NOW,
       })
     )
+    await setWaitRow(t, n.parentId, 'tab_cut')
     me = (await n.reader.query(api.users.getCurrentUser, {}))!
     expect(me.passkeyBackup).toEqual({
       addEnabled: false,
@@ -563,13 +1319,8 @@ describe('balance.session backupClosed and users.getCurrentUser passkeyBackup', 
       closedMode: 'wait',
     })
 
-    // Closed outside drift with switch OFF -> visible as closed_outside / act.
-    await t.run((ctx) =>
-      ctx.db.patch(guardId, {
-        intakeState: 'closed_drift',
-        waitKind: undefined,
-      })
-    )
+    await setWaitRow(t, n.parentId, null)
+    await t.run((ctx) => ctx.db.patch(guardId, { intakeState: 'closed_drift' }))
     me = (await n.reader.query(api.users.getCurrentUser, {}))!
     expect(me.passkeyBackup).toEqual({
       addEnabled: false,
