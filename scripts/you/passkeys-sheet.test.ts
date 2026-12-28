@@ -307,16 +307,27 @@ describe('an unfinished removal', () => {
     const line = (over: Partial<(typeof UNFINISHED_ALL)[number]>) =>
       stands({ ...UNFINISHED_ALL[0]!, ...over }).screen.lines
     expect(line({ variant: 'only_stay_key' })).toEqual([
-      'This is not finished. Only your passkey can move money from this account on Stellar testnet now. Quilltip sends nothing from it until this is finished. Try again later.',
+      'The removal is not finished. Only your passkey can move money from this account on Stellar testnet now. Quilltip sends nothing from it until the removal is finished.',
     ])
     expect(line({ variant: 'other_rule_active' })).toEqual([
-      'This is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip. Try again later.',
+      'The removal is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip.',
     ])
     expect(line({ variant: 'other_rule_active', costReason: true })).toEqual([
-      'This is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip. The next step costs more on Stellar testnet today than Quilltip pays. Try again later.',
+      'The removal is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip. The next step costs more on Stellar testnet today than Quilltip pays. Try again later.',
     ])
     expect(line({ variant: 'chain_unreadable' })).toEqual([
-      'This is not finished. We could not check this account. A passkey you asked to remove may still work. Try again later.',
+      'The removal is not finished. We could not check this account. A passkey you asked to remove may still work.',
+    ])
+    const outside = (over: Partial<Unfinished>) =>
+      line({ cause: 'outside', ...over })
+    expect(outside({ variant: 'only_stay_key' })).toEqual([
+      'Only your passkey can move money from this account on Stellar testnet now. Quilltip sends nothing from it until this is checked.',
+    ])
+    expect(outside({ variant: 'other_rule_active' })).toEqual([
+      'The passkeys of this account changed outside Quilltip. Another one may be able to move money from it on Stellar testnet.',
+    ])
+    expect(outside({ variant: 'chain_unreadable', mode: 'wait' })).toEqual([
+      'We could not check this account. Another passkey may still work. Quilltip finishes this by itself.',
     ])
   })
 })
@@ -455,7 +466,7 @@ describe('removing a lost one', () => {
     // Confirmed: the live read says only that the account is still closed.
     s.server({ now: closed() })
     expect(s.screen).toMatchObject({
-      heading: 'Tipping is stopped',
+      heading: 'Tipping is on hold',
       waits: true,
       main: null,
       reads: 'open',
@@ -619,6 +630,13 @@ describe('the lines that lead there', () => {
         )
         expect(rowLine(s)).not.toMatch(/\d passkey/)
       }
+  })
+
+  test('the row says what goes on where there is nothing to do', () => {
+    const wait = (state: PasskeyBackupSummary['state']) =>
+      rowLine(summary({ state, closedMode: 'wait' }))
+    expect(wait('closed_removal')).toBe('Removing a passkey')
+    expect(wait('closed_outside')).toBe('Being checked')
   })
 
   test('the row says what to do next', () => {
@@ -795,7 +813,7 @@ describe('a closed account', () => {
       s.look('open')
       s.looked({ kind, context: 'lost', lostStillWorks: false })
       expect(s.screen).toMatchObject({
-        heading: 'Tipping is stopped',
+        heading: 'Tipping is on hold',
         reads: null,
         main: { does: { look: 'open' } },
       })

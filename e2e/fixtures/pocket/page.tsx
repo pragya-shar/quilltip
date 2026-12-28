@@ -662,7 +662,7 @@ function useFixtureMoney() {
 }
 const useMoney = newKey ? useBalance : useFixtureMoney
 // ?passkeys=<state> (../you/passkeys.ts): the account's passkeys. While a
-// removal of one is open, the balance says that tipping is stopped.
+// removal of one is open, the balance says that tipping is on hold.
 let closed: BalanceView['backupClosed']
 const closedListeners = new Set<() => void>()
 const subscribeClosed = (l: () => void) => {

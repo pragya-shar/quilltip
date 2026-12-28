@@ -39,7 +39,7 @@ const holdsNow = () => {
   return figuresShown(s) ? (s.balance?.holds ?? null) : null
 }
 const noHolds = () => null
-/** Tipping is stopped while a passkey of the account is being removed. */
+/** Tipping is on hold while a passkey of the account is being removed. */
 const stoppedNow = () => {
   const s = paymentsStore.get()
   return figuresShown(s) && !!s.balance?.backupClosed

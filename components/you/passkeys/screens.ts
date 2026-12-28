@@ -7,6 +7,7 @@ import {
   type PromptStep,
   type Said,
 } from './flow'
+import { TIPPING_STOPPED } from '@/components/pocket/stoppedWords'
 import type { BackupAnswer, MyPasskeys } from '@/lib/passkey/backupAnswers'
 import {
   ANSWERS,
@@ -177,15 +178,13 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       case 'unfinished_removal': {
         const at: Look = a.cause === 'removal' ? 'open' : 'account'
         if (a === p.now && isUnread(a) && !stands)
-          return screen(
-            'unfinished-reading',
-            'Tipping is stopped',
-            [HOME.reading],
-            { waits: true, reads: at }
-          )
+          return screen('unfinished-reading', TIPPING_STOPPED, [HOME.reading], {
+            waits: true,
+            reads: at,
+          })
         return screen(
           `unfinished-${a.cause}-${a.variant}-${a.mode}`,
-          'Tipping is stopped',
+          TIPPING_STOPPED,
           [unfinishedLine(a)],
           {
             main:
@@ -224,6 +223,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           BEFORE_ADDING.apart,
           BEFORE_ADDING.elsewhere,
           BEFORE_ADDING.control,
+          BEFORE_ADDING.onlyHere,
           BEFORE_ADDING.asks,
         ],
         {

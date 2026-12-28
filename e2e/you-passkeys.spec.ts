@@ -77,10 +77,10 @@ test('You shows no passkeys row, and reads no passkeys, until the server says th
 test('a backup is added in three presses, then tested', async ({ page }) => {
   await openSheet(page, 'one')
   await expect(sheet(page)).toContainText(
-    'If you lose your only passkey, your balance on Stellar testnet cannot be recovered. A backup passkey still opens it.'
+    'If you lose your only passkey, your balance on Stellar testnet cannot be recovered. With a backup passkey you can still open it.'
   )
   await tap(page, 'Add a backup passkey')
-  await expect(sheet(page)).toContainText('Your device asks you three times')
+  await expect(sheet(page)).toContainText('Your device asks you four times')
   // Each prompt has a press of its own: a phone opens one only in a press.
   await tap(page, 'Create the backup passkey')
   await expect(heading(page, 'Use it once')).toBeVisible()
@@ -370,7 +370,7 @@ test('an opened sheet reads a closed account once, and holds a press as the answ
   await open(page, 'step')
   await page.evaluate(() => window.__passkeys.hold())
   await row(page).tap()
-  await expect(heading(page, 'Tipping is stopped')).toBeVisible()
+  await expect(heading(page, 'Tipping is on hold')).toBeVisible()
   await expect(sheet(page)).toContainText(
     'Checking this account on Stellar testnet.'
   )
@@ -389,12 +389,16 @@ test('an opened sheet reads a closed account once, and holds a press as the answ
 
 /** What each state says, and the one press it offers. */
 const STATES = [
-  ['one', 'A backup passkey still opens it.', 'Add a backup passkey'],
+  [
+    'one',
+    'With a backup passkey you can still open it.',
+    'Add a backup passkey',
+  ],
   ['off', 'A backup passkey cannot be added right now.', null],
   ['two', 'Either one opens your balance on Stellar testnet.', null],
   [
     'unproven',
-    'Sign in with your backup passkey once, so you know it opens this account.',
+    'Use your backup passkey once, so you know it opens this account.',
     'Test the backup passkey',
   ],
   ['waiting', 'Your approval is in.', null],
@@ -418,7 +422,7 @@ const STATES = [
   ['wait', 'Quilltip finishes this by itself.', null],
   [
     'outside',
-    'Another passkey can still move money from this account on Stellar testnet, outside Quilltip.',
+    'The passkeys of this account changed outside Quilltip. Another one may be able to move money from it on Stellar testnet.',
     'Check again',
   ],
   ['outside-wait', 'Quilltip finishes this by itself.', null],

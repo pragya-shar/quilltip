@@ -33,7 +33,8 @@ export function passkeysSentence(
 
 /** The row's second line. */
 export function rowLine(s: PasskeyBackupSummary): string {
-  if (closed(s) && s.closedMode === 'wait') return 'Being checked'
+  if (closed(s) && s.closedMode === 'wait')
+    return s.state === 'closed_removal' ? 'Removing a passkey' : 'Being checked'
   switch (s.state) {
     case 'one':
       return s.addEnabled ? '1 passkey · Add a backup' : '1 passkey'
