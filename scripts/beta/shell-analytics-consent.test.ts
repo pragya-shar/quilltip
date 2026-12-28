@@ -27,7 +27,8 @@ vi.mock('next/navigation', () => ({ usePathname: () => currentPathname }))
 // Who is signed in, and what their own account row says when it is read.
 let session = { isLoading: false, isAuthenticated: false }
 type AccountRow = { _id: string; isTestAccount?: boolean }
-const ADA: AccountRow = { _id: 'ada' }
+// The underscore keeps the name out of every random id: "ada" can stand in one.
+const ADA: AccountRow = { _id: 'ada_1' }
 const readAccount = vi.fn(async (): Promise<AccountRow | null> => ADA)
 const convexClient = { query: readAccount, url: 'https://quilltip.test' }
 vi.mock('convex/react', () => ({
@@ -1360,7 +1361,7 @@ test('a signed-in reader is counted only after the account has answered, with on
     () => new Promise((resolve) => (answer = resolve))
   )
   session = { isLoading: false, isAuthenticated: true }
-  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   const Shell = await renderShellConsent()
   expect(readAccount).not.toHaveBeenCalled()
 
@@ -1385,7 +1386,7 @@ test('a signed-in reader is counted only after the account has answered, with on
 test('a test account refuses this browser, also after sign-out', async () => {
   readAccount.mockImplementation(async () => ({ ...ADA, isTestAccount: true }))
   session = { isLoading: false, isAuthenticated: true }
-  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   window.localStorage.setItem(CONSENT, 'granted')
   window.localStorage.setItem(ID, '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80')
   await renderShellConsent()
@@ -1417,7 +1418,7 @@ test('a failed or missing account answer refuses this page load only', async () 
   ]) {
     readAccount.mockReset().mockImplementation(failure)
     session = { isLoading: false, isAuthenticated: true }
-    window.localStorage.setItem(TOKEN, tokenOf('ada'))
+    window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
     window.localStorage.setItem(CONSENT, 'granted')
     await renderShellConsent()
     await settle()
@@ -1452,7 +1453,7 @@ test('a slow account answer refuses this page load, and a late test account is s
     const client = convexClient as unknown as Parameters<
       typeof isReaderAccount
     >[0]
-    const reader = isReaderAccount(client, 'ada')
+    const reader = isReaderAccount(client, 'ada_1')
     await vi.advanceTimersByTimeAsync(VISITOR_LIMIT_MS)
     expect(await reader).toBe(false)
     expect(readConsent()).toBe('granted')
@@ -1466,7 +1467,7 @@ test('a slow account answer refuses this page load, and a late test account is s
 
 test('while the session is not settled, nobody is counted and no account is read', async () => {
   session = { isLoading: true, isAuthenticated: false }
-  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   window.localStorage.setItem(CONSENT, 'granted')
   await renderShellConsent()
   await settle()
@@ -1481,7 +1482,7 @@ test('somebody who signs in here is no longer counted as signed out, before any 
   await settle()
   const before = sent.length
   expect(before).toBeGreaterThan(0)
-  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   const { track } = await import('../../lib/analytics/track')
   track('$pageview')
   expect(sent).toHaveLength(before)
@@ -1489,7 +1490,7 @@ test('somebody who signs in here is no longer counted as signed out, before any 
 
 test('a page view waits for the session to settle and is then counted once', async () => {
   session = { isLoading: true, isAuthenticated: false }
-  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   window.localStorage.setItem(CONSENT, 'granted')
   const Shell = await renderShellConsent()
   await settle()
@@ -1502,7 +1503,7 @@ test('a page view waits for the session to settle and is then counted once', asy
 
 test('a second mount in the same page load does not read the account again', async () => {
   session = { isLoading: false, isAuthenticated: true }
-  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   window.localStorage.setItem(CONSENT, 'granted')
   const Shell = await renderShellConsent()
   await settle()
@@ -1526,7 +1527,7 @@ test('a test account is no reader, also when its mark cannot be kept', async () 
   const client = convexClient as unknown as Parameters<
     typeof isReaderAccount
   >[0]
-  expect(await isReaderAccount(client, 'ada')).toBe(false)
+  expect(await isReaderAccount(client, 'ada_1')).toBe(false)
 })
 
 test('the privacy page follows a choice made in another tab, and says off for a test browser', async () => {
@@ -1567,7 +1568,7 @@ async function countsNothing(Shell: React.ComponentType, path: string) {
 
 async function countedReader() {
   session = { isLoading: false, isAuthenticated: true }
-  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   window.localStorage.setItem(CONSENT, 'granted')
   const Shell = await renderShellConsent()
   await settle()
@@ -1627,13 +1628,13 @@ test('withdrawing and allowing again while the new account is read counts nothin
   await settle()
   expect(sent.at(-1)?.event).toBe('$pageview')
   // The account itself is in no request.
-  expect(sentRequests.map((r) => r.rawBody).join()).not.toMatch(/ada|grace/)
+  expect(sentRequests.map((r) => r.rawBody).join()).not.toMatch(/ada_|grace/)
 })
 
 test('an answer that belongs to another account than the one asked for counts for neither', async () => {
   readAccount.mockImplementation(async () => ({ _id: 'grace' }))
   session = { isLoading: false, isAuthenticated: true }
-  window.localStorage.setItem(TOKEN, tokenOf('ada'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   window.localStorage.setItem(CONSENT, 'granted')
   const Shell = await renderShellConsent()
   await settle()
@@ -1644,7 +1645,7 @@ test('an answer that belongs to another account than the one asked for counts fo
 test('a new session of the same account keeps its answer, with no second read', async () => {
   const Shell = await countedReader()
   const before = sent.length
-  window.localStorage.setItem(TOKEN, tokenOf('ada', 'two'))
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1', 'two'))
   currentPathname = '/'
   window.history.pushState(null, '', '/')
   await act(async () => root!.render(createElement(Shell)))
