@@ -1105,9 +1105,18 @@ describe('complete rule reader and safe-rule classifier', () => {
     expect(bufferedSignedBackupFee('backup_remove', BigInt(9_000_000))).toBe(
       BACKUP_RECOVERY_MAX_FEE_STROOPS
     )
-    expect(bufferedSignedBackupFee('backup_add', BigInt(1_800_000))).toBe(
+    expect(bufferedSignedBackupFee('backup_add', BigInt(4_000_000))).toBe(
       BACKUP_ADD_MAX_FEE_STROOPS
     )
+    expect(
+      bufferedSignedBackupFee('backup_add', BACKUP_ADD_MAX_FEE_STROOPS)
+    ).toBe(BACKUP_ADD_MAX_FEE_STROOPS)
+    expect(() =>
+      bufferedSignedBackupFee(
+        'backup_add',
+        BACKUP_ADD_MAX_FEE_STROOPS + BigInt(1)
+      )
+    ).toThrow(/BACKUP_FEE_OVER_CAP/)
     expect(() =>
       bufferedSignedBackupFee(
         'backup_remove',
