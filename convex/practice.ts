@@ -1484,8 +1484,13 @@ async function grantSteps(
     undefined,
     earlyIfAnswered(first.reads)
   ).catch((error: unknown) => {
-    // In line: the same browser asking again gets this gift.
-    if (error instanceof WaitsForTurn)
+    // In line: the same browser asking again gets this gift. Not queued: it
+    // was closed with nothing sent or paid, and a first gift is asked for
+    // again, as when it is sent beside its account's deploy.
+    if (
+      error instanceof WaitsForTurn ||
+      (g.kind === 'session' && error instanceof NotQueued)
+    )
       throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
     throw error
   })

@@ -201,6 +201,8 @@ Two answers, two meanings:
   itself, or it is sent and the deploy is not recorded yet. The same device
   asking again gets the same answer until the account is open or the grant is
   closed.
+  A first gift that the node did not queue gets this answer too. That grant is
+  closed with nothing sent, and the page's next ask makes a new one.
 - `PRACTICE_ACCOUNT_WAITING` ("Your account is still being set up."):
   nothing is held. Ask again once the account is deployed.
 

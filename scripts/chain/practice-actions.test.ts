@@ -4495,21 +4495,28 @@ describe('a grant is recorded before it is sent', () => {
   })
 
   it.each([
-    ['its sequence number: the fee commitment goes back too', 'bad_seq', '0'],
     [
-      'a queue that takes no more now: the fee commitment goes back too',
+      'its sequence number: the fee commitment goes back too, and it is asked for again',
+      'bad_seq',
+      '0',
+      'PRACTICE_PENDING',
+    ],
+    [
+      'a queue that takes no more now: the fee commitment goes back too, and it is asked for again',
       'try_again',
       '0',
+      'PRACTICE_PENDING',
     ],
     [
-      'another reason: the fee stays committed',
+      'another reason: the fee stays committed, and the answer is final',
       'error',
       GRANT_FEE_COMMIT.toString(),
+      'SPONSOR_SEND_REFUSED',
     ],
-  ] as const)('refused for %s', async (_name, send, fee) => {
+  ] as const)('refused for %s', async (_name, send, fee, said) => {
     const { t, as } = await setup()
     node.send = send
-    expect((await first(as)).code).toBe('SPONSOR_SEND_REFUSED')
+    expect((await first(as)).code).toBe(said)
     const row = (await grants(t))[0]!
     expect(row).toMatchObject({ status: 'failed', txHash: node.sent[0] })
     expect(row.feeStroops ?? '0').toBe(fee)

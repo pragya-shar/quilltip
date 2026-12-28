@@ -2977,14 +2977,16 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
     await run(45_000, 100)
     await oneEach(w)
     expect(net.grantSends[0]!.answer).toBe('TRY_AGAIN_LATER')
-    // The next one goes after the pause, not at the end of that turn.
+    // The next one goes then, not at the end of that turn.
     const [refused, next] = net.grantSends.map((x) => x.at)
-    expect(next! - refused!).toBeGreaterThanOrEqual(2_500)
     expect(next! - refused!).toBeLessThan(6_000)
   })
 
   /** Somebody else has the treasury's turn for `ms` more. */
-  const treasuryTaken = (w: Awaited<ReturnType<typeof crowd>>, ms: number) =>
+  const treasuryTaken = (
+    w: Pick<Awaited<ReturnType<typeof crowd>>, 't' | 'readers'>,
+    ms: number
+  ) =>
     w.t.run((ctx) =>
       ctx.db.insert('sendTurns', {
         account: 'treasury',
@@ -2997,12 +2999,15 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
     )
 
   it('the deploy is signed between the claim and the first look at it: the gift still asks for its turn', async () => {
-    const w = await crowd(1)
-    const from = Date.now()
-    await treasuryTaken(w, 10_000)
-    // The claim comes before the deploy is signed, the look after it.
-    net.fate = (step) => (step === 'simulate_deploy' ? { delay: 500 } : {})
-    net.fnLate = (name) => (name === 'practiceStore:reservedGrant' ? 1_000 : 0)
+    let from = 0
+    const w = await crowd(1, async (readers, t) => {
+      from = Date.now()
+      await treasuryTaken({ t, readers }, 10_000)
+      // The claim comes before the deploy is signed, the look after it.
+      net.fate = (step) => (step === 'simulate_deploy' ? { delay: 500 } : {})
+      net.fnLate = (name) =>
+        name === 'practiceStore:reservedGrant' ? 1_000 : 0
+    })
     await run(8_000, 50)
     expect(net.contracts.size).toBe(1)
     expect(net.grantSignatures).toBe(0)
@@ -3045,6 +3050,50 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
     expect(answers(net.grantSends)).toEqual(['PENDING'])
     const landed = w.readers.map((r) => net.grants.get(r.contractId)!)
     expect(landed.map((ledger) => ledger - landed[0]!)).toEqual([0, 1, 2])
+  })
+
+  it('a gift that the node does not queue: the one behind it goes after a pause, and lands', async () => {
+    const w = await crowd(2, async (readers, t) => {
+      for (const { rowId } of readers)
+        void t.action(internal.passkeyDeploy.deploy, { rowId })
+      await run(20_000, 100)
+      expect(net.contracts.size).toBe(2)
+    })
+    inTheWay(w.treasury.publicKey())
+    await run(40_000, 100)
+    await oneEach(w)
+    const [refused, next] = net.grantSends
+    expect(refused!.answer).toBe('TRY_AGAIN_LATER')
+    expect(next!.at - refused!.at).toBeGreaterThanOrEqual(2_500)
+    expect(next!.at - refused!.at).toBeLessThan(4_000)
+  })
+
+  it('a reader in line is answered at once that their gift waits, not held on the line', async () => {
+    const said: { code?: string; after: number }[] = []
+    const w = await crowd(3, async (readers, t) => {
+      // Their first asks, one after the other: the last one is in line.
+      for (const r of readers) {
+        const from = Date.now()
+        void t
+          .withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+          .action(api.practice.grantFirst, {
+            devicePublicKey: r.device,
+            extractable: false,
+          })
+          .catch((e: Loose) => {
+            said.push({ code: e?.data?.code, after: Date.now() - from })
+          })
+        await run(200, 50)
+      }
+      await run(1_000, 50)
+      expect(said).toEqual([
+        { code: 'PRACTICE_PENDING', after: expect.any(Number) },
+        { code: 'PRACTICE_PENDING', after: expect.any(Number) },
+      ])
+      expect(said.every((x) => x.after < 1_000)).toBe(true)
+    })
+    await run(30_000, 100)
+    await oneEach(w)
   })
 
   it('signed out while waiting: no gift for them, and the ones behind go on', async () => {
