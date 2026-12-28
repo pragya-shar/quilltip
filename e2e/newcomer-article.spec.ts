@@ -3666,6 +3666,15 @@ test('the page opens with a tip saved before: its button says so, and nothing is
   expect(await focusOn(page)).toBe('the page')
 })
 
+/** The page turns signed in while a tip is on its way, and the bar shows the
+ * other copy of its button: the focus is on that one, and stays. */
+const keepsFocus = async (page: Page, words: string) => {
+  await expect(page.locator('html')).toHaveAttribute('data-session', 'held')
+  await page.waitForTimeout(500)
+  await expect(taken(page)).toContainText(words, { useInnerText: true })
+  expect(await focusOn(page)).toContain(words)
+}
+
 for (const how of ['a tap', 'the keyboard'] as const)
   test(`the sheet closes over a press by ${how}: the focus goes to the tip in the bar, and to its button when it is saved`, async ({
     page,
@@ -3673,13 +3682,14 @@ for (const how of ['a tap', 'the keyboard'] as const)
     const press = (button: Locator) =>
       how === 'a tap' ? button.tap() : button.press('Enter')
     await noteFocus(page)
-    await cold(page, runOf(info), '&gift=save&saveMs=2500')
+    await cold(page, runOf(info), '&gift=save&saveMs=3500')
     await press(tip(page))
     await press(start(page).getByRole('button', { name: SAVE }))
     await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
     await answer(page, 'make')
     await expect(start(page)).toBeHidden()
     await expect.poll(() => tookFocus(page)).toContain('Saving your tip')
+    await keepsFocus(page, 'Saving your tip')
     await expect(savedButton(page)).toBeVisible()
     await expect(savedButton(page)).toBeFocused()
     // The focus reads it: it is not said a second time.
@@ -3687,18 +3697,16 @@ for (const how of ['a tap', 'the keyboard'] as const)
     await expect(spoken(page)).toHaveText('')
   })
 
-test('a press by the keyboard in the bar itself, with no sheet: the focus goes on to the tip on its way', async ({
+test('a press by the keyboard in the bar itself, with no sheet: the focus stays on the tip while it is on its way', async ({
   page,
 }, info) => {
   await noteFocus(page)
-  await cold(page, runOf(info), '&openMs=1500')
+  await cold(page, runOf(info), '&giftMs=600000')
   await tip(page).press('Enter')
   await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
   await answer(page, 'make')
   await expect(taken(page)).toContainText('Sending')
-  await expect
-    .poll(async () => (await tookFocus(page)).join('; '))
-    .toContain('Sending $1')
+  await keepsFocus(page, 'Sending $1')
 })
 
 for (const [font, wide] of FONTS)

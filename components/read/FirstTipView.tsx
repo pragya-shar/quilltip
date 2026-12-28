@@ -7,6 +7,7 @@ import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import { firstTipNotSentElsewhere, firstTipTitle } from '@/shell/firstTipWords'
 import { firstTip } from '@/shell/firstTip'
 import { savedWords } from '@/shell/savedTipWords'
+import { followTwin } from './followTwin'
 import { KeepReading } from './KeepReading'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
@@ -44,8 +45,9 @@ type Props = {
  * - `opening`: in the control's place, "Sending $1" over the wait's words,
  *   while the account opens and while the ready tip waits for this bar's
  *   balance. It takes no focus by itself: the bar's focus slot brings it here
- *   from the pressed button, or from the sheet that closed over the press. A
- *   reloaded page had neither.
+ *   from the pressed button, or from the sheet that closed over the press, and
+ *   it stays when the page turns signed in (followTwin). A reloaded page had
+ *   neither.
  * - `note`: the store ended the tip unsent. The account and its practice
  *   money are there, the tip is not: said once, and shown above the usual
  *   button until the next tap or another line.
@@ -59,6 +61,11 @@ export default function FirstTipView({
   onSaid,
 }: Props) {
   const { id: articleId, writer } = article
+  const box = useRef<HTMLDivElement>(null)
+  const drawn = newcomer.phase === 'opening' || newcomer.phase === 'ready'
+  useEffect(() => {
+    if (part === 'opening' && box.current) return followTwin(box.current)
+  }, [part, drawn])
 
   // The note: from the store's end, until the bar's next tip or another
   // line, then not again for the same end. Any article's bar says it: on
@@ -164,7 +171,7 @@ export default function FirstTipView({
       ? { cents: 0, display: '' }
       : newcomer.amount
   return (
-    <div style={{ display: 'contents' }}>
+    <div ref={box} style={{ display: 'contents' }}>
       <TipControl
         state={{
           phase: 'other',
