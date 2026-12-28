@@ -470,6 +470,7 @@ export function createCeremony(
   function prepare(): Promise<Prepared> {
     if (disposed) return Promise.reject(new Error('passkey ceremony closed'))
     if (retiredHere()) {
+      clearRetry()
       return Promise.reject(
         Object.assign(new Error(PAGE_RETIRED), {
           data: { code: PAGE_RETIRED, message: PAGE_RETIRED },
@@ -595,6 +596,7 @@ export function createCeremony(
                 challengeId: a.p.challengeId,
                 answer: null,
               })
+              lostPrepared = a.p
               return lostResult(a.credentialId)
             }
             if (outcomeUnknown(error)) {
@@ -659,6 +661,7 @@ export function createCeremony(
     if (running) return null
     // Before anything is sent or shown, a lost answer's resend included.
     if (retiredHere()) {
+      clearRetry()
       return Promise.resolve({
         ok: false,
         failure: { kind: 'refused', code: PAGE_RETIRED },
@@ -695,7 +698,7 @@ export function createCeremony(
           })
         }
         clearRetry()
-        return send(a, false)
+        return send(a, true)
       }
       clearRetry()
     }

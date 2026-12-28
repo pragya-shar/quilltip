@@ -2458,4 +2458,90 @@ describe('reusing the passkey already on the device after PASSKEY_FAILED', () =>
     await c2.prepare()
     expect(begin).toHaveBeenCalledTimes(3)
   })
+
+  it('treats CHALLENGE_USED on retry after PASSKEY_FAILED as a lost passkey so the reader can sign in instead of making a second passkey', async () => {
+    const store = memoryStore()
+    const c = createCeremony('register', {
+      begin,
+      signIn,
+      lost: store,
+      now: () => now,
+    })
+    await c.prepare()
+    startRegistration.mockResolvedValueOnce({
+      id: 'cred-already-made-123456',
+      rawId: 'cred-already-made-123456',
+    })
+    // First send committed the account, then an internal error threw before answering.
+    signIn
+      .mockRejectedValueOnce(coded('PASSKEY_FAILED'))
+      .mockRejectedValueOnce(coded('CHALLENGE_USED'))
+
+    const first = await c.run()!
+    expect(first).toEqual({
+      ok: false,
+      failure: { kind: 'refused', code: 'PASSKEY_FAILED' },
+      credentialId: 'cred-already-made-123456',
+    })
+    expect(c.lostPasskey()).toBeNull()
+
+    // Second press resends the kept attestation; server replies CHALLENGE_USED.
+    // The ceremony enters lost-passkey recovery instead of a plain refusal.
+    const second = await c.run()!
+    expect(second).toEqual({
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'cred-already-made-123456',
+    })
+    expect(c.lostCredential()).toBe('cred-already-made-123456')
+    expect(c.lostPasskey()).toMatchObject({
+      credentialId: 'cred-already-made-123456',
+      challengeId: 'c1',
+    })
+    expect(store.read()).toMatchObject({
+      credentialId: 'cred-already-made-123456',
+      challengeId: 'c1',
+    })
+    expect(begin).toHaveBeenCalledTimes(1)
+
+    // A third tap never creates a second passkey or resends the spent answer.
+    const third = await c.run()!
+    expect(third).toEqual({
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'cred-already-made-123456',
+    })
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    expect(signIn).toHaveBeenCalledTimes(2)
+    c.dispose()
+  })
+
+  it('clears the kept retry attestation when the page is retired', async () => {
+    let isRetired = false
+    const c = createCeremony('register', {
+      begin,
+      signIn,
+      retired: () => isRetired,
+      now: () => now,
+    })
+    await c.prepare()
+    startRegistration.mockResolvedValueOnce({
+      id: 'cred-retired-retry-123456',
+      rawId: 'cred-retired-retry-123456',
+    })
+    signIn.mockRejectedValueOnce(coded('PASSKEY_FAILED'))
+    await c.run()!
+    expect(c.hasFresh()).toBe(true)
+
+    isRetired = true
+    expect(await c.run()!).toEqual({
+      ok: false,
+      failure: { kind: 'refused', code: 'PAGE_RETIRED' },
+    })
+    // Once cleared by retirement, the old retry attestation is gone even if queried later.
+    isRetired = false
+    expect(c.hasFresh()).toBe(false)
+    expect(signIn).toHaveBeenCalledTimes(1)
+    c.dispose()
+  })
 })
