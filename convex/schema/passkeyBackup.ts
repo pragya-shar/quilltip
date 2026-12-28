@@ -240,6 +240,20 @@ export const passkeyBackupTables = {
   }).index('by_day_kind', ['day', 'kind']),
 
   /**
+   * Operator acknowledgement watermark for backup passkey alerts and fee
+   * refusals. Kept in its own table so rollback to release 63 needs no data
+   * repair. Rows with `updatedAt <= ackedAt` are acknowledged; any later
+   * repeat (`updatedAt > ackedAt`) raises `needsAttention` again.
+   */
+  passkeyBackupAlertAcks: defineTable({
+    key: v.literal('backup'),
+    ackedAt: v.number(),
+    ackDay: v.string(),
+    note: v.optional(v.string()),
+    updatedAt: v.number(),
+  }).index('by_key', ['key']),
+
+  /**
    * 90-day rent-ahead tracking for accounts with a living backup passkey.
    * `by_living_renew` lets the daily job check in one indexed read whether any
    * backup account exists; `by_living_status_renew` and `by_living_status_retry`

@@ -2315,6 +2315,7 @@ describe('Step 1 public backup passkey API & orders', () => {
           'passkeyBackupPoolDays',
           'passkeyBackupFeeRefusals',
           'passkeyBackupOpAlerts',
+          'passkeyBackupAlertAcks',
         ] as const
         const out: Record<string, unknown[]> = {}
         for (const name of tables) {
