@@ -262,6 +262,20 @@ describe('an open account whose first gift never came', () => {
     expect(control()).toBe('Tip $1')
   })
 
+  it('after a saved tip that ended unsent: the word that is left counts, and its account is open', async () => {
+    await says({ ...NO_GIFT, first: 'pass-1' })
+    const again = { user: READER, credentialId: 'pass-1' }
+    act(() => firstTipWriter.startAgain(null, 'gift'))
+    act(() => firstTipWriter.startAgain(again))
+    expect(passkey()).toEqual({ ...again, afterSaved: true })
+    act(() => firstTipWriter.startAgain(again, 'gift'))
+    act(() => firstTipWriter.startAgain(null))
+    expect(passkey()).toEqual(again)
+    expect(control()).toBe('Tip $1')
+    act(() => firstTipWriter.startAgain(null, 'gift'))
+    expect(passkey()).toBeNull()
+  })
+
   it('goes with its reader, and with the page', async () => {
     await says({ ...NO_GIFT, first: 'pass-1' })
     act(() => paymentsStore.setSession('user-other|s2'))

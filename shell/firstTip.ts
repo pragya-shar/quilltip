@@ -1297,8 +1297,7 @@ export const firstTipWriter = {
   startAgain(from: Again | null, why: keyof typeof againFor = 'saved') {
     againFor[why] = from
     // The reload's own mark (its press's time) is not this one.
-    if (!againFor.saved && !againFor.gift && unaskedFrom?.at === null)
-      giftOnWay(false)
+    if (!from && unaskedFrom?.at === null) giftOnWay(false)
     offerAgain()
   },
   set(next: FirstTipState) {
