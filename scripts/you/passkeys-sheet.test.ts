@@ -933,7 +933,6 @@ describe('a passkey added outside Quilltip', () => {
       s.look('added')
       s.looked(step(0, 1))
       expect(s.text).not.toContain(ANSWERS.unchanged)
-      s.go('home')
       expect(reads(s).lines).toEqual([UNFINISHED.added])
     })
 
@@ -1378,6 +1377,16 @@ describe('a later step of a removal that did not go through', () => {
   test('the next step says nothing of it', () => {
     const s = second()
     expect(reads(s, 2).key).toBe('step-3')
+    expect(s.text).not.toContain(NEXT_STEP.again)
+  })
+
+  test('the same step of a later removal, begun elsewhere, says nothing of it', () => {
+    const s = second(
+      answered({ kind: 'done', action: 'remove', onlyStayKeyVerified: false })
+    )
+    s.server({ now: null })
+    s.go('home')
+    expect(reads(s, 1).key).toBe('step-2')
     expect(s.text).not.toContain(NEXT_STEP.again)
   })
 
