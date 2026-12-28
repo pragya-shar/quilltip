@@ -243,10 +243,6 @@ test.each(Object.keys(EXPECTED))(
         expect(article?.arweaveVerifyAttempts).toBeUndefined()
       }
       // Public cards carry a finished upload only.
-      const cards = await t.query(api.articles.listArticles, {})
-      const card = cards.articles.find((article) => article._id === id)
-      expect(card?.arweaveStatus).toBe(expected.reader)
-      expect(card?.arweaveErrorMessage).toBeUndefined()
       const [room] = await t.query(api.articles.loadReadingRoomSearchPage, {
         ids: [id],
       })

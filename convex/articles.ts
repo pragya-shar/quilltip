@@ -1,4 +1,4 @@
-import { ConvexError, getConvexSize, v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 import { articleProfileCopies } from './lib/profileCopies'
 import { verifiedTipFilter } from './lib/verifiedTips'
 import {
@@ -19,23 +19,11 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { getAuthUserId } from './lib/liveSession'
-import {
-  READING_ROOM_HYDRATION_SIZE,
-  READING_ROOM_SCAN_SIZE,
-} from '../lib/articles/readingRoomSearchBatch'
+import { READING_ROOM_HYDRATION_SIZE } from '../lib/articles/readingRoomSearchBatch'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
-import {
-  articleCategory,
-  DEFAULT_BROWSE_SORT,
-} from '../lib/articles/browseDiscovery'
 import { enrichWithUser, type PublicUser } from './lib/enrich'
 import {
-  getReadingRoomIndexState,
-  hasReadingRoomReadBudget,
-  matchReadingRoomRows,
-  probeReadingRoomIndex,
   readingRoomRankValidator,
-  readingRoomTerms,
   syncReadingRoomArticle,
 } from './lib/readingRoomIndex'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
@@ -60,15 +48,7 @@ import {
 import { creditOf } from './lib/articleCredit'
 import { isPlaceholderArticleTitle } from './lib/articleTitle'
 import { isArticleListingReady } from './lib/articleListingReady'
-import {
-  fetchArticlesByTagSearch,
-  searchListingArticles,
-} from './lib/articleSearch'
-import {
-  normalizeBrowsePage,
-  paginateBrowseArticles,
-  paginateReadingRoomMatches,
-} from './lib/articleBrowseSort'
+import { normalizeBrowsePage } from './lib/articleBrowseSort'
 import { extractTextFromTiptapJson } from './lib/tiptapContent'
 import {
   loadTestAccountIds,
@@ -157,25 +137,6 @@ const readingRoomFilters = {
   bookmarkIds: v.optional(v.array(v.string())),
 }
 
-async function findBrowseAuthor(ctx: QueryCtx, username: string) {
-  return ctx.db
-    .query('users')
-    .withIndex('by_username', (q) => q.eq('username', username))
-    .first()
-}
-
-/**
- * The writers a public list leaves out: test accounts. A list asked for one
- * writer by handle is that writer's own page, and a list of bookmarks is the
- * reader's own, so those two leave out nobody.
- */
-async function writersLeftOut(
-  ctx: QueryCtx,
-  { author, bookmarkIds }: { author?: string; bookmarkIds?: string[] }
-): Promise<ReadonlySet<Id<'users'>>> {
-  return author || bookmarkIds ? new Set() : loadTestAccountIds(ctx)
-}
-
 async function loadReadingRoomArticle(
   ctx: QueryCtx,
   id: Id<'articles'>,
@@ -195,229 +156,40 @@ async function loadReadingRoomArticle(
   }
 }
 
-// The narrow lookup remains reactive and returns cards in a single round trip.
-// List articles with pagination and filters
+type ReadingRoomCard = NonNullable<
+  Awaited<ReturnType<typeof loadReadingRoomArticle>>
+>
+
+/**
+ * The next three have no page: the Reading Room they served is gone. Each read
+ * every published article in full for any caller. They answer an empty list,
+ * in the shape a tab opened long ago expects, and read nothing. Remove them
+ * when they are no longer called.
+ */
 export const listArticles = query({
   args: {
     page: v.optional(v.number()),
     limit: v.optional(v.number()),
     ...readingRoomFilters,
     search: v.optional(v.string()),
-    // Accept an explicit latest view from existing callers.
     view: v.optional(v.literal('latest')),
     sort: v.optional(browseSortValidator),
     searchByWriterOrTitle: v.optional(v.boolean()),
     allowSearchScan: v.optional(v.boolean()),
   },
-  handler: async (ctx, args) => {
+  handler: async (_ctx, args) => {
     const { page, limit } = normalizeBrowsePage(args)
-    const offset = (page - 1) * limit
-    const sort = args.sort ?? DEFAULT_BROWSE_SORT
-
-    const tag = args.tag?.trim() || undefined
-    const searchRaw = args.search?.trim()
-    const search =
-      searchRaw && searchRaw.length > 0 ? searchRaw.slice(0, 200) : undefined
-
-    let authorId: Id<'users'> | undefined
-    if (args.author) {
-      const author = await findBrowseAuthor(ctx, args.author)
-
-      if (!author) {
-        return {
-          articles: [],
-          total: 0,
-          page,
-          limit,
-          totalPages: 0,
-        }
-      }
-      authorId = author._id
-    }
-
-    // Empty bookmarks also provide a cheap capability check on mixed deployments.
-    if (args.bookmarkIds?.length === 0 && !args.allowSearchScan && !search) {
-      return {
-        articles: [],
-        total: 0,
-        page,
-        limit,
-        totalPages: 0,
-        browseMeta: {},
-        supportsSearchScan: true as const,
-      }
-    }
-
-    const hidden = await writersLeftOut(ctx, args)
-    const writerTitleSearch =
-      search && args.searchByWriterOrTitle ? search : undefined
-    const indexed =
-      writerTitleSearch && (await getReadingRoomIndexState(ctx))?.complete
-    const bounded = args.allowSearchScan === true
-    if (writerTitleSearch && (indexed || bounded)) {
-      const scan = {
-        articles: [],
-        total: 0,
-        page,
-        limit,
-        totalPages: 0,
-        scanRequired: true as const,
-        browseMeta: undefined,
-      }
-      if (!indexed) return scan
-
-      const terms = readingRoomTerms(writerTitleSearch)
-      const filters = {
-        authorId,
-        tag,
-        category: args.category,
-        bookmarkIds: args.bookmarkIds,
-        hidden,
-      }
-      const probe = await probeReadingRoomIndex(ctx, terms, filters, bounded)
-      if (!probe) return scan
-      const matches = await matchReadingRoomRows(
-        ctx,
-        probe.rows,
-        terms,
-        filters,
-        probe.authors,
-        bounded
-      )
-      if (!matches) return scan
-
-      const { slice, total, totalPages, browseMeta } =
-        paginateReadingRoomMatches(matches.rows, {
-          ...args,
-          page,
-          limit,
-          sort,
-        })
-      const articles = []
-      let responseBytes = 0
-      for (const row of slice) {
-        if (bounded && !(await hasReadingRoomReadBudget(ctx))) return scan
-        const article = await loadReadingRoomArticle(
-          ctx,
-          row.articleId,
-          matches.authors
-        )
-        if (!article) continue
-        if (bounded) {
-          responseBytes += getConvexSize({
-            ...article,
-            author: article.author && { ...article.author },
-          })
-          // A prolific writer's profile can be repeated in every card.
-          if (responseBytes > 12 * 1024 * 1024) return scan
-        }
-        articles.push(article)
-      }
-      return { articles, total, page, limit, totalPages, browseMeta }
-    }
-
-    let rows: Doc<'articles'>[]
-    if (args.bookmarkIds) {
-      const ids = [...new Set(args.bookmarkIds)]
-        .map((id) => ctx.db.normalizeId('articles', id))
-        .filter((id) => id !== null)
-      const saved = await Promise.all(ids.map((id) => ctx.db.get(id)))
-      rows = saved.filter(
-        (article): article is Doc<'articles'> =>
-          article?.published === true &&
-          (!authorId || article.authorId === authorId) &&
-          (!tag || article.tags?.includes(tag) === true)
-      )
-    } else if (search && !writerTitleSearch) {
-      rows = await searchListingArticles(ctx, {
-        search,
-        authorUsername: args.author,
-        authorId,
-        filterTag: tag,
-        hidden,
-      })
-    } else if (tag) {
-      rows = await fetchArticlesByTagSearch(ctx, tag, authorId)
-    } else {
-      rows = authorId
-        ? await ctx.db
-            .query('articles')
-            .withIndex('by_author_published', (q) =>
-              q.eq('authorId', authorId).eq('published', true)
-            )
-            .order('desc')
-            .collect()
-        : await ctx.db
-            .query('articles')
-            .withIndex('by_published_date', (q) => q.eq('published', true))
-            .order('desc')
-            .collect()
-    }
-    rows = rows.filter(
-      (article) =>
-        isArticleListingReady(article) && !hidden.has(article.authorId)
-    )
-    if (args.category) {
-      rows = rows.filter(
-        (article) => articleCategory(article.tags) === args.category
-      )
-    }
-
-    const writers = new Map<
-      Id<'users'>,
-      Awaited<ReturnType<typeof enrichWithUser>>
-    >()
-    if (writerTitleSearch) {
-      await Promise.all(
-        [...new Set(rows.map((article) => article.authorId))].map(
-          async (id) => {
-            writers.set(id, await enrichWithUser(ctx, id))
-          }
-        )
-      )
-      const terms = readingRoomTerms(writerTitleSearch)
-      rows = rows.filter((article) => {
-        const writer = writers.get(article.authorId)
-        const text = [
-          article.title,
-          writer?.name ?? article.authorName,
-          writer?.username ?? article.authorUsername,
-        ]
-          .join(' ')
-          .toLowerCase()
-        return terms.every((term) => text.includes(term))
-      })
-    }
-    const { slice, total, totalPages, browseMeta } = paginateBrowseArticles(
-      rows,
-      sort,
-      offset,
-      limit
-    )
-    const enrichedArticles = await Promise.all(
-      slice.map(async (article) => ({
-        ...withShownCover(withoutPrivateFields(article)),
-        // Cards are public: only a finished upload (#679).
-        ...storageForViewer(article, false),
-        readTime: estimateArticleReadingMinutes(article.content),
-        author: writers.has(article.authorId)
-          ? (writers.get(article.authorId) ?? null)
-          : await enrichWithUser(ctx, article.authorId),
-      }))
-    )
     return {
-      articles: enrichedArticles,
-      total,
+      articles: [] as ReadingRoomCard[],
+      total: 0,
       page,
       limit,
-      totalPages,
-      browseMeta,
+      totalPages: 0,
+      browseMeta: {},
     }
   },
 })
 
-// Each call scans one bounded cursor range. Return only the public fields
-// needed to count and rank matches across ranges.
 export const scanReadingRoomSearch = query({
   args: {
     ...readingRoomFilters,
@@ -425,85 +197,7 @@ export const scanReadingRoomSearch = query({
     paginationOpts: paginationOptsValidator,
   },
   returns: paginationResultValidator(readingRoomRankValidator),
-  handler: async (ctx, args) => {
-    const author = args.author ? await findBrowseAuthor(ctx, args.author) : null
-    if (args.author && !author)
-      return { page: [], isDone: true, continueCursor: '' }
-    const authorId = author?._id
-    const options = {
-      ...args.paginationOpts,
-      numItems: Math.min(
-        READING_ROOM_SCAN_SIZE,
-        Math.max(1, args.paginationOpts.numItems)
-      ),
-      maximumRowsRead: READING_ROOM_SCAN_SIZE * 2,
-      maximumBytesRead: 4 * 1024 * 1024,
-    }
-    const indexed = (await getReadingRoomIndexState(ctx))?.complete
-    const batch = indexed
-      ? await (
-          authorId
-            ? ctx.db
-                .query('readingRoomArticles')
-                .withIndex('by_author', (q) => q.eq('authorId', authorId))
-            : ctx.db.query('readingRoomArticles')
-        ).paginate(options)
-      : await (
-          authorId
-            ? ctx.db
-                .query('articles')
-                .withIndex('by_author_published', (q) =>
-                  q.eq('authorId', authorId).eq('published', true)
-                )
-            : ctx.db
-                .query('articles')
-                .withIndex('by_published', (q) => q.eq('published', true))
-        ).paginate(options)
-
-    if (batch.pageStatus === 'SplitRequired') return { ...batch, page: [] }
-    const hidden = await writersLeftOut(ctx, args)
-    const candidates = batch.page.flatMap<
-      Parameters<typeof matchReadingRoomRows>[1][number]
-    >((row) =>
-      hidden.has(row.authorId)
-        ? []
-        : 'articleId' in row
-          ? [row]
-          : isArticleListingReady(row)
-            ? [{ ...row, articleId: row._id, createdAt: row._creationTime }]
-            : []
-    )
-    // The writer picker counts every public article using the same bounded
-    // cursor source. It resolves only the final top writers' profiles.
-    if (args.search === undefined) {
-      return {
-        ...batch,
-        page: candidates.map((row) => ({
-          articleId: row.articleId,
-          createdAt: row.createdAt,
-          publishedAt: row.publishedAt,
-          writerId: row.authorId,
-        })),
-      }
-    }
-    const matches = await matchReadingRoomRows(
-      ctx,
-      candidates,
-      readingRoomTerms(args.search),
-      {
-        authorId,
-        tag: args.tag?.trim() || undefined,
-        category: args.category,
-        bookmarkIds: args.bookmarkIds,
-      }
-    )
-    if (matches) return { ...batch, page: matches.rows }
-
-    // Writer and tag lookups also consume the transaction's read budget.
-    if (batch.splitCursor)
-      return { ...batch, page: [], pageStatus: 'SplitRequired' as const }
-    throw new Error('Reading Room scan exceeded its read budget')
-  },
+  handler: async () => ({ page: [], isDone: true, continueCursor: '' }),
 })
 
 export const loadReadingRoomSearchPage = query({
@@ -647,45 +341,14 @@ export const listBrowseAuthors = query({
   args: {
     limit: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
-    const limit = Math.min(Math.max(args.limit ?? 20, 1), 50)
-    const rows = await ctx.db
-      .query('articles')
-      .withIndex('by_published_date', (q) => q.eq('published', true))
-      .order('desc')
-      .collect()
-
-    const hidden = await loadTestAccountIds(ctx)
-    const counts = new Map<Id<'users'>, number>()
-    for (const article of rows) {
-      if (!isArticleListingReady(article)) continue
-      if (hidden.has(article.authorId)) continue
-      counts.set(article.authorId, (counts.get(article.authorId) ?? 0) + 1)
-    }
-
-    const sorted = [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, limit)
-
-    const authors: {
-      username: string
-      name: string | null
-      articleCount: number
-    }[] = []
-
-    for (const [authorId, articleCount] of sorted) {
-      const user = await ctx.db.get(authorId)
-      const username = user?.username?.trim()
-      if (!user || !username) continue
-      authors.push({
-        username,
-        name: user.name ?? null,
-        articleCount,
-      })
-    }
-
-    return authors
-  },
+  returns: v.array(
+    v.object({
+      username: v.string(),
+      name: v.union(v.string(), v.null()),
+      articleCount: v.number(),
+    })
+  ),
+  handler: async () => [],
 })
 
 // Resolve browser-local IDs through the current public reader route.

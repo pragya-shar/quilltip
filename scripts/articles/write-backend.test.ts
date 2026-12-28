@@ -1093,13 +1093,10 @@ describe('what a publish stores', () => {
         slug: published.slug,
       })) as { tags?: string[] } | null
       expect(read?.tags ?? []).toEqual(remove ? [] : ['Lighthouses'])
-      const found = await w.t.query(api.articles.listArticles, {
-        search: 'Lighthouses',
-      })
-      const ids = (found as { articles: { _id: string }[] }).articles.map(
-        (a) => a._id
+      const found = await w.t.query(api.search.find, { q: 'Lighthouses' })
+      expect(found.articles.map((a) => a.articleId)).toEqual(
+        remove ? [] : [d.id]
       )
-      expect(ids.includes(d.id)).toBe(!remove)
     })
 
   test('a cover the writer removed on the sheet is not published', async () => {
