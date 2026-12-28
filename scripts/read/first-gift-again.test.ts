@@ -244,6 +244,24 @@ describe('an open account whose first gift never came', () => {
     expect(host.textContent).not.toMatch(/saved/i)
   })
 
+  it('an answer about a saved tip during a tip under way does not take the offer off', async () => {
+    await says({ ...NO_GIFT, first: 'pass-1' })
+    await act(async () =>
+      firstTipWriter.set({
+        phase: 'opening',
+        id: 'first-tip-1',
+        articleId: ARTICLE_ID,
+        passage: { text: 'A line.', startOffset: 10, endOffset: 17 },
+        amount: { cents: 100, display: '$1.00', short: '$1' },
+        detail: 'Adding your practice money',
+      } as never)
+    )
+    act(() => hearSavedTip(null))
+    await act(async () => firstTipWriter.set({ phase: 'idle' }))
+    expect(passkey()).toEqual({ credentialId: 'pass-1', user: READER })
+    expect(control()).toBe('Tip $1')
+  })
+
   it('goes with its reader, and with the page', async () => {
     await says({ ...NO_GIFT, first: 'pass-1' })
     act(() => paymentsStore.setSession('user-other|s2'))

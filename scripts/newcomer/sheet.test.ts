@@ -401,10 +401,14 @@ describe('true words on every view', () => {
     expect(grant).toHaveBeenCalledTimes(1)
   })
 
-  it('a limit with no reset known names no time', async () => {
+  it.each([
+    ['no reset known', {}],
+    ['a reset that is no time', { resetAt: 9e15 }],
+  ])('a limit with %s names no time', async (_name, reset) => {
     answer.grantGift = async (): Promise<GiftResult> => ({
       ok: false,
       reason: 'connection-limit',
+      ...reset,
     })
     const el = await show(100)
     await act(async () => pageFlow(services).create())
