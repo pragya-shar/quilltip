@@ -15,6 +15,8 @@ import { readChainEnv } from './lib/chain/env'
 import { practiceConfig } from './lib/practiceConfig'
 import { firstTipAgain } from './practiceOffer'
 import { openingOf } from './passkeyAccountStore'
+import { liveSavedTip } from './lib/chain/savedReader'
+import { savedTipsEnabled } from './lib/chain/savedTip'
 import {
   practiceHistory,
   refillOffer,
@@ -91,7 +93,8 @@ const clockOf = (view: LedgerView | null) =>
  *
  * - `opening`: the reader's passkey account did not open, and whether it is
  *   still tried (`openingOf`), for `unopened`: their passkey's row, given only
- *   while they have no verified address.
+ *   while they have no verified address. Absent while their first tip is
+ *   saved: the account waits with it until the network costs less.
  *
  * Only the signed-in reader's own grants are read; `grantsOn` tells the
  * reader only what their own grant would answer (`PRACTICE_PAUSED` or
@@ -130,7 +133,7 @@ async function practiceStatus(
   const history = await practiceHistory(grants, utcDay(now))
   const started = history.started || !!open?.keys.some((k) => k.granted)
   const grantWaiting = history.grantWaiting
-  const opening =
+  let opening =
     unopened &&
     (await openingOf(ctx, unopened.row, {
       network: unopened.network,
@@ -140,6 +143,8 @@ async function practiceStatus(
       ),
       now,
     }))
+  if (opening && savedTipsEnabled() && (await liveSavedTip(ctx, userId, now)))
+    opening = null
   const account = opening ? { opening } : {}
   let cfg: ReturnType<typeof practiceConfig>
   try {

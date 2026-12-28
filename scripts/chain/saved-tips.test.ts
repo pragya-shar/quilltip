@@ -2514,6 +2514,159 @@ describe('the start, offered again after a tip that was not sent', () => {
   })
 })
 
+describe('a first tip that can start, and is only saved for now', () => {
+  /** The word of `balance.session`: the passkey the start signs in with. */
+  const word = async (w: World, r: Reader) =>
+    (await as(w, r).query(api.balance.session))?.practice.first
+  const drop = (w: World, r: Reader, s: TipToSave) =>
+    as(w, r).mutation(api.savedTips.drop, { requestId: s.requestId })
+  const accountIs = (w: World, r: Reader, account: Record<string, unknown>) =>
+    w.t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').collect()).find(
+        (x) => x.userId === r.id
+      )!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, ...account } as never,
+      })
+    })
+
+  it('an account that never had a tip or a gift gets the word, until its tip is saved', async () => {
+    const { w, r } = await highWorld()
+    expect((await offerFor(w, r)).mode).toBe('save')
+    expect(await word(w, r)).toBe(again(r).credentialId)
+    // Asked for and never signed: nothing waits.
+    const s = await save(w, r)
+    expect(await word(w, r)).toBe(again(r).credentialId)
+    await sign(w, r, s)
+    expect(await word(w, r)).toBeUndefined()
+    await drop(w, r, s)
+    expect(await word(w, r)).toBe(again(r).credentialId)
+  })
+
+  it.each([
+    ['is still tried', { stage: 'failed', retrying: true }],
+    ['waits for its first try', { stage: 'pending', attempts: 0 }],
+    ['is being opened', { stage: 'deploying', attempts: 1 }],
+  ])('an account that %s: a tip that is saved needs none', async (_, how) => {
+    const { w, r } = await highWorld()
+    await accountIs(w, r, { ...how, updatedAt: Date.now() })
+    expect(await word(w, r)).toBe(again(r).credentialId)
+    expect((await saved(w, r)).status).toBe('unsigned')
+    // A gift would need the account: no word while it is tried.
+    const other = await newcomer(w)
+    await feesLow(w)
+    await accountIs(w, other, { ...how, updatedAt: Date.now() })
+    expect((await offerFor(w, other)).mode).toBe('grant')
+    expect(await word(w, other)).toBeUndefined()
+  })
+
+  it('an account that waits with its saved tip is not said to have failed', async () => {
+    const { w, r } = await highWorld()
+    const opening = async () =>
+      (await as(w, r).query(api.balance.session))?.practice.opening
+    expect(await opening()).toBe('ended')
+    const s = await saved(w, r)
+    expect(await opening()).toBeUndefined()
+    // Saving is turned off: no tip carries the account any more.
+    vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+    expect(await opening()).toBe('ended')
+    vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
+    await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
+    expect(await opening()).toBeUndefined()
+    // Its tip ended unsent: the account is said as it stands again.
+    await drop(w, r, s)
+    expect(await opening()).toBe('soon')
+  })
+
+  it('not for an account that is somebody else’s, nor for a wallet', async () => {
+    const { w, r } = await highWorld()
+    await accountIs(w, r, { stage: 'conflict' })
+    expect(await word(w, r)).toBeUndefined()
+    const other = await newcomer(w)
+    await w.t.run((ctx) =>
+      ctx.db.patch(other.id, {
+        stellarAddress: OTHER_WRITER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    )
+    expect(await word(w, other)).toBeUndefined()
+  })
+
+  it('not while nothing can be saved, and with saving off only for a gift', async () => {
+    const { w, r } = await highWorld()
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', '')
+    expect(await word(w, r)).toBeUndefined()
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
+    vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+    expect((await offerFor(w, r)).mode).toBe('none')
+    expect(await word(w, r)).toBeUndefined()
+    await feesLow(w)
+    expect(await word(w, r)).toBe(again(r).credentialId)
+  })
+
+  describe('a save whose page was reloaded, and the press after it', () => {
+    /** The gift and the tip that came of it all, once the fee is low. */
+    const comes = async (w: World, r: Reader) => {
+      await feesLow(w)
+      await pass(w)
+      const { receipts, saved: rows } = await all(w)
+      expect(receipts).toHaveLength(1)
+      expect(rows.filter((x) => x.status === 'sent')).toHaveLength(1)
+      expect(await word(w, r)).toBeUndefined()
+      const gifts = await w.t.run((ctx) =>
+        ctx.db.query('practiceGrants').collect()
+      )
+      expect(gifts.filter((g) => g.status !== 'failed')).toHaveLength(1)
+      return rows.find((x) => x.status === 'sent')!.requestId
+    }
+
+    it('its signature lands before the press: the press is told of the one tip', async () => {
+      const { w, r } = await highWorld()
+      const late = await save(w, r)
+      expect(await word(w, r)).toBe(again(r).credentialId)
+      expect((await sign(w, r, late)).status).toBe('saved')
+      expect(await errorCode(save(w, r))).toBe('SAVED_TIP_LIVE')
+      expect(await mine(w, r)).toMatchObject({ requestId: late.requestId })
+      expect(await comes(w, r)).toBe(late.requestId)
+    })
+
+    it('its signature lands after the press: it is no tip any more', async () => {
+      const { w, r } = await highWorld()
+      const late = await save(w, r)
+      const next = await save(w, r)
+      expect(await sign(w, r, late)).toEqual({
+        status: 'ended',
+        reason: 'dropped',
+      })
+      expect((await sign(w, r, next)).status).toBe('saved')
+      expect(await sign(w, r, late)).toMatchObject({ status: 'ended' })
+      expect(await comes(w, r)).toBe(next.requestId)
+    })
+
+    it('the ask itself lands after the press’s tip was saved: refused', async () => {
+      const { w, r } = await highWorld()
+      const next = await saved(w, r)
+      expect(await errorCode(save(w, r))).toBe('SAVED_TIP_LIVE')
+      expect(await comes(w, r)).toBe(next.requestId)
+    })
+
+    it('the ask lands between the press’s two steps: at most one is saved, and that press is told', async () => {
+      const { w, r } = await highWorld()
+      const next = await save(w, r)
+      await save(w, r)
+      expect(await sign(w, r, next)).toEqual({
+        status: 'ended',
+        reason: 'dropped',
+      })
+      expect(await mine(w, r)).toBeNull()
+      expect(await word(w, r)).toBe(again(r).credentialId)
+      const last = await saved(w, r)
+      expect(await comes(w, r)).toBe(last.requestId)
+    })
+  })
+})
+
 describe('the page’s own part, against these functions', () => {
   /** A browser of this reader with its own store and key. */
   async function browser(w: World, r: Reader) {

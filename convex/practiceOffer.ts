@@ -204,12 +204,13 @@ async function notOpened(
 
 /**
  * The passkey of a reader who never had their first gift, when one would be
- * given now: their first tip may start again, and its start signs in with this
- * passkey only. Their account is open, or it did not open and no try is to
- * come. Else null. For a caller that knows the account has had no balance and
- * that no gift of theirs was sent or waits (`balance.session`). Nothing is
- * reserved or opened by it: each start counts against the limits as any other
- * does.
+ * given now, or a tip be saved for one: their first tip may start again, and
+ * its start signs in with this passkey only. Their account is open, or it did
+ * not open and no try is to come. A tip that is only saved opens nothing now:
+ * for it the account may still be tried. Else null. For a caller that knows
+ * the account has had no balance and that no gift of theirs was sent or waits
+ * (`balance.session`). Nothing is reserved or opened by it: each start counts
+ * against the limits as any other does.
  */
 export async function firstTipAgain(
   ctx: QueryCtx,
@@ -224,13 +225,27 @@ export async function firstTipAgain(
     now: number
   }
 ): Promise<string | null> {
-  const reader = o.address ?? (await notOpened(ctx, o))
+  let reader = o.address ?? (await notOpened(ctx, o))
+  let offered: PracticeOffer | null = null
+  // Only while the fee is high can a tip be saved: that is asked first, so an
+  // account that is opened at an ordinary price costs two rows, not an offer.
+  if (
+    !reader &&
+    o.original &&
+    savedTipsEnabled(process.env) &&
+    (await firstTipWay(ctx)).way === 'later'
+  ) {
+    offered = await offerFor(ctx, o.userId, o.now)
+    if (offered.mode === 'save')
+      reader = passkeyAccountFrom(o.original, o.passphrase)?.contractId ?? null
+  }
   if (!reader || !StrKey.isValidContract(reader)) return null
   // Whether the account may have it at all: its start asks for the passkey
   // when this session is too old.
   const consent = await passkeyConsent(ctx, { ...o, reader, sessionId: null })
   if (consent === 'PRACTICE_NOT_PASSKEY') return null
-  if ((await offerFor(ctx, o.userId, o.now)).mode !== 'grant') return null
+  offered ??= await offerFor(ctx, o.userId, o.now)
+  if (offered.mode === 'none') return null
   const row = o.original ?? (await originalCredential(ctx, o.userId))
   return row?.credentialId ?? null
 }
