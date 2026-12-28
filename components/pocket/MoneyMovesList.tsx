@@ -13,9 +13,6 @@ import { recordHref, whenShort } from './copy'
 
 const ID = 'pocket-activity-moves'
 
-/** A source that does not say: a wallet account. */
-const walletAccount = () => false
-
 /** What each move is called, and the way it went. */
 const KINDS = {
   practice: { name: 'Practice money', icon: AddIcon, direction: 'in' },
@@ -33,10 +30,11 @@ const KINDS = {
     way: () => 'to your wallet',
   },
   earnings: {
-    name: 'Earnings withdrawn',
+    name: 'Earnings paid',
     icon: WithdrawIcon,
     direction: 'out',
-    way: paidTo,
+    // By this payment's own record, not by the account the person has now.
+    way: ({ to }: MoneyMove) => paidTo(to ? to === 'passkey' : null),
   },
 } as const
 
@@ -82,7 +80,6 @@ export function MoneyMovesList({
   now: number
 }) {
   const source = usePocketSource()
-  const passkey = (source.usePasskeyAccount ?? walletAccount)()
   const someUnlisted = useUnlisted(moves)
   const rows = (moves?.newest ?? []).flatMap((move) => {
     const kind = kindOf(move)
@@ -105,8 +102,8 @@ export function MoneyMovesList({
           const exact = formatExactAmount(move.baseUnits, move.token)
           // Only a writer with a wallet withdraws earnings themselves.
           const name =
-            move.kind === 'earnings' && passkey !== false
-              ? 'Earnings paid'
+            move.kind === 'earnings' && move.to === 'wallet'
+              ? 'Earnings withdrawn'
               : kind.name
           return (
             <li key={move.id}>
@@ -129,7 +126,7 @@ export function MoneyMovesList({
                 status="done"
                 detail={
                   'way' in kind && move.token
-                    ? `${exact} ${kind.way(passkey)}`
+                    ? `${exact} ${kind.way(move)}`
                     : exact
                 }
                 time={move.at === null ? undefined : whenShort(move.at, now)}

@@ -8,8 +8,9 @@
  * in it, and the withdrawals add up to the collected figure. Where money
  * came into a balance without a record, it says that some is not listed.
  */
+import { Buffer } from 'buffer'
 import { convexTest } from 'convex-test'
-import { Keypair } from '@stellar/stellar-sdk'
+import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { api } from '../../convex/_generated/api'
 import {
@@ -104,6 +105,7 @@ describe('money in and out besides tips', () => {
       newest: [],
       more: false,
       unlisted: false,
+      earningsTo: null,
     })
     const first = await practice(t, s, 1, { first: true })
     const again = await practice(t, s, 2)
@@ -469,5 +471,132 @@ describe('money in and out besides tips', () => {
     expect(await said()).toBe(false)
     await raise(t, BigInt(1), 1)
     expect(await said()).toBe(true)
+  })
+})
+
+describe('where earnings went, by each payment’s own record', () => {
+  const PASSKEY = StrKey.encodeContract(Buffer.alloc(32, 7))
+  type S = Awaited<ReturnType<typeof seed>>
+
+  /** Payment number `n` of the writer’s earnings, to `recipient`. */
+  const paid = (t: T, n: number, recipient: string) =>
+    ingest(
+      t,
+      ev.claimed(recipient, BigInt(n), { ledger: LEDGER + n, txHash: tx(n) })
+    )
+  /** The writer has a passkey account from now on, not the wallet. */
+  const joinPasskey = (t: T, s: S) =>
+    t.run((ctx) => ctx.db.patch(s.authorId, { stellarAddress: PASSKEY }))
+  /** Tips that were paid straight to the writer’s address, and no other. */
+  const paidStraight = (t: T, s: S) =>
+    t.run((ctx) =>
+      ctx.db.insert('authorEarnings', {
+        userId: s.authorId,
+        totalEarnedUsd: 2,
+        totalEarnedCents: 200,
+        availableBalanceUsd: 0,
+        availableBalanceCents: 0,
+        pendingBalanceUsd: 0,
+        pendingBalanceCents: 0,
+        withdrawnUsd: 0,
+        withdrawnCents: 0,
+        tipCount: 1,
+        v2EarnedCents: 200,
+        createdAt: T0,
+        updatedAt: T0,
+      })
+    )
+  const went = async (t: T, s: S) => {
+    const { newest, earningsTo } = await movesOf(t, s.authorId)
+    return { rows: newest.map((move) => move.to), earningsTo }
+  }
+
+  it('says a wallet for a writer with a wallet, and a passkey account for a writer with one', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    expect(await went(t, s)).toEqual({ rows: [], earningsTo: null })
+    await paid(t, 1, WRITER)
+    expect(await went(t, s)).toEqual({
+      rows: ['wallet'],
+      earningsTo: 'wallet',
+    })
+    const other = convexTest(schema, modules)
+    const o = await seed(other)
+    await joinPasskey(other, o)
+    await paid(other, 1, PASSKEY)
+    expect(await went(other, o)).toEqual({
+      rows: ['passkey'],
+      earningsTo: 'passkey',
+    })
+  })
+
+  it('says each its own for a writer who had a wallet and has a passkey account now, and one kind for neither sum', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await paid(t, 1, WRITER)
+    await paid(t, 2, WRITER)
+    await joinPasskey(t, s)
+    // Nothing was paid to the passkey account yet.
+    expect(await went(t, s)).toEqual({
+      rows: ['wallet', 'wallet'],
+      earningsTo: 'wallet',
+    })
+    await paid(t, 3, PASSKEY)
+    const moves = await movesOf(t, s.authorId)
+    expect(moves.newest.map((move) => [move.baseUnits, move.to])).toEqual([
+      ['3', 'passkey'],
+      ['2', 'wallet'],
+      ['1', 'wallet'],
+    ])
+    expect(moves.earningsTo).toBeNull()
+    // The kind only, never an address.
+    expect(JSON.stringify(moves)).not.toMatch(/[GC][A-Z2-7]{55}/)
+  })
+
+  it('knows of an older payment to a wallet that the list leaves out', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await paid(t, 1, WRITER)
+    await joinPasskey(t, s)
+    // The read is one longer than the list: here it does not reach the first.
+    const last = MONEY_MOVES_LIMIT + 2
+    for (let n = 2; n <= last; n++) await paid(t, n, PASSKEY)
+    const listed = Array(MONEY_MOVES_LIMIT).fill('passkey')
+    expect(await went(t, s)).toEqual({ rows: listed, earningsTo: null })
+    // Without that first one, all of them went to the passkey account.
+    await t.run(async (ctx) =>
+      ctx.db.delete((await ctx.db.query('tabClaims').first())!._id)
+    )
+    expect(await went(t, s)).toEqual({ rows: listed, earningsTo: 'passkey' })
+  })
+
+  it('takes tips paid straight to the writer for a wallet’s only while the writer has no passkey account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await paidStraight(t, s)
+    expect(await went(t, s)).toEqual({ rows: [], earningsTo: 'wallet' })
+    await paid(t, 1, WRITER)
+    expect(await went(t, s)).toEqual({
+      rows: ['wallet'],
+      earningsTo: 'wallet',
+    })
+    // No record says which address they went to.
+    await joinPasskey(t, s)
+    expect((await went(t, s)).earningsTo).toBeNull()
+  })
+
+  it('names no kind for an address that is neither', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await paid(t, 1, WRITER)
+    await paid(t, 2, WRITER)
+    await t.run(async (ctx) =>
+      ctx.db.patch((await ctx.db.query('tabClaims').first())!._id, {
+        recipient: 'unknown',
+      })
+    )
+    const { newest, earningsTo } = await movesOf(t, s.authorId)
+    expect(newest.map((move) => 'to' in move)).toEqual([true, false])
+    expect(earningsTo).toBeNull()
   })
 })

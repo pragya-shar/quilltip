@@ -65,7 +65,7 @@ import { chainView } from './closingSessions'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
-import { moneyMoves } from './moves'
+import { moneyMoves, movesWent } from './moves'
 import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 
 // The balance inside the real application shell, on the money layer's own
@@ -159,6 +159,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //               newer server: a kind and an asset this page has no words
 //               for), `none` (a server that lists them, for a person who has
 //               none). Absent: no answer about them.
+//   ?went=      with ?moves=: where the earnings went (./moves,
+//               `movesWent`). By default to the kind of account of now.
 //   ?sent=, ?thanked=, ?ask=  many tips sent, a first page of them, and which
 //               were thanked (../sentTips)
 //   ?words=     the words the newest tip to the person was for; past 160
@@ -460,7 +462,15 @@ const earlierWallets = {
 } as const
 const earlier = params.get('earlier') as keyof typeof earlierWallets | null
 
-const moves = moneyMoves(params.get('moves'), Date.now())
+const moves = movesWent(
+  moneyMoves(params.get('moves'), Date.now()),
+  params.get('went') ??
+    (params.get('passkey') === 'loading'
+      ? 'unsaid'
+      : params.has('passkey')
+        ? 'passkey'
+        : 'wallet')
+)
 
 function useEarningsState(given: EarningsView): EarningsView {
   const known =

@@ -195,8 +195,8 @@ export async function everyOpenSettlement(
  * Whether a fallback run has something to do now: an open settlement, a pair in
  * the queue of any balance contract, a parked pair whose time has come, or a
  * withdrawal. It asks no due rule, so it says yes to every pair a run would
- * look at. Parked pairs past their window it does not see: the idle run
- * (`SETTLE_IDLE_MINUTES`) closes those.
+ * look at. Parked pairs past their window it does not see: the fallback run
+ * (`tabSettlement.fallbackRun`) closes those.
  */
 export async function settlementWaits(
   ctx: QueryCtx,

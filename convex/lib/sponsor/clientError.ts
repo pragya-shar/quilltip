@@ -11,6 +11,18 @@ import { SponsorRefusal } from './policy'
 
 export type SponsorErrorData = { code: string; message: string }
 
+/**
+ * An operator's line in the log. Never from a function that a public caller
+ * can reach: those schedule `sponsorStore.logDetail`, which writes it.
+ */
+export function writeDetail(line: {
+  source: string
+  code: string
+  detail: string
+}): void {
+  console.error(`[${line.source}] ${line.code}: ${line.detail}`)
+}
+
 const PAUSED = 'Sponsored calls are paused for now.'
 const REFUSED = 'That request was refused. Nothing was sent.'
 const NOT_SENT = 'That did not go through. Nothing was sent.'

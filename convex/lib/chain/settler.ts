@@ -926,7 +926,21 @@ export function parseSettlementEvents(
 // ---------------------------------------------------------------------------
 // The run
 
-function errorText(error: unknown): string {
+/** The settler account's balance, with the alert that it is low. */
+export async function readBalance(
+  deps: Pick<SettlerDeps, 'submitter' | 'log'>
+): Promise<bigint | null> {
+  const balance = await deps.submitter.balance().catch(() => null)
+  if (balance !== null && balance < BALANCE_ALERT_STROOPS) {
+    deps.log('TAB_SETTLER_BALANCE_LOW', {
+      settler: deps.submitter.settlerAddress,
+      balance: balance.toString(),
+    })
+  }
+  return balance
+}
+
+export function errorText(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
 }
 
@@ -1178,14 +1192,8 @@ async function settleOnce(
     await tidyQueue(cycle, latest, now, result)
 
     // 3. Alerts.
-    const balance = await deps.submitter.balance().catch(() => null)
+    const balance = await readBalance(deps)
     run.balance = balance
-    if (balance !== null && balance < BALANCE_ALERT_STROOPS) {
-      deps.log('TAB_SETTLER_BALANCE_LOW', {
-        settler: deps.submitter.settlerAddress,
-        balance: balance.toString(),
-      })
-    }
     const settled = await settleDuePairs(cycle, latest, now, result, {
       ...OWN_LIMITS,
       ...(deps.pollAttempts !== undefined ? { polls: deps.pollAttempts } : {}),

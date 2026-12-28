@@ -1,8 +1,9 @@
 'use node'
 /**
  * The tab settler (docs/architecture/v2/05-flows-and-admin.md, section
- * 5.7; 06-app-integration.md, section 6.3). An acceptance schedules a run;
- * a fallback run starts within a minute while anything still waits.
+ * 5.7; 06-app-integration.md, section 6.3). An acceptance schedules a run
+ * (`settleDue`); one starts within a minute while anything still waits. Every
+ * ten minutes `settleFallback` looks after the rest.
  *
  * Order of checks: `assertBackendTestnet()` (through `readChainEnv`), then
  * `SETTLEMENT_ENABLED=true` and `TAB_CONTRACT_ID`, and only then is
@@ -20,8 +21,10 @@ import {
   EXTRA_CALL_MS,
   HOLD_DUE_RULE,
   dueRuleFromEnv,
+  errorText,
   newRun,
   noteIncluded,
+  readBalance,
   runSettlementCycle,
   type ContractCycle,
   type CycleResult,
@@ -67,6 +70,23 @@ export function settlerKeypair(env: EnvLike = process.env): Keypair {
     })
   }
   return Keypair.fromSecret(secret)
+}
+
+/** The network and the settler's account, for `TAB_CONTRACT_ID`. */
+function connect(
+  chain: ReturnType<typeof readChainEnv> & { tabContractId: string }
+) {
+  const keypair = settlerKeypair()
+  const rpcClient = createBackendRpcClient()
+  const server = new rpc.Server(chain.rpcUrl)
+  const submitter: SettlementSubmitter = localKeySubmitter({
+    keypair,
+    passphrase: chain.passphrase,
+    tabContractId: chain.tabContractId,
+    server,
+    rpcClient,
+  })
+  return { keypair, rpcClient, server, submitter }
 }
 
 /**
@@ -212,8 +232,38 @@ const paidAnyone = ({ settled, extras = [] }: CycleResult) =>
   settled > 0 || extras.some((contract) => contract.settled > 0)
 
 /**
- * The fallback run (`settleSchedule.ts`) and the run an acceptance schedules.
- * Does nothing unless settlement is enabled.
+ * Cron: the fallback run (`settleSchedule.ts`). While nothing waits it costs
+ * one call beside its own (`tabSettlement.fallbackRun`): it reads the network
+ * and the settler's balance, as a run of `settleDue` does. Anything that waits
+ * is work for `settleDue`, which is started for it.
+ */
+export const settleFallback = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ status: string; reason?: string }> => {
+    const config = settlerConfig()
+    if (!config.enabled) return { status: 'disabled', reason: config.reason }
+    const { rpcClient, submitter } = connect(config.chain)
+    try {
+      const { latestLedger: ledger } = await rpcClient.getHealth()
+      const { status, uncovered } = await ctx.runMutation(
+        internal.tabSettlement.fallbackRun,
+        { ledger }
+      )
+      for (const { tabContractId, count } of uncovered) {
+        log('TAB_SETTLER_PAIRS_UNCOVERED', { tabContractId, count })
+      }
+      if (status === 'nothing_due') await readBalance({ submitter, log })
+      return { status }
+    } catch (error) {
+      log('TAB_SETTLER_RUN_FAILED', { message: errorText(error) })
+      throw error
+    }
+  },
+})
+
+/**
+ * The run an acceptance schedules, and the one that starts while something
+ * waits. Does nothing unless settlement is enabled.
  */
 export const settleDue = internalAction({
   args: {
@@ -226,16 +276,7 @@ export const settleDue = internalAction({
     if (!config.enabled) return { status: 'disabled', reason: config.reason }
     const requested = args.requested === true
     const { chain } = config
-    const keypair = settlerKeypair()
-    const rpcClient = createBackendRpcClient()
-    const server = new rpc.Server(chain.rpcUrl)
-    const submitter: SettlementSubmitter = localKeySubmitter({
-      keypair,
-      passphrase: chain.passphrase,
-      tabContractId: chain.tabContractId,
-      server,
-      rpcClient,
-    })
+    const { keypair, rpcClient, server, submitter } = connect(chain)
     const holder = `settler-${Date.now()}-${Math.random().toString(36).slice(2)}`
     const source = keypair.publicKey()
     const run = newRun()

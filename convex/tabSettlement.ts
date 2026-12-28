@@ -4,9 +4,11 @@
  * `convex/tabSettler.ts` calls them; nothing here touches the network.
  */
 import { v } from 'convex/values'
+import { internal } from './_generated/api'
 import {
   internalMutation,
   internalQuery,
+  type MutationCtx,
   type QueryCtx,
 } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
@@ -24,6 +26,7 @@ import {
   rejectVouchers,
   returnParkedPairs,
   selectSettlementCandidates,
+  settlementWaits,
   sweepEndedPairs,
 } from './lib/chain/settlementStore'
 import {
@@ -31,7 +34,7 @@ import {
   requestSettlement,
 } from './lib/chain/settleSchedule'
 import { tabError } from './lib/chain/tabLedger'
-import { namedExtraContract } from './lib/chain/tokens'
+import { extraBalanceContracts, namedExtraContract } from './lib/chain/tokens'
 import { openWithdrawal } from './lib/chain/withdrawalPolicy'
 
 /**
@@ -58,19 +61,21 @@ function tabChain(named?: string) {
   }
 }
 
+function takeSettlerLease(ctx: MutationCtx, holder: string, now: number) {
+  const chain = readChainEnv()
+  return acquireLease(ctx, {
+    name: 'settler',
+    holder,
+    ttlMs: SETTLER_LEASE_TTL_MS,
+    now,
+    network: chain.network,
+    chainEpoch: chain.chainEpoch,
+  })
+}
+
 export const acquireSettlerLease = internalMutation({
   args: { holder: v.string() },
-  handler: async (ctx, args) => {
-    const chain = readChainEnv()
-    return acquireLease(ctx, {
-      name: 'settler',
-      holder: args.holder,
-      ttlMs: SETTLER_LEASE_TTL_MS,
-      now: Date.now(),
-      network: chain.network,
-      chainEpoch: chain.chainEpoch,
-    })
-  },
+  handler: (ctx, args) => takeSettlerLease(ctx, args.holder, Date.now()),
 })
 
 /** A requested settler run that could not settle asks for another one. */
@@ -99,16 +104,18 @@ export const releaseSettlerLease = internalMutation({
  */
 export const recordSettlerRun = internalMutation({
   args: { at: v.number() },
-  handler: async (ctx, args) => {
-    const lease = await ctx.db
-      .query('chainLeases')
-      .withIndex('by_name', (q) => q.eq('name', 'settler'))
-      .unique()
-    if (!lease) return
-    if (lease.lastOkAt !== undefined && lease.lastOkAt >= args.at) return
-    await ctx.db.patch(lease._id, { lastOkAt: args.at })
-  },
+  handler: (ctx, args) => noteSettlerRun(ctx, args.at),
 })
+
+async function noteSettlerRun(ctx: MutationCtx, at: number): Promise<void> {
+  const lease = await ctx.db
+    .query('chainLeases')
+    .withIndex('by_name', (q) => q.eq('name', 'settler'))
+    .unique()
+  if (!lease) return
+  if (lease.lastOkAt !== undefined && lease.lastOkAt >= at) return
+  await ctx.db.patch(lease._id, { lastOkAt: at })
+}
 
 export const listOpenSettlements = internalQuery({
   args: {},
@@ -125,14 +132,81 @@ export const sweepExpired = internalMutation({
     limit: v.optional(v.number()),
     tabContractId: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
-    const extra = namedExtraContract(args.tabContractId)
-    return sweepEndedPairs(ctx, {
-      extra,
-      ledger: extra ? args.ledger : await indexedLedgerAtMost(ctx, args.ledger),
+  handler: (ctx, args) =>
+    sweep(ctx, {
+      tabContractId: args.tabContractId,
+      ledger: args.ledger,
       limit: Math.min(Math.max(1, args.limit ?? SWEEP_LIMIT), 500),
-      now: Date.now(),
-    })
+    }),
+})
+
+async function sweep(
+  ctx: MutationCtx,
+  args: { tabContractId?: string; ledger: number; limit: number }
+) {
+  const extra = namedExtraContract(args.tabContractId)
+  return sweepEndedPairs(ctx, {
+    extra,
+    ledger: extra ? args.ledger : await indexedLedgerAtMost(ctx, args.ledger),
+    limit: args.limit,
+    now: Date.now(),
+  })
+}
+
+/**
+ * The fallback run in one call, for when nothing waits (`settlementWaits`):
+ * on each balance contract it closes the pairs whose window ended, and it
+ * records that the settler still runs. `ledger` is the network's latest.
+ *
+ * With work, or with more pairs to close than one call takes, it starts
+ * `settleDue` and leaves the rest to it. `busy`: another run has the lease,
+ * and nothing was done.
+ */
+export const fallbackRun = internalMutation({
+  args: { ledger: v.number() },
+  handler: async (
+    ctx,
+    { ledger }
+  ): Promise<{
+    status: 'nothing_due' | 'started' | 'busy'
+    /** Pairs of a listed contract that no sweep closes (`sweepEndedPairs`). */
+    uncovered: Array<{ tabContractId: string; count: number }>
+  }> => {
+    const now = Date.now()
+    const uncovered: Array<{ tabContractId: string; count: number }> = []
+    const start = () =>
+      ctx.scheduler.runAfter(0, internal.tabSettler.settleDue, {})
+    if (await settlementWaits(ctx, now)) {
+      await start()
+      return { status: 'started', uncovered }
+    }
+    const holder = `settler-${now}-${Math.random().toString(36).slice(2)}`
+    if (!(await takeSettlerLease(ctx, holder, now))) {
+      return { status: 'busy', uncovered }
+    }
+    let closed = 0
+    let more = false
+    const { tabContractId: own } = tabChain()
+    for (const id of [own, ...extraBalanceContracts().contracts]) {
+      const swept = await sweep(ctx, {
+        tabContractId: id,
+        ledger,
+        limit: SWEEP_LIMIT - closed,
+      })
+      closed += swept.closed
+      if (swept.uncovered) {
+        uncovered.push({ tabContractId: id, count: swept.uncovered })
+      }
+      more = swept.more
+      if (more) break
+    }
+    await releaseLease(ctx, { name: 'settler', holder })
+    if (more) {
+      await start()
+      return { status: 'started', uncovered: [] }
+    }
+    await noteSettlerRun(ctx, now)
+    return { status: 'nothing_due', uncovered }
   },
 })
 

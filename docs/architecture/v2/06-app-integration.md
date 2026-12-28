@@ -203,10 +203,10 @@ New modules:
 | `convex/chain/config.ts`               | `getChainConfig` (public query: network, contract IDs, `minTip`, pause state); `refreshChainConfig` (internal action, hourly cron)                                                                                                                           |
 | `convex/chain/articles.ts`             | `prepareRegistration`, `prepareContentUpdate`, `prepareAuthorProposal`, `prepareAuthorAccept`, `getRegistration` (query)                                                                                                                                     |
 | `convex/chain/submissions.ts`          | `recordSubmitted`, `getSubmissionStatus` (query), internal `verifySubmission`, and the `recheckPending` job with the expiry rule of [section 6.1](#61-transaction-lifecycle)                                                                                 |
-| `convex/chain/indexer.ts`              | Internal `pollEvents` (cron, every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                  |
+| `convex/chain/indexer.ts`              | Internal `pollEvents` (every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                        |
 | `convex/tipsV2.ts`                     | `prepareDirectTip`, `prepareHighlightTip`, `prepareBatch`, `recordSubmitted`, `getTipStatus`                                                                                                                                                                 |
 | `convex/tabs.ts`                       | `getMyTab`, `prepareOpen`, `prepareDeposit`, `prepareRegisterKey`, `prepareRevokeKey`, `prepareWithdrawStart`, `prepareWithdraw`, `prepareTip`, `submitTip`, `getWriterPending`, `getLatestVouchersForWriter` (countersigned; no page asks for vouchers yet) |
-| `convex/tabSettler.ts` (`"use node"`)  | Internal `settleDue` (scheduled 15 s after an acceptance, and started by `idleLook`, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                       |
+| `convex/tabSettler.ts` (`"use node"`)  | Internal `settleDue` (scheduled 15 s after an acceptance, and started by `idleLook`, under a lease, only when `SETTLEMENT_ENABLED=true`), `settleFallback` (every 10 min), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)      |
 | `convex/nftAutoMint.ts` (`"use node"`) | Internal `run` (started by `idleLook`, under the `minter` lease, only when `NFT_AUTO_MINT_ENABLED=true`): the [automatic collectible](#automatic-collectible)                                                                                                |
 | `convex/nftAutoMintStore.ts`           | Its feeds, its sum, the steps of a mint, and `deskStatus` (query, for the article's author only)                                                                                                                                                             |
 | `convex/nftsV2.ts`                     | `getMintEligibility` (live from Core), `prepareMint`, `prepareTransfer`, and the metadata query for `/api/nft/[id]`                                                                                                                                          |
@@ -350,10 +350,13 @@ total that it reads itself.
   `canonicalArticleBytes`.
 - **`convex/arweave.ts`.** Uploads `canonicalArticleBytes` as the body. The
   upload time moves to a tag.
-- **`convex/crons.ts`.** Adds `pollEvents` (1 min), `refreshChainConfig`
-  (1 h) and `idleLook:look` (1 min). The look asks in one transaction which of
-  eight jobs have work, `settleDue` and `recheckPending` among them, and starts
-  those. `settleDue` also runs every 10 minutes on its own, the others every 30.
+- **`convex/crons.ts`.** Adds `refreshChainConfig` (1 h) and `idleLook:look`
+  (1 min). The look starts `pollEvents` each minute. It asks in one transaction
+  which of eight other jobs have work, `settleDue` and `recheckPending` among
+  them, and starts those. `tabSettler.settleFallback` runs every 10 minutes and
+  starts `settleDue` if something waits; the other jobs also run every 30
+  minutes on their own. `pollIfMissed` (10 min) starts `pollEvents` when no run
+  has ended for 5 minutes.
 
 **Removed after cutover** ([section 8.6](08-testing-and-deployment.md#86-removal-after-cutover)):
 
@@ -420,9 +423,11 @@ no_event` and `needsReview = true`. No retry is offered either.
 
 ## 6.5 Event indexer
 
-1. **Lease.** `pollEvents` runs every minute and takes the `indexer` lease
-   first, so the cursor never moves backwards. The same transaction reads the
-   cursor, and the one that stores the last page gives the lease back.
+1. **Lease.** `pollEvents` runs every minute under the `indexer` lease, so the
+   cursor never moves backwards. The minute's look takes the lease and reads the
+   cursor in its own transaction and gives both to the run. A run that starts
+   more than 5 seconds later, or that something else asked for, does this
+   itself. The transaction that stores the last page gives the lease back.
 2. **Request.** It calls `getEvents` with:
    - `filters: [{type: 'contract', contractIds: [core, tab, nft]}]`
    - `limit: 1000`

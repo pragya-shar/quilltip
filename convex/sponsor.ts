@@ -81,6 +81,7 @@ import {
   codeOf,
   errorDetail,
   toClientError,
+  writeDetail,
   type SponsorErrorData,
 } from './lib/sponsor/clientError'
 import { deployPayload, newAccountSalt } from './lib/passkey/account'
@@ -270,10 +271,9 @@ function probeDeploy(s: Settings) {
  * secret, anything derived from it, a balance or an RPC answer.
  */
 async function checkSigner(
-  ctx: ActionCtx,
   s: Settings,
   derived: string | null
-): Promise<Readiness> {
+): Promise<Readiness & { lastCall?: true }> {
   const failed: string[] = []
   const warnings: string[] = []
   const fp = fingerprint(s, derived)
@@ -363,29 +363,40 @@ async function checkSigner(
     if (fee === 'near_cap') warnings.push('deploy_fee_near_cap')
     if (fee === 'not_simulated') warnings.push('deploy_not_simulated')
   }
-  const last = await ctx.runQuery(internal.sponsorStore.lastGoodSubmit, {})
-  if (last === null) warnings.push('no_confirmed_call_yet')
-  else if (Date.now() - last > 24 * 60 * 60_000)
-    warnings.push('no_confirmed_call_in_24h')
-  return { ready: failed.length === 0, failed, warnings, fingerprint: fp }
+  return {
+    ready: failed.length === 0,
+    failed,
+    warnings,
+    fingerprint: fp,
+    lastCall: true,
+  }
 }
 
+/**
+ * Runs and records the check. What it found goes to the operator's log: in
+ * the check's own lines when the schedule or an operator runs it (`timed`),
+ * else through `logDetail`, for a reader's call must not return it.
+ */
 async function runCheck(
   ctx: ActionCtx,
   s: Settings,
-  derived: string | null
+  derived: string | null,
+  timed = false
 ): Promise<Readiness> {
-  const r = await checkSigner(ctx, s, derived)
-  await ctx.runMutation(internal.sponsorStore.recordReadiness, {
-    service: 'sponsor',
-    ...r,
-  })
-  if (!r.ready || r.warnings.length > 0) {
-    await ctx.scheduler.runAfter(0, internal.sponsorStore.logDetail, {
+  const { lastCall, ...found } = await checkSigner(s, derived)
+  const warnings = await ctx.runMutation(
+    internal.sponsorStore.recordReadiness,
+    { service: 'sponsor', ...found, lastCall }
+  )
+  const r = { ...found, warnings }
+  if (!r.ready || warnings.length > 0) {
+    const line = {
       source: 'sponsor',
       code: r.ready ? 'SPONSOR_READY_WITH_WARNINGS' : 'SPONSOR_NOT_READY',
-      detail: [...r.failed, ...r.warnings].join(', '),
-    })
+      detail: [...r.failed, ...warnings].join(', '),
+    }
+    if (timed) writeDetail(line)
+    else await ctx.scheduler.runAfter(0, internal.sponsorStore.logDetail, line)
   }
   return r
 }
@@ -405,10 +416,12 @@ async function requireReady(
 ): Promise<void> {
   const derived = derivedPublicKey()
   const fp = fingerprint(s, derived)
+  let seen = 0
   const current = async () => {
     const row = await ctx.runQuery(internal.sponsorStore.readiness, {
       service: 'sponsor',
     })
+    seen = row?.checkedAt ?? 0
     return row &&
       row.fingerprint === fp &&
       Date.now() - row.checkedAt < READINESS_TTL_MS
@@ -425,6 +438,7 @@ async function requireReady(
     if (
       await ctx.runMutation(internal.sponsorStore.leaseReadinessCheck, {
         service: 'sponsor',
+        seen,
       })
     ) {
       const r = await runCheck(ctx, s, derived)
@@ -460,7 +474,7 @@ export const checkReadiness = internalAction({
       })
       return null
     }
-    return runCheck(ctx, s, derivedPublicKey())
+    return runCheck(ctx, s, derivedPublicKey(), true)
   },
 })
 

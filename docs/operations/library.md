@@ -53,3 +53,4 @@ must answer `changed: 0`.
    it.
 4. Take its entry out of `LIBRARY_TEXTS` in the next release. Until then the row
    on Today still counts it. Afterwards the credit step matches one entry less.
+   Closing the Library later takes this credit off too.

@@ -9042,6 +9042,15 @@ test.describe('review cases', () => {
       'Earnings paid',
       'to you',
     ],
+    // Paid to a wallet before, and to the passkey account of now since: each
+    // payment says its own way, and their sum names neither.
+    [
+      'a passkey account whose writer had a wallet before',
+      '&passkey&went=both',
+      'Paid to you',
+      'Earnings paid',
+      'to your passkey account',
+    ],
   ] as const)
     test(`${kind} reads where its earnings were paid, whole at 200% text on a narrow phone`, async ({
       page,
@@ -9058,7 +9067,8 @@ test.describe('review cases', () => {
         'What was paid to your passkey account is yours. You cannot send it on from there yet.',
         { exact: true }
       )
-      await expect(stays).toHaveCount(switches === '&passkey' ? 1 : 0)
+      const inPasskey = went === 'to your passkey account'
+      await expect(stays).toHaveCount(inPasskey ? 1 : 0)
       const out = page
         .locator('section.qt-pocket__list', {
           has: page.getByRole('heading', { name: 'Money in and out' }),
@@ -9067,6 +9077,13 @@ test.describe('review cases', () => {
       await expect(
         out.getByText(`25.2992664 XLM ${went}`, { exact: true })
       ).toBeVisible()
+      if (switches === '&passkey&went=both') {
+        await expect(out).toHaveCount(1)
+        const before = page.locator('li', { hasText: 'Earnings withdrawn' })
+        await expect(
+          before.getByText('0.0000001 XLM to your wallet', { exact: true })
+        ).toBeVisible()
+      }
       if (switches === '&passkey') {
         await expect(earnings).not.toContainText(/wallet/i)
         await expect(out).not.toContainText([/wallet/i, /wallet/i])
@@ -9084,7 +9101,7 @@ test.describe('review cases', () => {
       })
       for (const words of [
         label,
-        ...(switches === '&passkey' ? [stays] : []),
+        ...(inPasskey ? [stays] : []),
         out.first().getByText(`XLM ${went}`, { exact: false }),
       ]) {
         await words.scrollIntoViewIfNeeded()
