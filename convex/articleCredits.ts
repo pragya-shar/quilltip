@@ -74,7 +74,9 @@ const same = (row: Doc<'articleCredits'>, credit: ArticleCredit) =>
  *
  * `permanentCopies` is how many of them have a permanent copy on Arweave. Such
  * a copy names the account and cannot change, so a credit beside it would say
- * something else: with one or more, nothing is written.
+ * something else: with one or more, nothing is written. `pendingCopies` is how
+ * many have one on its way, which may be sent at any moment: nothing is written
+ * until each of those uploads has landed or failed.
  *   bunx convex run articleCredits:setCredits '{}'
  */
 export const setCredits = internalMutation({
@@ -84,6 +86,7 @@ export const setCredits = internalMutation({
     changed: v.number(),
     applied: v.boolean(),
     permanentCopies: v.number(),
+    pendingCopies: v.number(),
   }),
   handler: async (ctx, args) => {
     const applied = args.apply === true
@@ -106,6 +109,13 @@ export const setCredits = internalMutation({
       throw new ConvexError(
         `${permanentCopies} of them have a permanent copy. Nothing changed`
       )
+    const pendingCopies = articles.filter(
+      ({ article }) => article!.arweaveStatus === 'pending'
+    ).length
+    if (applied && !args.remove && pendingCopies)
+      throw new ConvexError(
+        `${pendingCopies} of them have a permanent copy on its way. Nothing changed`
+      )
     let changed = 0
     for (const { article, credit } of articles) {
       const articleId = article!._id
@@ -123,6 +133,12 @@ export const setCredits = internalMutation({
       if (!args.remove)
         await ctx.db.insert('articleCredits', { ...credit, articleId })
     }
-    return { matched: articles.length, changed, applied, permanentCopies }
+    return {
+      matched: articles.length,
+      changed,
+      applied,
+      permanentCopies,
+      pendingCopies,
+    }
   },
 })

@@ -64,6 +64,7 @@ import {
   wordsOf,
 } from './lib/write/document'
 import { permanentStorageEnabled } from './permanentStorage'
+import { creditOf } from './lib/articleCredit'
 import { storedArticleContent } from './lib/articleContent'
 import { refusedImageSource } from './lib/articleImages'
 import { safeImageSrc } from '../lib/tiptap/sanitizeReadingDoc'
@@ -456,10 +457,13 @@ export const publish = mutation({
         excludeArticleId: article._id,
       })
     }
+    // A permanent copy names the account as the author for good, so a text
+    // with a credit gets none.
     const shouldUpload =
       args.permanentCopy === true &&
       permanentStorageEnabled() &&
-      (!article.arweaveStatus || article.arweaveStatus === 'failed')
+      (!article.arweaveStatus || article.arweaveStatus === 'failed') &&
+      !(await creditOf(ctx, article._id))
 
     const excerpt = firstLineOf(content) || undefined
     // Keep the tags and cover shown on the Publish sheet unless removed.
