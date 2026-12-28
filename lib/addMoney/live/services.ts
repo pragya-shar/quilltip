@@ -31,6 +31,7 @@ import {
 } from '@stellar/stellar-sdk'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { useNow } from '@/hooks/payments/useNow'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { atTime } from '@/lib/scheduling/atTime'
 import { bytesToHex } from '@/lib/stellar/bytes'
@@ -630,6 +631,11 @@ function useDevice(
   const signature = `${address}|${(serverKeys ?? [])
     .map((k) => `${k.keyId}:${k.publicKey}:${k.revoked}:${k.validUntilLedger}`)
     .join(',')}|${ledger?.sequence ?? 'none'}`
+  // Read again each minute too, by this page's own clock: storage a browser
+  // refused once may answer again, a sent key may have run out of time, and
+  // an older key whose stop failed is tried again. It is not part of the
+  // signature, so the last state stands until the new one is read.
+  const minute = useNow(60_000)
   useEffect(() => {
     if (!address || !serverKeys) return
     let alive = true
@@ -662,7 +668,7 @@ function useDevice(
     return () => {
       alive = false
     }
-  }, [signature]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [signature, minute]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!state || state.key !== signature)
     return { kind: null, keyId: null, here: state?.here ?? [] }
   return state
