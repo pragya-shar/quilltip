@@ -377,6 +377,29 @@ describe('when the sign-out code cannot load', () => {
     expect(takeSignedOutThisDevice()).toBe(false)
   })
 
+  it('goes to the sign-in page only, with the way back it was given', async () => {
+    const ends = async (signedOutTo?: string) => {
+      replaced = []
+      expect(await endOnThisDevice(null, undefined, signedOutTo)).toBe(true)
+      return replaced
+    }
+    expect(await ends('/signin?returnTo=%2Fyou')).toEqual([
+      '/signin?returnTo=%2Fyou',
+    ])
+    for (const other of [
+      undefined,
+      '/',
+      '/you',
+      '/signin',
+      '/signin/reset?returnTo=%2Fyou',
+      '/signin_?returnTo=%2Fyou',
+      '//signin?returnTo=%2Fyou',
+      '/you?next=/signin?returnTo=%2Fyou',
+      'https://quilltip.example/signin?returnTo=%2Fyou',
+    ])
+      expect(await ends(other), String(other)).toEqual(['/signin'])
+  })
+
   it('erases under the refresh lock, after a refresh under way', async () => {
     const lock = locks()
     vi.stubGlobal('navigator', { locks: lock.manager })

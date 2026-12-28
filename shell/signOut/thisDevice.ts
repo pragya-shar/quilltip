@@ -163,6 +163,12 @@ export function eraseAgainOnLeave(
 export const UNVERIFIED_SIGN_OUT =
   'Sign-out could not be confirmed. You may still be signed in on this device. Try again.'
 
+/** Where a sign-out that ended on this device only goes: the sign-in page,
+ * which says so. With the way back, where the caller's own address after a
+ * sign-out is that page with one; no other address is followed. */
+export const signInPageOf = (signedOutTo: string) =>
+  signedOutTo.startsWith('/signin?') ? signedOutTo : '/signin'
+
 /** Whether `call` settles within `limitMs`, whatever its result. */
 async function settlesWithin(call: () => Promise<unknown>, limitMs: number) {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -189,20 +195,21 @@ async function settlesWithin(call: () => Promise<unknown>, limitMs: number) {
  * caller holds (Convex Auth's), for at most `limitMs`: a chunk can fail
  * while the server is reachable. Then the stored sign-in is erased under
  * the refresh lock and again as the page goes, every remembered wallet is
- * forgotten, and the sign-in page is reached with a full page load, so no
- * copy of the token stays in memory. It says "Signed out on this device."
- * when the server did not answer. The shell's signed-in marker is set
- * (and stays), so the next shell page runs the packages' cleanups
+ * forgotten, and the sign-in page (`signInPageOf`) is reached with a full
+ * page load, so no copy of the token stays in memory. It says "Signed out on
+ * this device." when the server did not answer. The shell's signed-in marker
+ * is set (and stays), so the next shell page runs the packages' cleanups
  * (shell/SignOutWatch.tsx). False, and nothing moves, when the erase could
  * not be confirmed.
  */
 export function endOnThisDevice(
   signOut: (() => Promise<void>) | null,
-  limitMs = SIGN_OUT_SERVER_LIMIT_MS
+  limitMs = SIGN_OUT_SERVER_LIMIT_MS,
+  signedOutTo = '/signin'
 ): Promise<boolean> {
   // One at a time: a second press, or Try again, joins the first.
   if (!ending)
-    ending = endOnce(signOut, limitMs).finally(() => {
+    ending = endOnce(signOut, limitMs, signedOutTo).finally(() => {
       ending = null
     })
   return ending
@@ -212,7 +219,8 @@ let ending: Promise<boolean> | null = null
 
 async function endOnce(
   signOut: (() => Promise<void>) | null,
-  limitMs: number
+  limitMs: number,
+  signedOutTo: string
 ): Promise<boolean> {
   let storage: MarkerStorage | null = null
   try {
@@ -251,6 +259,6 @@ async function endOnce(
     (m) => m.signedOut(),
     () => {}
   )
-  window.location.replace('/signin')
+  window.location.replace(signInPageOf(signedOutTo))
   return true
 }

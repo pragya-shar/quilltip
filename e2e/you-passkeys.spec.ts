@@ -447,6 +447,25 @@ test('someone who signed in with a password is told how to get to an open remova
   await leavesForYou(page)
 })
 
+// The sign-in page says "Signed out on this device." (its note) only where the
+// server did not answer.
+for (const [how, presses, said] of [
+  ['unanswered', ['Sign out'], true],
+  ['no-code', ['Sign out', 'Sign out on this device'], false],
+] as const)
+  test(`a sign-out that ends on this device (${how}) keeps You as the way back`, async ({
+    page,
+  }) => {
+    await openSheet(page, `step${WITH_PASSWORD}&sign-out=${how}`)
+    for (const name of presses) await tapAfterWait(page, name)
+    await page.waitForURL((url) => url.pathname === '/signin')
+    expect(new URL(page.url()).search).toBe('?returnTo=%2Fyou')
+    const note = await page.evaluate(() =>
+      sessionStorage.getItem('quilltip:signed-out-this-device')
+    )
+    expect(note !== null).toBe(said)
+  })
+
 for (const [width, height, how] of [
   [375, 553, 'finger'],
   [1440, 900, 'mouse'],
