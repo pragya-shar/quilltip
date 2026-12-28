@@ -122,6 +122,10 @@ export type UnavailableReason =
    * the one it remembers, or outside the plausible range): tips from the
    * balance are paused here while `BalanceView.pricePausedUntil` is set. */
   | 'price-paused'
+  /** A passkey of the account is being removed, or one changed outside
+   * Quilltip (`BalanceView.backupClosed`): the account's tips are stopped
+   * until that ends. */
+  | 'passkey-change'
 
 /** A receipt the server holds for a tip's request, by its own facts. */
 export type FoundTip = {

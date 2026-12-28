@@ -378,12 +378,14 @@ export function TipBar({
   const paused = tip.unavailable === 'price-paused'
   const [pauseMet, setPauseMet] = useState(false)
   const newTipsOff = stopped || paused || pauseMet
-  const showDisabledTip =
-    (stopped || paused || pauseMet) &&
-    (state.phase === 'idle' ||
-      state.phase === 'needs-funds' ||
-      state.phase === 'offline' ||
-      (state.phase === 'failed' && !checking && !state.final))
+  // No tip of this bar is on its way, and none ended in a way that is not
+  // known, or was found: a refusal, too, sent nothing.
+  const still =
+    state.phase === 'idle' ||
+    state.phase === 'needs-funds' ||
+    state.phase === 'offline' ||
+    (state.phase === 'failed' && !checking)
+  const showDisabledTip = newTipsOff && still && !finalShown
   const pausedAtPress = state.phase === 'failed' && state.code === PRICE_STOP
   const priceRefused =
     state.phase === 'failed' && PRICE_REFUSALS.has(state.code ?? '')
@@ -424,6 +426,15 @@ export function TipBar({
     return () => clearTimeout(stop)
   }, [handedOver])
   const taken = early.pending || handedOver
+  // The account's tips are stopped, by a passkey of it that is being removed
+  // or changed outside Quilltip: a line stands in the button's place, with
+  // where the reason is. A tip on its way, or an earlier one with no outcome
+  // yet, keeps its own words to its end.
+  const stopLine =
+    tip.unavailable === 'passkey-change' &&
+    still &&
+    !handedOver &&
+    !live?.heldChoice
 
   // A press on the set-up while the key check runs: acted on once the
   // check answers (the set-up, or the choices if this browser cannot).
@@ -1226,6 +1237,14 @@ export function TipBar({
    * since, until the button states it. */
   const stated = useRef<{ line: string; cents: number } | null>(null)
   const picked = useRef<number | null>(null)
+  // A press the stop met, refused or still waiting, sent nothing: said so.
+  const stopWords =
+    stopLine &&
+    live?.stop?.[
+      early.missed || early.pending || state.phase === 'failed'
+        ? 'atPress'
+        : 'before'
+    ]
   let held: React.ReactNode
   /** The tip button itself stands in the slot, and tipping is on. */
   let tipDrawn = false
@@ -1265,6 +1284,14 @@ export function TipBar({
         <button type="button" className="qt-read__chip" onClick={onRetryLive}>
           Try again
         </button>
+      </p>
+    )
+  } else if (stopLine) {
+    // It takes the focus the button had (`watchFocusSlot`), and gives it to
+    // the button that comes back.
+    held = (
+      <p className="qt-read__dock-line" tabIndex={-1} data-focus-main="">
+        {stopWords}
       </p>
     )
   } else if (!showDisabledTip && tip.unavailable === 'device') {
@@ -1318,7 +1345,11 @@ export function TipBar({
     // The words come with the money layer (`LiveTip`), the only source of
     // a reason or a limit.
     const words =
-      tip.unavailable && !paused
+      tip.unavailable &&
+      !paused &&
+      // Here only over a tip on its way, which keeps its words, or one that
+      // was found, whose button takes no press.
+      (tip.unavailable !== 'passkey-change' || state.phase === 'found')
         ? (live?.words?.[tip.unavailable] ?? 'Tipping is not available now')
         : (tip.blocked && live?.words?.[tip.blocked]) || null
     // Off for a reason of its own (paused, not available, today's limit):
@@ -1601,6 +1632,18 @@ export function TipBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The account's tips stopped with a press waiting, or refused for it:
+  // nothing is sent for it, now or when they are back. The line says so,
+  // and then the button that comes back does.
+  useEffect(() => {
+    if (!stopLine) return
+    early.drop(true)
+    if (state.phase === 'failed') early.miss()
+    if (state.phase !== 'idle') latestTip.current.reset()
+    // The early press's own calls are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stopLine, early.pending, state.phase])
+
   // The money layer did not load: a taken press is dropped.
   useEffect(() => {
     if (liveFailed) early.drop()
@@ -1615,8 +1658,8 @@ export function TipBar({
   }, [])
   // A press that was not sent is said once, in a region mounted empty,
   // when a button can take the next tap: while a line stands in its place
-  // (`deviceWay`), it waits for the button.
-  const lineHere = FIRST_TIP && typeof deviceWay == 'string'
+  // (`deviceWay`, `stopLine`), it waits for the button.
+  const lineHere = FIRST_TIP && (typeof deviceWay == 'string' || stopLine)
   useEffect(
     () => {
       // A miss while a line stands is said once the button shows, and only
@@ -1696,14 +1739,16 @@ export function TipBar({
 
   // A first tip under way: no balance figure until its tip is accepted
   // (the practice money arrives before the tip does).
-  const showsMoney =
-    !signedOut &&
-    reading.auth === 'signed-in' &&
-    reading.status === 'ready' &&
-    !newcomerHeld
+  const showsBalance =
+    !signedOut && reading.auth === 'signed-in' && !newcomerHeld
+  const showsMoney = showsBalance && reading.status === 'ready'
+  // The account's tips are stopped: the figure is not "ready to tip", and
+  // the way to the reason stands with no figure too.
+  const accountStopped = !!balance?.backupClosed
   // The balance figure says "ready to tip": drawn only where a balance can
   // tip this article (not with a wallet tip alone). Its line keeps its room.
-  const balanceShown = showsMoney && !notTippable
+  const balanceShown =
+    (showsMoney || (showsBalance && accountStopped)) && !notTippable
   // While a tip is not known (being checked, or sending past a few
   // seconds), Balance is one tap away.
   // Why tipping is off here for now, in the first row: a refusal no retry
@@ -1712,6 +1757,7 @@ export function TipBar({
   const stopShown = stopped && shut
   const offSaid =
     (!signedOut &&
+      !stopLine &&
       ways?.offSaid(
         stopShown,
         pauseMet,
@@ -1735,7 +1781,7 @@ export function TipBar({
     else button.removeAttribute('aria-describedby')
   })
   // So is a press that made no passkey.
-  const once = stopShown ? offSaid : firstRow || endSaid
+  const once = (stopShown && offSaid) || firstRow || endSaid || stopWords
   useEffect(() => {
     if (!once) return
     setSaid(once)
@@ -1944,7 +1990,10 @@ export function TipBar({
                   {(earlier > 0 && live?.earlier?.(earlier)) || 'In Balance'}
                 </button>
               ) : balanceShown ? (
-                <BalanceCaption.Part available={available} />
+                <BalanceCaption.Part
+                  available={available}
+                  stopped={accountStopped}
+                />
               ) : null}
               {/* Who wrote it, for a reader who can tip here: a line opened
                   from a link can be far from the byline. A tip still being

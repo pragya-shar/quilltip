@@ -1480,6 +1480,7 @@ export function PaymentsEngine() {
       const blocked = tipBlocked(cents, offered, balance.noAmountReason)
       const early =
         balance.status === 'signed-out' ||
+        !!balance.backupClosed ||
         balance.status === 'none' ||
         balance.status === 'closing' ||
         balance.device === 'unavailable' ||
@@ -1707,6 +1708,10 @@ function unavailableOf(
   if (context && !context.tippable)
     return context.reason === 'own-article' ? 'own-article' : 'not-tippable'
   if (balance.status === 'signed-out') return 'signed-out'
+  // Before what the reader could add or set up here: the server refuses new
+  // practice money too while the account's tips are stopped, and a removal
+  // stops this phone's own key.
+  if (balance.backupClosed) return 'passkey-change'
   if (balance.status === 'none') return 'no-balance'
   if (balance.status === 'closing') return 'closing'
   // Off, not ready, or the Tab state too old to accept a tip: paused, said

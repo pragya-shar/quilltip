@@ -35,6 +35,7 @@ import {
 import { dockRefillOf } from '@/lib/pocket/practiceRefill'
 import { usePracticeRefill } from '@/lib/pocket/usePracticeRefill'
 import { usePracticeAsk } from '@/hooks/payments/usePracticeAsk'
+import { TIPPING_STOPPED } from '@/components/pocket/stoppedWords'
 import { devicePressOf, KIND_WAIT_MS } from './practicePress'
 import { earlierWords } from './earlierWords'
 import { useDayLimit } from './dayLimit'
@@ -102,6 +103,9 @@ export type LiveTipValue = {
    * the page: before a press, and when the pause is met only at a press.
    */
   pause?: { before: string; atPress: string; figure: string }
+  /** The words while the account's tips are stopped (`passkey-change`):
+   * before a press, and after one that sent nothing for it. */
+  stop?: { before: string; atPress: string }
   /**
    * A few words for a reader who cannot tip here from the balance, or whom
    * a limit stops, by reason; any other reason says tipping is not
@@ -173,7 +177,13 @@ const PAUSE = {
   figure: PRICE_PAUSE_FIGURE,
 }
 
+// The balance says why, and what there is to do, under the same first
+// sentence (`TippingStopped`).
+const STOPPED = `${TIPPING_STOPPED}. See your balance.`
+const STOP = { before: STOPPED, atPress: `Nothing was sent. ${STOPPED}` }
+
 const WORDS: LiveTipValue['words'] = {
+  'passkey-change': STOPPED,
   closing: 'Your balance is closing',
   'settlement-off': 'Tipping is paused',
   cap: 'Above your limit for one tip',
@@ -399,7 +409,8 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       ? shownHold !== 'no' &&
         typeof devicePress(tip.amount ?? balance.limits?.defaultTip ?? null) ===
           'string'
-      : tip.unavailable === 'no-balance' || tip.blocked === 'balance'
+      : tip.unavailable !== 'passkey-change' &&
+        (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
   const refill = usePracticeRefill(balance, passkey, ask, true, refillDrawn)
   const refillSlot = refill.view ? dockRefillOf(refill.view) : null
   const refillState = refillSlot?.state
@@ -438,6 +449,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       keyHold: shownHold,
       keyCause,
       pause: PAUSE,
+      stop: STOP,
       words: WORDS,
       addMoney,
       earlier: earlierWords,
