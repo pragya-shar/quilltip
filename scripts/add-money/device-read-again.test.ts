@@ -4,7 +4,8 @@
  * with the same answer from the server: storage that failed once answers
  * again, a sent key that never came back stops reading as on its way, and
  * an older key whose stop failed is stopped at the next read. The last
- * state stands until the new one is read.
+ * state stands until the new one is read. A hidden page reads nothing by
+ * that clock, and once when it is seen again.
  */
 import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
@@ -74,6 +75,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   answers.clear()
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -101,6 +103,15 @@ const quiet = async () => {
 }
 const pass = (ms: number) => act(async () => void vi.advanceTimersByTime(ms))
 const now = () => drawn.at(-1)
+/** The page goes behind another tab, or comes back. */
+const show = (seen: boolean) => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(
+    seen ? 'visible' : 'hidden'
+  )
+  return act(
+    async () => void document.dispatchEvent(new Event('visibilitychange'))
+  )
+}
 /** The requests of this reader's that are not over. */
 const notes = () => sentKeyRequests(TAB, READER, window.localStorage).length
 
@@ -195,5 +206,49 @@ describe('a page left open, with no new answer from the server', () => {
     }
     expect(stop).toHaveBeenCalledTimes(2)
     expect(drawn).toEqual(['null', 'ready'])
+  })
+
+  it('reads nothing while it is hidden, once when it is seen again, and then each minute', async () => {
+    const key = await store.generate(SCOPE)
+    listed({ keyId: 4, publicKey: key.info.publicKey })
+    // Each read of the device binds the server's ids first.
+    const reads = vi.spyOn(store, 'bindKeyIds')
+    await open()
+    expect(reads).toHaveBeenCalledTimes(1)
+    await pass(MINUTE / 2)
+    await show(false)
+    for (let i = 0; i < 5; i++) {
+      await pass(MINUTE)
+      await quiet()
+    }
+    expect(reads).toHaveBeenCalledTimes(1)
+    await show(true)
+    await quiet()
+    expect(reads).toHaveBeenCalledTimes(2)
+    // A second word that it is seen changes nothing.
+    await show(true)
+    await quiet()
+    expect(reads).toHaveBeenCalledTimes(2)
+    await pass(MINUTE - 1)
+    await quiet()
+    expect(reads).toHaveBeenCalledTimes(2)
+    await pass(1)
+    await quiet()
+    expect(reads).toHaveBeenCalledTimes(3)
+    expect(drawn).toEqual(['null', 'ready'])
+  })
+
+  it('opened behind another tab, waits to be seen', async () => {
+    const key = await store.generate(SCOPE)
+    listed({ keyId: 4, publicKey: key.info.publicKey })
+    const reads = vi.spyOn(store, 'bindKeyIds')
+    await show(false)
+    await open()
+    await pass(3 * MINUTE)
+    await quiet()
+    expect(reads).toHaveBeenCalledTimes(1)
+    await show(true)
+    await quiet()
+    expect(reads).toHaveBeenCalledTimes(2)
   })
 })
