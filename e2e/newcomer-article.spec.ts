@@ -621,6 +621,147 @@ test('signed out, the bar rests as one row until the reader reaches for it', asy
   await expect(who(page)).toHaveText(LINE)
 })
 
+// A tip on a text of the Quilltip Library does not go to its author. A reader
+// whom a shared line brought into the middle of the text has not passed the
+// words under its title: they stand beside the button, in any size of text.
+test.describe('on a line of the Quilltip Library', () => {
+  const PAYEE = 'Tips go to Quilltip, not to the author.'
+  /** The text signed out, in this size of text and this font from its first
+   * frame, before the bar is placed. */
+  async function text(
+    page: Page,
+    info: TestInfo,
+    { credit = 'library', scale = 100, wide = false } = {}
+  ) {
+    await page.addInitScript(
+      (scale) =>
+        addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${scale}%`
+        }),
+      scale
+    )
+    if (wide) await wideFromTheStart(page)
+    await page.goto(
+      `${ARTICLE_PATH}?run=${runOf(info)}&pay=signed-out&offer=high&cold=1&credit=${credit}`
+    )
+    await expect(
+      page.getByRole('heading', { level: 1, name: TITLE })
+    ).toBeVisible()
+    await networkQuiet(page)
+  }
+  const says = (page: Page, words: string) =>
+    expect(who(page)).toHaveText(words, { useInnerText: true })
+
+  test('the bar says who wrote it and who is paid, for a line and for the whole text', async ({
+    page,
+  }, info) => {
+    await text(page, info)
+    await openBar(page)
+    await says(page, `Joseph Conrad wrote this article. ${PAYEE}`)
+    await tapPesos(page)
+    await says(page, `Joseph Conrad wrote this line. ${PAYEE}`)
+    await expect(tip(page)).toHaveAccessibleName('Tip Quilltip $1')
+  })
+
+  test('where the author is paid, or nobody wrote it for readers, it says no more than before', async ({
+    page,
+  }, info) => {
+    await text(page, info, { credit: 'sample' })
+    await tapPesos(page)
+    await says(page, 'Written to test Quilltip.')
+    await text(page, info, { credit: '' })
+    await tapPesos(page)
+    await says(page, LINE)
+  })
+
+  // With less room (larger text, page zoom) the author's name is the header's
+  // to say, and who is paid stays.
+  const WROTE =
+    'Robert Bontine Cunninghame Graham of Gartmore wrote this line. '
+  for (const [name, width, height, scale, wrote] of [
+    ['a small phone', 320, 568, 100, WROTE],
+    ['a small phone at 200% text', 320, 568, 200, ''],
+    ['a phone at 150% text', 390, 664, 150, ''],
+    ['a phone at 200% text', 390, 664, 200, ''],
+    ['a phone on its side', 844, 390, 100, WROTE],
+    ['a phone on its side at 200% text', 844, 390, 200, ''],
+    ['a phone at 200% page zoom', 195, 422, 100, ''],
+    ['a small phone at 200% page zoom', 160, 284, 100, ''],
+  ] as const)
+    for (const [font, wide] of FONTS)
+      test(`${name}, ${width} by ${height}, in ${font}: who is paid is whole beside the button, and the text keeps half of the screen`, async ({
+        page,
+      }, info) => {
+        test.skip(!info.project.name.endsWith('-390'), 'Its own view')
+        await page.setViewportSize({ width, height })
+        await text(page, info, { credit: 'long', scale, wide })
+        await tapPesos(page)
+        await says(page, `${wrote}${PAYEE}`)
+        await expect.poll(() => placedByRule(page)).toBe('by the rule')
+        const { inFlow } = await placing(page)
+        // Pinned. On its side at 200% text the letters' width decides whether
+        // the bar's first rows fit under its cap. With wider ones the bar is
+        // in the page, by that rule: there it is read where it stands.
+        if (width < height || scale === 100) expect(inFlow).toBe(false)
+        if (inFlow)
+          await who(page).evaluate((el) =>
+            el.scrollIntoView({ block: 'start', behavior: 'instant' })
+          )
+        // As large before the page knows who is here: the bar is placed then.
+        const letters = await bar(page).evaluate((bar) =>
+          ['auto', 'on'].map((known) => {
+            bar.setAttribute('data-cold', known)
+            const payee = bar.querySelector('.qt-read__payee')!
+            return parseFloat(getComputedStyle(payee).fontSize)
+          })
+        )
+        expect(letters[0]).toBe(letters[1])
+        expect(letters[1]).toBeGreaterThanOrEqual(11)
+        const seen = await bar(page).evaluate((bar) => {
+          const box = (part: Element | Range) => part.getBoundingClientRect()
+          const words = document.createRange()
+          words.selectNodeContents(bar.querySelector('.qt-read__payee')!)
+          const said = box(words)
+          const button = box(
+            bar.querySelector('.qt-read__control .qt-tip__button')!
+          )
+          const acts = box(bar.querySelector('.qt-read__acts')!)
+          const apart = (a: DOMRect, b: DOMRect) =>
+            a.right <= b.left + 0.5 ||
+            b.right <= a.left + 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            b.bottom <= a.top + 0.5
+          // Each row's own first letters: nothing lies over them.
+          const covered = [...words.getClientRects()].filter(
+            ({ left, top, height }) =>
+              !document
+                .elementFromPoint(left + 4, top + height / 2)
+                ?.closest('.qt-read__payee')
+          ).length
+          return {
+            inBar:
+              said.left >= box(bar).left &&
+              said.right <= box(bar).right &&
+              said.top >= box(bar).top,
+            covered,
+            clear: apart(said, button) && apart(said, acts),
+            first: said.top <= button.top || said.right <= button.left,
+            button: button.top >= 0 && button.bottom <= innerHeight + 0.5,
+            text: box(bar).top / innerHeight,
+          }
+        })
+        expect(seen).toMatchObject({
+          inBar: true,
+          covered: 0,
+          clear: true,
+          first: true,
+          button: true,
+        })
+        if (!inFlow) expect(seen.text).toBeGreaterThanOrEqual(0.495)
+        await page.screenshot({ path: info.outputPath('payee.png') })
+      })
+})
+
 test('"Use a wallet" opens the wallet sheet, and no passkey is asked for', async ({
   page,
 }, info) => {
