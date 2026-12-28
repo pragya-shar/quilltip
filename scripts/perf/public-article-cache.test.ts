@@ -6,9 +6,10 @@ import { ARTICLE_ROUTE_HEADER } from '../../lib/seo/articleRoute'
 
 /**
  * getPublishedArticle (lib/seo/publicContent.ts) against a stand-in backend,
- * the proxy's header, and an in-memory model of `unstable_cache` (an entry
- * per key parts and arguments). A cached copy may serve a request only for
- * the version just confirmed; when the check could not run, the page reads
+ * the proxy's header, and an in-memory model of `unstable_cache`: an entry
+ * per key parts and arguments, and one past its time is served once more while
+ * it is read again in the background. A cached copy may serve a request only
+ * for the version just confirmed; when the check could not run, the page reads
  * directly. The production-build check is perf:unpublish-refresh.
  */
 
@@ -17,12 +18,21 @@ const state: {
   rows: Map<string, Row>
   routeHeader: string | null
   reads: number
+  /** How many of the next article reads fail. */
+  failures: number
   /** Every backend read the page made: a token would ride along here. */
   calls: unknown[][]
   /** Calls to the reads that could carry the visitor's token (#679). */
   tokenReads: string[]
-} = { rows: new Map(), routeHeader: null, reads: 0, calls: [], tokenReads: [] }
-const store = new Map<string, unknown>()
+} = {
+  rows: new Map(),
+  routeHeader: null,
+  reads: 0,
+  failures: 0,
+  calls: [],
+  tokenReads: [],
+}
+const store = new Map<string, { value: unknown; at: number }>()
 
 vi.mock('react', async (original) => ({
   ...(await original<typeof import('react')>()),
@@ -39,12 +49,20 @@ vi.mock('next/cache', () => ({
   unstable_cache:
     <A extends unknown[], R>(
       fn: (...args: A) => Promise<R>,
-      keyParts: string[]
+      keyParts: string[],
+      { revalidate }: { revalidate: number }
     ) =>
     async (...args: A) => {
       const key = JSON.stringify([keyParts, args])
-      if (!store.has(key)) store.set(key, await fn(...args))
-      return store.get(key) as R
+      const fill = async () => {
+        const value = await fn(...args)
+        store.set(key, { value, at: Date.now() })
+        return value
+      }
+      const entry = store.get(key)
+      if (!entry) return fill()
+      if (Date.now() - entry.at >= revalidate * 1000) fill().catch(() => {})
+      return entry.value as R
     },
 }))
 vi.mock('../../lib/seo/publicQuery', async (original) => ({
@@ -61,6 +79,10 @@ vi.mock('../../lib/seo/publicQuery', async (original) => ({
           : { kind: 'missing' }
       case 'articles:getArticleBySlug':
         state.reads += 1
+        if (state.failures > 0) {
+          state.failures -= 1
+          throw new Error('The backend did not answer')
+        }
         return live ? { slug: args.slug, text: live.text } : null
     }
     throw new Error(`No stand-in for ${getFunctionName(ref)}`)
@@ -97,6 +119,7 @@ beforeEach(() => {
   ])
   state.routeHeader = null
   state.reads = 0
+  state.failures = 0
   state.calls = []
   state.tokenReads = []
 })
@@ -123,6 +146,64 @@ test('a cached copy serves only its own version', async () => {
   write({ id: 'b2', text: 'Another article' })
   state.routeHeader = proxyAnswer()
   expect(await read()).toBe('Another article')
+})
+
+test.each([1, 30, 59])(
+  'one read for all who ask in a minute, and one for the next, from second %i of the minute',
+  async (second) => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 28, 12, 0, second) })
+    state.routeHeader = proxyAnswer()
+    await read()
+    expect(state.reads).toBe(1)
+    // The copy is too old for this request: one read, not a second one that
+    // the cache makes for itself.
+    vi.setSystemTime(Date.now() + 62_000)
+    row().text = 'The writer has a new name'
+    expect(await read()).toBe('The writer has a new name')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.reads).toBe(2)
+    vi.setSystemTime(Date.now() + 1_000)
+    expect(await read()).toBe('The writer has a new name')
+    expect(state.reads).toBe(2)
+  }
+)
+
+test('a copy is never older than a minute', async () => {
+  vi.useFakeTimers({ now: Date.UTC(2026, 11, 28, 12, 0, 20) })
+  state.routeHeader = proxyAnswer()
+  for (let at = 0; at < 600; at += 7) {
+    row().text = `Read at ${at}`
+    const shown = Number((await read())!.split(' ').at(-1))
+    expect(at - shown).toBeLessThan(60)
+    vi.setSystemTime(Date.now() + 7_000)
+  }
+  // Ten minutes of visits, one every seven seconds: a read a minute.
+  expect(state.reads).toBeLessThanOrEqual(11)
+})
+
+test('ten readers at once make one read', async () => {
+  vi.useFakeTimers({ now: Date.UTC(2026, 11, 28, 12, 0, 20) })
+  state.routeHeader = proxyAnswer()
+  await read()
+  // Their copy is too old for all ten.
+  vi.setSystemTime(Date.now() + 62_000)
+  row().text = 'The writer has a new name'
+  const shown = await Promise.all(Array.from({ length: 10 }, read))
+  expect(shown).toEqual(Array(10).fill('The writer has a new name'))
+  expect(state.reads).toBe(2)
+})
+
+test('a reader who waited for a read that failed reads for themselves', async () => {
+  state.routeHeader = proxyAnswer()
+  state.failures = 1
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const first = getPublishedArticle('writer', 'lamp')
+  const second = read()
+  expect(await first).toBeUndefined()
+  expect(await second).toBe('First text')
+  // Nothing of the failure stays.
+  expect(await read()).toBe('First text')
+  expect(state.reads).toBe(2)
 })
 
 test('a hidden article is not served, and comes back only when published', async () => {
@@ -203,6 +284,8 @@ test('publicQuery sends no Authorization header and no token', async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
