@@ -3447,6 +3447,146 @@ describe(
       expect(net.grantSends).toEqual([])
     })
 
+    /** What their balance says of the account that did not open. */
+    const saysOf = async (
+      w: World,
+      r: Pick<Reader, 'userId' | 'sessionId'>
+    ) => {
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const answer = (await as.query(api.balance.session))!
+      return {
+        opening: answer.practice.opening ?? null,
+        open: answer.accountAddress !== null,
+      }
+    }
+    /** Goes on, and adds each new word to `said`. */
+    const listen = async (
+      w: World,
+      r: Pick<Reader, 'userId' | 'sessionId'>,
+      said: (string | null)[],
+      steps: number,
+      ms: number
+    ) => {
+      for (let i = 0; i < steps; i++) {
+        await run(ms, Math.min(ms, 1_000))
+        const { opening } = await saysOf(w, r)
+        if (opening !== said.at(-1)) said.push(opening)
+      }
+    }
+
+    it('its reader is told: tried again soon, then each hour with no gap while one runs, until it is open', async () => {
+      const w = await world()
+      const said: (string | null)[] = [(await saysOf(w, w)).opening]
+      net.deployFails = true
+      w.scheduled()
+      void w.ask()
+      await listen(w, w, said, 200, 5_000)
+      expect(await w.account()).toMatchObject({ stage: 'failed', attempts: 5 })
+      expect(said).toEqual([null, 'soon', 'trying'])
+      // One that fails again, seen at each step of it.
+      pass(HOUR)
+      expect(await sweep(w)).toBe(1)
+      await listen(w, w, said, 150, 100)
+      expect(await w.account()).toMatchObject({ stage: 'failed', attempts: 6 })
+      expect(said).toEqual([null, 'soon', 'trying'])
+      net.deployFails = false
+      pass(HOUR)
+      expect(await sweep(w)).toBe(1)
+      await listen(w, w, said, 150, 100)
+      expect(said).toEqual([null, 'soon', 'trying', null])
+      expect(await saysOf(w, w)).toEqual({ opening: null, open: true })
+    })
+
+    it.each([
+      ['a gift sent', {}, 'trying'],
+      ['its last run died', { error: 'DEPLOY_STUCK' }, 'trying'],
+      ['its next try was lost', { attempts: 2 }, 'trying'],
+      ['one try left', { attempts: 28 }, 'trying'],
+      ['no try left', { attempts: 29 }, 'ended'],
+      ['a day less a minute', { ago: 24 * HOUR - 60_000 }, 'trying'],
+      ['a day without a try', { ago: 24 * HOUR + 1_000 }, 'ended'],
+      ['no gift', { gift: null }, 'ended'],
+      ['a gift not sent yet', { gift: 'pending' }, 'ended'],
+      ['a gift that failed', { gift: 'failed' }, 'ended'],
+      ['a gift to an address it had before', { gift: 'elsewhere' }, 'ended'],
+      ['a cause that cannot pass', { error: 'SPONSOR_DISABLED' }, 'ended'],
+      ['an address not ours', { error: 'NOT_OUR_CREATION' }, 'ended'],
+    ] as [
+      string,
+      NonNullable<Parameters<typeof failed>[2]>,
+      'trying' | 'ended',
+    ][])(
+      '%s: its reader is told that it is tried again exactly when it is',
+      async (_name, opts, opening) => {
+        const w = await empty()
+        const r = await failed(w, 1, opts)
+        expect(await saysOf(w, r)).toEqual({ opening, open: false })
+        expect(await sweep(w)).toBe(opening === 'trying' ? 1 : 0)
+      }
+    )
+
+    it.each([
+      ['its first run is to come', { stage: 'pending', attempts: 0 }, null],
+      ['its first try goes on', { stage: 'deploying', attempts: 1 }, null],
+      ['its second try goes on', { stage: 'deploying', attempts: 2 }, 'soon'],
+      ['its next try is to come', { attempts: 1, retrying: true }, 'soon'],
+      ['the person asked again', { attempts: 5, retrying: true }, 'soon'],
+      ['the address is another’s', { stage: 'conflict' }, 'ended'],
+      [
+        'a wallet took its place',
+        { stage: 'conflict', error: 'WALLET_LINKED' },
+        null,
+      ],
+      ['it is on another network', { network: 'elsewhere' }, null],
+    ] as [string, Loose, string | null][])(
+      'no gift, and %s',
+      async (_name, account, opening) => {
+        const w = await empty()
+        const r = await failed(w, 1, { gift: null })
+        await w.t.run(async (ctx) => {
+          const row = (await ctx.db.get(r.rowId))!
+          await ctx.db.patch(r.rowId, {
+            account: { ...row.account!, updatedAt: Date.now(), ...account },
+          })
+        })
+        expect(await saysOf(w, r)).toEqual({ opening, open: false })
+      }
+    )
+
+    it('its reader linked a wallet instead: nothing is said', async () => {
+      const w = await empty()
+      const r = await failed(w, 1, { gift: null })
+      expect((await saysOf(w, r)).opening).toBe('ended')
+      await w.t.run((ctx) =>
+        ctx.db.patch(r.userId, {
+          stellarAddress: Keypair.random().publicKey(),
+          stellarAddressVerifiedAt: Date.now(),
+          stellarAddressVerifiedNetwork: PASS,
+        })
+      )
+      expect(await saysOf(w, r)).toEqual({ opening: null, open: true })
+    })
+
+    it('no passkey account: nothing is said', async () => {
+      const w = await empty()
+      const r = await failed(w, 1, { gift: null })
+      await w.t.run((ctx) => ctx.db.delete(r.rowId))
+      expect(await saysOf(w, r)).toEqual({ opening: null, open: false })
+    })
+
+    it('no try of ours is left, and its reader asks: tried at once, and open', async () => {
+      const w = await empty()
+      const r = await failed(w, 1, { attempts: 29 })
+      const said = [(await saysOf(w, r)).opening]
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      expect(
+        await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      ).toBe(true)
+      await listen(w, r, said, 150, 100)
+      expect(said).toEqual(['ended', 'trying', null])
+      expect(await saysOf(w, r)).toEqual({ opening: null, open: true })
+    })
+
     it('at most five accounts a run, the ones that wait for their first run before them, one ledger apart', async () => {
       const w = await empty()
       for (let n = 1; n <= 7; n++)

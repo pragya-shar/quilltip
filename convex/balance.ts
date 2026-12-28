@@ -14,6 +14,7 @@ import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { practiceConfig } from './lib/practiceConfig'
 import { firstTipAgain } from './practiceOffer'
+import { openingOf } from './passkeyAccountStore'
 import {
   practiceHistory,
   refillOffer,
@@ -26,6 +27,7 @@ import {
   backupClosedStatus,
   isKeyCut,
 } from './lib/passkey/backupCut'
+import { originalCredential } from './lib/passkey/accountOf'
 import {
   countedOn,
   cursorLedger,
@@ -87,6 +89,10 @@ const clockOf = (view: LedgerView | null) =>
  *   one on a retry. That needs a passkey sign-in of the last ten minutes:
  *   this session's lasts until `signedInUntil` (ms), null when it has none.
  *
+ * - `opening`: the reader's passkey account did not open, and whether it is
+ *   still tried (`openingOf`), for `unopened`: their passkey's row, given only
+ *   while they have no verified address.
+ *
  * Only the signed-in reader's own grants are read; `grantsOn` tells the
  * reader only what their own grant would answer (`PRACTICE_PAUSED` or
  * `PRACTICE_CONFIG_INVALID` exactly when it is false).
@@ -102,7 +108,8 @@ async function practiceStatus(
     passphrase: string
     ledger: LedgerView | null
     backupClosed?: boolean
-  }
+  },
+  unopened?: { row: Doc<'passkeyCredentials'>; network: string }
 ): Promise<
   {
     started: boolean
@@ -123,11 +130,22 @@ async function practiceStatus(
   const history = await practiceHistory(grants, utcDay(now))
   const started = history.started || !!open?.keys.some((k) => k.granted)
   const grantWaiting = history.grantWaiting
+  const opening =
+    unopened &&
+    (await openingOf(ctx, unopened.row, {
+      network: unopened.network,
+      gifted: grants.some(
+        (g) =>
+          g.status === 'sent' && g.reader === unopened.row.account?.contractId
+      ),
+      now,
+    }))
+  const account = opening ? { opening } : {}
   let cfg: ReturnType<typeof practiceConfig>
   try {
     cfg = practiceConfig(process.env)
   } catch {
-    return { started, grantsOn: false, grantWaiting }
+    return { started, grantsOn: false, grantWaiting, ...account }
   }
   const offer =
     open && !open.backupClosed && open.practiceCents !== null
@@ -151,6 +169,7 @@ async function practiceStatus(
     grantsOn: true,
     grantWaiting,
     giftCents: cfg.giftCents,
+    ...account,
     ...offer,
   }
 }
@@ -192,7 +211,8 @@ const priceEndsSoon = (price: { at: number } | null): boolean =>
  *   `practiceStatus` defines them. `first`: only for a passkey account that
  *   never had a gift or a balance, while a first gift would be given: its
  *   passkey. The first tip may start again (`firstTipAgain`). With no
- *   `accountAddress` beside it, the account did not open yet.
+ *   `accountAddress` beside it, the account did not open yet. `opening`: only
+ *   for a passkey account that did not open (`openingOf`).
  * - `ledger`: a ledger the event job read and when, for device-key expiry
  *   without a Stellar RPC read. The client counts on from it. It is up to
  *   about ten minutes old, and about one near a key's end, an unlock or the
@@ -252,7 +272,16 @@ export const session = query({
       account.userId !== me.userId ||
       account.status === 'CLOSED'
     ) {
-      const practice = await practiceStatus(ctx, me.userId)
+      // Only a reader with no address can wait for a passkey account.
+      const original = me.address
+        ? null
+        : await originalCredential(ctx, me.userId)
+      const practice = await practiceStatus(
+        ctx,
+        me.userId,
+        undefined,
+        original ? { row: original, network: chain.passphrase } : undefined
+      )
       // Only an account that never had a balance or a gift, and waits for none.
       // Skip offering a first gift while passkey recovery/drift has closed intake.
       const first =
@@ -265,6 +294,7 @@ export const session = query({
           ? await firstTipAgain(ctx, {
               userId: me.userId,
               address: me.address,
+              original,
               passphrase: chain.passphrase,
               now: Date.now(),
             })

@@ -173,7 +173,14 @@ export async function passkeyAccountOf(
   userId: Id<'users'>,
   network: string
 ): Promise<PasskeyAccount | null> {
-  const row = await originalCredential(ctx, userId)
+  return passkeyAccountFrom(await originalCredential(ctx, userId), network)
+}
+
+/** The same, for a caller that has read the row (`originalCredential`). */
+export function passkeyAccountFrom(
+  row: Original | null,
+  network: string
+): PasskeyAccount | null {
   const a = row?.account
   if (!row || !a || a.network !== network || a.stage === 'conflict') return null
   // A contract the sponsor's records do not explain is not the person's.

@@ -101,7 +101,7 @@ export const RETRY_LOST_MS = Math.max(...RETRY_MS) + 10 * 60_000
  */
 export async function retryToCome(
   ctx: QueryCtx,
-  account: PasskeyAccount,
+  account: Pick<PasskeyAccount, 'contractId' | 'retrySince'>,
   now: number
 ): Promise<boolean> {
   if (account.retrySince === undefined) return false
@@ -129,6 +129,44 @@ export const LOOK_MARGIN_MS = LAND_MARGIN_MS
 export const BACKUP_LOOK_MS = 10_000
 
 type Account = NonNullable<Doc<'passkeyCredentials'>['account']>
+
+/** Whether the sweep still tries a `failed` account whose gift was sent. */
+const sweepTries = (a: Account, now: number): boolean =>
+  canPass(a.error) &&
+  a.attempts < MAX_DEPLOY_ATTEMPTS + GIFTED_ATTEMPTS &&
+  now - a.updatedAt < GIFTED_MAX_AGE_MS
+
+/**
+ * What becomes of a passkey account that did not open, for its reader with no
+ * verified address (`balance.session`). Null: none, open, or its first try
+ * goes on.
+ * - `soon`: tried again by itself within minutes (`retryToCome`).
+ * - `trying`: those tries are used up, and its gift was sent (`gifted`): the
+ *   sweep tries it each hour, and it stays `trying` while one runs.
+ * - `ended`: no try is to come but the person's own (`retryMyAccount`).
+ * It changes with the account's row. Only a day without an attempt ends the
+ * sweep's tries with no change of the row: that is seen at the next ask.
+ */
+export async function openingOf(
+  ctx: QueryCtx,
+  row: Row | null,
+  o: { network: string; gifted: boolean; now: number }
+): Promise<'soon' | 'trying' | 'ended' | null> {
+  const a = row?.account
+  // An account a wallet replaced is not waited for.
+  if (!a || a.network !== o.network || a.error === WALLET_LINKED) return null
+  const swept = o.gifted && a.attempts >= MAX_DEPLOY_ATTEMPTS
+  if (a.stage === 'deploying')
+    return a.attempts <= 1 ? null : swept ? 'trying' : 'soon'
+  if (a.stage === 'conflict') return 'ended'
+  if (a.stage !== 'failed') return null
+  const retry = {
+    contractId: a.contractId,
+    ...(a.retrying === true ? { retrySince: a.updatedAt } : {}),
+  }
+  if (await retryToCome(ctx, retry, o.now)) return swept ? 'trying' : 'soon'
+  return o.gifted && sweepTries(a, o.now) ? 'trying' : 'ended'
+}
 
 /** The account with no wait for a sent deploy. */
 function settled(a: Account): Account {
@@ -533,11 +571,7 @@ export const sweepStuckDeploys = internalMutation({
     for (const row of failed) {
       const a = row.account!
       if (!places) break
-      if (
-        a.attempts >= MAX_DEPLOY_ATTEMPTS + GIFTED_ATTEMPTS ||
-        !canPass(a.error)
-      )
-        continue
+      if (!sweepTries(a, now)) continue
       const gift = await ctx.db
         .query('practiceGrants')
         .withIndex('by_reader', (q) => q.eq('reader', a.contractId))

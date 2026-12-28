@@ -284,7 +284,9 @@ export type BalanceView = {
      * before the gift. */
     unopened?: true
     /** The reader's passkey account did not open, with or without a gift sent
-     * to it. Absent: it is open, its first try goes on, or there is none.
+     * to it. Only while `accountAddress` is null: a wallet linked instead is
+     * the reader's account. Absent: it is open, its first try goes on, or
+     * there is none.
      * - `soon`: tried again by itself within minutes.
      * - `trying`: those tries failed, and its gift was sent: tried again each
      *   hour, for about a day.
