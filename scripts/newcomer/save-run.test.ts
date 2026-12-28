@@ -729,6 +729,47 @@ describe('the start offered again after a tip that was not sent', () => {
     expect(s.calls).toEqual(['grantGift'])
   })
 
+  /** What the bar says of the tip under way, each change once. */
+  const barSays = () => {
+    const list: string[] = []
+    ends.push(
+      firstTip.subscribe(() => {
+        const state = firstTip.get()
+        const detail = 'detail' in state ? state.detail : undefined
+        if (detail && detail !== list.at(-1)) list.push(detail)
+      })
+    )
+    return list
+  }
+
+  it.each([
+    ['may not be open', true, words.opening],
+    ['is open', false, words.money],
+  ] as const)(
+    'an account that %s: the bar says first what is under way',
+    async (_account, afterSaved, first) => {
+      const list = barSays()
+      await start(GRANT, afterSaved)
+      expect(list).toEqual([first, words.moneyReady])
+    }
+  )
+
+  it('"Try again" for an account that did not open: the bar says that it opens', async () => {
+    const s = setup({}, GRANT)
+    s.as('reader-1')
+    s.gifts.splice(0, 1, { ok: false, reason: 'account-failed' }, { ok: true })
+    s.flow.open(intent, { signedIn: true, payTo: 'GWRITER' })
+    await settle()
+    s.flow.create()
+    await settle()
+    expect(s.flow.get()).toMatchObject({ reason: 'account-failed' })
+    const list = barSays()
+    s.flow.retry()
+    await settle()
+    expect(s.calls).toEqual(['grantGift', 'retryAccount', 'grantGift'])
+    expect(list).toEqual([words.opening, words.moneyReady])
+  })
+
   it.each([
     'connection-limit',
     'rate-limited',

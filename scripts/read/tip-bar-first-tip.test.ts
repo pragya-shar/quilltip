@@ -422,6 +422,47 @@ describe('the tip bar with the first tip on', () => {
     })
   })
 
+  it.each([
+    ['soon', 'Your practice money is on its way.'],
+    ['trying', 'What the server says of it.'],
+    ['ended', 'What the server says of it.'],
+    [undefined, 'Your practice money is on its way.'],
+  ] as const)(
+    'practice money on its way after a reload, and the server says of its account: %s',
+    async (word, words) => {
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      const { GIFT_ON_WAY_ATTR, GIFT_ON_WAY_EVENT } =
+        await import('@/shell/firstTip')
+      const mark = document.documentElement
+      act(() => {
+        mark.setAttribute(GIFT_ON_WAY_ATTR, '')
+        window.dispatchEvent(new Event(GIFT_ON_WAY_EVENT))
+      })
+      try {
+        render({
+          live: {
+            ...live(controller({ signedOut: null, unavailable: 'no-balance' })),
+            balance: {
+              status: 'none',
+              limits: null,
+              practice: { started: true, grantWaiting: false, opening: word },
+            } as never,
+            addMoney: { line: 'What the server says of it.' },
+          },
+        })
+        await flush()
+        expect(
+          (host.querySelector('[data-when="held"]')?.textContent ?? '').trim()
+        ).toBe(words)
+      } finally {
+        act(() => {
+          mark.removeAttribute(GIFT_ON_WAY_ATTR)
+          window.dispatchEvent(new Event(GIFT_ON_WAY_EVENT))
+        })
+      }
+    }
+  )
+
   it('a signed-out press opens the first tip; the line stays locked while the account opens', async () => {
     render()
     await pressSignedOut()

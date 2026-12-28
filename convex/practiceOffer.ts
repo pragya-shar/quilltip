@@ -37,13 +37,13 @@ import { StrKey } from '@stellar/stellar-sdk'
 import { getAuthUserId } from './lib/liveSession'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
-import type { Id } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import { HELD_TIP_CENTS } from './lib/chain/firstTipHold'
 import { liveSavedTip } from './lib/chain/savedReader'
 import { SAVED_DAYS, savedTipsEnabled } from './lib/chain/savedTip'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { firstTipWay } from './lib/feeWait'
-import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
+import { originalCredential, passkeyAccountFrom } from './lib/passkey/accountOf'
 import { passkeyConsent } from './lib/passkey/sessionCredential'
 import { tokensFor } from './lib/practiceTokens'
 import {
@@ -191,9 +191,13 @@ export async function offerFor(
  * open. */
 async function notOpened(
   ctx: QueryCtx,
-  o: { userId: Id<'users'>; passphrase: string; now: number }
+  o: {
+    original: Doc<'passkeyCredentials'> | null
+    passphrase: string
+    now: number
+  }
 ): Promise<string | null> {
-  const account = await passkeyAccountOf(ctx, o.userId, o.passphrase)
+  const account = passkeyAccountFrom(o.original, o.passphrase)
   if (account?.stage !== 'failed') return null
   return (await retryToCome(ctx, account, o.now)) ? null : account.contractId
 }
@@ -214,6 +218,8 @@ export async function firstTipAgain(
     /** Their verified address: a wallet's never gets a first gift. Null: none
      * yet, as for an account that did not open. */
     address: string | null
+    /** Their passkey's row (`originalCredential`), read with no address. */
+    original: Doc<'passkeyCredentials'> | null
     passphrase: string
     now: number
   }
@@ -225,7 +231,8 @@ export async function firstTipAgain(
   const consent = await passkeyConsent(ctx, { ...o, reader, sessionId: null })
   if (consent === 'PRACTICE_NOT_PASSKEY') return null
   if ((await offerFor(ctx, o.userId, o.now)).mode !== 'grant') return null
-  return (await originalCredential(ctx, o.userId))?.credentialId ?? null
+  const row = o.original ?? (await originalCredential(ctx, o.userId))
+  return row?.credentialId ?? null
 }
 
 export const offer = query({
