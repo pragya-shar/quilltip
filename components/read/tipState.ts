@@ -1,9 +1,46 @@
-import { fetchQuery } from 'convex/nextjs'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { PublicTerms } from '@/lib/payments/views'
+import { goodAnswerFor } from '@/lib/seo/keptAnswers'
+import { publicQuery } from '@/lib/seo/publicQuery'
 import { withinReadLimit } from '@/shell/public/boundedRead'
 import { WALLET_TIP_ON } from '@/lib/walletTip/flag'
+
+/**
+ * Seconds a good answer below may be used again, for every visitor. Only a yes
+ * and a price in force are kept: a no may change at the writer's next step, so
+ * it is asked again on each visit. The browser asks for itself when the money
+ * layer loads, and the server that takes the tip decides.
+ */
+const KEPT_SECONDS = 60
+
+const isYes = (answer: boolean) => answer
+
+const readTippable = goodAnswerFor(
+  async (limitMs, articleId: Id<'articles'>) =>
+    (await publicQuery(limitMs, api.balance.tipContext, { articleId }))
+      .tippable,
+  isYes,
+  'article-takes-tips-v1',
+  KEPT_SECONDS
+)
+
+const readWalletTippable = goodAnswerFor(
+  async (limitMs, articleId: Id<'articles'>) =>
+    (await publicQuery(limitMs, api.walletTips.terms, { articleId })).eligible,
+  isYes,
+  'article-takes-wallet-tips-v1',
+  KEPT_SECONDS
+)
+
+const readTerms = goodAnswerFor(
+  (limitMs): Promise<PublicTerms> =>
+    publicQuery(limitMs, api.balance.publicTipTerms, {}),
+  // A price past its own time offers amounts that no tip would take.
+  (terms) => terms !== null && Date.now() < terms.priceAt + terms.priceMaxAgeMs,
+  'public-tip-terms-v1',
+  KEPT_SECONDS
+)
 
 /**
  * Whether the article can take a tip at all, on the server, from the
@@ -19,13 +56,10 @@ export async function articleTippable(
 ): Promise<boolean | null> {
   if (limitMs <= 0) return null
   try {
-    const context = await withinReadLimit(
-      fetchQuery(api.balance.tipContext, {
-        articleId: articleId as Id<'articles'>,
-      }),
+    return await withinReadLimit(
+      readTippable(limitMs, articleId as Id<'articles'>),
       limitMs
     )
-    return context.tippable
   } catch {
     return null
   }
@@ -42,13 +76,10 @@ export async function articleWalletTippable(
 ): Promise<boolean | null> {
   if (!WALLET_TIP_ON || limitMs <= 0) return null
   try {
-    const terms = await withinReadLimit(
-      fetchQuery(api.walletTips.terms, {
-        articleId: articleId as Id<'articles'>,
-      }),
+    return await withinReadLimit(
+      readWalletTippable(limitMs, articleId as Id<'articles'>),
       limitMs
     )
-    return terms.eligible
   } catch {
     return null
   }
@@ -65,10 +96,7 @@ export async function publicTipTerms(
 ): Promise<PublicTerms | undefined> {
   if (limitMs <= 0) return undefined
   try {
-    return await withinReadLimit(
-      fetchQuery(api.balance.publicTipTerms, {}),
-      limitMs
-    )
+    return await withinReadLimit(readTerms(limitMs), limitMs)
   } catch {
     return undefined
   }
