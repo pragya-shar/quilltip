@@ -89,7 +89,9 @@ const same = (row: Doc<'articleCredits'>, credit: ArticleCredit) =>
  * lib/library/texts.ts. A dry run unless `apply` is true, and `applied` in the
  * answer says which it was. Refuses the whole list unless each entry names
  * exactly one article. Writes only the credit table: no article, account,
- * wallet or address changes. `remove: true` takes the credits off again.
+ * wallet or address changes. `remove: true` takes every credit off, also one of
+ * a text that was taken down and is no longer in the list: one row left would
+ * keep the Library's links alive with no page behind them.
  *
  * `permanentCopies` is how many of them have a permanent copy on Arweave. Such
  * a copy names the account and cannot change, so a credit beside it would say
@@ -151,6 +153,14 @@ export const setCredits = internalMutation({
       for (const row of rows) await ctx.db.delete(row._id)
       if (!args.remove)
         await ctx.db.insert('articleCredits', { ...credit, articleId })
+    }
+    if (args.remove) {
+      const listed = new Set(articles.map(({ article }) => article!._id))
+      for (const row of await ctx.db.query('articleCredits').collect()) {
+        if (listed.has(row.articleId)) continue
+        changed++
+        if (applied) await ctx.db.delete(row._id)
+      }
     }
     return {
       matched: articles.length,
