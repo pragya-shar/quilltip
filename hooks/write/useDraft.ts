@@ -406,7 +406,22 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
       }) ?? (() => {})
     const releaseHold = registerReloadHold((proceed, options) => {
       if (options?.anotherAccount) {
-        session.pageHidden()
+        clearReloadTimer()
+        clearFlushTimer()
+        pendingReload = null
+        const safe = session.pageHidden()
+        if (holdingRef.current || !safe) {
+          holdingRef.current = false
+          try {
+            flushSync(() => {
+              if (!safe) setSaveStalled(true)
+              setHoldingTyping(false)
+            })
+          } catch {
+            if (!safe) setSaveStalled(true)
+            setHoldingTyping(false)
+          }
+        }
         return false
       }
       const editable =
