@@ -3374,4 +3374,284 @@ describe('backup passkeys and rent in the sponsor sending line', () => {
       })
     }
   })
+
+  it('a slow (> 15 s) followUpBackupOp cancels its next scheduled look only while still pending, never while inProgress or finished', async () => {
+    const r0 = healthyRule(0, KEY_1, 'Phone')
+    const r1 = healthyRule(1, KEY_2, 'Laptop')
+    const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+    const beforeRead = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+    const afterRead = completeReading(BASE_LEDGER + 1, 3, [r0, r1])
+
+    // 1. Control: fast look (< 15 s) cancels its still-pending next look.
+    {
+      const { t, userId, k1Session } = await seedTwoKeyAccount()
+      net.reading = beforeRead
+      const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+        userId,
+        sessionId: k1Session,
+        recoveryId: 'rec-cancel-pending-ctrl',
+        kind: 'backup_remove',
+        targetRuleId: 2,
+        reason: { kind: 'stray' },
+        reading: beforeRead,
+        approverRuleId: 0,
+        approverKeyHex: KEY_1,
+      })
+      const hash = 'dd'.repeat(32)
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k1Session,
+        signedEntryB64,
+        txHash: hash,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: beforeRead,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW,
+      })
+      net.reading = afterRead
+      net.txStatus = 'SUCCESS'
+      net.sentHashes = [hash]
+      net.sentEnvelopes.set(hash, '')
+      const res = await t.action(internal.passkeyBackup.followUpBackupOp, {
+        opId: prep.opId,
+        attempt: 0,
+        now: NOW + 1_000,
+      })
+      expect(res.state).toBe('awaiting_tab_cut_read')
+      const jobs = await t.run((ctx) =>
+        ctx.db.system.query('_scheduled_functions').collect()
+      )
+      const look2 = jobs.find(
+        (j) =>
+          j.name.includes('followUpBackupOp') &&
+          (j.args[0] as { attempt?: number })?.attempt === 1
+      )
+      expect(look2?.state.kind).toBe('canceled')
+    }
+
+    // 2. Slow look (> 15 s) whose next look is ALREADY inProgress when Look 1
+    //    finishes: Look 1 must NOT cancel the running Look 2, and Look 2 must
+    //    complete cleanly, book the landing, and hand the sponsor turn to the
+    //    next waiting operation without crashing or leaving Look 2 canceled.
+    {
+      vi.setSystemTime(NOW)
+      net.sendCalls = 0
+      net.sentHashes = []
+      net.sentEnvelopes.clear()
+      net.onReadRules = null
+      net.onGetTransaction = null
+      net.txStatus = 'NOT_FOUND'
+      const { t, userId, k1Session } = await seedTwoKeyAccount()
+      net.reading = beforeRead
+      const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+        userId,
+        sessionId: k1Session,
+        recoveryId: 'rec-cancel-inprogress',
+        kind: 'backup_remove',
+        targetRuleId: 2,
+        reason: { kind: 'stray' },
+        reading: beforeRead,
+        approverRuleId: 0,
+        approverKeyHex: KEY_1,
+      })
+      const hash = 'ee'.repeat(32)
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k1Session,
+        signedEntryB64,
+        txHash: hash,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: beforeRead,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW,
+      })
+      await occupySponsorLine(t, 'tip-waiting-behind-slow-look')
+      net.sentHashes = [hash]
+      net.sentEnvelopes.set(hash, '')
+
+      let releaseLook1!: () => void
+      const look1Gate = new Promise<void>((r) => {
+        releaseLook1 = r
+      })
+      let look2Started!: () => void
+      const look2InProgress = new Promise<void>((r) => {
+        look2Started = r
+      })
+      let releaseLook2!: () => void
+      const look2Gate = new Promise<void>((r) => {
+        releaseLook2 = r
+      })
+
+      let getTxCalls = 0
+      net.onGetTransaction = async () => {
+        getTxCalls += 1
+        if (getTxCalls === 1) {
+          // Look 1 stalls > 15 s in getTransaction while Look 2 starts!
+          await look1Gate
+        }
+      }
+      let readCalls = 0
+      net.onReadRules = async () => {
+        readCalls += 1
+        if (readCalls === 2) {
+          // Look 2 has started at t + 15 s and is now literally `inProgress`!
+          look2Started()
+          await look2Gate
+          net.txStatus = 'SUCCESS'
+          net.reading = afterRead
+        }
+      }
+
+      const look1P = t.action(internal.passkeyBackup.followUpBackupOp, {
+        opId: prep.opId,
+        attempt: 0,
+        now: NOW + 1_000,
+      })
+
+      // Flush microtasks so Look 1 schedules Look 2 (+15 s) and reaches getTransaction.
+      for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r))
+      // Advance 15.5 s so Look 2 wakes up and enters `inProgress` inside readRules.
+      await vi.advanceTimersByTimeAsync(15_500)
+      await look2InProgress
+
+      const look2Before = (
+        await t.run((ctx) =>
+          ctx.db.system.query('_scheduled_functions').collect()
+        )
+      ).find(
+        (j) =>
+          j.name.includes('followUpBackupOp') &&
+          (j.args[0] as { attempt?: number })?.attempt === 1
+      )
+      expect(look2Before?.state.kind).toBe('inProgress')
+
+      // Now Look 1 finishes (`waiting_ledger`, since now=NOW+1000 is within the
+      // 12 s resend wait and txStatus is NOT_FOUND) and calls cancelNext() while
+      // Look 2 is STILL `inProgress`!
+      releaseLook1()
+      const look1Res = await look1P
+      expect(look1Res.state).toBe('waiting_ledger')
+
+      // Look 2 must STILL be `inProgress` — NOT canceled!
+      const look2Mid = (await t.run((ctx) =>
+        ctx.db.system.get(look2Before!._id)
+      ))!
+      expect(look2Mid.state.kind).toBe('inProgress')
+
+      // Let Look 2 finish booking the landing and verify it ends `success`
+      // without convex-test throwing "state after it finished running: canceled".
+      releaseLook2()
+      for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r))
+      const look2After = (await t.run((ctx) =>
+        ctx.db.system.get(look2Before!._id)
+      ))!
+      expect(look2After.state.kind).toBe('success')
+      expect((await t.run((ctx) => ctx.db.get(prep.opId)))?.status).toBe(
+        'landed'
+      )
+      const turnsAfter = await t.run((ctx) =>
+        ctx.db.query('sendTurns').collect()
+      )
+      expect(turnsAfter.map((r) => r.ref)).toEqual([
+        'tip-waiting-behind-slow-look',
+      ])
+      expect(turnsAfter[0]?.heldAt).toBeDefined()
+    }
+
+    // 3. Slow look (> 15 s) whose next look ALREADY finished (`success`) before
+    //    Look 1 calls cancelNext(): Look 1 does not throw and leaves Look 2 `success`.
+    {
+      vi.setSystemTime(NOW)
+      net.sendCalls = 0
+      net.sentHashes = []
+      net.sentEnvelopes.clear()
+      net.onReadRules = null
+      net.onGetTransaction = null
+      net.txStatus = 'NOT_FOUND'
+      const { t, userId, k1Session } = await seedTwoKeyAccount()
+      net.reading = beforeRead
+      const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+        userId,
+        sessionId: k1Session,
+        recoveryId: 'rec-cancel-finished',
+        kind: 'backup_remove',
+        targetRuleId: 2,
+        reason: { kind: 'stray' },
+        reading: beforeRead,
+        approverRuleId: 0,
+        approverKeyHex: KEY_1,
+      })
+      const hash = 'ff'.repeat(32)
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k1Session,
+        signedEntryB64,
+        txHash: hash,
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: beforeRead,
+        submittedMaxFeeStroops: '45000',
+        sponsorBalanceStroops: '900000000',
+        now: NOW,
+      })
+      net.sentHashes = [hash]
+      net.sentEnvelopes.set(hash, '')
+
+      let releaseLook1!: () => void
+      const look1Gate = new Promise<void>((r) => {
+        releaseLook1 = r
+      })
+      let getTxCalls = 0
+      net.onGetTransaction = async () => {
+        getTxCalls += 1
+        if (getTxCalls === 1) {
+          await look1Gate
+        }
+      }
+      let readCalls = 0
+      net.onReadRules = async () => {
+        readCalls += 1
+        if (readCalls === 2) {
+          net.txStatus = 'SUCCESS'
+          net.reading = afterRead
+        }
+      }
+
+      const look1P = t.action(internal.passkeyBackup.followUpBackupOp, {
+        opId: prep.opId,
+        attempt: 0,
+        now: NOW + 1_000,
+      })
+      for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r))
+      // Advance 15.5 s and let Look 2 run to completion (`success`) while Look 1 stays stalled.
+      await vi.advanceTimersByTimeAsync(15_500)
+      for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r))
+
+      const look2Before = (
+        await t.run((ctx) =>
+          ctx.db.system.query('_scheduled_functions').collect()
+        )
+      ).find(
+        (j) =>
+          j.name.includes('followUpBackupOp') &&
+          (j.args[0] as { attempt?: number })?.attempt === 1
+      )
+      expect(look2Before?.state.kind).toBe('success')
+
+      // Now Look 1 finishes and calls cancelNext() on an already-completed Look 2.
+      releaseLook1()
+      await look1P
+      const look2After = (await t.run((ctx) =>
+        ctx.db.system.get(look2Before!._id)
+      ))!
+      expect(look2After.state.kind).toBe('success')
+    }
+  })
 })

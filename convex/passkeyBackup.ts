@@ -1964,7 +1964,11 @@ export const followUpBackupOp = internalAction({
             )
           : null
       const cancelNext = async () => {
-        if (nextJobId) await ctx.scheduler.cancel(nextJobId)
+        if (!nextJobId) return
+        await ctx.runMutation(
+          internal.passkeyBackupStore.cancelPendingFollowUpJob,
+          { jobId: nextJobId }
+        )
       }
 
       const {

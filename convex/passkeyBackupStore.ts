@@ -5164,6 +5164,23 @@ export const backupFeeRefusals = internalQuery({
   },
 })
 
+/**
+ * Cancels a scheduled follow-up job only while it is still `pending`. Reading
+ * `_scheduled_functions` and cancelling in one mutation prevents a slow
+ * (> 15 s) follow-up from cancelling an already-running or completed next
+ * follow-up (which in Convex drops work scheduled by the running job).
+ */
+export const cancelPendingFollowUpJob = internalMutation({
+  args: { jobId: v.id('_scheduled_functions') },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const job = await ctx.db.system.get(args.jobId)
+    if (job?.state.kind !== 'pending') return false
+    await ctx.scheduler.cancel(args.jobId)
+    return true
+  },
+})
+
 export const guardState = internalQuery({
   args: { userId: v.id('users') },
   handler: async (ctx, args) => {
