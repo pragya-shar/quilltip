@@ -3978,6 +3978,119 @@ describe('the gift came, and the answer to its ask did not', () => {
     })
   })
 
+  // The server says "wait" shortly before the wait ends, and the next ask
+  // would leave after it, with nobody waiting for its answer.
+  it.each([
+    ['a second before the four minutes end', FIRST_TIP_FOR_MS - 12_000, 9_000],
+    [
+      'a second before the half minute of a waking ends',
+      2 * MINUTES,
+      GRANT_LAST_ANSWER_MS - 500,
+    ],
+  ])(
+    '"wait" comes %s: the end is said, and no other ask leaves',
+    async (_name, slept, answeredAfter) => {
+      const r = await asking()
+      r.money.gift()
+      await r.later(2_000)
+      sleeps(slept)
+      r.gg.calls[0]!.reject(lost())
+      await r.later(answeredAfter)
+      r.gg.calls[1]!.resolve({ ok: 'pending' })
+      await flushAll()
+      const before = { asks: r.asks(), bar: state().bar }
+      await r.later(60_000)
+      expect({
+        before,
+        asks: r.asks(),
+        view: r.flow.get(),
+        readies: readies(),
+        kept:
+          leftTips.find(session, line)?.requestId === r.ask(0).tip.requestId,
+      }).toEqual({
+        before: { asks: 2, bar: 'opening' },
+        asks: 2,
+        view: { name: 'refused', reason: 'unanswered' },
+        readies: 0,
+        kept: true,
+      })
+    }
+  )
+
+  it('the phone slept for ten minutes in the pause between two asks: the end is said, and nothing is asked', async () => {
+    const r = await asking()
+    await r.later(5_000)
+    r.gg.calls[0]!.resolve({ ok: 'pending' })
+    await r.later(1_000)
+    sleeps(10 * MINUTES)
+    await r.later(60_000)
+    expect({
+      asks: r.asks(),
+      view: r.flow.get(),
+      readies: readies(),
+      kept: leftTips.find(session, line)?.requestId === r.ask(0).tip.requestId,
+    }).toEqual({
+      asks: 1,
+      view: { name: 'refused', reason: 'unanswered' },
+      readies: 0,
+      kept: true,
+    })
+  })
+
+  it('the phone slept again in the pause after a waking, and the press is still young: asked on this waking too', async () => {
+    const r = await asking()
+    r.money.gift()
+    await r.later(2_000)
+    sleeps(2 * MINUTES)
+    r.gg.calls[0]!.reject(lost())
+    await r.later(GRANT_LAST_ANSWER_MS - 1_000)
+    r.gg.calls[1]!.resolve({ ok: 'pending' })
+    await flushAll()
+    sleeps(20_000)
+    await r.later(1_000)
+    const asks = r.asks()
+    r.gg.calls[2]!.resolve({ ok: true, prepared })
+    await flushAll()
+    expect({ asks, bar: state().bar }).toEqual({ asks: 3, bar: 'ready' })
+  })
+
+  it('a new press under a request five minutes old: "wait" is asked again as for any press', async () => {
+    const r = await asking()
+    r.money.gift()
+    await r.later(GRANT_ASK_LIMIT_MS + GRANT_LAST_ANSWER_MS + 1_000)
+    sleeps(2.5 * MINUTES)
+    const before = r.asks()
+    r.flow.retry()
+    await r.later(1_000)
+    const again = r.asks()
+    r.gg.calls[again - 1]!.resolve({ ok: 'pending' })
+    await r.later(PENDING_RETRY_MS + 1_000)
+    const asks = r.asks()
+    r.gg.calls[asks - 1]!.resolve({ ok: true, prepared })
+    await flushAll()
+    expect({
+      again: again - before,
+      asks: asks - before,
+      same: r.ask(asks - 1).tip.requestId === r.ask(0).tip.requestId,
+      bar: state().bar,
+    }).toEqual({ again: 1, asks: 2, same: true, bar: 'ready' })
+  })
+
+  it('"wait" a second before the usual limit: asked once more, and that answer sends the tip', async () => {
+    const r = await asking()
+    await r.later(GRANT_ASK_LIMIT_MS - 1_000)
+    r.gg.calls[0]!.resolve({ ok: 'pending' })
+    await r.later(PENDING_SLOW_RETRY_MS + 1_000)
+    const asks = r.asks()
+    r.gg.calls[1]!.resolve({ ok: true, prepared })
+    await flushAll()
+    expect({ asks, bar: state().bar, readies: readies() }).toEqual({
+      asks: 2,
+      bar: 'ready',
+      readies: 1,
+    })
+  })
+
   it('the ask of a waking fails at once (no connection yet): asked again three seconds later', async () => {
     const r = await asking()
     r.money.gift()

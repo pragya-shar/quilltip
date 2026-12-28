@@ -1749,6 +1749,14 @@ export function createFlow(deps: Deps) {
         // Another reader signed in meanwhile (another tab): this run's
         // grant is never asked under their session.
         if (readerGone()) return
+        // The wait may have ended in that pause: the half minute of a waking,
+        // or a sleep past what a press is good for. Nobody would wait for the
+        // answer to an ask now, so none leaves.
+        const last = until > limit ? until : startedAt + FIRST_TIP_FOR_MS
+        if (now() > last && !askOnWaking()) {
+          unanswered = true
+          break
+        }
         gift = await ask()
       }
       sleep.close()
