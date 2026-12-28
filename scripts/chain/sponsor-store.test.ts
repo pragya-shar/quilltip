@@ -811,6 +811,17 @@ describe('the public answer for the newcomer sheet', () => {
       'above_ceiling',
       'no_confirmed_call_in_24h',
     ])
+    // The newest call counts, not the first one ever.
+    const later = NOW + 24 * 60 * 60_000 + 1
+    const next = await prepared(t, reader, later)
+    await signed(t, reader, next, '1000', later)
+    await t.mutation(internal.sponsorStore.finish, {
+      requestId: next,
+      txHash: 'h2',
+      feeStroops: '500',
+      now: later,
+    })
+    expect(await says('sponsor', true)).toEqual(['above_ceiling'])
   })
 
   it('gives the lease to a caller only for the record it read', async () => {
