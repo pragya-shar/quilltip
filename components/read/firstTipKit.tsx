@@ -5,7 +5,9 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
 import type { FirstTipRequest, Money } from '@/lib/payments/types'
@@ -136,7 +138,7 @@ export type FirstTipBar = {
       first?: FirstTipRequest
     ) => void,
     onHanded: () => void,
-    onSaid: (words: string) => void,
+    onSaid: Dispatch<SetStateAction<string>>,
     peek: boolean,
     /** Tipping is off on this bar: a tip not yet taken ends unsent. */
     off: boolean,

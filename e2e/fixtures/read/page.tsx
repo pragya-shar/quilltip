@@ -141,17 +141,19 @@ if (query.get('pay') !== 'signed-out')
 // A first tip that ended unsent (a build with the first-tip path on), as
 // this article's bar says it: `elsewhere`, for another article, ended while
 // no article bar was shown, with the longest title the sentence names;
-// `here`, for this one. `?firstTipEnd=` on load, `endFirstTip` later, with
-// the other article's writer.
+// `here`, for this one; `unsaved`, for this one, a save that did not come.
+// `?firstTipEnd=` on load, `endFirstTip` later, with the other article's
+// writer.
 const endFirstTip = (
-  where: 'elsewhere' | 'here',
+  where: 'elsewhere' | 'here' | 'unsaved',
   writer = 'Aleksandra Wiśniewska-Kowalczyk'
 ) => {
   firstTipWriter.set({
     phase: 'refused',
     id: 'first-tip-ended',
-    articleId: where === 'here' ? ARTICLE._id : 'another-article',
+    articleId: where === 'elsewhere' ? 'another-article' : ARTICLE._id,
     notSent: true,
+    ...(where === 'unsaved' ? { unconfirmed: true, unsaved: true } : {}),
     about: {
       amount: '$10.25',
       writer,
@@ -163,7 +165,11 @@ const endFirstTip = (
 }
 Object.assign(window, { endFirstTip })
 const firstTipEnd = query.get('firstTipEnd')
-if (firstTipEnd === 'elsewhere' || firstTipEnd === 'here')
+if (
+  firstTipEnd === 'elsewhere' ||
+  firstTipEnd === 'here' ||
+  firstTipEnd === 'unsaved'
+)
   endFirstTip(firstTipEnd, query.get('endWriter') ?? undefined)
 
 /**

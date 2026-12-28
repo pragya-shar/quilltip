@@ -14,7 +14,7 @@ const scripted = /pocket\.spec\.ts/
 const noScript = /pocket-no-script\.spec\.ts/
 
 // POCKET_PROJECTS (names, comma-separated) keeps only those projects: CI runs
-// one job per engine (e2e/suites/pocket.ts). Unset, every project runs.
+// them in three jobs (e2e/suites/pocket.ts). Unset, every project runs.
 const only = process.env.POCKET_PROJECTS?.split(',').map((name) => name.trim())
 
 const projects = [

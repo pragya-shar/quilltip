@@ -34,7 +34,7 @@ const NOT_EARNINGS_WITHDRAW = new RegExp(
 // The balance (the Pocket) on the application shell, on fixture money
 // (e2e/fixtures/pocket): it opens over a place or an article and gives
 // them back, every money scenario says what it should, and money sheets
-// follow the focus rules. Run: bun run test:e2e:fixtures --suite pocket-chromium,pocket-webkit
+// follow the focus rules. Run: bun run test:e2e:fixtures --suite pocket-chromium,pocket-webkit-phone,pocket-webkit-wide
 
 test.skip(
   !process.env.POCKET_FIXTURES,
@@ -760,6 +760,7 @@ test.describe('every money scenario', () => {
     'Adding your own money comes later. Stellar testnet. No cash value.'
   const FIRST_TIP =
     'You can still send your first tip. Open an article and tap a sentence. Quilltip gives you practice money for it.'
+  const WAITS = 'Your account opens when Quilltip sends your saved tip.'
   const ENDED_SENT =
     'Your account did not open, so you cannot use your practice money yet.'
   const accountPage = (query: string) =>
@@ -804,6 +805,8 @@ test.describe('every money scenario', () => {
         'Your practice money was sent, but your account is not open yet. Quilltip tries again about once an hour.',
         false,
       ],
+      ['waits', WAITS, false],
+      ['waits&gift-sent', WAITS, false],
       ['ended&gift-sent', ENDED_SENT, true],
       ['ended', 'Your account did not open.', true],
     ] as const) {
@@ -834,6 +837,7 @@ test.describe('every money scenario', () => {
     for (const [query, said, press] of [
       ['ended&first', FIRST_TIP, false],
       ['trying&gift-sent', /^Your practice money was sent, but/, false],
+      ['waits&gift-sent', WAITS, false],
       ['ended&gift-sent', ENDED_SENT, true],
       ['ended', 'Your account did not open.', true],
     ] as const) {
@@ -2273,6 +2277,11 @@ for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
       'none',
       // A first tip saved, not sent, and nothing else to tip with.
       'none&role=reader&passkey&saved-tip',
+      // An account that did not open, and how it stands.
+      'none&role=reader&account=ended&gift-sent',
+      'none&role=reader&account=trying&gift-sent',
+      'none&role=reader&account=ended&first',
+      'none&role=reader&account=waits&gift-sent',
       'empty',
       'ready',
       'ready&role=reader',

@@ -167,6 +167,8 @@ if (params.get('firstTip') === 'fixture') {
       await wait(200)
       return { ok: false, reason }
     },
+    // No answer comes: the tip stays being saved.
+    saveFirstTip: () => new Promise(() => {}),
     registerGiftKey: async () => ({ ok: false, reason: 'network' }),
     giftKey: async () => ({ held: false }),
     account: () => null,

@@ -122,6 +122,7 @@ const typed = {
   'savedTips/sign': true,
   'savedTips/mine': true,
   'savedTips/drop': true,
+  'savedTips/release': true,
   'savedTips/signedOut': true,
   'savedTips/seen': true,
   'practice/warm': true,

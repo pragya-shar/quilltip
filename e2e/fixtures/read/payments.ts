@@ -132,9 +132,9 @@ export const setUpQuickTipsHere = () => set({ setUp: true })
 ;(window as unknown as { __setUpElsewhere: () => void }).__setUpElsewhere =
   setUpQuickTipsHere
 /** The signed-out reader made an account here (./cold.ts): signed in, with
- * `cents` of practice money. */
+ * `cents` of practice money. `thenPay=`: how a tip from it goes. */
 export function signInHere(cents: number) {
-  scenario = 'ready'
+  scenario = (params.get('thenPay') ?? 'ready') as Scenario
   base = fakePayments('ready')
   set({ available: cents })
 }

@@ -1,8 +1,12 @@
 import type { FixtureSuite } from './types'
-import { POCKET_PROJECTS, type PocketEngine } from '../fixtures/pocket/projects'
+import type { PocketProjectName } from '../fixtures/pocket/projects'
 
-const pocket = (engine: PocketEngine, port: number): FixtureSuite => ({
-  name: `pocket-${engine}`,
+const pocket = (
+  name: string,
+  port: number,
+  projects: readonly PocketProjectName[]
+): FixtureSuite => ({
+  name,
   server: 'e2e/fixtures/pocket/server.mjs',
   port,
   spec: 'e2e/pocket(-no-script)?.spec.ts',
@@ -10,24 +14,30 @@ const pocket = (engine: PocketEngine, port: number): FixtureSuite => ({
   env: {
     POCKET_FIXTURES: '1',
     POCKET_FIXTURE_PORT: String(port),
-    POCKET_PROJECTS: POCKET_PROJECTS.filter((p) => p.engine === engine)
-      .map((p) => p.name)
-      .join(','),
+    POCKET_PROJECTS: projects.join(','),
   },
   serverEnv: { POCKET_FIXTURE_PORT: String(port) },
-  shard: `pocket-${engine}`,
+  shard: name,
 })
 
 /** The pocket package's fixture suites. Owned by that package. */
 export const suites: readonly FixtureSuite[] = [
   // The balance on the application shell, on fixture money: phone, tablet
-  // and desktop, and /pocket with no script. About 26 minutes in one job on
-  // CI, so it runs as two suites by engine, each on its own port and in its
-  // own shard: `--suite pocket-chromium,pocket-webkit` is the whole suite.
-  // scripts/ci/fixture-shards.test.ts holds the two to the config's projects
-  // (e2e/fixtures/pocket/projects.ts).
-  pocket('chromium', 4210),
-  pocket('webkit', 4211),
+  // and desktop, and /pocket with no script. Too long for one job on CI, so
+  // it runs as three suites, each on its own port and in its own shard:
+  // Chromium (about 34 minutes), and WebKit's phone and its two wider widths
+  // (about 23 and 19; 42 together, a minute under the job's limit).
+  // `--suite pocket-chromium,pocket-webkit-phone,pocket-webkit-wide` is the
+  // whole suite. scripts/ci/fixture-shards.test.ts holds the three to the
+  // config's projects (e2e/fixtures/pocket/projects.ts).
+  pocket('pocket-chromium', 4210, [
+    'chromium-390',
+    'chromium-768',
+    'chromium-1440',
+    'chromium-no-script',
+  ]),
+  pocket('pocket-webkit-phone', 4211, ['webkit-390', 'webkit-no-script']),
+  pocket('pocket-webkit-wide', 4213, ['webkit-768', 'webkit-1440']),
   {
     // Add money, quick tips and turning them off, on an emulated wallet
     // and network: phones at 360, 390 and 412 in Chromium and WebKit.

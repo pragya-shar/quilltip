@@ -114,6 +114,10 @@ export type FirstTipState =
       /** The ask to save it had no answer, so it may be saved: the next page
        * asks the server before it says anything of it. */
       unanswered?: true
+      /** The page was reloaded while its tip was being saved, and the server
+       * says that it is not saved: said so, never as "not sent", which a
+       * saved tip is too. */
+      unsaved?: true
       /** A saved tip that ended: why, in one sentence. */
       why?: string
       about?: FirstTipAbout

@@ -1,14 +1,18 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { ACCOUNT_TRYING, PRACTICE_ON_ITS_WAY } from './addMoneyWay'
+import {
+  ACCOUNT_TRYING,
+  ACCOUNT_WAITS,
+  PRACTICE_ON_ITS_WAY,
+} from './addMoneyWay'
 import type { BalanceView } from './types'
 
 /**
  * A reader's passkey account that did not open, with or without practice money
  * sent to it (`started`). The server says how it stands (`practice.opening`):
  * tried again by itself, `soon` or each hour (`trying`), or `ended`: only the
- * reader can ask again.
+ * reader can ask again. Or it `waits` for their saved first tip.
  */
 export type Opening = NonNullable<BalanceView['practice']>['opening']
 
@@ -63,6 +67,8 @@ export function openingLine(
       return sent
         ? 'Your practice money was sent, but your account is not open yet. Quilltip tries again about once an hour.'
         : ACCOUNT_TRYING
+    case 'waits':
+      return ACCOUNT_WAITS
     case 'soon':
       return sent ? PRACTICE_ON_ITS_WAY : ACCOUNT_TRYING
     default:

@@ -276,6 +276,7 @@ describe('an account that did not open: money cannot be added to it', () => {
   const GIFT = { started: true, grantWaiting: true }
   const TRYING = 'Your account is not open yet. Quilltip is trying again.'
   const ENDED = 'Your account did not open. Try again in your Pocket.'
+  const WAITS = 'Your account opens when Quilltip sends your saved tip.'
   it.each<[string, Practice, string]>([
     ['tried again soon, no gift', { opening: 'soon' }, TRYING],
     [
@@ -284,6 +285,8 @@ describe('an account that did not open: money cannot be added to it', () => {
       'Your practice money is on its way.',
     ],
     ['tried each hour', { ...GIFT, opening: 'trying' }, TRYING],
+    ['a saved first tip waits, no gift', { opening: 'waits' }, WAITS],
+    ['a saved first tip waits', { ...GIFT, opening: 'waits' }, WAITS],
     ['given up, a gift sent', { ...GIFT, opening: 'ended' }, ENDED],
     ['given up, and no gift now', { opening: 'ended' }, ENDED],
   ])('%s: the bar says what is so', async (_, practice, words) => {

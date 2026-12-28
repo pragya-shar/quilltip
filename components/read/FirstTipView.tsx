@@ -1,7 +1,14 @@
 'use client'
 
 import './firstTipNote.css'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from 'react'
 import { TipControl } from '@/system/components/TipControl'
 import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import { firstTipNotSentElsewhere, firstTipTitle } from '@/shell/firstTipWords'
@@ -17,6 +24,9 @@ export const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
 /** Ended while the account was still opening: only the tip is known. */
 export const FIRST_TIP_NOT_CHARGED =
   'The tip was not sent. You were not charged.'
+/** It was to be saved, and the server says that it is not. Never "not sent"
+ * then: a saved tip is not sent either. */
+export const FIRST_TIP_NOT_SAVED = 'The tip is not saved. You were not charged.'
 /** A signed-in reader's press that its key step ended unsent. */
 export const FIRST_TIP_KEY_NOT_SENT = 'Nothing was sent. Tap to tip again.'
 /** The same ends, said on another article's bar: the tip named. */
@@ -35,7 +45,7 @@ type Props = {
   passage: ChosenLine | null
   /** The bar's own phase: a tip of its own ends the note. */
   phase: string
-  onSaid: (words: string) => void
+  onSaid: Dispatch<SetStateAction<string>>
 }
 
 /**
@@ -90,11 +100,17 @@ export default function FirstTipView({
       : here
         ? ended.atKey
           ? FIRST_TIP_KEY_NOT_SENT
-          : ended.unconfirmed
-            ? FIRST_TIP_NOT_CHARGED
-            : FIRST_TIP_NOT_SENT
+          : ended.unsaved
+            ? FIRST_TIP_NOT_SAVED
+            : ended.unconfirmed
+              ? FIRST_TIP_NOT_CHARGED
+              : FIRST_TIP_NOT_SENT
         : ended.about
-          ? firstTipNotSentElsewhere(ended.about, !!ended.unconfirmed)
+          ? firstTipNotSentElsewhere(
+              ended.about,
+              !!ended.unconfirmed,
+              !!ended.unsaved
+            )
           : FIRST_TIP_NOT_SENT
   const [seen, setSeen] = useState<{
     id: string
@@ -117,6 +133,20 @@ export default function FirstTipView({
     // `onSaid` sets the bar's sentence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [part, endId, phase, lineAt, current])
+  // Its words leave the bar's status with it: a screen reader that moves
+  // through the bar would meet them beside the next tip. A sentence that came
+  // after them stays. So do the words of an end that came while the bar was
+  // busy: it had no note, only the status told it.
+  const shown =
+    part === 'note' && current && !current.over && phase === 'idle'
+      ? words
+      : null
+  useEffect(() => {
+    if (!shown) return
+    return () => onSaid((now) => (now === shown ? '' : now))
+    // `onSaid` sets the bar's sentence.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown])
   // The tip is saved. With the focus in the bar, the new button is read. With
   // the reader elsewhere (a reloaded page asked, or the server had it after
   // the note) it is said once, in the place of what the note said.

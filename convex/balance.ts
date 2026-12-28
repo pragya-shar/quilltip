@@ -93,8 +93,11 @@ const clockOf = (view: LedgerView | null) =>
  *
  * - `opening`: the reader's passkey account did not open, and whether it is
  *   still tried (`openingOf`), for `unopened`: their passkey's row, given only
- *   while they have no verified address. Absent while their first tip is
- *   saved: the account waits with it until the network costs less.
+ *   while they have no verified address. `waits` while their first tip is
+ *   saved: the account opens for that tip, when the network costs less, and
+ *   no other try counts. Every browser of theirs hears it, also one that has
+ *   not heard of the tip: no wallet's money can go to an account that is not
+ *   open.
  *
  * Only the signed-in reader's own grants are read; `grantsOn` tells the
  * reader only what their own grant would answer (`PRACTICE_PAUSED` or
@@ -122,7 +125,7 @@ async function practiceStatus(
     /** Set by `session` only. */
     first?: string
     /** Set by `session` only: the reader's passkey account did not open. */
-    opening?: 'soon' | 'trying' | 'ended'
+    opening?: 'soon' | 'trying' | 'ended' | 'waits'
   } & RefillOffer
 > {
   const now = Date.now()
@@ -133,7 +136,7 @@ async function practiceStatus(
   const history = await practiceHistory(grants, utcDay(now))
   const started = history.started || !!open?.keys.some((k) => k.granted)
   const grantWaiting = history.grantWaiting
-  let opening =
+  const opening =
     unopened &&
     (await openingOf(ctx, unopened.row, {
       network: unopened.network,
@@ -143,9 +146,13 @@ async function practiceStatus(
       ),
       now,
     }))
-  if (opening && savedTipsEnabled() && (await liveSavedTip(ctx, userId, now)))
-    opening = null
-  const account = opening ? { opening } : {}
+  const waits =
+    !!opening &&
+    savedTipsEnabled() &&
+    (await liveSavedTip(ctx, userId, now)) !== null
+  const account = opening
+    ? { opening: waits ? ('waits' as const) : opening }
+    : {}
   let cfg: ReturnType<typeof practiceConfig>
   try {
     cfg = practiceConfig(process.env)

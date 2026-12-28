@@ -1352,7 +1352,7 @@ export function createFlow(deps: Deps) {
           saving = { tip, requestId: crypto.randomUUID() }
         // Before it leaves: from now a page after this one asks the server
         // whether the tip is saved.
-        firstTipWriter.saveAsked?.(tipId())
+        firstTipWriter.saveAsked?.(tipId(), saving.requestId)
         return services.saveFirstTip({
           tip: {
             requestId: saving.requestId,
