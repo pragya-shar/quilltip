@@ -2,7 +2,9 @@
  * An emulated account's passkeys, for the sheet and the lines that lead to
  * it. No passkey, no prompt and no network: a press is answered after a
  * moment, as `window.__passkeys` says, and a change lands when the test
- * lands it.
+ * lands it. As on the server, the live read of a closed account says only
+ * that it is closed (`CLOSED`); how it stands comes from a read of the
+ * account.
  *
  *   ?passkeys=one | off (one, adding is off) | two | unproven
  *             | waiting | step (step 2 of 3)
@@ -11,9 +13,11 @@
  */
 import { useSyncExternalStore } from 'react'
 import {
-  isOpen,
+  isUnread,
+  type Look,
   type PressEnd,
   type PromptStep,
+  type Ready,
 } from '../../../components/you/passkeys/flow'
 import type {
   PasskeysRead,
@@ -57,15 +61,22 @@ const step = (doneCount: number, totalToday: number): BackupAnswer => ({
   nextUsesEndDate: false,
 })
 
-const OPEN: Record<string, BackupAnswer> = {
-  waiting: { kind: 'waiting' },
+/** The live read's word for an account that waits for a press. */
+const closed = (cause: 'removal' | 'outside') =>
+  unfinished({ cause, variant: 'chain_unreadable' })
+
+/** How each closed account stands, once it is read. */
+const DETAIL: Record<string, BackupAnswer> = {
   step: step(1, 3),
   act: unfinished(),
   'act-own': unfinished({ variant: 'only_stay_key' }),
-  'act-unread': unfinished({ variant: 'chain_unreadable' }),
+  'act-unread': closed('removal'),
   'act-cost': unfinished({ costReason: true }),
-  wait: unfinished({ variant: 'only_stay_key', mode: 'wait' }),
   outside: unfinished({ cause: 'outside' }),
+}
+const WAITS: Record<string, BackupAnswer> = {
+  waiting: { kind: 'waiting' },
+  wait: unfinished({ variant: 'only_stay_key', mode: 'wait' }),
   'outside-wait': unfinished({
     cause: 'outside',
     variant: 'only_stay_key',
@@ -80,7 +91,11 @@ function first(state: string): MyPasskeys {
     passkeys: two
       ? [FIRST, { ...BACKUP, tested: state !== 'unproven' }]
       : [FIRST],
-    now: OPEN[state] ?? null,
+    now:
+      WAITS[state] ??
+      (state in DETAIL
+        ? closed(state === 'outside' ? 'outside' : 'removal')
+        : null),
   }
 }
 
@@ -117,17 +132,25 @@ export type PasskeysControl = {
   /** The next press ends so, in place of what it would do. */
   endNext: (end: PressEnd) => void
   /** The next read answers so. */
-  lookNext: (answer: BackupAnswer | null) => void
+  lookNext: (answer: BackupAnswer | 'none' | null) => void
+  /** What the next prompt needs is refused so, or comes this much later. */
+  readyNext: (next: Ready | { after: number }) => void
+  /** How long what a prompt needs holds from now on. */
+  holdsFor: (ms: number) => void
   /** Presses and reads wait for `release`. */
   hold: () => void
   release: () => void
   /** The change that waits is confirmed. */
   land: () => void
+  /** From now on an approval is confirmed before its answer comes. */
+  atOnce: () => void
   /** The server's own word, as another tab or a later read leaves it. */
   set: (over: Partial<MyPasskeys>) => void
   /** The prompts opened, the reads asked for, and the prompts ended by the
    * page. */
   asked: () => string[]
+  /** The prompts something was asked for ahead of a press. */
+  prepared: () => string[]
   /** Whether the list of passkeys was read: only the open sheet reads it. */
   listed: () => boolean
 }
@@ -148,17 +171,24 @@ export function passkeysFixture(
   let read: PasskeysRead = state
     ? { status: 'ready', reader: 'user-kim', mine }
     : { status: 'unread' }
-  let steps = 1
-  let done = 0
+  let detail = DETAIL[state ?? ''] ?? null
+  let steps = state === 'step' ? 3 : 1
+  let done = state === 'step' ? 1 : 0
   let changing: 'add' | 'remove' | null = null
   let forced: PressEnd | null = null
-  let forcedLook: { answer: BackupAnswer | null } | null =
+  let forcedLook: { answer: BackupAnswer | 'none' | null } | null =
     state === 'cannot'
       ? { answer: { kind: 'cannot_here', reason: 'too_many_rules' } }
       : null
+  let quick = false
   let held: Promise<void> | null = null
   let release = () => {}
   const asked: string[] = []
+  const prepared: string[] = []
+  let forcedReady: Ready | { after: number } | null = null
+  let holdsFor = 60_000
+  /** As the live source: the same thing until it runs out. */
+  const holdsUntil: Partial<Record<PromptStep, number>> = {}
   let listed = false
   const listeners = new Set<() => void>()
   const put = (over: Partial<MyPasskeys>) => {
@@ -176,6 +206,29 @@ export function passkeysFixture(
     if (held) await held
   }
 
+  function land() {
+    if (changing === 'add') {
+      changing = null
+      put({
+        now: null,
+        passkeys: [...mine.passkeys, { ...BACKUP, tested: false }],
+      })
+      return
+    }
+    // The lost passkey left the list with the first approval.
+    const passkeys = mine.passkeys.filter((k) => k.here)
+    done += 1
+    if (done < steps) {
+      detail = step(done, steps)
+      put({ passkeys, now: closed('removal') })
+      return
+    }
+    done = 0
+    detail = null
+    changing = null
+    put({ passkeys, now: null })
+  }
+
   async function press(
     name: PromptStep,
     signal: AbortSignal
@@ -191,6 +244,7 @@ export function passkeysFixture(
       return end
     }
     switch (name) {
+      case 'confirm':
       case 'create':
       case 'check':
         return { end: 'next' }
@@ -205,7 +259,15 @@ export function passkeysFixture(
       case 'remove':
         changing = name === 'approve' ? 'add' : 'remove'
         put({ now: { kind: 'waiting' } })
-        return answered({ kind: 'waiting' })
+        if (!quick) return answered({ kind: 'waiting' })
+        land()
+        return answered(
+          detail ?? {
+            kind: 'done',
+            action: name === 'approve' ? 'add' : 'remove',
+            onlyStayKeyVerified: name === 'remove',
+          }
+        )
     }
   }
 
@@ -213,6 +275,8 @@ export function passkeysFixture(
     steps: (n) => void (steps = n),
     endNext: (end) => void (forced = end),
     lookNext: (answer) => void (forcedLook = { answer }),
+    readyNext: (next) => void (forcedReady = next),
+    holdsFor: (ms) => void (holdsFor = ms),
     hold: () => {
       held = new Promise((r) => (release = r))
     },
@@ -220,26 +284,11 @@ export function passkeysFixture(
       held = null
       release()
     },
-    land: () => {
-      if (changing === 'add') {
-        changing = null
-        put({
-          now: null,
-          passkeys: [...mine.passkeys, { ...BACKUP, tested: false }],
-        })
-        return
-      }
-      done += 1
-      if (done < steps) return put({ now: step(done, steps) })
-      done = 0
-      changing = null
-      put({
-        passkeys: mine.passkeys.filter((k) => k.here),
-        now: { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
-      })
-    },
+    land,
+    atOnce: () => void (quick = true),
     set: put,
     asked: () => [...asked],
+    prepared: () => [...prepared],
     listed: () => listed,
   }
   if (state) tell(summaryOf(mine))
@@ -254,18 +303,37 @@ export function passkeysFixture(
         },
         () => read
       ),
-    ready: () => {},
+    ready: async (name) => {
+      prepared.push(name)
+      const next = forcedReady
+      forcedReady = null
+      await new Promise((r) =>
+        setTimeout(r, next && 'after' in next ? next.after : ANSWER_MS)
+      )
+      if (next && !('after' in next)) return next
+      const until = holdsUntil[name] ?? 0
+      if (until <= Date.now()) holdsUntil[name] = Date.now() + holdsFor
+      return { until: holdsUntil[name]! }
+    },
     press,
-    look: async () => {
+    look: async (at: Look) => {
       asked.push('look')
       await pause()
       if (forcedLook) {
         const { answer } = forcedLook
         forcedLook = null
-        return answer
+        return { answer }
       }
-      return isOpen(mine.now) ? mine.now : step(0, steps)
+      return {
+        answer:
+          typeof at === 'object'
+            ? step(0, steps)
+            : isUnread(mine.now)
+              ? detail
+              : (mine.now ?? 'none'),
+      }
     },
+    leave: () => void asked.push('left'),
     signIn: () => void asked.push('sign in'),
   }
 }

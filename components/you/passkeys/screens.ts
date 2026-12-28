@@ -1,9 +1,18 @@
-import { isOpen, type Flow, type PromptStep, type Said } from './flow'
+import {
+  isOpen,
+  isUnread,
+  type Flow,
+  type Goal,
+  type Look,
+  type PromptStep,
+  type Said,
+} from './flow'
 import type { BackupAnswer, MyPasskeys } from '@/lib/passkey/backupAnswers'
 import {
   ANSWERS,
   BEFORE_ADDING,
   BEFORE_REMOVING,
+  CONFIRM_FIRST,
   HOME,
   LOST_STILL_WORKS,
   ONLY_YOURS,
@@ -15,8 +24,8 @@ import {
 
 /** What a button does. */
 export type Does =
-  | { go: 'home' | 'create' }
-  | { look: 'review' | 'again' }
+  | { go: Goal }
+  | { look: Look }
   | { press: PromptStep }
   | { sign: 'in' }
 
@@ -32,6 +41,9 @@ export type Screen = {
   rows: { id: string; title: string; line: string; lost: Act | null }[]
   /** Something runs that the person need not press for. */
   waits: boolean
+  /** The account is read by itself: the live read cannot say how a closed one
+   * stands. */
+  reads: Look | null
   /** The last press's outcome, where the screen stays. */
   note: string | null
   main: Act | null
@@ -45,7 +57,11 @@ const dateWords = (at: number) =>
     day: 'numeric',
   })
 
-const NOTE = { cancelled: HOME.cancelled, works: HOME.works } as const
+const NOTE = {
+  cancelled: HOME.cancelled,
+  other: HOME.otherUsed,
+  works: HOME.works,
+} as const
 
 /** Whether a change ended while this sheet watched, and what it did. The
  * server's list can change before the press's own answer arrives, so the count
@@ -71,9 +87,13 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
   const act = (label: string, does: Does): Act => ({
     label,
     does,
+    // A prompt opens only inside its press, so its button waits until what
+    // the prompt needs is here.
     busy:
-      flow.busy !== null &&
-      ('press' in does ? flow.busy === does.press : 'look' in does),
+      'press' in does
+        ? flow.busy === does.press ||
+          (flow.busy === null && flow.held?.step !== does.press)
+        : flow.busy !== null && 'look' in does,
   })
   const screen = (
     key: string,
@@ -86,12 +106,13 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     lines: lines.filter((line): line is string => line !== null),
     rows: [],
     waits: false,
+    reads: null,
     note: flow.note && NOTE[flow.note],
     main: null,
     back: null,
     ...more,
   })
-  const testNow = act('Test the backup passkey', { press: 'test' })
+  const testNow = act('Use the backup passkey', { press: 'test' })
 
   // An answer can arrive before the list that shows it: a test that passed is
   // not asked for again, and a backup not listed yet is not tested.
@@ -120,6 +141,10 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       }
     )
 
+  const { said } = flow
+  /** Nothing can be done here now, though the account is closed: what is known
+   * of it is said, not that nothing changed. */
+  const stands = said?.kind === 'retry_later' || said?.kind === 'retry_tomorrow'
   const open = (a: BackupAnswer): Screen | null => {
     switch (a.kind) {
       case 'waiting':
@@ -149,7 +174,15 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           { main: act(`Approve step ${step} of ${n}`, { press: 'remove' }) }
         )
       }
-      case 'unfinished_removal':
+      case 'unfinished_removal': {
+        const at: Look = a.cause === 'removal' ? 'open' : 'account'
+        if (a === p.now && isUnread(a) && !stands)
+          return screen(
+            'unfinished-reading',
+            'Tipping is stopped',
+            [HOME.reading],
+            { waits: true, reads: at }
+          )
         return screen(
           `unfinished-${a.cause}-${a.variant}-${a.mode}`,
           'Tipping is stopped',
@@ -162,22 +195,27 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
                     a.variant === 'other_rule_active' && a.cause === 'removal'
                       ? 'Continue the removal'
                       : 'Check again',
-                    { look: 'again' }
+                    { look: at }
                   ),
           }
         )
+      }
       default:
         return null
     }
   }
 
-  const { said } = flow
   const fromSaid = said && saidScreen(said)
   if (fromSaid) return fromSaid
   const fromNow = p.now && open(p.now)
   if (fromNow) return fromNow
 
   switch (flow.place) {
+    case 'confirm':
+      return screen('confirm', 'Confirm it is you', [CONFIRM_FIRST], {
+        main: act('Confirm your passkey', { press: 'confirm' }),
+        back,
+      })
     case 'create':
       return screen(
         'create',
@@ -209,6 +247,8 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
         ],
         { main: act('Approve the backup passkey', { press: 'approve' }), back }
       )
+    case 'test':
+      return test()
     case 'review':
       return screen('reading', 'Remove the lost passkey', [HOME.reading], {
         waits: true,
@@ -219,15 +259,15 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
   }
 
   function saidScreen(a: Said): Screen | null {
-    const lost = flow.place === 'review'
+    const lost = flow.place === 'review' && flow.lost ? flow.lost : null
     /** Starts over where the person was. */
     const again = act(
       'Try again',
       isOpen(p.now) || flow.place === 'home'
         ? { go: 'home' }
         : lost
-          ? { look: 'review' }
-          : { go: 'create' }
+          ? { look: { lost } }
+          : { go: flow.place === 'test' ? 'test' : 'create' }
     )
     switch (a.kind) {
       case 'waiting':
@@ -236,10 +276,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       case 'next_step':
         return a.doneCount > 0 ? open(a) : lost ? review(a) : null
       case 'needs_test':
-        return screen('test', 'Test your backup passkey', [ANSWERS.test], {
-          main: testNow,
-          back,
-        })
+        return test()
       case 'retry_now':
         if (a.duplicate) return same()
         if (a.needsReconcile) return unclear()
@@ -257,6 +294,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
         return same()
       case 'retry_later':
       case 'retry_tomorrow':
+        if (p.now?.kind === 'unfinished_removal') return open(p.now)
         return screen(
           a.kind,
           'Not possible right now',
@@ -289,9 +327,22 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     }
     function unclear() {
       return screen('unclear', 'No clear answer', [ANSWERS.unclear], {
-        main: act('Check again', { look: lost ? 'review' : 'again' }),
+        main: act('Check again', {
+          look: lost
+            ? { lost }
+            : p.now?.kind === 'unfinished_removal' && p.now.cause === 'removal'
+              ? 'open'
+              : 'account',
+        }),
       })
     }
+  }
+
+  function test(): Screen {
+    return screen('test', 'Test your backup passkey', [ANSWERS.test], {
+      main: testNow,
+      back,
+    })
   }
 
   function same(): Screen {
@@ -350,12 +401,12 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           }`,
           lost:
             two && signedInWithOne && !k.here
-              ? act('I lost this passkey', { look: 'review' })
+              ? act('I lost this passkey', { look: { lost: k.id } })
               : null,
         })),
         main: two
           ? untested
-            ? testNow
+            ? act('Test the backup passkey', { go: 'test' })
             : null
           : p.addEnabled
             ? act('Add a backup passkey', { go: 'create' })

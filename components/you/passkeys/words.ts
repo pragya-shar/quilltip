@@ -86,6 +86,10 @@ export const BEFORE_ADDING = {
   asks: 'Your device asks you three times: to create the passkey, to use it once, and to approve it.',
 } as const
 
+/** Said where adding needs a passkey sign-in from the last minutes. */
+export const CONFIRM_FIRST =
+  'Use the passkey you signed in with. Then you create the backup.'
+
 /** Said before a lost passkey is removed. */
 export const BEFORE_REMOVING = {
   effect:
@@ -114,6 +118,8 @@ export const HOME = {
   unknown: 'Passkey',
   untested: 'Not tested yet',
   works: 'Your backup passkey opens this account.',
+  /** After a test with a passkey that is not the backup. */
+  otherUsed: 'That was not your backup passkey.',
   cancelled: 'Nothing was approved.',
   unread: 'Your passkeys could not be read.',
   reading: 'Checking this account on Stellar testnet.',

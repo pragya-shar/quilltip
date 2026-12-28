@@ -58,4 +58,14 @@
     white-space: normal;
     text-wrap: balance;
   }
+  /* Large text on a narrow phone: the busy mark stands above the words, which
+   * need the whole row to stay unbroken. */
+  .qt-passkeys {
+    container: qt-passkeys / inline-size;
+  }
+  @container qt-passkeys (max-width: 10em) {
+    .qt-button:has(> .qt-spinner) {
+      flex-direction: column;
+    }
+  }
 }
