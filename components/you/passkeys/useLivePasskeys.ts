@@ -1,4 +1,5 @@
 import { useContext, useMemo } from 'react'
+import { useRouter } from 'next/navigation'
 import { useConvex } from 'convex/react'
 import { VisiblePair } from '@/lib/auth/privateView'
 import { api } from '@/lib/convex/api'
@@ -19,15 +20,18 @@ function usePasskeys(): PasskeysRead {
     : { status: 'unread' }
 }
 
-function signIn() {
-  if (!openSignIn(null, { mode: 'sign-in' }))
-    window.location.assign(signInHref(window.location.pathname))
-}
-
 export function useLivePasskeys(): PasskeysSource {
   const convex = useConvex()
+  const router = useRouter()
   return useMemo(
-    () => ({ ...createLivePasskeys({ convex }), usePasskeys, signIn }),
-    [convex]
+    () => ({
+      ...createLivePasskeys({ convex }),
+      usePasskeys,
+      signIn() {
+        if (!openSignIn(null, { mode: 'sign-in' }))
+          router.push(signInHref(window.location.pathname))
+      },
+    }),
+    [convex, router]
   )
 }
