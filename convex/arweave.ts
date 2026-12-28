@@ -38,16 +38,7 @@ export const uploadArticleToArweave = internalAction({
       return
     }
 
-    const { article, authorUsername, credited } = data
-
-    // Publish checked this too; the credit may have been written since.
-    if (credited) {
-      await ctx.runMutation(internal.arweaveHelpers.recordArweaveFailure, {
-        articleId: args.articleId,
-        error: 'Article was not written by its account',
-      })
-      return
-    }
+    const { article, authorUsername } = data
 
     // Publish stored the content anchor. The body must reproduce it exactly.
     if (
@@ -88,6 +79,23 @@ export const uploadArticleToArweave = internalAction({
     let lastError = ''
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      // Publish checked this too, but a credit may have been written since, or
+      // in the pause before this attempt, and a copy cannot be taken back. This
+      // question and the send are not one step: `articleCredits:setCredits`
+      // closes that gap from its side and writes none while a copy is pending.
+      const latest = await ctx.runQuery(
+        internal.arweaveHelpers.getArticleForUpload,
+        { articleId: args.articleId }
+      )
+      if (!latest) return
+      if (latest.credited) {
+        await ctx.runMutation(internal.arweaveHelpers.recordArweaveFailure, {
+          articleId: args.articleId,
+          error: 'Article was not written by its account',
+        })
+        return
+      }
+
       try {
         const result = await uploadArticle(upload, parseWalletKey(walletKey))
 

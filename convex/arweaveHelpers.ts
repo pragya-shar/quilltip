@@ -61,6 +61,12 @@ export const recordArweaveUpload = internalMutation({
       ...nonEditUpdatedAt(article, Date.now()),
     })
 
+    // A credit written while this copy was being sent. The copy is there for
+    // good, so its id is kept: dropping it would let a later credit step count
+    // none. It names the account as the writer, so no reader is shown it: only
+    // a verified copy is public, and this one is never verified.
+    if (await creditOf(ctx, args.articleId)) return
+
     // Schedule verification after 10 minutes
     await ctx.scheduler.runAfter(
       10 * 60 * 1000,
