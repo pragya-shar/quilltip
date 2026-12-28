@@ -4141,6 +4141,32 @@ describe('the gift came, and the answer to its ask did not', () => {
     })
   })
 
+  it('the same, and the server last said that the account did not open: that is said, and noted once', async () => {
+    const noted = vi.spyOn(firstTipWriter, 'accountOpened')
+    try {
+      const r = await asking()
+      await r.later(5_000)
+      noted.mockClear()
+      r.gg.calls[0]!.resolve({ ok: 'pending', account: 'not-open' })
+      await r.later(1_000)
+      sleeps(10 * MINUTES)
+      await r.later(60_000)
+      expect({
+        asks: r.asks(),
+        view: r.flow.get(),
+        readies: readies(),
+        shut: noted.mock.calls.map((call) => call[3]),
+      }).toEqual({
+        asks: 1,
+        view: { name: 'refused', reason: 'not-open' },
+        readies: 0,
+        shut: [true],
+      })
+    } finally {
+      noted.mockRestore()
+    }
+  })
+
   it('the phone slept again in the pause after a waking, and the press is still young: asked on this waking too', async () => {
     const r = await asking()
     r.money.gift()
