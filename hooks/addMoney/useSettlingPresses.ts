@@ -61,10 +61,10 @@ export function watchPointer() {
  * asks the wallet. So the end of such a step holds presses with no press
  * before it, for the time of a sheet that closes by itself.
  *
- * A sheet whose content the server can change at any moment (`alone`) holds
- * them so after every change with no press before it, and there a key's and an
- * assistive click too: the same button can stand there with another meaning.
- * Its opening is no such change.
+ * Content with a button that the server can change at any moment (`alone`)
+ * holds them so as other content takes its place with no press before it, and
+ * there a key's and an assistive click too: the same button can stand there
+ * with another meaning.
  *
  * Presses after a sheet closes are the shell's: it holds every pointer
  * click for 400 ms after any modal closes, for any reason
@@ -85,8 +85,8 @@ export function useSettlingPresses<T extends HTMLElement>(
   const hold = useRef(openingMs)
   /** The content drawn last offered a way out of a wait. */
   const offered = useRef(false)
-  /** The step drawn last; null before the first. */
-  const drawn = useRef<string | null>(null)
+  /** It had a button that could change by itself. */
+  const changeable = useRef(false)
   watchPointer()
 
   // Before paint, so no press lands between the change and the hold.
@@ -97,14 +97,13 @@ export function useSettlingPresses<T extends HTMLElement>(
     if (offered.current)
       until.current = Math.max(until.current, at + SELF_CLOSE_HOLD_MS)
     hold.current = SETTLE_MS
-    const changed = drawn.current !== null && drawn.current !== step
-    drawn.current = step
-    if (alone && changed && at - lastPressAt > AFTER_PRESS_MS)
+    if (changeable.current && at - lastPressAt > AFTER_PRESS_MS)
       allUntil.current = at + SELF_CLOSE_HOLD_MS
-  }, [step]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [step])
   useLayoutEffect(() => {
     offered.current = leaving
-  }, [leaving, step])
+    changeable.current = alone
+  }, [leaving, alone, step])
 
   useEffect(() => {
     // The sheet (a dialog, scrim included), else the element itself.

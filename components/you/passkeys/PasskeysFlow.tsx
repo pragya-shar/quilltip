@@ -74,12 +74,13 @@ export function PasskeysFlow({
   }, [at, unheard, flow.said, sheet])
 
   // A screen that waits, or gets its prompt ready, can change by itself. So
-  // can one at rest: its removal is prepared anew, or the server says more.
+  // can one with buttons: its removal is prepared anew, or the server says
+  // more.
   const body = useSettlingPresses<HTMLDivElement>(
     screen.key,
     undefined,
     screen.waits || (next !== null && flow.busy === null && screen.main!.busy),
-    true
+    !!(screen.main || screen.back || screen.rows.length)
   )
   const message = useRef<HTMLDivElement>(null)
   // While the account is read too: the button that was pressed is gone.

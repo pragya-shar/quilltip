@@ -277,6 +277,17 @@ describe('a sheet at rest that the server can change', () => {
     expect(pressed).toBe(1)
   })
 
+  it('holds no key press after content that offered no button', async () => {
+    await show('reading', at - 60_000, undefined, true, false)
+    await show('one step', at, undefined, false, true)
+    click(at + 50, 'key')
+    click(at + 60, 'assistive')
+    expect(pressed).toBe(2)
+    // A finger can have been on its way to the sheet's Close.
+    click(at + 70)
+    expect(pressed).toBe(2)
+  })
+
   it('holds a Space that went down before the change and comes up after it', async () => {
     await show('one step', at - 60_000, undefined, false, true)
     clock = at - 50
