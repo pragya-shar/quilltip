@@ -9,7 +9,15 @@ import { signedInFixture } from './fixtures/liveCaller'
 import { bindFixtureSession } from './fixtures/passkeySession'
 import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { convexTest } from 'convex-test'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 
 type SendMode = 'pending' | 'error' | 'bad_seq' | 'try_again' | 'throws'
@@ -148,8 +156,8 @@ const firstPrepare = vi.hoisted(() => ({
 }))
 /** When each ask of the index wait (`practiceStore.indexedThrough`) came. */
 const indexAsks = vi.hoisted(() => [] as number[])
-/** When each read of a device's answer (`practiceStore.deviceReplay`) came. */
-const replayReads = vi.hoisted(() => [] as number[])
+/** Called with each read of a device's answer (`practiceStore.deviceReplay`). */
+const onReplayRead = vi.hoisted(() => ({ run: null as null | (() => void) }))
 const afterReserve = vi.hoisted(() => ({
   attempts: 0,
   run: null as
@@ -224,7 +232,7 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
     }),
     deviceReplay: internalQuery({
       handler: async (ctx, args: never) => {
-        replayReads.push(Date.now())
+        onReplayRead.run?.()
         return realReplay(ctx, args) as never
       },
     }),
@@ -1816,19 +1824,44 @@ describe('a grant before the passkey account is deployed', () => {
       it('sent, and not recorded within the wait: answers pending once the wait is over, never later', async () => {
         const { t, as } = await setup()
         await notDeployed(t, 'deploying')
-        replayReads.length = 0
-        const { g, afterSignMs } = await answerAfterGift(as, t, inBound(), null)
+        // The clock stands still once the gift is sent, and only the wait
+        // moves it: by each sleep it asks for, and 20 ms for each read.
+        const reads: number[] = []
+        const realNow = Date.now.bind(Date)
+        let clock: number | null = null
+        const now = vi.spyOn(Date, 'now').mockImplementation(() => {
+          if (node.sent.length > 0) clock ??= realNow()
+          return clock ?? realNow()
+        })
+        const timers = vi.mocked(globalThis.setTimeout)
+        const usual = timers.getMockImplementation()!
+        timers.mockImplementation(((run: () => void, ms?: number) => {
+          const asleep = reads.length > 0
+          if (!asleep || !ms || ms > 150) return usual(run, ms)
+          return nodeSetTimeout(() => {
+            clock! += ms
+            run()
+          }, 0)
+        }) as never)
+        onReplayRead.run = () => {
+          reads.push(clock!)
+          clock! += 20
+        }
+        onTestFinished(() => {
+          onReplayRead.run = null
+          now.mockRestore()
+        })
+        const { g } = await answerAfterGift(as, t, inBound(), null)
         const answeredAt = Date.now()
         expect(g.code).toBe('PRACTICE_PENDING')
         expect(node.sent).toHaveLength(1)
-        expect(afterSignMs).toBeGreaterThanOrEqual(1_500)
-        expect(afterSignMs).toBeLessThan(3_000)
-        // The wait starts with its first read and ends at its bound: no
-        // sleep runs past it and no read starts after it.
-        const [firstRead] = replayReads
-        expect(replayReads.length).toBeGreaterThan(5)
-        expect(replayReads.at(-1)! - firstRead!).toBeLessThanOrEqual(1_510)
-        expect(answeredAt - firstRead!).toBeLessThan(1_560)
+        // A read at once, then one 150 ms after each: the last sleep is cut,
+        // so the last read starts at the bound, and nothing comes after it.
+        const start = reads[0]!
+        expect(reads.map((at) => at - start)).toEqual([
+          0, 170, 340, 510, 680, 850, 1_020, 1_190, 1_360, 1_500,
+        ])
+        expect(answeredAt - start).toBe(1_520)
       })
 
       it.each([
