@@ -202,6 +202,25 @@ test('focus follows each new state, and the outcome of a press is announced', as
   await expect(button(page, 'Use the new passkey')).toBeVisible()
 })
 
+test('while the account is read, the focus is on what says so', async ({
+  page,
+}) => {
+  await openSheet(page, 'two')
+  await page.evaluate(() => window.__passkeys.hold())
+  await tap(page, 'I lost this passkey')
+  const message = sheet(page).locator('.qt-passkeys__message')
+  await expect(message).toContainText(
+    'Checking this account on Stellar testnet.'
+  )
+  await expect(message).toBeFocused()
+  await page.evaluate(() => window.__passkeys.release())
+  await expect(message).toContainText('You approve this once')
+  await expect(message).toBeFocused()
+  // From here the next Tab is the one main button.
+  await message.press('Tab')
+  await expect(button(page, 'Remove the passkey')).toBeFocused()
+})
+
 test('a second tap of a double tap opens no prompt', async ({ page }) => {
   await openSheet(page, 'two')
   const twice = async (name: string, gap: number) => {

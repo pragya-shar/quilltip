@@ -96,7 +96,8 @@ export function PasskeysFlow({
     screen.waits || (next !== null && flow.busy === null && main!.busy)
   )
   const message = useRef<HTMLDivElement>(null)
-  useStepFocus(screen.key, message, 'reading')
+  // While the account is read too: the button that was pressed is gone.
+  useStepFocus(screen.key, message)
   const busy = flow.busy !== null
   return (
     <div className="qt-passkeys" ref={body} data-screen={screen.key}>
