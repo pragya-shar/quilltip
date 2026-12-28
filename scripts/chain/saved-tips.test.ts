@@ -2560,6 +2560,20 @@ describe('a first tip that can start, and is only saved for now', () => {
     expect(await word(w, other)).toBeUndefined()
   })
 
+  it('an account that waits with its saved tip is not said to have failed', async () => {
+    const { w, r } = await highWorld()
+    const opening = async () =>
+      (await as(w, r).query(api.balance.session))?.practice.opening
+    expect(await opening()).toBe('ended')
+    const s = await saved(w, r)
+    expect(await opening()).toBeUndefined()
+    await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
+    expect(await opening()).toBeUndefined()
+    // Its tip ended unsent: the account is said as it stands again.
+    await drop(w, r, s)
+    expect(await opening()).toBe('soon')
+  })
+
   it('not for an account that is somebody else’s, nor for a wallet', async () => {
     const { w, r } = await highWorld()
     await accountIs(w, r, { stage: 'conflict' })
