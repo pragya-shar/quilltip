@@ -13,7 +13,15 @@
 import { ConvexError } from 'convex/values'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
-import { accountGeneration, activeSignerByCredential } from './accountOf'
+import type {
+  BackupClosedState,
+  PasskeyBackupSummary,
+} from '../../../lib/passkey/backupAnswers'
+import {
+  accountGeneration,
+  activeSignerByCredential,
+  originalCredential,
+} from './accountOf'
 
 export async function accountGuardByUser(
   ctx: QueryCtx,
@@ -263,4 +271,121 @@ export async function hasOpenOrReservedPracticeGrant(
     }
     return true
   })
+}
+
+const BACKUP_OPEN_OP_SCAN_LIMIT = 16
+
+/**
+ * Whether adding a backup passkey is enabled in this deployment
+ * (`PASSKEY_BACKUP=true`). Removing a passkey and finishing an unfinished
+ * recovery remain open even when this switch is absent.
+ */
+export function backupAddEnabled(): boolean {
+  return process.env.PASSKEY_BACKUP?.trim().toLowerCase() === 'true'
+}
+
+/**
+ * Returns the closed-recovery / outside-change state for `balance.session` and
+ * `users.getCurrentUser`, derived strictly from stored rows (never a clock).
+ *
+ * - Returns `null` when `guard` is absent or `intakeState === 'open'`, reading
+ *   no operations on the fast path.
+ * - `mode: 'wait'` ONLY when Quilltip will finish on its own with no further
+ *   passkey approval needed:
+ *   1. `guard.waitKind` is set by a reconciler (`'rule_expiry'`,
+ *      `'practice_grants'`, or `'tab_cut'`), OR
+ *   2. An open `queued`/`submitted` removal/expire op for the active recovery
+ *      covers the final remaining step with zero deferred rules.
+ * - Every `'wait'` state has an active scheduled job that writes a row to
+ *   reopen intake or clear it to `'act'`.
+ */
+export async function backupClosedStatus(
+  ctx: QueryCtx,
+  guard: Doc<'passkeyAccountGuards'> | null
+): Promise<BackupClosedState | null> {
+  if (!guard || guard.intakeState === 'open') return null
+  const cause = guard.intakeState === 'closed_drift' ? 'outside' : 'removal'
+  if (guard.waitKind !== undefined) {
+    return { mode: 'wait', cause }
+  }
+  const openOps = await ctx.db
+    .query('passkeyBackupOps')
+    .withIndex('by_parent_open', (q) =>
+      q.eq('parentId', guard.parentId).eq('open', true)
+    )
+    .take(BACKUP_OPEN_OP_SCAN_LIMIT)
+  const activeOp = openOps.find(
+    (o) =>
+      (o.status === 'queued' || o.status === 'submitted') &&
+      (o.kind === 'backup_remove' || o.kind === 'backup_expire') &&
+      (!guard.closedByRecoveryId || o.recoveryId === guard.closedByRecoveryId)
+  )
+  if (activeOp) {
+    const deferredCount = guard.recoveryDeferredRuleIds?.length ?? 0
+    const totalTargets = guard.recoveryTargetRuleIds?.length ?? 1
+    if (
+      deferredCount === 0 &&
+      guard.landedRemovalsInRecovery + 1 >= totalTargets
+    ) {
+      return { mode: 'wait', cause }
+    }
+  }
+  return { mode: 'act', cause }
+}
+
+/**
+ * Compact `/you` summary piggybacked on `users.getCurrentUser`.
+ *
+ * Returned ONLY when `PASSKEY_BACKUP` is enabled OR the passkey account has
+ * more than one active passkey (including an unproven backup) OR intake is
+ * closed (`closed_recovery` / `closed_drift`). Returns `undefined` for every
+ * normal single-passkey open account while the switch is off so switch-off
+ * responses stay byte-for-byte unchanged.
+ */
+export async function passkeyBackupSummaryForUser(
+  ctx: QueryCtx,
+  userId: Id<'users'>
+): Promise<PasskeyBackupSummary | undefined> {
+  const parent = await originalCredential(ctx, userId)
+  if (!parent || parent.account?.stage !== 'deployed') return undefined
+
+  const addEnabled = backupAddEnabled()
+  const [guard, rules] = await Promise.all([
+    accountGuardByUser(ctx, userId),
+    ctx.db
+      .query('passkeySignerRules')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .collect(),
+  ])
+  const closed = await backupClosedStatus(ctx, guard)
+  const activeRules = rules.filter(
+    (r) => r.lifecycle !== 'retired' && r.lifecycle !== 'quarantined'
+  )
+  const hasUnproven = activeRules.some((r) => r.lifecycle === 'added_unproven')
+  const distinctPubs = new Set<string>()
+  if (activeRules.length > 0) {
+    for (const r of activeRules) {
+      distinctPubs.add(r.publicKeyRaw.toLowerCase().slice(0, 130))
+    }
+  } else {
+    distinctPubs.add(parent.publicKeyRaw.toLowerCase().slice(0, 130))
+  }
+
+  if (!addEnabled && !closed && !hasUnproven && distinctPubs.size < 2) {
+    return undefined
+  }
+  if (closed) {
+    return {
+      addEnabled,
+      state: closed.cause === 'outside' ? 'closed_outside' : 'closed_removal',
+      closedMode: closed.mode,
+    }
+  }
+  if (hasUnproven) {
+    return { addEnabled, state: 'unproven' }
+  }
+  if (distinctPubs.size >= 2) {
+    return { addEnabled, state: 'two' }
+  }
+  return { addEnabled, state: 'one' }
 }

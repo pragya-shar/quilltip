@@ -333,6 +333,19 @@ export const passkeyBackupTables = {
     lastSnapshotLedger: v.optional(v.number()),
     lastSnapshotNextId: v.optional(v.number()),
     lastSnapshotCount: v.optional(v.number()),
+    /**
+     * Non-actionable wait recorded by reconcilers when Quilltip finishes on its
+     * own with no further passkey approval required (derived from stored rows,
+     * never a clock). Cleared by every write that reopens intake or leaves an
+     * actionable step.
+     */
+    waitKind: v.optional(
+      v.union(
+        v.literal('rule_expiry'),
+        v.literal('practice_grants'),
+        v.literal('tab_cut')
+      )
+    ),
     updatedAt: v.number(),
   })
     .index('by_parent', ['parentId'])

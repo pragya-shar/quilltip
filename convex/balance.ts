@@ -21,7 +21,11 @@ import {
   type RefillOffer,
 } from './practiceStore'
 import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
-import { backupMinKeyId, isKeyCut } from './lib/passkey/backupCut'
+import {
+  accountGuardByUser,
+  backupClosedStatus,
+  isKeyCut,
+} from './lib/passkey/backupCut'
 import {
   countedOn,
   cursorLedger,
@@ -97,6 +101,7 @@ async function practiceStatus(
     sessionId: Id<'authSessions'> | null
     passphrase: string
     ledger: LedgerView | null
+    backupClosed?: boolean
   }
 ): Promise<
   {
@@ -123,7 +128,7 @@ async function practiceStatus(
     return { started, grantsOn: false, grantWaiting }
   }
   const offer =
-    open && open.practiceCents !== null
+    open && !open.backupClosed && open.practiceCents !== null
       ? await refillOffer(ctx, {
           account: open.account,
           grants,
@@ -237,6 +242,8 @@ export const session = query({
             chainEpoch: chain.chainEpoch,
           })
         : null
+    const guard = me.address ? await accountGuardByUser(ctx, me.userId) : null
+    const backupClosed = await backupClosedStatus(ctx, guard)
     if (
       !account ||
       account.userId !== me.userId ||
@@ -244,10 +251,12 @@ export const session = query({
     ) {
       const practice = await practiceStatus(ctx, me.userId)
       // Only an account that never had a balance or a gift, and waits for none.
+      // Skip offering a first gift while passkey recovery/drift has closed intake.
       const first =
         me.address &&
         chain.tabContractId &&
         !account &&
+        !backupClosed &&
         practice.grantsOn &&
         !practice.started &&
         !practice.grantWaiting
@@ -260,6 +269,7 @@ export const session = query({
           : null
       return {
         ...base,
+        ...(backupClosed ? { backupClosed } : {}),
         status: 'none' as const,
         tokens: [],
         availableCents: 0,
@@ -353,7 +363,7 @@ export const session = query({
     }
 
     const keys = await listedKeys(ctx, account._id, marked?.sequence ?? null)
-    const minKeyId = await backupMinKeyId(ctx, me.userId)
+    const minKeyId = guard?.minKeyId ?? null
     // A closing balance's unlock ledger, the value `tabs.getMyTab` gives:
     // with `ledger`, the client estimates the day it unlocks. Present only
     // while closing, so an open answer is unchanged.
@@ -382,6 +392,7 @@ export const session = query({
 
     return {
       ...base,
+      ...(backupClosed ? { backupClosed } : {}),
       ledger: clockOf(ledger),
       ...unlock,
       status:
@@ -423,6 +434,7 @@ export const session = query({
         sessionId,
         passphrase: chain.passphrase,
         ledger,
+        backupClosed: backupClosed !== null,
       }),
     }
   },

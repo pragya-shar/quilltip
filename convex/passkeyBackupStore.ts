@@ -2854,6 +2854,7 @@ export const claimBackupRemovalSubmit = internalMutation({
         lastSnapshotLedger: planned.complete.ledger,
         lastSnapshotNextId: planned.complete.next,
         lastSnapshotCount: planned.complete.count,
+        waitKind: undefined,
         updatedAt: args.now,
       })
     } else {
@@ -3552,6 +3553,7 @@ export const reconcileBackupRemoval = internalMutation({
           lastSnapshotLedger: reading.ledger,
           lastSnapshotNextId: reading.next,
           lastSnapshotCount: reading.count,
+          waitKind: undefined,
           updatedAt: args.now,
         })
         return drift
@@ -3585,6 +3587,7 @@ export const reconcileBackupRemoval = internalMutation({
           })
         }
       }
+      let nextWaitKind: 'rule_expiry' | 'tab_cut' | undefined = undefined
       // If a planned expiry look returned noop while this second op was open,
       // and every remaining rule has now ended (or ends within the horizon)
       // with no other active op in flight, plan the look again so the account
@@ -3626,6 +3629,7 @@ export const reconcileBackupRemoval = internalMutation({
           let lookDelayMs: number | null = null
           if (clearedAfterFail) {
             lookDelayMs = 0
+            nextWaitKind = 'tab_cut'
           } else {
             const activeIdsAfterFail = new Set(
               reading.rules
@@ -3650,6 +3654,7 @@ export const reconcileBackupRemoval = internalMutation({
               const lastEnd = Math.max(...remRules.map((r) => r.validUntil!))
               const waitLedgers = Math.max(1, lastEnd - reading.ledger + 1)
               lookDelayMs = waitLedgers * 5_000
+              nextWaitKind = 'rule_expiry'
             }
           }
           if (lookDelayMs !== null) {
@@ -3680,6 +3685,12 @@ export const reconcileBackupRemoval = internalMutation({
             }
           }
         }
+      }
+      if (guard.waitKind !== nextWaitKind) {
+        await ctx.db.patch(guard._id, {
+          waitKind: nextWaitKind,
+          updatedAt: args.now,
+        })
       }
       return { state: 'not_landed_kept_closed' as const }
     }
@@ -3797,6 +3808,12 @@ export const reconcileBackupRemoval = internalMutation({
       targetRule.validUntil !== null &&
       reading.ledger <= targetRule.validUntil
     ) {
+      if (guard.waitKind !== 'rule_expiry') {
+        await ctx.db.patch(guard._id, {
+          waitKind: 'rule_expiry',
+          updatedAt: args.now,
+        })
+      }
       return {
         state: 'waiting_rule_expiry' as const,
         untilLedger: targetRule.validUntil,
@@ -3855,20 +3872,32 @@ export const reconcileBackupRemoval = internalMutation({
             reading.ledger > op.targetValidUntil &&
             (guard.lastSnapshotLedger ?? 0) <= op.targetValidUntil))
       if (shouldScheduleExpiryLook) {
-        if (!transitionedToLanded) {
-          await ctx.db.patch(guard._id, {
-            lastSnapshotLedger: reading.ledger,
-            lastSnapshotNextId: reading.next,
-            lastSnapshotCount: reading.count,
-            updatedAt: args.now,
-          })
-        }
+        await ctx.db.patch(guard._id, {
+          ...(!transitionedToLanded
+            ? {
+                lastSnapshotLedger: reading.ledger,
+                lastSnapshotNextId: reading.next,
+                lastSnapshotCount: reading.count,
+              }
+            : {}),
+          waitKind: 'rule_expiry',
+          updatedAt: args.now,
+        })
         const waitLedgers = Math.max(1, nextExpiryLedger - reading.ledger + 1)
         await ctx.scheduler.runAfter(
           waitLedgers * 5_000,
           internal.passkeyBackup.followUpBackupOp,
           { opId: op._id }
         )
+      } else {
+        const nextMoreWait =
+          nextExpiryLedger !== undefined ? ('rule_expiry' as const) : undefined
+        if (guard.waitKind !== nextMoreWait) {
+          await ctx.db.patch(guard._id, {
+            waitKind: nextMoreWait,
+            updatedAt: args.now,
+          })
+        }
       }
       return {
         state: 'more_rules_remain' as const,
@@ -3892,6 +3921,12 @@ export const reconcileBackupRemoval = internalMutation({
         args.tabNextKeyId?.readAtLedger ?? reading.ledger
       )
     ) {
+      if (guard.waitKind !== 'practice_grants') {
+        await ctx.db.patch(guard._id, {
+          waitKind: 'practice_grants',
+          updatedAt: args.now,
+        })
+      }
       return { state: 'waiting_practice_grants' as const }
     }
 
@@ -3902,6 +3937,12 @@ export const reconcileBackupRemoval = internalMutation({
       !Number.isInteger(args.tabNextKeyId.nextKeyId) ||
       args.tabNextKeyId.nextKeyId < 0
     ) {
+      if (guard.waitKind !== 'tab_cut') {
+        await ctx.db.patch(guard._id, {
+          waitKind: 'tab_cut',
+          updatedAt: args.now,
+        })
+      }
       return {
         state: 'awaiting_tab_cut_read' as const,
         afterLedger: reading.ledger,
@@ -3972,6 +4013,7 @@ export const reconcileBackupRemoval = internalMutation({
       lastSnapshotLedger: reading.ledger,
       lastSnapshotNextId: reading.next,
       lastSnapshotCount: reading.count,
+      waitKind: undefined,
       updatedAt: args.now,
     })
     // Count distinct 65-byte public keys (not rules) to decide whether a
@@ -4145,6 +4187,12 @@ export const reconcileDrift = internalMutation({
             args.tabNextKeyId?.readAtLedger ?? reading.ledger
           )
         ) {
+          if (existingGuard.waitKind !== 'practice_grants') {
+            await ctx.db.patch(existingGuard._id, {
+              waitKind: 'practice_grants',
+              updatedAt: args.now,
+            })
+          }
           return { state: 'waiting_practice_grants' as const }
         }
         if (
@@ -4153,6 +4201,12 @@ export const reconcileDrift = internalMutation({
           !Number.isInteger(args.tabNextKeyId.nextKeyId) ||
           args.tabNextKeyId.nextKeyId < 0
         ) {
+          if (existingGuard.waitKind !== 'tab_cut') {
+            await ctx.db.patch(existingGuard._id, {
+              waitKind: 'tab_cut',
+              updatedAt: args.now,
+            })
+          }
           return {
             state: 'awaiting_tab_cut_read' as const,
             afterLedger: reading.ledger,
@@ -4238,6 +4292,7 @@ export const reconcileDrift = internalMutation({
           lastSnapshotLedger: reading.ledger,
           lastSnapshotNextId: reading.next,
           lastSnapshotCount: reading.count,
+          waitKind: undefined,
           updatedAt: args.now,
         })
         if (distinctPubs.size <= 1) {
@@ -4348,6 +4403,7 @@ export const reconcileDrift = internalMutation({
         lastSnapshotLedger: reading.ledger,
         lastSnapshotNextId: reading.next,
         lastSnapshotCount: reading.count,
+        waitKind: undefined,
         updatedAt: args.now,
       })
     } else {
