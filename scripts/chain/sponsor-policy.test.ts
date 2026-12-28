@@ -484,6 +484,14 @@ describe('fee caps', () => {
         )
       )
     ).toBe('SPONSOR_FEE_OVER_CAP')
+    // The highest signed fee at 10,000 stroops a KB, the rate at the state's
+    // target size.
+    expect(
+      code(() => checkResourceFee('open_session', BigInt(7_631_666)))
+    ).toBe('ALLOWED')
+    expect(code(() => checkResourceFee('deposit', BigInt(6_646_423)))).toBe(
+      'ALLOWED'
+    )
     expect(code(() => checkResourceFee('deposit', BigInt(7_000_001)))).toBe(
       'SPONSOR_FEE_OVER_CAP'
     )
@@ -797,7 +805,7 @@ describe('configuration', () => {
   })
 
   it('commits the cap plus the inclusion fee, never the simulated fee', () => {
-    expect(commitStroops('open_session')).toBe(BigInt(7_000_100))
+    expect(commitStroops('open_session')).toBe(BigInt(8_500_100))
     expect(commitStroops('revoke_key')).toBe(BigInt(2_500_100))
     expect(commitStroops('deploy')).toBe(BigInt(1_500_100))
   })
