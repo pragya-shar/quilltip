@@ -6,6 +6,7 @@ import {
   auditTextContrast,
   pastTheEdge,
 } from './helpers/systemAudit'
+import { passkeysOffered } from './helpers/webAuthn'
 import {
   FONTS,
   setInAWideFont,
@@ -17,6 +18,10 @@ import {
 // (e2e/fixtures/you/passkeys.ts): no passkey, no prompt, no network. A press
 // is answered as the test says, and a change lands when the test lands it.
 // The sheet from the balance is in pocket.spec.ts.
+
+// In a browser that has passkeys, whatever the engine here gives the page
+// (WebKit on Linux gives none). One case takes them away again.
+test.beforeEach(({ page }) => page.addInitScript(passkeysOffered))
 
 const sheet = (page: Page) => page.getByRole('dialog', { name: 'Passkeys' })
 const button = (page: Page, name: string) =>
