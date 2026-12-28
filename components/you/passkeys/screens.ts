@@ -218,7 +218,14 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           return screen(
             'unfinished-added',
             TIPPING_STOPPED,
-            [UNFINISHED.added],
+            [
+              // Its removal was approved here, and it is still there: the
+              // account would not ask for it again after a step of it.
+              flow.plan === 'added' && flow.gave !== null
+                ? ANSWERS.unchanged
+                : null,
+              UNFINISHED.added,
+            ],
             {
               main: act('Remove that passkey', { look: 'added' }),
               // For someone who removed it with the app that added it.

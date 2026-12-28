@@ -480,6 +480,44 @@ test('a change that does not go through is said, and can be tried again', async 
   await expect(button(page, 'Create the backup passkey')).toBeVisible()
 })
 
+test('where the account asks for the same approval again, it says why', async ({
+  page,
+}) => {
+  const fail = () => page.evaluate(() => window.__passkeys.fail())
+  // Step 1 of 3 is done.
+  await openSheet(page, 'step')
+  await expect(sheet(page)).not.toContainText('did not go through')
+  await tapAfterWait(page, 'Approve step 2 of 3')
+  await expect(heading(page, 'Step 2 of 3 is on its way')).toBeVisible()
+  await fail()
+  await expect(heading(page, 'Step 2 of 3')).toBeVisible()
+  await expect(sheet(page)).toContainText(
+    'This step did not go through. Approve it again.'
+  )
+  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
+  await tapAfterWait(page, 'Approve step 2 of 3')
+  await expect(heading(page, 'Step 2 of 3 is on its way')).toBeVisible()
+  await land(page)
+  await expect(heading(page, 'Step 3 of 3')).toBeVisible()
+  await expect(sheet(page)).not.toContainText('did not go through')
+
+  await openSheet(page, 'added')
+  await tapAfterWait(page, 'Remove that passkey')
+  await expect(sheet(page)).toContainText(
+    'Until it is removed, that passkey can still move your money on Stellar testnet.'
+  )
+  await settled(page)
+  await tapAfterWait(page, 'Remove that passkey')
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await fail()
+  await expect(heading(page, 'Tipping is on hold')).toBeVisible()
+  await expect(sheet(page)).toContainText(
+    'This did not go through, and nothing changed.'
+  )
+  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
+  await expect(button(page, 'Remove that passkey')).toBeVisible()
+})
+
 test('a lost passkey that comes back is not called a new backup', async ({
   page,
 }) => {

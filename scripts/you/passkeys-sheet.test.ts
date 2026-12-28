@@ -904,6 +904,56 @@ describe('a passkey added outside Quilltip', () => {
     expect(seen.screen.key).toBe('home')
   })
 
+  describe('and its removal did not go through', () => {
+    /** Removed here, up to the press's end. */
+    const pressed = (end: PressEnd = answered({ kind: 'waiting' })) => {
+      const s = stands(outside, true)
+      s.look('added')
+      s.looked(step(0, 1))
+      s.press('remove')
+      if (end.end === 'answered') s.server({ now: { kind: 'waiting' } })
+      s.end('remove', end)
+      return s
+    }
+    /** The account is closed as before, and read again. */
+    const reads = (s: ReturnType<typeof sheet>) => {
+      s.server({ now: closed('outside') })
+      s.look('account')
+      s.looked(outside, true)
+      return s.screen
+    }
+
+    test('it is offered again, and says why', () => {
+      const s = pressed()
+      expect(reads(s)).toMatchObject({
+        key: 'unfinished-added',
+        lines: [ANSWERS.unchanged, UNFINISHED.added],
+      })
+      // The next try starts with nothing said of the last one.
+      s.look('added')
+      s.looked(step(0, 1))
+      expect(s.text).not.toContain(ANSWERS.unchanged)
+      s.go('home')
+      expect(reads(s).lines).toEqual([UNFINISHED.added])
+    })
+
+    test('nothing is said of it where nothing was approved', () => {
+      for (const end of ['cancelled', 'stale'] as const)
+        expect(reads(pressed({ end })).lines).toEqual([UNFINISHED.added])
+    })
+
+    test('nor of the removal of a lost one', () => {
+      const s = sheet(two)
+      s.look({ lost: 'b' })
+      s.looked(step(0, 1))
+      s.press('remove')
+      s.server({ now: { kind: 'waiting' } })
+      s.end('remove', answered({ kind: 'waiting' }))
+      s.server({ now: null })
+      expect(reads(s).lines).toEqual([UNFINISHED.added])
+    })
+  })
+
   test('Back from its plan reads the account again', () => {
     const s = stands(outside, true)
     s.look('added')

@@ -219,10 +219,14 @@ export function passkeysFixture(
     if (held) await held
   }
 
-  /** As on the server: with no step done yet, everything is as it was. */
+  /** As on the server: with no step done yet, everything is as it was. After
+   * one, the account stays closed and asks for the same step again. */
   function fail() {
     changing = null
-    put({ passkeys: before, now: added ? closed('outside') : null })
+    put({
+      passkeys: before,
+      now: done > 0 ? closed('removal') : added ? closed('outside') : null,
+    })
   }
 
   function land() {

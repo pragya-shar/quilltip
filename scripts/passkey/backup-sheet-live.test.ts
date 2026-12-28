@@ -790,6 +790,11 @@ test('while something added outside Quilltip is still there, the account stays c
     kind: 'unfinished_removal',
     cause: 'outside',
   })
+  // It can be asked for again: the sheet says that this one did not go through.
+  expect(await s.live.look('account')).toMatchObject({
+    answer: { variant: 'other_rule_active', cause: 'outside', mode: 'act' },
+    added: true,
+  })
 })
 
 test('a passkey of the person’s own that another tool changed is not taken for an added one', async () => {
