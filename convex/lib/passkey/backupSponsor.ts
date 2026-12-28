@@ -751,6 +751,27 @@ export function assertAddSafeOnReading(input: {
   }
 }
 
+/**
+ * Priority in the shared sponsor sending line.
+ * `'recovery'` (`backup_remove` / `backup_expire`) goes ahead of first tips
+ * and ahead of `'normal'` (`backup_add` and rent payments).
+ */
+export type BackupSponsorPriority = 'recovery' | 'normal'
+
+/**
+ * Waits for an operation's turn in the shared sponsor sending line before
+ * every send attempt (including the first). Keyed by `opId` so a duplicate
+ * click or follow-up cannot queue the same operation twice.
+ *
+ * Returns immediately until the shared sponsor queue takes over.
+ */
+export async function waitForBackupSponsorTurn(
+  _opId: string,
+  _priority: BackupSponsorPriority
+): Promise<void> {
+  // No-op until the shared sponsor queue takes over.
+}
+
 export function buildSignedAuthEntryForTest(input: {
   preparedEntryB64: string
   ruleId: number

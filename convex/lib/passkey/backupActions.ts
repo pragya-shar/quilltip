@@ -32,7 +32,9 @@ import {
   bufferedSignedBackupFee,
   buildBackupHostFunction,
   estimateBackupFeeFromUnsigned,
+  waitForBackupSponsorTurn,
   type BackupInvocationSpec,
+  type BackupSponsorPriority,
 } from './backupSponsor'
 import {
   BACKUP_RENT_DAILY_BATCH,
@@ -882,6 +884,88 @@ export async function resendSignedBackupCall(
   })
 }
 
+/** Default backoff between follow-up reconciliation checks. */
+export const FOLLOW_UP_RETRY_DELAYS_MS: readonly number[] = [
+  15_000, 30_000, 60_000, 120_000, 300_000,
+]
+/** Cap for the pre-RPC fallback delay of queued or superseded take-over ops. */
+export const FOLLOW_UP_TAKEOVER_CAP_MS = 15_000
+
+/**
+ * Computes the pre-RPC fallback delay for `followUpBackupOp`.
+ * Queued take-over ops and the superseded op they wait for stay capped at
+ * 15 s regardless of `attempt` so a transient RPC throw or incomplete read
+ * near expiry never backs off to 5 minutes and misses the 110-ledger window.
+ */
+export function followUpDelayMs(
+  attempt: number,
+  opts?: { queuedOrSuperseded?: boolean }
+): number {
+  const idx = Math.max(
+    0,
+    Math.min(attempt, FOLLOW_UP_RETRY_DELAYS_MS.length - 1)
+  )
+  const base = FOLLOW_UP_RETRY_DELAYS_MS[idx]!
+  return opts?.queuedOrSuperseded
+    ? Math.min(FOLLOW_UP_TAKEOVER_CAP_MS, base)
+    : base
+}
+
+/** Default delays between explicit `notQueued` (`TRY_AGAIN_LATER` / `txBadSeq`) retries. */
+export const BACKUP_SPONSOR_LINE_RETRY_DELAYS_MS: readonly number[] = [
+  2_000, 4_000, 6_000,
+]
+
+/**
+ * Single seam for sending and resending a passkey-signed backup or recovery
+ * operation through the sponsor account's one-at-a-time transaction line:
+ * 1. Requests a turn via `waitForTurn(opId, priority)` before the first send.
+ * 2. On explicit `notQueued` (`TRY_AGAIN_LATER` or `txBadSeq`), waits,
+ *    re-checks `canRetry()`, requests a fresh turn via `waitForTurn`, and
+ *    re-sends the exact same stored signed approval (fresh sponsor sequence
+ *    number, fresh envelope `maxTime`, never a second passkey approval).
+ * 3. Stops immediately on confirmation, on a non-`notQueued` outcome, on
+ *    `SPONSOR_SENDING_STOPPED`, or when `canRetry()` returns `{ ok: false }`.
+ */
+export async function sendInBackupSponsorLine(input: {
+  opId: string
+  priority: BackupSponsorPriority
+  firstSend: () => Promise<SubmitSignedBackupResult>
+  resendSameApproval: (
+    previousTxHash: string,
+    readingLedger: number
+  ) => Promise<SubmitSignedBackupResult>
+  canRetry: () => Promise<{ ok: true; readingLedger: number } | { ok: false }>
+  waitForTurn?: (opId: string, priority: BackupSponsorPriority) => Promise<void>
+  retryDelaysMs?: readonly number[]
+  sleep?: (ms: number) => Promise<void>
+}): Promise<SubmitSignedBackupResult> {
+  const waitTurn = input.waitForTurn ?? waitForBackupSponsorTurn
+  const delays = input.retryDelaysMs ?? BACKUP_SPONSOR_LINE_RETRY_DELAYS_MS
+  const sleep =
+    input.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
+
+  await waitTurn(input.opId, input.priority)
+  let result = await input.firstSend()
+  for (const delayMs of delays) {
+    if (
+      result.ok ||
+      result.stage !== 'send' ||
+      !result.notQueued ||
+      result.code === 'SPONSOR_SENDING_STOPPED' ||
+      !result.txHash
+    ) {
+      return result
+    }
+    if (delayMs > 0) await sleep(delayMs)
+    const retry = await input.canRetry()
+    if (!retry.ok) return result
+    await waitTurn(input.opId, input.priority)
+    result = await input.resendSameApproval(result.txHash, retry.readingLedger)
+  }
+  return result
+}
+
 export type DailyRentDueItem<UserId> = {
   userId: UserId
   account: string
@@ -945,6 +1029,7 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
     keys: readonly string[]
     extendTo: number
     maxFeeStroops: bigint
+    opId?: string
   }) => Promise<PayBackupRentResult>
   recordResult: (args: {
     userId: UserId
@@ -1070,6 +1155,7 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
       keys: keysRes.keys,
       extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
       maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,
+      opId: `rent:${String(item.userId)}`,
     })
     if (paid.ok) {
       await deps.recordResult({
@@ -1132,5 +1218,10 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
   return summary
 }
 
-/** Default live helper reading rent lives via `readRentLives` on a server. */
-export { payBackupRent, readRentLives }
+/** Default live helpers and sponsor-line types. */
+export {
+  payBackupRent,
+  readRentLives,
+  waitForBackupSponsorTurn,
+  type BackupSponsorPriority,
+}

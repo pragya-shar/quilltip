@@ -16,8 +16,10 @@ import {
   BACKUP_RENT_EXTEND_TO_LEDGERS,
   BACKUP_RENT_MAX_FEE_STROOPS,
   BACKUP_RENT_RENEW_BELOW_LEDGERS,
+  payBackupRent,
 } from '../../convex/lib/passkey/backupRent'
 import {
+  followUpDelayMs,
   freshBackupEnvelopeMaxTime,
   isSurvivorUsableForLedger,
   probeBackupTxHashes,
@@ -25,8 +27,10 @@ import {
   readTabNextKeyId,
   readTabNextKeyIdAfterLedger,
   runDailyBackupRentRenewal,
+  sendInBackupSponsorLine,
   submitSignedBackupCall,
   type BackupActionServer,
+  type BackupSponsorPriority,
 } from '../../convex/lib/passkey/backupActions'
 import {
   BACKUP_ADD_BALANCE_FLOOR_STROOPS,
@@ -5047,5 +5051,244 @@ describe('backup passkey & recovery safeguards', () => {
       })
       expect(freshExpire).toBe(Math.floor(laterMs / 1000) + 150)
     }
+  })
+
+  it('sendInBackupSponsorLine requests a turn before first send and retries TRY_AGAIN_LATER / txBadSeq on the same approval', async () => {
+    // 1. Two TRY_AGAIN_LATER refusals followed by success on the third send:
+    //    requests waitForTurn before the first send and before every retry with
+    //    the same opId and 'recovery' priority, reusing the same approval.
+    const events: string[] = []
+    const delays: number[] = []
+    let sendCount = 0
+    const res = await sendInBackupSponsorLine({
+      opId: 'op-recovery-1',
+      priority: 'recovery',
+      retryDelaysMs: [10, 20, 30],
+      sleep: async (ms) => {
+        delays.push(ms)
+      },
+      waitForTurn: async (opId: string, priority: BackupSponsorPriority) => {
+        events.push(`turn:${opId}:${priority}`)
+      },
+      firstSend: async () => {
+        sendCount += 1
+        events.push(`first:${sendCount}`)
+        return {
+          ok: false,
+          stage: 'send',
+          code: 'BACKUP_TRY_AGAIN_LATER',
+          txHash: 'same-hash',
+          notQueued: true,
+          feeStroops: '0',
+        }
+      },
+      canRetry: async () => {
+        events.push('canRetry')
+        return { ok: true, readingLedger: 1_010 + sendCount }
+      },
+      resendSameApproval: async (prevHash, readingLedger) => {
+        sendCount += 1
+        events.push(`resend:${sendCount}:${prevHash}:${readingLedger}`)
+        if (sendCount === 2) {
+          return {
+            ok: false,
+            stage: 'send',
+            code: 'BACKUP_TRY_AGAIN_LATER',
+            txHash: prevHash,
+            notQueued: true,
+            feeStroops: '0',
+          }
+        }
+        return {
+          ok: true,
+          txHash: prevHash,
+          ledger: readingLedger + 1,
+          feeStroops: '22000',
+          maxFeeStroops: '30000',
+        }
+      },
+    })
+    expect(res.ok).toBe(true)
+    expect(sendCount).toBe(3)
+    expect(delays).toEqual([10, 20])
+    expect(events).toEqual([
+      'turn:op-recovery-1:recovery',
+      'first:1',
+      'canRetry',
+      'turn:op-recovery-1:recovery',
+      'resend:2:same-hash:1011',
+      'canRetry',
+      'turn:op-recovery-1:recovery',
+      'resend:3:same-hash:1012',
+    ])
+
+    // 2. Stops immediately without sleeping or resending on SPONSOR_SENDING_STOPPED.
+    const stoppedSleeps: number[] = []
+    let stoppedResends = 0
+    const stoppedRes = await sendInBackupSponsorLine({
+      opId: 'op-stopped',
+      priority: 'recovery',
+      retryDelaysMs: [10, 20],
+      sleep: async (ms) => {
+        stoppedSleeps.push(ms)
+      },
+      waitForTurn: async () => {},
+      firstSend: async () => ({
+        ok: false,
+        stage: 'send',
+        code: 'SPONSOR_SENDING_STOPPED',
+        txHash: 'h-stop',
+        notQueued: true,
+        feeStroops: '0',
+      }),
+      canRetry: async () => ({ ok: true, readingLedger: 1_020 }),
+      resendSameApproval: async () => {
+        stoppedResends += 1
+        return {
+          ok: true,
+          txHash: 'h-stop',
+          ledger: 1_021,
+          feeStroops: '1000',
+          maxFeeStroops: '2000',
+        }
+      },
+    })
+    expect(stoppedRes.ok).toBe(false)
+    expect(stoppedRes.ok ? '' : stoppedRes.code).toBe('SPONSOR_SENDING_STOPPED')
+    expect(stoppedSleeps).toEqual([])
+    expect(stoppedResends).toBe(0)
+
+    // 3. Stops when canRetry returns false (e.g. approval expired or SPONSOR_ENABLED off for add).
+    let expiredResends = 0
+    const expiredRes = await sendInBackupSponsorLine({
+      opId: 'op-add-1',
+      priority: 'normal',
+      retryDelaysMs: [0, 0],
+      waitForTurn: async () => {},
+      firstSend: async () => ({
+        ok: false,
+        stage: 'send',
+        code: 'BACKUP_TX_BAD_SEQ',
+        txHash: 'h-add',
+        notQueued: true,
+        feeStroops: '0',
+      }),
+      canRetry: async () => ({ ok: false }),
+      resendSameApproval: async () => {
+        expiredResends += 1
+        return {
+          ok: true,
+          txHash: 'h-add',
+          ledger: 1_021,
+          feeStroops: '1000',
+          maxFeeStroops: '2000',
+        }
+      },
+    })
+    expect(expiredRes.ok).toBe(false)
+    expect(expiredResends).toBe(0)
+
+    // 4. Does not retry queued take-over or failed/pending outcomes.
+    for (const nonRetry of [
+      {
+        ok: false as const,
+        stage: 'pending' as const,
+        code: 'BACKUP_QUEUED_AFTER_TAKEOVER',
+        queued: true,
+        feeStroops: '0',
+      },
+      {
+        ok: false as const,
+        stage: 'failed' as const,
+        code: 'BACKUP_TX_FAILED',
+        txHash: 'h-fail',
+        feeStroops: '12564',
+      },
+    ]) {
+      let retried = 0
+      const r = await sendInBackupSponsorLine({
+        opId: 'op-noretry',
+        priority: 'recovery',
+        retryDelaysMs: [0],
+        waitForTurn: async () => {},
+        firstSend: async () => nonRetry,
+        canRetry: async () => ({ ok: true, readingLedger: 1_010 }),
+        resendSameApproval: async () => {
+          retried += 1
+          return {
+            ok: true,
+            txHash: 'x',
+            ledger: 1_011,
+            feeStroops: '100',
+            maxFeeStroops: '200',
+          }
+        },
+      })
+      expect(r).toEqual(nonRetry)
+      expect(retried).toBe(0)
+    }
+
+    // 5. payBackupRent calls waitForTurn('rent:<userId>', 'normal') before reading
+    //    the fresh sponsor sequence number and sending.
+    const rentTurns: string[] = []
+    const sponsor = Keypair.random()
+    const keyInst = instanceKey(ACCOUNT)
+    const rentRes = await payBackupRent(
+      {
+        passphrase: PASSPHRASE,
+        sponsor,
+        pollMs: 1,
+        confirmTimeoutMs: 1_000,
+        server: {
+          getAccount: async () => {
+            rentTurns.push('getAccount')
+            return new Account(sponsor.publicKey(), '10')
+          },
+          simulateTransaction: async () =>
+            ({
+              transactionData: new SorobanDataBuilder().setResourceFee(50_000),
+            }) as never,
+          sendTransaction: async () => {
+            rentTurns.push('sendTransaction')
+            return { status: 'PENDING' } as never
+          },
+          getTransaction: async () =>
+            ({
+              status: 'SUCCESS',
+              ledger: 1_050,
+            }) as never,
+          getLedgerEntries: async () => ({
+            latestLedger: 1_050,
+            entries: [
+              {
+                key: keyInst,
+                liveUntilLedgerSeq: 1_050 + BACKUP_RENT_EXTEND_TO_LEDGERS,
+              },
+            ],
+          }),
+        },
+      },
+      {
+        keys: [keyInst],
+        opId: 'rent:user-1',
+        waitForTurn: async (opId, priority) => {
+          rentTurns.push(`turn:${opId}:${priority}`)
+        },
+      }
+    )
+    expect(rentRes.ok).toBe(true)
+    // First getAccount is for simulation; waitForTurn runs BEFORE the second
+    // getAccount (fresh sequence number) and BEFORE sendTransaction.
+    expect(rentTurns).toEqual([
+      'getAccount',
+      'turn:rent:user-1:normal',
+      'getAccount',
+      'sendTransaction',
+    ])
+
+    // 6. followUpDelayMs caps queued/superseded take-over ops at 15 s at any attempt.
+    expect(followUpDelayMs(5)).toBe(300_000)
+    expect(followUpDelayMs(5, { queuedOrSuperseded: true })).toBe(15_000)
+    expect(followUpDelayMs(0, { queuedOrSuperseded: true })).toBe(15_000)
   })
 })

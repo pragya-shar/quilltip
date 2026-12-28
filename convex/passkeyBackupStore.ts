@@ -136,6 +136,20 @@ function startOfNextUtcDay(now: number): number {
 }
 
 /**
+ * Single settlement hook invoked in every mutation that records a backup add,
+ * recovery removal/expiry, or rent payment as landed, failed on-chain,
+ * expired (`not_landed`), queued without sending, or cancelled before send.
+ * A shared sponsor sending line ends the operation's turn here so the next
+ * waiting transaction starts immediately.
+ */
+async function releaseBackupSponsorTurn(
+  _ctx: MutationCtx,
+  _opKey: string
+): Promise<void> {
+  // No-op until the shared sponsor sending line takes over `waitForBackupSponsorTurn`.
+}
+
+/**
  * Enforces the global sending stop (`SPONSOR_SEND_STOP`) and `SPONSOR_ENABLED`.
  * Reading, booking, and reopening past signature expiry never call this guard.
  */
@@ -1580,6 +1594,7 @@ export const reconcileBackupAdd = internalMutation({
         feeState: 'paid',
         updatedAt: args.now,
       })
+      await releaseBackupSponsorTurn(ctx, String(op._id))
       // Mark 90-day rent-ahead as `unpaid` with a living backup key until the
       // post-add ExtendFootprintTTL + liveUntilLedgerSeq read proves all 5
       // entries are extended.
@@ -1629,6 +1644,7 @@ export const reconcileBackupAdd = internalMutation({
           actualFeeStroops: observedFee.toString(),
           updatedAt: args.now,
         })
+        await releaseBackupSponsorTurn(ctx, String(op._id))
       }
       return { state: 'waiting_signature_expiry' as const }
     }
@@ -1657,6 +1673,7 @@ export const reconcileBackupAdd = internalMutation({
         updatedAt: args.now,
       })
     }
+    await releaseBackupSponsorTurn(ctx, String(op._id))
     return { state: 'not_landed' as const }
   },
 })
@@ -2713,6 +2730,7 @@ export const claimBackupRemovalSubmit = internalMutation({
     //    behind an open superseded op, aim the look right at the old
     //    approval's expiry ledger instead of waiting up to five minutes.
     if (queuedAfterTakeover && openSubmitted) {
+      await releaseBackupSponsorTurn(ctx, String(op._id))
       const waitLedgers = Math.max(
         1,
         openSubmitted.signatureExpirationLedger - planned.complete.ledger + 1
@@ -3042,6 +3060,7 @@ export const reconcileBackupRemoval = internalMutation({
               actualFeeStroops: observedFee.toString(),
               updatedAt: args.now,
             })
+            await releaseBackupSponsorTurn(ctx, String(op._id))
           }
           return {
             state: 'waiting_signature_expiry' as const,
@@ -3075,6 +3094,7 @@ export const reconcileBackupRemoval = internalMutation({
             updatedAt: args.now,
           })
         }
+        await releaseBackupSponsorTurn(ctx, String(op._id))
         await wakeQueued()
         return { state: 'superseded_not_landed' as const }
       }
@@ -3092,6 +3112,7 @@ export const reconcileBackupRemoval = internalMutation({
         feeState: 'paid',
         updatedAt: args.now,
       })
+      await releaseBackupSponsorTurn(ctx, String(op._id))
       const approverRuleRow = await ctx.db
         .query('passkeySignerRules')
         .withIndex('by_credential', (q) =>
@@ -3132,6 +3153,7 @@ export const reconcileBackupRemoval = internalMutation({
             actualFeeStroops: observedFee.toString(),
             updatedAt: args.now,
           })
+          await releaseBackupSponsorTurn(ctx, String(op._id))
         }
         return {
           state: 'waiting_signature_expiry' as const,
@@ -3175,6 +3197,7 @@ export const reconcileBackupRemoval = internalMutation({
           updatedAt: args.now,
         })
       }
+      await releaseBackupSponsorTurn(ctx, String(op._id))
       if (guard.landedRemovalsInRecovery === 0) {
         // Zero landed removals in this recovery -> lift quarantine created by
         // this op, release all pre-reserved recovery caps, and re-classify
@@ -3320,6 +3343,7 @@ export const reconcileBackupRemoval = internalMutation({
         feeState: fee > BigInt(0) ? 'paid' : 'absent',
         updatedAt: args.now,
       })
+      await releaseBackupSponsorTurn(ctx, String(op._id))
 
       // On-chain `__check_auth` just proved the signing passkey works: promote
       // an `added_unproven` survivor to `proven_usable` atomically.
@@ -4192,6 +4216,7 @@ export const recordBackupRentResult = internalMutation({
           nextRetryAt,
           updatedAt: args.now,
         })
+        await releaseBackupSponsorTurn(ctx, `rent:${String(args.userId)}`)
         return {
           status: 'unpaid' as const,
           failureCount: nextFailureCount,
@@ -4216,6 +4241,7 @@ export const recordBackupRentResult = internalMutation({
         nextRetryAt: undefined,
         updatedAt: args.now,
       })
+      await releaseBackupSponsorTurn(ctx, `rent:${String(args.userId)}`)
       return {
         status: 'paid' as const,
         minLiveUntilLedger: args.minLiveUntilLedger,
@@ -4268,6 +4294,9 @@ export const recordBackupRentResult = internalMutation({
       nextRetryAt,
       updatedAt: args.now,
     })
+    if (args.claimed !== false) {
+      await releaseBackupSponsorTurn(ctx, `rent:${String(args.userId)}`)
+    }
     return {
       status: 'unpaid' as const,
       failureCount: nextFailureCount,
@@ -4675,6 +4704,7 @@ export const cancelPreparedBackupOp = internalMutation({
       feeState: 'absent',
       updatedAt: args.now,
     })
+    await releaseBackupSponsorTurn(ctx, String(op._id))
     return { cancelled: true as const }
   },
 })

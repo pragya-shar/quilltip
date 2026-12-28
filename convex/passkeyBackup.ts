@@ -22,6 +22,7 @@ import { readChainEnv } from './lib/chain/env'
 import {
   estimateBackupAddFees as runEstimateAddFees,
   estimateBackupRemovalFee as runEstimateRemovalFee,
+  followUpDelayMs,
   freshBackupEnvelopeMaxTime,
   isSurvivorUsableForLedger,
   payBackupRent,
@@ -31,6 +32,7 @@ import {
   readTabNextKeyIdAfterLedger,
   resendSignedBackupCall,
   runDailyBackupRentRenewal,
+  sendInBackupSponsorLine,
   submitSignedBackupCall,
   type BackupActionDeps,
   type BackupActionServer,
@@ -46,6 +48,7 @@ import {
   needsBackupRentRenewal,
 } from './lib/passkey/backupRent'
 import {
+  BACKUP_ADD_MAX_FEE_STROOPS,
   BACKUP_RECOVERY_MAX_FEE_STROOPS,
   type BackupInvocationSpec,
 } from './lib/passkey/backupSponsor'
@@ -57,7 +60,6 @@ import {
 } from './lib/passkey/rules'
 import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
 
-const FOLLOW_UP_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 300_000]
 const FOLLOW_UP_TAB_NEXT_LEDGER_MS = 6_000
 const FOLLOW_UP_MAX_ATTEMPTS = 288 // ~24 h; daily job is the net below it.
 
@@ -133,14 +135,6 @@ function loadBackupSigningConfig(opts?: {
     sponsor,
     deps: { server: readCfg.server, passphrase: readCfg.passphrase, sponsor },
   }
-}
-
-function followUpDelayMs(attempt: number): number {
-  const idx = Math.max(
-    0,
-    Math.min(attempt, FOLLOW_UP_RETRY_DELAYS_MS.length - 1)
-  )
-  return FOLLOW_UP_RETRY_DELAYS_MS[idx]!
 }
 
 function buildSpecForOp(input: {
@@ -556,6 +550,7 @@ export const payPostAddBackupRent = internalAction({
       keys: keysRes.keys,
       extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
       maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,
+      opId: `rent:${String(args.userId)}`,
     })
     if (paid.ok) {
       await ctx.runMutation(
@@ -703,6 +698,7 @@ export const renewAccountBackupRentIfDue = internalAction({
       keys: keysRes.keys,
       extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
       maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,
+      opId: `rent:${String(args.userId)}`,
     })
     if (paid.ok) {
       await ctx.runMutation(
@@ -778,41 +774,93 @@ export const submitSignedBackupAdd = internalAction({
         feeStroops: '0',
       }
     }
+    const opCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.getBackupOpForFollowUp,
+      { opId: args.opId }
+    )
+    if (!opCtx) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'BACKUP_BAD_STATE',
+        detail: 'Prepared add operation not found.',
+        feeStroops: '0',
+      }
+    }
     const { server, sponsor, deps, verifierContractId, expectedWasmHash, ask } =
       loadBackupSigningConfig()
-    const result = await submitSignedBackupCall(deps, {
-      spec: {
-        kind: 'backup_add',
-        account: args.account,
-        verifierContractId,
-        name: args.name,
-        signerKeyHex: args.signerKeyHex,
+    const spec: BackupInvocationSpec = {
+      kind: 'backup_add',
+      account: args.account,
+      verifierContractId,
+      name: args.name,
+      signerKeyHex: args.signerKeyHex,
+    }
+    const result = await sendInBackupSponsorLine({
+      opId: String(args.opId),
+      priority: 'normal',
+      firstSend: () =>
+        submitSignedBackupCall(deps, {
+          spec,
+          signedEntryB64: args.signedEntryB64,
+          maxTime: args.maxTime,
+          onBeforeSend: async ({ txHash }) => {
+            const [freshReading, sponsorBalanceStroops] = await Promise.all([
+              readRules(ask, args.account),
+              readSponsorBalanceStroops(server, sponsor.publicKey()),
+            ])
+            await ctx.runMutation(
+              internal.passkeyBackupStore.claimBackupAddSubmit,
+              {
+                opId: args.opId,
+                userId: args.userId,
+                sessionId: args.sessionId,
+                signedEntryB64: args.signedEntryB64,
+                txHash,
+                verifierContractId,
+                expectedWasmHash,
+                reading: freshReading,
+                sponsorBalanceStroops,
+                now,
+              }
+            )
+          },
+        }),
+      canRetry: async () => {
+        if (sponsorSendingStopped() || !sponsorEnabled()) {
+          return { ok: false as const }
+        }
+        const currentLedger = (await server.getLatestLedger()).sequence
+        return currentLedger < opCtx.op.signatureExpirationLedger
+          ? { ok: true as const, readingLedger: currentLedger }
+          : { ok: false as const }
       },
-      signedEntryB64: args.signedEntryB64,
-      maxTime: args.maxTime,
-      onBeforeSend: async ({ txHash }) => {
-        const [freshReading, sponsorBalanceStroops] = await Promise.all([
-          readRules(ask, args.account),
-          readSponsorBalanceStroops(server, sponsor.publicKey()),
-        ])
-        await ctx.runMutation(
-          internal.passkeyBackupStore.claimBackupAddSubmit,
-          {
-            opId: args.opId,
-            userId: args.userId,
-            sessionId: args.sessionId,
-            signedEntryB64: args.signedEntryB64,
-            txHash,
-            verifierContractId,
-            expectedWasmHash,
-            reading: freshReading,
-            sponsorBalanceStroops,
-            now,
-          }
-        )
-      },
+      resendSameApproval: (previousTxHash, readingLedger) =>
+        resendSignedBackupCall(deps, {
+          spec,
+          signedEntryB64: args.signedEntryB64,
+          maxTime: freshBackupEnvelopeMaxTime({
+            kind: 'backup_add',
+            signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
+            readingLedger,
+            nowMs: Date.now(),
+          }),
+          maxFeeCapStroops: BACKUP_ADD_MAX_FEE_STROOPS,
+          onBeforeResend: async ({ newTxHash }) => {
+            await ctx.runMutation(
+              internal.passkeyBackupStore.replaceBackupOpTxHash,
+              {
+                opId: args.opId,
+                expectedPreviousTxHash: previousTxHash,
+                newTxHash,
+                readingLedger,
+                now: Date.now(),
+              }
+            )
+          },
+        }),
     })
-    if (result.ok) {
+    if (result.ok || result.stage === 'failed') {
       const postReading = await readRules(ask, args.account)
       await ctx.runMutation(internal.passkeyBackupStore.reconcileBackupAdd, {
         opId: args.opId,
@@ -984,59 +1032,58 @@ export const submitSignedBackupRemoval = internalAction({
         : BACKUP_RECOVERY_MAX_FEE_STROOPS
 
     let claimedMaxFee = maxFeeCapStroops
-    let result = await submitSignedBackupCall(deps, {
-      spec,
-      signedEntryB64: args.signedEntryB64,
-      maxTime: args.maxTime,
-      maxFeeCapStroops,
-      onBeforeSend: async ({ txHash, maxFeeStroops }) => {
-        const [freshReading, sponsorBalanceStroops] = await Promise.all([
-          readRules(ask, args.account),
-          readSponsorBalanceStroops(server, sponsor.publicKey()),
-        ])
-        const claimed = await ctx.runMutation(
-          internal.passkeyBackupStore.claimBackupRemovalSubmit,
-          {
-            opId: args.opId,
-            userId: args.userId,
-            sessionId: args.sessionId,
-            signedEntryB64: args.signedEntryB64,
-            txHash,
-            verifierContractId,
-            expectedWasmHash,
-            reading: freshReading,
-            submittedMaxFeeStroops: maxFeeStroops,
-            sponsorBalanceStroops,
-            now,
-          }
-        )
-        claimedMaxFee = BigInt(claimed.maxFeeStroops)
-        if (claimed.queued) {
-          return { sendNow: false }
-        }
+    const result = await sendInBackupSponsorLine({
+      opId: String(args.opId),
+      priority: 'recovery',
+      firstSend: () =>
+        submitSignedBackupCall(deps, {
+          spec,
+          signedEntryB64: args.signedEntryB64,
+          maxTime: args.maxTime,
+          maxFeeCapStroops,
+          onBeforeSend: async ({ txHash, maxFeeStroops }) => {
+            const [freshReading, sponsorBalanceStroops] = await Promise.all([
+              readRules(ask, args.account),
+              readSponsorBalanceStroops(server, sponsor.publicKey()),
+            ])
+            const claimed = await ctx.runMutation(
+              internal.passkeyBackupStore.claimBackupRemovalSubmit,
+              {
+                opId: args.opId,
+                userId: args.userId,
+                sessionId: args.sessionId,
+                signedEntryB64: args.signedEntryB64,
+                txHash,
+                verifierContractId,
+                expectedWasmHash,
+                reading: freshReading,
+                submittedMaxFeeStroops: maxFeeStroops,
+                sponsorBalanceStroops,
+                now,
+              }
+            )
+            claimedMaxFee = BigInt(claimed.maxFeeStroops)
+            if (claimed.queued) {
+              return { sendNow: false }
+            }
+          },
+        }),
+      canRetry: async () => {
+        if (sponsorSendingStopped()) return { ok: false as const }
+        const currentLedger = (await server.getLatestLedger()).sequence
+        return currentLedger < opCtx.op.signatureExpirationLedger
+          ? { ok: true as const, readingLedger: currentLedger }
+          : { ok: false as const }
       },
-    })
-
-    // Explicit NotQueued (TRY_AGAIN_LATER or txBadSeq) after claim: resend the
-    // exact same signed approval once immediately with a fresh sponsor seq.
-    if (
-      !result.ok &&
-      result.stage === 'send' &&
-      result.notQueued &&
-      result.txHash &&
-      !sponsorSendingStopped()
-    ) {
-      const prevHash = result.txHash
-      const currentLedger = (await server.getLatestLedger()).sequence
-      if (currentLedger < opCtx.op.signatureExpirationLedger) {
-        result = await resendSignedBackupCall(deps, {
+      resendSameApproval: (previousTxHash, readingLedger) =>
+        resendSignedBackupCall(deps, {
           spec,
           signedEntryB64: args.signedEntryB64,
           maxTime: freshBackupEnvelopeMaxTime({
             kind: opCtx.op.kind,
             signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
             targetValidUntil: opCtx.op.targetValidUntil,
-            readingLedger: currentLedger,
+            readingLedger,
             nowMs: Date.now(),
           }),
           maxFeeCapStroops: claimedMaxFee,
@@ -1045,18 +1092,17 @@ export const submitSignedBackupRemoval = internalAction({
               internal.passkeyBackupStore.replaceBackupOpTxHash,
               {
                 opId: args.opId,
-                expectedPreviousTxHash: prevHash,
+                expectedPreviousTxHash: previousTxHash,
                 newTxHash,
-                readingLedger: currentLedger,
+                readingLedger,
                 now: Date.now(),
               }
             )
           },
-        })
-      }
-    }
+        }),
+    })
 
-    if (result.ok) {
+    if (result.ok || result.stage === 'failed') {
       const postReading = await readRules(ask, args.account)
       const rec = await ctx.runMutation(
         internal.passkeyBackupStore.reconcileBackupRemoval,
@@ -1368,10 +1414,14 @@ export const followUpBackupOp = internalAction({
 
     // Plan the next look BEFORE asking the network so a thrown RPC request can
     // never break the follow-up chain; cancel it if this pass finishes cleanly.
+    // Queued take-over ops and superseded ops stay capped at 15 s so a missed
+    // read near expiry never backs off to 5 minutes.
     const nextJobId =
       attempt < FOLLOW_UP_MAX_ATTEMPTS
         ? await ctx.scheduler.runAfter(
-            followUpDelayMs(attempt),
+            followUpDelayMs(attempt, {
+              queuedOrSuperseded: op.status === 'queued' || isSuperseded,
+            }),
             internal.passkeyBackup.followUpBackupOp,
             { opId: args.opId, attempt: attempt + 1 }
           )
@@ -1461,30 +1511,68 @@ export const followUpBackupOp = internalAction({
             const signCfg = loadBackupSigningConfig({
               allowRecoveryWhileDisabled: true,
             })
-            const sent = await submitSignedBackupCall(signCfg.deps, {
-              spec,
-              signedEntryB64: op.signedEntryB64,
-              maxTime: freshBackupEnvelopeMaxTime({
-                kind: op.kind,
-                signatureExpirationLedger: op.signatureExpirationLedger,
-                targetValidUntil: op.targetValidUntil,
-                readingLedger: reading.ledger,
-                nowMs: Date.now(),
-              }),
-              maxFeeCapStroops: BigInt(op.maxFeeStroops),
-              onBeforeSend: async ({ txHash }) => {
-                await ctx.runMutation(
-                  internal.passkeyBackupStore.markQueuedBackupRemovalSubmitted,
-                  {
-                    opId: args.opId,
-                    txHash,
+            const sent = await sendInBackupSponsorLine({
+              opId: String(args.opId),
+              priority: 'recovery',
+              firstSend: () =>
+                submitSignedBackupCall(signCfg.deps, {
+                  spec,
+                  signedEntryB64: op.signedEntryB64!,
+                  maxTime: freshBackupEnvelopeMaxTime({
+                    kind: op.kind,
+                    signatureExpirationLedger: op.signatureExpirationLedger,
+                    targetValidUntil: op.targetValidUntil,
                     readingLedger: reading.ledger,
-                    now: Date.now(),
-                  }
-                )
+                    nowMs: Date.now(),
+                  }),
+                  maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                  onBeforeSend: async ({ txHash }) => {
+                    await ctx.runMutation(
+                      internal.passkeyBackupStore
+                        .markQueuedBackupRemovalSubmitted,
+                      {
+                        opId: args.opId,
+                        txHash,
+                        readingLedger: reading.ledger,
+                        now: Date.now(),
+                      }
+                    )
+                  },
+                }),
+              canRetry: async () => {
+                if (sponsorSendingStopped()) return { ok: false as const }
+                const currentLedger = (await server.getLatestLedger()).sequence
+                return currentLedger < op.signatureExpirationLedger
+                  ? { ok: true as const, readingLedger: currentLedger }
+                  : { ok: false as const }
               },
+              resendSameApproval: (previousTxHash, readingLedger) =>
+                resendSignedBackupCall(signCfg.deps, {
+                  spec,
+                  signedEntryB64: op.signedEntryB64!,
+                  maxTime: freshBackupEnvelopeMaxTime({
+                    kind: op.kind,
+                    signatureExpirationLedger: op.signatureExpirationLedger,
+                    targetValidUntil: op.targetValidUntil,
+                    readingLedger,
+                    nowMs: Date.now(),
+                  }),
+                  maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                  onBeforeResend: async ({ newTxHash }) => {
+                    await ctx.runMutation(
+                      internal.passkeyBackupStore.replaceBackupOpTxHash,
+                      {
+                        opId: args.opId,
+                        expectedPreviousTxHash: previousTxHash,
+                        newTxHash,
+                        readingLedger,
+                        now: Date.now(),
+                      }
+                    )
+                  },
+                }),
             })
-            if (sent.ok) {
+            if (sent.ok || sent.stage === 'failed') {
               const postReading = await readRules(ask, opCtx.account)
               const afterSend = await ctx.runMutation(
                 internal.passkeyBackupStore.reconcileBackupRemoval,
@@ -1535,6 +1623,7 @@ export const followUpBackupOp = internalAction({
                 return { state: 'awaiting_tab_cut_read' }
               }
               if (
+                afterSend.state !== 'waiting_signature_expiry' &&
                 afterSend.state !== 'waiting_rule_expiry' &&
                 afterSend.state !== 'waiting_practice_grants' &&
                 afterSend.state !== 'incomplete'
@@ -1711,31 +1800,50 @@ export const followUpBackupOp = internalAction({
               const signCfg = loadBackupSigningConfig({
                 allowRecoveryWhileDisabled: true,
               })
-              const resent = await resendSignedBackupCall(signCfg.deps, {
-                spec,
-                signedEntryB64: op.signedEntryB64,
-                maxTime: freshBackupEnvelopeMaxTime({
-                  kind: op.kind,
-                  signatureExpirationLedger: op.signatureExpirationLedger,
-                  targetValidUntil: op.targetValidUntil,
-                  readingLedger: reading.ledger,
-                  nowMs: Date.now(),
-                }),
-                maxFeeCapStroops: BigInt(op.maxFeeStroops),
-                onBeforeResend: async ({ newTxHash }) => {
-                  await ctx.runMutation(
-                    internal.passkeyBackupStore.replaceBackupOpTxHash,
-                    {
-                      opId: args.opId,
-                      expectedPreviousTxHash: latestHash,
-                      newTxHash,
-                      readingLedger: reading.ledger,
-                      now: Date.now(),
-                    }
-                  )
+              const resendOnce = (
+                expectedPreviousTxHash: string,
+                readingLedger: number
+              ) =>
+                resendSignedBackupCall(signCfg.deps, {
+                  spec,
+                  signedEntryB64: op.signedEntryB64!,
+                  maxTime: freshBackupEnvelopeMaxTime({
+                    kind: op.kind,
+                    signatureExpirationLedger: op.signatureExpirationLedger,
+                    targetValidUntil: op.targetValidUntil,
+                    readingLedger,
+                    nowMs: Date.now(),
+                  }),
+                  maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                  onBeforeResend: async ({ newTxHash }) => {
+                    await ctx.runMutation(
+                      internal.passkeyBackupStore.replaceBackupOpTxHash,
+                      {
+                        opId: args.opId,
+                        expectedPreviousTxHash,
+                        newTxHash,
+                        readingLedger,
+                        now: Date.now(),
+                      }
+                    )
+                  },
+                })
+              const resent = await sendInBackupSponsorLine({
+                opId: String(args.opId),
+                priority: 'recovery',
+                firstSend: () => resendOnce(latestHash, reading.ledger),
+                canRetry: async () => {
+                  if (sponsorSendingStopped()) return { ok: false as const }
+                  const currentLedger = (await server.getLatestLedger())
+                    .sequence
+                  return currentLedger < op.signatureExpirationLedger
+                    ? { ok: true as const, readingLedger: currentLedger }
+                    : { ok: false as const }
                 },
+                resendSameApproval: (previousTxHash, readingLedger) =>
+                  resendOnce(previousTxHash, readingLedger),
               })
-              if (resent.ok) {
+              if (resent.ok || resent.stage === 'failed') {
                 const postReading = await readRules(ask, opCtx.account)
                 const afterResend = await ctx.runMutation(
                   internal.passkeyBackupStore.reconcileBackupRemoval,
@@ -1786,6 +1894,7 @@ export const followUpBackupOp = internalAction({
                   return { state: 'awaiting_tab_cut_read' }
                 }
                 if (
+                  afterResend.state !== 'waiting_signature_expiry' &&
                   afterResend.state !== 'waiting_rule_expiry' &&
                   afterResend.state !== 'waiting_practice_grants' &&
                   afterResend.state !== 'incomplete'

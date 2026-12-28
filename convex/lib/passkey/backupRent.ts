@@ -42,6 +42,8 @@ import {
   BACKUP_SIGNED_FEE_MARGIN_DEN,
   BACKUP_SIGNED_FEE_MARGIN_NUM,
   backupError,
+  waitForBackupSponsorTurn,
+  type BackupSponsorPriority,
 } from './backupSponsor'
 import {
   classifyRules,
@@ -324,6 +326,11 @@ async function runFootprintTx(
     keys: readonly string[]
     extendTo: number
     capStroops: bigint
+    opId?: string
+    waitForTurn?: (
+      opId: string,
+      priority: BackupSponsorPriority
+    ) => Promise<void>
   }
 ): Promise<OpRunResult> {
   const xdrKeys = spec.keys.map((k) => xdr.LedgerKey.fromXDR(k, 'base64'))
@@ -383,6 +390,12 @@ async function runFootprintTx(
   const bufferedData = new SorobanDataBuilder(simData)
     .setResourceFee(bufferedResourceFee)
     .build()
+
+  // Take a turn in the sponsor line before reading the fresh sequence number
+  // so another sponsor transaction landing during the wait cannot stale it.
+  if (spec.opId) {
+    await (spec.waitForTurn ?? waitForBackupSponsorTurn)(spec.opId, 'normal')
+  }
 
   // Rebuild with fresh sequence from the same `source` object without
   // double-incrementing its sequence number.
@@ -550,6 +563,12 @@ export async function payBackupRent(
     maxFeeStroops?: bigint
     /** Defaults to `true`. Set `false` in tests to assert detection alone. */
     autoRestore?: boolean
+    /** Key for the sponsor sending line (`rent:<userId>`). */
+    opId?: string
+    waitForTurn?: (
+      opId: string,
+      priority: BackupSponsorPriority
+    ) => Promise<void>
   }
 ): Promise<PayBackupRentResult> {
   if (input.keys.length === 0) {
@@ -570,6 +589,8 @@ export async function payBackupRent(
     keys: input.keys,
     extendTo,
     capStroops: cap,
+    opId: input.opId,
+    waitForTurn: input.waitForTurn,
   })
   if (!extend1.ok) {
     return {
@@ -635,6 +656,8 @@ export async function payBackupRent(
       keys: input.keys,
       extendTo,
       capStroops: remCap1,
+      opId: input.opId,
+      waitForTurn: input.waitForTurn,
     })
     const spentAfterRestore = extend1.feeStroops + restore.feeStroops
     if (!restore.ok) {
@@ -657,6 +680,8 @@ export async function payBackupRent(
       keys: input.keys,
       extendTo,
       capStroops: remCap2,
+      opId: input.opId,
+      waitForTurn: input.waitForTurn,
     })
     const totalSpent = spentAfterRestore + extend2.feeStroops
     if (!extend2.ok) {
