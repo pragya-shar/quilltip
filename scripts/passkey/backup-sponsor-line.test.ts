@@ -119,6 +119,7 @@ const net = vi.hoisted(() => ({
   sponsorSeq: 100,
   incrementSeqOnSend: true,
   onSendTransaction: null as (() => Promise<void>) | null,
+  onGetTransaction: null as (() => Promise<void>) | null,
   onBeforeGetAccount: null as (() => Promise<void>) | null,
   onAfterSimulate: null as (() => Promise<void>) | null,
   rpcEvents: [] as string[],
@@ -306,6 +307,7 @@ function installRpcFetchStub() {
         })
       }
       if (body.method === 'getTransaction') {
+        if (net.onGetTransaction) await net.onGetTransaction()
         const hash = String(body.params?.hash ?? '')
         const wasSent = net.sentHashes.includes(hash)
         if (!wasSent || net.txStatus === 'NOT_FOUND') {
@@ -671,6 +673,7 @@ beforeEach(() => {
   net.sponsorSeq = 100
   net.incrementSeqOnSend = true
   net.onSendTransaction = null
+  net.onGetTransaction = null
   net.onBeforeGetAccount = null
   net.onAfterSimulate = null
   net.rpcEvents = []
@@ -2181,5 +2184,554 @@ describe('backup passkeys and rent in the sponsor sending line', () => {
         await t.run((ctx) => ctx.db.query('passkeyBackupRent').collect())
       ).toEqual([])
     }
+  })
+
+  it.each(['add', 'remove'] as const)(
+    'post-claim failures never throw or report claim failure, release the turn, and leave a scheduled follow-up to land (%s)',
+    async (kind) => {
+      const r0 = healthyRule(0, KEY_1, 'Phone')
+      const r1 = healthyRule(1, KEY_2, 'Laptop')
+      const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+
+      async function makeWorld() {
+        net.sendCalls = 0
+        net.sentHashes = []
+        net.sentEnvelopes.clear()
+        net.readError = null
+        net.postSendReading = null
+        net.onBeforeGetAccount = null
+        net.onAfterSimulate = null
+        net.onSendTransaction = null
+        net.onGetTransaction = null
+        net.txStatus = 'SUCCESS'
+        if (kind === 'remove') {
+          const { t, userId, k1Session } = await seedTwoKeyAccount()
+          const beforeRead = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+          const afterRead = completeReading(BASE_LEDGER + 1, 3, [r0, r1])
+          net.reading = beforeRead
+          const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+            userId,
+            sessionId: k1Session,
+            recoveryId: `rec-post-claim-${Math.random()}`,
+            kind: 'backup_remove',
+            targetRuleId: 2,
+            reason: { kind: 'stray' },
+            reading: beforeRead,
+            approverRuleId: 0,
+            approverKeyHex: KEY_1,
+          })
+          return {
+            t,
+            opId: prep.opId,
+            afterRead,
+            live: () =>
+              t.action(internal.passkeyBackup.submitSignedBackupRemoval, {
+                opId: prep.opId,
+                userId,
+                sessionId: k1Session,
+                kind: 'backup_remove',
+                account: ACCOUNT,
+                targetRuleId: 2,
+                signedEntryB64,
+                maxTime: prep.maxTime,
+                now: NOW,
+              }),
+          }
+        }
+        const { t, userId, k1Session } = await seedSingleKeyAccount()
+        const beforeRead = completeReading(BASE_LEDGER, 1, [r0])
+        const afterRead = completeReading(BASE_LEDGER + 1, 2, [r0, r1])
+        net.reading = beforeRead
+        const { prep, signedEntryB64 } = await prepareAddOp(t, {
+          userId,
+          sessionId: k1Session,
+          reading: beforeRead,
+        })
+        return {
+          t,
+          opId: prep.opId,
+          afterRead,
+          live: () =>
+            t.action(internal.passkeyBackup.submitSignedBackupAdd, {
+              opId: prep.opId,
+              userId,
+              sessionId: k1Session,
+              account: ACCOUNT,
+              name: 'Laptop',
+              signerKeyHex: KEY_2,
+              signedEntryB64,
+              maxTime: prep.maxTime,
+              now: NOW,
+            }),
+        }
+      }
+
+      // 1. Post-claim getAccount throws -> action returns queued pending (never throws),
+      //    releases its sponsor turn immediately, and claim already planned a follow-up that lands it.
+      {
+        const w = await makeWorld()
+        let failedOnce = false
+        net.onBeforeGetAccount = async () => {
+          const op = await w.t.run((ctx) => ctx.db.get(w.opId))
+          if (op?.status === 'queued' && !failedOnce) {
+            failedOnce = true
+            throw new Error('node down after claim')
+          }
+        }
+        const res = await w.live()
+        expect(failedOnce).toBe(true)
+        expect(res).toMatchObject({
+          ok: false,
+          stage: 'pending',
+          queued: true,
+          code: 'BACKUP_WAITING_TURN',
+        })
+        expect(net.sendCalls).toBe(0)
+        // Live action returned its sponsor turn after the post-claim failure.
+        expect(
+          await w.t.run((ctx) => ctx.db.query('sendTurns').collect())
+        ).toEqual([])
+        // The claim mutation scheduled a follow-up look so dying after claim still sends.
+        const scheduled = await w.t.run((ctx) =>
+          ctx.db.system.query('_scheduled_functions').collect()
+        )
+        const plannedLook = scheduled.find(
+          (j) =>
+            j.name.includes('followUpBackupOp') &&
+            (j.args[0] as { opId?: string })?.opId === w.opId
+        )
+        expect(plannedLook).toBeDefined()
+
+        // Running that planned follow-up sends once and lands.
+        net.onBeforeGetAccount = null
+        net.postSendReading = w.afterRead
+        const landed = await w.t.action(
+          internal.passkeyBackup.followUpBackupOp,
+          { opId: w.opId, now: NOW + 15_000 }
+        )
+        expect(
+          landed.state === 'landed' || landed.state === 'awaiting_tab_cut_read'
+        ).toBe(true)
+        expect(net.sendCalls).toBe(1)
+        expect((await w.t.run((ctx) => ctx.db.get(w.opId)))?.status).toBe(
+          'landed'
+        )
+      }
+
+      // 2. Follow-up overtakes live action right before onBeforeSend -> live action answers
+      //    queued pending instead of stage:'claim' / BACKUP_BAD_STATE, with 1 total send.
+      {
+        const w = await makeWorld()
+        let overtook = false
+        net.onBeforeGetAccount = async () => {
+          const op = await w.t.run((ctx) => ctx.db.get(w.opId))
+          if (op?.status === 'queued' && !overtook) {
+            overtook = true
+            net.postSendReading = w.afterRead
+            await w.t.action(internal.passkeyBackup.followUpBackupOp, {
+              opId: w.opId,
+              now: NOW + 1_000,
+            })
+          }
+        }
+        const res = await w.live()
+        expect(overtook).toBe(true)
+        expect(res).toMatchObject({
+          ok: false,
+          stage: 'pending',
+          queued: true,
+          code: 'BACKUP_WAITING_TURN',
+        })
+        expect(net.sendCalls).toBe(1)
+        expect(
+          await w.t.run((ctx) => ctx.db.query('sendTurns').collect())
+        ).toEqual([])
+      }
+
+      // 3. Post-send rules read throws after confirmed send -> live action keeps the
+      //    confirmed send result instead of throwing, releases turn, and follow-up books it.
+      {
+        const w = await makeWorld()
+        net.onSendTransaction = async () => {
+          net.readError = new Error('rules read failed after send')
+        }
+        const res = await w.live()
+        expect(res.ok).toBe(true)
+        expect(net.sendCalls).toBe(1)
+        expect(
+          await w.t.run((ctx) => ctx.db.query('sendTurns').collect())
+        ).toEqual([])
+        // Row is still submitted until follow-up reads rules and books it.
+        expect((await w.t.run((ctx) => ctx.db.get(w.opId)))?.status).toBe(
+          'submitted'
+        )
+        net.readError = null
+        net.reading = w.afterRead
+        const booked = await w.t.action(
+          internal.passkeyBackup.followUpBackupOp,
+          { opId: w.opId, now: NOW + 15_000 }
+        )
+        expect(
+          booked.state === 'landed' || booked.state === 'awaiting_tab_cut_read'
+        ).toBe(true)
+        expect((await w.t.run((ctx) => ctx.db.get(w.opId)))?.status).toBe(
+          'landed'
+        )
+      }
+    }
+  )
+
+  it.each(['add', 'remove'] as const)(
+    'second press on the same signed approval returns the row state (queued, submitted, landed) and concurrent double press sends once (%s)',
+    async (kind) => {
+      const r0 = healthyRule(0, KEY_1, 'Phone')
+      const r1 = healthyRule(1, KEY_2, 'Laptop')
+      const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+
+      async function makeWorld() {
+        net.sendCalls = 0
+        net.sentHashes = []
+        net.sentEnvelopes.clear()
+        net.readError = null
+        net.postSendReading = null
+        net.onBeforeGetAccount = null
+        net.onAfterSimulate = null
+        net.onSendTransaction = null
+        net.onGetTransaction = null
+        net.txStatus = 'SUCCESS'
+        if (kind === 'remove') {
+          const { t, userId, k1Session } = await seedTwoKeyAccount()
+          const beforeRead = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+          const afterRead = completeReading(BASE_LEDGER + 1, 3, [r0, r1])
+          net.reading = beforeRead
+          const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+            userId,
+            sessionId: k1Session,
+            recoveryId: `rec-dup-${Math.random()}`,
+            kind: 'backup_remove',
+            targetRuleId: 2,
+            reason: { kind: 'stray' },
+            reading: beforeRead,
+            approverRuleId: 0,
+            approverKeyHex: KEY_1,
+          })
+          return {
+            t,
+            opId: prep.opId,
+            afterRead,
+            live: (overrideSigned = signedEntryB64) =>
+              t.action(internal.passkeyBackup.submitSignedBackupRemoval, {
+                opId: prep.opId,
+                userId,
+                sessionId: k1Session,
+                kind: 'backup_remove',
+                account: ACCOUNT,
+                targetRuleId: 2,
+                signedEntryB64: overrideSigned,
+                maxTime: prep.maxTime,
+                now: NOW,
+              }),
+          }
+        }
+        const { t, userId, k1Session } = await seedSingleKeyAccount()
+        const beforeRead = completeReading(BASE_LEDGER, 1, [r0])
+        const afterRead = completeReading(BASE_LEDGER + 1, 2, [r0, r1])
+        net.reading = beforeRead
+        const { prep, signedEntryB64 } = await prepareAddOp(t, {
+          userId,
+          sessionId: k1Session,
+          reading: beforeRead,
+        })
+        return {
+          t,
+          opId: prep.opId,
+          afterRead,
+          live: (overrideSigned = signedEntryB64) =>
+            t.action(internal.passkeyBackup.submitSignedBackupAdd, {
+              opId: prep.opId,
+              userId,
+              sessionId: k1Session,
+              account: ACCOUNT,
+              name: 'Laptop',
+              signerKeyHex: KEY_2,
+              signedEntryB64: overrideSigned,
+              maxTime: prep.maxTime,
+              now: NOW,
+            }),
+        }
+      }
+
+      // 1. Sequential second press across queued -> submitted -> landed.
+      {
+        const w = await makeWorld()
+        await occupySponsorLine(w.t, 'busy-dup')
+        const first = await w.live()
+        expect(first).toMatchObject({
+          ok: false,
+          stage: 'pending',
+          queued: true,
+          code: 'BACKUP_WAITING_TURN',
+        })
+        const whileQueued = await w.live()
+        expect(whileQueued).toMatchObject({
+          ok: false,
+          stage: 'pending',
+          queued: true,
+          code: 'BACKUP_WAITING_TURN',
+        })
+        expect(net.sendCalls).toBe(0)
+
+        // Release busy holder, let follow-up send into submitted (pending confirm).
+        await w.t.run((ctx) =>
+          leaveTurn(ctx as unknown as MutationCtx, 'busy-dup')
+        )
+        net.txStatus = 'NOT_FOUND'
+        net.onGetTransaction = async () => {
+          throw new Error('confirm poll unavailable')
+        }
+        const opRow = (await w.t.run((ctx) => ctx.db.get(w.opId)))!
+        const turnRow = (await w.t.run((ctx) =>
+          ctx.db
+            .query('sendTurns')
+            .withIndex('by_ref', (q) => q.eq('ref', backupAsk(opRow).ref))
+            .unique()
+        ))!
+        await w.t.action(internal.passkeyBackup.followUpBackupOp, {
+          opId: w.opId,
+          turn: turnRow.askedAt,
+          now: NOW + 1_000,
+        })
+        net.onGetTransaction = null
+        expect(net.sendCalls).toBe(1)
+
+        const submittedRow = (await w.t.run((ctx) => ctx.db.get(w.opId)))!
+        expect(submittedRow.status).toBe('submitted')
+        const whileSubmitted = await w.live()
+        expect(whileSubmitted).toMatchObject({
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_TX_PENDING',
+          txHash: submittedRow.txHash,
+        })
+        expect(net.sendCalls).toBe(1)
+
+        // Land the op via follow-up -> second press answers ok:true with the landed tx.
+        net.txStatus = 'SUCCESS'
+        net.reading = w.afterRead
+        await w.t.action(internal.passkeyBackup.followUpBackupOp, {
+          opId: w.opId,
+          now: NOW + 60_000,
+        })
+        const landedRow = (await w.t.run((ctx) => ctx.db.get(w.opId)))!
+        expect(landedRow.status).toBe('landed')
+        const whileLanded = await w.live()
+        expect(whileLanded).toEqual({
+          ok: true,
+          txHash: landedRow.txHash,
+          ledger: landedRow.landedLedger,
+          feeStroops: landedRow.actualFeeStroops,
+          maxFeeStroops: landedRow.maxFeeStroops,
+        })
+        expect(net.sendCalls).toBe(1)
+
+        // A mismatched signed entry does NOT get the landed approval result.
+        const wrongEntry = buildSignedAuthEntry({
+          preparedEntryB64: buildPreparedBackupEntry(
+            { kind: 'backup_remove', account: ACCOUNT, targetRuleId: 2 },
+            {
+              nonce: BigInt(999_999),
+              signatureExpirationLedger: BASE_LEDGER + 60,
+            }
+          ),
+          ruleId: 0,
+          signerKeyHex: KEY_1,
+        })
+        const badReplay = await w.live(wrongEntry)
+        expect(badReplay.ok).toBe(false)
+        await expect(w.live('invalid-base64-not-an-entry')).rejects.toThrow()
+      }
+
+      // 2. Simultaneous concurrent double press: both start while op is prepared.
+      //    Sends once, neither throws and neither returns stage:'claim'.
+      {
+        const w = await makeWorld()
+        net.postSendReading = w.afterRead
+        let simCount = 0
+        let releaseBoth!: () => void
+        const gate = new Promise<void>((r) => {
+          releaseBoth = r
+        })
+        net.onAfterSimulate = async () => {
+          simCount += 1
+          if (simCount === 2) releaseBoth()
+          await gate
+        }
+        const [a, b] = await Promise.all([w.live(), w.live()])
+        expect(net.sendCalls).toBe(1)
+        for (const res of [a, b]) {
+          expect(res.ok || res.stage === 'pending').toBe(true)
+        }
+        expect([a, b].some((r) => r.ok)).toBe(true)
+      }
+    }
+  )
+
+  it.each(['add', 'remove'] as const)(
+    'live action keeps its sponsor turn when the sent transaction is still pending at return (%s)',
+    async (kind) => {
+      const r0 = healthyRule(0, KEY_1, 'Phone')
+      const r1 = healthyRule(1, KEY_2, 'Laptop')
+      const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+      net.txStatus = 'NOT_FOUND'
+      net.onGetTransaction = async () => {
+        throw new Error('confirm poll unavailable')
+      }
+
+      let t!: ReturnType<typeof convexTest>
+      let opId!: Id<'passkeyBackupOps'>
+      let runPromise!: Promise<{ ok: boolean; stage?: string; code?: string }>
+
+      if (kind === 'remove') {
+        const seeded = await seedTwoKeyAccount()
+        t = seeded.t
+        const read = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+        net.reading = read
+        const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+          userId: seeded.userId,
+          sessionId: seeded.k1Session,
+          recoveryId: 'rec-keep-turn',
+          kind: 'backup_remove',
+          targetRuleId: 2,
+          reason: { kind: 'stray' },
+          reading: read,
+          approverRuleId: 0,
+          approverKeyHex: KEY_1,
+        })
+        opId = prep.opId
+        runPromise = t.action(
+          internal.passkeyBackup.submitSignedBackupRemoval,
+          {
+            opId,
+            userId: seeded.userId,
+            sessionId: seeded.k1Session,
+            kind: 'backup_remove',
+            account: ACCOUNT,
+            targetRuleId: 2,
+            signedEntryB64,
+            maxTime: prep.maxTime,
+            now: NOW,
+          }
+        )
+      } else {
+        const seeded = await seedSingleKeyAccount()
+        t = seeded.t
+        const read = completeReading(BASE_LEDGER, 1, [r0])
+        net.reading = read
+        const { prep, signedEntryB64 } = await prepareAddOp(t, {
+          userId: seeded.userId,
+          sessionId: seeded.k1Session,
+          reading: read,
+        })
+        opId = prep.opId
+        runPromise = t.action(internal.passkeyBackup.submitSignedBackupAdd, {
+          opId,
+          userId: seeded.userId,
+          sessionId: seeded.k1Session,
+          account: ACCOUNT,
+          name: 'Laptop',
+          signerKeyHex: KEY_2,
+          signedEntryB64,
+          maxTime: prep.maxTime,
+          now: NOW,
+        })
+      }
+
+      const res = await runPromise
+      expect(res).toMatchObject({
+        ok: false,
+        stage: 'pending',
+        code: 'BACKUP_TX_PENDING',
+      })
+      expect(net.sendCalls).toBe(1)
+
+      const opRow = (await t.run((ctx) => ctx.db.get(opId)))!
+      const ref = backupAsk(opRow).ref
+      const rows = await t.run((ctx) => ctx.db.query('sendTurns').collect())
+      expect(rows.map((r) => r.ref)).toEqual([ref])
+      expect(rows[0]?.heldAt).toBeDefined()
+    }
+  )
+
+  it('refuses a queued removal from a superseded recovery list as a second guard before taking a turn or committing', async () => {
+    const { t, userId, parentId, k1Session } = await seedTwoKeyAccount()
+    const r0 = healthyRule(0, KEY_1, 'Phone')
+    const r1 = healthyRule(1, KEY_2, 'Laptop')
+    const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+    const read = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+
+    await occupySponsorLine(t, 'holder-superseded')
+    const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+      userId,
+      sessionId: k1Session,
+      recoveryId: 'rec-old-list',
+      kind: 'backup_remove',
+      targetRuleId: 2,
+      reason: { kind: 'stray' },
+      reading: read,
+      approverRuleId: 0,
+      approverKeyHex: KEY_1,
+    })
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: prep.opId,
+      userId,
+      sessionId: k1Session,
+      signedEntryB64,
+      verifierContractId: VERIFIER,
+      expectedWasmHash: WASM_HASH,
+      reading: read,
+      submittedMaxFeeStroops: '45000',
+      sponsorBalanceStroops: '900000000',
+      now: NOW,
+    })
+    await t.run((ctx) =>
+      leaveTurn(ctx as unknown as MutationCtx, 'holder-superseded')
+    )
+    const opRow = (await t.run((ctx) => ctx.db.get(prep.opId)))!
+    await t.run((ctx) =>
+      leaveTurn(ctx as unknown as MutationCtx, backupAsk(opRow).ref)
+    )
+
+    // Advance the guard's recoveryListSeq while leaving the stale op row queued
+    // to prove validateQueuedOpReadyForTurn itself blocks both turn claim and submit.
+    await t.run(async (ctx) => {
+      const guard = await ctx.db
+        .query('passkeyAccountGuards')
+        .withIndex('by_parent', (q) => q.eq('parentId', parentId))
+        .unique()
+      expect(guard).not.toBeNull()
+      await ctx.db.patch(guard!._id, {
+        recoveryListSeq: (opRow.recoveryListSeq ?? 1) + 1,
+      })
+    })
+
+    await expect(
+      t.mutation(internal.passkeyBackupStore.claimQueuedBackupOpTurn, {
+        opId: prep.opId,
+        readingLedger: BASE_LEDGER,
+      })
+    ).rejects.toThrow(/BACKUP_RECOVERY_SUPERSEDED/)
+    await expect(
+      t.mutation(internal.passkeyBackupStore.markQueuedBackupRemovalSubmitted, {
+        opId: prep.opId,
+        txHash: 'cc'.repeat(32),
+        readingLedger: BASE_LEDGER,
+        now: NOW + 1_000,
+      })
+    ).rejects.toThrow(/BACKUP_RECOVERY_SUPERSEDED/)
+
+    expect(await t.run((ctx) => ctx.db.query('sendTurns').collect())).toEqual(
+      []
+    )
+    expect((await t.run((ctx) => ctx.db.get(prep.opId)))?.status).toBe('queued')
   })
 })

@@ -707,6 +707,7 @@ export async function submitSignedBackupCall(
 
   // Step 2b: Claim the operation / sponsor turn strictly before reading the
   // fresh sponsor sequence number so another send cannot stale it.
+  let claimedTurn = false
   if (input.onClaimTurn) {
     try {
       const claimResult = await input.onClaimTurn({
@@ -722,6 +723,7 @@ export async function submitSignedBackupCall(
           feeStroops: '0',
         }
       }
+      claimedTurn = true
     } catch (err) {
       const code =
         typeof (err as { data?: { code?: unknown } })?.data?.code === 'string'
@@ -737,19 +739,37 @@ export async function submitSignedBackupCall(
     }
   }
 
-  const freshSource = await server.getAccount(deps.sponsor.publicKey())
-  const finalTx = new TransactionBuilder(freshSource, {
-    fee: BASE_FEE,
-    networkPassphrase: deps.passphrase,
-    timebounds: { minTime: 0, maxTime: input.maxTime },
-  })
-    .addOperation(op)
-    .setSorobanData(bufferedData)
-    .build()
-  finalTx.sign(deps.sponsor)
-
-  const submittedMaxFee = BigInt(finalTx.fee)
-  const txHash = Buffer.from(finalTx.hash()).toString('hex')
+  let finalTx: ReturnType<TransactionBuilder['build']>
+  let submittedMaxFee: bigint
+  let txHash: string
+  try {
+    const freshSource = await server.getAccount(deps.sponsor.publicKey())
+    finalTx = new TransactionBuilder(freshSource, {
+      fee: BASE_FEE,
+      networkPassphrase: deps.passphrase,
+      timebounds: { minTime: 0, maxTime: input.maxTime },
+    })
+      .addOperation(op)
+      .setSorobanData(bufferedData)
+      .build()
+    finalTx.sign(deps.sponsor)
+    submittedMaxFee = BigInt(finalTx.fee)
+    txHash = Buffer.from(finalTx.hash()).toString('hex')
+  } catch (err) {
+    if (claimedTurn) {
+      // The operation is already claimed and `queued`; follow-up will send it
+      // once the node answers again, so never report it as failed or throw.
+      return {
+        ok: false,
+        stage: 'pending',
+        code: 'BACKUP_WAITING_TURN',
+        queued: true,
+        detail: err instanceof Error ? err.message : String(err),
+        feeStroops: '0',
+      }
+    }
+    throw err
+  }
 
   // Step 3: Commit the submission / txHash mutation only after signed
   // simulation fits cap and the sponsor turn is held.
@@ -774,6 +794,18 @@ export async function submitSignedBackupCall(
         typeof (err as { data?: { code?: unknown } })?.data?.code === 'string'
           ? String((err as { data: { code: string } }).data.code)
           : 'BACKUP_CLAIM_FAILED'
+      // After our own claim succeeded, `BACKUP_BAD_STATE` from the commit
+      // means another run (the line or a follow-up) already sent or landed it.
+      if (claimedTurn && code === 'BACKUP_BAD_STATE') {
+        return {
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_WAITING_TURN',
+          queued: true,
+          detail: err instanceof Error ? err.message : String(err),
+          feeStroops: '0',
+        }
+      }
       return {
         ok: false,
         stage: 'claim',

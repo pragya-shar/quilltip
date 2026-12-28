@@ -226,6 +226,140 @@ async function waitForFreeRentExtraTurn(
   return res.claimed
 }
 
+function sameSignedApprovalForLanded(
+  op: {
+    preparedEntryB64: string
+    preparedNonce: string
+    signatureExpirationLedger: number
+  },
+  signedEntryB64: string
+): boolean {
+  try {
+    const prepared = xdr.SorobanAuthorizationEntry.fromXDR(
+      op.preparedEntryB64,
+      'base64'
+    )
+    const signed = xdr.SorobanAuthorizationEntry.fromXDR(
+      signedEntryB64,
+      'base64'
+    )
+    if (
+      prepared.rootInvocation.toXDR('base64') !==
+      signed.rootInvocation.toXDR('base64')
+    ) {
+      return false
+    }
+    if (
+      prepared.credentials.type !== 'sorobanCredentialsAddress' ||
+      signed.credentials.type !== 'sorobanCredentialsAddress'
+    ) {
+      return false
+    }
+    const prepAddr = prepared.credentials.value
+    const addr = signed.credentials.value
+    const sig = addr.signature as unknown as { type?: string }
+    return (
+      prepAddr.address.toXDR('base64') === addr.address.toXDR('base64') &&
+      String(addr.nonce) === op.preparedNonce &&
+      Number(addr.signatureExpirationLedger) === op.signatureExpirationLedger &&
+      sig.type === 'scvMap'
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Answers a duplicate press on an already-claimed (`queued`, `submitted`, or
+ * `landed`) backup operation with the row's current state rather than
+ * reporting `BACKUP_BAD_STATE`.
+ */
+function existingApprovalResult(
+  op: {
+    kind: 'backup_add' | 'backup_remove' | 'backup_expire' | 'backup_rent'
+    userId: Id<'users'>
+    approverSessionId: Id<'authSessions'>
+    account: string
+    status: string
+    signedEntryB64?: string
+    preparedEntryB64: string
+    preparedNonce: string
+    signatureExpirationLedger: number
+    waitingForOpId?: Id<'passkeyBackupOps'>
+    txHash?: string
+    landedLedger?: number
+    actualFeeStroops?: string
+    maxFeeStroops: string
+  },
+  args: {
+    kind: 'backup_add' | 'backup_remove' | 'backup_expire'
+    userId: Id<'users'>
+    sessionId: Id<'authSessions'>
+    account: string
+    signedEntryB64: string
+  }
+): SubmitSignedBackupResult | null {
+  if (
+    op.kind !== args.kind ||
+    op.userId !== args.userId ||
+    op.approverSessionId !== args.sessionId ||
+    op.account !== args.account
+  ) {
+    return null
+  }
+  if (op.status === 'queued' && op.signedEntryB64 === args.signedEntryB64) {
+    return {
+      ok: false,
+      stage: 'pending',
+      queued: true,
+      code: op.waitingForOpId
+        ? 'BACKUP_QUEUED_AFTER_TAKEOVER'
+        : 'BACKUP_WAITING_TURN',
+      feeStroops: '0',
+    }
+  }
+  if (op.status === 'submitted' && op.signedEntryB64 === args.signedEntryB64) {
+    return {
+      ok: false,
+      stage: 'pending',
+      code: 'BACKUP_TX_PENDING',
+      ...(op.txHash ? { txHash: op.txHash } : {}),
+      feeStroops: '0',
+    }
+  }
+  if (
+    op.status === 'landed' &&
+    sameSignedApprovalForLanded(op, args.signedEntryB64)
+  ) {
+    return {
+      ok: true,
+      txHash: op.txHash ?? '',
+      ledger: op.landedLedger ?? 0,
+      feeStroops: op.actualFeeStroops ?? '0',
+      maxFeeStroops: op.maxFeeStroops,
+    }
+  }
+  return null
+}
+
+async function readExistingApprovalResult(
+  ctx: ActionCtx,
+  args: {
+    opId: Id<'passkeyBackupOps'>
+    kind: 'backup_add' | 'backup_remove' | 'backup_expire'
+    userId: Id<'users'>
+    sessionId: Id<'authSessions'>
+    account: string
+    signedEntryB64: string
+  }
+): Promise<SubmitSignedBackupResult | null> {
+  const latest = await ctx.runQuery(
+    internal.passkeyBackupStore.getBackupOpForFollowUp,
+    { opId: args.opId }
+  )
+  return latest ? existingApprovalResult(latest.op, args) : null
+}
+
 /**
  * Daily renewal and alert action scheduled by `counts.startSnapshot` only when
  * at least one living-backup rent row or open recovery exists.
@@ -871,6 +1005,20 @@ export const submitSignedBackupAdd = internalAction({
   },
   handler: async (ctx, args): Promise<SubmitSignedBackupResult> => {
     const now = args.now ?? Date.now()
+    const opCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.getBackupOpForFollowUp,
+      { opId: args.opId }
+    )
+    if (opCtx) {
+      const existing = existingApprovalResult(opCtx.op, {
+        kind: 'backup_add',
+        userId: args.userId,
+        sessionId: args.sessionId,
+        account: args.account,
+        signedEntryB64: args.signedEntryB64,
+      })
+      if (existing) return existing
+    }
     if (sponsorSendingStopped()) {
       return {
         ok: false,
@@ -889,10 +1037,6 @@ export const submitSignedBackupAdd = internalAction({
         feeStroops: '0',
       }
     }
-    const opCtx = await ctx.runQuery(
-      internal.passkeyBackupStore.getBackupOpForFollowUp,
-      { opId: args.opId }
-    )
     if (!opCtx) {
       return {
         ok: false,
@@ -914,6 +1058,7 @@ export const submitSignedBackupAdd = internalAction({
     const turnRef = backupAsk(opCtx.op).ref
     let activeTurn: number | undefined
     let keepTurnAfterReturn = false
+    let claimCommitted = false
     let claimedReadingLedger = 0
     let currentSendCount = 0
     try {
@@ -944,6 +1089,7 @@ export const submitSignedBackupAdd = internalAction({
                   now,
                 }
               )
+              claimCommitted = true
               if (freshReading.state === 'complete') {
                 claimedReadingLedger = freshReading.ledger
               }
@@ -1010,15 +1156,23 @@ export const submitSignedBackupAdd = internalAction({
           }),
       })
       if (result.ok || result.stage === 'failed') {
-        const postReading = await readRules(ask, args.account)
-        await ctx.runMutation(internal.passkeyBackupStore.reconcileBackupAdd, {
-          opId: args.opId,
-          verifierContractId,
-          expectedWasmHash,
-          reading: postReading,
-          actualFeeStroops: result.feeStroops,
-          now: Date.now(),
-        })
+        try {
+          const postReading = await readRules(ask, args.account)
+          await ctx.runMutation(
+            internal.passkeyBackupStore.reconcileBackupAdd,
+            {
+              opId: args.opId,
+              verifierContractId,
+              expectedWasmHash,
+              reading: postReading,
+              actualFeeStroops: result.feeStroops,
+              now: Date.now(),
+            }
+          )
+        } catch {
+          // Confirmed/failed send already has its network answer; follow-up
+          // reconciles and books it if the immediate post-send read fails.
+        }
       } else if (result.stage === 'cap') {
         await ctx.runMutation(
           internal.passkeyBackupStore.recordBackupFeeRefusal,
@@ -1037,10 +1191,44 @@ export const submitSignedBackupAdd = internalAction({
             now,
           }
         )
+      } else if (result.stage === 'claim' || result.stage === 'simulate') {
+        const existing = await readExistingApprovalResult(ctx, {
+          opId: args.opId,
+          kind: 'backup_add',
+          userId: args.userId,
+          sessionId: args.sessionId,
+          account: args.account,
+          signedEntryB64: args.signedEntryB64,
+        })
+        if (existing) return existing
       } else if (result.stage === 'pending' && !result.queued) {
         keepTurnAfterReturn = true
       }
       return result
+    } catch (err) {
+      if (claimCommitted) {
+        return {
+          ok: false,
+          stage: 'pending',
+          code:
+            currentSendCount === 0
+              ? 'BACKUP_WAITING_TURN'
+              : 'BACKUP_TX_PENDING',
+          ...(currentSendCount === 0 ? { queued: true } : {}),
+          detail: err instanceof Error ? err.message : String(err),
+          feeStroops: '0',
+        }
+      }
+      const existing = await readExistingApprovalResult(ctx, {
+        opId: args.opId,
+        kind: 'backup_add',
+        userId: args.userId,
+        sessionId: args.sessionId,
+        account: args.account,
+        signedEntryB64: args.signedEntryB64,
+      }).catch(() => null)
+      if (existing) return existing
+      throw err
     } finally {
       if (activeTurn !== undefined && !keepTurnAfterReturn) {
         await ctx
@@ -1076,6 +1264,20 @@ export const submitSignedBackupRemoval = internalAction({
   },
   handler: async (ctx, args): Promise<SubmitSignedBackupResult> => {
     const now = args.now ?? Date.now()
+    const opCtx = await ctx.runQuery(
+      internal.passkeyBackupStore.getBackupOpForFollowUp,
+      { opId: args.opId }
+    )
+    if (opCtx) {
+      const existing = existingApprovalResult(opCtx.op, {
+        kind: args.kind,
+        userId: args.userId,
+        sessionId: args.sessionId,
+        account: args.account,
+        signedEntryB64: args.signedEntryB64,
+      })
+      if (existing) return existing
+    }
     if (sponsorSendingStopped()) {
       return {
         ok: false,
@@ -1085,10 +1287,6 @@ export const submitSignedBackupRemoval = internalAction({
         feeStroops: '0',
       }
     }
-    const opCtx = await ctx.runQuery(
-      internal.passkeyBackupStore.getBackupOpForFollowUp,
-      { opId: args.opId }
-    )
     if (!opCtx) {
       return {
         ok: false,
@@ -1146,6 +1344,15 @@ export const submitSignedBackupRemoval = internalAction({
     try {
       preReading = await readRules(ask, args.account)
     } catch {
+      const existing = await readExistingApprovalResult(ctx, {
+        opId: args.opId,
+        kind: args.kind,
+        userId: args.userId,
+        sessionId: args.sessionId,
+        account: args.account,
+        signedEntryB64: args.signedEntryB64,
+      }).catch(() => null)
+      if (existing) return existing
       return {
         ok: false,
         stage: 'claim',
@@ -1154,17 +1361,40 @@ export const submitSignedBackupRemoval = internalAction({
         feeStroops: '0',
       }
     }
-    const usable = await isSurvivorUsableForLedger(server, {
-      account: args.account,
-      reading: preReading,
-      expectedWasmHash: opCtx.wasmHash || expectedWasmHash,
-      verifierContractId,
-      approverCredentialId: approver.credentialId,
-      approverPublicKeyRaw: approver.publicKeyRaw,
-      approverRuleId: opCtx.op.approverRuleId,
-      requiredLivePastLedger: opCtx.op.signatureExpirationLedger,
-    })
+    let usable
+    try {
+      usable = await isSurvivorUsableForLedger(server, {
+        account: args.account,
+        reading: preReading,
+        expectedWasmHash: opCtx.wasmHash || expectedWasmHash,
+        verifierContractId,
+        approverCredentialId: approver.credentialId,
+        approverPublicKeyRaw: approver.publicKeyRaw,
+        approverRuleId: opCtx.op.approverRuleId,
+        requiredLivePastLedger: opCtx.op.signatureExpirationLedger,
+      })
+    } catch (err) {
+      const existing = await readExistingApprovalResult(ctx, {
+        opId: args.opId,
+        kind: args.kind,
+        userId: args.userId,
+        sessionId: args.sessionId,
+        account: args.account,
+        signedEntryB64: args.signedEntryB64,
+      }).catch(() => null)
+      if (existing) return existing
+      throw err
+    }
     if (!usable.usable) {
+      const existing = await readExistingApprovalResult(ctx, {
+        opId: args.opId,
+        kind: args.kind,
+        userId: args.userId,
+        sessionId: args.sessionId,
+        account: args.account,
+        signedEntryB64: args.signedEntryB64,
+      }).catch(() => null)
+      if (existing) return existing
       return {
         ok: false,
         stage: 'claim',
@@ -1195,6 +1425,7 @@ export const submitSignedBackupRemoval = internalAction({
     const turnRef = backupAsk(opCtx.op).ref
     let activeTurn: number | undefined
     let keepTurnAfterReturn = false
+    let claimCommitted = false
     let claimedReadingLedger = 0
     let claimedMaxFee = maxFeeCapStroops
     let currentSendCount = 0
@@ -1228,6 +1459,7 @@ export const submitSignedBackupRemoval = internalAction({
                   now,
                 }
               )
+              claimCommitted = true
               claimedMaxFee = BigInt(claimed.maxFeeStroops)
               if (freshReading.state === 'complete') {
                 claimedReadingLedger = freshReading.ledger
@@ -1300,38 +1532,43 @@ export const submitSignedBackupRemoval = internalAction({
       })
 
       if (result.ok || result.stage === 'failed') {
-        const postReading = await readRules(ask, args.account)
-        const rec = await ctx.runMutation(
-          internal.passkeyBackupStore.reconcileBackupRemoval,
-          {
-            opId: args.opId,
-            verifierContractId,
-            expectedWasmHash,
-            reading: postReading,
-            actualFeeStroops: result.feeStroops,
-            now: Date.now(),
+        try {
+          const postReading = await readRules(ask, args.account)
+          const rec = await ctx.runMutation(
+            internal.passkeyBackupStore.reconcileBackupRemoval,
+            {
+              opId: args.opId,
+              verifierContractId,
+              expectedWasmHash,
+              reading: postReading,
+              actualFeeStroops: result.feeStroops,
+              now: Date.now(),
+            }
+          )
+          if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
+            const tabRead = await readTabNextKeyIdAfterLedger(server, {
+              tabContractId,
+              passphrase,
+              account: args.account,
+              afterLedger: rec.afterLedger,
+            })
+            if (tabRead) {
+              await ctx.runMutation(
+                internal.passkeyBackupStore.reconcileBackupRemoval,
+                {
+                  opId: args.opId,
+                  verifierContractId,
+                  expectedWasmHash,
+                  reading: postReading,
+                  tabNextKeyId: tabRead,
+                  now: Date.now(),
+                }
+              )
+            }
           }
-        )
-        if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
-          const tabRead = await readTabNextKeyIdAfterLedger(server, {
-            tabContractId,
-            passphrase,
-            account: args.account,
-            afterLedger: rec.afterLedger,
-          })
-          if (tabRead) {
-            await ctx.runMutation(
-              internal.passkeyBackupStore.reconcileBackupRemoval,
-              {
-                opId: args.opId,
-                verifierContractId,
-                expectedWasmHash,
-                reading: postReading,
-                tabNextKeyId: tabRead,
-                now: Date.now(),
-              }
-            )
-          }
+        } catch {
+          // Confirmed/failed send already has its network answer; follow-up
+          // reconciles and books it if the immediate post-send read fails.
         }
       } else if (result.stage === 'cap') {
         await ctx.runMutation(
@@ -1351,10 +1588,44 @@ export const submitSignedBackupRemoval = internalAction({
             now,
           }
         )
+      } else if (result.stage === 'claim' || result.stage === 'simulate') {
+        const existing = await readExistingApprovalResult(ctx, {
+          opId: args.opId,
+          kind: args.kind,
+          userId: args.userId,
+          sessionId: args.sessionId,
+          account: args.account,
+          signedEntryB64: args.signedEntryB64,
+        })
+        if (existing) return existing
       } else if (result.stage === 'pending' && !result.queued) {
         keepTurnAfterReturn = true
       }
       return result
+    } catch (err) {
+      if (claimCommitted) {
+        return {
+          ok: false,
+          stage: 'pending',
+          code:
+            currentSendCount === 0
+              ? 'BACKUP_WAITING_TURN'
+              : 'BACKUP_TX_PENDING',
+          ...(currentSendCount === 0 ? { queued: true } : {}),
+          detail: err instanceof Error ? err.message : String(err),
+          feeStroops: '0',
+        }
+      }
+      const existing = await readExistingApprovalResult(ctx, {
+        opId: args.opId,
+        kind: args.kind,
+        userId: args.userId,
+        sessionId: args.sessionId,
+        account: args.account,
+        signedEntryB64: args.signedEntryB64,
+      }).catch(() => null)
+      if (existing) return existing
+      throw err
     } finally {
       if (activeTurn !== undefined && !keepTurnAfterReturn) {
         await ctx
