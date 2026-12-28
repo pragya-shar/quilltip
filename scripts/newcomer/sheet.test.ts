@@ -386,21 +386,32 @@ describe('true words on every view', () => {
     await act(async () => pageFlow(services).create())
     await settle()
     expect(text(el)).toContain('Your tip was not sent')
-    expect(notice(el)).toContain('on this connection')
-    expect(notice(el)).toContain(
-      new Date(resetAt).toLocaleTimeString(undefined, {
-        hour: 'numeric',
-        minute: '2-digit',
-      })
-    )
-    expect(notice(el)).toContain(
-      new Date(resetAt).toLocaleDateString('en-US', {
-        month: 'long',
-        day: 'numeric',
-      })
+    const time = new Date(resetAt).toLocaleTimeString(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+    const day = new Date(resetAt).toLocaleDateString('en-US', {
+      month: 'long',
+      day: 'numeric',
+    })
+    expect(notice(el)).toBe(
+      `This connection has used up its practice money for new readers today. Your passkey is saved. Tip over another connection, such as mobile data, or here after ${time} on ${day}.`
     )
     expect(buttons(el)).toEqual(['Keep reading'])
     expect(grant).toHaveBeenCalledTimes(1)
+  })
+
+  it('a limit with no reset known names no time', async () => {
+    answer.grantGift = async (): Promise<GiftResult> => ({
+      ok: false,
+      reason: 'connection-limit',
+    })
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect(notice(el)).toBe(
+      'This connection has used up its practice money for new readers today. Your passkey is saved. Tip over another connection, such as mobile data.'
+    )
   })
 
   it('every refusal says "not sent" and never "Sent"', async () => {

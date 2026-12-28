@@ -314,7 +314,7 @@ export default function FirstTipBody({
         ? `${words.signInAgainWhy[refusal.why]} ${words.signInToSend}`
         : words.signInAgainWhy[refusal.why]
       : refusal.reason === 'connection-limit' && refusal.resetAt
-        ? words.refused[refusal.reason] + words.connectionReset(refusal.resetAt)
+        ? words.connectionLimitUntil(refusal.resetAt)
         : words.refused[reasonNow(refusal.reason)]
 
   // Opened for a press's refusal: nothing is drawn until the flow has it

@@ -754,7 +754,9 @@ test.describe('when it stops', () => {
         minute: '2-digit',
       })
     )
-    await expect(sheet(page)).toContainText('on this connection')
+    await expect(sheet(page)).toContainText(
+      'Your passkey is saved. Tip over another connection, such as mobile data, or here after'
+    )
     await expect(sheet(page)).toContainText(/on December 2[12]\./)
     await expect(sheet(page)).toContainText(time)
     await expect(
