@@ -5486,6 +5486,15 @@ export const readPublicCallerContext = internalQuery({
       args.sessionId,
       args.now
     )
+    const latestConfirmation = await ctx.db
+      .query('sessionConfirmations')
+      .withIndex('by_session', (q) => q.eq('sessionId', args.sessionId))
+      .order('desc')
+      .first()
+    const latestConfirmationAt =
+      latestConfirmation && latestConfirmation.userId === args.userId
+        ? latestConfirmation.at
+        : null
 
     const unprovenRuleRow =
       activeRuleRows.find((r) => r.lifecycle === 'added_unproven') ?? null
@@ -5525,6 +5534,7 @@ export const readPublicCallerContext = internalQuery({
       wasmHash: effectiveWasmHash(parent, ''),
       addEnabled: backupAddEnabled(),
       freshSession,
+      latestConfirmationAt,
       approver: {
         credentialId: binding.credentialId,
         publicKey: approverSigner.publicKey,

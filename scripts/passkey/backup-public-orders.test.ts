@@ -31,8 +31,10 @@ import type { Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx } from '../../convex/_generated/server'
 import {
   openProveToken,
+  runBeginConfirmSession,
   runBeginProveBackup,
   runCompleteAddProofAndPrepare,
+  runCompleteConfirmSession,
   runCompleteProveBackup,
   runInspectAccount,
   runPrepareRemoval,
@@ -45,6 +47,7 @@ import {
   type BackupPublicChainDeps,
   type ChainReadResult,
 } from '../../convex/lib/passkey/backupPublicFlow'
+import { checkRegistration } from '../../convex/lib/passkey/webauthn'
 import { buildSignedAuthEntryForTest } from '../../convex/lib/passkey/backupSponsor'
 import {
   signerKeyHexFor,
@@ -253,6 +256,7 @@ function makeDeps(
     }),
     reconcileDrift: async () => ({ state: 'clean' }),
     scheduleRentRenewal: async () => {},
+    recordConfirmation: async () => {},
     logDetail: async (line) => {
       logs.push(line)
     },
@@ -400,9 +404,12 @@ describe('Step 1 public backup passkey API & orders', () => {
     )
     expect(prep.ok).toBe(true)
     if (!prep.ok) return
-    // Neutral on-chain rule name — never user-typed text.
+    // Neutral on-chain rule name — never user-typed text — plus preparedLedger/verifier/network.
     expect(prep.targetName).toBe('backup')
     expect(prep.approverRuleId).toBe(0)
+    expect(prep.preparedLedger).toBe(1_000)
+    expect(prep.verifierContractId).toBe(VERIFIER)
+    expect(prep.network).toBe(PASSPHRASE)
 
     // Cancel prepared op (as when the user dismisses the approve prompt) and
     // re-prepare the same verified candidate without re-creating or re-checking!
@@ -686,6 +693,9 @@ describe('Step 1 public backup passkey API & orders', () => {
     expect(prepared.kind).toBe('backup_expire')
     expect(prepared.targetRuleId).toBe(0)
     expect(prepared.targetValidUntil).toBe(2_036)
+    expect(prepared.preparedLedger).toBe(2_000)
+    expect(prepared.verifierContractId).toBe(VERIFIER)
+    expect(prepared.network).toBe(PASSPHRASE)
     expect(prepared.step.nextUsesEndDate).toBe(true)
 
     // Cancel prepared op via public mutation works cleanly.
@@ -1272,5 +1282,146 @@ describe('Step 1 public backup passkey API & orders', () => {
       ok: false,
       answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
     })
+  })
+
+  it('confirms a stale passkey session in place (single-use dedicated token) so startAddBackup proceeds without signing out', async () => {
+    const k1Created = await createCredential({
+      challenge: 'seed-k1-ch',
+      origin: ORIGIN,
+      rpId: RP_ID,
+      userHandle: 'uh-real-k1',
+    })
+    const k1Verified = await checkRegistration(k1Created.response, {
+      challenge: 'seed-k1-ch',
+      origin: ORIGIN,
+      rpId: RP_ID,
+    })
+    const k1KeyHex = signerKeyHexFor(
+      k1Verified.publicKeyRaw,
+      k1Verified.credentialId
+    )!
+
+    const t = convexTest(schema, modules)
+    const { userId, sessionId } = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert('users', {
+        username: 'stale_reader',
+        usernameLower: 'stale_reader',
+        name: 'Stale Reader',
+        stellarAddress: ACCOUNT,
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+        stellarAddressVerifiedAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      const parentId = await ctx.db.insert('passkeyCredentials', {
+        userId,
+        credentialId: k1Verified.credentialId,
+        publicKey: k1Verified.publicKey,
+        publicKeyRaw: k1Verified.publicKeyRaw,
+        userHandle: 'uh-real-k1',
+        rpId: RP_ID,
+        counter: k1Verified.counter,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        account: {
+          contractId: ACCOUNT,
+          salt: '22'.repeat(32),
+          deployer: 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7',
+          network: PASSPHRASE,
+          stage: 'deployed',
+          attempts: 1,
+          birthWasmHash: WASM_HASH,
+          updatedAt: NOW,
+        },
+        createdAt: NOW,
+        lastUsedAt: NOW,
+      })
+      const sessionId = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId,
+        userId,
+        parentId,
+        credentialId: k1Verified.credentialId,
+        generation: 0,
+        verifiedAt: NOW,
+        expiresAt: NOW + 3_600_000,
+      })
+      return { userId, sessionId }
+    })
+
+    const act = makeActionCtx(t)
+    const id = { userId, sessionId }
+    const state = {
+      now: NOW + 15 * 60_000,
+      reading: completeReading(3_000, 1, [healthyRule(0, k1KeyHex)]),
+      logs: [] as Array<{ source: string; code: string; detail: string }>,
+    }
+    vi.setSystemTime(state.now)
+    const deps = makeDeps(state, {
+      recordConfirmation: async (input) => {
+        await t.mutation(internal.confirm.recordConfirmation, input)
+      },
+    })
+
+    // At minute 15 (> 10 min): startAddBackup asks for fresh_required.
+    expect(await runStartAddBackup(act, id, ORIGIN, deps)).toEqual({
+      ok: false,
+      answer: { kind: 'sign_in_again', why: 'fresh_required' },
+    })
+
+    // beginConfirmSession issues a dedicated sessionConfirm token targeting K1.
+    const begun = await runBeginConfirmSession(act, id, ORIGIN, deps)
+    expect(begun.ok).toBe(true)
+    if (!begun.ok) return
+    expect(begun.credentialId).toBe(k1Verified.credentialId)
+
+    // Token MUST be refused by both signIn and backupProve verifiers (domain separation).
+    await expect(
+      openSignInChallenge(deps.env(), begun.token, state.now)
+    ).rejects.toThrow()
+    await expect(
+      openProveToken(deps.env(), begun.token, {
+        userId: String(userId),
+        sessionId: String(sessionId),
+        credentialId: k1Verified.credentialId,
+        now: state.now,
+      })
+    ).rejects.toThrow()
+
+    // Complete confirmation with K1's real WebAuthn assertion (advance 1 s so at > issuedAt).
+    const assertion = await getAssertion(k1Created.credential, {
+      challenge: begun.challenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+    })
+    state.now += 1_000
+    vi.setSystemTime(state.now)
+    const confirmed = await runCompleteConfirmSession(
+      act,
+      id,
+      { token: begun.token, responseJson: JSON.stringify(assertion) },
+      deps
+    )
+    expect(confirmed).toEqual({ ok: true, fresh: true })
+
+    // Replaying the exact same confirm token MUST be refused (single-use).
+    const replay = await runCompleteConfirmSession(
+      act,
+      id,
+      { token: begun.token, responseJson: JSON.stringify(assertion) },
+      deps
+    )
+    expect(replay).toEqual({
+      ok: false,
+      answer: { kind: 'retry_now', lostStillWorks: false },
+    })
+
+    // Same session is now fresh -> startAddBackup succeeds without signing out!
+    const started = await runStartAddBackup(act, id, ORIGIN, deps)
+    expect(started.ok).toBe(true)
   })
 })
