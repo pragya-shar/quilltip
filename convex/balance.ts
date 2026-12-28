@@ -93,10 +93,11 @@ const clockOf = (view: LedgerView | null) =>
  *
  * - `opening`: the reader's passkey account did not open, and whether it is
  *   still tried (`openingOf`), for `unopened`: their passkey's row, given only
- *   while they have no verified address. Never `ended` while their first tip
- *   is saved: Quilltip opens the account for it when the network costs less.
- *   It is still said, in every browser of theirs: no wallet's money can go to
- *   an account that is not open.
+ *   while they have no verified address. `waits` while their first tip is
+ *   saved: the account opens for that tip, when the network costs less, and
+ *   no other try counts. Every browser of theirs hears it, also one that has
+ *   not heard of the tip: no wallet's money can go to an account that is not
+ *   open.
  *
  * Only the signed-in reader's own grants are read; `grantsOn` tells the
  * reader only what their own grant would answer (`PRACTICE_PAUSED` or
@@ -124,7 +125,7 @@ async function practiceStatus(
     /** Set by `session` only. */
     first?: string
     /** Set by `session` only: the reader's passkey account did not open. */
-    opening?: 'soon' | 'trying' | 'ended'
+    opening?: 'soon' | 'trying' | 'ended' | 'waits'
   } & RefillOffer
 > {
   const now = Date.now()
@@ -146,11 +147,11 @@ async function practiceStatus(
       now,
     }))
   const waits =
-    opening === 'ended' &&
+    !!opening &&
     savedTipsEnabled() &&
     (await liveSavedTip(ctx, userId, now)) !== null
   const account = opening
-    ? { opening: waits ? ('soon' as const) : opening }
+    ? { opening: waits ? ('waits' as const) : opening }
     : {}
   let cfg: ReturnType<typeof practiceConfig>
   try {

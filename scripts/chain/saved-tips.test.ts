@@ -2562,7 +2562,7 @@ describe('a first tip that can start, and is only saved for now', () => {
     expect(await word(w, other)).toBeUndefined()
   })
 
-  it('an account that waits with its saved tip is said as not open yet, never as failed, in every browser of the reader', async () => {
+  it('an account that waits with its saved tip is said to wait, never to have failed, in every browser of the reader', async () => {
     const { w, r } = await highWorld()
     const opening = async (session = r.sessionId) =>
       (await as(w, r, session).query(api.balance.session))?.practice.opening
@@ -2570,17 +2570,49 @@ describe('a first tip that can start, and is only saved for now', () => {
     const s = await saved(w, r)
     const other = await otherSession(w, r)
     const everywhere = async () => [await opening(), await opening(other)]
-    expect(await everywhere()).toEqual(['soon', 'soon'])
+    expect(await everywhere()).toEqual(['waits', 'waits'])
     // Saving is turned off: no tip carries the account any more.
     vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
     expect(await everywhere()).toEqual(['ended', 'ended'])
     vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
-    expect(await everywhere()).toEqual(['soon', 'soon'])
+    expect(await everywhere()).toEqual(['waits', 'waits'])
+    // Tried by itself meanwhile, or its gift was sent: it still waits.
+    await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
+    expect(await everywhere()).toEqual(['waits', 'waits'])
+    await accountIs(w, r, { retrying: undefined, updatedAt: Date.now() })
     // Its tip ended unsent: the account is said as it stands again.
     await drop(w, r, s)
     expect(await everywhere()).toEqual(['ended', 'ended'])
     await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
     expect(await everywhere()).toEqual(['soon', 'soon'])
+  })
+
+  it('the word ends with the tip, in the same answer: its time is over, Quilltip ended it, or its browser signed out', async () => {
+    const { w, r } = await highWorld()
+    const s = await saved(w, r)
+    const other = await otherSession(w, r)
+    const opening = async () =>
+      (await as(w, r, other).query(api.balance.session))?.practice.opening
+    const put = (fields: Record<string, unknown>) =>
+      w.t.run(async (ctx) => {
+        const row = (await ctx.db.query('savedTips').collect()).find(
+          (x) => x.requestId === s.requestId
+        )!
+        await ctx.db.patch(row._id, fields as never)
+        return row
+      })
+    expect(await opening()).toBe('waits')
+    // No job has met it yet: its time alone ends it.
+    const { expiresAt } = await put({ expiresAt: Date.now() })
+    expect(await opening()).toBe('ended')
+    await put({ expiresAt })
+    expect(await opening()).toBe('waits')
+    await put({ status: 'ended', reason: 'price' })
+    expect(await opening()).toBe('ended')
+    await put({ status: 'saved', reason: undefined })
+    expect(await opening()).toBe('waits')
+    await w.t.run((ctx) => ctx.db.delete(r.sessionId))
+    expect(await opening()).toBe('ended')
   })
 
   it('no wallet’s money is offered to an account that is not open, whatever its first tip does', async () => {
@@ -2618,7 +2650,7 @@ describe('a first tip that can start, and is only saved for now', () => {
     await never(other)
     expect(await offered(other)).toEqual([
       'not-open',
-      { line: 'Your account is not open yet. Quilltip is trying again.' },
+      { line: 'Your account opens when Quilltip sends your saved tip.' },
     ])
     await drop(w, r, s)
     await never(other)

@@ -292,8 +292,10 @@ export type BalanceView = {
      *   hour, for about a day.
      * - `ended`: not tried again by itself. The reader can ask
      *   (`passkeyAccountStore.retryMyAccount`), which answers false for an
-     *   account that no try can open. */
-    opening?: 'soon' | 'trying' | 'ended'
+     *   account that no try can open.
+     * - `waits`: a saved first tip waits with it. It opens when that tip is
+     *   sent. */
+    opening?: 'soon' | 'trying' | 'ended' | 'waits'
   } | null
   limits: {
     perTip: Money
