@@ -395,8 +395,10 @@ mismatch logs `TAB_ACCEPTOR_MISMATCH` and refuses acceptance).
 **Tab settler.** An accepted tab tip schedules one settler run
 (`tabSettler:settleDue`) 15 seconds later. The same action is the fallback, for
 pairs older than 30 seconds: `idleLook:look` starts it every minute while
-anything waits, and the `settle due tab vouchers` cron every 10 minutes in any
-case. No setting is needed.
+anything waits. Every 10 minutes the `settle due tab vouchers` cron runs
+`tabSettler:settleFallback`. It closes parked pairs whose window ended, reads
+the settler's balance and records that the settler still runs, and it starts
+`settleDue` if something waits. No setting is needed.
 
 A run holds the `settler` lease and submits at most one `Tab.settle` of up to
 32 vouchers, in this order: closing tabs first, then the soonest key window

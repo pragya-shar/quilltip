@@ -1181,10 +1181,12 @@ Check, in order:
 1. `SETTLEMENT_ENABLED` is `true` on the deployment. While it is off, the
    page says "Settlement is off" and the age grows on purpose.
 2. The `settle due tab vouchers` cron has recent runs (dashboard cron jobs
-   list), and its logs show no `TAB_SETTLER_UNAVAILABLE`,
+   list), and the logs of its `tabSettler:settleFallback` and of
+   `tabSettler:settleDue` show no `TAB_SETTLER_UNAVAILABLE`,
    `TAB_SETTLER_RUN_FAILED` or `TAB_SETTLER_SIMULATION_FAILED`.
    `TAB_SETTLER_UNAVAILABLE` stops the run before the settlement cycle, so
-   it logs no `TAB_SETTLER_RUN_FAILED`.
+   it logs no `TAB_SETTLER_RUN_FAILED`. While nothing waits, `settleDue` has
+   no runs.
 3. The settler's XLM balance (`TAB_SETTLER_BALANCE_LOW`).
 
 Before a closing account's unlock, settle its pairs: turn settlement back

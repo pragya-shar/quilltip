@@ -14,7 +14,8 @@
  *   at most 21 runs and 672 vouchers.
  * - The fallback run settles what a lost run left, by the due rules
  *   (`settler.ts`). While anything waits (`settlementWaits`) one starts every
- *   `SETTLE_CRON_MINUTES`; while nothing does, every `SETTLE_IDLE_MINUTES`.
+ *   `SETTLE_CRON_MINUTES`. Every `SETTLE_IDLE_MINUTES` a small run looks after
+ *   the rest (`tabSettler.settleFallback`).
  * - `TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The
  *   value `off` holds settlement: no run follows an acceptance, and the
  *   cron settles only closing tabs and keys near the end of their window
@@ -42,7 +43,7 @@ export const SETTLE_HOLD = 'off'
 /** Minutes between fallback runs while anything waits for the settler. */
 export const SETTLE_CRON_MINUTES = 1
 /**
- * Minutes between fallback runs while nothing waits. Such a run closes parked
+ * Minutes between the runs of `tabSettler.settleFallback`, which closes parked
  * pairs whose window ended, reads the settler's balance and records that the
  * settler still runs.
  */

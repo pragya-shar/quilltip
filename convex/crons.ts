@@ -129,12 +129,13 @@ crons.interval(
 )
 
 // (looked) Payments v2: settle due tab vouchers (section 3.8) under the settler
-// lease. The fallback for the run an acceptance schedules. Does nothing unless
-// SETTLEMENT_ENABLED=true and TAB_CONTRACT_ID is set.
+// lease. The fallback for the run an acceptance schedules; it starts that run
+// only when something waits. Does nothing unless SETTLEMENT_ENABLED=true and
+// TAB_CONTRACT_ID is set.
 crons.interval(
   'settle due tab vouchers',
   { minutes: SETTLE_IDLE_MINUTES },
-  internal.tabSettler.settleDue,
+  internal.tabSettler.settleFallback,
   {}
 )
 

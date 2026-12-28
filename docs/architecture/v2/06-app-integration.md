@@ -206,7 +206,7 @@ New modules:
 | `convex/chain/indexer.ts`              | Internal `pollEvents` (every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                        |
 | `convex/tipsV2.ts`                     | `prepareDirectTip`, `prepareHighlightTip`, `prepareBatch`, `recordSubmitted`, `getTipStatus`                                                                                                                                                                 |
 | `convex/tabs.ts`                       | `getMyTab`, `prepareOpen`, `prepareDeposit`, `prepareRegisterKey`, `prepareRevokeKey`, `prepareWithdrawStart`, `prepareWithdraw`, `prepareTip`, `submitTip`, `getWriterPending`, `getLatestVouchersForWriter` (countersigned; no page asks for vouchers yet) |
-| `convex/tabSettler.ts` (`"use node"`)  | Internal `settleDue` (scheduled 15 s after an acceptance, and started by `idleLook`, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                       |
+| `convex/tabSettler.ts` (`"use node"`)  | Internal `settleDue` (scheduled 15 s after an acceptance, and started by `idleLook`, under a lease, only when `SETTLEMENT_ENABLED=true`), `settleFallback` (every 10 min), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)      |
 | `convex/nftAutoMint.ts` (`"use node"`) | Internal `run` (started by `idleLook`, under the `minter` lease, only when `NFT_AUTO_MINT_ENABLED=true`): the [automatic collectible](#automatic-collectible)                                                                                                |
 | `convex/nftAutoMintStore.ts`           | Its feeds, its sum, the steps of a mint, and `deskStatus` (query, for the article's author only)                                                                                                                                                             |
 | `convex/nftsV2.ts`                     | `getMintEligibility` (live from Core), `prepareMint`, `prepareTransfer`, and the metadata query for `/api/nft/[id]`                                                                                                                                          |
@@ -353,9 +353,10 @@ total that it reads itself.
 - **`convex/crons.ts`.** Adds `refreshChainConfig` (1 h) and `idleLook:look`
   (1 min). The look starts `pollEvents` each minute. It asks in one transaction
   which of eight other jobs have work, `settleDue` and `recheckPending` among
-  them, and starts those. `settleDue` also runs every 10 minutes on its own, the
-  others every 30. `pollIfMissed` (10 min) starts `pollEvents` when no run has
-  ended for 5 minutes.
+  them, and starts those. `tabSettler.settleFallback` runs every 10 minutes and
+  starts `settleDue` if something waits; the other jobs also run every 30
+  minutes on their own. `pollIfMissed` (10 min) starts `pollEvents` when no run
+  has ended for 5 minutes.
 
 **Removed after cutover** ([section 8.6](08-testing-and-deployment.md#86-removal-after-cutover)):
 
