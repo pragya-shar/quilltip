@@ -27,6 +27,10 @@ export type Refusal =
   | 'other-account'
   | 'reader-changed'
 
+/** This connection's part of the day's first gifts is used up. */
+const CONNECTION_LIMIT =
+  'This connection has used up its practice money for new readers today. Your passkey is saved. Tip over another connection, such as mobile data'
+
 export const words = {
   to: (writer: string) => `to ${writer}`,
 
@@ -256,8 +260,7 @@ export const words = {
     'account-in-use':
       'Practice money is not available for this account, so the tip was not sent.',
     'run-out': "Today's practice money has run out, so the tip was not sent.",
-    'connection-limit':
-      'This gift would exceed the limit for new readers on this connection.',
+    'connection-limit': `${CONNECTION_LIMIT}.`,
     'had-today':
       "This account already had today's practice money, so the tip was not sent.",
     network: 'Stellar testnet did not answer, so the tip was not sent.',
@@ -279,9 +282,11 @@ export const words = {
     // A saved tip's own, in its words (shell/savedTipWords.ts).
     ...savedWords.refused,
   } satisfies Record<Refusal, string>,
-  connectionReset: (at: number) => {
+  /** The same, with when this connection has room again, in the reader's own
+   * time. */
+  connectionLimitUntil: (at: number) => {
     const reset = new Date(at)
-    if (!Number.isFinite(reset.getTime())) return ''
+    if (!Number.isFinite(reset.getTime())) return `${CONNECTION_LIMIT}.`
     const time = reset.toLocaleTimeString(undefined, {
       hour: 'numeric',
       minute: '2-digit',
@@ -290,7 +295,7 @@ export const words = {
       month: 'long',
       day: 'numeric',
     })
-    return ` The limit resets at ${time} on ${day}.`
+    return `${CONNECTION_LIMIT}, or here after ${time} on ${day}.`
   },
   comesTomorrow: 'Practice money comes again tomorrow.',
   worksTomorrow: 'It works on this phone tomorrow.',

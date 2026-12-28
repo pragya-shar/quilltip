@@ -810,6 +810,9 @@ export function liveServices(): NewcomerServices {
       let latest: string | undefined
       let base: string | undefined
       let waiting: (() => void) | null = null
+      /** The gift is in the reader's open balance: recorded, and indexed. */
+      let holdsGift = false
+      let onGift: (() => void) | null = null
       let stop = () => {}
       let closed = false
       const loaded = deps().then(({ convex }) => {
@@ -820,6 +823,11 @@ export function liveServices(): NewcomerServices {
         const read = () => {
           try {
             const value = watch.localQueryResult()
+            const practice = value?.practice
+            holdsGift =
+              value?.status === 'open' &&
+              practice?.started === true &&
+              !practice.grantWaiting
             return value === undefined ? undefined : JSON.stringify(value)
           } catch {
             return undefined
@@ -832,6 +840,7 @@ export function liveServices(): NewcomerServices {
           if (now === undefined) return
           latest = now
           base ??= now
+          if (holdsGift) onGift?.()
           if (now !== base) {
             const go = waiting
             waiting = null
@@ -859,9 +868,22 @@ export function liveServices(): NewcomerServices {
               })
           )
         },
+        funded: (signal) =>
+          loaded.then(
+            () =>
+              new Promise<void>((resolve) => {
+                if (signal.aborted || closed) return
+                if (holdsGift) return resolve()
+                onGift = resolve
+                signal.addEventListener('abort', () => {
+                  if (onGift === resolve) onGift = null
+                })
+              })
+          ),
         close() {
           closed = true
           waiting = null
+          onGift = null
           stop()
         },
       }
@@ -1130,6 +1152,7 @@ export function liveServices(): NewcomerServices {
       devicePublicKey,
       extractable,
       sent: leaving,
+      waiting,
       signal,
       reader: runReader,
       tip,
@@ -1252,6 +1275,7 @@ export function liveServices(): NewcomerServices {
         } catch (error) {
           const code = codeOf(error)
           if (code && WAITING.has(code)) {
+            waiting?.()
             // The grant may still land: the setup is kept for the next
             // ask. The server sends the grant by itself and pushes what
             // came of it, so this ask watches for that: while the account

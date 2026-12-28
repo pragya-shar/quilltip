@@ -72,6 +72,7 @@ export type DeviceKey = { publicKey: string; extractable: boolean }
 export type GrantWatch = {
   mark(): void
   changed(signal: AbortSignal): Promise<void>
+  funded(signal: AbortSignal): Promise<void>
   close(): void
 }
 
@@ -306,7 +307,9 @@ export interface NewcomerServices extends PracticeKeyServices {
    * a grant sent or indexed) while a first grant is pending: one watch for
    * the whole wait. `mark` takes the value seen as an ask leaves;
    * `changed` resolves once the value differs from that mark (at once if it
-   * already does) and never while nothing changes; `close` lets it go. */
+   * already does) and never while nothing changes; `funded` resolves once
+   * the reader's gift is in their open balance (at once if it is) and never
+   * without it; `close` lets it go. */
   grantWatch?(): GrantWatch
   /** Asks for the challenge of a sign-in bound to this passkey, so its
    * later tap opens the prompt at once. No prompt. The answer, where there
@@ -345,6 +348,9 @@ export interface NewcomerServices extends PracticeKeyServices {
     /** Called as the grant's request leaves for the server (not when an
      * ask returns without sending: a setup that waits, another tab's). */
     sent?: () => void
+    /** Called when the server answered that this grant must wait: from then
+     * on the ask only watches for it, and the server prepares nothing. */
+    waiting?: () => void
     /** The first tip's request: the server prepares it once the grant is
      * sent and indexed, and nothing for it before. */
     tip?: Omit<FirstTipRequest, 'prepared'>

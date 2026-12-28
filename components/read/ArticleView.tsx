@@ -12,7 +12,9 @@ import { Byline } from './Byline'
 import { ColdFine } from './ColdFine'
 import { CreditByline } from './CreditByline'
 import { FirstPrint } from './FirstPrint'
+import { NextLibraryText } from './NextLibraryText'
 import { tipFirstPaint } from './tipFirstPaint'
+import { pathOf, type LibraryText } from '@/lib/library/texts'
 import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
 import {
@@ -39,6 +41,8 @@ type ArticleViewProps = {
   /** The body as server HTML (`renderReadingHtml`). */
   bodyHtml: string
   readNext: ReadNextItem[]
+  /** Under a text of the Library: the next one, which stands first. */
+  libraryNext: LibraryText | null
   /** The money layer's public tip terms, for the tip bar's first paint;
    * undefined when not read in time. */
   tipTerms?: PublicTerms
@@ -63,10 +67,16 @@ export function ArticleView({
   article,
   bodyHtml,
   readNext,
+  libraryNext,
   tipTerms,
   shared,
   placeShared,
 }: ArticleViewProps) {
+  // The next text of the Library is named once: until its account is marked,
+  // the list can hold it as an article too.
+  const articlesNext = libraryNext
+    ? readNext.filter(({ href }) => href !== pathOf(libraryNext))
+    : readNext
   return (
     <PushedScreen>
       <div className="qt-page qt-read" data-width="read">
@@ -145,13 +155,14 @@ export function ArticleView({
           <ArticleEnd article={article} />
         </article>
         {shared ? null : <div id={READ_PASSAGE_TIPS_ID} />}
-        {readNext.length > 0 ? (
+        {libraryNext || articlesNext.length > 0 ? (
           <section className="qt-read__next" aria-labelledby="read-next">
             <Heading level={2} variant="section" id="read-next">
               Read next
             </Heading>
             <ul className="qt-read__next-list">
-              {readNext.map((item) => (
+              {libraryNext ? <NextLibraryText text={libraryNext} /> : null}
+              {articlesNext.map((item) => (
                 <li key={item.id} className="qt-read__next-item">
                   <p className="qt-read__next-title">{item.title}</p>
                   {item.opening ? (

@@ -88,6 +88,7 @@ import { deployPayload, newAccountSalt } from './lib/passkey/account'
 import type { PreparedBalanceCall } from '../lib/balance/signer'
 import {
   DEPLOY_RESOURCE_FEE_CAP,
+  NotQueued,
   READINESS_TTL_MS,
   SponsorRefusal,
   checkSpec,
@@ -993,7 +994,9 @@ export async function sponsorAccountDeploy(
   } catch (error) {
     if (requestId)
       await closeAfterError(ctx, requestId, error, state.signed, state.fee)
-    throw await report(ctx, error, state.signed)
+    const answer = await report(ctx, error, state.signed)
+    // Kept as it is: the attempt sends again (`lib/passkey/deploy.ts`).
+    throw error instanceof NotQueued ? error : answer
   }
 }
 

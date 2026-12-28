@@ -45,12 +45,13 @@ export type PassageRef = {
  * A first tip's request, as its gift ask sent it (`practice.grantFirst`
  * with `tip`): the request id, the tip's fields, and the prepare the
  * server made with the granted key, when it made one. A send uses the id
- * and the prepare only for exactly these fields, and only while the
- * server's prepare for the id can still be submitted (`madeAt`); any other
- * tip gets a new id and prepares as usual.
+ * and the prepare only for exactly these fields, and a prepare that may be
+ * too old to submit (`madeAt`) is made again before anything is signed; any
+ * other tip gets a new id and prepares as usual.
  */
-/** Two clock readings at one moment (`FirstTipRequest.madeAt`). */
-export type RequestClocks = { steady: number; wall: number }
+/** Two clock readings at one moment (`FirstTipRequest.madeAt`). `steady` is
+ * null for a request another page of this browser made. */
+export type RequestClocks = { steady: number | null; wall: number }
 
 export type FirstTipRequest = {
   requestId: string
@@ -233,6 +234,14 @@ export type BalanceView = {
    */
   practiceLeft?: Money | null
   /**
+   * For the first receipt: the one tip the server lists for this balance,
+   * and what a gift from Quilltip holds. Set only while every figure is the
+   * server's own (practice money counted in cents, nothing sending here).
+   * One listed id is not proof that no earlier tip exists: say the gift only
+   * where the money left and that tip add up to it.
+   */
+  onlyTip?: { requestId: string; gift: Money }
+  /**
    * Practice money for this reader (convex/balance.ts `practice`): whether
    * it started (the first grant was sent, or a granted key is indexed; never
    * undone), whether this browser holds a live practice key, whether grants
@@ -262,6 +271,10 @@ export type BalanceView = {
        * past that time. */
       signedInUntil: number | null
     }
+    /** The account is open and never had its first gift, and one would be
+     * given now: the first tip may start again, signed in with this passkey
+     * only (`practiceOffer.firstTipAgain`). */
+    first?: string
   } | null
   limits: {
     perTip: Money

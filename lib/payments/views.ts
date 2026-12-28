@@ -169,9 +169,20 @@ function practiceOf(
     practiceKeyMissing?: boolean
   }
 ): NonNullable<BalanceView['practice']> {
-  const { started, grantsOn, grantWaiting, refillKeyId, refillFor, refillNew } =
-    session.practice
+  const {
+    started,
+    grantsOn,
+    grantWaiting,
+    refillKeyId,
+    refillFor,
+    refillNew,
+    first,
+  } = session.practice
   const open = session.status === 'open'
+  // Sent to an account that is not open yet: the money is at its address, and
+  // can be used once the account opens. Until then it is on its way.
+  const opening =
+    started && session.status === 'none' && session.accountAddress === null
   const keyHere = open && phone.practiceKeyHere === true
   const keyId = keyHere ? phone.practiceKeyId : undefined
   const offer =
@@ -182,7 +193,14 @@ function practiceOf(
             (open && !keyHere && phone.practiceKeyMissing === true))
         ? { refillNew }
         : null
-  return { started, keyHere, grantsOn, grantWaiting, ...offer }
+  return {
+    started,
+    keyHere,
+    grantsOn,
+    grantWaiting: grantWaiting || opening,
+    ...offer,
+    ...(first ? { first } : {}),
+  }
 }
 
 /**
@@ -403,6 +421,17 @@ export function balanceViewOf(input: {
       : exactPractice
         ? Math.max(0, practiceCents - sendingCents)
         : practiceCents
+  // This device's own accepted tips can be listed twice.
+  const [tipId, another] = new Set(session.recentRequestIds)
+  const giftCents = session.practice?.giftCents
+  const onlyTip =
+    exactPractice &&
+    giftCents &&
+    tipId &&
+    !another &&
+    unansweredEntries(input.outbox, session).length === 0
+      ? { requestId: tipId, gift: money(giftCents) }
+      : null
   const availableCents = exactPractice
     ? practiceLeftCents!
     : tokenCents + (holds === 'both' ? (practiceLeftCents ?? 0) : 0)
@@ -479,6 +508,7 @@ export function balanceViewOf(input: {
           },
     holds,
     practiceLeft: practiceLeftCents === null ? null : money(practiceLeftCents),
+    ...(onlyTip && { onlyTip }),
     asOf: input.asOf ?? null,
     price: priceView,
     pending: money(session.pendingCents + sendingCents),

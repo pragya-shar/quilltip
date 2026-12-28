@@ -16,12 +16,15 @@
  *    Any other prepare (another id, another key, a second prepare of the
  *    same id) asks the server (`tabs.prepareTip`), which answers the same
  *    request id with the same prepare.
- * 3. **Only while its prepare lasts.** The server's prepare for the id can
- *    be submitted for 5 minutes from when it was made, which is after the
- *    request was made (`madeAt`). A send more than `FIRST_TIP_FOR_MS`
+ * 3. **Never signed when it may be too old.** The server's prepare for the
+ *    id can be submitted for 5 minutes from when it was made, which is after
+ *    the request was made (`madeAt`). A send more than `FIRST_TIP_FOR_MS`
  *    after that, by the larger of the steady and the wall clock's ages,
- *    gets a new id and prepares as usual. Once a signed voucher
- *    leaves the device, a server refusal ends that authorization.
+ *    still goes under the id, so the server never holds two: it takes no
+ *    prepare from the ask, and one the server made before is made again
+ *    before anything is signed (`freshForMs`, lib/tab-ui/tip-flow.ts).
+ *    Once a signed voucher leaves the device, a server refusal ends that
+ *    authorization.
  * 4. **Nothing else changes.** The signer checks the prepare as it checks
  *    any other, and `tabs.submitTip` is still the only acceptance.
  */
@@ -57,9 +60,24 @@ export const clocksNow = (): RequestClocks => ({
 })
 
 /**
+ * How long from `now` a prepare the server made for this request can still
+ * be signed; 0 when it may be too old. The larger of both clocks' ages
+ * counts. A steady clock that ran on from another page says nothing: the
+ * wall clock alone then decides, and one set back past the request is 0.
+ */
+export function freshForMs(first: FirstTipRequest, now: RequestClocks): number {
+  const wall = now.wall - first.madeAt.wall
+  const steady =
+    first.madeAt.steady === null || now.steady === null
+      ? null
+      : now.steady - first.madeAt.steady
+  if (steady === null ? wall < 0 : steady < 0) return 0
+  return Math.max(0, FIRST_TIP_FOR_MS - Math.max(steady ?? 0, wall))
+}
+
+/**
  * The gift ask's request, when a send of `cents` for `target` at `now` is
- * its own tip and its prepare is still good by both clocks; null
- * otherwise. A steady clock before the request's (another page's) is null.
+ * its own tip, without a prepare that may be too old; null otherwise.
  */
 export function firstTipFor(
   first: FirstTipRequest,
@@ -67,13 +85,10 @@ export function firstTipFor(
   cents: Cents,
   now: RequestClocks
 ): FirstTipRequest | null {
-  const steady = now.steady - first.madeAt.steady
-  const age = Math.max(steady, now.wall - first.madeAt.wall)
-  return steady >= 0 &&
-    age < FIRST_TIP_FOR_MS &&
-    sameFirstTip(first, target, cents)
-    ? first
-    : null
+  if (!sameFirstTip(first, target, cents)) return null
+  if (!first.prepared || freshForMs(first, now) > 0) return first
+  const { prepared: _old, ...request } = first
+  return request
 }
 
 /** Whether a send of `cents` for `target` is the gift ask's own tip. */

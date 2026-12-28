@@ -14,13 +14,16 @@
  *   carries its simulated fee as the most it can cost, so a price that rises
  *   in between fails it instead of costing more.
  * - `--only` names the entries that may be extended.
+ * - `--account-wasm` and `--verifier` add what every passkey account needs: the
+ *   account's code, and the verifier's instance and code. Give them once; the
+ *   entries file keeps them, and a new pair replaces the old one.
  * - Tracks instances, the Wasm code they run and persistent entries (see ops-v2/ledger.ts)
  *   in `<keys-dir>/<set>/ledger-entries.json`; writes the report to
  *   `<keys-dir>/<set>/ttl-report.json` and each transaction to `ops-log.json`.
  * - Idempotent: an entry above the threshold is not extended again.
  * - Exit code 3 when an entry is archived (run restore-v2-testnet.ts).
  */
-import { BASE_FEE } from '@stellar/stellar-sdk'
+import { BASE_FEE, StrKey } from '@stellar/stellar-sdk'
 
 import {
   appendOpsLog,
@@ -29,7 +32,11 @@ import {
   parseOpsArgs,
   type ParsedArgs,
 } from './ops-v2/common'
-import { archivalSettings, ledgersToDays } from './ops-v2/ledger'
+import {
+  archivalSettings,
+  ledgersToDays,
+  type PasskeyCode,
+} from './ops-v2/ledger'
 import {
   currentRows,
   extendFee,
@@ -49,7 +56,12 @@ export const USAGE = `Usage: bun scripts/contracts/extend-v2-testnet.ts --set in
   --submit              Send the extension transactions (default: dry run)
   --max-xlm <n>         Send nothing if the run costs more; needed with --submit
   --only <names>        Extend only these, by name: core-code, core-instance,
-                        tab-code, tab-instance, nft-code, nft-instance
+                        tab-code, tab-instance, nft-code, nft-instance,
+                        account-code, verifier-code, verifier-instance
+  --account-wasm <hash> Also track the code of the passkey accounts, which is
+                        the app's SPONSOR_ACCOUNT_WASM_HASH; needs --verifier
+  --verifier <address>  ... and their verifier, SPONSOR_ACCOUNT_VERIFIER. Both
+                        are kept for later runs
   --threshold-days <n>  Extend entries with fewer days left (default: 30)
   --extend-days <n>     Extend entries to this many days (default: 120,
                         capped below the network maximum)
@@ -67,12 +79,18 @@ export function parseArgs(argv: string[]): ParsedArgs {
       'entries-file',
       'only',
       'max-xlm',
+      'account-wasm',
+      'verifier',
     ],
     flags: ['all', 'no-scan'],
   })
 }
 
-const NAMES = CONTRACTS.flatMap((c) => [`${c}-code`, `${c}-instance`])
+const PASSKEY_NAMES = ['account-code', 'verifier-code', 'verifier-instance']
+const NAMES = [
+  ...CONTRACTS.flatMap((c) => [`${c}-code`, `${c}-instance`]),
+  ...PASSKEY_NAMES,
+]
 
 /** The entries `--only` names, or null when every due entry may be extended. */
 function onlyOption(args: ParsedArgs): string[] | null {
@@ -86,6 +104,20 @@ function onlyOption(args: ParsedArgs): string[] | null {
   return names ?? null
 }
 
+/** What `--account-wasm` and `--verifier` name, or undefined without them. */
+function passkeyOption(args: ParsedArgs): PasskeyCode | undefined {
+  const accountWasm = args.values.get('account-wasm')?.toLowerCase()
+  const verifier = args.values.get('verifier')
+  if (accountWasm === undefined && verifier === undefined) return undefined
+  if (accountWasm === undefined || verifier === undefined)
+    throw new Error('--account-wasm and --verifier go together.')
+  if (!/^[0-9a-f]{64}$/.test(accountWasm))
+    throw new Error('--account-wasm must be a hash of 64 hex characters.')
+  if (!StrKey.isValidContract(verifier))
+    throw new Error('--verifier must be a contract address (C...).')
+  return { accountWasm, verifier }
+}
+
 const xlm = (stroops: bigint) => (Number(stroops) / 1e7).toFixed(7)
 
 export async function main(
@@ -96,6 +128,7 @@ export async function main(
   const thresholdDays = numberOption(args, 'threshold-days', 30)
   const extendDays = numberOption(args, 'extend-days', 120)
   const only = onlyOption(args)
+  const passkey = passkeyOption(args)
   const maxXlm = args.values.has('max-xlm')
     ? numberOption(args, 'max-xlm', 0)
     : null
@@ -112,7 +145,13 @@ export async function main(
   const { registry, notes } = await refreshRegistry(o, {
     scan: !args.flags.has('no-scan'),
     entriesFile: args.values.get('entries-file'),
+    passkey,
   })
+  const passkeyName = only?.find((n) => PASSKEY_NAMES.includes(n))
+  if (passkeyName && !registry.passkey)
+    throw new Error(
+      `--only ${passkeyName} needs --account-wasm and --verifier. Nothing was sent.`
+    )
   const { latestLedger, rows } = await currentRows(o, registry, threshold)
   printReport(o, latestLedger, rows, threshold, notes)
 

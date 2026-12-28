@@ -47,8 +47,10 @@ read or to write.
 - **Shelf** holds reading places and kept lines. **Write** holds drafts and the
   editor. **You** holds the profile and sign-out.
 - Signed out, a reader can read everything, choose lines and set an amount.
-  Signing in is asked for only when the reader keeps a line, tips, or publishes,
-  and the reader returns to the same line afterwards.
+  Signing in is asked for only when the reader keeps a line, follows a writer,
+  tips, or publishes, and the reader returns to the same place afterwards. A
+  newcomer with a passkey needs no sign-in before the first tip: the passkey
+  makes the account.
 - Reading works with scripts off. Signing in and tipping need scripts.
 
 ## Capabilities and Constraints
@@ -92,8 +94,12 @@ read or to write.
   make an account and tip from $5 of practice money on Stellar testnet.
   The tip button must name the amount and make the payment intent clear.
   A practice refill alone must never send a tip. Adding the reader's own
-  funds and recovering access are separate capabilities.
-- **Following.** A reader can follow a writer from the writer's page.
+  funds and recovering access are separate capabilities. The same passkey signs
+  the person in again. An account has one passkey, and it alone moves the
+  balance. If it is lost, the balance cannot be recovered.
+- **Following.** A signed-in reader can follow a writer from the writer's page
+  and from the receipt after a tip. Today can then lead to that writer's newest
+  article.
 - **Terminology.** Published content is **articles**; article links say
   **Read more**. A chosen sentence is a **line**. Use **tip**, not
   "micro-tip". The reader sees **Balance**, never "Pocket" or "Tab". These

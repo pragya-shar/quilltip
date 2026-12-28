@@ -9,6 +9,7 @@ import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
 import { words } from '@/components/newcomer/words'
 import { sheetStack } from '@/shell/sheetStack'
+import { BalanceSourceContext, type BalanceReading } from '@/shell/balance'
 import {
   NewcomerError,
   installNewcomerServices,
@@ -91,10 +92,10 @@ const services: NewcomerServices = {
 }
 const defaults = { ...answer }
 
-let FirstTip: (typeof import('@/components/newcomer/sheets/FirstTip'))['default']
+let FirstTip: (typeof import('@/components/newcomer/sheets/FirstTipBody'))['default']
 beforeAll(async () => {
   installNewcomerServices(services)
-  FirstTip = (await import('@/components/newcomer/sheets/FirstTip')).default
+  FirstTip = (await import('@/components/newcomer/sheets/FirstTipBody')).default
 })
 
 let root: Root | null = null
@@ -115,7 +116,11 @@ const settle = () =>
     for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
   })
 
-async function show(cents: number, extra: Record<string, unknown> = {}) {
+async function show(
+  cents: number,
+  extra: Record<string, unknown> = {},
+  balance?: () => BalanceReading
+) {
   resetPageFlow()
   // A reader signed in on this page, as after the passkey's own sign-in
   // (a test that signs someone in itself keeps its own).
@@ -126,20 +131,30 @@ async function show(cents: number, extra: Record<string, unknown> = {}) {
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)
-  await act(async () =>
-    root!.render(
-      h(
-        Suspense,
-        { fallback: null },
-        h(FirstTip, {
-          props: { intent: intentOf(cents), ...extra },
-          close: vi.fn(),
-        })
+  const sheet = h(
+    Suspense,
+    { fallback: null },
+    h(FirstTip, {
+      props: { intent: intentOf(cents), ...extra },
+      close: vi.fn(),
+    })
+  )
+  const redraw = () =>
+    act(async () =>
+      root!.render(
+        balance
+          ? h(
+              BalanceSourceContext.Provider,
+              // A new source each time: every reader reads again.
+              { value: () => balance() },
+              sheet
+            )
+          : sheet
       )
     )
-  )
+  await redraw()
   await settle()
-  return el
+  return Object.assign(el, { redraw })
 }
 const text = (el: Element) => el.textContent ?? ''
 const buttons = (el: Element) =>
@@ -371,21 +386,36 @@ describe('true words on every view', () => {
     await act(async () => pageFlow(services).create())
     await settle()
     expect(text(el)).toContain('Your tip was not sent')
-    expect(notice(el)).toContain('on this connection')
-    expect(notice(el)).toContain(
-      new Date(resetAt).toLocaleTimeString(undefined, {
-        hour: 'numeric',
-        minute: '2-digit',
-      })
-    )
-    expect(notice(el)).toContain(
-      new Date(resetAt).toLocaleDateString('en-US', {
-        month: 'long',
-        day: 'numeric',
-      })
+    const time = new Date(resetAt).toLocaleTimeString(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+    const day = new Date(resetAt).toLocaleDateString('en-US', {
+      month: 'long',
+      day: 'numeric',
+    })
+    expect(notice(el)).toBe(
+      `This connection has used up its practice money for new readers today. Your passkey is saved. Tip over another connection, such as mobile data, or here after ${time} on ${day}.`
     )
     expect(buttons(el)).toEqual(['Keep reading'])
     expect(grant).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['no reset known', {}],
+    ['a reset that is no time', { resetAt: 9e15 }],
+  ])('a limit with %s names no time', async (_name, reset) => {
+    answer.grantGift = async (): Promise<GiftResult> => ({
+      ok: false,
+      reason: 'connection-limit',
+      ...reset,
+    })
+    const el = await show(100)
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect(notice(el)).toBe(
+      'This connection has used up its practice money for new readers today. Your passkey is saved. Tip over another connection, such as mobile data.'
+    )
   })
 
   it('every refusal says "not sent" and never "Sent"', async () => {
@@ -490,6 +520,32 @@ describe('true words on every view', () => {
     }
   )
 
+  it('the account opens after its sheet said "not open yet": the sheet stops saying so once the money is there, and the way on stays', async () => {
+    let reading: BalanceReading = {
+      auth: 'signed-in',
+      available: money(0),
+      status: 'ready',
+    }
+    const el = await show(100, {}, () => reading)
+    await act(async () =>
+      pageFlow(services).refusedHere(intentOf(100), 'not-open')
+    )
+    await settle()
+    const said = () => ({
+      title: el.querySelector('.qt-newcomer__title')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+    })
+    expect(said().title).toBe('Your account is not open yet')
+    reading = { ...reading, available: money(500) }
+    await el.redraw()
+    expect(said()).toEqual({
+      title: 'Your tip was not sent',
+      notice: 'There was no answer in time, so the tip was not sent.',
+      buttons: ['Try again: tip $1', 'Not now'],
+    })
+  })
+
   it.each([false, true])(
     'asks for the gift again only if the account retry was scheduled (%s)',
     async (scheduled) => {
@@ -512,6 +568,44 @@ describe('true words on every view', () => {
       expect(ask).toHaveBeenCalledTimes(scheduled ? 2 : 1)
       expect(notice(el)).toBe(words.refused['account-failed'])
       expect(buttons(el)).toEqual(['Keep reading'])
+    }
+  )
+
+  it.each([
+    'the passkey is made',
+    'Try again for the money',
+    'Try again for the account',
+  ])(
+    'the tip goes on (%s) and the sheet closes: it keeps its last words, and offers no passkey again',
+    async (how) => {
+      const made = how === 'the passkey is made'
+      answer.grantGift = async () => ({
+        ok: false,
+        reason: how.endsWith('money') ? 'retry-later' : 'account-failed',
+      })
+      answer.retryAccount = async () => true
+      let make!: () => void
+      createPasskey.mockImplementationOnce(
+        () => new Promise((done) => (make = () => done({ passkey: 'pk' })))
+      )
+      const el = await show(100)
+      const flow = pageFlow(services)
+      await act(async () => flow.create())
+      await settle()
+      if (!made) {
+        await act(async () => make())
+        await settle()
+        expect(buttons(el)[0]).toMatch(/^Try again/)
+      }
+      const before = text(el)
+      expect(before).not.toContain('Create a passkey')
+      // The bar waits for the money for as long as the sheet is in sight.
+      answer.grantGift = () => new Promise(() => {})
+      await act(async () => (made ? make() : flow.retry()))
+      await settle()
+      expect(flow.get()).toEqual({ name: 'away' })
+      expect(sheetStack.isOpen(FIRST_TIP_SHEET)).toBe(false)
+      expect(text(el)).toBe(before)
     }
   )
 

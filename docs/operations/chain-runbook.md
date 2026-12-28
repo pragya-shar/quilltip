@@ -88,12 +88,18 @@ extension by hand,** with a cost limit, after reading the report and its cost:
 ```bash
 # Twice a week: report, plan and cost now
 bun run contracts:extend-v2 --set v3 --keys-dir <dir>
-# Before Core's or Tab's code and instance have fewer than 30 days left:
-# first the cost now, then the same with a limit
+# Once: also track the code of the passkey accounts and their verifier
+bun run contracts:extend-v2 --set v3 --keys-dir <dir> \
+  --account-wasm <hash> --verifier <address>
+# Before one of these has fewer than 30 days left: Core's or Tab's code or
+# instance, the passkey accounts' code, or their verifier. First the cost now,
+# then the same with a limit
+only=core-code,core-instance,tab-code,tab-instance
+only=$only,account-code,verifier-code,verifier-instance
 bun run contracts:extend-v2 --set v3 --keys-dir <dir> --threshold-days 60 \
-  --only core-code,core-instance,tab-code,tab-instance
+  --only $only
 bun run contracts:extend-v2 --set v3 --keys-dir <dir> --threshold-days 60 \
-  --only core-code,core-instance,tab-code,tab-instance --max-xlm <n> --submit
+  --only $only --max-xlm <n> --submit
 # Within 3 days of a deployment, redeploy or role change: every due entry
 bun run contracts:extend-v2 --set v3 --keys-dir <dir> --max-xlm <n> --submit
 ```
@@ -112,8 +118,21 @@ bun run contracts:extend-v2 --set v3 --keys-dir <dir> --max-xlm <n> --submit
   simulated fee as the most it can cost. If the price rises in between, that
   transaction fails: run the command again.
 - `--only` names the entries that may be extended: `core-code`,
-  `core-instance`, `tab-code`, `tab-instance`, `nft-code`, `nft-instance`.
-  Without it, every due entry is extended.
+  `core-instance`, `tab-code`, `tab-instance`, `nft-code`, `nft-instance`,
+  `account-code`, `verifier-code`, `verifier-instance`. Without it, every due
+  entry is extended.
+- **Passkey accounts need code of their own.** All of them run the same account
+  code and name the same verifier contract. When one of the three entries is
+  archived, the next approval of any passkey account has to pay for restoring
+  it, and that can be over every fee limit of the app. They belong to no
+  contract set, so the report lists them only after a run with `--account-wasm`
+  and `--verifier`. Both values are in the
+  [deployment record](../contracts/v3-testnet-deployment.md#passkey-accounts),
+  with the way to check them on the ledger. The entries file keeps the
+  pair for later runs and for the restore tool. A new pair replaces the old
+  one, and the report has a note that says what it dropped: accounts made
+  before the change still need the old code. After a testnet reset, give the
+  new pair.
 - The Wasm code comes from the contract's instance on the network.
   `deploy-state.json` names the code of the first deployment, and an upgrade in
   place does not change it. The report has a note when the two differ.
@@ -1243,16 +1262,45 @@ own every 10 or 30 minutes, so until this is repaired their work is late.
 
    | The row                             | Means                                                                                                                                           |
    | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `lookedAt` is over ten minutes old  | The look does not run to its end                                                                                                                |
+   | `lookedAt` is over ten minutes old  | The look does not run to its end, or it runs and cannot write this row                                                                          |
    | `failing` names a job, with `since` | The look runs, but this job's first question has failed from then on. The look starts the job each minute meanwhile, which costs function calls |
    | No row                              | No look has ended since the release that added the table                                                                                        |
 
 2. Read the log of `idleLook:look`. A job that cannot be asked is a line that
-   begins `The look for "<job>" failed`. Without any entry in the last minutes,
-   check on the dashboard that the schedule "start due jobs" is listed and that
-   the deployment is not paused.
+   begins `The look for "<job>" failed`. A row that cannot be written is a line
+   that begins `The look could not leave its mark`; the jobs start all the same.
+   Without any entry in the last minutes, check on the dashboard that the
+   schedule "start due jobs" is listed and that the deployment is not paused.
 3. After the repair the row moves within five minutes. The next hourly check
    that passes closes its issue.
+
+## Several accounts opened at once
+
+The network takes one transaction at a time from an account. So the deploys of
+new passkey accounts, which the sponsor pays, go one after the other, and so do
+the gifts of practice money from the treasury. Each paying account has its own
+line in the table `sendTurns`: the next send starts in the write that records
+how the one before ended. A turn is over after 20 seconds in any case. With one
+account opened in each ledger of 5 seconds, 10 people at once are all ready in
+under a minute.
+
+A row leaves the table when its send is over. An empty table is the normal
+state, and one row whose `heldAt` is older than 20 seconds is harmless: the next
+person who comes removes it.
+
+| Log line                                           | Means                                                                                      |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `SEND_TURN_OVER`, `kind: 'deploy'`, `again: false` | A deploy had no result within its 20 seconds. It can still land. Its own checks go on      |
+| `SEND_TURN_OVER`, `kind: 'gift'`, `again: false`   | The same for a gift. The reconciler closes it or records it                                |
+| `SEND_TURN_OVER`, `again: true`                    | The run of that turn was lost before it claimed anything. It gets one more turn at the end |
+
+A few of these lines while the network is slow need nothing. Many in a row mean
+that no transaction of that account gets into a ledger: check the account's
+balance and whether another program signs with its key.
+
+Other sends of the sponsor (balance calls, the registration of an article) take
+no turn. A deploy that the node refuses for one of them is sent again after 2.5
+seconds, at most 8 times.
 
 ## Tips that need a person
 

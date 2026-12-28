@@ -9,8 +9,9 @@ import type { AmountAsset } from '@/lib/tokens/exact'
 export type MoneyMove = {
   id: string
   /** `practice`: practice money given to their balance. `earnings`: their
-   * earnings, paid out to their wallet. `added` and `withdrawn`: their own
-   * money, from their wallet into their balance and back out. */
+   * earnings, paid out to their wallet or passkey account. `added` and
+   * `withdrawn`: their own money, from their wallet into their balance and
+   * back out. */
   kind: 'practice' | 'earnings' | 'added' | 'withdrawn' | (string & {})
   /** Exact, in `token`. */
   baseUnits: string

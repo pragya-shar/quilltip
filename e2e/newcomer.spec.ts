@@ -218,6 +218,24 @@ const waitWordsSeen = (page: Page) =>
 const forwardOnly = (seen: number[]) =>
   expect(seen).toEqual([...new Set(seen)].sort((a, b) => a - b))
 
+/** What the sheet shows, frame by frame, from now until it is gone. */
+const sheetUntilGone = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<string[]>((resolve) => {
+        const seen: string[] = []
+        const tick = () => {
+          const words = document
+            .querySelector<HTMLElement>('.qt-newcomer')
+            ?.innerText.replace(/\s+/g, ' ')
+          if (words === undefined) return resolve(seen)
+          if (seen.at(-1) !== words) seen.push(words)
+          requestAnimationFrame(tick)
+        }
+        tick()
+      })
+  )
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(webAuthnAsFunction)
 })
@@ -659,6 +677,34 @@ test.describe('when it stops', () => {
     expect(await prompts(page)).toEqual(['create'])
   })
 
+  test('the sheet closes on the words it had, and never offers a passkey to a reader who has one', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?account=fail-once&openMs=300')
+    await pressTip(page)
+    await expect(
+      sheet(page).getByRole('button', { name: 'Create a passkey and tip $1' })
+    ).not.toHaveAttribute('aria-busy', 'true')
+    const first = sheetUntilGone(page)
+    await createPasskey(page)
+    // The passkey is made: "Waiting for your passkey" is the last it says.
+    const made = await first
+    expect(made.at(0)).toContain('Create a passkey and tip')
+    expect(made.at(-1)).toContain('Waiting for your passkey')
+
+    const again = sheet(page).getByRole('button', { name: /^Try again/ })
+    await expect(again).toBeVisible()
+    await page.waitForTimeout(400)
+    const second = sheetUntilGone(page)
+    await again.tap()
+    expect((await second).join(' | ')).not.toContain('Create a passkey')
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
   for (const [gift, words, primary] of [
     [
       'run-out',
@@ -754,7 +800,9 @@ test.describe('when it stops', () => {
         minute: '2-digit',
       })
     )
-    await expect(sheet(page)).toContainText('on this connection')
+    await expect(sheet(page)).toContainText(
+      'Your passkey is saved. Tip over another connection, such as mobile data, or here after'
+    )
     await expect(sheet(page)).toContainText(/on December 2[12]\./)
     await expect(sheet(page)).toContainText(time)
     await expect(
@@ -1841,7 +1889,12 @@ test.describe('blocked or full browser storage at the first-tip press', () => {
       await authenticator(page, context, browserName)
       await installToggleableStorage(page, mode)
       const requests: string[] = []
-      page.on('request', (req) => requests.push(req.url()))
+      page.on('request', (req) => {
+        // The icon file is part of the page: a browser may read it again when
+        // the sheet draws its next icon.
+        if (new URL(req.url()).pathname !== '/icons.svg')
+          requests.push(req.url())
+      })
       await open(page)
       await pressTip(page)
       await expect(
@@ -1873,6 +1926,8 @@ test.describe('blocked or full browser storage at the first-tip press', () => {
   }) => {
     const tab1 = await context.newPage()
     const tab2 = await context.newPage()
+    // Both tabs of this case are its own, so each gets what `page` gets.
+    for (const tab of [tab1, tab2]) await tab.addInitScript(webAuthnAsFunction)
     await authenticator(tab1, context, browserName)
     await authenticator(tab2, context, browserName)
     await open(tab1)

@@ -283,9 +283,9 @@ const sent = async (page: Page, run: string) => {
   return { requests, accepted }
 }
 
-/** A tap on the line about two pesos. */
-async function tapPesos(page: Page) {
-  const at = await page.evaluate(() => {
+/** A point on the line about two pesos, brought well above the bar. */
+const pesosAt = (page: Page) =>
+  page.evaluate(() => {
     const text = document.createRange()
     text.selectNodeContents(document.querySelectorAll('#read-body p')[1]!)
     const { top } = text.getClientRects()[0]!
@@ -293,7 +293,10 @@ async function tapPesos(page: Page) {
     const line = text.getClientRects()[0]!
     return { x: line.left + 60, y: line.top + line.height / 2 }
   })
-  await page.touchscreen.tap(at.x, at.y)
+/** A tap on the line about two pesos. */
+async function tapPesos(page: Page) {
+  const { x, y } = await pesosAt(page)
+  await page.touchscreen.tap(x, y)
 }
 
 /** A tap on the sentence that starts with `phrase`. */
@@ -517,6 +520,46 @@ test('a signed-out press with no line chosen asks for the passkey on that tap, a
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
+// The line opens the bar over its resting row, so a press meant for the row,
+// or for the text beside it, can land on what the open bar has there.
+for (const place of ['the resting row', 'the button’s place'] as const)
+  for (const after of [0, 15, 30])
+    test(`signed out, a line is tapped, and ${after} ms later ${place}: nothing is sent without a passkey`, async ({
+      page,
+    }, info) => {
+      await signedOut(page, runOf(info), '', { resting: true })
+      const line = await pesosAt(page)
+      let target = rest(page).getByRole('link', { name: 'Tip the article' })
+      if (place === 'the button’s place') {
+        // Seen once, then the line is let go and the bar rests again.
+        await page.touchscreen.tap(line.x, line.y)
+        target = tip(page)
+        await expect(target).toHaveAccessibleName('Tip Tomás $1')
+      }
+      await page.waitForTimeout(400)
+      const { x, y, width, height } = (await target.boundingBox())!
+      if (place === 'the button’s place') {
+        await page.touchscreen.tap(line.x, line.y)
+        await expect(tip(page)).toBeHidden()
+        await page.waitForTimeout(400)
+      }
+      void page.touchscreen.tap(line.x, line.y)
+      if (after) await new Promise((next) => setTimeout(next, after))
+      await page.touchscreen.tap(x + width / 2, y + height / 2)
+      await page.waitForTimeout(1_500)
+      // At most the browser's own passkey sheet, asked for on that press.
+      const { asked } = await passkey(page)
+      expect(asked).toBeLessThanOrEqual(place === 'the resting row' ? 0 : 1)
+      expect((await asks(page)).active).not.toContain(false)
+      const none = { requests: 0, accepted: [] }
+      expect(await sent(page, runOf(info))).toEqual(none)
+      if (asked) await answer(page, 'cancelled')
+      await page.waitForTimeout(600)
+      expect(await sent(page, runOf(info))).toEqual(none)
+      await expect(receipt(page)).toHaveCount(0)
+      expect((await passkey(page)).asked).toBe(asked)
+    })
+
 test('a press with no line whose challenge is late: the sheet takes it over', async ({
   page,
 }, info) => {
@@ -621,6 +664,147 @@ test('signed out, the bar rests as one row until the reader reaches for it', asy
   await expect(who(page)).toHaveText(LINE)
 })
 
+// A tip on a text of the Quilltip Library does not go to its author. A reader
+// whom a shared line brought into the middle of the text has not passed the
+// words under its title: they stand beside the button, in any size of text.
+test.describe('on a line of the Quilltip Library', () => {
+  const PAYEE = 'Tips go to Quilltip, not to the author.'
+  /** The text signed out, in this size of text and this font from its first
+   * frame, before the bar is placed. */
+  async function text(
+    page: Page,
+    info: TestInfo,
+    { credit = 'library', scale = 100, wide = false } = {}
+  ) {
+    await page.addInitScript(
+      (scale) =>
+        addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = `${scale}%`
+        }),
+      scale
+    )
+    if (wide) await wideFromTheStart(page)
+    await page.goto(
+      `${ARTICLE_PATH}?run=${runOf(info)}&pay=signed-out&offer=high&cold=1&credit=${credit}`
+    )
+    await expect(
+      page.getByRole('heading', { level: 1, name: TITLE })
+    ).toBeVisible()
+    await networkQuiet(page)
+  }
+  const says = (page: Page, words: string) =>
+    expect(who(page)).toHaveText(words, { useInnerText: true })
+
+  test('the bar says who wrote it and who is paid, for a line and for the whole text', async ({
+    page,
+  }, info) => {
+    await text(page, info)
+    await openBar(page)
+    await says(page, `Joseph Conrad wrote this article. ${PAYEE}`)
+    await tapPesos(page)
+    await says(page, `Joseph Conrad wrote this line. ${PAYEE}`)
+    await expect(tip(page)).toHaveAccessibleName('Tip Quilltip $1')
+  })
+
+  test('where the author is paid, or nobody wrote it for readers, it says no more than before', async ({
+    page,
+  }, info) => {
+    await text(page, info, { credit: 'sample' })
+    await tapPesos(page)
+    await says(page, 'Written to test Quilltip.')
+    await text(page, info, { credit: '' })
+    await tapPesos(page)
+    await says(page, LINE)
+  })
+
+  // With less room (larger text, page zoom) the author's name is the header's
+  // to say, and who is paid stays.
+  const WROTE =
+    'Robert Bontine Cunninghame Graham of Gartmore wrote this line. '
+  for (const [name, width, height, scale, wrote] of [
+    ['a small phone', 320, 568, 100, WROTE],
+    ['a small phone at 200% text', 320, 568, 200, ''],
+    ['a phone at 150% text', 390, 664, 150, ''],
+    ['a phone at 200% text', 390, 664, 200, ''],
+    ['a phone on its side', 844, 390, 100, WROTE],
+    ['a phone on its side at 200% text', 844, 390, 200, ''],
+    ['a phone at 200% page zoom', 195, 422, 100, ''],
+    ['a small phone at 200% page zoom', 160, 284, 100, ''],
+  ] as const)
+    for (const [font, wide] of FONTS)
+      test(`${name}, ${width} by ${height}, in ${font}: who is paid is whole beside the button, and the text keeps half of the screen`, async ({
+        page,
+      }, info) => {
+        test.skip(!info.project.name.endsWith('-390'), 'Its own view')
+        await page.setViewportSize({ width, height })
+        await text(page, info, { credit: 'long', scale, wide })
+        await tapPesos(page)
+        await says(page, `${wrote}${PAYEE}`)
+        await expect.poll(() => placedByRule(page)).toBe('by the rule')
+        const { inFlow } = await placing(page)
+        // Pinned. On its side at 200% text the letters' width decides whether
+        // the bar's first rows fit under its cap. With wider ones the bar is
+        // in the page, by that rule: there it is read where it stands.
+        if (width < height || scale === 100) expect(inFlow).toBe(false)
+        if (inFlow)
+          await who(page).evaluate((el) =>
+            el.scrollIntoView({ block: 'start', behavior: 'instant' })
+          )
+        // As large before the page knows who is here: the bar is placed then.
+        const letters = await bar(page).evaluate((bar) =>
+          ['auto', 'on'].map((known) => {
+            bar.setAttribute('data-cold', known)
+            const payee = bar.querySelector('.qt-read__payee')!
+            return parseFloat(getComputedStyle(payee).fontSize)
+          })
+        )
+        expect(letters[0]).toBe(letters[1])
+        expect(letters[1]).toBeGreaterThanOrEqual(11)
+        const seen = await bar(page).evaluate((bar) => {
+          const box = (part: Element | Range) => part.getBoundingClientRect()
+          const words = document.createRange()
+          words.selectNodeContents(bar.querySelector('.qt-read__payee')!)
+          const said = box(words)
+          const button = box(
+            bar.querySelector('.qt-read__control .qt-tip__button')!
+          )
+          const acts = box(bar.querySelector('.qt-read__acts')!)
+          const apart = (a: DOMRect, b: DOMRect) =>
+            a.right <= b.left + 0.5 ||
+            b.right <= a.left + 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            b.bottom <= a.top + 0.5
+          // Each row's own first letters: nothing lies over them.
+          const covered = [...words.getClientRects()].filter(
+            ({ left, top, height }) =>
+              !document
+                .elementFromPoint(left + 4, top + height / 2)
+                ?.closest('.qt-read__payee')
+          ).length
+          return {
+            inBar:
+              said.left >= box(bar).left &&
+              said.right <= box(bar).right &&
+              said.top >= box(bar).top,
+            covered,
+            clear: apart(said, button) && apart(said, acts),
+            first: said.top <= button.top || said.right <= button.left,
+            button: button.top >= 0 && button.bottom <= innerHeight + 0.5,
+            text: box(bar).top / innerHeight,
+          }
+        })
+        expect(seen).toMatchObject({
+          inBar: true,
+          covered: 0,
+          clear: true,
+          first: true,
+          button: true,
+        })
+        if (!inFlow) expect(seen.text).toBeGreaterThanOrEqual(0.495)
+        await page.screenshot({ path: info.outputPath('payee.png') })
+      })
+})
+
 test('"Use a wallet" opens the wallet sheet, and no passkey is asked for', async ({
   page,
 }, info) => {
@@ -678,6 +862,83 @@ test('"Sent $1" stands on the button before the receipt rises over the bar', asy
   const last = words.indexOf('Sent $1')
   expect(first).toBeGreaterThan(-1)
   expect(drawn.slice(first, last)).not.toContain(false)
+})
+
+// The tip is handed to the bar once its account is open. The controller says
+// "sending" a moment later, and no draw in between may step back.
+test('from the press to "Sent", the words on the button only go forward', async ({
+  page,
+}, info) => {
+  await cold(page, runOf(info))
+  await page.evaluate(() => {
+    const seen: string[] = []
+    Object.assign(window, { seen })
+    const dock = document.querySelector('.qt-read__dock')!
+    // Every change of the bar, also one that no frame shows.
+    new MutationObserver(() => {
+      const button = [
+        ...dock.querySelectorAll<HTMLElement>('.qt-tip__button'),
+      ].find((node) => node.getBoundingClientRect().height)
+      if (!button) return
+      const words = button.innerText.replace(/\s+/g, ' ').trim()
+      if (seen.at(-1) !== words) seen.push(words)
+    }).observe(dock, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    })
+  })
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toBeVisible({
+    timeout: 15_000,
+  })
+  const seen = await page.evaluate(
+    () => (window as unknown as { seen: string[] }).seen
+  )
+  const sending = seen.slice(
+    seen.findIndex((words) => words.startsWith('Sending')),
+    seen.indexOf('Sent $1')
+  )
+  expect(sending.length).toBeGreaterThan(0)
+  // "Sending $1" with what it waits for under it, each said once.
+  for (const words of sending) expect(words).toMatch(/^Sending \$1 \S/)
+  expect(new Set(sending).size).toBe(sending.length)
+  expect((await sent(page, runOf(info))).requests).toBe(1)
+})
+
+test('the first receipt says where the money came from, the next one only what is left', async ({
+  page,
+}, info) => {
+  await cold(page, runOf(info), '&exact=1')
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  const small = receipt(page).locator('.qt-receipt__small')
+  await expect(small).toHaveText(
+    '$4.00 left of $5.00 from Quilltip. Practice money on testnet, no cash value.',
+    { timeout: 15_000 }
+  )
+  await atRest(receipt(page))
+  expect(await fits(small)).toEqual(WHOLE_ON_SCREEN)
+  await page.screenshot({ path: info.outputPath('first-receipt.png') })
+
+  // The text takes no tap until the bar under the receipt has let the sent
+  // tip go.
+  const button = bar(page).locator('.qt-read__control button')
+  await expect(button).toHaveText('Tip Tomás $1')
+  await tapLine(page, LONGER)
+  await expect(receipt(page)).toHaveCount(0)
+  await expect(button).toHaveAccessibleName('Tip this line $1')
+  // The bar takes no press for a second after it changes by itself.
+  await page.waitForTimeout(1_200)
+  await button.tap()
+  await expect(small).toHaveText(
+    '$3.00 left. Practice money on testnet, no cash value.',
+    { timeout: 15_000 }
+  )
 })
 
 test('with less motion asked for, the receipt comes at once', async ({
@@ -2793,6 +3054,9 @@ test('after a drop, while the server takes another first tip: the bar offers it 
   await expect(offer).toBeVisible()
   await expect(addMoney).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('again.png') })
+  // It came by itself: a tap meant for what stood there counts for nothing
+  // in its first second.
+  await page.waitForTimeout(1_100)
   await offer.click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByRole('dialog')).toContainText(
@@ -2890,6 +3154,34 @@ for (const [font, wide] of FONTS)
     await expect
       .poll(() => calls)
       .toEqual(['savedTips:drop', 'savedTips:drop', 'savedTips:seen'])
+  })
+
+for (const [font, wide] of FONTS)
+  test(`the first receipt at 320 by 568 and 200% text in ${font}: where the money came from is whole and in reach`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    if (wide) await wideFromTheStart(page)
+    await cold(page, runOf(info), '&exact=1', async (page) => {
+      if (wide) await setInAWideFont(page)
+    })
+    await tip(page).scrollIntoViewIfNeeded()
+    await tip(page).tap()
+    await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+    await answer(page, 'make')
+    const small = receipt(page).locator('.qt-receipt__small')
+    await expect(small).toContainText('$4.00 left of $5.00 from Quilltip.', {
+      timeout: 15_000,
+    })
+    await atRest(receipt(page))
+    await small.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath('first-receipt-large.png') })
+    expect(await fits(small)).toEqual(WHOLE_ON_SCREEN)
   })
 
 test('a tap where the saved tip stood does not tip when it goes', async ({

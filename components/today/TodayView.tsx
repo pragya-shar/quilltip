@@ -36,6 +36,13 @@ export function TodayView({
 }) {
   const result = data.status === 'ready' ? data.result : null
   const notOffered = result?.notOffered ?? []
+  // One article and an open Library: its texts are what else there is to
+  // read, so the way there stands right under the opening.
+  const libraryNext = !!(
+    result?.library &&
+    result.opening &&
+    result.more.length === 0
+  )
   return (
     <div className="qt-page qt-today" data-width="read">
       {/* Before the rows and the opening are parsed: reserve the rows this
@@ -82,7 +89,10 @@ export function TodayView({
           {!result ? (
             <ReadingUnavailable what="Today" retryHref={retryHref} />
           ) : result.opening ? (
-            <TodayOpening article={result.opening} nonce={nonce} />
+            <>
+              <TodayOpening article={result.opening} nonce={nonce} />
+              {libraryNext ? <LibraryRow /> : null}
+            </>
           ) : (
             <>
               {/* EmptyState sets its title in a paragraph; the page's one
@@ -112,7 +122,11 @@ export function TodayView({
           nothing here leads anywhere. The page stays finite: it ends. */}
         {result?.opening ? (
           <div className="qt-today__end">
-            <p>You are up to date. New writing arrives through the day.</p>
+            <p>
+              {libraryNext
+                ? 'You are up to date.'
+                : 'You are up to date. New writing arrives through the day.'}
+            </p>
             {/* The way to the volunteer form, for a reader who has come to
                 the end: never between articles, and not on a page with
                 nothing to read. It is not prefetched, so Today loads
@@ -126,7 +140,7 @@ export function TodayView({
             </TextLink>
           </div>
         ) : null}
-        {result?.library ? <LibraryRow /> : null}
+        {result?.library && !libraryNext ? <LibraryRow /> : null}
         {/* Every state of Today names tipping (the line under the wordmark),
           so every state says once that tips have no cash value. */}
         <TestnetNote className="qt-today__testnet" />

@@ -9,12 +9,14 @@ import { TestnetNote } from '@/system/components/TestnetNote'
 import { PendingIcon, WithdrawIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
+import { paidTo } from '@/lib/pocket/paidTo'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
   earlierWallet,
   earningsStayHere,
+  passkeyPaidStays,
   passkeyWithdrawalLater,
   walletCollect,
   walletCollectGuidance,
@@ -39,12 +41,13 @@ const positive = (money: { cents: number } | null | undefined) =>
 /**
  * A writer's money, three figures kept apart: what has arrived (collectable
  * once withdrawing exists), what is on its way (accepted, not arrived) and
- * what was paid to your wallet. Each is the sum of the shares its rows
- * show, net of the 2.5%, said once. Slow, held and incomplete tips are told
- * by their own rows. The first figure is called "Ready to withdraw" when
- * the backend says it is ready. The paid figure appears after a collection.
- * The screen's one testnet line sits right under the share, so the 97.5% is
- * never said without it (Pocket leaves its foot without one).
+ * what was paid to your wallet, or to your passkey account. Each is the sum
+ * of the shares its rows show, net of the 2.5%, said once. Slow, held and
+ * incomplete tips are told by their own rows. The first figure is called
+ * "Ready to withdraw" when the backend says it is ready. The paid figure
+ * appears once something was paid. The screen's one testnet line sits right
+ * under the share, so the 97.5% is never said without it (Pocket leaves its
+ * foot without one).
  */
 export function EarningsSection({
   earnings,
@@ -66,6 +69,8 @@ export function EarningsSection({
     (wallet === undefined || (wallet === null && profile === null))
   const passkey = profile === true || wallet?.startsWith('C') === true
   const classicWallet = !passkey && wallet?.startsWith('G') === true
+  // The verified address says the kind too, when the profile has not yet.
+  const paidPasskey = passkey ? true : classicWallet ? false : profile
   const withdrawal = withdraw?.entry
   const updating = withdraw?.updating
   const liveUnavailable =
@@ -236,7 +241,7 @@ export function EarningsSection({
             value={ready ? earnings.collected : null}
             status={status}
             size="pending"
-            label="Paid to your wallet"
+            label={`Paid ${paidTo(paidPasskey)}`}
             unavailableText="Not available"
           />
         ) : null}
@@ -249,6 +254,9 @@ export function EarningsSection({
         </p>
       ) : null}
       {withdrawalHelp}
+      {ready && paidPasskey && positive(earnings.collected) ? (
+        <p className="qt-pocket__plain">{passkeyPaidStays}</p>
+      ) : null}
       {collect === 'collect' && !canWithdraw && !canViewWithdrawal ? (
         <Button
           variant="primary"

@@ -13,7 +13,8 @@ import type { WriterArticle } from '../../../components/writer/writerModel'
 import type { SharedLanding } from '../../../lib/share/landing'
 import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
-import { LIBRARY_TEXTS } from '../../../lib/library/texts'
+import { nextLibraryText } from '../../../lib/library/nextText'
+import { LIBRARY_TEXTS, sourceNameOf } from '../../../lib/library/texts'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
@@ -96,8 +97,26 @@ const CREDITS = {
   sample: { kind: 'sample' },
 } as const
 const credit = CREDITS[query.get('credit') as keyof typeof CREDITS]
+// `?text=`: a text of the Library, by its slug, at its own address.
+const text = LIBRARY_TEXTS.find(({ slug }) => slug === query.get('text'))
+const libraryText = text && {
+  slug: text.slug,
+  title: text.title,
+  author: { ...ARTICLE.author, username: text.handle },
+  credit: {
+    kind: 'library' as const,
+    author: text.author,
+    work: text.work,
+    book: text.book,
+    year: text.year,
+    sourceName: sourceNameOf(text.sourceUrl),
+    sourceUrl: text.sourceUrl,
+    shortened: text.shortened,
+  },
+}
 const articleFixture = {
   ...ARTICLE,
+  ...libraryText,
   ...(credit ? { credit } : {}),
   ...(title ? { title } : {}),
   ...(writerName ? { author: { ...ARTICLE.author, name: writerName } } : {}),
@@ -262,6 +281,9 @@ const articleView = (
     }}
     bodyHtml={marked ?? window.__READ_BODY__}
     readNext={readNext}
+    libraryNext={
+      text ? nextLibraryText(text.handle, text.slug, LIBRARY_TEXTS) : null
+    }
     tipTerms={tipTerms}
     shared={shared}
     placeShared={marked ? {} : undefined}

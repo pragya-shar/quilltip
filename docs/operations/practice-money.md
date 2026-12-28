@@ -146,11 +146,26 @@ press owns the live hold, the page needs a fresh connection proof. A lost
 reply leaves the reservation counted until its outcome is known.
 
 The public offer checks shared readiness and cannot predict whether this
-connection has room. A refusal (`PRACTICE_CONNECTION_LIMIT`) offers
-**Keep reading**. It shows the next UTC midnight in local time only for a
-current-day limit. A hold still using yesterday's counter has no future
-reset to show. A reset does not guarantee a gift. Never ask a reader to
-repeat an uncertain payment.
+connection has room. A refusal (`PRACTICE_CONNECTION_LIMIT`) says that the
+reader can tip over another connection, and offers **Keep reading**. It shows
+the next UTC midnight in local time only for a current-day limit. A hold still
+using yesterday's counter has no future reset to show. A reset does not
+guarantee a gift. Never ask a reader to repeat an uncertain payment.
+
+### An open account whose first gift never came
+
+`balance.session` gives `practice.first` (the id of the account's own passkey)
+to a reader who may start their first tip again:
+
+- their account is open, belongs to a passkey, and never had a balance;
+- no gift ever reached it, and none is on its way;
+- a first gift would be given now (`practiceOffer.firstTipAgain`).
+
+The article bar then offers **Tip $1** again. That press asks for the gift, so
+it counts against the connection and the day like any other, and then sends its
+own tip. A sign-in older than ten minutes asks for the passkey once. The word
+goes when a gift is asked for. If that gift can no longer land, the reconciler
+closes it and the word comes back.
 
 ## A grant before the passkey account is deployed
 
@@ -169,6 +184,14 @@ that one ledger close can confirm both:
 Later checks come every 2 seconds (5 of them), then every 15 seconds: 41
 checks, 541 seconds in all, inside the reconciler's 10 minutes for a grant
 never signed.
+
+The treasury sends one gift at a time
+([Several accounts opened at once](chain-runbook.md#several-accounts-opened-at-once)).
+A gift asks for its turn once its account's deploy is signed, so a gift that
+waits for its account holds up no other. While another gift has the turn, it
+signs nothing and its reservation stays open; its turn then starts
+`sendWhenDeployed` with `attempt` 0. An account that itself waited to be opened
+starts its gift the same way.
 
 Why a grant may go before the deploy is recorded:
 
@@ -193,6 +216,8 @@ Two answers, two meanings:
   itself, or it is sent and the deploy is not recorded yet. The same device
   asking again gets the same answer until the account is open or the grant is
   closed.
+  A first gift that the node did not queue gets this answer too. That grant is
+  closed with nothing sent, and the page's next ask makes a new one.
 - `PRACTICE_ACCOUNT_WAITING` ("Your account is still being set up."):
   nothing is held. Ask again once the account is deployed.
 

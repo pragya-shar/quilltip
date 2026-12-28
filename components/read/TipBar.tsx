@@ -1125,7 +1125,15 @@ export function TipBar({
       : // Taken: the control as it was, amount button included, so nothing
         // moves under the finger; the pressed look and aria-busy say it.
         taken && (live || firstPaint.known)
-        ? state
+        ? // A handed first tip keeps its own words, also before the
+          // controller says it is sending.
+          (FIRST_TIP &&
+            newcomer?.sending(
+              handedOver && state.phase === 'idle' && tip.amount
+                ? { phase: 'sending', amount: tip.amount }
+                : state
+            )) ||
+          state
         : taken
           ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
           : (early.missed || tip.missed) && state.phase === 'idle'
@@ -1276,16 +1284,26 @@ export function TipBar({
     (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
   ) {
     shortDrawn = true
+    const practice = balance?.practice
+    // The server's word goes before the page's mark: money that came, or is
+    // coming, is not asked for again.
+    const gift = !FIRST_TIP
+      ? null
+      : newcomer?.giftUnasked && !practice?.started
+        ? practice?.grantWaiting
+          ? 'on-way'
+          : 'unasked'
+        : newcomer?.giftOnWay
+          ? 'on-way'
+          : null
+    // The first tip offered again is a tip button: it takes no press for a
+    // moment when it comes by itself.
+    tipDrawn = !!ways && gift === 'unasked'
     held = ways?.funds({
       need,
       amount: need ? short(need).display : undefined,
       addMoney: live?.addMoney,
-      gift:
-        FIRST_TIP && newcomer?.giftUnasked
-          ? 'unasked'
-          : FIRST_TIP && newcomer?.giftOnWay
-            ? 'on-way'
-            : null,
+      gift,
       onGift: (opener) =>
         signInWith('tip', article.href, opener, () => ways?.openAddMoney(need)),
     })

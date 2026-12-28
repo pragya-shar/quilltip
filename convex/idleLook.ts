@@ -144,7 +144,16 @@ export const look = internalMutation({
       await job.start(ctx, due === true ? undefined : due)
       started.push(job.name)
     }
-    await markLook(ctx, now, unasked)
+    // The mark only watches: without it the jobs still start, and the health
+    // answer tells it after 20 minutes.
+    try {
+      await markLook(ctx, now, unasked)
+    } catch (error) {
+      console.warn(
+        'The look could not leave its mark; the jobs start all the same',
+        error instanceof Error ? error.message : String(error)
+      )
+    }
     return started
   },
 })

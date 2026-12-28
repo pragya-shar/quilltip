@@ -111,6 +111,12 @@ import {
 import { noteStage } from './lib/firstTipStages'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
+import {
+  NOT_QUEUED_PAUSE_MS,
+  askTurn,
+  leaveTurn,
+  waitsForTurn,
+} from './lib/sponsor/turns'
 
 /**
  * A grant is reserved before the deploy only for an account written this
@@ -1608,16 +1614,29 @@ export const SIGN_CLAIM_TTL_MS = 15_000
  * or closed meanwhile, so nothing is signed for it here. `busy`: another
  * run holds a live claim and signs it. Only the claiming run signs;
  * `markSigned` refuses any other.
+ *
+ * The treasury sends one gift at a time (`lib/sponsor/turns.ts`). `turn`:
+ * another gift has the turn, so this one waits in line with no claim, and
+ * its turn starts the run that sends it. `beside`: the account's deploy is not
+ * recorded yet. Until it is signed the claim comes without the turn
+ * (`turn: false`), which is asked for with the claim after the wait: a gift
+ * that waits for its account holds up no other.
  */
 export const claimToSign = internalMutation({
-  args: { grantId: v.id('practiceGrants'), claim: v.string(), now: v.number() },
+  args: {
+    grantId: v.id('practiceGrants'),
+    claim: v.string(),
+    beside: v.optional(v.boolean()),
+    now: v.number(),
+  },
   handler: async (
     ctx,
     args
   ): Promise<
-    | { ok: true }
+    | { ok: true; turn?: false }
     | { ok: false; why: 'closed' }
     | { ok: false; why: 'busy' }
+    | { ok: false; why: 'turn' }
     | {
         ok: false
         why: 'refused'
@@ -1651,11 +1670,28 @@ export const claimToSign = internalMutation({
     if (await savedTipOver(ctx, row, now)) {
       return { ok: false, why: 'refused', code: 'PRACTICE_TIP_ENDED' }
     }
+    const turn = !args.beside || (await deploySent(ctx, row.reader))
+    if (!turn) await leaveTurn(ctx, row._id)
+    else {
+      const asked = await askTurn(ctx, {
+        account: 'treasury',
+        ref: row._id,
+        run: { kind: 'gift', grantId: row._id },
+      })
+      if (!asked.turn) {
+        if (row.signClaim === args.claim)
+          await ctx.db.patch(row._id, {
+            signClaim: undefined,
+            signClaimAt: undefined,
+          })
+        return { ok: false, why: 'turn' }
+      }
+    }
     await ctx.db.patch(args.grantId, {
       signClaim: args.claim,
       signClaimAt: now,
     })
-    return { ok: true }
+    return { ok: true, ...(turn ? {} : { turn }) }
   },
 })
 
@@ -1794,6 +1830,7 @@ export const finish = internalMutation({
       ...(args.ledger !== undefined ? { ledger: args.ledger } : {}),
       updatedAt: args.now,
     })
+    await leaveTurn(ctx, row._id)
     await resolveConnection(ctx, row, 'keep')
     // The cents count once, when the grant is confirmed.
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
@@ -1880,6 +1917,7 @@ async function failGrant(
   row: Doc<'practiceGrants'>,
   args: { error: string; now: number; noFee?: boolean }
 ) {
+  await leaveTurn(ctx, row._id, args.noFee ? NOT_QUEUED_PAUSE_MS : 0)
   // The indexer saw this grant's event: it landed, whatever the RPC says
   // now. It closes as sent, and its amount stays counted.
   if (row.indexedAt !== undefined) {
@@ -2168,6 +2206,22 @@ export const firstGrantDeployRow = internalQuery({
   },
 })
 
+/** The sponsor's deploy of this address was simulated within its cap, signed
+ * and recorded for its send, and it has not failed. */
+async function deploySent(ctx: QueryCtx, reader: string): Promise<boolean> {
+  const calls = await ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_reader', (q) => q.eq('reader', reader))
+    .order('desc')
+    .take(10)
+  return calls.some(
+    (d) =>
+      d.call === 'deploy' &&
+      d.txHash !== undefined &&
+      (d.status === 'pending' || d.status === 'sent')
+  )
+}
+
 /**
  * A grant reserved while the passkey account was not deployed yet, as the
  * continuation needs it (internal): null unless it is still pending and
@@ -2179,11 +2233,6 @@ export const reservedGrant = internalQuery({
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending' || row.txHash) return null
     const account = await passkeyAccountOf(ctx, row.userId, args.passphrase)
-    const deploys = await ctx.db
-      .query('sponsoredCalls')
-      .withIndex('by_reader', (q) => q.eq('reader', row.reader))
-      .order('desc')
-      .take(10)
     return {
       userId: row.userId,
       kind: row.kind,
@@ -2196,14 +2245,11 @@ export const reservedGrant = internalQuery({
         account !== null &&
         account.contractId === row.reader &&
         account.deployed,
-      // The sponsor's deploy of this address was simulated within its cap,
-      // signed and recorded for its send, and it has not failed.
-      deploySent: deploys.some(
-        (d) =>
-          d.call === 'deploy' &&
-          d.txHash !== undefined &&
-          (d.status === 'pending' || d.status === 'sent')
-      ),
+      deploySent: await deploySent(ctx, row.reader),
+      // Its account or the gift itself waits in line: its turn starts a run.
+      waits:
+        (await waitsForTurn(ctx, row.reader)) ||
+        (await waitsForTurn(ctx, row._id)),
       gone: account === null || account.contractId !== row.reader,
       // Failed with no retry left; a retry to come keeps the send waiting,
       // unless the deploy's fee is over its cap (`feeOverCap`).

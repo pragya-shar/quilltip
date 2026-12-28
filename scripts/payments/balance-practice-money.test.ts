@@ -106,6 +106,71 @@ describe('a reader who holds practice money only', () => {
   })
 })
 
+describe('the only tip of a balance, for the first receipt', () => {
+  const tipped = (ids: string[], more: object = {}) => {
+    const s = practiceSession(NOW)
+    return {
+      ...s,
+      recentRequestIds: ids,
+      practice: { ...s.practice, giftCents: 500, ...more },
+    } as SessionRead
+  }
+
+  it('is named with the gift, in the figures of the server', () => {
+    const view = viewWith(tipped(['r-1']))
+    expect(view.onlyTip).toMatchObject({
+      requestId: 'r-1',
+      gift: { cents: 500, display: '$5.00' },
+    })
+    expect(view.available).toMatchObject({ cents: 400, display: '$4.00' })
+  })
+
+  it('is one tip where this device lists its own a second time', () => {
+    expect(viewWith(tipped(['r-1', 'r-1'])).onlyTip?.requestId).toBe('r-1')
+  })
+
+  it.each([
+    ['no tip', tipped([]), []],
+    ['two tips', tipped(['r-2', 'r-1']), []],
+    ['another one still sending here', tipped(['r-1']), [sending(100)]],
+    [
+      'another one here that waits for its reader',
+      tipped(['r-1']),
+      [{ ...sending(100), waiting: true as const }],
+    ],
+    ['no gift named by the server', tipped(['r-1'], { giftCents: 0 }), []],
+    [
+      'money of their own beside it',
+      {
+        ...practiceAndOwnSession(NOW),
+        recentRequestIds: ['r-1'],
+        practice: tipped([])!.practice,
+      } as SessionRead,
+      [],
+    ],
+  ])('is not named with %s', (_, session, outbox) => {
+    expect(viewWith(session, outbox)).not.toHaveProperty('onlyTip')
+  })
+
+  it('is not named while the gift is not counted in cents', () => {
+    const s = tipped(['r-1'])!
+    const token = s.tokens[0]!
+    const converted = {
+      ...s,
+      tokens: [
+        {
+          ...token,
+          pots: {
+            ...token.pots,
+            gift: { ...token.pots.gift, converted: true },
+          },
+        },
+      ],
+    } as SessionRead
+    expect(viewWith(converted)).not.toHaveProperty('onlyTip')
+  })
+})
+
 describe('a reader who holds both pots', () => {
   it('sees one converted figure and the practice money in it', () => {
     const view = practiceView(practiceAndOwnSession(NOW), NOW)

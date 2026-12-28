@@ -7,6 +7,8 @@
  *   deployment record);
  * - the native asset contract's instance and its balance entries for the
  *   three contracts (the Tab balance holds reader deposits);
+ * - what every passkey account needs, once extend-v2-testnet.ts was told
+ *   which: the account's code, and its verifier's instance and code;
  * - every persistent contract-data entry of the three contracts that a
  *   transaction of the set has read or written (articles, totals, accounts,
  *   claimable balances, NFT owners and royalties, role entries).
@@ -27,7 +29,17 @@ import { rpc, type DeployNetwork } from '../deploy-v2/network'
 import type { DeployState } from '../deploy-v2/state'
 import { LEDGERS_PER_DAY } from './common'
 
-export type EntryOwner = ContractName | 'sac'
+/** Owners of Wasm code. An `account` is any passkey account: they share it. */
+export type CodeOwner = ContractName | 'account' | 'verifier'
+export type EntryOwner = CodeOwner | 'sac'
+
+/** What the app makes passkey accounts from. */
+export type PasskeyCode = {
+  /** Hex hash of the account's Wasm. */
+  accountWasm: string
+  /** Address of the verifier contract the accounts name. */
+  verifier: string
+}
 
 export type TrackedEntry = {
   /** Base64 `LedgerKey`; the identity of the entry. */
@@ -47,6 +59,8 @@ export type EntryRegistry = {
   version: 1
   /** Last ledger whose events were scanned for transactions. */
   scannedToLedger: number
+  /** The last `--account-wasm` and `--verifier`. */
+  passkey?: PasskeyCode
   entries: TrackedEntry[]
 }
 
@@ -87,7 +101,7 @@ export function instanceEntry(
   }
 }
 
-export function codeEntry(owner: ContractName, wasmHash: string): TrackedEntry {
+export function codeEntry(owner: CodeOwner, wasmHash: string): TrackedEntry {
   return {
     ledgerKey: xdr.LedgerKey.contractCode(
       new xdr.LedgerKeyContractCode({ hash: Buffer.from(wasmHash, 'hex') })
@@ -173,16 +187,17 @@ export function instanceWasmHash(entryXdr: string): string {
 /** The Wasm hash each contract runs now. A contract without an instance has none. */
 export async function runningCode(
   net: DeployNetwork,
-  contracts: Record<ContractName, string>
-): Promise<Partial<Record<ContractName, string>>> {
-  const keys = CONTRACTS.map((c) => instanceEntry(c, contracts[c]).ledgerKey)
+  contracts: Partial<Record<CodeOwner, string>>
+): Promise<Partial<Record<CodeOwner, string>>> {
+  const owners = Object.keys(contracts) as CodeOwner[]
+  const keys = owners.map((c) => instanceEntry(c, contracts[c]!).ledgerKey)
   const { entries } = await rpc<{ entries?: { key: string; xdr: string }[] }>(
     net,
     'getLedgerEntries',
     { keys }
   )
   return Object.fromEntries(
-    CONTRACTS.flatMap((c, i) => {
+    owners.flatMap((c, i) => {
       const entry = entries?.find((e) => e.key === keys[i])
       return entry ? [[c, instanceWasmHash(entry.xdr)]] : []
     })
@@ -192,7 +207,7 @@ export async function runningCode(
 /** Entries known from the contracts and the code they run. */
 export function deploymentEntries(
   state: DeployState,
-  running: Partial<Record<ContractName, string>>
+  running: Partial<Record<CodeOwner, string>>
 ): TrackedEntry[] {
   const entries: TrackedEntry[] = []
   for (const c of CONTRACTS) {
@@ -203,6 +218,18 @@ export function deploymentEntries(
   }
   if (state.nativeSac) entries.push(instanceEntry('sac', state.nativeSac))
   return entries
+}
+
+/** Entries that every passkey account needs, whoever holds it. */
+export function passkeyEntries(
+  passkey: PasskeyCode,
+  running: Partial<Record<CodeOwner, string>>
+): TrackedEntry[] {
+  return [
+    codeEntry('account', passkey.accountWasm),
+    instanceEntry('verifier', passkey.verifier),
+    ...(running.verifier ? [codeEntry('verifier', running.verifier)] : []),
+  ]
 }
 
 /** Transaction hashes recorded in the deployment state. */
