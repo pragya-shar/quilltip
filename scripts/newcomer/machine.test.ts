@@ -17,6 +17,7 @@ import {
   PENDING_RETRY_MS,
   PENDING_SLOW_RETRY_MS,
   GRANT_ASK_LIMIT_MS,
+  GRANT_LAST_ANSWER_MS,
   PREPARED_MAX_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
@@ -35,6 +36,8 @@ import { giftMark } from '@/components/newcomer/giftMark'
 import { renewQuietly } from '@/components/newcomer/practiceHere'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
 import { words } from '@/components/newcomer/words'
+import { leftTips } from '@/lib/payments/leftTips'
+import { tokenNames } from '../payments/sessionToken'
 
 const one = tipIntent({
   path: '/tomas/ledger',
@@ -917,7 +920,10 @@ describe('the waits and their races', () => {
       .mockImplementation((...args: unknown[]) => void order.push(args))
     const asked = vi
       .spyOn(firstTipWriter, 'grantAsked')
-      .mockImplementation(() => void order.push('grant'))
+      .mockImplementation(() => {
+        order.push('grant')
+        return () => {}
+      })
     try {
       const r = rig(
         {
@@ -952,7 +958,10 @@ describe('the waits and their races', () => {
     const order: string[] = []
     const noted = vi
       .spyOn(firstTipWriter, 'grantAsked')
-      .mockImplementation((id: string) => void order.push(`noted ${id}`))
+      .mockImplementation((id: string) => {
+        order.push(`noted ${id}`)
+        return () => {}
+      })
     const r = rig({
       grantGift: vi.fn(
         async (input: { sent?: () => void }): Promise<GiftResult> => {
@@ -2221,9 +2230,10 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     await vi.advanceTimersByTimeAsync(
       GRANT_ASK_LIMIT_MS + PENDING_SLOW_RETRY_MS
     )
-    expect({ view: r.flow.get(), bar: firstTip.get().phase }).toEqual({
+    expect({ view: r.flow.get(), bar: firstTip.get() }).toEqual({
       view: { name: 'refused', reason: 'not-open' },
-      bar: 'refused',
+      // Its account may still open: the bar offers the tip again.
+      bar: expect.objectContaining({ phase: 'refused', again: true }),
     })
   })
 
@@ -2244,7 +2254,10 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
     await vi.advanceTimersByTimeAsync(
       GRANT_ASK_LIMIT_MS + PENDING_SLOW_RETRY_MS
     )
-    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'unanswered' })
+    expect({ view: r.flow.get(), bar: firstTip.get() }).toEqual({
+      view: { name: 'refused', reason: 'unanswered' },
+      bar: expect.objectContaining({ phase: 'refused', again: true }),
+    })
   })
 
   it('a definite refusal thrown by the grant ends at once, not as a wait', async () => {
@@ -2261,6 +2274,9 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       view: r.flow.get(),
       asks: r.services.grantGift.mock.calls.length,
     }).toEqual({ view: { name: 'refused', reason: 'paused' }, asks: 1 })
+    // The server said no: the bar does not offer the same tip again.
+    expect(firstTip.get()).toMatchObject({ phase: 'refused' })
+    expect(firstTip.get()).not.toHaveProperty('again')
   })
 
   it('a grant that lands after sign-out writes nothing for the next person', async () => {
@@ -2945,6 +2961,259 @@ describe('one press, one tip: the sheet names the tip Try again sends', () => {
       shown: { article: 'a1', cents: 100 },
       sent: { article: 'a1', cents: 100 },
     })
+  })
+})
+
+describe('the gift comes about when the page stops waiting', () => {
+  type Ask = {
+    tip: { requestId: string }
+    sent: () => void
+    waiting: () => void
+  }
+  const prepared = { prepareId: 'p1' } as never
+  const session = 'acct|s1'
+  const line = { articleId: 'a1', amountCents: 100, highlight: one.passage! }
+  beforeEach(() => {
+    tokenNames(session)
+  })
+  afterEach(() => {
+    leftTips.clear()
+    tokenNames(null)
+  })
+  /** Pressed, and its gift's ask is with the server: it left at once, and
+   * the test answers it by hand. */
+  async function asking() {
+    const gg = manual<GiftResult>()
+    const r = rig({ grantGift: gg.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    const ask = (n: number) => gg.fn.mock.calls[n]![0] as Ask
+    ask(0).sent()
+    return { ...r, gg, ask }
+  }
+  /** What the server may hold for this page, and what a press of the same
+   * tip would go under. */
+  const state = () => {
+    const bar = firstTip.get()
+    return {
+      bar: bar.phase,
+      first: bar.phase === 'ready' ? bar.first?.requestId : undefined,
+      left: leftTips.find(session, line)?.requestId,
+    }
+  }
+  /** From the press to `ms` past the limit. */
+  const past = (ms: number) =>
+    vi.advanceTimersByTimeAsync(GRANT_ASK_LIMIT_MS + ms)
+
+  it('the answer comes 200 ms after the limit, with the tip prepared: ready, and never called not sent', async () => {
+    const r = await asking()
+    await past(200)
+    r.gg.calls[0]!.resolve({ ok: true, prepared })
+    for (let i = 0; i < 4; i++) await flush()
+    const bar = firstTip.get()
+    const id = r.ask(0).tip.requestId
+    expect({
+      ...state(),
+      prepared: bar.phase === 'ready' ? bar.first?.prepared : undefined,
+      asks: r.gg.fn.mock.calls.length,
+      ended: phases.includes('refused'),
+    }).toEqual({
+      bar: 'ready',
+      first: id,
+      // Another control's press of it goes under the same request.
+      left: id,
+      prepared,
+      asks: 1,
+      ended: false,
+    })
+  })
+
+  it('the answer never comes: the end is said half a minute later, and the tip can be sent under its request', async () => {
+    const r = await asking()
+    await past(GRANT_LAST_ANSWER_MS - 1_000)
+    expect(state()).toMatchObject({ bar: 'opening', left: undefined })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect({ ...state(), view: r.flow.get() }).toEqual({
+      bar: 'refused',
+      first: undefined,
+      left: r.ask(0).tip.requestId,
+      view: { name: 'refused', reason: 'unanswered' },
+    })
+  })
+
+  it('the answer comes after that end: nothing changes here, and the next press still goes under its request', async () => {
+    const r = await asking()
+    await past(GRANT_LAST_ANSWER_MS + 1_000)
+    r.gg.calls[0]!.resolve({ ok: true, prepared })
+    for (let i = 0; i < 4; i++) await flush()
+    expect(state()).toEqual({
+      bar: 'refused',
+      first: undefined,
+      left: r.ask(0).tip.requestId,
+    })
+  })
+
+  it('the server said to wait: the end is said at the limit, or as it says so after it', async () => {
+    const atLimit = await asking()
+    atLimit.ask(0).waiting()
+    await past(2)
+    expect(atLimit.flow.get()).toEqual({
+      name: 'refused',
+      reason: 'unanswered',
+    })
+    atLimit.flow.stop()
+    leftTips.clear()
+    const after = await asking()
+    await past(5_000)
+    expect(after.flow.get().name).not.toBe('refused')
+    after.ask(0).waiting()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(after.flow.get()).toEqual({ name: 'refused', reason: 'unanswered' })
+  })
+
+  it('"Try again" asks under the same request, so the server never holds two', async () => {
+    const r = await asking()
+    await past(GRANT_LAST_ANSWER_MS + 1_000)
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    const id = r.ask(0).tip.requestId
+    // Ended again before its ask left (the page closed): still that one.
+    expect({ again: r.ask(1).tip.requestId, left: state().left }).toEqual({
+      again: id,
+      left: id,
+    })
+    r.ask(1).sent()
+    r.gg.calls[1]!.resolve({ ok: true, prepared })
+    for (let i = 0; i < 4; i++) await flush()
+    expect(state()).toEqual({ bar: 'ready', first: id, left: id })
+  })
+
+  it('its tip was sent meanwhile: the next first tip of the same line is a new request', async () => {
+    const r = await asking()
+    await past(GRANT_LAST_ANSWER_MS + 1_000)
+    leftTips.take(r.ask(0).tip.requestId)
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.ask(1).tip.requestId).not.toBe(r.ask(0).tip.requestId)
+  })
+
+  it('no request left this browser: nothing is kept', async () => {
+    const r = rig({ grantGift: vi.fn(() => new Promise<never>(() => {})) })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    await past(2)
+    expect({ view: r.flow.get(), left: state().left }).toEqual({
+      view: { name: 'refused', reason: 'unanswered' },
+      left: undefined,
+    })
+  })
+
+  it.each([
+    ['refused by the server', { ok: false, reason: 'paused' }],
+    ['with no answer in the end', new Error('fetch failed')],
+  ] as const)(
+    'a gift %s after its ask left: the next press goes under its request',
+    async (_name, end) => {
+      const r = await asking()
+      if (end instanceof Error) {
+        r.gg.fn.mockImplementation(async () => {
+          throw end
+        })
+        r.gg.calls[0]!.reject(end)
+        await past(GRANT_LAST_ANSWER_MS)
+      } else r.gg.calls[0]!.resolve(end as GiftResult)
+      for (let i = 0; i < 4; i++) await flush()
+      expect(state()).toEqual({
+        bar: 'refused',
+        first: undefined,
+        left: r.ask(0).tip.requestId,
+      })
+    }
+  )
+
+  it.each([
+    [
+      'the server refuses the ask for good',
+      () => new NewcomerError('accounts-paused'),
+      false,
+    ],
+    [
+      'this browser can no longer keep the key, after an ask that left',
+      () => new NewcomerError('failed', 'device'),
+      true,
+    ],
+  ])(
+    '%s: the bar hears of the end with the request already kept',
+    async (_name, error, second) => {
+      const r = await asking()
+      const atEnd: (string | undefined)[] = []
+      const stop = firstTip.subscribe(() => {
+        if (firstTip.get().phase === 'refused') atEnd.push(state().left)
+      })
+      if (second) {
+        r.gg.calls[0]!.resolve({ ok: 'pending' })
+        await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+      }
+      r.gg.calls[second ? 1 : 0]!.reject(error())
+      for (let i = 0; i < 4; i++) await flush()
+      stop()
+      expect(atEnd).toEqual([r.ask(0).tip.requestId])
+    }
+  )
+
+  it('the run is ended from outside while its ask is with the server: the request is kept', async () => {
+    const r = await asking()
+    r.flow.stop()
+    r.gg.calls[0]!.resolve({ ok: 'pending' })
+    for (let i = 0; i < 6; i++) await flush()
+    expect(state().left).toBe(r.ask(0).tip.requestId)
+  })
+
+  it.each([
+    ['its run ends', false],
+    ['the run is ended from outside', true],
+  ])(
+    'a hold of the same tip was let go as %s: no press goes under its request',
+    async (_name, outside) => {
+      const gg = manual<GiftResult>()
+      const releaseHeld = vi.fn(async () => 'released' as const)
+      const r = rig({
+        grantGift: gg.fn,
+        releaseHeld,
+        holdFirstTip: vi.fn(async (input) => {
+          const { requestId } = input.tip
+          const held = { requestId, endsAt: 0 }
+          input.onHold?.(held)
+          return { ...held, holdId: 'h1', writer: 'GWRITER', leafHash: 'aa' }
+        }),
+      })
+      r.flow.open(one, { payTo: 'GWRITER' })
+      await flush()
+      r.flow.create()
+      for (let i = 0; i < 4; i++) await flush()
+      ;(gg.fn.mock.calls[0]![0] as Ask).sent()
+      if (outside) r.flow.stop()
+      gg.calls[0]!.resolve({ ok: false, reason: 'paused' })
+      for (let i = 0; i < 6; i++) await flush()
+      expect({
+        released: releaseHeld.mock.calls.length,
+        left: state().left,
+      }).toEqual({ released: 1, left: undefined })
+    }
+  )
+
+  it('signed out while it waits: nothing is kept in this browser', async () => {
+    const r = await asking()
+    tokenNames(null)
+    r.flow.stop()
+    r.gg.calls[0]!.resolve({ ok: true, prepared })
+    for (let i = 0; i < 4; i++) await flush()
+    tokenNames(session)
+    expect(state().left).toBeUndefined()
   })
 })
 

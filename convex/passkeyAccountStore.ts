@@ -18,7 +18,7 @@
 import { getAuthUserId } from './lib/liveSession'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
-import type { Doc } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
   internalQuery,
@@ -32,6 +32,7 @@ import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
 import { originalCredential } from './lib/passkey/accountOf'
 import { LAND_MARGIN_MS, NOT_LANDED } from './lib/passkey/deploy'
+import { askTurn, leaveTurn } from './lib/sponsor/turns'
 
 /** Most automatic attempts before the account waits for a manual retry. */
 export const MAX_DEPLOY_ATTEMPTS = 5
@@ -154,6 +155,10 @@ function held(
  *
  * `takeover`: only attempt `takeover`, still `deploying` (a run inside a
  * request that stopped; `checkInlineDeploy`).
+ *
+ * Accounts are opened one at a time (`lib/sponsor/turns.ts`): while another
+ * send has the sponsor's turn, this one waits in line and claims nothing. The
+ * account is still opening then, and its turn starts its run.
  */
 export const claimDeploy = internalMutation({
   args: {
@@ -207,6 +212,24 @@ export const claimDeploy = internalMutation({
           updatedAt: now,
         },
       })
+      await leaveTurn(ctx, a.contractId)
+      return null
+    }
+    const { turn, waited } = await askTurn(ctx, {
+      account: 'sponsor',
+      ref: a.contractId,
+      run: {
+        kind: 'deploy',
+        rowId: row._id,
+        ...(args.takeover !== undefined ? { takeover: args.takeover } : {}),
+      },
+    })
+    if (!turn) {
+      // The attempt is to come: no failure, and none left without a retry.
+      if (a.stage === 'failed')
+        await ctx.db.patch(row._id, {
+          account: { ...a, error: undefined, retrying: true, updatedAt: now },
+        })
       return null
     }
     const { inlineCheck, ...rest } = settled(a)
@@ -229,6 +252,8 @@ export const claimDeploy = internalMutation({
         updatedAt: now,
       },
     })
+    // Its first gift goes beside it, as for an account that did not wait.
+    if (waited) await startReservedGift(ctx, row.userId)
     return {
       credentialId: row.credentialId,
       publicKeyRaw: row.publicKeyRaw,
@@ -240,6 +265,20 @@ export const claimDeploy = internalMutation({
     }
   },
 })
+
+/** Starts the reader's first gift, if one is reserved and not signed. */
+async function startReservedGift(ctx: MutationCtx, userId: Id<'users'>) {
+  const gift = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .order('desc')
+    .first()
+  if (gift?.status !== 'pending' || !gift.beforeDeploy || gift.txHash) return
+  await ctx.scheduler.runAfter(0, internal.practice.sendWhenDeployed, {
+    grantId: gift._id,
+    attempt: 0,
+  })
+}
 
 /**
  * The safety net of an attempt run inside a reader's request (scheduled by
@@ -486,6 +525,7 @@ async function recordDeployed(
       updatedAt: now,
     },
   })
+  await leaveTurn(ctx, a.contractId)
   // Never take the address from a wallet. A wallet linked while this
   // account had failed ends the row at its claim (`claimDeploy`), and a link
   // is refused while the row is pending or deploying, so a verified address
@@ -520,6 +560,7 @@ async function recordFailed(
       updatedAt: Date.now(),
     },
   })
+  await leaveTurn(ctx, a.contractId)
   if (retrying) {
     // A waited-for deploy that can no longer land: sent again at once.
     const delay =
@@ -585,6 +626,7 @@ async function replace(
       updatedAt: now,
     },
   })
+  await leaveTurn(ctx, a.contractId)
   console.warn('[passkeyAccount] PASSKEY_ADDRESS_REPLACED')
   await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
     rowId: row._id,

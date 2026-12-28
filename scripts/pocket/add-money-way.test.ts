@@ -73,6 +73,16 @@ describe('dockAddMoney: the tip bar when no amount fits', () => {
     })
   })
 
+  it('no balance: nothing was spent from it, so it is not called spent', () => {
+    expect(dockAddMoney({ ...left(0), status: 'none' }, true)).toEqual({
+      line: 'Adding your own money comes later.',
+    })
+    for (const status of ['ready', 'closing'] as const)
+      expect(dockAddMoney({ ...left(0), status }, true)).toEqual({
+        line: 'Your practice money is spent. Adding your own money comes later.',
+      })
+  })
+
   it('a wallet account: the add-money sheet; the kind not known: nothing yet', () => {
     expect(dockAddMoney({ holds: 'own', available: null }, false)).toBe('add')
     expect(dockAddMoney({ holds: 'own', available: null }, null)).toBeNull()

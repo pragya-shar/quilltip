@@ -1483,7 +1483,17 @@ async function grantSteps(
     state,
     undefined,
     earlyIfAnswered(first.reads)
-  )
+  ).catch((error: unknown) => {
+    // In line: the same browser asking again gets this gift. Not queued: it
+    // was closed with nothing sent or paid, and a first gift is asked for
+    // again, as when it is sent beside its account's deploy.
+    if (
+      error instanceof WaitsForTurn ||
+      (g.kind === 'session' && error instanceof NotQueued)
+    )
+      throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+    throw error
+  })
 }
 
 /** How long a first grant's answer waits for the deploy beside it to be
@@ -1529,6 +1539,7 @@ async function waitAfterUnsent(
     error instanceof DeployNotSent ||
     error instanceof ReservationClosed ||
     error instanceof ClaimBusy ||
+    error instanceof WaitsForTurn ||
     error instanceof NotQueued
   ) {
     return true
@@ -1570,6 +1581,11 @@ class ReservationClosed extends Error {}
 /** Another run holds the claim to sign the reservation (`claimToSign`):
  * that run signs it, and nothing was signed here. */
 class ClaimBusy extends Error {}
+
+/** Another gift has the treasury's turn (`claimToSign`): nothing was signed,
+ * the reservation stays open, and its own turn starts the run that sends it
+ * (`sendWhenDeployed`). */
+class WaitsForTurn extends Error {}
 
 /**
  * Every grant bounds the treasury read between the final claim and
@@ -1638,7 +1654,8 @@ export async function waitForDeploySend(
       refuse(why.code, why.message)
     }
     if (r.deployed || r.deploySent) return waited
-    if (Date.now() >= deadline) throw new DeployNotSent()
+    // In line: its turn starts this gift again.
+    if (r.waits || Date.now() >= deadline) throw new DeployNotSent()
     waited = true
     await Promise.race([
       new Promise((resolve) => setTimeout(resolve, DEPLOY_SEND_POLL_MS)),
@@ -1651,21 +1668,26 @@ export async function waitForDeploySend(
 /**
  * Claims the reservation for this run to sign (`claimToSign`), with the
  * checks that come right before signing. Throws when nothing may be signed
- * here: `ReservationClosed`, `ClaimBusy`, or the refusal that closes it.
+ * here: `ReservationClosed`, `ClaimBusy`, `WaitsForTurn`, or the refusal that
+ * closes it. Returns whether it has the treasury's turn: always, unless it is
+ * claimed `beside` a deploy that is not signed yet.
  */
 async function claimToSign(
   ctx: ActionCtx,
   grantId: Id<'practiceGrants'>,
-  claim: string
-): Promise<void> {
+  claim: string,
+  beside: boolean
+): Promise<boolean> {
   const c = await ctx.runMutation(internal.practiceStore.claimToSign, {
     grantId,
     claim,
+    ...(beside ? { beside } : {}),
     now: Date.now(),
   })
-  if (c.ok) return
+  if (c.ok) return c.turn !== false
   if (c.why === 'closed') throw new ReservationClosed()
   if (c.why === 'busy') throw new ClaimBusy()
+  if (c.why === 'turn') throw new WaitsForTurn()
   refuse(
     c.code,
     c.code === 'SIGN_IN_AGAIN'
@@ -1778,9 +1800,13 @@ async function sendGrant(
             // taken again, so its checks (the alerts, the session) still
             // come after the wait, right before the signature.
             const endWait = new AbortController()
-            const claiming = claimToSign(ctx, grantId, claim).then(() => {
-              claimed = true
-            })
+            const beside = deployBy !== undefined
+            const claiming = claimToSign(ctx, grantId, claim, beside).then(
+              (turn) => {
+                claimed = true
+                return turn
+              }
+            )
             claiming.catch(() => {})
             const waiting =
               deployBy === undefined
@@ -1793,11 +1819,17 @@ async function sendGrant(
             waiting?.catch(() => {})
             try {
               // Either one's failure ends the other: the wait stops at once.
-              const [waited] = await Promise.all([waiting, claiming])
+              const [waited, turn] = await Promise.all([waiting, claiming])
               if (claimBy !== undefined && Date.now() > claimBy) {
                 throw new DeployNotSent()
               }
-              if (waited) await claimToSign(ctx, grantId, claim)
+              if (
+                (waited || !turn) &&
+                !(await claimToSign(ctx, grantId, claim, beside))
+              ) {
+                // The deploy that was signed failed meanwhile.
+                throw new DeployNotSent()
+              }
               stage('grant_claimed')
             } catch (error) {
               // Nothing signed here: a claim taken beside the wait is given
@@ -1817,7 +1849,11 @@ async function sendGrant(
             }
           },
         }
-      : { beforeSign: () => claimToSign(ctx, grantId, claim) }),
+      : {
+          beforeSign: async () => {
+            await claimToSign(ctx, grantId, claim, false)
+          },
+        }),
     reserveSignature: async (hash, _fee, maxTime) => {
       const result = await ctx.runMutation(internal.practiceStore.markSigned, {
         grantId,
@@ -2006,7 +2042,8 @@ async function sendGrant(
     if (
       error instanceof DeployNotSent ||
       error instanceof ReservationClosed ||
-      error instanceof ClaimBusy
+      error instanceof ClaimBusy ||
+      error instanceof WaitsForTurn
     ) {
       throw error
     }
@@ -2198,6 +2235,12 @@ export {
  * the reader's verified address. A deploy that fails after the gift was sent
  * leaves the gift at that address, where the retry deploys the account.
  *
+ * `attempt` 0: started by a turn in the line of the treasury, or of the
+ * sponsor for its account (`lib/sponsor/turns.ts`). It waits for the deploy as
+ * the first check does, and schedules no check: a gift reserved before its
+ * account's deploy has its own, and one that waits in line again gets
+ * another turn.
+ *
  * A reservation that was signed, finished or failed meanwhile is left
  * alone. An account row that no longer names the address, or a deploy not
  * on its way within the wait, closes the reservation as failed and gives
@@ -2218,6 +2261,7 @@ export const sendWhenDeployed = internalAction({
       })
     /** The next check, or the end of the wait. */
     const checkAgain = async () => {
+      if (args.attempt === 0) return
       if (args.attempt >= DEPLOY_WAIT_CHECKS) {
         return void (await fail('PRACTICE_DEPLOY_WAIT'))
       }
@@ -2241,8 +2285,8 @@ export const sendWhenDeployed = internalAction({
           r.feeOverCap ? 'PRACTICE_ACCOUNT_FEE' : 'PRACTICE_ACCOUNT_FAILED'
         ))
       }
-      const deployWaitMs = args.attempt === 1 ? deploySendWaitMs() : 0
-      if (!r.deployed && !r.deploySent && deployWaitMs === 0) {
+      const deployWaitMs = args.attempt <= 1 ? deploySendWaitMs() : 0
+      if (r.waits || (!r.deployed && !r.deploySent && deployWaitMs === 0)) {
         return await checkAgain()
       }
       await sendGrant(
@@ -2274,9 +2318,13 @@ export const sendWhenDeployed = internalAction({
         await acceptGiftHold(ctx, r.userId, r.devicePublicKey)
       }
     } catch (error) {
-      // Not on its way yet, or claimed by the first check, which can still
-      // stop before it signs: the next check looks again.
-      if (error instanceof DeployNotSent || error instanceof ClaimBusy) {
+      // Not on its way yet, in line, or claimed by the first check, which can
+      // still stop before it signs: the next check looks again.
+      if (
+        error instanceof DeployNotSent ||
+        error instanceof ClaimBusy ||
+        error instanceof WaitsForTurn
+      ) {
         return await checkAgain()
       }
       // The first check signed it meanwhile: that run sends it.

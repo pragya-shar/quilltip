@@ -202,6 +202,11 @@ export const CHANGE_FLOOR_MS = 500
  * not sent (it never left this browser). */
 export const GRANT_ASK_LIMIT_MS = 2 * 60_000
 
+/** An ask that is with the server when that time ends is waited for this
+ * much longer: the gift may land inside it, and the server then prepares the
+ * tip in the same answer. */
+export const GRANT_LAST_ANSWER_MS = 30_000
+
 /** How often it is asked again past FLOW_LIMIT_MS. */
 export const PENDING_SLOW_RETRY_MS = 10_000
 
@@ -628,7 +633,7 @@ export function createFlow(deps: Deps) {
     }
     beat()
   }
-  const barRefused = () => {
+  const barRefused = (again = false) => {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
@@ -637,6 +642,7 @@ export function createFlow(deps: Deps) {
       phase: 'refused',
       id: tipId(),
       articleId: intent.articleId,
+      ...(again ? { again } : {}),
     })
   }
   /** The ready tip has no press price: it ends now, unsent, with nothing
@@ -1413,11 +1419,16 @@ export function createFlow(deps: Deps) {
     // but the bar's ready tip, and a release that was answered.
     let releaseAtEnd = true
     let runReader: string | null = null
+    /** An end with the tip not signed here: the server may have prepared it,
+     * or may still, so the reader's next press of it goes under the same
+     * request. Set once an ask has left. */
+    let leaveAsk = () => {}
     const follow = (
       held: { requestId: string; endsAt: number },
       accepted: boolean
     ) => {
       releaseAtEnd = false
+      leaveAsk = () => {}
       if (accepted) giftMark.set(runReader)
       stopTimer?.()
       stopLimit?.()
@@ -1437,14 +1448,21 @@ export function createFlow(deps: Deps) {
       // again with the same key (the server answers the same grant).
       // What the server last said of the account (`notOpen`) is kept over
       // an ask that had no answer.
-      // The first tip's request, the same for every ask of this run: the
-      // server prepares it once the grant is sent and indexed, and the bar
-      // sends under it only if its tip is this same tip.
-      const firstRequest: FirstTipRequest = {
-        requestId: crypto.randomUUID(),
+      // The first tip's request, the same for every ask of this run, and of
+      // a run before it for the same tip that stopped waiting: the server
+      // prepares it once the grant is sent and indexed, and the bar sends
+      // under it only if its tip is this same tip.
+      const choice = {
         articleId: intent!.articleId,
         amountCents: intent!.amount.cents,
         highlight: intent!.passage ?? null,
+      }
+      const firstRequest: FirstTipRequest = firstTipWriter.leftAsk?.(
+        runReader,
+        choice
+      ) ?? {
+        requestId: crypto.randomUUID(),
+        ...choice,
         madeAt: { steady: performance.now(), wall: Date.now() },
       }
       // The bar knows its own tip by it before the ask leaves: the server
@@ -1452,6 +1470,9 @@ export function createFlow(deps: Deps) {
       askedAs = { id: tipId(), requestId: firstRequest.requestId }
       if (barWaiting) barSay()
       const askGift = (): Promise<GiftResult> => {
+        /** The request left, and the server has not answered it. */
+        let withServer = false
+        let answered = () => {}
         const asked = services
           .grantGift({
             devicePublicKey: key.publicKey,
@@ -1462,7 +1483,16 @@ export function createFlow(deps: Deps) {
             // Its request left: a reload, or a second tab, from now knows
             // its practice money may land. An ask that returned without
             // sending notes nothing.
-            sent: () => firstTipWriter.grantAsked?.(tipId()),
+            sent: () => {
+              withServer = true
+              leaveAsk =
+                firstTipWriter.grantAsked?.(tipId(), runReader, firstRequest) ??
+                leaveAsk
+            },
+            waiting: () => {
+              withServer = false
+              answered()
+            },
           })
           .then((answer) => {
             if (answer.ok === 'pending') notOpen = answer.account === 'not-open'
@@ -1482,14 +1512,21 @@ export function createFlow(deps: Deps) {
             return { ok: 'pending' }
           })
         // An answer held open (the connection up, no reply) is waited for
-        // only until the ask's limit: then it counts as no answer, and the
-        // wait ends with Try again. The server answers that same grant
-        // whenever it is asked again.
+        // only until the ask's limit, and a request the server still has
+        // then a moment longer: its gift may be landing, with the tip
+        // prepared in the answer. Then it counts as no answer, and the wait
+        // ends with Try again. The server answers that same grant whenever
+        // it is asked again.
         const left = Math.max(0, startedAt + GRANT_ASK_LIMIT_MS - now())
         return Promise.race([
           asked,
           new Promise<GiftResult>((resolve) => {
-            const stop = after(left + 1, () => resolve({ ok: 'pending' }))
+            const none = () => resolve({ ok: 'pending' })
+            let stop = after(left + 1, () => {
+              if (!withServer) return none()
+              answered = none
+              stop = after(GRANT_LAST_ANSWER_MS, none)
+            })
             void asked.then(
               () => stop?.(),
               () => stop?.()
@@ -1632,11 +1669,17 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return
         if (gift.ok === true) giftMark.set(runReader)
         if (outcome !== 'failed') return follow(held, outcome === 'accepted')
+        leaveAsk = () => {}
         barUnpriced()
         lock.release()
         lock.drop?.()
         return
       }
+      // Said before the bar hears how this run ended, so its button is never
+      // held for this request; a bar that sends the tip takes it back. (A
+      // hold of it ended on the server: nothing goes under it.)
+      if (!held) leaveAsk()
+      leaveAsk = () => {}
       if (gift.ok === true) {
         // This browser now holds the practice money's key.
         giftMark.set(runReader)
@@ -1678,7 +1721,7 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return
       }
       lock.release()
-      barRefused()
+      barRefused(reason === 'not-open' || reason === 'unanswered')
       // A fresh sign-in is asked for: on a signed-in start its passkey's
       // challenge is asked for now, so the sheet's sign-in opens in its tap.
       const own = reason === 'sign-in-again' ? ownCredential() : null
@@ -1703,13 +1746,19 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return
         if (released !== 'released')
           return follow(held, released === 'accepted')
-      }
+      } else leaveAsk()
+      leaveAsk = () => {}
       runFailed(error)
     } finally {
       endCalls(ended)
-      // Not sent: its held tip, if any, is let go.
-      if (releaseAtEnd)
-        void holding.then((held) => held && services.releaseHeld?.(held))
+      // Ended from outside: its held tip, if any, is let go; without one the
+      // ask's request is kept.
+      const leave = leaveAsk
+      const release = releaseAtEnd
+      void holding.then((held) => {
+        if (!held) leave()
+        else if (release) void services.releaseHeld?.(held)
+      })
     }
   }
 

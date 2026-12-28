@@ -1130,6 +1130,7 @@ export function liveServices(): NewcomerServices {
       devicePublicKey,
       extractable,
       sent: leaving,
+      waiting,
       signal,
       reader: runReader,
       tip,
@@ -1252,6 +1253,7 @@ export function liveServices(): NewcomerServices {
         } catch (error) {
           const code = codeOf(error)
           if (code && WAITING.has(code)) {
+            waiting?.()
             // The grant may still land: the setup is kept for the next
             // ask. The server sends the grant by itself and pushes what
             // came of it, so this ask watches for that: while the account

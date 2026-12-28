@@ -345,6 +345,9 @@ export interface NewcomerServices extends PracticeKeyServices {
     /** Called as the grant's request leaves for the server (not when an
      * ask returns without sending: a setup that waits, another tab's). */
     sent?: () => void
+    /** Called when the server answered that this grant must wait: from then
+     * on the ask only watches for it, and the server prepares nothing. */
+    waiting?: () => void
     /** The first tip's request: the server prepares it once the grant is
      * sent and indexed, and nothing for it before. */
     tip?: Omit<FirstTipRequest, 'prepared'>

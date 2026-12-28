@@ -377,6 +377,8 @@ export function createSendQueue(
               requestId: to,
               originId: first,
               replacesRequestId: from,
+              // The new id's prepare is this press's own.
+              freshUntil: undefined,
               // Every id the tip has had stays with it.
               pastIds: before,
               submit: undefined,

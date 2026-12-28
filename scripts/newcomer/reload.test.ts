@@ -20,6 +20,22 @@ const opening = (id = 'run-1', articleId = 'a1') =>
     detail: 'Opening your account',
   }) as const
 
+/** The grant's reader, and the request its ask names the tip by. */
+const ASKED: Parameters<
+  (typeof import('@/shell/firstTip'))['firstTipWriter']['grantAsked']
+> extends [string, ...infer Rest]
+  ? Rest
+  : never = [
+  'reader-1',
+  {
+    requestId: 'request-1',
+    articleId: 'a1' as never,
+    amountCents: 100,
+    highlight: null,
+    madeAt: { steady: 0, wall: 0 },
+  },
+]
+
 const NOT_SENT = {
   phase: 'refused',
   id: 'run-1',
@@ -65,7 +81,7 @@ async function pressedAndAsked(user = 'reader-1') {
   before.firstTipWriter.set(opening())
   await signIn(before, user)
   before.firstTipWriter.accountOpened('run-1', user)
-  before.firstTipWriter.grantAsked('run-1')
+  before.firstTipWriter.grantAsked('run-1', ...ASKED)
   return before
 }
 
@@ -294,7 +310,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     // next writes for the same tip must not make it reader 2's.
     writeToken('reader-2|s2')
     tab.firstTipWriter.set({ ...opening(), detail: 'Still opening' })
-    tab.firstTipWriter.grantAsked('run-1')
+    tab.firstTipWriter.grantAsked('run-1', ...ASKED)
     const dropped = record()
     const asReader2 = await page('reader-2')
     expect({
@@ -475,7 +491,7 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
     await signIn(tab1, 'reader-1')
     tab1.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
     // Its request left (the services' send), then the tab closed.
-    tab1.firstTipWriter.grantAsked('run-1')
+    tab1.firstTipWriter.grantAsked('run-1', ...ASKED)
     const next = await page('reader-1')
     const said = next.firstTip.get()
     const onWayAtLoad = onWay()
@@ -496,6 +512,258 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
       tipOffered: false,
       afterTip: false,
       record: null,
+    })
+  })
+
+  describe('the page stopped waiting and said that the tip was not sent', () => {
+    const unasked = () =>
+      document.documentElement.hasAttribute('data-gift-unasked')
+    /** Pressed, the account's passkey signed in, the gift asked for (or
+     * not), and the page's limit reached. */
+    async function stoppedWaiting(asked = true) {
+      const before = await page()
+      before.firstTipWriter.set(opening())
+      await signIn(before, 'reader-1')
+      before.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
+      if (asked) before.firstTipWriter.grantAsked('run-1', ...ASKED)
+      vi.advanceTimersByTime(3 * 60_000)
+      before.firstTipWriter.set({
+        phase: 'refused',
+        id: 'run-1',
+        articleId: 'a1',
+        again: true,
+      })
+      return before
+    }
+
+    it.each([
+      ['its gift asked for', true],
+      ['its gift not asked for yet', false],
+    ])(
+      'the bar offers the tip again on this page, %s, until the window of the press ends',
+      async (_, asked) => {
+        const store = await stoppedWaiting(asked)
+        const offered = { tip: unasked(), onWay: onWay() }
+        const passkey = store.firstTipWriter.unaskedCredential()
+        vi.advanceTimersByTime(store.GIFT_WAIT_MS - 3 * 60_000 - 1)
+        const nearEnd = unasked()
+        vi.advanceTimersByTime(2)
+        expect({
+          offered,
+          passkey,
+          nearEnd,
+          after: unasked(),
+          record: record(),
+        }).toEqual({
+          offered: { tip: true, onWay: false },
+          passkey: { credentialId: 'cred-1', user: 'reader-1' },
+          nearEnd: true,
+          after: false,
+          record: null,
+        })
+      }
+    )
+
+    it('a reload offers it too, and does not say a second time that it was not sent', async () => {
+      await stoppedWaiting()
+      vi.advanceTimersByTime(60_000)
+      const after = await page('reader-1')
+      const first = { state: after.firstTip.get().phase, tip: unasked() }
+      vi.advanceTimersByTime(after.GIFT_WAIT_MS - 4 * 60_000 + 1)
+      expect({ first, after: unasked(), record: record() }).toEqual({
+        first: { state: 'idle', tip: true },
+        after: false,
+        record: null,
+      })
+    })
+
+    it('once a tip was sent, nothing of it is left, and a reload says nothing', async () => {
+      const store = await stoppedWaiting()
+      store.firstTip.tipSent()
+      const here = { tip: unasked(), record: record() }
+      const after = await page('reader-1')
+      expect({
+        here,
+        reloaded: { state: after.firstTip.get().phase, tip: unasked() },
+      }).toEqual({
+        here: { tip: false, record: null },
+        reloaded: { state: 'idle', tip: false },
+      })
+    })
+
+    it('the same tip tried again keeps the time of the first press', async () => {
+      const store = await stoppedWaiting()
+      const first = JSON.parse(record()!) as { at: number }
+      vi.advanceTimersByTime(60_000)
+      store.firstTipWriter.set(opening('run-2'))
+      const second = JSON.parse(record()!) as { at: number; again?: true }
+      expect({ at: second.at, again: second.again }).toEqual({
+        at: first.at,
+        again: undefined,
+      })
+    })
+
+    it('tried again, and stopped past the window of the first press: nothing is offered', async () => {
+      const store = await stoppedWaiting()
+      vi.advanceTimersByTime(6 * 60_000)
+      store.firstTipWriter.set(opening('run-2'))
+      store.firstTipWriter.accountOpened('run-2', 'reader-1', 'cred-1')
+      vi.advanceTimersByTime(2 * 60_000)
+      store.firstTipWriter.set({
+        phase: 'refused',
+        id: 'run-2',
+        articleId: 'a1',
+        again: true,
+      })
+      expect({ tip: unasked(), record: record() }).toEqual({
+        tip: false,
+        record: null,
+      })
+    })
+
+    it('another reader is offered nothing, on this page and after a reload', async () => {
+      await stoppedWaiting()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      writeToken('reader-2|s2')
+      paymentsStore.readSession()
+      const here = unasked()
+      const after = await page('reader-2')
+      expect({
+        here,
+        reloaded: { state: after.firstTip.get().phase, tip: unasked() },
+        record: record(),
+      }).toEqual({
+        here: false,
+        reloaded: { state: 'idle', tip: false },
+        record: null,
+      })
+    })
+
+    it('an end that the server decided offers nothing again', async () => {
+      const store = await stoppedWaiting()
+      store.firstTipWriter.set(opening('run-2'))
+      store.firstTipWriter.set({
+        phase: 'refused',
+        id: 'run-2',
+        articleId: 'a1',
+      })
+      expect({ tip: unasked(), record: record() }).toEqual({
+        tip: false,
+        record: null,
+      })
+    })
+  })
+
+  describe('the request its grant named the tip by', () => {
+    /** What this page's next press of the same tip goes under. */
+    const nextPress = async (session: string, over: object = {}) => {
+      const { leftTips } = await import('@/lib/payments/leftTips')
+      return leftTips.find(session, {
+        articleId: 'a1',
+        amountCents: 100,
+        highlight: null,
+        ...over,
+      })
+    }
+
+    it('is what the next press of the same tip goes under after a reload, as old as it is', async () => {
+      const made = Date.now()
+      ASKED[1].madeAt.wall = made
+      await pressedAndAsked()
+      await page('reader-1')
+      expect(await nextPress('reader-1|s1')).toEqual({
+        requestId: 'request-1',
+        articleId: 'a1',
+        amountCents: 100,
+        highlight: null,
+        madeAt: { steady: null, wall: made },
+      })
+      expect(await nextPress('reader-1|s1', { amountCents: 200 })).toBeNull()
+      expect(await nextPress('reader-1|s2')).toBeNull()
+    })
+
+    it('a line keeps its place', async () => {
+      const passage = { text: 'A line.', startOffset: 10, endOffset: 17 }
+      ASKED[1].madeAt.wall = Date.now()
+      const before = await page()
+      before.firstTipWriter.set({ ...opening(), passage })
+      await signIn(before, 'reader-1')
+      before.firstTipWriter.accountOpened('run-1', 'reader-1')
+      before.firstTipWriter.grantAsked('run-1', ...ASKED)
+      await page('reader-1')
+      expect(await nextPress('reader-1|s1')).toBeNull()
+      expect(
+        (await nextPress('reader-1|s1', { highlight: passage }))?.requestId
+      ).toBe('request-1')
+    })
+
+    it('the page stopped waiting, then a reload: still that request, and none once its tip was sent', async () => {
+      ASKED[1].madeAt.wall = Date.now()
+      const before = await page()
+      before.firstTipWriter.set(opening())
+      await signIn(before, 'reader-1')
+      before.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
+      const leave = before.firstTipWriter.grantAsked('run-1', ...ASKED)
+      vi.advanceTimersByTime(2 * 60_000)
+      leave()
+      before.firstTipWriter.set({
+        phase: 'refused',
+        id: 'run-1',
+        articleId: 'a1',
+        again: true,
+      })
+      await page('reader-1')
+      expect((await nextPress('reader-1|s1'))?.requestId).toBe('request-1')
+      const { leftTips } = await import('@/lib/payments/leftTips')
+      leftTips.take('request-1')
+      // Another load brings nothing of it back.
+      await page('reader-1')
+      expect(await nextPress('reader-1|s1')).toBeNull()
+    })
+
+    it('another tab still works on it: this tab leaves it alone', async () => {
+      ASKED[1].madeAt.wall = Date.now()
+      await pressedAndAsked()
+      lockHeldElsewhere()
+      await page('reader-1')
+      expect(await nextPress('reader-1|s1')).toBeNull()
+    })
+
+    it.each([
+      ['a sign-out', null],
+      ['another reader', 'reader-2|s2'],
+    ])('%s here keeps nothing of it', async (_name, pair) => {
+      ASKED[1].madeAt.wall = Date.now()
+      await pressedAndAsked()
+      const after = await page('reader-1')
+      expect(await nextPress('reader-1|s1')).not.toBeNull()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      const leave = after.firstTipWriter.grantAsked('run-1', ...ASKED)
+      writeToken(pair)
+      paymentsStore.readSession()
+      // A run that ends after that leaves nothing for them either.
+      leave()
+      expect(window.localStorage.getItem('qt:first-tip:left')).toBeNull()
+    })
+
+    it("held by Quilltip: the hold sends it, and no control's press goes under it, here or after a reload", async () => {
+      ASKED[1].madeAt.wall = Date.now()
+      const before = await pressedAndAsked()
+      const held = { requestId: 'request-1', endsAt: Date.now() + 60_000 }
+      const leftBefore = async () =>
+        (await import('@/lib/payments/leftTips')).leftTips.leave(
+          'reader-1|s1',
+          ASKED[1]
+        )
+      await leftBefore()
+      before.firstTipWriter.heldTip('run-1', held)
+      expect(await nextPress('reader-1|s1')).toBeNull()
+      await page('reader-1')
+      expect(await nextPress('reader-1|s1')).toBeNull()
+      // The page lost the hold's answer, and learns of it from the grant.
+      await leftBefore()
+      before.firstTipWriter.followHeld('run-1', 'reader-1', held, true)
+      expect(await nextPress('reader-1|s1')).toBeNull()
     })
   })
 
@@ -592,7 +860,7 @@ describe(
       before.firstTipWriter.set({ ...opening(), about: ABOUT })
       await signIn(before, user)
       before.firstTipWriter.accountOpened('run-1', user)
-      before.firstTipWriter.grantAsked('run-1')
+      before.firstTipWriter.grantAsked('run-1', ...ASKED)
       before.firstTipWriter.heldTip('run-1', {
         requestId: 'req-1',
         endsAt: Date.now() + lifeMs,
@@ -1117,7 +1385,7 @@ describe(
       before.firstTipWriter.set({ ...opening(), about: ABOUT })
       await signIn(before, 'reader-1')
       before.firstTipWriter.accountOpened('run-1', 'reader-1')
-      before.firstTipWriter.grantAsked('run-1')
+      before.firstTipWriter.grantAsked('run-1', ...ASKED)
       before.firstTipWriter.heldTip('run-1', {
         requestId: 'req-1',
         endsAt: Date.now() + 60 * 60_000,
@@ -1274,7 +1542,7 @@ describe(
       before.firstTipWriter.set({ ...opening(), about: ABOUT })
       await signIn(before, 'reader-1')
       before.firstTipWriter.accountOpened('run-1', 'reader-1')
-      before.firstTipWriter.grantAsked('run-1')
+      before.firstTipWriter.grantAsked('run-1', ...ASKED)
       before.firstTipWriter.heldTip('run-1', {
         requestId: 'req-1',
         endsAt: Date.now() + LIFE + 30_000,
