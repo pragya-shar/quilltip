@@ -169,8 +169,15 @@ function practiceOf(
     practiceKeyMissing?: boolean
   }
 ): NonNullable<BalanceView['practice']> {
-  const { started, grantsOn, grantWaiting, refillKeyId, refillFor, refillNew } =
-    session.practice
+  const {
+    started,
+    grantsOn,
+    grantWaiting,
+    refillKeyId,
+    refillFor,
+    refillNew,
+    first,
+  } = session.practice
   const open = session.status === 'open'
   // Sent to an account that is not open yet: the money is at its address, and
   // can be used once the account opens. Until then it is on its way.
@@ -192,6 +199,7 @@ function practiceOf(
     grantsOn,
     grantWaiting: grantWaiting || opening,
     ...offer,
+    ...(first ? { first } : {}),
   }
 }
 

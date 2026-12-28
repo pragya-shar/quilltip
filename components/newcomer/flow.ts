@@ -61,6 +61,14 @@ export type StartNote =
    * no lock, no challenge spent; the next press probes again. */
   | 'storage'
 
+/** The server's answers for one moment: a later press may get another. */
+const FOR_NOW: ReadonlySet<Refusal> = new Set([
+  'connection-limit',
+  'rate-limited',
+  'run-out',
+  'had-today',
+  'empty',
+])
 /** The notes the bar says in its own place: no passkey was made, and the
  * press beside them is the one way on. */
 const BAR_NOTES: ReadonlySet<StartNote> = new Set([
@@ -1934,6 +1942,18 @@ export function createFlow(deps: Deps) {
           view = { name: 'preparing' }
         } else if (now === accountUser)
           set({ name: 'refused', reason: 'sign-in-again', why: 'back' })
+      }
+      // Refused for that moment only (this connection's limit, the day's
+      // money), and the bar offers the tip to its signed-in reader again: a
+      // new press, never the old answer. That answer was the server's, so
+      // nothing of the old run can still land.
+      if (
+        options.signedIn &&
+        view.name === 'refused' &&
+        FOR_NOW.has(view.reason)
+      ) {
+        dropRun(null)
+        view = { name: 'preparing' }
       }
       // A refusal's start whose session has gone is the passkey start again.
       const left = !options.signedIn && sessionLeft()

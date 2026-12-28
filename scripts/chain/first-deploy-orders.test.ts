@@ -416,6 +416,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { accountAddress } from '../../convex/lib/passkey/account'
 import { practiceConfig } from '../../convex/lib/practiceConfig'
+import { gateFor } from '../../lib/passkey/routeGate'
 import deployFixture from './fixtures/sponsor-deploy.json'
 import { loadAll, loadOnce } from './loadOnce'
 
@@ -3209,5 +3210,258 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
     await w.crons()
     await run(20_000, 100)
     await booked(w, [])
+  })
+})
+
+describe('a first tip that starts again', { timeout: 300_000 }, () => {
+  /** A reader whose account opened, and whose gift was never asked for. */
+  const opened = async (n = 1) => {
+    const w = await world()
+    vi.stubEnv('PASSKEY_REGISTRATION', 'open')
+    const r = await reader(w, n)
+    void w.t.action(internal.passkeyDeploy.deploy, { rowId: r.rowId })
+    await run(8_000, 100)
+    expect(net.contracts.has(r.contractId)).toBe(true)
+    return { w, r, ...tabs(w, r) }
+  }
+  const tabs = (w: Awaited<ReturnType<typeof world>>, r: Reader) => {
+    const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+    return {
+      /** The server's word: the passkey its first tip may start again with. */
+      word: async () => (await as.query(api.balance.session))?.practice.first,
+      ask: (device = r.device, gate?: Loose) =>
+        as
+          .action(api.practice.grantFirst, {
+            devicePublicKey: device,
+            extractable: false,
+            ...(gate ? { gate } : {}),
+          })
+          .then(
+            () => 'ALLOWED',
+            (e: Loose) => String(e?.data?.code ?? e)
+          ),
+    }
+  }
+  const passkeyOf = (n: number) => Buffer.alloc(16, n).toString('base64url')
+  const mine = async (w: Awaited<ReturnType<typeof world>>, r: Reader) =>
+    (await w.grants()).filter((g) => g.userId === r.userId)
+
+  it('an account that is open and never had its gift: the word, until its gift is asked for', async () => {
+    const { w, r, word, ask } = await opened()
+    expect(await word()).toBe(passkeyOf(1))
+    const got = ask()
+    await run(300, 50)
+    // On its way: nothing more is offered beside it.
+    expect(await word()).toBeUndefined()
+    await run(10_000, 100)
+    expect(await got).toBe('ALLOWED')
+    expect(await word()).toBeUndefined()
+    expect((await mine(w, r)).map((g) => g.status)).toEqual(['sent'])
+    expect(net.grants.size).toBe(1)
+  })
+
+  it('no word before the account is open', async () => {
+    const w = await world()
+    const r = await reader(w, 1)
+    expect(await tabs(w, r).word()).toBeUndefined()
+  })
+
+  it.each([
+    [
+      'a balance',
+      async (w: Loose, r: Reader) => void (await balanceOf(w, r, 'OPEN')),
+    ],
+    [
+      'a balance that was closed',
+      async (w: Loose, r: Reader) => void (await balanceOf(w, r, 'CLOSED')),
+    ],
+    [
+      'another way to sign in',
+      (w: Loose, r: Reader) =>
+        w.t.run((ctx: Loose) =>
+          ctx.db.insert('authAccounts', {
+            userId: r.userId,
+            provider: 'password',
+            providerAccountId: 'mail',
+          })
+        ),
+    ],
+    [
+      'a wallet for its address',
+      (w: Loose, r: Reader) =>
+        w.t.run((ctx: Loose) =>
+          ctx.db.patch(r.userId, {
+            stellarAddress: Keypair.random().publicKey(),
+          })
+        ),
+    ],
+    [
+      'practice money that is off',
+      () => void vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false'),
+    ],
+    [
+      'no practice money left today',
+      () => void vi.stubEnv('PRACTICE_DAILY_BUDGET_STROOPS', '500000000'),
+      '450000000',
+    ],
+  ] as [string, (w: Loose, r: Reader) => unknown, string?][])(
+    'no word with %s',
+    async (_, change, given) => {
+      const { w, r, word } = await opened()
+      expect(await word()).toBe(passkeyOf(1))
+      await change(w, r)
+      if (given)
+        await w.t.run((ctx) =>
+          ctx.db.insert('practiceDays', {
+            day: new Date().toISOString().slice(0, 10),
+            givenStroops: given,
+          } as never)
+        )
+      expect(await word()).toBeUndefined()
+    }
+  )
+  const balanceOf = (w: Loose, r: Reader, status: 'OPEN' | 'CLOSED') =>
+    w.t.run(async (ctx: Loose) => {
+      const { readChainEnv } = await import('../../convex/lib/chain/env')
+      const chain = readChainEnv()
+      await ctx.db.insert('tabAccounts', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        userId: r.userId,
+        readerAddress: r.contractId,
+        tabContractId: chain.tabContractId,
+        settledSinceBalance: [],
+        confirmedBalance: '0',
+        outstanding: '0',
+        acceptedToday: '0',
+        acceptedDay: '2026-11-27',
+        status,
+        pendingKeys: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    })
+
+  it('the first gift was sent and its answer was lost: no word, a start again asks for no second one, and it lands late', async () => {
+    const { w, r, word, ask } = await opened()
+    net.fate = (step) =>
+      step === 'send_grant_session' ? { lost: true } : undefined
+    net.noLedgerUntil = Date.now() + 40_000
+    const first = ask()
+    await run(30_000, 100)
+    expect(await first).toBe('PRACTICE_PENDING')
+    expect(net.grantSends).toHaveLength(1)
+    expect(await word()).toBeUndefined()
+    // Asked again by this browser, and by another one with a key of its own.
+    const again = [ask(), ask('cd'.repeat(32))]
+    await run(5_000, 100)
+    expect(await word()).toBeUndefined()
+    await run(60_000, 100)
+    expect((await Promise.all(again)).slice(1)).not.toContain('ALLOWED')
+    await w.crons()
+    await run(10_000, 100)
+    expect(net.grantSends).toHaveLength(1)
+    expect(net.grants.size).toBe(1)
+    expect((await mine(w, r)).map((g) => g.status)).toEqual(['sent'])
+    expect(await word()).toBeUndefined()
+  })
+
+  it('the first gift never reached a ledger: the word is back once that is certain, and one gift comes', async () => {
+    const { w, r, word, ask } = await opened()
+    net.fate = (step) =>
+      step === 'send_grant_session' ? { throws: true } : undefined
+    void ask()
+    await run(30_000, 100)
+    expect(await word()).toBeUndefined()
+    net.fate = null
+    // Its time bound passes, and the reconciler closes it.
+    await run(600_000, 1_000)
+    await w.crons()
+    await run(5_000, 100)
+    expect((await mine(w, r)).map((g) => g.status)).toEqual(['failed'])
+    expect(await word()).toBe(passkeyOf(1))
+    // This sign-in is too old for a new key: the passkey is asked for once.
+    const old = ask()
+    await run(1_000, 100)
+    expect(await old).toBe('SIGN_IN_AGAIN')
+    const sessionId = await w.t.run(async (ctx) => {
+      const id = await ctx.db.insert('authSessions', {
+        userId: r.userId,
+        expirationTime: Date.now() + 864e5,
+      })
+      const made = (await ctx.db.get(id))!._creationTime
+      await ctx.db.patch(r.rowId, { lastUsedAt: made })
+      await bindFixtureSession(ctx, id)
+      return id
+    })
+    const again = tabs(w, { ...r, sessionId }).ask()
+    await run(15_000, 100)
+    expect(await again).toBe('ALLOWED')
+    expect(net.grants.size).toBe(1)
+    expect((await mine(w, r)).map((g) => g.status).sort()).toEqual([
+      'failed',
+      'sent',
+    ])
+  })
+
+  it('two pages start again at once, each with a key of its own: one gift', async () => {
+    const { w, r, ask } = await opened()
+    const both = [ask(), ask('cd'.repeat(32))]
+    await run(20_000, 100)
+    const said = await Promise.all(both)
+    expect(said.filter((x) => x === 'ALLOWED')).toHaveLength(1)
+    expect(net.grantSends).toHaveLength(1)
+    expect(net.grants.size).toBe(1)
+    expect((await mine(w, r)).map((g) => g.status)).toEqual(['sent'])
+  })
+
+  it('refused for its connection: refused there again that day, and given at once over another one', async () => {
+    const { w, r, word, ask } = await opened()
+    const secret = 'first gift fixture'
+    vi.stubEnv('PASSKEY_GATE_SECRET', secret)
+    vi.stubEnv('CONVEX_CLOUD_URL', 'https://example.convex.cloud')
+    const over = async (ip: string) =>
+      (await gateFor(
+        new Request('https://example.test/api/practice/first', {
+          headers: { 'x-vercel-forwarded-for': ip },
+        }),
+        'practice-first',
+        { VERCEL: '1', PASSKEY_GATE_SECRET: secret }
+      ))!
+    const home = await over('192.0.2.1')
+    await w.t.run((ctx) =>
+      ctx.db.insert('practiceFirstConnections', {
+        caller: home.caller,
+        day: new Date(home.at).toISOString().slice(0, 10),
+        reservedStroops: practiceConfig(
+          process.env
+        ).dailyBudgetStroops.toString(),
+      })
+    )
+    const counted = () =>
+      w.t.run(async (ctx) =>
+        (await ctx.db.query('practiceFirstConnections').collect()).map((c) => [
+          c.caller === home.caller,
+          c.reservedStroops,
+        ])
+      )
+    const full = await counted()
+    for (let press = 1; press <= 3; press++) {
+      const said = ask(r.device, home)
+      await run(2_000, 100)
+      expect(await said).toBe('PRACTICE_CONNECTION_LIMIT')
+      // Nothing is held for it, and the bar may offer it still.
+      expect(await word()).toBe(passkeyOf(1))
+      expect(await mine(w, r)).toEqual([])
+      expect(await counted()).toEqual(full)
+    }
+    expect(net.grantSends).toEqual([])
+    const elsewhere = ask(r.device, await over('198.51.100.7'))
+    await run(15_000, 100)
+    expect(await elsewhere).toBe('ALLOWED')
+    expect(await word()).toBeUndefined()
+    const [gift] = await mine(w, r)
+    expect(await counted()).toEqual([...full, [false, gift!.amount]])
+    expect(net.grants.size).toBe(1)
   })
 })

@@ -33,6 +33,7 @@
  * on every call; the Tab's other causes (its cached state, the settler,
  * the acceptor) are checked by the tip itself, not here.
  */
+import { StrKey } from '@stellar/stellar-sdk'
 import { getAuthUserId } from './lib/liveSession'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
@@ -42,6 +43,8 @@ import { liveSavedTip } from './lib/chain/savedReader'
 import { SAVED_DAYS, savedTipsEnabled } from './lib/chain/savedTip'
 import { settlementOff } from './lib/chain/tabReadiness'
 import { firstTipWay } from './lib/feeWait'
+import { originalCredential } from './lib/passkey/accountOf'
+import { passkeyConsent } from './lib/passkey/sessionCredential'
 import { tokensFor } from './lib/practiceTokens'
 import {
   GRANT_FEE_COMMIT,
@@ -179,6 +182,33 @@ export async function offerFor(
   return (await stateAllows(ctx, env, settings.giftCents, now))
     ? settings
     : NONE
+}
+
+/**
+ * The passkey of a reader whose account is open and never had its first gift,
+ * when a first gift would be given now: their first tip may start again, and
+ * its start signs in with this passkey only. Else null. For a caller that
+ * knows the account has had no balance and that no gift of theirs was sent or
+ * waits (`balance.session`). Nothing is reserved by it: each start counts
+ * against the limits as any other does.
+ */
+export async function firstTipAgain(
+  ctx: QueryCtx,
+  o: {
+    userId: Id<'users'>
+    /** Their verified address: a wallet's never gets a first gift. */
+    reader: string
+    passphrase: string
+    now: number
+  }
+): Promise<string | null> {
+  if (!StrKey.isValidContract(o.reader)) return null
+  // Whether the account may have it at all: its start asks for the passkey
+  // when this session is too old.
+  const consent = await passkeyConsent(ctx, { ...o, sessionId: null })
+  if (consent === 'PRACTICE_NOT_PASSKEY') return null
+  if ((await offerFor(ctx, o.userId, o.now)).mode !== 'grant') return null
+  return (await originalCredential(ctx, o.userId))?.credentialId ?? null
 }
 
 export const offer = query({
