@@ -280,7 +280,88 @@ test('a sheet that goes away, or Back, ends the open prompt, and a late answer s
   // Its body goes away a moment after the sheet does.
   await expect
     .poll(async () => (await asked(page)).slice(2))
-    .toEqual(['create', 'create ended', 'left'])
+    .toEqual(['create', 'create ended'])
+})
+
+test('a late answer of a look that was left changes nothing that is signed', async ({
+  page,
+}) => {
+  const signed = () => page.evaluate(() => window.__passkeys.signed())
+  await openSheet(page, 'two')
+  await page.evaluate(() => window.__passkeys.hold())
+  await tap(page, 'I lost this passkey')
+  await expect.poll(() => asked(page)).toEqual(['look'])
+  await tap(page, 'Back')
+  await page.evaluate(() => {
+    window.__passkeys.pass()
+    window.__passkeys.outside()
+  })
+  await tapAfterWait(page, 'Remove that passkey')
+  await expect(sheet(page)).toContainText('Your own passkeys stay.')
+  await settled(page)
+  await page.evaluate(() => window.__passkeys.release())
+  await page.waitForTimeout(200)
+  await expect(sheet(page)).toContainText('Your own passkeys stay.')
+  await tapAfterWait(page, 'Remove that passkey')
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  expect(await signed()).toEqual(['stray'])
+})
+
+test('two presses in one moment open one prompt', async ({ page }) => {
+  // Before the page is drawn again, as two events of one task.
+  const twice = async (name: string) => {
+    // Its prompt can open, and the sheet takes presses again.
+    await expect(button(page, name)).toBeVisible()
+    await settled(page)
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
+    await button(page, name).evaluate((el: HTMLElement) => {
+      el.click()
+      el.click()
+    })
+  }
+  await openSheet(page, 'two')
+  await tap(page, 'I lost this passkey')
+  await expect(button(page, 'Remove the passkey')).toBeVisible()
+  await page.evaluate(() => window.__passkeys.hold())
+  await twice('Remove the passkey')
+  await page.waitForTimeout(200)
+  expect(await asked(page)).toEqual(['look', 'remove'])
+  await page.evaluate(() => window.__passkeys.release())
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  expect(await page.evaluate(() => window.__passkeys.signed())).toEqual([
+    'lost backup',
+  ])
+
+  await openSheet(page, 'one')
+  await tap(page, 'Add a backup passkey')
+  await twice('Create the backup passkey')
+  await expect(heading(page, 'Use it once')).toBeVisible()
+  expect(await asked(page)).toEqual(['create'])
+})
+
+test('closing while the account is read leaves nothing that can be approved', async ({
+  page,
+}) => {
+  const standing = () => page.evaluate(() => window.__passkeys.standing())
+  await openSheet(page, 'two')
+  await page.evaluate(() => window.__passkeys.hold())
+  await tap(page, 'I lost this passkey')
+  await expect.poll(standing).toBe(1)
+  await tap(page, 'Close')
+  await expect(sheet(page)).toHaveCount(0)
+  await page.evaluate(() => window.__passkeys.release())
+  await expect.poll(standing).toBe(0)
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await row(page).tap()
+  await expect(button(page, 'I lost this passkey')).toBeVisible()
+  await expect(button(page, 'Remove the passkey')).toHaveCount(0)
+
+  // A review that was drawn is let go the same way.
+  await tap(page, 'I lost this passkey')
+  await expect(button(page, 'Remove the passkey')).toBeVisible()
+  await expect.poll(standing).toBe(1)
+  await tapAfterWait(page, 'Back')
+  await expect.poll(standing).toBe(0)
 })
 
 test('a removal begun on another tab takes the place of what stands here', async ({
