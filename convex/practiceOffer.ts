@@ -227,7 +227,14 @@ export async function firstTipAgain(
 ): Promise<string | null> {
   let reader = o.address ?? (await notOpened(ctx, o))
   let offered: PracticeOffer | null = null
-  if (!reader && o.original && savedTipsEnabled(process.env)) {
+  // Only while the fee is high can a tip be saved: that is asked first, so an
+  // account that is opened at an ordinary price costs two rows, not an offer.
+  if (
+    !reader &&
+    o.original &&
+    savedTipsEnabled(process.env) &&
+    (await firstTipWay(ctx)).way === 'later'
+  ) {
     offered = await offerFor(ctx, o.userId, o.now)
     if (offered.mode === 'save')
       reader = passkeyAccountFrom(o.original, o.passphrase)?.contractId ?? null
