@@ -22,6 +22,7 @@ import {
 import { paymentsStore } from '../../lib/payments/store'
 import { paymentsActions } from '../../lib/payments/storeActions'
 import { FIRST_TIP_FOR_MS, clocksNow } from '../../lib/payments/firstTipRequest'
+import { leftTips } from '../../lib/payments/leftTips'
 import { centsToBaseUnits } from '../../lib/payments/money'
 import type {
   FirstTipRequest,
@@ -66,7 +67,14 @@ const world = vi.hoisted(() => ({
       articleId: string
     }) => unknown
     submit: (args: unknown) => unknown
+    prepareAgain: (prepareId: string) => { prepareId: string }
   },
+  /** What the server already prepared for a request before the press (the
+   * gift's ask), and the requests whose prepare has ended there. */
+  made: new Map<string, string>(),
+  ended: new Set<string>(),
+  /** Each request the page asked a prepare for, with the one it replaces. */
+  asked: [] as string[][],
   calls: { prepare: 0, submit: 0 },
   readers: [] as unknown[],
   /** The next this many submits are refused as expired, as the server
@@ -131,6 +139,8 @@ const stable = vi.hoisted(() => ({
   accepted: [] as string[],
   context: { tippable: true, reason: null, ownArticle: false },
   page: { results: [], status: 'Exhausted', loadMore: () => {} },
+  /** The server's read of this reader's recent tips. */
+  recent: undefined as unknown,
 }))
 vi.mock('convex/react', async () =>
   (await import('../write/query-answers')).withSteadyReads({
@@ -141,6 +151,7 @@ vi.mock('convex/react', async () =>
       if (name === 'balance:session') return cachedSession
       if (name === 'balance:acceptedRequests') return stable.accepted
       if (name === 'balance:tipContext') return stable.context
+      if (name === 'tabs:recentTipOutcomes') return stable.recent
       return undefined
     },
     usePaginatedQuery: () => stable.page,
@@ -151,9 +162,22 @@ vi.mock('convex/react', async () =>
           amountCents: number
           keyId: number
           expectedReader: unknown
+          requestId: string
+          replacesRequestId?: string
         }) => {
           world.calls.prepare += 1
           world.readers.push(args.expectedReader)
+          const { requestId, replacesRequestId } = args
+          world.asked.push(
+            replacesRequestId ? [requestId, replacesRequestId] : [requestId]
+          )
+          if (world.ended.has(requestId))
+            throw Object.assign(new Error('TAB_PREPARE_EXPIRED'), {
+              data: { code: 'TAB_PREPARE_EXPIRED', message: 'Expired.' },
+            })
+          const made = world.made.get(requestId)
+          if (made) return world.server.prepareAgain(made)
+          if (replacesRequestId) world.ended.add(replacesRequestId)
           // The server prices the tip at its price now.
           return world.server.prepare({
             keyId: args.keyId,
@@ -216,6 +240,10 @@ beforeEach(async () => {
   world.expiredSubmits = 0
   world.releases = []
   world.vouchers = []
+  world.made = new Map()
+  world.ended = new Set()
+  world.asked = []
+  stable.recent = undefined
   world.writer = WRITER_G
   world.article = bytesToHex(articleId(WRITER_G, articleRef(ARTICLE)))
   // This browser's practice key, which the server lists as key 1.
@@ -244,7 +272,9 @@ afterEach(async () => {
 
 async function handFirstTip(
   priceNow: number,
-  first?: (tip: TipController) => FirstTipRequest
+  first?: (tip: TipController) => FirstTipRequest,
+  /** Runs once the control is on the page, before the engine is. */
+  early?: () => void
 ): Promise<TipController> {
   world.priceNow = priceNow
   cachedSession = session()
@@ -252,6 +282,7 @@ async function handFirstTip(
   tokenNames(`${world.user}|session-${world.user}`)
   paymentsStore.setAuth('signed-in')
   paymentsActions.register('control', { target: line, meta })
+  early?.()
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)
@@ -267,6 +298,7 @@ async function handFirstTip(
     { timeout: 5000 }
   )
   const tip = paymentsStore.get().tips.control!
+  if (early) return tip
   // The hand-off sends with the price of the press that started its run.
   await act(async () =>
     tip.tip({
@@ -353,23 +385,166 @@ describe('a handed first tip, through the engine and the real signer', () => {
     )
   })
 
-  it("the gift ask's prepare, made longer ago than it lasts: a new request id, and the bar's own prepare", async () => {
-    await handFirstTip(
-      PRESSED * 1.05,
-      askedFor({
-        madeAt: {
-          steady: performance.now() - FIRST_TIP_FOR_MS - 1,
-          wall: Date.now() - FIRST_TIP_FOR_MS - 1,
-        },
-      })
-    )
-    await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
-      timeout: 5000,
+  describe("the gift ask's prepare, made longer ago than it lasts", () => {
+    /** The clocks of a request made that long ago. */
+    const longAgo = () => ({
+      steady: performance.now() - FIRST_TIP_FOR_MS - 1,
+      wall: Date.now() - FIRST_TIP_FOR_MS - 1,
     })
-    expect(world.calls).toEqual({ prepare: 1, submit: 1 })
-    expect((phaseOf() as { requestId?: string }).requestId).not.toBe(
-      'first-tip-1'
+    const askedLongAgo = (tip: TipController) => {
+      const first = askedFor({ madeAt: longAgo() })(tip)
+      world.made.set('first-tip-1', first.prepared!.prepareId)
+      return first
+    }
+
+    it('is replaced on the server before anything is signed: one tip, under the new id', async () => {
+      await handFirstTip(PRESSED * 1.05, askedLongAgo)
+      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+        timeout: 5000,
+      })
+      const sent = world.asked[1]?.[0]
+      expect(sent).not.toBe('first-tip-1')
+      expect(world.asked).toEqual([['first-tip-1'], [sent, 'first-tip-1']])
+      // One signature, however often its voucher is sent.
+      expect(new Set(world.vouchers).size).toBe(1)
+      expect(JSON.parse(world.vouchers[0]!).prepareId).not.toBe(
+        world.made.get('first-tip-1')
+      )
+    })
+
+    it('has ended there: the same', async () => {
+      await handFirstTip(PRESSED * 1.05, (tip) => {
+        world.ended.add('first-tip-1')
+        return askedFor({ madeAt: longAgo() }, false)(tip)
+      })
+      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+        timeout: 5000,
+      })
+      expect(world.asked).toEqual([
+        ['first-tip-1'],
+        [expect.any(String), 'first-tip-1'],
+      ])
+      expect(world.asked[1]![0]).not.toBe('first-tip-1')
+      expect(new Set(world.vouchers).size).toBe(1)
+    })
+  })
+
+  describe('a first tip this browser asked for and stopped waiting for', () => {
+    const pair = () => `${world.user}|session-${world.user}`
+    /** The page left the ask's request; the server prepared it or not. */
+    const left = (prepare: boolean) => (tip: TipController) => {
+      const { prepared, ...request } = askedFor({}, prepare)(tip)
+      if (prepared) world.made.set('first-tip-1', prepared.prepareId)
+      leftTips.leave(pair(), request)
+    }
+    /** An ordinary press of the same tip, with no first tip handed over. */
+    const press = async (prepare: boolean) => {
+      await handFirstTip(PRESSED * 1.05, (tip) => {
+        left(prepare)(tip)
+        return undefined as never
+      })
+      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+        timeout: 5000,
+      })
+    }
+
+    it.each([
+      ['the server prepared it, and the page never read the answer', true],
+      ['the server never prepared it', false],
+    ])(
+      '%s: an ordinary press sends it once, under its request',
+      async (_name, prepare) => {
+        await press(prepare)
+        expect({
+          asked: world.asked,
+          calls: world.calls,
+          requestId: (phaseOf() as { requestId?: string }).requestId,
+          left: leftTips.has(pair(), 'first-tip-1'),
+        }).toEqual({
+          asked: [['first-tip-1']],
+          calls: { prepare: 1, submit: 1 },
+          requestId: 'first-tip-1',
+          left: false,
+        })
+        if (prepare)
+          expect(JSON.parse(world.vouchers[0]!).prepareId).toBe(
+            world.made.get('first-tip-1')
+          )
+      }
     )
+
+    it('a press before the money layer is ready (a page just loaded again): the same', async () => {
+      await handFirstTip(PRESSED * 1.05, undefined, () => {
+        const before = world.server.prepare({
+          keyId: 1,
+          amount: centsToBaseUnits(100, world.priceNow),
+          writer: world.writer,
+          articleId: world.article,
+        }) as { prepareId: string }
+        world.made.set('first-tip-1', before.prepareId)
+        leftTips.leave(pair(), {
+          requestId: 'first-tip-1',
+          articleId: ARTICLE,
+          amountCents: 100,
+          highlight: line.kind === 'passage' ? line.passage : null,
+          madeAt: { steady: null, wall: Date.now() - 60_000 },
+        })
+        paymentsActions.queueTap('control', {
+          pair: pair(),
+          target: line,
+          meta,
+          requestId: 'the-press',
+          cents: 100,
+          at: Date.now(),
+        })
+      })
+      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+        timeout: 5000,
+      })
+      expect(world.asked).toEqual([['first-tip-1']])
+      expect(world.vouchers.map((v) => JSON.parse(v).prepareId)).toEqual([
+        world.made.get('first-tip-1'),
+      ])
+      expect(leftTips.has(pair(), 'first-tip-1')).toBe(false)
+    })
+
+    it('its row on the server is no earlier tip on its way; any other open row is', async () => {
+      const row = (requestId: string) => ({
+        requestId,
+        articleId: ARTICLE,
+        state: 'pending',
+      })
+      stable.recent = {
+        userId: world.user,
+        outcomes: [row('first-tip-1'), row('an-older-tip')],
+      }
+      const listed = () => paymentsStore.get().pending[ARTICLE]
+      let first: FirstTipRequest | null = null
+      // Refused before it is signed (the price moved), so nothing goes.
+      await handFirstTip(PRESSED * 3, (tip) => {
+        first = askedFor({}, false)(tip)
+        return first
+      })
+      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('failed'), {
+        timeout: 5000,
+      })
+      expect(listed()).toContainEqual(['first-tip-1'])
+      await act(async () => leftTips.leave(pair(), first!))
+      expect(listed()).toEqual([['an-older-tip']])
+      await act(async () => leftTips.take('first-tip-1'))
+      expect(listed()).toContainEqual(['first-tip-1'])
+    })
+
+    it('the next tip of the same line is a new one', async () => {
+      await press(true)
+      await act(async () => paymentsStore.get().tips.control!.reset())
+      await act(async () => paymentsStore.get().tips.control!.tip())
+      const sent = () =>
+        new Set(world.vouchers.map((v) => JSON.parse(v).prepareId)).size
+      await vi.waitFor(() => expect(sent()).toBe(2), { timeout: 5000 })
+      expect(world.asked).toEqual([['first-tip-1'], [expect.any(String)]])
+      expect(world.asked[1]).not.toEqual(['first-tip-1'])
+    })
   })
 
   describe("the gift ask's prepare refused as expired at the submit (a clock that missed the time)", () => {

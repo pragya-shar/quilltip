@@ -73,6 +73,10 @@ export type OutboxEntry = {
   originId?: string
   /** The unsigned prepare to retire if the page died during a rename. */
   replacesRequestId?: string
+  /** A first tip under its gift ask's request: a prepare the server made for
+   * it before this press can be signed until then, on this device's clock.
+   * Later it is made again first (lib/payments/firstTipRequest.ts). */
+  freshUntil?: number
   /** Ids between the first and the current one, after more than one fresh
    * prepare: the tip is asked about under all of them. */
   pastIds?: string[]

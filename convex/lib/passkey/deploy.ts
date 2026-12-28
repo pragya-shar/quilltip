@@ -23,6 +23,7 @@
  *   deploy that failed, and the next one sends.
  */
 import type { xdr } from '@stellar/stellar-sdk'
+import { NotQueued } from '../sponsor/policy'
 import {
   checkBirth,
   deployPayload,
@@ -89,6 +90,10 @@ export type DeployOutcome =
 /** A waited-for deploy whose time bound passed without landing: a new
  * attempt sends again at once. */
 export const NOT_LANDED = 'DEPLOY_NOT_LANDED'
+
+/** The node did not queue the deploy (`NotQueued`), for a reason that is not
+ * the deploy's: the same attempt sends it again (`passkeyDeploy.deploy`). */
+export const NOT_QUEUED = 'DEPLOY_NOT_QUEUED'
 
 /**
  * Error codes that a retry cannot fix. Everything else is tried again later,
@@ -185,7 +190,7 @@ export async function runAccountDeploy(
       .landingUntil?.(target.contractId)
       .catch(() => null)
     if (landing) return { kind: 'waiting', until: landing }
-    const code_ = codeOf(error)
+    const code_ = error instanceof NotQueued ? NOT_QUEUED : codeOf(error)
     return {
       kind: 'failed',
       error: code_,

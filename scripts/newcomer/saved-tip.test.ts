@@ -740,7 +740,13 @@ describe(
       const before = await page()
       before.writer.set(opening())
       before.writer.accountOpened('press-2', 'reader-1')
-      before.writer.grantAsked('press-2')
+      before.writer.grantAsked('press-2', 'reader-1', {
+        requestId: 'request-2',
+        articleId: 'a1' as never,
+        amountCents: 100,
+        highlight: null,
+        madeAt: { steady: 0, wall: NOW },
+      })
       const after = await page()
       expect(onWay()).toBe(true)
       after.hearSavedTip(again())

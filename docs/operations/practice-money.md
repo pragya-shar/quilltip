@@ -170,6 +170,14 @@ Later checks come every 2 seconds (5 of them), then every 15 seconds: 41
 checks, 541 seconds in all, inside the reconciler's 10 minutes for a grant
 never signed.
 
+The treasury sends one gift at a time
+([Several accounts opened at once](chain-runbook.md#several-accounts-opened-at-once)).
+A gift asks for its turn once its account's deploy is signed, so a gift that
+waits for its account holds up no other. While another gift has the turn, it
+signs nothing and its reservation stays open; its turn then starts
+`sendWhenDeployed` with `attempt` 0. An account that itself waited to be opened
+starts its gift the same way.
+
 Why a grant may go before the deploy is recorded:
 
 - The account's address is known before the deploy. The Tab credits an
@@ -193,6 +201,8 @@ Two answers, two meanings:
   itself, or it is sent and the deploy is not recorded yet. The same device
   asking again gets the same answer until the account is open or the grant is
   closed.
+  A first gift that the node did not queue gets this answer too. That grant is
+  closed with nothing sent, and the page's next ask makes a new one.
 - `PRACTICE_ACCOUNT_WAITING` ("Your account is still being set up."):
   nothing is held. Ask again once the account is deployed.
 
