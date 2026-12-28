@@ -2437,6 +2437,57 @@ test('many lines chosen, one challenge asked for', async ({ page }, info) => {
   await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
 })
 
+test('a ready bar press when browser storage cannot save opens the sheet with the reason at once and reuses the prepared challenge once storage opens', async ({
+  page,
+}, info) => {
+  const FIRST_TIP_STORAGE_NOTE =
+    'This browser cannot save what tipping needs on this device. Allowing site data for Quilltip, or another browser, may fix this.'
+  await page.addInitScript(() => {
+    const w = window as unknown as { __storageBlocked: boolean }
+    w.__storageBlocked = true
+    const realLocal = window.localStorage
+    const origSet = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (this === realLocal && w.__storageBlocked)
+        throw new DOMException(
+          'The quota has been exceeded.',
+          'QuotaExceededError'
+        )
+      return origSet.call(this, key, value)
+    }
+  })
+  await cold(page, runOf(info))
+  await tip(page).tap()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible({ timeout: 10_000 })
+  await expect(dialog).toContainText(FIRST_TIP_STORAGE_NOTE)
+  expect((await passkey(page)).asked).toBe(0)
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { passkey: { prepared: number } }).passkey
+          .prepared
+    )
+  ).toBe(1)
+
+  // Allow storage and press in the sheet: proceeds on the same prepared challenge.
+  await page.evaluate(() => {
+    ;(window as unknown as { __storageBlocked: boolean }).__storageBlocked =
+      false
+  })
+  await dialog
+    .getByRole('button', { name: /Create a passkey and tip \$1/ })
+    .tap()
+  await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { passkey: { prepared: number } }).passkey
+          .prepared
+    )
+  ).toBe(1)
+})
+
 for (const [name, query] of [
   ['its challenge does not come', '&prepareMs=60000'],
   ['there is no practice money now', '&gift=none'],

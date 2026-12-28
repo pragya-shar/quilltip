@@ -18,7 +18,14 @@ import {
   instanceEntry,
   instanceWasmHash,
 } from '../contracts/ops-v2/ledger'
-import { gateAgrees, healthProblems, parseMainHead, readHealth } from './health'
+import {
+  LOOK_AGAIN_MS,
+  confirmLook,
+  gateAgrees,
+  healthProblems,
+  parseMainHead,
+  readHealth,
+} from './health'
 import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
 import { parsePasskeyRecord, passkeyTtls } from './passkey'
 import {
@@ -58,17 +65,17 @@ async function checkHealth(): Promise<string[]> {
       encoding: 'utf8',
     })
   )
-  const answer = await readHealth(
-    async () => {
-      const response = await fetch(HEALTH_URL, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      })
-      const body: unknown = await response.json().catch(() => null)
-      return { status: response.status, body }
-    },
-    pause,
-    ATTEMPTS
+  const ask = async () => {
+    const response = await fetch(HEALTH_URL, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    const body: unknown = await response.json().catch(() => null)
+    return { status: response.status, body }
+  }
+  const answer = await confirmLook(
+    () => readHealth(ask, pause, ATTEMPTS),
+    () => new Promise((resolve) => setTimeout(resolve, LOOK_AGAIN_MS))
   )
   const problems = healthProblems(answer.status, answer.body, head, new Date())
   if (problems.length === 0)

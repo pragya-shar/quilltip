@@ -72,6 +72,34 @@ test('You lists what works and nothing else', async ({ page }) => {
     await expect(page.getByText(words)).toHaveCount(0)
 })
 
+for (const [font, wideFont] of FONTS)
+  test(`in large text and ${font} the name reads in whole words; at the usual size it is beside the picture`, async ({
+    page,
+  }, info) => {
+    test.skip(!/-390$/.test(info.project.name), 'view set here')
+    for (const seed of ['new', 'signed-in']) {
+      await open(page, seed)
+      if (wideFont) await setInAWideFont(page)
+      const name = head(page).locator('.qt-you__name')
+      await expect(name).toBeVisible()
+      for (const width of [320, 390]) {
+        const at = `${seed} at ${width}`
+        await page.setViewportSize({ width, height: 844 })
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '100%'
+        })
+        const picture = (await head(page).locator('.qt-avatar').boundingBox())!
+        const beside = (await name.boundingBox())!
+        expect(beside.x, at).toBeGreaterThan(picture.x + picture.width)
+        expect(beside.y, at).toBeLessThan(picture.y + picture.height)
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '200%'
+        })
+        expect(await unreadableWords(head(page)), at).toEqual([])
+      }
+    }
+  })
+
 test('a profile change shows at once, then is saved', async ({ page }) => {
   await open(page)
   await page.evaluate(() => window.__you.latency(1500))

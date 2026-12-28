@@ -47,30 +47,79 @@ it('its address is open to all, in the sitemap while it is open, and leads nowhe
   expect(REDIRECTS.map(({ from }) => from)).not.toContain('/library')
 })
 
-it('Today leads to it once, after the articles, also with none', () => {
-  const today = (result: object | null) =>
-    renderToStaticMarkup(
-      createElement(TodayView, {
-        data: (result
-          ? { status: 'ready', result }
-          : { status: 'unreachable' }) as never,
-      })
-    )
-  const html = today({ opening: null, more: [], library: true })
+const todayPage = (result: object | null) =>
+  renderToStaticMarkup(
+    createElement(TodayView, {
+      data: (result
+        ? { status: 'ready', result }
+        : { status: 'unreachable' }) as never,
+    })
+  )
+const opening = {
+  articleId: 'hello',
+  title: 'Hello',
+  href: '/ama/hello',
+  readMoreHref: '/ama/hello',
+  author: { name: 'Ama', username: 'ama' },
+  publishedAt: Date.UTC(2026, 11, 20),
+  readMinutes: 1,
+  minutesLeft: 0,
+  paragraphs: ['What is this?'],
+  continues: false,
+  peek: '',
+}
+const other = {
+  articleId: 'other',
+  title: 'Another one',
+  first: 'It rained.',
+  href: '/noor/another-one',
+  author: { name: 'Noor', username: 'noor' },
+  readMinutes: 2,
+}
+const END = 'You are up to date.'
+const MORE_COMES = 'New writing arrives through the day.'
+const ROW = 'Read more from the Quilltip Library 26 texts in the public domain'
+/** The parts of the page, in the order they are read. */
+const inOrder = (html: string, ...parts: string[]) => {
+  const at = parts.map((part) => words(html).indexOf(part))
+  expect(at, parts.join(' | ')).not.toContain(-1)
+  expect(at).toEqual([...at].sort((a, b) => a - b))
+}
+
+it('Today with one article leads to the Library right under it, and promises nothing', () => {
+  const html = todayPage({ opening, more: [], library: true })
   expect(html.match(/href="\/library"/g)).toHaveLength(1)
-  expect(html.indexOf('Write the first article')).toBeLessThan(
-    html.indexOf('href="/library"')
-  )
-  expect(words(html)).toContain(
-    'From the Quilltip Library 26 texts in the public domain'
-  )
-  // Not open, an older backend, or nothing read: nothing is offered.
+  inOrder(html, 'What is this?', 'Read more', ROW, END, 'Volunteer')
+  expect(words(html)).not.toContain(MORE_COMES)
+})
+
+it('Today with more to read leads to the Library after all of it', () => {
+  const html = todayPage({ opening, more: [other], library: true })
+  expect(html.match(/href="\/library"/g)).toHaveLength(1)
+  inOrder(html, 'What is this?', 'It rained.', `${END} ${MORE_COMES}`, ROW)
+})
+
+it('Today with no article leads to it after the way to write one', () => {
+  const html = todayPage({ opening: null, more: [], library: true })
+  expect(html.match(/href="\/library"/g)).toHaveLength(1)
+  inOrder(html, 'Write the first article', ROW)
+  expect(words(html)).not.toContain(END)
+})
+
+it('Today says nothing of a Library that is closed, or that it could not read', () => {
+  for (const more of [[], [other]])
+    // Closed, or an older backend, which does not say.
+    for (const state of [{ library: false }, {}]) {
+      const html = todayPage({ opening, more, ...state })
+      expect(html).not.toContain('Library')
+      expect(words(html)).toContain(`${END} ${MORE_COMES}`)
+    }
   for (const result of [
     { opening: null, more: [], library: false },
     { opening: null, more: [] },
     null,
   ])
-    expect(today(result)).not.toContain('Library')
+    expect(todayPage(result)).not.toContain('Library')
 })
 
 const found = (part: object) =>

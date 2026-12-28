@@ -11,9 +11,11 @@ export const dynamic = 'force-dynamic'
 
 /**
  * Uptime check. Reports the build commit, deployment environment, Stellar
- * network, whether the Convex backend answers, and whether tab tips can be
- * offered (`tabReady`). Returns 503 when the backend is unreachable or not
- * configured. Neither readiness nor a review changes the HTTP status.
+ * network, whether the Convex backend answers, whether tab tips can be
+ * offered (`tabReady`), and whether the backend still looks for work
+ * (`jobsLook`). Returns 503 when the backend is unreachable or not
+ * configured. Neither readiness, a review nor the look changes the HTTP
+ * status.
  */
 export async function GET() {
   const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL

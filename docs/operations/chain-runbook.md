@@ -1246,6 +1246,32 @@ ledger at which it can be lost.
 
 What is still unsettled after the deadline ends `UNPAID`.
 
+## When the look stopped
+
+`idleLook:look` runs every minute and starts the timed jobs that have work. It
+leaves a mark in the table `lookMarks`, about every five minutes. `GET
+/api/health` answers `jobsLook: false` when that mark is more than 20 minutes
+old, when one job could not be asked for more than 20 minutes, or when there is
+no mark. The hourly production check then fails. The jobs also start on their
+own every 10 or 30 minutes, so until this is repaired their work is late.
+
+1. Open `lookMarks` on the Convex dashboard. It has one row, with nothing in
+   it about a person.
+
+   | The row                             | Means                                                                                                                                           |
+   | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `lookedAt` is over ten minutes old  | The look does not run to its end, or it runs and cannot write this row                                                                          |
+   | `failing` names a job, with `since` | The look runs, but this job's first question has failed from then on. The look starts the job each minute meanwhile, which costs function calls |
+   | No row                              | No look has ended since the release that added the table                                                                                        |
+
+2. Read the log of `idleLook:look`. A job that cannot be asked is a line that
+   begins `The look for "<job>" failed`. A row that cannot be written is a line
+   that begins `The look could not leave its mark`; the jobs start all the same.
+   Without any entry in the last minutes, check on the dashboard that the
+   schedule "start due jobs" is listed and that the deployment is not paused.
+3. After the repair the row moves within five minutes. The next hourly check
+   that passes closes its issue.
+
 ## Tips that need a person
 
 `GET /api/health` answers `needsAttention: true` while an accepted tip is at

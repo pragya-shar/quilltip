@@ -48,6 +48,12 @@ export function healthProblems(
         'or added money waits for a review (docs/DEPLOYMENT.md, Hourly ' +
         'production check)'
     )
+  if (report.jobsLook === false)
+    problems.push(
+      'jobsLook is false: for more than 20 minutes the look that starts the ' +
+        'timed jobs has not run, or cannot ask one of them for work. Their ' +
+        'work is late, not lost (docs/DEPLOYMENT.md, Hourly production check)'
+    )
   if (report.commit !== head.commit) {
     const ageMs = now.getTime() - head.committedAt.getTime()
     // An unreadable date gives NaN, which must fail too.
@@ -75,6 +81,24 @@ export function parseMainHead(line: string): MainHead {
 }
 
 export type HealthAnswer = { status: number; body: unknown }
+
+/** A little more than the minute between two looks. */
+export const LOOK_AGAIN_MS = 90_000
+
+/**
+ * Asks once more when the answer says that the look stopped: right after a
+ * release the first look can still be to come. The second answer counts.
+ */
+export async function confirmLook(
+  ask: () => Promise<HealthAnswer>,
+  wait: () => Promise<void>
+): Promise<HealthAnswer> {
+  const first = await ask()
+  const body = first.body as { jobsLook?: unknown } | null
+  if (body?.jobsLook !== false) return first
+  await wait()
+  return ask()
+}
 
 /**
  * Reads the health answer, and reads it again after a 5xx or a failed

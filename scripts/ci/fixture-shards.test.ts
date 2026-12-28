@@ -2,7 +2,12 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { FIXTURES, SURFACES_GROUP, selectFixtures } from '../fixture-suites'
+import {
+  FIXTURES,
+  SURFACES_GROUP,
+  playwrightArgs,
+  selectFixtures,
+} from '../fixture-suites'
 import { SURFACE_SUITES } from '../../e2e/suites'
 import { shardSuiteNames } from './plan'
 import { SHARDS, shardProblems } from './shards'
@@ -27,6 +32,21 @@ describe('concurrency', () => {
     expect(workflow).toContain(
       "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
     )
+  })
+})
+
+describe("a failed suite's files", () => {
+  // Playwright empties its output folder when it starts, and a shard runs its
+  // suites one after the other.
+  it('stay: every suite writes into a folder of its own', () => {
+    const folders = FIXTURES.map((suite) => {
+      const args = playwrightArgs(suite)
+      return args[args.indexOf('--output') + 1]!
+    })
+    expect(new Set(folders).size).toBe(FIXTURES.length)
+    // The folder the workflow uploads and failure-summary.ts reads.
+    for (const folder of folders)
+      expect(folder).toMatch(/^test-results\/[^/]+$/)
   })
 })
 

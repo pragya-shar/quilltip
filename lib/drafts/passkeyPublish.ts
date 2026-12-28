@@ -9,6 +9,7 @@
  */
 import type { PasskeyFailure } from '@/lib/passkey/ceremony'
 import type { LoaderState } from '@/lib/passkey/loader'
+import { SIGN_IN_STORAGE_UNAVAILABLE } from '@/lib/auth/storageProbe'
 import { PAGE_RETIRED, PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
 import { ALREADY_SIGNED_IN } from '@/lib/passkey/alreadySignedIn'
 
@@ -106,6 +107,8 @@ export function passkeyPublishFailure(failure: PasskeyFailure): string {
           return w.retired
         case ALREADY_SIGNED_IN:
           return w.signedIn
+        case 'STORAGE_UNAVAILABLE':
+          return SIGN_IN_STORAGE_UNAVAILABLE
         default:
           return w.failed
       }

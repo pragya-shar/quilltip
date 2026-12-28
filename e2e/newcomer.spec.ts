@@ -1773,3 +1773,135 @@ test.describe('a reader on another phone', () => {
     expect(await prompts(page)).toEqual([])
   })
 })
+
+test.describe('blocked or full browser storage at the first-tip press', () => {
+  const FIRST_TIP_STORAGE_NOTE =
+    'This browser cannot save what tipping needs on this device. Allowing site data for Quilltip, or another browser, may fix this.'
+
+  type StorageMode =
+    | 'reads-fail'
+    | 'write-security'
+    | 'write-quota'
+    | 'large-write'
+
+  async function installToggleableStorage(page: Page, initial: StorageMode) {
+    await page.addInitScript((mode: StorageMode) => {
+      const w = window as unknown as {
+        __storageMode: StorageMode | 'open'
+        __lockKeySeen?: boolean
+      }
+      w.__storageMode = mode
+      const realLocal = window.localStorage
+      const origSet = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (this === realLocal) {
+          if (w.__storageMode === 'write-security')
+            throw new DOMException(
+              'The operation is insecure.',
+              'SecurityError'
+            )
+          if (w.__storageMode === 'write-quota')
+            throw new DOMException(
+              'The quota has been exceeded.',
+              'QuotaExceededError'
+            )
+          if (w.__storageMode === 'large-write' && String(value).length > 1024)
+            throw new DOMException(
+              'The quota has been exceeded.',
+              'QuotaExceededError'
+            )
+        }
+        return origSet.call(this, key, value)
+      }
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          if (w.__storageMode === 'reads-fail')
+            throw new DOMException(
+              'The operation is insecure.',
+              'SecurityError'
+            )
+          return realLocal
+        },
+      })
+    }, initial)
+  }
+
+  for (const mode of [
+    'reads-fail',
+    'write-security',
+    'write-quota',
+    'large-write',
+  ] as const) {
+    test(`refuses first tip on ${mode} with 0 prompts and 0 backend calls, then succeeds once storage works`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await authenticator(page, context, browserName)
+      await installToggleableStorage(page, mode)
+      const requests: string[] = []
+      page.on('request', (req) => {
+        // The icon file is part of the page: a browser may read it again when
+        // the sheet draws its next icon.
+        if (new URL(req.url()).pathname !== '/icons.svg')
+          requests.push(req.url())
+      })
+      await open(page)
+      await pressTip(page)
+      await expect(
+        sheet(page).getByRole('button', {
+          name: /Create a passkey and tip \$1/,
+        })
+      ).toBeVisible()
+      const requestsBeforePress = requests.length
+
+      await createPasskey(page)
+      await expect(sheet(page)).toContainText(FIRST_TIP_STORAGE_NOTE)
+      expect(await prompts(page)).toEqual([])
+      expect(requests.slice(requestsBeforePress)).toEqual([])
+
+      // Unlock storage and press again: the unused challenge proceeds cleanly.
+      await page.evaluate(() => {
+        ;(window as unknown as { __storageMode: string }).__storageMode = 'open'
+      })
+      await createPasskey(page)
+      await expect(sheet(page)).toBeHidden({ timeout: 10_000 })
+      await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+      expect(await prompts(page)).toEqual(['create'])
+    })
+  }
+
+  test('a second tab with the first-tip sheet open keeps its view across probe storage events', async ({
+    context,
+    browserName,
+  }) => {
+    const tab1 = await context.newPage()
+    const tab2 = await context.newPage()
+    // Both tabs of this case are its own, so each gets what `page` gets.
+    for (const tab of [tab1, tab2]) await tab.addInitScript(webAuthnAsFunction)
+    await authenticator(tab1, context, browserName)
+    await authenticator(tab2, context, browserName)
+    await open(tab1)
+    await pressTip(tab1)
+    await open(tab2)
+    await pressTip(tab2)
+    await expect(
+      sheet(tab2).getByRole('button', { name: /Create a passkey and tip \$1/ })
+    ).toBeVisible()
+
+    // Simulate a probe write + removal in tab 1 (fires two storage events on tab 2).
+    await tab1.evaluate(() => {
+      localStorage.setItem('quilltip:storage-probe', '0'.repeat(4096))
+      localStorage.removeItem('quilltip:storage-probe')
+    })
+    await tab2.waitForTimeout(200)
+    await expect(
+      sheet(tab2).getByRole('button', { name: /Create a passkey and tip \$1/ })
+    ).toBeVisible()
+    await expect(sheet(tab2)).not.toContainText(FIRST_TIP_STORAGE_NOTE)
+    expect(await prompts(tab2)).toEqual([])
+    await tab1.close()
+    await tab2.close()
+  })
+})

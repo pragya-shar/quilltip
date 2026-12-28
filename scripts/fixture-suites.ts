@@ -147,3 +147,18 @@ export function selectFixtures(
   }
   return all.filter((fixture) => names.includes(fixture.name))
 }
+
+/**
+ * What Playwright is told for one suite. Each suite writes into a folder of
+ * its own: Playwright empties its folder when it starts, so suites that share
+ * one clear the traces and pictures of the failures before them.
+ */
+export function playwrightArgs(
+  suite: Pick<Fixture, 'name' | 'spec' | 'config'>
+): string[] {
+  return [
+    ...(suite.config ? ['--config', suite.config] : [suite.spec]),
+    '--output',
+    `test-results/${suite.name}`,
+  ]
+}

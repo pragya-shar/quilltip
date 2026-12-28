@@ -1,7 +1,8 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
-import { FreshSignInRequired } from '@/lib/auth/moved'
+import { FreshSignInRequired, SignInStorageUnavailable } from '@/lib/auth/moved'
+import { SIGN_IN_STORAGE_UNAVAILABLE } from '@/lib/auth/storageProbe'
 import { isMoved, useSignIn } from './useSignIn'
 import {
   authFailure,
@@ -43,6 +44,15 @@ export function usePasswordAuth() {
         signInSession.markSignedIn()
         return { ok: true }
       } catch (error) {
+        if (error instanceof SignInStorageUnavailable)
+          return {
+            ok: false,
+            failure: {
+              field: null,
+              code: 'STORAGE_UNAVAILABLE',
+              message: SIGN_IN_STORAGE_UNAVAILABLE,
+            },
+          }
         if (error instanceof FreshSignInRequired)
           return {
             ok: false,

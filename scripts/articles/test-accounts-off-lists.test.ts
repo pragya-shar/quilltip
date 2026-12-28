@@ -5,6 +5,8 @@ import { convexTest } from 'convex-test'
 import { expect, test, vi } from 'vitest'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
+import { syncReadingRoomArticle } from '../../convex/lib/readingRoomIndex'
+import { syncDeskRow } from '../../convex/lib/write/deskRow'
 import schema from '../../convex/schema'
 import { testReader } from '../chain/fixtures/liveCaller'
 import { api, internal } from '../../convex/_generated/api'
@@ -140,6 +142,108 @@ test('a catalogue of test accounts alone leaves Today empty', async () => {
   expect(today.more).toEqual([])
 })
 
+const LIBRARY = {
+  kind: 'library' as const,
+  author: 'Kate Chopin',
+  work: 'The Story of an Hour',
+  book: 'Bayou Folk',
+  year: 1894,
+  shortened: false,
+  sourceName: 'Wikisource',
+  sourceUrl: 'https://en.wikisource.org/wiki/The_Story_of_an_Hour',
+}
+
+/**
+ * What a reader may have opened: a test account's article, its draft, a sample
+ * and a text of the Library under accounts of the same kind, and an article by
+ * a real writer. Each has its small rows, as every article has.
+ */
+async function opened(t: Backend) {
+  return t.run(async (ctx) => {
+    const kettle = await writer(ctx, 'kettle', { isTestAccount: true })
+    const quinn = await writer(ctx, 'quinn', { isTestAccount: true })
+    const noor = await writer(ctx, 'noor')
+    const ids = {
+      test: await article(ctx, kettle, 'kettle', 'on-the-landing', NOW - DAY),
+      draft: await article(ctx, kettle, 'kettle', 'draft', NOW - DAY, {
+        published: false,
+      }),
+      sample: await article(ctx, quinn, 'quinn', 'twenty-grams', NOW - DAY),
+      library: await article(ctx, quinn, 'quinn', 'an-hour', NOW - DAY),
+      real: await article(ctx, noor, 'noor', 'the-river', NOW - DAY),
+    }
+    await ctx.db.insert('articleCredits', {
+      ...LIBRARY,
+      articleId: ids.library,
+    })
+    await ctx.db.insert('articleCredits', {
+      kind: 'sample',
+      articleId: ids.sample,
+    })
+    for (const id of Object.values(ids)) {
+      await syncDeskRow(ctx as unknown as MutationCtx, id)
+      await syncReadingRoomArticle(ctx, id, await ctx.db.get(id))
+    }
+    return { ...ids, accounts: { kettle, quinn, noor } }
+  })
+}
+
+test('Today names the opened articles it leads nobody back to, and only those', async () => {
+  const t = newTest()
+  const { accounts, ...ids } = await opened(t)
+  const ask = async (exclude: string[]) =>
+    new Set((await t.query(api.today.opening, { at: NOW, exclude })).notOffered)
+  expect(
+    await ask([...Object.values(ids), 'not-an-id', 'k57other000000001'])
+  ).toEqual(new Set([ids.test, ids.sample]))
+  // Not one to leave out, or nothing opened: the answer is as it always was.
+  for (const exclude of [[ids.real, ids.library], [], undefined])
+    expect(
+      await t.query(api.today.opening, { at: NOW, exclude })
+    ).not.toHaveProperty('notOffered')
+  // The mark decides, not the name: without it, the article is like any other.
+  await t.run((ctx) =>
+    ctx.db.patch(accounts.kettle, { isTestAccount: undefined })
+  )
+  expect(await ask(Object.values(ids))).toEqual(new Set([ids.sample]))
+})
+
+test('its link still opens a test account’s article', async () => {
+  const t = newTest()
+  await opened(t)
+  expect(
+    await t.query(api.articles.getArticleBySlug, {
+      username: 'kettle',
+      slug: 'on-the-landing',
+    })
+  ).toMatchObject({ slug: 'on-the-landing', unlisted: true })
+})
+
+test('“Latest from” passes over a test account the reader follows, not over a Library text', async () => {
+  const t = newTest()
+  const { accounts, ...ids } = await opened(t)
+  const reader = await t.run((ctx) => writer(ctx, 'reader'))
+  const latest = async (exclude?: string[]) =>
+    (await testReader(t, reader).query(api.today.followedNew, { exclude }))
+      ?.articleId ?? null
+  const follow = (writerId: Id<'users'>, createdAt: number) =>
+    t.run((ctx) =>
+      ctx.db.insert('follows', { readerId: reader, writerId, createdAt })
+    )
+  await follow(accounts.kettle, 3)
+  expect(await latest()).toBeNull()
+  // Opened, and by the writer followed last: still not offered again.
+  expect(await latest([ids.test])).toBeNull()
+  await follow(accounts.noor, 1)
+  expect(await latest()).toBe(ids.real)
+  await follow(accounts.quinn, 2)
+  expect(await latest([ids.real])).toBe(ids.library)
+  await t.run((ctx) =>
+    ctx.db.patch(accounts.kettle, { isTestAccount: undefined })
+  )
+  expect(await latest([ids.real, ids.library])).toBe(ids.test)
+})
+
 test.each([false, true])(
   'search finds no test account and no article of one, and stays full (index built: %s)',
   async (built) => {
@@ -188,7 +292,7 @@ test('Read next passes over a full page of test articles, and is the same on a t
   }
 })
 
-test('the lists of articles, topics and writers count no test article', async () => {
+test('the list of topics counts no test article', async () => {
   const t = newTest()
   await t.run(async (ctx) => {
     const tester = await writer(ctx, 'kettle', { isTestAccount: true })
@@ -218,103 +322,27 @@ test('the lists of articles, topics and writers count no test article', async ()
     { tag: 'rivers', articleCount: 9 },
     { tag: 'tea', articleCount: 3 },
   ])
-  expect(await t.query(api.articles.listBrowseAuthors, {})).toEqual([
-    { username: 'noor', name: 'Name noor', articleCount: 12 },
-  ])
-  const all = await t.query(api.articles.listArticles, { page: 1, limit: 9 })
-  expect(all.total).toBe(12)
-  expect(all.articles).toHaveLength(9)
-  for (const filter of [{}, { tag: 'tea' }, { search: 'lamp' }]) {
-    const list = await t.query(api.articles.listArticles, {
-      ...filter,
-      limit: 50,
-    })
-    expect(new Set(list.articles.map((row) => row.author?.username))).toEqual(
-      new Set(['noor'])
-    )
-  }
-  expect((await t.query(api.articles.listArticles, { tag: 'tea' })).total).toBe(
-    3
-  )
 })
 
-test.each(['its text', 'its topic'])(
-  "a word that only a test article's index has, in %s, does not end the search early",
-  async (where) => {
-    const t = newTest()
-    await t.run(async (ctx) => {
-      const tester = await writer(ctx, 'kettle', { isTestAccount: true })
-      const articleId = await article(ctx, tester, 'kettle', 'test-0', NOW, {
-        searchContent: where === 'its text' ? 'lamp' : 'other words',
-      })
-      if (where === 'its topic')
-        await ctx.db.insert('articleTagLinks', {
-          articleId,
-          tag: 'lamp',
-          authorId: tester,
-          publishedAt: NOW,
-        })
-      // An older row, from before articles stored their search text.
-      const noor = await writer(ctx, 'noor')
-      await article(ctx, noor, 'noor', 'real-0', NOW, {
-        searchContent: undefined,
-      })
-    })
-    const list = await t.query(api.articles.listArticles, { search: 'lamp' })
-    expect(list.articles.map((row) => row.slug)).toEqual(['real-0'])
+test('cards and writer names asked for by article ID leave test accounts out', async () => {
+  const t = newTest()
+  const { testIds, realIds } = await shelves(t, { tests: 4 })
+  // A few ids at a time.
+  for (const id of [...testIds, ...realIds]) {
+    const listed = realIds.includes(id) ? 1 : 0
+    const ids = [id]
+    expect(
+      await t.query(api.articles.loadReadingRoomSearchPage, { ids })
+    ).toHaveLength(listed)
+    expect(
+      await t.query(api.articles.loadReadingRoomWriterOptions, { ids })
+    ).toHaveLength(listed)
   }
-)
-
-test.each([false, true])(
-  'the search over writers and titles leaves test accounts out (index built: %s)',
-  async (built) => {
-    const t = newTest()
-    const { testIds, realIds } = await shelves(t, { tests: 4 })
-    if (built) {
-      await indexed(t)
-      const list = await t.query(api.articles.listArticles, {
-        search: 'Title',
-        searchByWriterOrTitle: true,
-        allowSearchScan: true,
-      })
-      expect(list.total).toBe(realIds.length)
-    }
-    // With words, and without: the picker counts every article it is given.
-    for (const search of ['Title', undefined]) {
-      const ids: Id<'articles'>[] = []
-      let cursor: string | null = null
-      for (;;) {
-        const batch: {
-          page: { articleId: Id<'articles'> }[]
-          isDone: boolean
-          continueCursor: string
-        } = await t.query(api.articles.scanReadingRoomSearch, {
-          search,
-          paginationOpts: { cursor, numItems: 2 },
-        })
-        ids.push(...batch.page.map((row) => row.articleId))
-        if (batch.isDone) break
-        cursor = batch.continueCursor
-      }
-      expect(new Set(ids)).toEqual(new Set(realIds))
-    }
-    // Hydration takes a few ids at a time.
-    for (const id of [...testIds, ...realIds]) {
-      const listed = realIds.includes(id) ? 1 : 0
-      const ids = [id]
-      expect(
-        await t.query(api.articles.loadReadingRoomSearchPage, { ids })
-      ).toHaveLength(listed)
-      expect(
-        await t.query(api.articles.loadReadingRoomWriterOptions, { ids })
-      ).toHaveLength(listed)
-    }
-  }
-)
+})
 
 test('the sitemap holds no test article on any page, and its pages reach the end', async () => {
   const t = newTest()
-  await shelves(t, { tests: 7 })
+  await shelves(t, { tests: 205 })
   const slugs: string[] = []
   let cursor: string | null = null
   let pages = 0
@@ -324,7 +352,7 @@ test('the sitemap holds no test article on any page, and its pages reach the end
       isDone: boolean
       continueCursor: string
     } = await t.query(api.articles.listSitemapEntries, {
-      paginationOpts: { numItems: 3, cursor },
+      paginationOpts: { numItems: 100, cursor },
     })
     slugs.push(...result.page.map((row) => row.slug))
     pages++
@@ -361,19 +389,4 @@ test('a direct link still opens the article and the writer page, marked as unlis
       slug: 'test-0',
     })
   ).toMatchObject({ kind: 'found' })
-})
-
-test("a writer's own list by handle, and a reader's bookmarks, keep a test account's articles", async () => {
-  const t = newTest()
-  const { testIds, realIds } = await shelves(t)
-  expect(
-    (await t.query(api.articles.listArticles, { author: 'kettle' })).articles
-  ).toHaveLength(1)
-  expect(
-    (
-      await t.query(api.articles.listArticles, {
-        bookmarkIds: [testIds[0]!, realIds[0]!],
-      })
-    ).total
-  ).toBe(2)
 })

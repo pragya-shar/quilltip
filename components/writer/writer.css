@@ -60,6 +60,8 @@
   }
   .qt-writer__edit {
     margin-inline-start: calc(-1 * var(--qt-space-3));
+    /* The margin counts on this padding, also in large text. */
+    padding-inline-start: var(--qt-space-3);
   }
 
   .qt-writer__section {

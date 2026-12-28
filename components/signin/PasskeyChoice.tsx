@@ -5,6 +5,10 @@ import { Button } from '@/system/components/Button'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import { AUTH_MESSAGES, type AuthFailure } from '@/lib/auth/authErrors'
+import {
+  SIGN_IN_STORAGE_UNAVAILABLE,
+  canSaveSignInStorage,
+} from '@/lib/auth/storageProbe'
 import { PASSKEY_HINT_MS, PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 
 /**
@@ -68,11 +72,19 @@ export function PasskeyChoice({
 
   const press = () => {
     if (blocked) return
+    setUnused(false)
+    if (!canSaveSignInStorage()) {
+      onFailure({
+        field: null,
+        code: 'STORAGE_UNAVAILABLE',
+        message: SIGN_IN_STORAGE_UNAVAILABLE,
+      })
+      return
+    }
     // Ready: the system sheet opens inside this press, nothing awaited
     // first. After a failed load the press loads it again (and returns
     // null); the person taps once more when it is ready.
     const started = run()
-    setUnused(false)
     if (!started) return
     onFailure(null)
     void started.then((result) => {

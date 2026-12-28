@@ -12,7 +12,7 @@
  * the suites as parallel shards (`.github/workflows/ci.yml`).
  */
 import { spawn, type ChildProcess } from 'child_process'
-import { selectFixtures } from './fixture-suites'
+import { playwrightArgs, selectFixtures } from './fixture-suites'
 
 const READY_TIMEOUT_MS = 120_000
 
@@ -76,9 +76,7 @@ async function main(): Promise<number> {
     )
     let failed = 0
     for (const fixture of selected) {
-      const args = fixture.config
-        ? ['x', 'playwright', 'test', '--config', fixture.config]
-        : ['x', 'playwright', 'test', fixture.spec]
+      const args = ['x', 'playwright', 'test', ...playwrightArgs(fixture)]
       const code = await run(process.execPath, args, {
         ...process.env,
         ...fixture.env,

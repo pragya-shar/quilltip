@@ -506,6 +506,15 @@ describe('the spoken form and the conversion price', () => {
     expect(cents).toBeNull()
     expect(tipBlocked(cents, offered, v.noAmountReason)).toBe('price')
   })
+
+  it('says the same of a price too old for a tip: a balance, but no limits', () => {
+    const v = balance({ ...session(), limits: null })
+    expect(v.status).toBe('ready')
+    expect(v.available?.cents).toBeGreaterThan(0)
+    expect(v.limits).toBeNull()
+    expect(v.amounts).toEqual([])
+    expect(tipBlocked(null, [], v.noAmountReason)).toBe('price')
+  })
 })
 
 describe('the review’s contract points', () => {

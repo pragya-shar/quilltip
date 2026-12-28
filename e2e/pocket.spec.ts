@@ -8495,6 +8495,36 @@ test.describe('thanks that come late', () => {
           }
         })
 
+  for (const [font, wideFont] of FONTS)
+    test(`at 200% text in ${font} the words Say thanks end where the row does`, async ({
+      page,
+    }) => {
+      test.skip(wide(), 'phone widths')
+      await textAt(page, 200)
+      await page.goto('/pocket?scenario=ready&role=writer&thanks=slow')
+      if (wideFont) await setInAWideFont(page)
+      const item = received(page)
+      const label = item
+        .getByRole('button', { name: /^Say thanks/ })
+        .locator('.qt-button__label')
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        const row = (await item.boundingBox())!
+        const words = await label.evaluate((el) => {
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          const { left, right } = range.getBoundingClientRect()
+          return { left, right }
+        })
+        const at = `at ${width}`
+        expect(words.left, at).toBeGreaterThanOrEqual(row.x)
+        expect(
+          Math.abs(words.right - (row.x + row.width)),
+          at
+        ).toBeLessThanOrEqual(0.5)
+      }
+    })
+
   for (const [width, height, scale] of [
     [320, 568, 100],
     [390, 844, 100],

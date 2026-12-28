@@ -9,6 +9,8 @@ import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
 import { firstTipTables } from './schema/firstTips'
 import { savedTipTables } from './schema/savedTips'
+import { ledgerMarkTables } from './schema/ledgerMarks'
+import { lookMarkTables } from './schema/lookMarks'
 import { loopTables } from './schema/loop'
 import { moneyMovesTables } from './schema/moneyMoves'
 import { nftAutoMintTables } from './schema/nftAutoMints'
@@ -945,6 +947,8 @@ export default defineSchema({
   ...passkeyTables,
   ...confirmationTables,
   ...countsTables,
+  ...ledgerMarkTables,
+  ...lookMarkTables,
   ...loopTables,
   ...moneyMovesTables,
   ...sponsorTables,

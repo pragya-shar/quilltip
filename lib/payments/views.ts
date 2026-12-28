@@ -432,8 +432,10 @@ export function balanceViewOf(input: {
     noAmountReason = choices.reason
   }
   // No price: no dollar figure, so no amount is known to fit. The server
-  // sends no limits then either, so this is decided outside them.
-  if (!read) {
+  // sends no limits then either, so this is decided outside them. It sends
+  // none for a price too old for a tip, too: the balance still reads as
+  // about so much, and the tip button would say nothing about why.
+  if (!read || !l) {
     amounts = []
     noAmountReason = 'price'
   }

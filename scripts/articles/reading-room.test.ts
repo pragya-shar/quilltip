@@ -1,24 +1,13 @@
 /// <reference types="vite/client" />
 import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
-import type { FunctionArgs, PaginationResult } from 'convex/server'
 import { expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
-import {
-  paginateReadingRoomMatches,
-  rankReadingRoomWriters,
-} from '../../convex/lib/articleBrowseSort'
-import {
-  READING_ROOM_HYDRATION_SIZE,
-  READING_ROOM_SCAN_SIZE,
-} from '../../lib/articles/readingRoomSearchBatch'
-import {
-  syncReadingRoomArticle,
-  syncReadingRoomWriter,
-  type ReadingRoomRank,
-} from '../../convex/lib/readingRoomIndex'
+import { syncReadingRoomWriter } from '../../convex/lib/readingRoomIndex'
 
 import { api, internal } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
+import { tablesRead } from '../chain/fixtures/tablesRead'
 import { getArticleOpening } from '../../lib/articles/getArticleOpening'
 import { buildArticlesBrowseHref } from '../../lib/articles/buildArticlesBrowseHref'
 import { mapListArticlesToDisplay } from '../../lib/articles/mapListArticleToDisplay'
@@ -39,71 +28,11 @@ const content = {
   ],
 }
 
-async function scanReadingRoom(
-  t: ReturnType<typeof convexTest<typeof schema.tables>>,
-  filters: Omit<
-    FunctionArgs<typeof api.articles.scanReadingRoomSearch>,
-    'paginationOpts'
-  >,
-  numItems = READING_ROOM_SCAN_SIZE
-) {
-  const scan = async (
-    cursor: string | null,
-    endCursor?: string
-  ): Promise<PaginationResult<ReadingRoomRank>> => {
-    const batch = await t.query(api.articles.scanReadingRoomSearch, {
-      ...filters,
-      paginationOpts: { cursor, endCursor, numItems },
-    })
-    if (batch.pageStatus !== 'SplitRequired') return batch
-    expect(batch.splitCursor).toBeTruthy()
-    const left = await scan(cursor, batch.splitCursor!)
-    const right = await scan(batch.splitCursor!, batch.continueCursor)
-    return { ...batch, page: [...left.page, ...right.page] }
-  }
-  const rows: ReadingRoomRank[] = []
-  let cursor: string | null = null
-  for (;;) {
-    const batch = await scan(cursor)
-    rows.push(...batch.page)
-    if (batch.isDone) break
-    expect(batch.continueCursor).not.toBe(cursor)
-    cursor = batch.continueCursor
-  }
-  return rows
-}
+type Backend = ReturnType<typeof convexTest<typeof schema.tables>>
 
-// Drive the same bounded probe, cursor scan, ranking and hydration as the room.
-async function browseReadingRoom(
-  t: ReturnType<typeof convexTest<typeof schema.tables>>,
-  args: FunctionArgs<typeof api.articles.listArticles>
-) {
-  const probe = await t.query(api.articles.listArticles, {
-    ...args,
-    allowSearchScan: true,
-  })
-  if (!('scanRequired' in probe) || !probe.scanRequired) return probe
-
-  const { search, author, tag, category, bookmarkIds } = args
-  const filters = { search: search!, author, tag, category, bookmarkIds }
-  const rows = await scanReadingRoom(t, filters)
-  const { page, limit } = probe
-  const { slice, total, totalPages, browseMeta } = paginateReadingRoomMatches(
-    rows,
-    { ...args, page, limit }
-  )
-  const articles = []
-  for (let i = 0; i < slice.length; i += READING_ROOM_HYDRATION_SIZE) {
-    articles.push(
-      ...(await t.query(api.articles.loadReadingRoomSearchPage, {
-        ids: slice
-          .slice(i, i + READING_ROOM_HYDRATION_SIZE)
-          .map(({ articleId }) => articleId),
-      }))
-    )
-  }
-  return { articles, total, totalPages, browseMeta, page, limit }
-}
+/** An article as a list shows it, if a list may show it. */
+const cardsOf = (t: Backend, ids: Id<'articles'>[]) =>
+  t.query(api.articles.loadReadingRoomSearchPage, { ids })
 
 test.each([
   ['most_tipped', { sort: 'most_tipped' }],
@@ -116,182 +45,113 @@ test.each([
   ).rejects.toThrow(/validator/i)
 })
 
-test('newest lists published articles by date even if an older one has more tips', async () => {
+test('the three reads of the old Reading Room take the arguments of an open tab, answer an empty list and read nothing', async () => {
   const t = convexTest(schema, modules)
-  const ids = await t.run(async (ctx) => {
+  const id = await t.run(async (ctx) => {
     const authorId = await ctx.db.insert('users', {
       username: 'date-writer',
-      name: 'Date Writer',
       createdAt: 1,
       updatedAt: 1,
     })
-    const insert = (slug: string, publishedAt: number, tipCount: number) =>
-      ctx.db.insert('articles', {
-        authorId,
-        authorName: 'Date Writer',
-        authorUsername: 'date-writer',
-        slug,
-        title: `Date story ${publishedAt}`,
-        content,
-        published: true,
-        publishedAt,
-        tipCount,
-        createdAt: 1,
-        updatedAt: 1,
-      })
-    return {
-      newest: await insert('current', 2, 0),
-      older: await insert('previous', 1, 200),
-    }
+    return ctx.db.insert('articles', {
+      authorId,
+      authorUsername: 'date-writer',
+      slug: 'current',
+      title: 'Date story',
+      content,
+      published: true,
+      publishedAt: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    })
   })
   await t.mutation(internal.readingRoomIndex.backfill, {})
-  for (const args of [
-    {},
-    { view: 'latest', sort: 'newest' } as const,
-    { search: 'date', searchByWriterOrTitle: true, sort: 'newest' } as const,
-  ]) {
-    const { articles } = await browseReadingRoom(t, args)
-    expect(articles.map((article) => article._id)).toEqual([
-      ids.newest,
-      ids.older,
-    ])
+  const filters = {
+    tag: 'tea',
+    author: 'date-writer',
+    category: 'stories' as const,
+    bookmarkIds: ['an-id'],
+    search: 'date',
   }
+  const empty = { articles: [], total: 0, totalPages: 0, browseMeta: {} }
+  const page = { page: [], isDone: true, continueCursor: '' }
+  const tables = await tablesRead(async () => {
+    expect(await t.query(api.articles.listArticles, {})).toEqual({
+      ...empty,
+      page: 1,
+      limit: 10,
+    })
+    expect(
+      await t.query(api.articles.listArticles, {
+        ...filters,
+        page: 3,
+        limit: 6,
+        view: 'latest',
+        sort: 'title',
+        searchByWriterOrTitle: true,
+        allowSearchScan: true,
+      })
+    ).toEqual({ ...empty, page: 3, limit: 6 })
+    for (const args of [{}, filters])
+      for (const paginationOpts of [
+        { cursor: null, numItems: 200 },
+        { cursor: 'from-before', endCursor: 'later', numItems: 200 },
+      ])
+        expect(
+          await t.query(api.articles.scanReadingRoomSearch, {
+            ...args,
+            paginationOpts,
+          })
+        ).toEqual(page)
+    for (const args of [{}, { limit: 20 }])
+      expect(await t.query(api.articles.listBrowseAuthors, args)).toEqual([])
+  })
+  expect(tables).toEqual([])
+  // The controls: a read of the same article by ID, and one by page.
+  const read = await tablesRead(() => cardsOf(t, [id]))
+  expect(read).toEqual(expect.arrayContaining(['articles', 'users']))
+  const paged = await tablesRead(() =>
+    t.query(api.articles.listSitemapEntries, {
+      paginationOpts: { cursor: null, numItems: 100 },
+    })
+  )
+  expect(paged).toContain('articles')
 })
 
-test('browse applies categories, writer/title search and bookmark IDs before sorting and pagination', async () => {
+test("a card holds no writer's note, and a draft gets no card", async () => {
   const t = convexTest(schema, modules)
-  const ids = await t.run(async (ctx) => {
+  const [shown, draft] = await t.run(async (ctx) => {
     const authorId = await ctx.db.insert('users', {
       username: 'river-writer',
-      email: 'writer@example.test',
-      name: 'Marin River',
       createdAt: 1,
       updatedAt: 1,
     })
-    const insert = (
-      title: string,
-      publishedAt: number,
-      tags: string[],
-      published = true
-    ) =>
+    const insert = (slug: string, published: boolean) =>
       ctx.db.insert('articles', {
-        slug: title.toLowerCase(),
-        title,
-        excerpt: 'A keyword found only in the excerpt',
+        slug,
+        title: slug,
         content,
         published,
-        publishedAt,
-        tags,
         authorId,
-        authorName: 'Old Name',
-        authorUsername: 'old-username',
+        authorUsername: 'river-writer',
         createdAt: 1,
         updatedAt: 1,
         writerNotes: 'Private',
       })
-    return {
-      z: await insert('Zebra', 4, [' Stories ', 'other']),
-      a: await insert('apple', 2, ['stories', 'Thoughts']),
-      other: await insert('Birch', 3, ['anecdotes', 'unclassified']),
-      draft: await insert('Draft', 5, ['Stories'], false),
-    }
+    return [await insert('zebra', true), await insert('draft', false)]
   })
-  await t.mutation(internal.readingRoomIndex.backfill, {})
-  const storyFilters = {
-    category: 'stories',
-    searchByWriterOrTitle: true,
-    search: 'marin river',
-    sort: 'title',
-    limit: 1,
-  } as const
-  const first = await browseReadingRoom(t, storyFilters)
-  expect(first.total).toBe(2)
-  expect(first.totalPages).toBe(2)
-  expect(first.articles.map((article) => article._id)).toEqual([ids.a])
-  expect(first.articles[0]).not.toHaveProperty('writerNotes')
-  const second = await browseReadingRoom(t, {
-    ...storyFilters,
-    page: 2,
-  })
-  expect(second.articles.map((article) => article._id)).toEqual([ids.z])
-  const bookmarked = await browseReadingRoom(t, {
-    bookmarkIds: [ids.z, ids.z, ids.draft, ids.other, 'stale-id'],
-    sort: 'title',
-    search: 'river-writer',
-    searchByWriterOrTitle: true,
-  })
-  expect(bookmarked.articles.map((article) => article._id)).toEqual([
-    ids.other,
-    ids.z,
-  ])
-  const empty = await browseReadingRoom(t, {
-    searchByWriterOrTitle: true,
-    search: 'keyword',
-  })
-  expect(empty.total).toBe(0)
-  expect((await browseReadingRoom(t, { bookmarkIds: [] })).total).toBe(0)
-  expect(
-    (
-      await browseReadingRoom(t, {
-        searchByWriterOrTitle: true,
-        search: 'zebra',
-      })
-    ).total
-  ).toBe(1)
+  const cards = await cardsOf(t, [shown!, draft!])
+  expect(cards.map((card) => card._id)).toEqual([shown])
+  expect(JSON.stringify(cards)).not.toContain('Private')
 })
 
-test('articles without a category tag are labelled and filtered as Stories', async () => {
+test('articles without a category tag are labelled as Stories', () => {
   expect(articleCategory(['ancient', 'architecture'])).toBe('stories')
   expect(articleCategory([])).toBe('stories')
   expect(articleCategory(undefined)).toBe('stories')
   expect(articleCategory(['history', ' Thoughts '])).toBe('thoughts')
   expect(articleCategoryLabel(['ancient'])).toBe('Stories')
   expect(articleCategoryLabel(['Anecdotes', 'travel'])).toBe('Anecdotes')
-
-  const t = convexTest(schema, modules)
-  const ids = await t.run(async (ctx) => {
-    const authorId = await ctx.db.insert('users', {
-      username: 'stone-writer',
-      email: 'stone@example.test',
-      name: 'Ada Stone',
-      createdAt: 1,
-      updatedAt: 1,
-    })
-    const insert = (title: string, publishedAt: number, tags: string[]) =>
-      ctx.db.insert('articles', {
-        slug: title.toLowerCase(),
-        title,
-        content,
-        published: true,
-        publishedAt,
-        tags,
-        authorId,
-        authorName: 'Ada Stone',
-        authorUsername: 'stone-writer',
-        createdAt: 1,
-        updatedAt: 1,
-      })
-    return {
-      legacy: await insert('Ancient', 3, ['ancient', 'architecture']),
-      untagged: await insert('Moments', 2, []),
-      thought: await insert('Musing', 1, ['Thoughts', 'history']),
-    }
-  })
-  await t.mutation(internal.readingRoomIndex.backfill, {})
-  const matches = async (
-    args: FunctionArgs<typeof api.articles.listArticles>
-  ) => (await browseReadingRoom(t, args)).articles.map((article) => article._id)
-
-  for (const search of [{}, { search: 'stone', searchByWriterOrTitle: true }]) {
-    expect(await matches({ ...search, category: 'stories' })).toEqual([
-      ids.legacy,
-      ids.untagged,
-    ])
-    expect(await matches({ ...search, category: 'thoughts' })).toEqual([
-      ids.thought,
-    ])
-    expect(await matches({ ...search, category: 'anecdotes' })).toEqual([])
-  }
 })
 
 test('Reading Room cards show the subtitle stored at publication and keep it when edits are rejected', async () => {
@@ -315,13 +175,8 @@ test('Reading Room cards show the subtitle stored at publication and keep it whe
     ...article,
     excerpt: '  A field guide to quiet rivers. With notes from the bank.  ',
   })
-  type BrowseFilters = Parameters<
-    typeof t.query<typeof api.articles.listArticles>
-  >[1]
-  const cards = async (filters: BrowseFilters = {}) => {
-    const result = await browseReadingRoom(t, filters)
-    return mapListArticlesToDisplay(result.articles, { compact: true })
-  }
+  const cards = async () =>
+    mapListArticlesToDisplay(await cardsOf(t, [id]), { compact: true })
   expect(await cards()).toEqual([])
 
   await publishDraft(author, id)
@@ -342,15 +197,7 @@ test('Reading Room cards show the subtitle stored at publication and keep it whe
       excerpt: 'An updated guide for the next trip downriver.',
     })
   ).rejects.toThrow()
-  await t.mutation(internal.readingRoomIndex.backfill, {})
-  const views: BrowseFilters[] = [
-    { category: 'stories' },
-    { search: 'river notes', searchByWriterOrTitle: true },
-    { bookmarkIds: [id] },
-  ]
-  for (const filters of views) {
-    expect(await cards(filters)).toMatchObject([{ id, excerpt }])
-  }
+  expect(await cards()).toMatchObject([{ id, excerpt }])
 })
 
 test('body openings stay compact and browse links preserve active filters across pages', () => {
@@ -392,11 +239,12 @@ test('compact previews load when Intl.Segmenter is unavailable', async () => {
   }
 })
 
-test('search backfills a large catalog and follows public writes without changing filter or sort behavior', async () => {
+test('the index behind search is built in steps and follows public writes', async () => {
   const t = convexTest(schema, modules)
   const authorId = await t.run((ctx) =>
     ctx.db.insert('users', {
       username: 'lumen-writer',
+      usernameLower: 'lumen-writer',
       email: 'lumen@example.test',
       name: 'Lumen Arch',
       stellarAddress: 'G' + 'A'.repeat(55),
@@ -408,115 +256,78 @@ test('search backfills a large catalog and follows public writes without changin
     })
   )
   const author = testReader(t, authorId)
-  const ids = await t.run(async (ctx) => {
-    const ids = []
-    for (let i = 0; i < 540; i++) {
-      ids.push(
-        await ctx.db.insert('articles', {
-          slug: `field-${i}`,
-          title: i === 13 ? 'Field: Quartz—Window' : `Field ${i}`,
-          content,
-          excerpt: 'Notes from the field.',
-          authorId,
-          authorName: 'Previous Pen Name',
-          authorUsername: 'lumen-writer',
-          published: true,
-          publishedAt: i + 1,
-          tags: ['stories', i % 2 === 0 ? 'Exact' : 'exact'],
-          createdAt: 1,
-          updatedAt: 1,
-        })
-      )
-      if (i === 13) {
-        await ctx.db.insert('articleTagLinks', {
-          articleId: ids[13]!,
-          authorId,
-          publishedAt: i + 1,
-          tag: 'exact',
-        })
-      }
-    }
-    return ids
+  const LARGE = 540
+  await t.run(async (ctx) => {
+    for (let i = 0; i < LARGE; i++)
+      await ctx.db.insert('articles', {
+        slug: `field-${i}`,
+        title: `Field ${i}`,
+        content,
+        authorId,
+        authorName: 'Previous Pen Name',
+        authorUsername: 'lumen-writer',
+        published: true,
+        publishedAt: i + 1,
+        createdAt: 1,
+        updatedAt: 1,
+      })
   })
-  const browse = (
-    args: Parameters<typeof t.query<typeof api.articles.listArticles>>[1]
-  ) => browseReadingRoom(t, { ...args, searchByWriterOrTitle: true })
-  const narrow = {
-    author: 'lumen-writer',
-    category: 'stories',
-    tag: 'exact',
-    search: 'artz—win arch',
-  } as const
-  const before = await browse(narrow)
-  expect(before.articles.map((article) => article._id)).toEqual([ids[13]])
+  const index = () =>
+    t.run(async (ctx) => ({
+      articles: (await ctx.db.query('readingRoomArticles').collect()).length,
+      writers: (await ctx.db.query('readingRoomWriters').collect()).length,
+    }))
+  const find = (q: string) => t.query(api.search.find, { q })
+  const writers = async (q: string) =>
+    (await find(q)).writers.map((row) => row.username)
+
+  // By name only once the index is complete.
+  expect(await writers('arch')).toEqual([])
+  expect((await find('arch')).incomplete).toBe(true)
   // Invoke each checkpoint directly, as the deployment scheduler would.
-  for (let i = 0; i < 80; i++) {
-    const result = await t.mutation(internal.readingRoomIndex.backfill, {})
-    if (result.complete) break
-    expect(i).toBeLessThan(79)
+  let steps = 1
+  while (!(await t.mutation(internal.readingRoomIndex.backfill, {})).complete) {
+    steps++
+    expect(steps).toBeLessThan(80)
   }
-  expect(await browse(narrow)).toEqual(before)
-  expect((await browse({ ...narrow, tag: 'Exact' })).total).toBe(0)
-  const broad = await browse({
-    search: 'field',
-    sort: 'oldest',
-    page: 3,
-    limit: 2,
-  })
-  expect(
-    (await browse({ search: 'field 539' })).articles.map(
-      (article) => article._id
-    )
-  ).toEqual(ids.slice(-1))
-  expect(broad.total).toBe(540)
-  expect(broad.totalPages).toBe(270)
-  expect(broad.articles.map((article) => article._id)).toEqual(ids.slice(4, 6))
-  expect(
-    await t.query(api.articles.listArticles, {
-      search: 'field',
-      searchByWriterOrTitle: true,
-      sort: 'oldest',
-      page: 3,
-      limit: 2,
-    })
-  ).toEqual(broad)
-  expect(
-    await t.query(api.articles.listArticles, { bookmarkIds: [] })
-  ).toMatchObject({ supportsSearchScan: true, articles: [], total: 0 })
+  expect(steps).toBeGreaterThan(1)
+  expect(await index()).toEqual({ articles: LARGE, writers: 1 })
+  expect((await find('arch')).incomplete).toBe(false)
+  expect(await writers('arch')).toEqual(['lumen-writer'])
 
   await author.mutation(api.users.updateProfile, { name: 'Nereid Arc' })
-  expect((await browse({ ...narrow, search: 'artz—win nereid' })).total).toBe(1)
-  expect((await browse(narrow)).total).toBe(0)
+  expect(await writers('nereid')).toEqual(['lumen-writer'])
+  expect(await writers('arch')).toEqual([])
   // Profile saves now cap names at 50 characters; older accounts can still
   // hold longer ones, so write it directly and resync the writer index.
   await t.run(async (ctx) => {
     await ctx.db.patch(authorId, { name: `${'a'.repeat(1100)} Umbrella` })
-    const user = await ctx.db.get(authorId)
-    if (user) await syncReadingRoomWriter(ctx, user)
+    await syncReadingRoomWriter(ctx, (await ctx.db.get(authorId))!)
   })
-  expect((await browse({ search: 'umbrella quartz' })).total).toBe(1)
-
-  // Published titles are fixed, so search keeps matching the original title.
-  await expect(
-    author.mutation(api.articles.updateArticle, {
-      id: ids[13]!,
-      title: 'Blue Lantern',
-    })
-  ).rejects.toThrow()
   expect(
-    (await browse({ search: 'lue lan', bookmarkIds: [ids[13]!, ids[0]!] }))
-      .total
-  ).toBe(0)
-  expect((await browse({ search: 'quartz' })).total).toBe(1)
+    await t.run((ctx) => ctx.db.query('readingRoomWriters').unique())
+  ).toMatchObject({ grams: '', oversized: true })
+  // Such a writer is still found by handle.
+  expect(await writers('lumen')).toEqual(['lumen-writer'])
 
   const id = await author.mutation(api.articles.createArticle, {
     title: 'Narrow Mangrove',
     content,
   })
+  expect(await index()).toEqual({ articles: LARGE, writers: 1 })
   await publishDraft(author, id)
-  expect((await browse({ search: 'mangrove' })).articles[0]?._id).toBe(id)
+  expect(await index()).toEqual({ articles: LARGE + 1, writers: 1 })
+  expect((await find('mangrove')).articles[0]?.articleId).toBe(id)
+  // Published titles are fixed.
+  await expect(
+    author.mutation(api.articles.updateArticle, { id, title: 'Blue Lantern' })
+  ).rejects.toThrow()
+  expect((await find('mangrove')).articles[0]?.articleId).toBe(id)
+
   await t.mutation(internal.articles.setAllArticlesToDraft, {})
-  expect((await browse({ search: 'mangrove' })).total).toBe(0)
+  expect(await index()).toEqual({ articles: 0, writers: 0 })
+  expect((await find('mangrove')).articles).toEqual([])
+  expect(await writers('lumen')).toEqual([])
   expect(
     await t.query(api.articles.getContinueReadingArticle, { ids: [id] })
   ).toBeNull()
@@ -554,157 +365,4 @@ test('continue reading resolves the first available ID to its current public tit
     slug: 'current-slug',
     title: 'Current Title',
   })
-})
-
-test('broad titles and prolific writers stay within a transaction budget', async () => {
-  const t = convexTest({
-    schema,
-    modules,
-    transactionLimits: { documentsRead: 250 },
-  })
-  const authorId = await t.run((ctx) =>
-    ctx.db.insert('users', {
-      username: 'fixture-writer',
-      email: 'writer@example.test',
-
-      name: 'Prolific Writer',
-      createdAt: 1,
-      updatedAt: 1,
-    })
-  )
-  const ids = []
-  for (let start = 0; start < 600; start += 40) {
-    const batch = await t.run(async (ctx) => {
-      const ids = []
-      for (let i = start; i < start + 40; i++) {
-        const id = await ctx.db.insert('articles', {
-          slug: `field-${i}`,
-          title:
-            i === 0
-              ? 'Field Quartz'
-              : i <= 70
-                ? `Column Field ${i}`
-                : `Field ${i}`,
-          authorId,
-          authorUsername: 'fixture-writer',
-          content,
-          published: true,
-          publishedAt: i + 1,
-          tags: [i % 2 === 0 ? 'stories' : 'thoughts'],
-          createdAt: 1,
-          updatedAt: 1,
-        })
-        await syncReadingRoomArticle(ctx, id, await ctx.db.get(id))
-        if (i % 3 === 0) {
-          await ctx.db.insert('articleTagLinks', {
-            articleId: id,
-            authorId,
-            publishedAt: i + 1,
-            tag: i % 2 === 0 ? 'Exact' : 'exact',
-          })
-        }
-        ids.push(id)
-      }
-      return ids
-    })
-    ids.push(...batch)
-  }
-  await t.run((ctx) =>
-    ctx.db.insert('readingRoomIndexState', {
-      version: 1,
-      cursor: null,
-      complete: true,
-    })
-  )
-  for (const search of ['field', 'prolific']) {
-    const result = await browseReadingRoom(t, {
-      search,
-      searchByWriterOrTitle: true,
-      category: 'stories',
-      sort: 'oldest',
-      limit: 2,
-      page: 2,
-    })
-    expect(result.total).toBe(300)
-    expect(result.totalPages).toBe(150)
-    expect(result.articles.map(({ _id }) => _id)).toEqual([ids[4], ids[6]])
-  }
-
-  const selective = await t.query(api.articles.listArticles, {
-    search: 'column',
-    searchByWriterOrTitle: true,
-    allowSearchScan: true,
-    limit: 2,
-  })
-  expect(selective).not.toHaveProperty('scanRequired')
-  expect(selective.total).toBe(70)
-
-  const tagResult = await browseReadingRoom(t, {
-    author: 'fixture-writer',
-    tag: 'Exact',
-    search: 'prolific',
-    searchByWriterOrTitle: true,
-    limit: 2,
-  })
-  expect(tagResult.total).toBe(100)
-  expect(tagResult.articles.map(({ _id }) => _id)).toEqual([ids[594], ids[588]])
-
-  const saved = await browseReadingRoom(t, {
-    bookmarkIds: ['missing-id', ...ids, ids[0]!],
-    category: 'stories',
-    search: 'field',
-    searchByWriterOrTitle: true,
-    limit: 2,
-  })
-  expect(saved.total).toBe(300)
-  expect(saved.articles.map(({ _id }) => _id)).toEqual([ids[598], ids[596]])
-})
-
-test('writer options count old articles across ranges and preserve legacy ordering', async () => {
-  const t = convexTest(schema, modules)
-  await t.run(async (ctx) => {
-    for (const [index, dates] of [
-      [1, 2, 3],
-      [4, 5],
-      [6, 7],
-    ].entries()) {
-      const username = `writer-${index}`
-      const authorId = await ctx.db.insert('users', {
-        username,
-        email: `${username}@example.test`,
-        createdAt: 1,
-        updatedAt: 1,
-      })
-      for (const publishedAt of dates) {
-        await ctx.db.insert('articles', {
-          slug: `fixture-${publishedAt}`,
-          title: `Article ${publishedAt}`,
-          content,
-          authorId,
-          authorUsername: username,
-          published: true,
-          publishedAt,
-          createdAt: 1,
-          updatedAt: 1,
-        })
-      }
-    }
-  })
-  const legacy = await t.query(api.articles.listBrowseAuthors, { limit: 3 })
-  const writerNames = legacy.map(({ username }) => username)
-  expect(writerNames).toEqual(['writer-0', 'writer-2', 'writer-1'])
-
-  const readOptions = async () => {
-    const rows = await scanReadingRoom(t, {}, 2)
-    const ids = rankReadingRoomWriters(rows, 3)
-    const writers = await t.query(api.articles.loadReadingRoomWriterOptions, {
-      ids,
-    })
-    return writers.map(({ username }) => username)
-  }
-  expect(await readOptions()).toEqual(writerNames)
-  expect(
-    (await t.mutation(internal.readingRoomIndex.backfill, {})).complete
-  ).toBe(true)
-  expect(await readOptions()).toEqual(writerNames)
 })

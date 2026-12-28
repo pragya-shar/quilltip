@@ -36,6 +36,7 @@ async function setup(avatar: string | undefined = PHOTO) {
     await ctx.db.insert('articles', {
       slug: 'light',
       title: 'The last keeper',
+      searchContent: 'The last keeper',
       content: {
         type: 'doc',
         content: [
@@ -136,15 +137,10 @@ test('no public answer gives the address a removed photo had', async () => {
       slug: 'light',
     }),
     byId: await t.query(api.articles.getArticleById, { id }),
-    list: await t.query(api.articles.listArticles, {}),
-    scan: await t.query(api.articles.scanReadingRoomSearch, {
-      search: 'keeper',
-      author: 'noor',
-      paginationOpts: { numItems: 10, cursor: null },
-    }),
-    search: await t.query(api.articles.loadReadingRoomSearchPage, {
+    cards: await t.query(api.articles.loadReadingRoomSearchPage, {
       ids: [id],
     }),
+    search: await t.query(api.search.find, { q: 'keeper' }),
     writer: await t.query(api.writerPage.page, { username: 'noor' }),
   })
   await me.mutation(api.users.clearAvatar, {})

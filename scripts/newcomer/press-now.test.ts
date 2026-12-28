@@ -33,7 +33,8 @@ const tick = () => new Promise((done) => setTimeout(done, 0))
 
 function setup(
   answer: Partial<Prepared> = {},
-  over: Partial<NewcomerServices> = {}
+  over: Partial<NewcomerServices> = {},
+  page: { canSaveStorage?: () => boolean } = {}
 ) {
   let passkey!: {
     made: (made: CreatedPasskey) => void
@@ -85,6 +86,7 @@ function setup(
       timers.push(timer)
       return () => void timers.splice(timers.indexOf(timer), 1)
     },
+    ...page,
   })
   return {
     flow,
@@ -96,6 +98,11 @@ function setup(
     later: (ms: number) => void (clock += ms),
     runTimer: (ms: number) => timers.find((t) => t.ms === ms)!.run(),
   }
+}
+/** A browser that refuses to save until `allow` is called. */
+const refusing = () => {
+  let saves = false
+  return { canSaveStorage: () => saves, allow: () => void (saves = true) }
 }
 async function armed(...args: Parameters<typeof setup>) {
   const s = setup(...args)
@@ -149,6 +156,37 @@ describe('a press that is ready', () => {
     s.passkey().made({ passkey: 'made' })
     await tick()
     expect(firstTip.get()).toMatchObject({ amount: { cents: 100 } })
+  })
+})
+
+describe('a press in a browser that cannot save the sign-in', () => {
+  it('asks for no passkey, and the sheet that opens says why at once', async () => {
+    const site = refusing()
+    const s = await armed({}, {}, { canSaveStorage: site.canSaveStorage })
+    const done = vi.fn()
+    expect(s.flow.pressNow(ONE, { done })).toBe(false)
+    expect(s.services.createPasskey).not.toHaveBeenCalled()
+    expect(s.lock.take).not.toHaveBeenCalled()
+    expect(done).not.toHaveBeenCalled()
+    // The bar opens the sheet for this press.
+    s.open()
+    s.flow.open(ONE)
+    expect(s.flow.get()).toEqual({ name: 'start', note: 'storage' })
+    // Allowed since: the same challenge, one passkey.
+    site.allow()
+    s.flow.create()
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(s.flow.get()).toEqual({ name: 'prompting' })
+  })
+
+  it('allowed by the next press on the bar: that press asks for the passkey', async () => {
+    const site = refusing()
+    const s = await armed({}, {}, { canSaveStorage: site.canSaveStorage })
+    expect(s.flow.pressNow(ONE)).toBe(false)
+    site.allow()
+    expect(s.flow.pressNow(ONE)).toBe(true)
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
   })
 })
 

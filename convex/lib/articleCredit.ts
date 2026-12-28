@@ -49,6 +49,18 @@ export async function libraryIsOpen(
 }
 
 /**
+ * Whether an article is a text of the Quilltip Library, by its credit. The
+ * accounts the Library stands under have the test accounts' mark, and its texts
+ * are there to be read all the same. A sample was written to test Quilltip.
+ */
+export async function isLibraryText(
+  ctx: Pick<QueryCtx, 'db'>,
+  articleId: Id<'articles'>
+): Promise<boolean> {
+  return (await creditOf(ctx, articleId))?.kind === 'library'
+}
+
+/**
  * The name a list gives as the writer of an article: `account`, the name of
  * the account it stands under, or who wrote a text Quilltip put up itself.
  */

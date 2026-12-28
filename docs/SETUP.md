@@ -231,6 +231,10 @@ the article will be stored permanently.
 - **Test accounts:** flag QA and demo accounts with
   `testAccounts:setTestAccount '{"email":"…","isTestAccount":true}'`. Only
   internal functions can set the flag, and only the account itself sees it.
+  `testAccounts:setArticlesInSearch '{"handle":"…","inSearch":false}'` (dry
+  run unless `"apply": true`) takes a flagged account's articles out of the
+  search index, so that search does not read them to pass over them. Before
+  you take the flag off, put them back with `"inSearch":true`.
 - **Internal accounts:** set `INTERNAL_ACCOUNT_EMAIL_DOMAINS` on Convex to a
   comma-separated list of staff email domains (for example `example.com`).
   A new account whose email domain equals one of them, ignoring case, is

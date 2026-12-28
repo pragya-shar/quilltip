@@ -181,8 +181,7 @@ test('an article that is taken down keeps its copy, and no public answer gives i
     article: await w.read(),
     byId: await w.t.query(api.articles.getArticleById, { id: w.articleId }),
     own: await w.me.query(api.articles.getArticleById, { id: w.articleId }),
-    list: await w.t.query(api.articles.listArticles, {}),
-    search: await w.t.query(api.articles.loadReadingRoomSearchPage, {
+    cards: await w.t.query(api.articles.loadReadingRoomSearchPage, {
       ids: [w.articleId],
     }),
     writer: await w.t.query(api.writerPage.page, { username: 'noor' }),

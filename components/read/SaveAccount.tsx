@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
+import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
 import type { PasskeyFailure } from '@/lib/passkey/ceremony'
 import { Icon } from '@/system/components/Icon'
 import { TextLink } from '@/system/components/TextLink'
@@ -13,6 +14,7 @@ const MAKES = 'Makes your account. No email, no password.'
 const READY = 'Getting ready. Press again in a moment.'
 const LATER = 'No new account right now. Try again later.'
 const CANCELLED = 'No account was made. Your tip was sent.'
+const BLOCKED = 'Site data is blocked. No account was made.'
 const OFFLINE = 'You are offline. No account was made.'
 const FAILED = 'That did not work. Try again.'
 const UNKNOWN = 'Not confirmed yet. Sign in to find out.'
@@ -26,7 +28,17 @@ const SAVE_FORM = 'Save with an account'
  * kept, in any font and text size, so the button and what is over it stay put
  * when one takes another's place. */
 const LABELS = [SAVE, SIGN_IN, SAVE_FORM]
-const LINES = [MAKES, READY, LATER, CANCELLED, OFFLINE, FAILED, UNKNOWN, FORM]
+const LINES = [
+  MAKES,
+  READY,
+  LATER,
+  CANCELLED,
+  BLOCKED,
+  OFFLINE,
+  FAILED,
+  UNKNOWN,
+  FORM,
+]
 const room = (said: readonly string[]) =>
   said.map((line) => <span key={line} data-room={line} />)
 
@@ -36,6 +48,8 @@ function why(failure: PasskeyFailure): string {
   if (failure.kind === 'cancelled') return CANCELLED
   if (failure.kind === 'offline') return OFFLINE
   if (failure.kind === 'unknown') return UNKNOWN
+  if (failure.kind === 'refused' && failure.code === 'STORAGE_UNAVAILABLE')
+    return BLOCKED
   if (failure.kind === 'refused' && /BUSY|FULL|PAUSED/.test(failure.code))
     return LATER
   return FAILED
@@ -65,6 +79,7 @@ export function SaveAccount({
   const press = () => {
     if (email) return onForm(unknown ? 'sign-in' : 'create')
     if (pending) return
+    if (!canSaveSignInStorage()) return setNote(BLOCKED)
     // Nothing awaited first: the prompt opens inside this press.
     const started = run()
     if (!started) return setNote(state === 'busy' ? LATER : READY)

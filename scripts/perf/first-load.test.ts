@@ -212,6 +212,23 @@ describe('forbiddenModules', () => {
     ).toEqual([])
   })
 
+  it("refuses Convex's validators on every measured route, and names the patch that leaves them out", () => {
+    const esm = '[project]/node_modules/convex/dist/esm'
+    for (const route of FIRST_LOAD_ROUTES) {
+      const found = forbiddenModules(
+        [
+          `${esm}/values/validator.js [app-client] (ecmascript)`,
+          `${esm}/values/validators.js [app-client] (ecmascript)`,
+          `${esm}/values/value.js [app-client] (ecmascript)`,
+          `${esm}/values/errors.js [app-client] (ecmascript)`,
+        ],
+        route
+      )
+      expect(found, route).toHaveLength(2)
+      expect(found[0]).toContain('patches/convex@')
+    }
+  })
+
   it('forbids analytics UI and helpers on reading routes while allowing helpers on /privacy', () => {
     const ui =
       '[project]/components/analytics/ShellAnalyticsConsent.tsx [app-client] (ecmascript)'

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { ARTICLE_PATH, TITLE } from './fixtures/read/article'
-import { setInAWideFont } from './helpers/wideFont'
+import { LIBRARY_TEXTS } from '../lib/library/texts'
+import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // A text Quilltip put up itself (`?credit=`, e2e/fixtures/read/page.tsx):
 // one in the public domain, or one written to test the site. Who wrote it
@@ -165,6 +166,71 @@ for (const { width, height, text, wide } of [
     await expect(chosen).not.toHaveCount(0)
     await expect(print).toBeVisible()
   })
+
+const nextRows = (page: Page) => page.locator('.qt-read__next-item')
+
+test('under a text of the Library the next one stands first, by its author', async ({
+  page,
+}) => {
+  for (const [text, next] of [
+    [LIBRARY_TEXTS[0]!, LIBRARY_TEXTS[1]!],
+    [LIBRARY_TEXTS.at(-1)!, LIBRARY_TEXTS[0]!],
+  ] as const) {
+    await open(page, `&text=${text.slug}`)
+    await expect(nextRows(page)).toHaveCount(2)
+    const row = nextRows(page).first()
+    await expect(row).toContainText(next.title)
+    await expect(row).toContainText(`${next.author} · ${next.year}`)
+    await expect(
+      row.getByRole('link', { name: `Read more: ${next.title}`, exact: true })
+    ).toHaveAttribute('href', `/${next.handle}/${next.slug}`)
+    await expect(nextRows(page).last()).toContainText('The last keeper')
+  }
+})
+
+test('no other article leads to a text of the Library', async ({ page }) => {
+  for (const query of ['', '&credit=sample']) {
+    await open(page, query)
+    await expect(nextRows(page)).toHaveCount(1)
+    await expect(nextRows(page)).toContainText('The last keeper')
+  }
+})
+
+for (const { width, height } of [
+  { width: 320, height: 568 },
+  { width: 390, height: 844 },
+])
+  for (const text of [100, 200])
+    for (const [font, wide] of FONTS)
+      test(`the next text of the Library is whole, ${width} by ${height} at ${text}% in ${font}`, async ({
+        page,
+      }, info) => {
+        test.skip(!info.project.use.hasTouch, 'Phone sizes, touch projects')
+        await open(page, `&text=${LIBRARY_TEXTS[0]!.slug}`)
+        if (wide) await setInAWideFont(page)
+        await resize(page, width, height, text)
+        const row = nextRows(page).first()
+        await row.evaluate((node) => node.scrollIntoView({ block: 'center' }))
+        expect(await cutWords(page, '.qt-read__next')).toEqual([])
+        const parts = await row
+          .locator('.qt-read__next-title, .qt-read__next-by, a')
+          .evaluateAll((nodes) =>
+            nodes.map((node) => {
+              const { top, bottom } = node.getBoundingClientRect()
+              return { top, bottom }
+            })
+          )
+        expect(parts).toHaveLength(3)
+        for (const at of [1, 2])
+          expect(parts[at]!.top).toBeGreaterThanOrEqual(
+            parts[at - 1]!.bottom - 0.5
+          )
+        const link = row.getByRole('link')
+        await expect(link).toHaveAccessibleName(
+          `Read more: ${LIBRARY_TEXTS[1]!.title}`
+        )
+        expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      })
 
 test('a shared line of it is sent on with its author, and never as on Quilltip', async ({
   page,
