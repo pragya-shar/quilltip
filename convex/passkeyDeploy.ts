@@ -35,7 +35,7 @@ import {
   newAccountSalt,
   type AccountCode,
 } from './lib/passkey/account'
-import { stoppable } from './lib/sponsor/run'
+import { pause, stoppable } from './lib/sponsor/run'
 import { NOT_QUEUED_PAUSE_MS } from './lib/sponsor/turns'
 import {
   lookAtDeploy,
@@ -334,7 +334,10 @@ export async function deployAccount(
         sends < MAX_SENDS &&
         !(opts.ask && Date.now() + NOT_QUEUED_PAUSE_MS >= opts.ask.signBy)
       if (!again) break
-      await new Promise((resolve) => setTimeout(resolve, NOT_QUEUED_PAUSE_MS))
+      await pause(NOT_QUEUED_PAUSE_MS, opts.ask?.stop)
+      // Nothing is sent for a request that has ended: the next one in the
+      // line does not wait for this pause.
+      if (opts.ask?.stop.aborted) break
     }
   } catch (error) {
     // A setting no retry can fix stops; anything else (the network, the

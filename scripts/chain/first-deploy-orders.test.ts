@@ -416,6 +416,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { accountAddress } from '../../convex/lib/passkey/account'
 import { practiceConfig } from '../../convex/lib/practiceConfig'
+import { NOT_QUEUED_PAUSE_MS } from '../../convex/lib/sponsor/turns'
 import { gateFor } from '../../lib/passkey/routeGate'
 import deployFixture from './fixtures/sponsor-deploy.json'
 import { loadAll, loadOnce } from './loadOnce'
@@ -965,6 +966,57 @@ describe(
         expect(net.contracts.size).toBe(1)
       }
     )
+
+    it('the node does not queue the deploy, and the ask was refused meanwhile: over at once, with no wait for a send that cannot come', async () => {
+      const w = await world()
+      await w.t.run((ctx) =>
+        ctx.db.insert('practiceUnexplained', {
+          eventId: 'e1',
+          txHash: 'f'.repeat(64),
+          event: 'gift_granted',
+          funder: w.treasury.publicKey(),
+          reader: w.contractId,
+          amount: '1',
+          ledger: 1,
+          reason: 'no_record',
+          seenAt: Date.now(),
+        })
+      )
+      // Another transaction of the sponsor's, one that takes no turn.
+      const src = w.sponsor.publicKey()
+      net.queue.set(src, {
+        hash: 'other',
+        seq: (net.seq.get(src) ?? BigInt(1)) + BigInt(1),
+        until: 0,
+        xdr: '',
+        apply: () => 'SUCCESS',
+      })
+      // The refusal comes while the attempt pauses before its next send.
+      net.fnLate = (name) => (name === 'practiceStore:reserve' ? 1_000 : 0)
+      void w.ask()
+      for (let i = 0; i < 400 && !w.answers.length; i++) await run(20, 20)
+      expect(w.answers[0]).toMatch(/^PRACTICE_NOT_READY/)
+      const pauseEnds = net.deploySends[0]!.at + NOT_QUEUED_PAUSE_MS
+      expect(pauseEnds - Date.now()).toBeGreaterThan(1_000)
+      const line = () => w.t.run((ctx) => ctx.db.query('sendTurns').collect())
+      await run(300, 20)
+      expect(net.deploySends.map((s) => s.answer)).toEqual(['TRY_AGAIN_LATER'])
+      // Its turn is free for the next person, and its retry is on its way.
+      // The reason stays the node's: the next one starts half a ledger later.
+      expect(await line()).toEqual([])
+      expect(await w.account()).toMatchObject({
+        stage: 'failed',
+        error: 'DEPLOY_NOT_QUEUED',
+        retrying: true,
+        attempts: 1,
+      })
+      await run(60_000, 250)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 2,
+      })
+      expect(net.contracts.size).toBe(1)
+    })
 
     it("the ask stops right after its claim: the claim's check takes the attempt over within minutes, not after the sweep", async () => {
       const w = await world()
