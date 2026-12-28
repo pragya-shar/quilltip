@@ -3168,7 +3168,11 @@ describe('checked add worker', () => {
     })
     const ordinary = await t.query(api.chain.config.getChainConfig, {})
     expect(ordinary).not.toHaveProperty('needsAttention')
-    expect(await health(t)).toEqual({ ...ordinary, needsAttention: false })
+    expect(await health(t)).toEqual({
+      ...ordinary,
+      needsAttention: false,
+      lookedUntil: null,
+    })
     expect(node.getNetwork).not.toHaveBeenCalled()
     expect(node.getHealth).not.toHaveBeenCalled()
     expect(node.getEvents).not.toHaveBeenCalled()

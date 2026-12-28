@@ -200,6 +200,32 @@ test('once they are written it is open, also before its accounts are marked', as
   await expectOpen()
 })
 
+test('once its accounts are marked, Today has one article and leads on to the Library', async () => {
+  const says = async () => {
+    const html = await today()
+    return {
+      library: html.includes('href="/library"'),
+      last: html.indexOf('You are up to date.') < html.indexOf('/library'),
+      moreToRead: html.includes('More to read'),
+      promise: html.includes('New writing arrives through the day.'),
+    }
+  }
+  const before = await says()
+  expect(before).toMatchObject({ library: false, promise: true })
+  await credits()
+  expect(await says()).toEqual({ ...before, library: true, last: true })
+  await mark()
+  expect(await says()).toEqual({
+    library: true,
+    last: false,
+    moreToRead: false,
+    promise: false,
+  })
+  // The credits come off and the marks stay: one article, and no Library.
+  await credits(true)
+  expect(await says()).toMatchObject({ library: false, promise: true })
+})
+
 test.each([false, true])(
   'taking the credits off closes it again (accounts marked: %s)',
   async (marked) => {
