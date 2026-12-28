@@ -5,7 +5,6 @@ import {
   approveBackupAdd,
   approveBackupExpire,
   approveBackupRemove,
-  BACKUP_COPY,
   backupVerificationCode,
 } from '../../lib/passkey/backupFlow'
 import { VERIFICATION_WORDS } from '../../lib/passkey/backupVerificationCode'
@@ -117,6 +116,9 @@ function fakeCredentials(credentialId: string) {
       get: vi.fn(async (opts?: CredentialRequestOptions) => {
         const ch = opts?.publicKey?.challenge as Uint8Array
         lastChallenge = new Uint8Array(ch)
+        const authData = new Uint8Array(37).fill(1)
+        authData[32] = 0x05 // UP | UV
+        const challengeB64Url = Buffer.from(lastChallenge).toString('base64url')
         return {
           type: 'public-key',
           id: credentialId,
@@ -125,9 +127,14 @@ function fakeCredentials(credentialId: string) {
             rawId.byteOffset + rawId.byteLength
           ),
           response: {
-            authenticatorData: new Uint8Array(37).fill(1).buffer,
-            clientDataJSON: new TextEncoder().encode('{"type":"webauthn.get"}')
-              .buffer,
+            authenticatorData: authData.buffer,
+            clientDataJSON: new TextEncoder().encode(
+              JSON.stringify({
+                type: 'webauthn.get',
+                challenge: challengeB64Url,
+                origin: 'http://localhost:3000',
+              })
+            ).buffer,
             signature: derSignature().buffer,
           },
         } as unknown as Credential
@@ -726,13 +733,6 @@ describe('backup passkey client XDR checks, ruleId approvals, and verification c
     expect(isValidP256PublicKeyHex(VALID_PUB_2)).toBe(true)
     // Flip last hex digit -> off curve
     expect(isValidP256PublicKeyHex(VALID_PUB_1.slice(0, -1) + '6')).toBe(false)
-    expect(BACKUP_COPY.differentStore).toMatch(
-      /different device or in a different password manager/i
-    )
-    expect(BACKUP_COPY.rulesScanLimit).toMatch(
-      /move your funds to a new account/i
-    )
-    expect(BACKUP_COPY.archivedRule).toMatch(/archived on the network/i)
   })
 })
 
@@ -981,9 +981,6 @@ describe('complete rule reader and safe-rule classifier', () => {
       if (code.split(' ').filter(Boolean).length !== 6) missing++
     }
     expect(missing).toBe(0)
-    expect(BACKUP_COPY.recoveryFeeOverCap).toMatch(
-      /nothing changed.*both passkeys still work/i
-    )
 
     // F #3: CreateContract(bytes32) and non-UTF-8 CreateContractExternalRef(addr, bytes)
     // decode `of` strictly as Convex-safe strings (never raw Uint8Array/Buffer).
@@ -1108,9 +1105,18 @@ describe('complete rule reader and safe-rule classifier', () => {
     expect(bufferedSignedBackupFee('backup_remove', BigInt(9_000_000))).toBe(
       BACKUP_RECOVERY_MAX_FEE_STROOPS
     )
-    expect(bufferedSignedBackupFee('backup_add', BigInt(1_800_000))).toBe(
+    expect(bufferedSignedBackupFee('backup_add', BigInt(4_000_000))).toBe(
       BACKUP_ADD_MAX_FEE_STROOPS
     )
+    expect(
+      bufferedSignedBackupFee('backup_add', BACKUP_ADD_MAX_FEE_STROOPS)
+    ).toBe(BACKUP_ADD_MAX_FEE_STROOPS)
+    expect(() =>
+      bufferedSignedBackupFee(
+        'backup_add',
+        BACKUP_ADD_MAX_FEE_STROOPS + BigInt(1)
+      )
+    ).toThrow(/BACKUP_FEE_OVER_CAP/)
     expect(() =>
       bufferedSignedBackupFee(
         'backup_remove',

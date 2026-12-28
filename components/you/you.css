@@ -35,6 +35,10 @@
     line-height: 1.1;
     overflow-wrap: anywhere;
   }
+  /* The public address: a long handle goes on to the next line. */
+  .qt-you__who > .qt-link {
+    overflow-wrap: anywhere;
+  }
   .qt-you__section > .qt-heading {
     margin: 0 var(--qt-space-1) var(--qt-space-2);
     color: var(--qt-ink-2);

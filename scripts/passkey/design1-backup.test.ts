@@ -218,6 +218,7 @@ async function addK2ToAccount(
       },
       proofChallenge: 'proof-ch-2',
       now: now + 1_000,
+      allowClosedSwitch: true,
     }
   )
   await t.mutation(internal.passkeyBackupStore.completeCandidateProof, {
@@ -225,6 +226,7 @@ async function addK2ToAccount(
     proofChallenge: proof.proofChallenge,
     credentialId: CRED_2,
     now: now + 2_000,
+    allowClosedSwitch: true,
   })
   const prep = await t.mutation(internal.passkeyBackupStore.prepareBackupAdd, {
     userId,
@@ -255,6 +257,7 @@ async function addK2ToAccount(
     reading: completeReading(ledger + 1, 1, [healthyRule(0, KEY_1, 'Phone')]),
     now: now + 4_000,
     sponsorBalanceStroops: '900000000',
+    allowClosedSwitch: true,
   })
   const rec = await t.mutation(internal.passkeyBackupStore.reconcileBackupAdd, {
     opId: prep.opId,
@@ -2042,6 +2045,150 @@ describe('backup passkey & recovery safeguards', () => {
     expect(pool6a?.spentStroops).toBe('9123456')
   })
 
+  it('lets a backup passkey be added at the highest rent price below the state target', async () => {
+    // Estimates measured on a local network at 10,000 stroops a KB, for an
+    // account unused for over a week: 191-byte key, 20-byte label, five entries.
+    const { t, userId, k1Session } = await seedAccount()
+    await expect(
+      t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+        userId,
+        sessionId: k1Session,
+        challenge: 'ch-high-price',
+        origin: 'https://quilltip.org',
+        rpId: 'quilltip.org',
+        estimatedAddFeeStroops: '4658084',
+        estimatedRentFeeStroops: '22132181',
+        estimatedRemovalFeeStroops: '3905679',
+        sponsorBalanceStroops: (
+          BACKUP_ADD_BALANCE_FLOOR_STROOPS +
+          BACKUP_ADD_MAX_FEE_STROOPS +
+          BACKUP_RENT_MAX_FEE_STROOPS
+        ).toString(),
+        now: NOW,
+        allowClosedSwitch: true,
+      })
+    ).resolves.toBeDefined()
+  })
+
+  it('accepts at and refuses 1 stroop past each backup add, rent, daily pool, and sponsor balance limit', async () => {
+    expect(BACKUP_ADD_MAX_FEE_STROOPS).toBe(BigInt(5_000_000))
+    expect(BACKUP_RENT_MAX_FEE_STROOPS).toBe(BigInt(25_000_000))
+    expect(BACKUP_ADD_POOL_DAILY_STROOPS).toBe(BigInt(100_000_000))
+
+    const minAddSponsorBalance =
+      BACKUP_ADD_BALANCE_FLOOR_STROOPS +
+      BACKUP_ADD_MAX_FEE_STROOPS +
+      BACKUP_RENT_MAX_FEE_STROOPS
+    expect(minAddSponsorBalance).toBe(BigInt(230_000_000))
+
+    const baseArgs = (
+      userId: Id<'users'>,
+      sessionId: Id<'authSessions'>,
+      challenge: string
+    ) => ({
+      userId,
+      sessionId,
+      challenge,
+      origin: 'https://quilltip.org',
+      rpId: 'quilltip.org',
+      estimatedAddFeeStroops: BACKUP_ADD_MAX_FEE_STROOPS.toString(),
+      estimatedRentFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS.toString(),
+      estimatedRemovalFeeStroops: '3905679',
+      sponsorBalanceStroops: minAddSponsorBalance.toString(),
+      now: NOW,
+      allowClosedSwitch: true,
+    })
+
+    // 1. Add cap: 5_000_000 (0.5 test XLM) passes; 5_000_001 refuses.
+    {
+      const { t, userId, k1Session } = await seedAccount()
+      await expect(
+        t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+          ...baseArgs(userId, k1Session, 'ch-add-over'),
+          estimatedAddFeeStroops: (
+            BACKUP_ADD_MAX_FEE_STROOPS + BigInt(1)
+          ).toString(),
+        })
+      ).rejects.toThrow(/BACKUP_FEE_OVER_CAP/)
+      await expect(
+        t.mutation(
+          internal.passkeyBackupStore.beginEnrollment,
+          baseArgs(userId, k1Session, 'ch-add-exact')
+        )
+      ).resolves.toBeDefined()
+    }
+
+    // 2. Rent cap: 25_000_000 (2.5 test XLM) passes; 25_000_001 refuses.
+    {
+      const { t, userId, k1Session } = await seedAccount()
+      await expect(
+        t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+          ...baseArgs(userId, k1Session, 'ch-rent-over'),
+          estimatedRentFeeStroops: (
+            BACKUP_RENT_MAX_FEE_STROOPS + BigInt(1)
+          ).toString(),
+        })
+      ).rejects.toThrow(/BACKUP_RENT_FEE_OVER_CAP/)
+      await expect(
+        t.mutation(
+          internal.passkeyBackupStore.beginEnrollment,
+          baseArgs(userId, k1Session, 'ch-rent-exact')
+        )
+      ).resolves.toBeDefined()
+    }
+
+    // 3. Daily add pool: 100_000_000 (10 test XLM) with exact 30_000_000 left
+    //    (0.5 add + 2.5 rent) passes; 1 stroop short refuses.
+    {
+      const { t, userId, k1Session } = await seedAccount()
+      const maxSpentBeforeAdd =
+        BACKUP_ADD_POOL_DAILY_STROOPS -
+        (BACKUP_ADD_MAX_FEE_STROOPS + BACKUP_RENT_MAX_FEE_STROOPS)
+      expect(maxSpentBeforeAdd).toBe(BigInt(70_000_000))
+      const poolRowId = await t.run((ctx) =>
+        ctx.db.insert('passkeyBackupPoolDays', {
+          day: '2025-06-15',
+          pool: 'add',
+          spentStroops: (maxSpentBeforeAdd + BigInt(1)).toString(),
+        })
+      )
+      await expect(
+        t.mutation(
+          internal.passkeyBackupStore.beginEnrollment,
+          baseArgs(userId, k1Session, 'ch-pool-over')
+        )
+      ).rejects.toThrow(/BACKUP_POOL_EXHAUSTED/)
+      await t.run((ctx) =>
+        ctx.db.patch(poolRowId, {
+          spentStroops: maxSpentBeforeAdd.toString(),
+        })
+      )
+      await expect(
+        t.mutation(
+          internal.passkeyBackupStore.beginEnrollment,
+          baseArgs(userId, k1Session, 'ch-pool-exact')
+        )
+      ).resolves.toBeDefined()
+    }
+
+    // 4. Sponsor balance floor for an add: 23 test XLM passes; 1 stroop short refuses.
+    {
+      const { t, userId, k1Session } = await seedAccount()
+      await expect(
+        t.mutation(internal.passkeyBackupStore.beginEnrollment, {
+          ...baseArgs(userId, k1Session, 'ch-bal-low'),
+          sponsorBalanceStroops: (minAddSponsorBalance - BigInt(1)).toString(),
+        })
+      ).rejects.toThrow(/BACKUP_SPONSOR_BALANCE_LOW/)
+      await expect(
+        t.mutation(
+          internal.passkeyBackupStore.beginEnrollment,
+          baseArgs(userId, k1Session, 'ch-bal-exact')
+        )
+      ).resolves.toBeDefined()
+    }
+  })
+
   it('tracks 90-day rent ahead, verifies entry count and unknown currentLedger, enforces single-flight claims and abandoned ceiling booking, avoids retry starvation, and clears hasLivingBackup after removal', async () => {
     const { t, userId, parentId, k1Session } = await seedAccount()
     const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
@@ -2067,7 +2214,7 @@ describe('backup passkey & recovery safeguards', () => {
     )
     expect(scheduledEmpty).toEqual([])
 
-    // Pre-passkey check: rent over 10M cap refused before enrollment row exists.
+    // Pre-passkey check: rent over its cap refused before enrollment row exists.
     await expect(
       t.mutation(internal.passkeyBackupStore.beginEnrollment, {
         userId,
@@ -2084,12 +2231,14 @@ describe('backup passkey & recovery safeguards', () => {
         allowClosedSwitch: true,
       })
     ).rejects.toThrow(/BACKUP_RENT_FEE_OVER_CAP/)
-    // Add pool has 50M; spend 45M -> 5M left: not enough for 2M add + 10M rent ceilings.
+    // 20M left in the add pool: not enough for the 5M add + 25M rent ceilings.
     await t.run(async (ctx) => {
       await ctx.db.insert('passkeyBackupPoolDays', {
         day: '2025-06-15',
         pool: 'add',
-        spentStroops: '45000000',
+        spentStroops: (
+          BACKUP_ADD_POOL_DAILY_STROOPS - BigInt(20_000_000)
+        ).toString(),
       })
     })
     await expect(
@@ -2211,7 +2360,7 @@ describe('backup passkey & recovery safeguards', () => {
     ).toBe(false)
 
     // Abandoned claim (server stopped between claim and result): after 10 min,
-    // the next claim books the abandoned 10M ceiling into the add pool before
+    // the next claim books the abandoned ceiling into the add pool before
     // claiming again.
     await t.mutation(internal.passkeyBackupStore.claimBackupRentPayment, {
       userId,
@@ -2249,8 +2398,10 @@ describe('backup passkey & recovery safeguards', () => {
         )
         .unique()
     )
-    // 100_000 (add) + 400_000 (partial) + 10_000_000 (abandoned ceiling) + 1_440_000 (paid)
-    expect(addPool?.spentStroops).toBe('11940000')
+    // 100_000 (add) + 400_000 (partial) + the abandoned ceiling + 1_440_000 (paid)
+    expect(addPool?.spentStroops).toBe(
+      (BigInt(1_940_000) + BACKUP_RENT_MAX_FEE_STROOPS).toString()
+    )
 
     // Unknown currentLedger must never report rentProtected: true!
     expect(
@@ -2554,11 +2705,7 @@ describe('backup passkey & recovery safeguards', () => {
     ).toEqual({ state: 'drift_reopened', minKeyId: 5, endedRuleIds: [] })
   })
 
-  it.each([
-    'prepared and left',
-    'sent, not landed, other recovery id',
-    'sent, not landed, same recovery id',
-  ])(
+  it.each(['prepared and left', 'sent, not landed, same recovery id'])(
     'finishes a stranded closed_recovery via reconcileDrift when the last unknown rule expires on its own (%s)',
     async (how) => {
       const fixed = {
@@ -2625,12 +2772,29 @@ describe('backup passkey & recovery safeguards', () => {
       ).toMatchObject({ state: 'more_rules_remain' })
 
       const sent = how.startsWith('sent')
+      // Continuation strictly refuses a mismatched recoveryId.
+      await expect(
+        t.mutation(internal.passkeyBackupStore.prepareBackupRemoval, {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-strand-2',
+          kind: 'backup_remove',
+          targetRuleId: 2,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          ...fixed,
+          nonce: '7202',
+          reading: completeReading(1_030, 3, [R1, EX]),
+          ...EST_REM,
+          now: NOW + 30_000,
+        })
+      ).rejects.toThrow(/BACKUP_RECOVERY_SUPERSEDED/)
+
       const two = await t.mutation(
         internal.passkeyBackupStore.prepareBackupRemoval,
         {
           userId,
           sessionId: k2,
-          recoveryId: how.includes('same') ? 'rec-strand-1' : 'rec-strand-2',
+          recoveryId: 'rec-strand-1',
           kind: 'backup_remove',
           targetRuleId: 2,
           reason: { kind: 'lost', lostCredentialId: CRED_1 },
@@ -3471,7 +3635,7 @@ describe('backup passkey & recovery safeguards', () => {
     const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
     const { t, userId, parentId, k1Session } = await seedAccount()
 
-    // Balance floor enforcement: 20.187 XLM fails add (needs 20 + 1.2 = 21.2 XLM),
+    // Balance floor enforcement: 20.187 XLM fails add (needs 20 + 3 = 23 XLM),
     // succeeds when sufficient, and 20.187 XLM succeeds for recovery (floor 5 XLM).
     await expect(
       t.mutation(internal.passkeyBackupStore.beginEnrollment, {
@@ -4302,6 +4466,7 @@ describe('backup passkey & recovery safeguards', () => {
           },
           proofChallenge: `proof-${cand.credentialId}-${now}`,
           now: now + 100,
+          allowClosedSwitch: true,
         }
       )
       await t.mutation(internal.passkeyBackupStore.completeCandidateProof, {
@@ -4309,6 +4474,7 @@ describe('backup passkey & recovery safeguards', () => {
         proofChallenge: proof.proofChallenge,
         credentialId: cand.credentialId,
         now: now + 200,
+        allowClosedSwitch: true,
       })
       return enr.enrollmentId
     }
@@ -4396,6 +4562,7 @@ describe('backup passkey & recovery safeguards', () => {
           reading: oneRule,
           sponsorBalanceStroops: '900000000',
           now: NOW + 1_200,
+          allowClosedSwitch: true,
         })
       ).rejects.toThrow(/BACKUP_BAD_STATE/)
 
@@ -4415,6 +4582,7 @@ describe('backup passkey & recovery safeguards', () => {
         reading: oneRule,
         sponsorBalanceStroops: '900000000',
         now: NOW + 1_300,
+        allowClosedSwitch: true,
       })
 
       // 2. While prepB is submitted with no outcome yet, a new enrollment/add is refused as already at two passkeys.

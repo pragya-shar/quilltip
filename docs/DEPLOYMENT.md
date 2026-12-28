@@ -262,16 +262,24 @@ needs no secret. It fails when:
   `tacit-salmon-216`, or does not name the head of `main` more than 30 minutes
   after that commit, or answers `tabReady: false` (tab tips cannot be
   offered; an unknown `null` passes);
-- `GET /api/health` reports `needsAttention: true`, for one of two causes.
-  Check both `windowCounts:funding` and `windowCounts:tips`.
+- `GET /api/health` reports `needsAttention: true`, for one of three causes.
+  Check `windowCounts:funding`, `windowCounts:tips`, and `windowCounts:read`
+  (`backup`).
   A parked or overdue testnet add awaits review: follow
   [Review a checked add](operations/chain-runbook.md#review-a-checked-add).
   Acknowledged checks stay open and listed. A new conflict or park reason
   raises the alert again.
   An accepted tip is at risk or was set aside: follow
   [Tips that need a person](operations/chain-runbook.md#tips-that-need-a-person).
-  A failed or capped read can return `null`. Check the private lists even
-  after a passing run, since a closed receipt can still have a fee dispute.
+  A backup passkey alert (`retry_over_3`, `recovery_over_24h`,
+  `rent_under_14d_switch_off`) is unacknowledged, a backup fee refusal occurred
+  on Stellar testnet within the last 24 hours, or the alert scan hit its cap:
+  inspect `windowCounts:read`, take its `at` timestamp, and acknowledge with
+  `npx convex run passkeyBackupStore:acknowledgeBackupAlerts '{"seenAt": <at>}'`.
+  A repeat raises the alert again; alerts arriving after `seenAt` stay open.
+  A failed or capped funding/tip read can return `null`. Check the private
+  lists even after a passing run, since a closed receipt can still have a fee
+  dispute.
 - `GET /api/health` answers `jobsLook: false`: for more than 20 minutes the
   look that starts the timed jobs each minute (`idleLook:look`) has not run to
   its end, or could not ask one of the jobs whether it has work. Each of those

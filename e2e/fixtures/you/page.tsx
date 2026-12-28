@@ -11,6 +11,8 @@
  *   ?balance=<cents>[&converted=1]            the balance the shell reads
  *   &holds=practice|own|both                  whose money it is, in the
  *   money layer's store
+ *   ?passkeys=<state>                         a passkey account whose passkeys
+ *   the server lists (./passkeys.ts); window.__passkeys drives them
  *   window.__you.saveTip(id)                  the reader has a saved first
  *   tip, made in this browser: its note, and the server's word of it
  *   /                                         a stand-in Today, for sign-out
@@ -34,6 +36,8 @@ import { hearSavedTip } from '../../../shell/savedTip'
 import { noteSavedTip } from '../../../shell/signOut/savedTipNote'
 import YouRoute from '../../../app/(app)/(signed-in)/you/page'
 import * as backend from './backend'
+import { passkeysFixture } from './passkeys'
+import { PasskeysSourceContext } from '../../../components/you/passkeys/source'
 
 declare global {
   interface Window {
@@ -75,9 +79,18 @@ if (seed) {
     if (seed === 'older-backend' && s.user) s.user.passkeyAccount = null
     if (seed === 'new' && s.user)
       s.user = { ...s.user, name: '', username: 'q1af2e7b996544ff888a' }
+    // As long as a handle may be, with no place of its own to break.
+    if (seed === 'long-handle' && s.user) s.user.username = 'w'.repeat(30)
   })
   history.replaceState(null, '', location.pathname)
 }
+const passkeys = passkeysFixture(params.get('passkeys'), (summary) =>
+  backend.update((s) => {
+    if (!s.user) return
+    s.user.passkeyAccount = true
+    s.user.passkeyBackup = summary
+  })
+)
 window.__you = {
   state: () => backend.current(),
   latency: (ms) => backend.update((s) => void (s.latencyMs = ms)),
@@ -116,24 +129,26 @@ const viewer = async () => (backend.current().user ? 'user-kim' : null)
 
 createRoot(document.getElementById('root')!).render(
   <SignOutViewerContext.Provider value={viewer}>
-    <BalanceSourceContext.Provider value={useReading}>
-      <AppShell
-        beside={
-          <>
-            <SheetHost />
-            <ToastRegion />
-            <SignOutWatch />
-          </>
-        }
-      >
-        {location.pathname === '/you' ? (
-          <YouRoute />
-        ) : (
-          <main>
-            <h1>Today</h1>
-          </main>
-        )}
-      </AppShell>
-    </BalanceSourceContext.Provider>
+    <PasskeysSourceContext.Provider value={passkeys}>
+      <BalanceSourceContext.Provider value={useReading}>
+        <AppShell
+          beside={
+            <>
+              <SheetHost />
+              <ToastRegion />
+              <SignOutWatch />
+            </>
+          }
+        >
+          {location.pathname === '/you' ? (
+            <YouRoute />
+          ) : (
+            <main>
+              <h1>Today</h1>
+            </main>
+          )}
+        </AppShell>
+      </BalanceSourceContext.Provider>
+    </PasskeysSourceContext.Provider>
   </SignOutViewerContext.Provider>
 )

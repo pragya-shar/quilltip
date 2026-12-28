@@ -3118,6 +3118,73 @@ test('an account that did not open: the bar offers the first tip signed in, and 
   expect((await page.evaluate(() => window.__firstTip!)).creates).toBe(0)
 })
 
+for (const [reason, said, tries] of [
+  ['account-failed', 'could not open your account', ['account', 'gift']],
+  ['account-fee', 'fees are higher than Quilltip can pay', ['account', 'gift']],
+  ['paused', 'Practice money is paused right now', []],
+  ['price', 'Dollar amounts are not available right now', []],
+  ['refused', 'Practice money could not be given to your account', []],
+] as const)
+  test(`refused (${reason}) with nothing left to press: once the bar offers the tip again, its press opens a new start and never shows the old answer`, async ({
+    page,
+  }, info) => {
+    await openSaved(page, runOf(info), {
+      more: `&firstTip=fixture&firstTipGift=${reason}`,
+    })
+    await page.evaluate(() =>
+      (
+        window as unknown as { __firstTipAgain: (now: boolean) => void }
+      ).__firstTipAgain(true)
+    )
+    const asked = () => page.evaluate(() => window.__firstTip!.asked)
+    const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+    const button = (name: string) =>
+      start(page).getByRole('button', { name, exact: true })
+    const press = async () => {
+      await expect(offer).toBeVisible()
+      // It came by itself: its first second takes no press.
+      await page.waitForTimeout(1_100)
+      await offer.click()
+    }
+    const ask = ['account', 'gift']
+    await press()
+    await button('Get $5 and tip $1').click()
+    // Its one "Try again", where it has one.
+    if (tries.length) await button('Try again').click()
+    await expect(start(page)).toContainText(said)
+    await expect(button('Try again')).toHaveCount(0)
+    await expect.poll(asked).toEqual([...ask, ...tries])
+    await atRest(start(page))
+    await button('Keep reading').click()
+    await expect(start(page)).toBeHidden()
+
+    // Every text the sheet draws from here on.
+    await page.evaluate(() => {
+      const drawn: string[] = []
+      Object.assign(window, { __drawn: drawn })
+      const look = () => {
+        const sheet = document.querySelector<HTMLElement>('dialog[open]')
+        const text = sheet?.innerText ?? ''
+        if (text && text !== drawn.at(-1)) drawn.push(text)
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await press()
+    await expect(button('Get $5 and tip $1')).toBeVisible()
+    await atRest(start(page))
+    const drawn = await page.evaluate(
+      () => (window as unknown as { __drawn: string[] }).__drawn
+    )
+    expect(drawn.length).toBeGreaterThan(0)
+    expect(drawn.filter((text) => text.includes('was not sent'))).toEqual([])
+    await page.screenshot({ path: info.outputPath('again-start.png') })
+    // It asks as a first press does.
+    await button('Get $5 and tip $1').click()
+    await expect.poll(asked).toEqual([...ask, ...tries, ...ask])
+    if (tries.length) await expect(button('Try again')).toBeVisible()
+  })
+
 test('a browser that keeps nothing: the saved tip is on the bar once the server says so', async ({
   page,
 }, info) => {

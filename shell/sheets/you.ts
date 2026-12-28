@@ -13,6 +13,10 @@ export const sheets: SheetDeclarations = {
         : 'Send feedback',
     load: () => import('@/components/you/sheets/Feedback'),
   },
+  'you-passkeys': {
+    title: 'Passkeys',
+    load: () => import('@/components/you/sheets/Passkeys'),
+  },
   'you-delete': {
     title: 'Delete your account',
     load: () => import('@/components/you/sheets/DeleteAccount'),

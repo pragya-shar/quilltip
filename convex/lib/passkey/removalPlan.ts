@@ -821,7 +821,7 @@ export function waitingRemovalNotice(input: {
   }
   const costLine =
     input.waitReason === 'cost'
-      ? ' The next step costs more on the network today than Quilltip pays.'
+      ? ' The next step costs more on Stellar testnet today than Quilltip pays.'
       : ''
   if (
     onlyStayingKeyCanAct(input.reading, {
@@ -830,7 +830,7 @@ export function waitingRemovalNotice(input: {
       stayingPublicKeyRaw: input.stayingPublicKeyRaw,
     })
   ) {
-    return `This is not finished. Only your passkey can move money from this account now. Quilltip sends nothing from it until this is finished.${costLine} Try again later.`
+    return `This is not finished. Only your passkey can move money from this account on Stellar testnet now. Quilltip sends nothing from it until this is finished.${costLine} Try again later.`
   }
-  return `This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip.${costLine} Try again later.`
+  return `This is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip.${costLine} Try again later.`
 }

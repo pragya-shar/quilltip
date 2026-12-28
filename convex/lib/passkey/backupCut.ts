@@ -11,9 +11,18 @@
  * zero behavior change.
  */
 import { ConvexError } from 'convex/values'
+import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
-import { accountGeneration, activeSignerByCredential } from './accountOf'
+import type {
+  BackupClosedState,
+  PasskeyBackupSummary,
+} from '../../../lib/passkey/backupAnswers'
+import {
+  accountGeneration,
+  activeSignerByCredential,
+  isPasskeyAccountForUser,
+} from './accountOf'
 
 export async function accountGuardByUser(
   ctx: QueryCtx,
@@ -263,4 +272,218 @@ export async function hasOpenOrReservedPracticeGrant(
     }
     return true
   })
+}
+
+const BACKUP_OPEN_OP_SCAN_LIMIT = 16
+
+export type PasskeyBackupSwitch =
+  | { state: 'off' }
+  | { state: 'all' }
+  | { state: 'listed'; accounts: ReadonlySet<string>; count: number }
+  | { state: 'unreadable' }
+
+/**
+ * Single source of truth for `PASSKEY_BACKUP`:
+ * - Absent or blank -> `{ state: 'off' }`
+ * - Exact `'true'` (after trim) -> `{ state: 'all' }`
+ * - Comma-separated Stellar contract addresses (`C…`, CRC-16 checksummed via
+ *   `StrKey.isValidContract`, spaces around commas allowed) -> `{ state: 'listed' }`
+ * - Anything else (including any typo, empty token, or mixed value) ->
+ *   `{ state: 'unreadable' }`, which closes the switch for everybody.
+ */
+export function parsePasskeyBackupSetting(
+  env: Record<string, string | undefined> = process.env
+): PasskeyBackupSwitch {
+  const raw = env.PASSKEY_BACKUP?.trim() ?? ''
+  if (raw === '') return { state: 'off' }
+  if (raw === 'true') return { state: 'all' }
+  const parts = raw.split(',')
+  const accounts = new Set<string>()
+  for (const part of parts) {
+    const addr = part.trim()
+    if (!addr || !StrKey.isValidContract(addr)) {
+      return { state: 'unreadable' }
+    }
+    accounts.add(addr)
+  }
+  if (accounts.size === 0) return { state: 'unreadable' }
+  return { state: 'listed', accounts, count: accounts.size }
+}
+
+/**
+ * Whether adding a backup passkey is enabled for `account` (`C…` contract
+ * address). Removing a passkey and finishing an unfinished recovery remain
+ * open on accounts that already have backup state even when this is false.
+ */
+export function backupAddEnabledFor(
+  account: string | null | undefined,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  const parsed = parsePasskeyBackupSetting(env)
+  if (parsed.state === 'all') return true
+  if (parsed.state === 'listed') {
+    return typeof account === 'string' && parsed.accounts.has(account)
+  }
+  return false
+}
+
+/**
+ * Single eligibility gate for every public backup endpoint and `/you` view:
+ * true ONLY when backup adds are open for this account OR the account already
+ * has backup state (2+ active keys, an unproven key, closed intake, an active
+ * backup/recovery operation), or had it: the end of a removal, and of an add
+ * that did not go through, is read from the list after it.
+ */
+export function backupSurfaceOpen(input: {
+  addEnabled: boolean
+  activeKeyCount: number
+  hasUnproven: boolean
+  closed: boolean
+  hasOpenOp?: boolean
+  /** A backup operation or a closed intake is on record. */
+  hadBackup?: boolean
+}): boolean {
+  return (
+    input.addEnabled ||
+    input.activeKeyCount >= 2 ||
+    input.hasUnproven ||
+    input.closed ||
+    input.hasOpenOp === true ||
+    input.hadBackup === true
+  )
+}
+
+/**
+ * Returns the closed-recovery / outside-change state for `balance.session` and
+ * `users.getCurrentUser`, derived strictly from stored rows (never a clock).
+ *
+ * - Returns `null` when `guard` is absent or `intakeState === 'open'`, reading
+ *   no operations on the fast path.
+ * - `mode: 'wait'` ONLY when Quilltip will finish on its own with no further
+ *   passkey approval needed:
+ *   1. `guard.waitKind` is set by a reconciler (`'rule_expiry'`,
+ *      `'practice_grants'`, or `'tab_cut'`), OR
+ *   2. An open `queued`/`submitted` removal/expire op for the active recovery
+ *      covers the final remaining step with zero deferred rules.
+ * - Every `'wait'` state has an active scheduled job that writes a row to
+ *   reopen intake or clear it to `'act'`, with the daily job as the net past
+ *   40 looks.
+ */
+export async function backupClosedStatus(
+  ctx: QueryCtx,
+  guard: Doc<'passkeyAccountGuards'> | null
+): Promise<BackupClosedState | null> {
+  if (!guard || guard.intakeState === 'open') return null
+  const cause = guard.intakeState === 'closed_drift' ? 'outside' : 'removal'
+  const waitRow = await ctx.db
+    .query('passkeyAccountWaits')
+    .withIndex('by_parent', (q) => q.eq('parentId', guard.parentId))
+    .unique()
+  if (waitRow !== null) {
+    return { mode: 'wait', cause }
+  }
+  const openOps = await ctx.db
+    .query('passkeyBackupOps')
+    .withIndex('by_parent_open', (q) =>
+      q.eq('parentId', guard.parentId).eq('open', true)
+    )
+    .take(BACKUP_OPEN_OP_SCAN_LIMIT)
+  const activeOp = openOps.find(
+    (o) =>
+      (o.status === 'queued' || o.status === 'submitted') &&
+      (o.kind === 'backup_remove' || o.kind === 'backup_expire') &&
+      (!guard.closedByRecoveryId || o.recoveryId === guard.closedByRecoveryId)
+  )
+  if (activeOp) {
+    const deferredCount = guard.recoveryDeferredRuleIds?.length ?? 0
+    const totalTargets = guard.recoveryTargetRuleIds?.length ?? 1
+    if (
+      deferredCount === 0 &&
+      guard.landedRemovalsInRecovery + 1 >= totalTargets
+    ) {
+      return { mode: 'wait', cause }
+    }
+  }
+  return { mode: 'act', cause }
+}
+
+/**
+ * Resolves both `passkeyAccount` and compact `passkeyBackup` summary for
+ * `users.getCurrentUser` with a single `passkeyCredentials` (`by_user`) read
+ * and exact `hasPasskeyAccount` semantics.
+ *
+ * `passkeyBackup` is returned ONLY when `PASSKEY_BACKUP` is enabled OR the
+ * passkey account has more than one active passkey (including an unproven
+ * backup) OR has a guard record (closed or previously recovered/reconciled).
+ * Returns `undefined` for every normal single-passkey account that has never
+ * used backup passkeys while the switch is off, so switch-off responses stay
+ * byte-for-byte unchanged.
+ */
+export async function passkeyUserSummary(
+  ctx: QueryCtx,
+  user: Doc<'users'>
+): Promise<{
+  passkeyAccount: boolean
+  passkeyBackup?: PasskeyBackupSummary
+}> {
+  const rows = await ctx.db
+    .query('passkeyCredentials')
+    .withIndex('by_user', (q) => q.eq('userId', user._id))
+    .take(2)
+  const passkeyAccount = isPasskeyAccountForUser(user, rows)
+  const parent = rows.length === 1 ? rows[0]! : null
+  if (!passkeyAccount || !parent || parent.account?.stage !== 'deployed') {
+    return { passkeyAccount }
+  }
+
+  const addEnabled = backupAddEnabledFor(parent.account.contractId)
+  const [guard, rules] = await Promise.all([
+    accountGuardByUser(ctx, user._id),
+    ctx.db
+      .query('passkeySignerRules')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .collect(),
+  ])
+  const closed = await backupClosedStatus(ctx, guard)
+  const activeRules = rules.filter(
+    (r) => r.lifecycle !== 'retired' && r.lifecycle !== 'quarantined'
+  )
+  const hasUnproven = activeRules.some((r) => r.lifecycle === 'added_unproven')
+  const distinctPubs = new Set<string>()
+  if (activeRules.length > 0) {
+    for (const r of activeRules) {
+      distinctPubs.add(r.publicKeyRaw.toLowerCase().slice(0, 130))
+    }
+  } else {
+    distinctPubs.add(parent.publicKeyRaw.toLowerCase().slice(0, 130))
+  }
+
+  if (
+    !backupSurfaceOpen({
+      addEnabled,
+      activeKeyCount: distinctPubs.size,
+      hasUnproven,
+      closed: closed !== null,
+      hadBackup: guard !== null,
+    })
+  ) {
+    return { passkeyAccount }
+  }
+  if (closed) {
+    return {
+      passkeyAccount,
+      passkeyBackup: {
+        addEnabled,
+        state: closed.cause === 'outside' ? 'closed_outside' : 'closed_removal',
+        closedMode: closed.mode,
+      },
+    }
+  }
+  if (hasUnproven) {
+    return { passkeyAccount, passkeyBackup: { addEnabled, state: 'unproven' } }
+  }
+  if (distinctPubs.size >= 2) {
+    return { passkeyAccount, passkeyBackup: { addEnabled, state: 'two' } }
+  }
+  return { passkeyAccount, passkeyBackup: { addEnabled, state: 'one' } }
 }

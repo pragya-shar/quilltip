@@ -60,6 +60,7 @@ import {
   signerKeyHexFor,
   type AskLedgerEntries,
 } from './lib/passkey/rules'
+import { backupAddEnabledFor } from './lib/passkey/backupCut'
 import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
 import { backupAsk } from './lib/sponsor/turns'
 
@@ -475,6 +476,49 @@ export const renewDueBackupRent = internalAction({
       recordResult: async (r): Promise<unknown> =>
         ctx.runMutation(internal.passkeyBackupStore.recordBackupRentResult, r),
     })
+  },
+})
+
+/**
+ * Read-only ledger snapshot of a passkey account's `ContextRule` set, using
+ * `loadBackupReadConfig()` (needs neither `SPONSOR_ENABLED` nor
+ * `SPONSOR_SECRET`). Optionally reads the sponsor account's XLM balance when
+ * requested and configured.
+ */
+export const readAccountRulesAction = internalAction({
+  args: {
+    account: v.string(),
+    includeSponsorBalance: v.optional(v.boolean()),
+  },
+  handler: async (
+    _ctx,
+    args
+  ): Promise<{
+    reading: Awaited<ReturnType<typeof readRules>>
+    verifierContractId: string
+    expectedWasmHash: string
+    sponsorBalanceStroops?: string
+  }> => {
+    const { server, verifierContractId, expectedWasmHash, ask } =
+      loadBackupReadConfig()
+    const reading = await readRules(ask, args.account)
+    let sponsorBalanceStroops: string | undefined
+    if (args.includeSponsorBalance) {
+      const secret = process.env.SPONSOR_SECRET?.trim() ?? ''
+      if (secret) {
+        const sponsor = Keypair.fromSecret(secret)
+        sponsorBalanceStroops = await readSponsorBalanceStroops(
+          server,
+          sponsor.publicKey()
+        )
+      }
+    }
+    return {
+      reading,
+      verifierContractId,
+      expectedWasmHash,
+      ...(sponsorBalanceStroops !== undefined ? { sponsorBalanceStroops } : {}),
+    }
   },
 })
 
@@ -1019,6 +1063,15 @@ export const submitSignedBackupAdd = internalAction({
         signedEntryB64: args.signedEntryB64,
       })
       if (existing) return existing
+    }
+    if (!backupAddEnabledFor(args.account)) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'BACKUP_OFF',
+        detail: 'Adding a backup passkey is not enabled.',
+        feeStroops: '0',
+      }
     }
     if (sponsorSendingStopped()) {
       return {
@@ -1842,9 +1895,11 @@ export const reconcileBackupRemovalAction = internalAction({
 export const reconcileDriftAction = internalAction({
   args: {
     userId: v.id('users'),
+    attempt: v.optional(v.number()),
     now: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ state: string; minKeyId?: number }> => {
+    const attempt = args.attempt ?? 0
     const now = args.now ?? Date.now()
     const accountCtx = await ctx.runQuery(
       internal.passkeyBackupStore.rentAccountContext,
@@ -1859,6 +1914,36 @@ export const reconcileDriftAction = internalAction({
       expectedWasmHash,
       ask,
     } = loadBackupReadConfig()
+
+    // Schedule a backstop look BEFORE touching the network while the account
+    // is closed (up to 40 looks, after which the daily job is the net) so a
+    // thrown read, `incomplete`, or `stale_reading` never strands `wait`.
+    let nextJobId: Id<'_scheduled_functions'> | null =
+      accountCtx.intakeClosed && attempt < 40
+        ? await ctx.scheduler.runAfter(
+            15_000,
+            internal.passkeyBackup.reconcileDriftAction,
+            { userId: args.userId, attempt: attempt + 1 }
+          )
+        : null
+    const cancelNext = async () => {
+      if (!nextJobId) return
+      await ctx.runMutation(
+        internal.passkeyBackupStore.cancelPendingFollowUpJob,
+        { jobId: nextJobId }
+      )
+      nextJobId = null
+    }
+    const rescheduleNext = async (delayMs: number) => {
+      await cancelNext()
+      if (attempt >= 40) return
+      nextJobId = await ctx.scheduler.runAfter(
+        delayMs,
+        internal.passkeyBackup.reconcileDriftAction,
+        { userId: args.userId, attempt: attempt + 1 }
+      )
+    }
+
     const reading = await readRules(ask, accountCtx.account)
     const first = await ctx.runMutation(
       internal.passkeyBackupStore.reconcileDrift,
@@ -1870,6 +1955,13 @@ export const reconcileDriftAction = internalAction({
         now,
       }
     )
+    if (
+      first.state === 'incomplete' ||
+      first.state === 'stale_reading' ||
+      first.state === 'waiting_practice_grants'
+    ) {
+      return first
+    }
     if (first.state === 'awaiting_tab_cut_read' && tabContractId) {
       const tabRead = await readTabNextKeyIdAfterLedger(server, {
         tabContractId,
@@ -1878,16 +1970,32 @@ export const reconcileDriftAction = internalAction({
         afterLedger: first.afterLedger,
       })
       if (tabRead) {
-        return ctx.runMutation(internal.passkeyBackupStore.reconcileDrift, {
-          userId: args.userId,
-          verifierContractId,
-          expectedWasmHash,
-          reading,
-          tabNextKeyId: tabRead,
-          now: Date.now(),
-        })
+        const second = await ctx.runMutation(
+          internal.passkeyBackupStore.reconcileDrift,
+          {
+            userId: args.userId,
+            verifierContractId,
+            expectedWasmHash,
+            reading,
+            tabNextKeyId: tabRead,
+            now: Date.now(),
+          }
+        )
+        if (second.state === 'awaiting_tab_cut_read') {
+          await rescheduleNext(FOLLOW_UP_TAB_NEXT_LEDGER_MS)
+        } else if (
+          second.state !== 'waiting_practice_grants' &&
+          second.state !== 'incomplete' &&
+          second.state !== 'stale_reading'
+        ) {
+          await cancelNext()
+        }
+        return second
       }
+      await rescheduleNext(FOLLOW_UP_TAB_NEXT_LEDGER_MS)
+      return first
     }
+    await cancelNext()
     return first
   },
 })

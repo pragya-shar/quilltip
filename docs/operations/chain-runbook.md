@@ -1965,6 +1965,18 @@ the fee sponsor account.
 2. While `PASSKEY_BACKUP` has never been switched on and zero accounts have
    backup passkey rows, rolling back to the release before the seven dedicated
    backup tables is safe (no fields were added to existing tables).
+3. **Backup passkey fee limits on Stellar testnet (up to 13 GB ledger state):**
+   add cap **0.5 test XLM** (`BACKUP_ADD_MAX_FEE_STROOPS`), 90-day rent cap
+   **2.5 test XLM** (`BACKUP_RENT_MAX_FEE_STROOPS`), daily add + rent pool
+   **10 test XLM** (`BACKUP_ADD_POOL_DAILY_STROOPS`, 4 adds/user/day), recovery
+   removal/end-date cap **1.0 test XLM** (`BACKUP_RECOVERY_MAX_FEE_STROOPS`),
+   and daily recovery pool **10 test XLM**
+   (`BACKUP_RECOVERY_POOL_DAILY_STROOPS`, 16 removals/signer/day). At most,
+   adding a backup passkey costs **3.0 test XLM** (0.5 add + 2.5 rent) and needs
+   at least **23 test XLM** on the sponsor account (20 floor + 3.0); a recovery
+   removal or end-date step costs at most **1.0 test XLM** and needs at least
+   **6 test XLM** for one step (5 floor + 1.0, up to 15 test XLM when
+   pre-reserving the full 10 test XLM recovery pool).
 
 ## Rehearsal on a local network
 

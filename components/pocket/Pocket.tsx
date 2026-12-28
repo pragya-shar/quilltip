@@ -26,6 +26,7 @@ import { ago } from './copy'
 import { EarningsSection } from './EarningsSection'
 import { LargeMoney } from './LargeMoney'
 import { SpendableSection } from './SpendableSection'
+import { TippingStopped } from './TippingStopped'
 import { useNow } from '@/hooks/payments/useNow'
 import { useThanksWait } from '@/hooks/payments/useThanksWait'
 import { NO_THANKS } from '@/lib/payments/thanks'
@@ -272,6 +273,9 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
             : 'Offline. These are the last figures this device received.'}{' '}
           Tipping waits until you are back online.
         </Notice>
+      ) : null}
+      {balance.backupClosed ? (
+        <TippingStopped closed={balance.backupClosed} />
       ) : null}
       {answering ? (
         // No heading, label or figure that could be wrong, and nothing that

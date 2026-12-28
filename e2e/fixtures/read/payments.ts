@@ -38,6 +38,8 @@ export type Scenario =
   | 'no-balance'
   | 'unavailable'
   | 'failed'
+  /** Refused as while no tip is accepted for now (`TAB_NOT_READY`). */
+  | 'not-ready'
   /** A refusal no retry can change (the signer's stop: wrong Tab). */
   | 'failed-final'
   /** Tips from the balance paused on this device (the price moved). */
@@ -139,8 +141,9 @@ export function signInHere(cents: number) {
 /** The money a reader was short of arrived: `window.__moneyArrives()`. */
 ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives = () =>
   signInHere(1840)
-/** An earlier tip took its money: `window.__leavesToSpend(cents)`. The
- * amounts, and the one on the button, are the layer's own for that. */
+/** An earlier tip took its money, or the tip on its way: from its press it
+ * counts as spent. `window.__leavesToSpend(cents)`. The amounts, and the one
+ * on the button, are the layer's own for that; too little for any: none. */
 ;(
   window as unknown as { __leavesToSpend: (cents: number) => void }
 ).__leavesToSpend = (spendableCents) => {
@@ -150,11 +153,24 @@ export function signInHere(cents: number) {
     dailyLeftCents: 10_000,
     spendableCents,
   })
+  if (!amounts.length) {
+    scenario = 'needs-funds'
+    return set({ available: spendableCents })
+  }
   set({
     available: spendableCents,
     left: amounts.map(money),
     cents: effectiveChoice(null, amounts)!,
   })
+}
+/** The account's tips are stopped (a passkey of it is being removed), with
+ * any scenario: `stopped=1`, or `window.__tipsStop(on)`. */
+let tipsStopped = params.get('stopped') === '1'
+;(window as unknown as { __tipsStop: (on: boolean) => void }).__tipsStop = (
+  on
+) => {
+  tipsStopped = on
+  set({})
 }
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
@@ -236,12 +252,17 @@ function unavailable(): UnavailableReason | null {
   switch (scenario) {
     case 'signed-out':
       return 'signed-out'
-    case 'no-balance':
-      return 'no-balance'
     case 'unavailable':
       return 'not-loaded'
     case 'own-article':
       return 'own-article'
+    case 'not-tippable':
+      return 'not-tippable'
+  }
+  if (tipsStopped) return 'passkey-change'
+  switch (scenario) {
+    case 'no-balance':
+      return 'no-balance'
     case 'device':
       return state.setUp ? null : 'device'
     case 'paused':
@@ -250,8 +271,6 @@ function unavailable(): UnavailableReason | null {
       return 'price-paused'
     case 'no-key':
       return 'device'
-    case 'not-tippable':
-      return 'not-tippable'
     default:
       return null
   }
@@ -337,6 +356,7 @@ async function tip(target: TipTarget, first?: FirstTipRequest) {
     ok =
       refusedAfterRefill() !== null ||
       scenario === 'failed' ||
+      scenario === 'not-ready' ||
       scenario === 'failed-final' ||
       scenario === 'price-at-press' ||
       scenario === 'failed-unknown' ||
@@ -378,9 +398,11 @@ async function tip(target: TipTarget, first?: FirstTipRequest) {
                   code:
                     scenario === 'failed'
                       ? 'TAB_DAILY_LIMIT'
-                      : scenario === 'pending-own'
-                        ? 'TAB_TIP_PENDING'
-                        : 'FIXTURE',
+                      : scenario === 'not-ready'
+                        ? 'TAB_NOT_READY'
+                        : scenario === 'pending-own'
+                          ? 'TAB_TIP_PENDING'
+                          : 'FIXTURE',
                   amount,
                 },
     })
@@ -581,9 +603,13 @@ const refillWindow = Object.assign(
 function balanceView(s: typeof state): BalanceView {
   if (scenario === 'signed-out' || scenario === 'loading') return base.balance
   if (scenario === 'unavailable') return base.balance
+  const closed: Partial<BalanceView> = tipsStopped
+    ? { backupClosed: { mode: 'wait', cause: 'removal' } }
+    : {}
   if (scenario === 'no-balance')
     return {
       ...base.balance,
+      ...closed,
       status: 'none',
       available: money(0),
       amounts: [],
@@ -593,6 +619,7 @@ function balanceView(s: typeof state): BalanceView {
     }
   return {
     ...base.balance,
+    ...closed,
     ...deviceOf(),
     available: scenario === 'no-price' ? null : figure(s.available),
     ...practiceOf(convertedMoney(s.available)),

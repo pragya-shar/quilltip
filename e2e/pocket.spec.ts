@@ -10182,3 +10182,127 @@ test.describe('taking money out when the network fee is far above normal', () =>
           }
       })
 })
+
+// A passkey of the account is being removed, or one changed outside
+// Quilltip: tips and new practice money are refused until that ends. The
+// emulated passkeys are the You sheet's (e2e/fixtures/you/passkeys.ts).
+test.describe('while a passkey of the account is being removed', () => {
+  const passkeysSheet = (page: Page) =>
+    page.getByRole('dialog', { name: 'Passkeys' })
+  const notice = (page: Page) =>
+    page
+      .getByRole('region', { name: 'Tipping is on hold' })
+      .filter({ visible: true })
+  const url = (scenario: string, state: string) =>
+    `/pocket?scenario=${scenario}&role=reader&passkey&passkeys=${state}`
+  /** Tipping, money to come and money to add: all are refused now. */
+  const OFFERS =
+    /ready to tip|can only be tipped|tomorrow|used up|again on|quick tips|add money|safe/i
+
+  test('the balance says so, and offers nothing that is refused', async ({
+    page,
+  }) => {
+    for (const scenario of ['ready', 'practice', 'practice-spent', 'empty']) {
+      // Without the removal the same balance does offer something.
+      await page.goto(url(scenario, 'two'))
+      await drawn(page)
+      const live = page.locator('.qt-pocket-page__live')
+      await expect(live, scenario).toContainText(OFFERS)
+      await expect(notice(page), scenario).toHaveCount(0)
+
+      await page.goto(url(scenario, 'act'))
+      await expect(notice(page), scenario).toContainText(
+        'Finish removing the passkey to tip again.'
+      )
+      await expect(live, scenario).not.toContainText(OFFERS)
+      await expect(live, scenario).toContainText('Stellar testnet')
+    }
+    await page.goto(url('ready', 'act'))
+    await expect(
+      digits(page.locator('.qt-pocket'), 'In your balance')
+    ).toHaveText('≈$2.54')
+  })
+
+  test('where Quilltip finishes by itself there is nothing to press', async ({
+    page,
+  }) => {
+    for (const [state, words] of [
+      ['wait', 'A passkey is being removed. Quilltip finishes this by itself.'],
+      [
+        'outside-wait',
+        'Quilltip is checking the passkeys of this account. This finishes by itself.',
+      ],
+    ] as const) {
+      await page.goto(url('ready', state))
+      await expect(notice(page)).toContainText(words)
+      await expect(notice(page).getByRole('button')).toHaveCount(0)
+    }
+    await page.goto(url('ready', 'outside'))
+    await expect(
+      notice(page).getByRole('button', { name: 'Check your passkeys' })
+    ).toBeVisible()
+  })
+
+  for (const from of ['the page', 'the bar'] as const)
+    test(`from ${from}, its press opens the passkeys; once the removal is done the balance is ready again`, async ({
+      page,
+    }) => {
+      if (from === 'the page') await page.goto(url('ready', 'act'))
+      else {
+        await page.goto('/?scenario=ready&passkey&passkeys=act')
+        await openFromBar(page)
+      }
+      await settledPress(
+        notice(page).getByRole('button', { name: 'Finish removing it' })
+      )
+      await expect(passkeysSheet(page)).toContainText(
+        'A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip.'
+      )
+      await page.evaluate(() =>
+        window.__passkeys.set({
+          now: { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
+        })
+      )
+      await expect(passkeysSheet(page)).toContainText(
+        'Only your passkey can move money from this account on Stellar testnet now.'
+      )
+      await page.keyboard.press('Escape')
+      await expect(passkeysSheet(page)).toHaveCount(0)
+      const balance =
+        from === 'the page'
+          ? page.locator('.qt-pocket-page__live')
+          : pocket(page)
+      await expect(balance).toContainText('Ready to tip')
+      await expect(notice(page)).toHaveCount(0)
+    })
+
+  for (const [font, wideFont] of FONTS)
+    test(`in ${font} the notice reads whole at every width, and at 200% text`, async ({
+      page,
+    }) => {
+      test.skip(
+        !test.info().project.name.endsWith('-768'),
+        'widths set here: one project per browser'
+      )
+      for (const state of ['act', 'wait', 'outside', 'outside-wait'])
+        for (const [width, height] of [
+          [320, 568],
+          [390, 844],
+          [768, 1024],
+          [1440, 900],
+        ] as const) {
+          await page.setViewportSize({ width, height })
+          await page.goto(url('ready', state))
+          await expect(notice(page)).toBeVisible()
+          if (wideFont) await setInAWideFont(page)
+          for (const scale of [100, 200]) {
+            const at = `${state} at ${width}, ${scale}%`
+            await page.evaluate((scale) => {
+              document.documentElement.style.fontSize = `${scale}%`
+            }, scale)
+            expect(await unreadableWords(notice(page)), at).toEqual([])
+            expect(await pastTheEdge(page), at).toEqual([])
+          }
+        }
+    })
+})

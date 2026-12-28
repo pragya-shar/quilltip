@@ -544,6 +544,10 @@ describe('no tracked setting opens it', () => {
       'scripts/chain/first-deploy-orders.test.ts',
       'sets it inside convex-test only, for a first tip that starts again',
     ],
+    [
+      'scripts/chain/practice-actions.test.ts',
+      'sets it inside convex-test only, for a first tip offered again after a failed gift',
+    ],
   ])
   /** Every tracked file is read; one that cannot be read fails the test. */
   const mentions = () =>

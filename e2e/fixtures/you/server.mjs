@@ -4,6 +4,7 @@
 // backend, Convex hooks, auth actions, photo upload, next/link and
 // next/navigation replaced by stand-ins (see page.tsx). No network.
 import path from 'node:path'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
 
 const PORT = Number(process.env.YOU_FIXTURE_PORT ?? 4280)
 const here = import.meta.dirname
@@ -58,12 +59,18 @@ const jsName = [...outputs.keys()].find((n) => n.endsWith('.js'))
 const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
 const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip You fixture</title><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script type="module" src="/${jsName}"></script></body></html>`
 
+const sprite = buildIconSprite()
+
 Bun.serve({
   hostname: '127.0.0.1',
   port: PORT,
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+      })
     if (url.pathname.startsWith('/images/'))
       return new Response(
         Bun.file(path.join(root, 'public/images', path.basename(url.pathname)))

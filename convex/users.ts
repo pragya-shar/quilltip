@@ -11,6 +11,7 @@ import {
 } from './lib/uploadReferences'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { hasPasskeyAccount } from './lib/passkey/accountOf'
+import { passkeyUserSummary } from './lib/passkey/backupCut'
 import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
 import {
   profileBioError,
@@ -34,9 +35,14 @@ export const getCurrentUser = query({
     const user = await ctx.db.get(userId)
     if (!user) return null
     const { hashedPassword: _, ...safeUser } = user
+    const { passkeyAccount, passkeyBackup } = await passkeyUserSummary(
+      ctx,
+      user
+    )
     return {
       ...safeUser,
-      passkeyAccount: await hasPasskeyAccount(ctx, userId),
+      passkeyAccount,
+      ...(passkeyBackup ? { passkeyBackup } : {}),
     }
   },
 })

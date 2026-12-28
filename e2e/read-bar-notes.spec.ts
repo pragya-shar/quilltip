@@ -90,6 +90,7 @@ type FixturePage = {
   recent: { end(state: 'accepted' | 'failed'): void }
   endFirstTip(where: 'here' | 'elsewhere', writer?: string): void
   __walletTip: { next: string; approvals: number; connects: number }
+  __tipsStop(on: boolean): void
 }
 const earlierTipEnds = (page: Page, how: 'accepted' | 'failed') =>
   page.evaluate(
@@ -377,6 +378,13 @@ const refill = async (page: Page) => {
   await tap(page, inBar(page, /^Get practice money$/))
 }
 
+/** A tip refused for now, and then the account's tips read as stopped. */
+const refusedThenStopped = async (page: Page) => {
+  await press(page)
+  await expect(note(page)).toContainText('Tipping is busy right now.')
+  await page.evaluate(() => (window as unknown as FixturePage).__tipsStop(true))
+}
+
 type Said = {
   when: string
   query: string
@@ -423,6 +431,17 @@ const SAID: Said[] = [
     when: 'tipping is paused',
     query: '&pay=paused',
     says: 'Tipping is paused',
+  },
+  {
+    when: 'tips from this account are stopped',
+    query: '&stopped=1',
+    says: 'Tips from your balance are on hold. See your balance.',
+  },
+  {
+    when: 'tips from this account are stopped, with a press refused before it',
+    query: '&pay=not-ready',
+    reach: refusedThenStopped,
+    says: 'Nothing was sent. Tips from your balance are on hold. See your balance.',
   },
   {
     when: 'tipping is not available',

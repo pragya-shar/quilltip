@@ -626,6 +626,48 @@ describe('true words on every view', () => {
     }
   )
 
+  it.each(['paused', 'price', 'refused'] as const)(
+    'no practice money for now (%s): once the bar offers the tip again, its press is a new start, and one tip goes to the bar',
+    async (reason) => {
+      let asks = 0
+      answer.grantGift = async (): Promise<GiftResult> =>
+        ++asks === 1 ? { ok: false, reason } : { ok: true }
+      const el = await show(100)
+      const flow = pageFlow(services)
+      await act(async () => flow.create())
+      await settle()
+      expect({ notice: notice(el), buttons: buttons(el) }).toEqual({
+        notice: words.refused[reason],
+        buttons: ['Keep reading'],
+      })
+      const made = createPasskey.mock.calls.length
+      await act(async () => flow.dismiss())
+      // The server's word, given only once the cause is over.
+      const reader = { user: 'reader-1', credentialId: 'cred-1' }
+      act(() => firstTipWriter.startAgain(reader, 'gift'))
+      await act(async () => flow.open(intentOf(100), { signedIn: true }))
+      await settle()
+      expect({ notice: notice(el), primary: buttons(el)[0], asks }).toEqual({
+        notice:
+          'Your account is ready. Quilltip gives you $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.',
+        primary: 'Get $5 and tip $1',
+        asks: 1,
+      })
+      const ready: string[] = []
+      const stop = firstTip.subscribe(() => {
+        const now = firstTip.get()
+        if (now.phase === 'ready' && ready.at(-1) !== now.id) ready.push(now.id)
+      })
+      await act(async () => el.querySelector('button')!.click())
+      await settle()
+      stop()
+      expect({ asks, tips: ready.length }).toEqual({ asks: 2, tips: 1 })
+      // Signed in: no second passkey for the same account.
+      expect(createPasskey).toHaveBeenCalledTimes(made)
+      act(() => firstTipWriter.startAgain(null, 'gift'))
+    }
+  )
+
   it.each([
     'the passkey is made',
     'Try again for the money',

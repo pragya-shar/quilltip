@@ -4,11 +4,12 @@ import { defineConfig, devices } from '@playwright/test'
 // 4223). Serve it first:
 //   READ_FIXTURE_PORT=4223 READ_FIXTURE_WALLET_TIP=1 READ_FIXTURE_FIRST_TIP=1 bun e2e/fixtures/read/server.mjs
 // Phone widths with touch: 390 in Chromium and WebKit, 320 in Chromium. The
-// bar's sentences (read-bar-notes) set their own screens, 320 included, so
-// they run once in each engine.
+// bar's sentences (read-bar-notes) and the bar while tips are stopped
+// (read-tips-stopped) set their own screens, 320 included, so they run once
+// in each engine.
 export default defineConfig({
   testDir: '../..',
-  testMatch: /read-(wallet-tip|bar-notes)\.spec\.ts/,
+  testMatch: /read-(wallet-tip|bar-notes|tips-stopped)\.spec\.ts/,
   globalSetup: '../../global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
