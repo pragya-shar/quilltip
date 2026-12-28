@@ -626,7 +626,7 @@ describe('true words on every view', () => {
     }
   )
 
-  it.each(['paused', 'price'] as const)(
+  it.each(['paused', 'price', 'refused'] as const)(
     'no practice money for now (%s): once the bar offers the tip again, its press is a new start, and one tip goes to the bar',
     async (reason) => {
       let asks = 0

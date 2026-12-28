@@ -3123,6 +3123,7 @@ for (const [reason, said, tries] of [
   ['account-fee', 'fees are higher than Quilltip can pay', ['account', 'gift']],
   ['paused', 'Practice money is paused right now', []],
   ['price', 'Dollar amounts are not available right now', []],
+  ['refused', 'Practice money could not be given to your account', []],
 ] as const)
   test(`refused (${reason}) with nothing left to press: once the bar offers the tip again, its press opens a new start and never shows the old answer`, async ({
     page,
