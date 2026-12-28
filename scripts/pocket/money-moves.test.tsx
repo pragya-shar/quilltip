@@ -102,14 +102,24 @@ describe('money in and out besides tips', () => {
   })
 
   it.each([
-    [false, 'to your wallet'],
-    [true, 'to your passkey account'],
+    [false, 'Earnings withdrawn', 'to your wallet'],
+    [true, 'Earnings paid', 'to your passkey account'],
     // Not answered yet, or a server that does not say: no kind is named.
-    [null, 'to you'],
-  ])('says where earnings went by the kind of account: %s', (passkey, way) => {
-    const [line] = draw({ newest: [earnings], more: false }, passkey)
-    expect(line).toContain(`25.2992664 XLM ${way}Public record`)
-  })
+    [null, 'Earnings paid', 'to you'],
+  ])(
+    'says what earnings did, and where they went, by the kind of account: %s',
+    (passkey, name, way) => {
+      const [line] = draw(
+        { newest: [earnings, practice], more: false },
+        passkey
+      )
+      expect(line).toContain(name)
+      expect(line).toContain(
+        `25.2992664 XLM ${way}Public record of ${name.toLowerCase()}, 25.2992664 XLM`
+      )
+      expect(host.textContent).toContain('Practice money')
+    }
+  )
 
   it('says no amount for an asset nobody here knows', () => {
     const [line] = draw({ newest: [{ ...earnings, token: null }], more: false })

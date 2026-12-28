@@ -9019,12 +9019,19 @@ test.describe('review cases', () => {
     )
   })
 
-  for (const [kind, switches, paid, went] of [
-    ['a wallet account', '', 'Paid to your wallet', 'to your wallet'],
+  for (const [kind, switches, paid, moved, went] of [
+    [
+      'a wallet account',
+      '',
+      'Paid to your wallet',
+      'Earnings withdrawn',
+      'to your wallet',
+    ],
     [
       'a passkey account',
       '&passkey',
       'Paid to your passkey account',
+      'Earnings paid',
       'to your passkey account',
     ],
     // Neither the kind nor an address has answered: no kind is named.
@@ -9032,6 +9039,7 @@ test.describe('review cases', () => {
       'an account of a kind not known yet',
       '&passkey=loading&withdraw=off-no-wallet',
       'Paid to you',
+      'Earnings paid',
       'to you',
     ],
   ] as const)
@@ -9055,7 +9063,7 @@ test.describe('review cases', () => {
         .locator('section.qt-pocket__list', {
           has: page.getByRole('heading', { name: 'Money in and out' }),
         })
-        .locator('li', { hasText: 'Earnings withdrawn' })
+        .locator('li', { hasText: moved })
       await expect(
         out.getByText(`25.2992664 XLM ${went}`, { exact: true })
       ).toBeVisible()

@@ -103,6 +103,11 @@ export function MoneyMovesList({
       <ul className="qt-pocket__rows" data-role="moves">
         {rows.map(({ move, kind }) => {
           const exact = formatExactAmount(move.baseUnits, move.token)
+          // Only a writer with a wallet withdraws earnings themselves.
+          const name =
+            move.kind === 'earnings' && passkey !== false
+              ? 'Earnings paid'
+              : kind.name
           return (
             <li key={move.id}>
               <ActivityRow
@@ -111,7 +116,7 @@ export function MoneyMovesList({
                     <Icon icon={kind.icon} size={20} />
                   </span>
                 }
-                name={kind.name}
+                name={name}
                 amount={
                   move.cents === null
                     ? undefined
@@ -137,7 +142,7 @@ export function MoneyMovesList({
                     Public record
                     <span className="qt-visually-hidden">
                       {' '}
-                      of {kind.name.toLowerCase()}, {exact}
+                      of {name.toLowerCase()}, {exact}
                     </span>
                   </TextLink>
                 }
