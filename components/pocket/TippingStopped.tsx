@@ -8,7 +8,7 @@ import { PASSKEYS_SHEET } from '../you/sheetIds'
 import { stoppedWords, TIPPING_STOPPED } from './stoppedWords'
 
 /**
- * Tipping is stopped while a passkey of this account is being removed, or
+ * Tipping is on hold while a passkey of this account is being removed, or
  * after one changed outside Quilltip. Above the figures, so a writer reads it
  * too. A press only where the person has something to do or to read: it opens
  * their passkeys over the balance.
