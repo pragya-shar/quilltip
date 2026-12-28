@@ -479,6 +479,49 @@ export const renewDueBackupRent = internalAction({
 })
 
 /**
+ * Read-only ledger snapshot of a passkey account's `ContextRule` set, using
+ * `loadBackupReadConfig()` (needs neither `SPONSOR_ENABLED` nor
+ * `SPONSOR_SECRET`). Optionally reads the sponsor account's XLM balance when
+ * requested and configured.
+ */
+export const readAccountRulesAction = internalAction({
+  args: {
+    account: v.string(),
+    includeSponsorBalance: v.optional(v.boolean()),
+  },
+  handler: async (
+    _ctx,
+    args
+  ): Promise<{
+    reading: Awaited<ReturnType<typeof readRules>>
+    verifierContractId: string
+    expectedWasmHash: string
+    sponsorBalanceStroops?: string
+  }> => {
+    const { server, verifierContractId, expectedWasmHash, ask } =
+      loadBackupReadConfig()
+    const reading = await readRules(ask, args.account)
+    let sponsorBalanceStroops: string | undefined
+    if (args.includeSponsorBalance) {
+      const secret = process.env.SPONSOR_SECRET?.trim() ?? ''
+      if (secret) {
+        const sponsor = Keypair.fromSecret(secret)
+        sponsorBalanceStroops = await readSponsorBalanceStroops(
+          server,
+          sponsor.publicKey()
+        )
+      }
+    }
+    return {
+      reading,
+      verifierContractId,
+      expectedWasmHash,
+      ...(sponsorBalanceStroops !== undefined ? { sponsorBalanceStroops } : {}),
+    }
+  },
+})
+
+/**
  * Pre-passkey fee estimates (add, 90-day rent, removal) for enrollment.
  * Reads the account's current active rules first so accounts whose original
  * rule 0 was removed in a past recovery probe an actual living rule id.

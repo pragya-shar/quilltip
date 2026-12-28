@@ -34,7 +34,7 @@
  *   (ignoring recorded ended rules) and atomically quarantines, advances
  *   generation, and closes intake as `closed_drift`.
  */
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
@@ -44,6 +44,8 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { endSavedTip } from './lib/chain/savedTip'
+import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { isSessionFresh } from './lib/freshSession'
 import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
 import {
   askTurn,
@@ -55,10 +57,15 @@ import {
 import { failGrant } from './practiceStore'
 import {
   accountGeneration,
+  activeSignerByCredential,
   advanceAccountGenerationPreserving,
   originalCredential,
 } from './lib/passkey/accountOf'
-import { hasOpenOrReservedPracticeGrant } from './lib/passkey/backupCut'
+import {
+  accountGuardByUser,
+  backupClosedStatus,
+  hasOpenOrReservedPracticeGrant,
+} from './lib/passkey/backupCut'
 import {
   BACKUP_ADD_BALANCE_FLOOR_STROOPS,
   BACKUP_ADD_FEE_OVER_CAP_MESSAGE,
@@ -5336,6 +5343,543 @@ export const guardState = internalQuery({
         : !enabled
           ? ('SPONSOR_DISABLED' as const)
           : null,
+    }
+  },
+})
+
+const PRIMARY_PASSKEY_HANDLE = 'primary'
+
+/**
+ * Resolves the caller's live passkey session, opaque passkey handles, guard
+ * state, and open operation for Step 1 public wrappers (`passkeyBackupPublic`).
+ * Never exposes raw `credentialId` as a client target handle.
+ */
+export const readPublicCallerContext = internalQuery({
+  args: {
+    userId: v.id('users'),
+    sessionId: v.id('authSessions'),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const parent = await originalCredential(ctx, args.userId)
+    if (!parent || parent.account?.stage !== 'deployed') {
+      return { ok: false as const, code: 'BACKUP_NO_ACCOUNT' as const }
+    }
+    const [session, binding, guard, rules, openOps] = await Promise.all([
+      ctx.db.get(args.sessionId),
+      ctx.db
+        .query('passkeySessionBindings')
+        .withIndex('by_session', (q) => q.eq('sessionId', args.sessionId))
+        .unique(),
+      accountGuardByUser(ctx, args.userId),
+      ctx.db
+        .query('passkeySignerRules')
+        .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+        .collect(),
+      ctx.db
+        .query('passkeyBackupOps')
+        .withIndex('by_parent_open', (q) =>
+          q.eq('parentId', parent._id).eq('open', true)
+        )
+        .take(16),
+    ])
+    if (
+      !session ||
+      session.userId !== args.userId ||
+      session.expirationTime <= args.now ||
+      !binding ||
+      binding.userId !== args.userId ||
+      binding.parentId !== parent._id ||
+      binding.expiresAt !== session.expirationTime ||
+      binding.generation !== accountGeneration(parent)
+    ) {
+      return { ok: false as const, code: 'SESSION_RETIRED' as const }
+    }
+    const approverSigner = await activeSignerByCredential(
+      ctx,
+      parent,
+      binding.credentialId
+    )
+    if (!approverSigner) {
+      return { ok: false as const, code: 'BACKUP_SIGNER_RETIRED' as const }
+    }
+    const approverRuleRow = rules.find(
+      (r) => r.credentialId === binding.credentialId
+    )
+    if (
+      approverRuleRow &&
+      (approverRuleRow.lifecycle === 'quarantined' ||
+        approverRuleRow.lifecycle === 'retired')
+    ) {
+      return { ok: false as const, code: 'BACKUP_SIGNER_RETIRED' as const }
+    }
+
+    const activeRuleRows = rules.filter(
+      (r) => r.lifecycle !== 'retired' && r.lifecycle !== 'quarantined'
+    )
+    const passkeys: Array<{
+      id: string
+      credentialId: string
+      publicKeyRaw: string
+      ruleId: number
+      here: boolean
+      tested: boolean
+      addedAt: number
+    }> = []
+    if (activeRuleRows.length > 0) {
+      const seenPub = new Set<string>()
+      for (const r of activeRuleRows) {
+        const pub65 = r.publicKeyRaw.toLowerCase().slice(0, 130)
+        if (seenPub.has(pub65)) continue
+        seenPub.add(pub65)
+        passkeys.push({
+          id: String(r._id),
+          credentialId: r.credentialId,
+          publicKeyRaw: r.publicKeyRaw,
+          ruleId: r.ruleId,
+          here: r.credentialId === binding.credentialId,
+          tested: r.lifecycle !== 'added_unproven',
+          addedAt: r.createdAt,
+        })
+      }
+    } else {
+      passkeys.push({
+        id: PRIMARY_PASSKEY_HANDLE,
+        credentialId: parent.credentialId,
+        publicKeyRaw: parent.publicKeyRaw,
+        ruleId: 0,
+        here: parent.credentialId === binding.credentialId,
+        tested: true,
+        addedAt: parent.createdAt,
+      })
+    }
+
+    const allPasskeyHandles: Array<{
+      id: string
+      credentialId: string
+      publicKeyRaw: string
+    }> =
+      rules.length > 0
+        ? rules.map((r) => ({
+            id: String(r._id),
+            credentialId: r.credentialId,
+            publicKeyRaw: r.publicKeyRaw,
+          }))
+        : [
+            {
+              id: PRIMARY_PASSKEY_HANDLE,
+              credentialId: parent.credentialId,
+              publicKeyRaw: parent.publicKeyRaw,
+            },
+          ]
+
+    const closed = await backupClosedStatus(ctx, guard)
+    const openAddOp =
+      openOps.find(
+        (o) =>
+          o.kind === 'backup_add' &&
+          (o.status === 'queued' || o.status === 'submitted')
+      ) ?? null
+    const freshSession = await isSessionFresh(
+      ctx,
+      args.userId,
+      args.sessionId,
+      args.now
+    )
+
+    return {
+      ok: true as const,
+      userId: args.userId,
+      sessionId: args.sessionId,
+      parentId: parent._id,
+      account: parent.account.contractId,
+      network: parent.account.network,
+      wasmHash: effectiveWasmHash(parent, ''),
+      addEnabled: backupAddEnabled(),
+      freshSession,
+      approver: {
+        credentialId: binding.credentialId,
+        publicKey: approverSigner.publicKey,
+        publicKeyRaw: approverSigner.publicKeyRaw,
+        userHandle: approverSigner.userHandle,
+        ruleId: approverRuleRow?.ruleId ?? 0,
+        proven: approverRuleRow
+          ? approverRuleRow.lifecycle !== 'added_unproven'
+          : true,
+        counter: approverSigner.counter,
+      },
+      passkeys,
+      allPasskeyHandles,
+      excludeCredentialIds: passkeys.map((p) => p.credentialId),
+      guard,
+      closed,
+      hasOpenAdd: openAddOp !== null,
+      canTakeOverStray: Boolean(
+        guard?.intakeState === 'closed_recovery' &&
+        guard.recoveryReason?.kind === 'stray'
+      ),
+    }
+  },
+})
+
+export const consumeBackupPublicLimit = internalMutation({
+  args: {
+    key: v.string(),
+    max: v.number(),
+    windowMs: v.number(),
+    now: v.number(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const res = await consumeFixedWindow(
+      ctx,
+      args.key,
+      args.max,
+      args.windowMs,
+      args.now
+    )
+    return res.ok
+  },
+})
+
+export const cancelBackupEnrollment = internalMutation({
+  args: {
+    userId: v.id('users'),
+    enrollmentId: v.optional(v.id('passkeyBackupEnrollments')),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const parent = await originalCredential(ctx, args.userId)
+    if (!parent) return { cancelled: 0 }
+    let cancelled = 0
+    if (args.enrollmentId) {
+      const row = await ctx.db.get(args.enrollmentId)
+      if (
+        row &&
+        row.parentId === parent._id &&
+        row.userId === args.userId &&
+        (row.stage === 'awaiting_candidate' ||
+          row.stage === 'awaiting_proof' ||
+          row.stage === 'verified')
+      ) {
+        await ctx.db.patch(row._id, {
+          stage: 'cancelled',
+          updatedAt: args.now,
+        })
+        cancelled = 1
+      }
+      return { cancelled }
+    }
+    const open = await ctx.db
+      .query('passkeyBackupEnrollments')
+      .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+      .collect()
+    for (const row of open) {
+      if (
+        row.stage === 'awaiting_candidate' ||
+        row.stage === 'awaiting_proof' ||
+        row.stage === 'verified'
+      ) {
+        await ctx.db.patch(row._id, {
+          stage: 'cancelled',
+          updatedAt: args.now,
+        })
+        cancelled++
+      }
+    }
+    return { cancelled }
+  },
+})
+
+export const readEnrollmentForSession = internalQuery({
+  args: {
+    enrollmentId: v.id('passkeyBackupEnrollments'),
+    userId: v.id('users'),
+    sessionId: v.id('authSessions'),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.enrollmentId)
+    if (
+      !row ||
+      row.userId !== args.userId ||
+      row.initiatorSessionId !== args.sessionId
+    ) {
+      return null
+    }
+    return row
+  },
+})
+
+export const readOpForSession = internalQuery({
+  args: {
+    opId: v.id('passkeyBackupOps'),
+    userId: v.id('users'),
+    sessionId: v.id('authSessions'),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.opId)
+    if (
+      !row ||
+      row.userId !== args.userId ||
+      row.approverSessionId !== args.sessionId
+    ) {
+      return null
+    }
+    let addCandidate: {
+      label: string
+      publicKeyRaw: string
+      credentialId: string
+    } | null = null
+    if (row.kind === 'backup_add' && row.enrollmentId) {
+      const enrollment = await ctx.db.get(row.enrollmentId)
+      if (enrollment?.candidate) {
+        addCandidate = {
+          label: enrollment.candidate.label,
+          publicKeyRaw: enrollment.candidate.publicKeyRaw,
+          credentialId: enrollment.candidate.credentialId,
+        }
+      }
+    }
+    return { ...row, addCandidate }
+  },
+})
+
+/**
+ * Computes the exact ordered removal plan and today-vs-tomorrow reserve counts
+ * from a fresh `readRules` snapshot without creating any prepared op.
+ */
+export const planRemovalPreview = internalQuery({
+  args: {
+    userId: v.id('users'),
+    sessionId: v.id('authSessions'),
+    reason: removalReasonValidator,
+    verifierContractId: v.string(),
+    expectedWasmHash: v.string(),
+    reading: rulesReadingValidator,
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const { parent } = await requireDeployedParent(ctx, args.userId)
+    const binding = await requireApproverBinding(
+      ctx,
+      args.userId,
+      parent,
+      args.sessionId,
+      args.now
+    )
+    const guard = await accountGuardByUser(ctx, args.userId)
+    const inClosedRecovery = guard?.intakeState === 'closed_recovery'
+    const isTakeover = Boolean(
+      inClosedRecovery &&
+      guard.recoveryReason?.kind === 'stray' &&
+      args.reason.kind === 'lost'
+    )
+    const isContinuation = Boolean(
+      !isTakeover && inClosedRecovery && guard.landedRemovalsInRecovery > 0
+    )
+
+    const accountKeys = await allAccountKeys(ctx, parent, guard)
+    const reading = args.reading as RulesReading
+    let fixedRecoveryTargets: readonly number[] | undefined
+    if (isContinuation && guard?.recoveryTargetRuleIds !== undefined) {
+      const activeIds = new Set(
+        reading.state === 'complete'
+          ? reading.rules
+              .filter(
+                (r) => r.validUntil === null || r.validUntil >= reading.ledger
+              )
+              .map((r) => r.id)
+          : []
+      )
+      if (guard.recoveryTargetRuleIds.some((id) => activeIds.has(id))) {
+        fixedRecoveryTargets = guard.recoveryTargetRuleIds
+      }
+    }
+
+    const openOps = await ctx.db
+      .query('passkeyBackupOps')
+      .withIndex('by_parent_open', (q) =>
+        q.eq('parentId', parent._id).eq('open', true)
+      )
+      .take(16)
+    const openSubmitted =
+      openOps.find(
+        (o) =>
+          (o.kind === 'backup_remove' || o.kind === 'backup_expire') &&
+          (o.status === 'submitted' || o.status === 'queued')
+      ) ?? null
+    const excludedTarget =
+      isTakeover && openSubmitted?.targetRuleId !== undefined
+        ? openSubmitted.targetRuleId
+        : undefined
+    const expireAtLedger =
+      reading.state === 'complete'
+        ? isTakeover
+          ? reading.ledger + BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS + 1
+          : reading.ledger + BACKUP_EXPIRE_AHEAD_LEDGERS
+        : undefined
+
+    const basePlanArgs = {
+      reason: args.reason as RemovalReason,
+      opKind: 'backup_remove' as const,
+      reading,
+      expectedWasmHash: effectiveWasmHash(parent, args.expectedWasmHash),
+      verifierContractId: args.verifierContractId,
+      accountKeys,
+      approverCredentialId: binding.credentialId,
+      ...(fixedRecoveryTargets !== undefined ? { fixedRecoveryTargets } : {}),
+      ...(excludedTarget !== undefined
+        ? {
+            excludedApproverRuleId: excludedTarget,
+            excludedFirstTargetRuleId: excludedTarget,
+          }
+        : {}),
+      ...(expireAtLedger !== undefined ? { expireAtLedger } : {}),
+    }
+
+    const activeRules =
+      reading.state === 'complete'
+        ? reading.rules.filter(
+            (r) => r.validUntil === null || r.validUntil >= reading.ledger
+          )
+        : []
+    const nonEnding = activeRules
+      .filter(
+        (r) =>
+          expireAtLedger === undefined ||
+          r.validUntil === null ||
+          r.validUntil > expireAtLedger
+      )
+      .sort((a, b) => a.id - b.id)
+    const endingSoon = activeRules
+      .filter(
+        (r) =>
+          expireAtLedger !== undefined &&
+          r.validUntil !== null &&
+          r.validUntil <= expireAtLedger
+      )
+      .sort((a, b) => a.id - b.id)
+    const candidateRuleIds =
+      activeRules.length > 0
+        ? [...nonEnding, ...endingSoon].map((r) => r.id)
+        : [0]
+
+    const SKIPPABLE_PROBE_CODES = new Set([
+      'LAST_SIGNER_GUARD',
+      'BACKUP_TARGET_IS_KNOWN_KEY',
+      'BACKUP_LOST_KEY_FIRST',
+      'BACKUP_REMOVAL_OUT_OF_ORDER',
+      'BACKUP_RULE_NOT_IN_RECOVERY_LIST',
+      'BACKUP_TARGET_IN_FLIGHT',
+      'BACKUP_RULE_ENDING_SOON',
+    ])
+    let planned: ReturnType<typeof planBackupRemoval> | null = null
+    let lastSkippableError: unknown = null
+    for (const candidateRuleId of candidateRuleIds) {
+      try {
+        planned = planBackupRemoval({
+          ...basePlanArgs,
+          targetRuleId: candidateRuleId,
+        })
+        break
+      } catch (err) {
+        const code =
+          err instanceof ConvexError &&
+          typeof err.data === 'object' &&
+          err.data !== null &&
+          'code' in err.data
+            ? String((err.data as { code: unknown }).code)
+            : null
+        if (code && SKIPPABLE_PROBE_CODES.has(code)) {
+          lastSkippableError = err
+          continue
+        }
+        throw err
+      }
+    }
+    if (!planned) {
+      if (
+        lastSkippableError instanceof ConvexError &&
+        typeof lastSkippableError.data === 'object' &&
+        lastSkippableError.data !== null &&
+        'code' in lastSkippableError.data &&
+        String((lastSkippableError.data as { code: unknown }).code) !==
+          'BACKUP_TARGET_IS_KNOWN_KEY'
+      ) {
+        throw lastSkippableError
+      }
+      backupError(
+        'BACKUP_NOTHING_TO_REMOVE',
+        'No remaining target or unknown rules need removal.'
+      )
+    }
+
+    const doneCount = isContinuation
+      ? (guard?.landedRemovalsInRecovery ?? 0)
+      : 0
+    const nextTargetRuleId = planned.orderedTargetRuleIds[0]!
+    const nextRule = planned.complete.rules.find(
+      (r) => r.id === nextTargetRuleId
+    )!
+    const nextHasPolicy = nextRule.policies.length > 0
+
+    let promptsTodayRemaining: number
+    let remainingTomorrow: number
+    if (isContinuation && guard) {
+      const reservedIds = new Set(
+        (guard.recoveryRuleReserves ?? []).map((e) => e.ruleId)
+      )
+      const remaining = planned.orderedTargetRuleIds
+      const inReserved = remaining.filter((id) => reservedIds.has(id)).length
+      if (inReserved > 0) {
+        promptsTodayRemaining = inReserved
+        remainingTomorrow = Math.max(0, remaining.length - inReserved)
+      } else {
+        const avail = await availableBackupPoolStroops(
+          ctx,
+          'recovery',
+          utcDay(args.now)
+        )
+        const resPlan = planRecoveryReserves({
+          orderedTargetRuleIds: remaining,
+          rules: planned.complete.rules,
+          availablePoolStroops: avail,
+        })
+        promptsTodayRemaining = resPlan.reservedRuleIds.length
+        remainingTomorrow = resPlan.deferredRuleIds.length
+      }
+    } else {
+      const avail = await availableBackupPoolStroops(
+        ctx,
+        'recovery',
+        utcDay(args.now)
+      )
+      const resPlan = planRecoveryReserves({
+        orderedTargetRuleIds: planned.orderedTargetRuleIds,
+        rules: planned.complete.rules,
+        availablePoolStroops: avail,
+      })
+      promptsTodayRemaining = resPlan.reservedRuleIds.length
+      remainingTomorrow = resPlan.deferredRuleIds.length
+    }
+
+    const totalToday = doneCount + promptsTodayRemaining
+    const recoveryId =
+      isContinuation && guard?.closedByRecoveryId
+        ? guard.closedByRecoveryId
+        : `rec-${args.now}-${nextTargetRuleId}`
+
+    return {
+      recoveryId,
+      orderedTargetRuleIds: planned.orderedTargetRuleIds,
+      doneCount,
+      totalToday,
+      remainingTomorrow,
+      nextTargetRuleId,
+      nextHasPolicy,
+      isTakeover,
+      approverRuleId: planned.approverRule.id,
+      ledger: planned.complete.ledger,
     }
   },
 })

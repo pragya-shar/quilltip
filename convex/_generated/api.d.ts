@@ -207,6 +207,7 @@ import type * as nftsV2 from "../nftsV2.js";
 import type * as passages from "../passages.js";
 import type * as passkeyAccountStore from "../passkeyAccountStore.js";
 import type * as passkeyBackup from "../passkeyBackup.js";
+import type * as passkeyBackupPublic from "../passkeyBackupPublic.js";
 import type * as passkeyBackupStore from "../passkeyBackupStore.js";
 import type * as passkeyDeploy from "../passkeyDeploy.js";
 import type * as passkeys from "../passkeys.js";
@@ -482,6 +483,7 @@ declare const fullApi: ApiFromModules<{
   passages: typeof passages;
   passkeyAccountStore: typeof passkeyAccountStore;
   passkeyBackup: typeof passkeyBackup;
+  passkeyBackupPublic: typeof passkeyBackupPublic;
   passkeyBackupStore: typeof passkeyBackupStore;
   passkeyDeploy: typeof passkeyDeploy;
   passkeys: typeof passkeys;
