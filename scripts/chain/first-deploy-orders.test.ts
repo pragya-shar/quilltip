@@ -2871,6 +2871,54 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
     expect(net.deploySends).toHaveLength(5)
   })
 
+  it('a deploy that fails is over at once: the next one goes then, and it is tried again behind it', async () => {
+    const w = await crowd(3)
+    let asked = 0
+    // The node does not answer the first one's simulation: nothing is sent.
+    net.fate = (step) =>
+      step === 'simulate_deploy' && ++asked === 1 ? { throws: true } : undefined
+    const from = Date.now()
+    await run(60_000, 100)
+    await oneEach(w)
+    expect(net.deploySends).toHaveLength(3)
+    // Not in the failed one's turn, whose own retry comes after 5 s.
+    expect(net.deploySends[0]!.at - from).toBeLessThan(3_000)
+    const [failed, second, third] = openedIn(w.readers) as number[]
+    expect(third! - second!).toBe(1)
+    expect(failed!).toBeGreaterThan(third!)
+  })
+
+  it('an account that had failed and waits in line reads as opening, with no failure left, and opens', async () => {
+    const w = await crowd(1)
+    const late = await reader(w, 2)
+    await w.t.run(async (ctx) => {
+      const { account } = (await ctx.db.get(late.rowId))!
+      await ctx.db.patch(late.rowId, {
+        account: {
+          ...account!,
+          stage: 'failed',
+          attempts: 5,
+          retrying: false,
+          error: 'SPONSOR_FEE_OVER_CAP',
+        },
+      })
+    })
+    await run(1_000, 100)
+    void w.t.action(internal.passkeyDeploy.deploy, { rowId: late.rowId })
+    await run(500, 50)
+    const account = () =>
+      w.t.run(async (ctx) => (await ctx.db.get(late.rowId))!.account!)
+    const waiting = await account()
+    expect((await line(w)).map((place) => place.ref)).toContain(late.contractId)
+    expect({ retrying: waiting.retrying, error: waiting.error }).toEqual({
+      retrying: true,
+      error: undefined,
+    })
+    await run(25_000, 100)
+    expect((await account()).stage).toBe('deployed')
+    expect(net.contracts.size).toBe(2)
+  })
+
   it('a turn whose run is lost: the ones behind it go on after 20 s, and then it gets another', async () => {
     const w = await crowd(4)
     const second = w.readers[1]!
