@@ -5478,10 +5478,12 @@ export const readPublicCallerContext = internalQuery({
           ]
 
     const closed = await backupClosedStatus(ctx, guard)
-    const openAddOp =
+    const inFlightOp =
       openOps.find(
         (o) =>
-          o.kind === 'backup_add' &&
+          (o.kind === 'backup_add' ||
+            o.kind === 'backup_remove' ||
+            o.kind === 'backup_expire') &&
           (o.status === 'queued' || o.status === 'submitted')
       ) ?? null
     const freshSession = await isSessionFresh(
@@ -5556,7 +5558,7 @@ export const readPublicCallerContext = internalQuery({
       excludeCredentialIds: passkeys.map((p) => p.credentialId),
       guard,
       closed,
-      hasOpenAdd: openAddOp !== null,
+      hasInFlightOp: inFlightOp !== null,
       canTakeOverStray: Boolean(
         guard?.intakeState === 'closed_recovery' &&
         guard.recoveryReason?.kind === 'stray'

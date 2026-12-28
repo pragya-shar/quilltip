@@ -326,7 +326,7 @@ type CallerContextOk = {
       | { kind: 'replace'; replaceCredentialId: string }
   } | null
   closed: BackupClosedState | null
-  hasOpenAdd: boolean
+  hasInFlightOp: boolean
   canTakeOverStray: boolean
 }
 
@@ -693,7 +693,7 @@ export async function runInspectAccount(
       answer: { kind: 'done', action: 'remove', onlyStayKeyVerified },
     }
   }
-  if (freshCaller.hasOpenAdd) {
+  if (freshCaller.hasInFlightOp) {
     return {
       ok: true,
       reconciled,
@@ -711,14 +711,15 @@ export async function runInspectAccount(
       hasUnknownActive,
       canTakeOverStray: freshCaller.canTakeOverStray,
       answer:
-        freshCaller.closed.mode === 'wait'
+        freshCaller.closed.mode === 'wait' &&
+        freshCaller.closed.cause === 'removal'
           ? { kind: 'waiting' }
           : {
               kind: 'unfinished_removal',
               variant,
               costReason: false,
               cause: freshCaller.closed.cause,
-              mode: 'act',
+              mode: freshCaller.closed.mode,
             },
     }
   }
@@ -1360,6 +1361,19 @@ export async function runPreviewRemoval(
         now,
       }
     )
+
+    if (plan.totalToday <= plan.doneCount) {
+      return {
+        ok: false,
+        answer: groupBackupCode('BACKUP_POOL_EXHAUSTED', {
+          context: resolved.context,
+          accountClosed: caller.closed !== null,
+          closedCause: caller.closed?.cause,
+          closedMode: caller.closed?.mode,
+          unfinishedVariant: variant,
+        }),
+      }
+    }
 
     // Probe unsigned removal simulation if the next rule has a policy so the
     // preview accurately indicates whether the next step sets a short end date.
