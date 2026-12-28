@@ -3654,4 +3654,112 @@ describe('backup passkeys and rent in the sponsor sending line', () => {
       expect(look2After.state.kind).toBe('success')
     }
   })
+
+  for (const outcome of ['expired', 'still_valid'] as const) {
+    it(`daily net (counts.startSnapshot) catches a stranded queued first backup add with no other backup rows (${outcome})`, async () => {
+      const { t, userId, k1Session } = await seedSingleKeyAccount()
+      const read = completeReading(BASE_LEDGER, 1, [
+        healthyRule(0, KEY_1, 'Phone'),
+      ])
+      net.reading = read
+
+      const { prep, signedEntryB64 } = await prepareAddOp(t, {
+        userId,
+        sessionId: k1Session,
+        reading: read,
+      })
+
+      // Line is busy so the first backup add is claimed as `queued` (no rent
+      // row, no closed guard, no submitted op).
+      await occupySponsorLine(t, 'busy-deploy-before-add')
+      const claimed = await t.mutation(
+        internal.passkeyBackupStore.claimBackupAddSubmit,
+        {
+          opId: prep.opId,
+          userId,
+          sessionId: k1Session,
+          signedEntryB64,
+          txHash: '11'.repeat(32),
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: read,
+          sponsorBalanceStroops: '900000000',
+          now: NOW + 500,
+        }
+      )
+      expect(claimed.queued).toBe(true)
+
+      // Simulate every follow-up dying in a network outage AND its sendTurns
+      // place having been given away / cleared: zero other backup rows exist.
+      await t.run(async (ctx) => {
+        for (const turn of await ctx.db.query('sendTurns').collect()) {
+          await ctx.db.delete(turn._id)
+        }
+        for (const j of await ctx.db.system
+          .query('_scheduled_functions')
+          .collect()) {
+          if (j.state.kind === 'pending') await ctx.scheduler.cancel(j._id)
+        }
+        expect(await ctx.db.query('passkeyBackupRent').collect()).toHaveLength(
+          0
+        )
+        expect(
+          await ctx.db.query('passkeyAccountGuards').collect()
+        ).toHaveLength(0)
+        const op = (await ctx.db.get(prep.opId))!
+        expect(op.status).toBe('queued')
+      })
+
+      // Daily snapshot start MUST detect the queued op and schedule renewDueBackupRent.
+      expect(await t.mutation(internal.counts.startSnapshot, {})).toBe(
+        'started'
+      )
+      const scheduled = await t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect())
+          .filter((j) => j.state.kind === 'pending')
+          .map((j) => j.name)
+      )
+      expect(scheduled).toContain('passkeyBackup:renewDueBackupRent')
+
+      // recordDailyBackupAlerts includes the stranded queued opId.
+      const alerts = await t.mutation(
+        internal.passkeyBackupStore.recordDailyBackupAlerts,
+        { currentLedger: BASE_LEDGER + 2, now: NOW + 60_000 }
+      )
+      expect(alerts.openSubmittedOpIds).toContain(prep.opId)
+
+      if (outcome === 'expired') {
+        // Past signatureExpirationLedger: daily follow-up ends it cleanly.
+        net.reading = completeReading(prep.signatureExpirationLedger + 1, 1, [
+          healthyRule(0, KEY_1, 'Phone'),
+        ])
+        const res = await t.action(internal.passkeyBackup.followUpBackupOp, {
+          opId: prep.opId,
+          now: NOW + 600_000,
+        })
+        expect(res.state).toBe('not_landed')
+        const opAfter = (await t.run((ctx) => ctx.db.get(prep.opId)))!
+        expect(opAfter.status).toBe('not_landed')
+        expect(opAfter.open).toBeUndefined()
+      } else {
+        // Still within signatureExpirationLedger: daily follow-up re-enters the
+        // sponsor line, sends it once, and lands K2 cleanly.
+        net.txStatus = 'SUCCESS'
+        net.onSendTransaction = async () => {
+          net.reading = completeReading(BASE_LEDGER + 2, 2, [
+            healthyRule(0, KEY_1, 'Phone'),
+            healthyRule(1, KEY_2, 'Laptop'),
+          ])
+        }
+        const res = await t.action(internal.passkeyBackup.followUpBackupOp, {
+          opId: prep.opId,
+          now: NOW + 5_000,
+        })
+        expect(res.state).toBe('landed')
+        expect(net.sendCalls).toBe(1)
+        const opAfter = (await t.run((ctx) => ctx.db.get(prep.opId)))!
+        expect(opAfter.status).toBe('landed')
+      }
+    })
+  }
 })

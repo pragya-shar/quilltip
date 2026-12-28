@@ -483,7 +483,7 @@ export const startSnapshot = internalMutation({
     await ctx.scheduler.runAfter(0, internal.counts.snapshotStep, {})
     // Daily rent-ahead renewal, alerts and the net below the follow-ups: read
     // bounded indexed rows for living backup rent, an account closed by a
-    // recovery or by drift, or a sent change with no outcome. When none
+    // recovery or by drift, or a sent/queued change with no outcome. When none
     // exists, schedule nothing and make zero external calls.
     const anyBackupRent = await ctx.db
       .query('passkeyBackupRent')
@@ -494,14 +494,17 @@ export const startSnapshot = internalMutation({
         .query('passkeyAccountGuards')
         .withIndex('by_intake', (q) => q.eq('intakeState', state))
         .first()
+    const opWithStatus = (status: 'submitted' | 'queued') =>
+      ctx.db
+        .query('passkeyBackupOps')
+        .withIndex('by_status', (q) => q.eq('status', status))
+        .first()
     const anyBackupWork =
       anyBackupRent ??
       (await closedFor('closed_recovery')) ??
       (await closedFor('closed_drift')) ??
-      (await ctx.db
-        .query('passkeyBackupOps')
-        .withIndex('by_status', (q) => q.eq('status', 'submitted'))
-        .first())
+      (await opWithStatus('submitted')) ??
+      (await opWithStatus('queued'))
     if (anyBackupWork) {
       await ctx.scheduler.runAfter(
         0,

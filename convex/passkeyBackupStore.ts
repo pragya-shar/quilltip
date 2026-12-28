@@ -1033,7 +1033,7 @@ export const beginEnrollment = internalMutation({
       capStroops: BACKUP_RECOVERY_MAX_FEE_STROOPS,
       code: 'BACKUP_RECOVERY_FEE_OVER_CAP',
       message:
-        'Network fees for recovery are too high right now. Nothing changed, and no passkey was created.',
+        'Network fees on Stellar testnet for recovery are too high right now. Nothing changed, and no passkey was created.',
     })
     if (args.sponsorBalanceStroops !== undefined) {
       assertSponsorBalanceFloor(
@@ -1292,7 +1292,7 @@ export const prepareBackupAdd = internalMutation({
       capStroops: BACKUP_RECOVERY_MAX_FEE_STROOPS,
       code: 'BACKUP_RECOVERY_FEE_OVER_CAP',
       message:
-        'Network fees for recovery are too high right now. Nothing changed, and no passkey was created.',
+        'Network fees on Stellar testnet for recovery are too high right now. Nothing changed, and no passkey was created.',
     })
     if (args.sponsorBalanceStroops !== undefined) {
       assertSponsorBalanceFloor(

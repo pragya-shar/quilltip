@@ -126,9 +126,9 @@ export function bufferedSignedBackupFee(
 }
 
 export const BACKUP_RECOVERY_FEE_OVER_CAP_MESSAGE =
-  'Network fees are too high right now. Nothing changed, and both passkeys still work.'
+  'Network fees on Stellar testnet are too high right now. Nothing changed, and both passkeys still work.'
 export const BACKUP_ADD_FEE_OVER_CAP_MESSAGE =
-  'Network fees are too high right now. Nothing changed, and no passkey was created.'
+  'Network fees on Stellar testnet are too high right now. Nothing changed, and no passkey was created.'
 
 export function parsePositiveStroops(raw: string | undefined): bigint | null {
   if (raw === undefined) return null
