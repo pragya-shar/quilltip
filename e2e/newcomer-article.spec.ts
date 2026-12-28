@@ -2793,6 +2793,9 @@ test('after a drop, while the server takes another first tip: the bar offers it 
   await expect(offer).toBeVisible()
   await expect(addMoney).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('again.png') })
+  // It came by itself: a tap meant for what stood there counts for nothing
+  // in its first second.
+  await page.waitForTimeout(1_100)
   await offer.click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByRole('dialog')).toContainText(
