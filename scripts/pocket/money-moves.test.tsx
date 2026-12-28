@@ -53,9 +53,14 @@ afterEach(() => {
   host.remove()
 })
 /** Draws the list, or draws it again with other moves while it is open. */
-function draw(moves: MoneyMoves | null | undefined) {
+function draw(
+  moves: MoneyMoves | null | undefined,
+  /** The kind of account; absent: a source that does not say. */
+  passkey?: boolean | null
+) {
   const source = {
     ...unwiredSource,
+    ...(passkey === undefined ? {} : { usePasskeyAccount: () => passkey }),
     format: {
       money: (cents: number) => formatMoney(cents),
       token: (base: string) => formatTokenAmount(base),
@@ -95,6 +100,26 @@ describe('money in and out besides tips', () => {
     draw({ newest: [{ ...earnings, token: 'USDC' }], more: false })
     expect(host.textContent).toContain('25.2992664 USDC to your wallet')
   })
+
+  it.each([
+    [false, 'Earnings withdrawn', 'to your wallet'],
+    [true, 'Earnings paid', 'to your passkey account'],
+    // Not answered yet, or a server that does not say: no kind is named.
+    [null, 'Earnings paid', 'to you'],
+  ])(
+    'says what earnings did, and where they went, by the kind of account: %s',
+    (passkey, name, way) => {
+      const [line] = draw(
+        { newest: [earnings, practice], more: false },
+        passkey
+      )
+      expect(line).toContain(name)
+      expect(line).toContain(
+        `25.2992664 XLM ${way}Public record of ${name.toLowerCase()}, 25.2992664 XLM`
+      )
+      expect(host.textContent).toContain('Practice money')
+    }
+  )
 
   it('says no amount for an asset nobody here knows', () => {
     const [line] = draw({ newest: [{ ...earnings, token: null }], more: false })
