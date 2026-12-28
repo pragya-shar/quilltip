@@ -515,11 +515,12 @@ describe('removing a lost one', () => {
   })
 
   test.each([
-    ['a lost one', { lost: 'b' }, 'Remove the passkey'],
-    ['an added one', 'added', 'Remove that passkey'],
+    // Right after "tipping is on hold until it is removed".
+    ['a lost one', { lost: 'b' }, 'Remove the passkey', 'Until then, '],
+    ['an added one', 'added', 'Remove that passkey', 'Until it is removed, '],
   ] as const)(
     'one step says once, and no line about more steps: %s',
-    (_, plan, label) => {
+    (_, plan, label, until) => {
       /** What stands before the first approval. */
       const before = (today: number, tomorrow = 0) => {
         const s =
@@ -532,13 +533,13 @@ describe('removing a lost one', () => {
       }
       const only = before(1)
       expect(only.screen.main?.label).toBe(label)
-      expect(only.text).toContain('Until it is removed, ')
+      expect(only.text).toContain(until)
       expect(only.text).toContain('You approve this once')
       expect(only.text).not.toMatch(/every step|in one go/)
       // One of them today is not all of them.
       for (const more of [before(3), before(1, 1)]) {
         expect(more.text).toContain('Until every step is done, ')
-        expect(more.text).not.toMatch(/Until it is removed|once/)
+        expect(more.text).not.toMatch(/Until (it is removed|then)|once/)
       }
       expect(before(1, 1).text).toContain('can only be done tomorrow')
       expect(before(3).text).toContain('Finish all 3 steps in one go.')
