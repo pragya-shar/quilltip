@@ -1241,14 +1241,15 @@ own every 10 or 30 minutes, so until this is repaired their work is late.
 
    | The row                             | Means                                                                                                                                           |
    | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `lookedAt` is over ten minutes old  | The look does not run to its end                                                                                                                |
+   | `lookedAt` is over ten minutes old  | The look does not run to its end, or it runs and cannot write this row                                                                          |
    | `failing` names a job, with `since` | The look runs, but this job's first question has failed from then on. The look starts the job each minute meanwhile, which costs function calls |
    | No row                              | No look has ended since the release that added the table                                                                                        |
 
 2. Read the log of `idleLook:look`. A job that cannot be asked is a line that
-   begins `The look for "<job>" failed`. Without any entry in the last minutes,
-   check on the dashboard that the schedule "start due jobs" is listed and that
-   the deployment is not paused.
+   begins `The look for "<job>" failed`. A row that cannot be written is a line
+   that begins `The look could not leave its mark`; the jobs start all the same.
+   Without any entry in the last minutes, check on the dashboard that the
+   schedule "start due jobs" is listed and that the deployment is not paused.
 3. After the repair the row moves within five minutes. The next hourly check
    that passes closes its issue.
 

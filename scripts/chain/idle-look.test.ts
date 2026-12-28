@@ -271,6 +271,12 @@ describe("the minute's look", () => {
 
 describe('the mark of the look', () => {
   const marks = (t: T) => t.run(({ db }) => db.query('lookMarks').collect())
+  const scheduled = (t: T) =>
+    t.run(async ({ db }) =>
+      (await db.system.query('_scheduled_functions').collect()).map(
+        ({ name }) => name
+      )
+    )
   const health = async (t: T) =>
     (await t.query(api.chain.config.getChainConfig, { health: true }))
       .lookedUntil
@@ -341,6 +347,38 @@ describe('the mark of the look', () => {
     vi.setSystemTime(T0 + 11 * MIN)
     await look(t)
     expect(await health(t)).toBe(T0 + 11 * MIN)
+  })
+
+  it.each([
+    ['the first mark', 0, '1.0/insert'],
+    ['a later mark', 1, '1.0/shallowMerge'],
+    ['the read of the mark', 1, '1.0/queryStream'],
+  ])('starts the jobs also when %s is refused', async (_, looks, refused) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const t = world()
+    for (let i = 0; i < looks; i++) await look(t)
+    const before = await marks(t)
+    await insert(t, 'practiceGrants', { status: 'pending', updatedAt: 0 })
+    vi.setSystemTime(T0 + 10 * MIN)
+    let refusals = 0
+    const started = await broken(
+      (op, args) => {
+        if (op !== refused || !args.includes('lookMarks')) return false
+        refusals++
+        return true
+      },
+      () => look(t)
+    )
+    expect(refusals).toBe(1)
+    expect(started).toEqual(['reconcile practice grants'])
+    expect(await scheduled(t)).toEqual(['practice:reconcile'])
+    expect(await marks(t)).toEqual(before)
+    expect(warn).toHaveBeenCalledOnce()
+    // The same work a minute later, with the mark allowed.
+    vi.setSystemTime(T0 + 11 * MIN)
+    expect(await look(t)).toEqual(started)
+    expect(await health(t)).toBe(T0 + 11 * MIN)
+    expect(warn).toHaveBeenCalledOnce()
   })
 
   it('names a job it cannot ask, from the first failure until it answers', async () => {

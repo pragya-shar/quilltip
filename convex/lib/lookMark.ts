@@ -3,9 +3,10 @@
  * else can tell that the look stopped.
  *
  * The look writes it at the end of its own transaction, so a look that fails
- * moves nothing. It never judges itself: `GET /api/health` holds the time
- * against the site's clock, and the hourly production check asks for that
- * from outside and tells the collaborators.
+ * moves nothing. A mark that cannot be written stops no job: it stays where it
+ * was, and is told like a look that stopped. The look never judges itself:
+ * `GET /api/health` holds the time against the site's clock, and the hourly
+ * production check asks for that from outside and tells the collaborators.
  *
  * Only the health answer reads the mark. An answer that a page keeps open
  * must not, or each mark would ask that page again.
