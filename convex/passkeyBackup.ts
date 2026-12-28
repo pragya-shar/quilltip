@@ -61,6 +61,8 @@ import {
 import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
 
 const FOLLOW_UP_TAB_NEXT_LEDGER_MS = 6_000
+/** `NOT_FOUND` says nothing about an envelope until its ledger can have closed. */
+const FOLLOW_UP_RESEND_AFTER_MS = 12_000
 const FOLLOW_UP_MAX_ATTEMPTS = 288 // ~24 h; daily job is the net below it.
 
 type BackupReadConfig = {
@@ -1488,6 +1490,16 @@ export const followUpBackupOp = internalAction({
         op.signedEntryB64 &&
         process.env.SPONSOR_SECRET?.trim()
       ) {
+        if (op.kind === 'backup_expire' && op.targetValidUntil !== undefined) {
+          const targetNow = reading.rules.find((r) => r.id === op.targetRuleId)
+          if (
+            !targetNow ||
+            (targetNow.validUntil !== null &&
+              targetNow.validUntil <= op.targetValidUntil)
+          ) {
+            return { state: 'waiting_rule_expiry' }
+          }
+        }
         const spec = buildSpecForOp({
           op,
           verifierContractId,
@@ -1777,6 +1789,20 @@ export const followUpBackupOp = internalAction({
           .getTransaction(latestHash)
           .catch(() => null)
         if (latestGot && latestGot.status === 'NOT_FOUND') {
+          // The action or another look may have sent it a moment ago: look
+          // again when its ledger can have closed, before sending it twice.
+          const resendInMs = op.updatedAt + FOLLOW_UP_RESEND_AFTER_MS - now
+          if (resendInMs > 0) {
+            await cancelNext()
+            if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+              await ctx.scheduler.runAfter(
+                resendInMs,
+                internal.passkeyBackup.followUpBackupOp,
+                { opId: args.opId, attempt: attempt + 1 }
+              )
+            }
+            return { state: 'waiting_ledger' }
+          }
           const spec = buildSpecForOp({
             op,
             verifierContractId,

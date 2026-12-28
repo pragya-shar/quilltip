@@ -2011,6 +2011,20 @@ export const prepareBackupRemoval = internalMutation({
           ? signatureExpirationLedger + 1
           : planned.complete.ledger + BACKUP_EXPIRE_AHEAD_LEDGERS
         : undefined
+    // Never prepare an expiry approval whose target end ledger is at or after
+    // the rule's own expiry: the contract accepts any future end ledger even
+    // after the rule has ended, which would extend or revive the rule.
+    if (
+      args.kind === 'backup_expire' &&
+      targetValidUntil !== undefined &&
+      planned.targetRule.validUntil !== null &&
+      planned.targetRule.validUntil <= targetValidUntil
+    ) {
+      backupError(
+        'BACKUP_RULE_ENDING_SOON',
+        'That rule ends by itself in a few minutes. Try again then.'
+      )
+    }
     const maxTime =
       Math.floor(args.now / 1000) +
       (isTakeover
@@ -2232,11 +2246,17 @@ export const claimBackupRemovalSubmit = internalMutation({
         q.eq('parentId', parent._id).eq('open', true)
       )
       .collect()
+    const allowedTakeoverPredecessor = (other: Doc<'passkeyBackupOps'>) =>
+      isTakeover &&
+      other.status === 'submitted' &&
+      (other.kind === 'backup_remove' || other.kind === 'backup_expire')
     if (
       parentOps.some(
         (other) =>
           other._id !== op._id &&
-          (other.status === 'queued' || other.isRaisedReserve === true)
+          (other.status === 'queued' ||
+            (other.isRaisedReserve === true &&
+              !allowedTakeoverPredecessor(other)))
       )
     ) {
       backupError(
@@ -2364,6 +2384,20 @@ export const claimBackupRemovalSubmit = internalMutation({
       backupError(
         'APPROVER_RULE_UNHEALTHY',
         'Approver rule changed since preparation.'
+      )
+    }
+    // Re-check at claim: if the rule now ends by itself at or before our
+    // prepared end ledger, refuse rather than claiming an approval that could
+    // extend or revive it after its own expiry.
+    if (
+      op.kind === 'backup_expire' &&
+      op.targetValidUntil !== undefined &&
+      planned.targetRule.validUntil !== null &&
+      planned.targetRule.validUntil <= op.targetValidUntil
+    ) {
+      backupError(
+        'BACKUP_RULE_ENDING_SOON',
+        'That rule ends by itself in a few minutes. Try again then.'
       )
     }
 

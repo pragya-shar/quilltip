@@ -5324,4 +5324,297 @@ describe('backup passkey & recovery safeguards', () => {
     expect(raceRes).toEqual(firstNotQueued)
     expect(raceResends).toBe(1)
   })
+
+  it('refuses backup_expire at prepare and at claim when the rule ends on its own at or before our target end ledger', async () => {
+    const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
+    const POLICY = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
+    const PUB_X =
+      '045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032'
+    const KEY_X = signerKeyHexFor(PUB_X, 'dW5rbm93bi1rZXktMTIzNDU2Nzg5MDEyMzQ')!
+    const R0 = healthyRule(0, KEY_1)
+    const R1 = healthyRule(1, KEY_2)
+    const policyRule = (validUntil: number | null): ResolvedRule => ({
+      ...healthyRule(2, KEY_X, 'Unknown policy'),
+      policies: [POLICY],
+      policyIds: [1],
+      validUntil,
+    })
+
+    const { t, userId, parentId, k1Session } = await seedAccount()
+    await addK2ToAccount(t, userId, k1Session)
+    const k2 = await createK2Session(t, userId, parentId, 0)
+
+    // Remove K1 first so rule 2 (policy-blocked) is next in recovery.
+    const r0 = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k2,
+        recoveryId: 'rec-exp-own',
+        kind: 'backup_remove',
+        targetRuleId: 0,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        ...fixed,
+        nonce: '9201',
+        reading: completeReading(1_005, 3, [R0, R1, policyRule(1_020)]),
+        ...EST_REM,
+        now: NOW + 8_000,
+      }
+    )
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: r0.opId,
+      userId,
+      sessionId: k2,
+      signedEntryB64: buildSignedAuthEntryForTest({
+        preparedEntryB64: r0.preparedEntryB64,
+        ruleId: 1,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_2,
+      }),
+      txHash: 'e1'.repeat(32),
+      ...fixed,
+      reading: completeReading(1_006, 3, [R0, R1, policyRule(1_020)]),
+      now: NOW + 9_000,
+      submittedMaxFeeStroops: '100000',
+      sponsorBalanceStroops: '900000000',
+    })
+    await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+      opId: r0.opId,
+      ...fixed,
+      reading: completeReading(1_008, 3, [R1, policyRule(1_020)]),
+      actualFeeStroops: '100000',
+      now: NOW + 20_000,
+    })
+
+    // At ledger 1_009, targetValidUntil = 1_009 + 36 = 1_045.
+    // Rule ending at 1_020 (< 1_045) or 1_045 (=== 1_045) must be refused at prepare.
+    for (const ownEnd of [1_020, 1_045]) {
+      await expect(
+        t.mutation(internal.passkeyBackupStore.prepareBackupRemoval, {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-exp-own',
+          kind: 'backup_expire',
+          targetRuleId: 2,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          ...fixed,
+          nonce: `9202${ownEnd}`,
+          reading: completeReading(1_009, 3, [R1, policyRule(ownEnd)]),
+          ...EST_REM,
+          now: NOW + 21_000,
+        })
+      ).rejects.toThrow(/BACKUP_RULE_ENDING_SOON/)
+    }
+
+    // Rule ending at 1_046 (> 1_045) is allowed at prepare, because our target strictly shortens it.
+    const prepOk = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k2,
+        recoveryId: 'rec-exp-own',
+        kind: 'backup_expire',
+        targetRuleId: 2,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        ...fixed,
+        nonce: '9203',
+        reading: completeReading(1_009, 3, [R1, policyRule(1_046)]),
+        ...EST_REM,
+        now: NOW + 22_000,
+      }
+    )
+    expect(prepOk.targetValidUntil).toBe(1_045)
+
+    // If the rule's own end was shortened externally to <= 1_045 before claim,
+    // claim refuses and never submits or books the op.
+    await expect(
+      t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prepOk.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prepOk.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: 'e2'.repeat(32),
+        ...fixed,
+        reading: completeReading(1_010, 3, [R1, policyRule(1_030)]),
+        now: NOW + 23_000,
+        submittedMaxFeeStroops: '100000',
+        sponsorBalanceStroops: '900000000',
+      })
+    ).rejects.toThrow(/BACKUP_RULE_ENDING_SOON/)
+    expect((await t.run((ctx) => ctx.db.get(prepOk.opId)))?.status).toBe(
+      'prepared'
+    )
+  })
+
+  it('allows a lost take-over to queue behind an open stray removal that holds a raised reserve', async () => {
+    const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
+    const PUB_X =
+      '045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032'
+    const KEY_X = signerKeyHexFor(PUB_X, 'dW5rbm93bi1rZXktMTIzNDU2Nzg5MDEyMzQ')!
+    const R0 = healthyRule(0, KEY_1)
+    const R1 = healthyRule(1, KEY_2)
+    const RX = healthyRule(2, KEY_X, 'Unknown 1')
+    const RY = healthyRule(3, KEY_X, 'Unknown 2')
+    const RZ = healthyRule(4, KEY_X, 'Unknown 3')
+
+    const { t, userId, parentId, k1Session } = await seedAccount()
+    await addK2ToAccount(t, userId, k1Session)
+    const k2 = await createK2Session(t, userId, parentId, 0)
+    await t.mutation(internal.passkeyBackupStore.markSignerProvenUsable, {
+      userId,
+      sessionId: k2,
+      credentialId: CRED_2,
+      ruleId: 1,
+      now: NOW + 7_000,
+    })
+
+    // K1 starts a stray list and lands rule 2.
+    const a = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k1Session,
+        recoveryId: 'rec-stray-raised',
+        kind: 'backup_remove',
+        targetRuleId: 2,
+        reason: { kind: 'stray' },
+        ...fixed,
+        nonce: '9301',
+        reading: completeReading(1_010, 5, [R0, R1, RX, RY, RZ]),
+        ...EST_REM,
+        now: NOW + 8_000,
+      }
+    )
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: a.opId,
+      userId,
+      sessionId: k1Session,
+      signedEntryB64: buildSignedAuthEntryForTest({
+        preparedEntryB64: a.preparedEntryB64,
+        ruleId: 0,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_1,
+      }),
+      txHash: 'f1'.repeat(32),
+      ...fixed,
+      reading: completeReading(1_011, 5, [R0, R1, RX, RY, RZ]),
+      now: NOW + 9_000,
+      submittedMaxFeeStroops: '100000',
+      sponsorBalanceStroops: '900000000',
+    })
+    await t.mutation(internal.passkeyBackupStore.reconcileBackupRemoval, {
+      opId: a.opId,
+      ...fixed,
+      reading: completeReading(1_013, 5, [R0, R1, RY, RZ]),
+      actualFeeStroops: '100000',
+      now: NOW + 20_000,
+    })
+
+    // K1 claims second stray rule (rule 3) with a raised reserve (0.09 XLM > 0.05 XLM base).
+    const b = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k1Session,
+        recoveryId: 'rec-stray-raised',
+        kind: 'backup_remove',
+        targetRuleId: 3,
+        reason: { kind: 'stray' },
+        ...fixed,
+        nonce: '9302',
+        reading: completeReading(1_020, 5, [R0, R1, RY, RZ]),
+        ...EST_REM,
+        now: NOW + 30_000,
+      }
+    )
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: b.opId,
+      userId,
+      sessionId: k1Session,
+      signedEntryB64: buildSignedAuthEntryForTest({
+        preparedEntryB64: b.preparedEntryB64,
+        ruleId: 0,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_1,
+      }),
+      txHash: 'f2'.repeat(32),
+      ...fixed,
+      reading: completeReading(1_021, 5, [R0, R1, RY, RZ]),
+      now: NOW + 31_000,
+      submittedMaxFeeStroops: '900000',
+      sponsorBalanceStroops: '900000000',
+    })
+    expect((await t.run((ctx) => ctx.db.get(b.opId)))?.isRaisedReserve).toBe(
+      true
+    )
+
+    // Non-takeover continuation while b holds a raised reserve is still refused.
+    const dup = await t
+      .mutation(internal.passkeyBackupStore.prepareBackupRemoval, {
+        userId,
+        sessionId: k1Session,
+        recoveryId: 'rec-stray-raised',
+        kind: 'backup_remove',
+        targetRuleId: 4,
+        reason: { kind: 'stray' },
+        ...fixed,
+        nonce: '9303',
+        reading: completeReading(1_022, 5, [R0, R1, RY, RZ]),
+        ...EST_REM,
+        now: NOW + 35_000,
+      })
+      .catch((e: unknown) => e)
+    expect(
+      String((dup as { data?: { code?: string } })?.data?.code ?? dup)
+    ).toMatch(/BACKUP_OP_IN_PROGRESS|BACKUP_RULE_ORDER/)
+
+    // K2 starts a `lost` take-over for K1 while b (with raised reserve) is submitted:
+    // claim succeeds and queues behind b.
+    const c = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k2,
+        recoveryId: 'rec-lost-takeover-raised',
+        kind: 'backup_remove',
+        targetRuleId: 0,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        ...fixed,
+        nonce: '9304',
+        reading: completeReading(1_022, 5, [R0, R1, RY, RZ]),
+        ...EST_REM,
+        now: NOW + 40_000,
+      }
+    )
+    const claimed = await t.mutation(
+      internal.passkeyBackupStore.claimBackupRemovalSubmit,
+      {
+        opId: c.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: c.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: 'f3'.repeat(32),
+        ...fixed,
+        reading: completeReading(1_024, 5, [R0, R1, RY, RZ]),
+        now: NOW + 50_000,
+        submittedMaxFeeStroops: '100000',
+        sponsorBalanceStroops: '900000000',
+      }
+    )
+    expect(claimed).toMatchObject({ queued: true })
+    expect((await t.run((ctx) => ctx.db.get(c.opId)))?.status).toBe('queued')
+    expect((await t.run((ctx) => ctx.db.get(b.opId)))?.isRaisedReserve).toBe(
+      true
+    )
+  })
 })
