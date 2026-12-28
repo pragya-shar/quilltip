@@ -22,9 +22,11 @@ import type { MoneyValue } from '@/system/money/figure'
 import { clearIntent } from '@/lib/auth/intent'
 import { isGeneratedHandle } from '@/lib/profile/handleRules'
 import { SITE_HOST } from '@/lib/profile/profileUrl'
+import { passkeysSentence, rowLine } from './passkeys/rowWords'
 import {
   DELETE_ACCOUNT_SHEET,
   FEEDBACK_SHEET,
+  PASSKEYS_SHEET,
   PROFILE_SHEET,
   YOU_PATH,
 } from './sheetIds'
@@ -40,11 +42,11 @@ import {
  */
 export const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
 /** Said to a passkey account instead of ONLY_YOU (its balance holds
- * practice money granted by Quilltip). An account has one passkey (a
- * second is refused in convex/passkeys.ts), and it alone moves the
- * balance; an account that also has a password still signs in with it, so
- * the sentence names the balance, not the way in. It names no backup: none
- * exists. The page shows no balance of its own, so the sentence names it:
+ * practice money granted by Quilltip), while it has one passkey: that one
+ * alone moves the balance. With a backup, or while a removal is open,
+ * `passkeysSentence` stands in its place. An account that also has a
+ * password still signs in with it, so the sentence names the balance, not
+ * the way in. The page shows no balance of its own, so the sentence names it:
  * the amount once the shell's reading has one above zero, else "your
  * balance" (a zero is nothing to lose, and an unknown amount is not said). */
 export const onlyPasskey = (balance: MoneyValue | null) =>
@@ -57,8 +59,8 @@ export const onlyPasskey = (balance: MoneyValue | null) =>
  * name, handle, line) edits in a sheet; Sign out is the shell's control
  * (it says first what sign-out would strand, then runs the cleanups);
  * under it, one sentence on money (ONLY_YOU, or onlyPasskey for a
- * passkey account, with the testnet line when it names an amount); then,
- * set apart, Delete account opens a sheet that says what deleting means.
+ * passkey account, with the testnet line when it names an amount), and the
+ * account's passkeys where the server sends them; then, set apart, Delete account opens a sheet that says what deleting means.
  * Send feedback, last, opens a sheet. Only settings that work
  * are listed.
  *
@@ -205,12 +207,23 @@ export function YouView({
             screen with a money figure, never on one without. */}
         {view.passkeyAccount === null ? null : view.passkeyAccount ? (
           <div className="qt-you__money">
-            <p className="qt-you__plain">{onlyPasskey(amount)}</p>
-            {amount ? <TestnetNote short /> : null}
+            <p className="qt-you__plain">
+              {passkeysSentence(view.passkeys) ?? onlyPasskey(amount)}
+            </p>
+            {amount && !passkeysSentence(view.passkeys) ? (
+              <TestnetNote short />
+            ) : null}
           </div>
         ) : (
           <p className="qt-you__plain qt-you__money">{ONLY_YOU}</p>
         )}
+        {view.passkeys ? (
+          <ListRow
+            title="Passkeys"
+            subtitle={rowLine(view.passkeys)}
+            onPress={() => sheetStack.open(PASSKEYS_SHEET)}
+          />
+        ) : null}
         <div className="qt-you__delete-row">
           <ListRow
             title={<span className="qt-you__danger">Delete account</span>}

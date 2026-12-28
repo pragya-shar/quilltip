@@ -66,6 +66,8 @@ import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
 import { moneyMoves, movesWent } from './moves'
+import { passkeysFixture } from '../you/passkeys'
+import { PasskeysSourceContext } from '../../../components/you/passkeys/source'
 import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 
 // The balance inside the real application shell, on the money layer's own
@@ -659,7 +661,29 @@ function useFixtureMoney() {
   return afterClosing[chain.status]
 }
 const useMoney = newKey ? useBalance : useFixtureMoney
-const useFixtureBalance = () => useWithOthers(useMoney())
+// ?passkeys=<state> (../you/passkeys.ts): the account's passkeys. While a
+// removal of one is open, the balance says that tipping is on hold.
+let closed: BalanceView['backupClosed']
+const closedListeners = new Set<() => void>()
+const subscribeClosed = (l: () => void) => {
+  closedListeners.add(l)
+  return () => closedListeners.delete(l)
+}
+const passkeys = passkeysFixture(params.get('passkeys'), (summary) => {
+  closed = summary.closedMode && {
+    mode: summary.closedMode,
+    cause: summary.state === 'closed_removal' ? 'removal' : 'outside',
+  }
+  closedListeners.forEach((l) => l())
+})
+function useWithClosed(balance: BalanceView): BalanceView {
+  const now = useSyncExternalStore(subscribeClosed, () => closed)
+  return useMemo(
+    () => (now ? { ...balance, backupClosed: now } : balance),
+    [balance, now]
+  )
+}
+const useFixtureBalance = () => useWithClosed(useWithOthers(useMoney()))
 const source: PocketSource = {
   useWired: () => !params.has('unwired'),
   format: { money: exactCents, token: tokenAmount },
@@ -739,18 +763,20 @@ const Page = pages[location.pathname] ?? pages['/']!
 createRoot(document.getElementById('root')!).render(
   <BalanceSourceContext.Provider value={useFakeBalance}>
     <AddMoneyServicesProvider services={emulatedServices}>
-      <PocketSourceContext.Provider value={source}>
-        <AppShell
-          beside={
-            <>
-              <SheetHost />
-              <ToastRegion />
-            </>
-          }
-        >
-          <Page />
-        </AppShell>
-      </PocketSourceContext.Provider>
+      <PasskeysSourceContext.Provider value={passkeys}>
+        <PocketSourceContext.Provider value={source}>
+          <AppShell
+            beside={
+              <>
+                <SheetHost />
+                <ToastRegion />
+              </>
+            }
+          >
+            <Page />
+          </AppShell>
+        </PocketSourceContext.Provider>
+      </PasskeysSourceContext.Provider>
     </AddMoneyServicesProvider>
   </BalanceSourceContext.Provider>
 )

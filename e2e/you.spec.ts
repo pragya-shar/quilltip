@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { PRESS_HOLD_MS } from '../system/pressGuard'
-import { horizontalOverflow } from './helpers/systemAudit'
+import { horizontalOverflow, pastTheEdge } from './helpers/systemAudit'
 import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // You (`/you`) in the application shell over a stand-in backend
@@ -741,7 +741,7 @@ test.describe('You rows at 320, 375 and 412, and at 200% text', () => {
   })
   for (const width of [320, 375, 412])
     for (const text of [100, 200])
-      for (const seed of ['signed-in', 'new', 'passkey'])
+      for (const seed of ['signed-in', 'new', 'passkey', 'long-handle'])
         test(`at ${width}, text ${text}%, ${seed}: every row fits`, async ({
           page,
         }) => {
@@ -793,6 +793,7 @@ test.describe('You rows at 320, 375 and 412, and at 200% text', () => {
             .locator('.qt-you__head')
             .evaluate((el) => el.getBoundingClientRect().right)
           expect(head).toBeLessThanOrEqual(width)
+          expect(await pastTheEdge(page)).toEqual([])
         })
 })
 

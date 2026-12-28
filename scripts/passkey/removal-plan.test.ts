@@ -929,7 +929,7 @@ describe('planBackupRemoval — required three-form removal policy and public-ke
           waitReason: 'pool',
         })
       ).toBe(
-        'This is not finished. Only your passkey can move money from this account now. Quilltip sends nothing from it until this is finished. Try again later.'
+        'This is not finished. Only your passkey can move money from this account on Stellar testnet now. Quilltip sends nothing from it until this is finished. Try again later.'
       )
       expect(
         waitingRemovalNotice({
@@ -938,7 +938,7 @@ describe('planBackupRemoval — required three-form removal policy and public-ke
           waitReason: 'cost',
         })
       ).toBe(
-        'This is not finished. Only your passkey can move money from this account now. Quilltip sends nothing from it until this is finished. The next step costs more on the network today than Quilltip pays. Try again later.'
+        'This is not finished. Only your passkey can move money from this account on Stellar testnet now. Quilltip sends nothing from it until this is finished. The next step costs more on Stellar testnet today than Quilltip pays. Try again later.'
       )
 
       // A zero-signer policy rule lets anyone act without a passkey signature:
@@ -966,7 +966,7 @@ describe('planBackupRemoval — required three-form removal policy and public-ke
           waitReason: 'cost',
         })
       ).toBe(
-        'This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip. The next step costs more on the network today than Quilltip pays. Try again later.'
+        'This is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip. The next step costs more on Stellar testnet today than Quilltip pays. Try again later.'
       )
 
       // A rule carrying a policy alongside the staying key also fails the strict check.
@@ -994,7 +994,7 @@ describe('planBackupRemoval — required three-form removal policy and public-ke
           waitReason: 'sponsor_off',
         })
       ).toBe(
-        'This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip. Try again later.'
+        'This is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip. Try again later.'
       )
 
       // Unread chain (incomplete or null) -> third text, never claims safety or cost.

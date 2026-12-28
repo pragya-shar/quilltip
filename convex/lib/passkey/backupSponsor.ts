@@ -25,6 +25,7 @@ import { Buffer } from 'buffer'
 import { Address, StrKey, scValToNative, xdr } from '@stellar/stellar-sdk'
 import { ConvexError } from 'convex/values'
 import { addressCredentials } from '../sponsor/policy'
+import { originAllowed, passkeyConfig } from './config'
 import {
   classifyRules,
   signerKeyHexFor,
@@ -126,9 +127,9 @@ export function bufferedSignedBackupFee(
 }
 
 export const BACKUP_RECOVERY_FEE_OVER_CAP_MESSAGE =
-  'Network fees are too high right now. Nothing changed, and both passkeys still work.'
+  'Network fees on Stellar testnet are too high right now. Nothing changed, and both passkeys still work.'
 export const BACKUP_ADD_FEE_OVER_CAP_MESSAGE =
-  'Network fees are too high right now. Nothing changed, and no passkey was created.'
+  'Network fees on Stellar testnet are too high right now. Nothing changed, and no passkey was created.'
 
 export function parsePositiveStroops(raw: string | undefined): bigint | null {
   if (raw === undefined) return null
@@ -418,6 +419,178 @@ export function buildPreparedBackupEntry(
  * - any signer other than single `External(verifierContractId, approverSignerKeyHex)`
  *   with a structurally valid `{ authenticator_data, client_data, signature (64B) }` payload.
  */
+const AUTH_DATA_MIN_LEN = 37
+const AUTH_DATA_FLAG_UP = 0x01
+const AUTH_DATA_FLAG_UV = 0x04
+const AUTH_DATA_FLAG_BE = 0x08
+const AUTH_DATA_FLAG_BS = 0x10
+const CLIENT_DATA_MAX_LEN = 1024
+const CHALLENGE_B64URL_43 = /^[A-Za-z0-9_-]{43}$/
+
+/**
+ * Validates the Soroban `WebAuthnSigData` payload carried inside a signed
+ * backup auth entry before Quilltip pays to sponsor it.
+ *
+ * Mirrors the pinned OpenZeppelin `stellar-accounts` 0.8.0 WebAuthn verifier
+ * (`src/verifiers/webauthn.rs`: `validate_expected_type` line 329 / 113-118,
+ * `validate_user_present_bit_set` line 345 / 176-180,
+ * `validate_user_verified_bit_set` line 346 / 208-212,
+ * `validate_backup_eligibility_and_state` line 347 / 241-245, and
+ * `secp256r1_verify` line 356) and additionally enforces `clientDataJSON.origin`
+ * against our allowed origins (which the on-chain verifier omits at lines 8-11).
+ */
+function verifyWebAuthnSigDataPayload(
+  rawSigBytes: Uint8Array,
+  env: Record<string, string | undefined> = process.env
+): void {
+  let sigVal: xdr.ScVal
+  try {
+    sigVal = xdr.ScVal.fromXDR(Buffer.from(rawSigBytes))
+  } catch {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'WebAuthn signature payload is malformed.'
+    )
+  }
+  const sigMap = sigVal as unknown as {
+    type?: string
+    value?: Array<{
+      key: xdr.ScVal & { type?: string }
+      val: xdr.ScVal & { type?: string; value?: Uint8Array }
+    }>
+  }
+  const mapEntries =
+    sigMap.type === 'scvMap' && Array.isArray(sigMap.value)
+      ? sigMap.value
+      : null
+  if (!mapEntries || mapEntries.length !== 3) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'WebAuthn signature payload must contain authenticator_data, client_data, and signature.'
+    )
+  }
+  const fields = new Map<string, Uint8Array>()
+  for (const entry of mapEntries) {
+    if (entry.key.type !== 'scvSymbol' || entry.val.type !== 'scvBytes') {
+      backupError(
+        'BACKUP_BAD_SIGNATURE',
+        'WebAuthn signature payload fields have invalid types.'
+      )
+    }
+    const keyName = String(scValToNative(entry.key))
+    const raw = scValToNative(entry.val)
+    if (!ArrayBuffer.isView(raw)) {
+      backupError(
+        'BACKUP_BAD_SIGNATURE',
+        'WebAuthn signature payload fields have invalid bytes.'
+      )
+    }
+    fields.set(
+      keyName,
+      new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+    )
+  }
+  const authData = fields.get('authenticator_data')
+  const clientData = fields.get('client_data')
+  const signature = fields.get('signature')
+  if (!authData || !clientData || !signature) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'WebAuthn signature payload is missing required fields.'
+    )
+  }
+  if (signature.byteLength !== 64) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'WebAuthn signature must be 64 compact P-256 bytes.'
+    )
+  }
+  if (authData.byteLength < AUTH_DATA_MIN_LEN) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'WebAuthn authenticator_data is too short.'
+    )
+  }
+  const flags = authData[32]!
+  if ((flags & AUTH_DATA_FLAG_UP) === 0) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'Passkey approval is missing user presence.'
+    )
+  }
+  if ((flags & AUTH_DATA_FLAG_UV) === 0) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'Passkey approval is missing user verification.'
+    )
+  }
+  if ((flags & AUTH_DATA_FLAG_BE) === 0 && (flags & AUTH_DATA_FLAG_BS) !== 0) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'Passkey approval has invalid backup flags.'
+    )
+  }
+  if (
+    clientData.byteLength === 0 ||
+    clientData.byteLength > CLIENT_DATA_MAX_LEN
+  ) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'WebAuthn client_data length is out of bounds.'
+    )
+  }
+  let parsed: unknown
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(clientData)
+    parsed = JSON.parse(text)
+  } catch {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'WebAuthn client_data is not valid UTF-8 JSON.'
+    )
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'WebAuthn client_data must be a JSON object.'
+    )
+  }
+  const cd = parsed as { type?: unknown; origin?: unknown; challenge?: unknown }
+  if (cd.type !== 'webauthn.get') {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'Passkey approval must have client_data type webauthn.get.'
+    )
+  }
+  if (
+    typeof cd.challenge !== 'string' ||
+    !CHALLENGE_B64URL_43.test(cd.challenge)
+  ) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'Passkey approval has an invalid challenge.'
+    )
+  }
+  if (typeof cd.origin !== 'string') {
+    backupError('BACKUP_BAD_SIGNATURE', 'Passkey approval is missing origin.')
+  }
+  let cfg: ReturnType<typeof passkeyConfig>
+  try {
+    cfg = passkeyConfig(env)
+  } catch {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'Passkey origin configuration is not valid.'
+    )
+  }
+  if (!originAllowed(cfg, cd.origin)) {
+    backupError(
+      'BACKUP_BAD_SIGNATURE',
+      'Passkey approval origin is not allowed for this site.'
+    )
+  }
+}
+
 export function verifySignedBackupEntry(input: {
   preparedEntryB64: string
   signedEntryB64: string
@@ -427,6 +600,7 @@ export function verifySignedBackupEntry(input: {
   approverRuleId: number
   verifierContractId: string
   approverSignerKeyHex: string
+  env?: Record<string, string | undefined>
 }): void {
   let prepared: xdr.SorobanAuthorizationEntry
   let signed: xdr.SorobanAuthorizationEntry
@@ -554,6 +728,14 @@ export function verifySignedBackupEntry(input: {
   if (!ArrayBuffer.isView(rawSigBytes) || rawSigBytes.byteLength < 64) {
     backupError('BACKUP_BAD_SIGNATURE', 'WebAuthn signature payload is empty.')
   }
+  verifyWebAuthnSigDataPayload(
+    new Uint8Array(
+      rawSigBytes.buffer,
+      rawSigBytes.byteOffset,
+      rawSigBytes.byteLength
+    ),
+    input.env
+  )
 }
 
 /**
@@ -778,13 +960,65 @@ export function buildSignedAuthEntryForTest(input: {
   verifierContractId: string
   signerKeyHex: string
   signatureExpirationLedger?: number
+  /** Override raw bytes inside the signers map (e.g. to test malformed XDR). */
+  rawPayloadBytes?: Uint8Array
+  /** Override the 64-byte compact P-256 signature inside WebAuthnSigData. */
   sigBytes?: Uint8Array
+  /** Override the authenticator_data flags byte (defaults to UP | UV = 0x05). */
+  flags?: number
+  /** Override full authenticator_data bytes. */
+  authenticatorData?: Uint8Array
+  /** Override clientDataJSON `type` (defaults to `'webauthn.get'`). */
+  clientDataType?: string
+  /** Override clientDataJSON `origin` (defaults to `'http://localhost:3000'`). */
+  origin?: string
+  /** Override clientDataJSON `challenge` (defaults to 43-char base64url). */
+  challenge?: string
+  /** Override raw client_data bytes (e.g. to test malformed JSON or oversize). */
+  clientDataRaw?: Uint8Array
 }): string {
   const entry = xdr.SorobanAuthorizationEntry.fromXDR(
     input.preparedEntryB64,
     'base64'
   )
   const addr = addressCredentials(entry)!
+  let payloadBytes: Uint8Array
+  if (input.rawPayloadBytes !== undefined) {
+    payloadBytes = input.rawPayloadBytes
+  } else {
+    const authData =
+      input.authenticatorData ??
+      (() => {
+        const buf = new Uint8Array(37)
+        buf[32] = input.flags ?? 0x05
+        return buf
+      })()
+    const clientData =
+      input.clientDataRaw ??
+      new TextEncoder().encode(
+        JSON.stringify({
+          type: input.clientDataType ?? 'webauthn.get',
+          challenge: input.challenge ?? 'A'.repeat(43),
+          origin: input.origin ?? 'http://localhost:3000',
+        })
+      )
+    const signature = input.sigBytes ?? new Uint8Array(64).fill(7)
+    const webAuthnScVal = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol('authenticator_data'),
+        val: xdr.ScVal.scvBytes(Buffer.from(authData)),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol('client_data'),
+        val: xdr.ScVal.scvBytes(Buffer.from(clientData)),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol('signature'),
+        val: xdr.ScVal.scvBytes(Buffer.from(signature)),
+      }),
+    ])
+    payloadBytes = new Uint8Array(webAuthnScVal.toXDR())
+  }
   const sigPayload = xdr.ScVal.scvMap([
     new xdr.ScMapEntry({
       key: xdr.ScVal.scvSymbol('context_rule_ids'),
@@ -799,9 +1033,7 @@ export function buildSignedAuthEntryForTest(input: {
             new Address(input.verifierContractId).toScVal(),
             xdr.ScVal.scvBytes(Buffer.from(input.signerKeyHex, 'hex')),
           ]),
-          val: xdr.ScVal.scvBytes(
-            Buffer.from(input.sigBytes ?? new Uint8Array(64).fill(7))
-          ),
+          val: xdr.ScVal.scvBytes(Buffer.from(payloadBytes)),
         }),
       ]),
     }),

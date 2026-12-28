@@ -12,6 +12,7 @@ import { StrKey } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { internal } from '../../convex/_generated/api'
 import { dayCommitted } from '../../convex/sponsorStore'
+import { BACKUP_ALERT_MAX_READS } from '../../convex/lib/passkey/backupAlerts'
 import {
   CALL_STATUSES,
   GRANT_STATUSES,
@@ -95,11 +96,13 @@ const FUNCTION_READ_LIMIT = 16_384
 describe('the worst case of one read', () => {
   it('stays well under the document-read limit', () => {
     // 14 index ranges of LIMIT + 1 rows, the most jobs a caller may ask for,
-    // and four single
-    // rows; the committed total reuses rows already read.
+    // four single rows, and the bounded backup alert summary; the committed
+    // total reuses rows already read.
     const ranges = STAGES.length + CALL_STATUSES.length + GRANT_STATUSES.length
     expect(ranges).toBe(14)
-    expect(MAX_READS).toBe(ranges * (LIMIT + 1) + SCHEDULED_READ_MAX + 4)
+    expect(MAX_READS).toBe(
+      ranges * (LIMIT + 1) + SCHEDULED_READ_MAX + 4 + BACKUP_ALERT_MAX_READS
+    )
     expect(MAX_READS).toBeLessThanOrEqual(FUNCTION_READ_LIMIT / 2)
   })
 
@@ -107,7 +110,7 @@ describe('the worst case of one read', () => {
     // 2,000 system rows timed out on a busy backend: 100 by default, 200 at most.
     expect(SCHEDULED_READ).toBe(100)
     expect(SCHEDULED_READ_MAX).toBe(200)
-    expect(MAX_READS).toBe(14 * (LIMIT + 1) + 200 + 4)
+    expect(MAX_READS).toBe(14 * (LIMIT + 1) + 200 + 4 + BACKUP_ALERT_MAX_READS)
   })
 
   it('clamps the asked number to whole numbers from 0 to the ceiling', () => {
@@ -136,6 +139,24 @@ describe('windowCounts:read', () => {
     expect(r.sponsor.committedStroops).toBe('0')
     expect(r.sponsor.readiness).toBeNull()
     expect(r.practice.givenStroops).toBe('0')
+    expect(r.backup).toEqual({
+      switch: { state: 'off' },
+      needsAttention: false,
+      ackedAt: null,
+      alerts: {
+        retry_over_3: 0,
+        recovery_over_24h: 0,
+        rent_under_14d_switch_off: 0,
+        capped: false,
+      },
+      feeRefusals: {
+        backup_add: 0,
+        backup_remove: 0,
+        backup_expire: 0,
+        backup_rent: 0,
+        capped: false,
+      },
+    })
     expect(r.scheduled.open).toEqual({})
   })
 
@@ -239,6 +260,22 @@ describe('windowCounts:read', () => {
     expect(text).not.toContain(READER)
     expect(text).not.toContain('f'.repeat(64))
     expect(text).not.toMatch(/"_id"|requestId|userId|@example\.test/)
+  })
+
+  it('reports listed PASSKEY_BACKUP count without exposing any contract address', async () => {
+    const addr1 = StrKey.encodeContract(Buffer.alloc(32, 11))
+    const addr2 = StrKey.encodeContract(Buffer.alloc(32, 22))
+    vi.stubEnv('PASSKEY_BACKUP', `${addr1}, ${addr2}`)
+    try {
+      const t = convexTest(schema, modules)
+      const r = await t.query(internal.windowCounts.read, {})
+      expect(r.backup.switch).toEqual({ state: 'listed', count: 2 })
+      const text = JSON.stringify(r)
+      expect(text).not.toContain(addr1)
+      expect(text).not.toContain(addr2)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   describe('the scheduled-jobs read', () => {

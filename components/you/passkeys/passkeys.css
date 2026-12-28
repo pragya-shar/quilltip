@@ -1,0 +1,71 @@
+/* The passkeys sheet. It opens from You and from the balance, so its styles
+ * come with it. Tokens only. */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-passkeys,
+  .qt-passkeys__message {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-3);
+    min-width: 0;
+  }
+  .qt-passkeys p {
+    margin: 0;
+    color: var(--qt-ink-2);
+    text-wrap: pretty;
+    overflow-wrap: break-word;
+  }
+  .qt-passkeys__message > .qt-heading {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    margin: 0;
+  }
+  /* Beside a heading of two lines it stays a circle. */
+  .qt-passkeys .qt-spinner {
+    flex: none;
+  }
+  /* Empty, it stays in the page (a screen reader hears what it says next) and
+   * takes no room. */
+  .qt-passkeys__note:empty {
+    margin-block-start: calc(-1 * var(--qt-space-3));
+  }
+  .qt-passkeys__rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  /* A row says whole what it is, at any text size. */
+  .qt-passkeys .qt-row__title,
+  .qt-passkeys .qt-row__subtitle {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+  /* Apart from the button that follows: a finger meant for one of them never
+   * reaches the other. */
+  .qt-passkeys__rows .qt-button {
+    margin-block: var(--qt-space-2) var(--qt-space-3);
+  }
+  .qt-passkeys .qt-button {
+    max-width: 100%;
+    padding-block: var(--qt-space-1);
+    white-space: normal;
+    text-wrap: balance;
+  }
+  /* Large text on a narrow phone: the busy mark stands above the words, which
+   * need the whole row to stay unbroken. */
+  .qt-passkeys {
+    container: qt-passkeys / inline-size;
+  }
+  @container qt-passkeys (max-width: 10em) {
+    .qt-button:has(> .qt-spinner) {
+      flex-direction: column;
+    }
+  }
+}

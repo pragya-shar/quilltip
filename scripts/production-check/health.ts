@@ -45,8 +45,8 @@ export function healthProblems(
   if (report.needsAttention === true)
     problems.push(
       'needsAttention is true: an accepted tip can be lost or was set aside, ' +
-        'or added money waits for a review (docs/DEPLOYMENT.md, Hourly ' +
-        'production check)'
+        'added money waits for a review, or a backup passkey alert is open ' +
+        '(docs/DEPLOYMENT.md, Hourly production check)'
     )
   if (report.jobsLook === false)
     problems.push(

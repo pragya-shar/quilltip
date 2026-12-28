@@ -8,6 +8,7 @@
 import type { MoneyMoves } from '@/lib/pocket/moves'
 import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 import type { Id } from '@/convex/_generated/dataModel'
+import type { BackupClosedState } from '@/lib/passkey/backupAnswers'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 import type { AmountAsset } from '@/lib/tokens/exact'
 
@@ -302,6 +303,13 @@ export type BalanceView = {
     expectedWithinMs: number
     accepting?: boolean
   }
+  /**
+   * Set while a passkey of the account is being removed, or after one changed
+   * outside Quilltip. Absent means open. `act`: the reader has a step to do or
+   * a reason to read; `wait`: Quilltip finishes by itself. Tips and new
+   * practice money are refused in both.
+   */
+  backupClosed?: BackupClosedState
   online: boolean
   network: 'testnet'
   /** The exact token amount of `available`. Null until read. */

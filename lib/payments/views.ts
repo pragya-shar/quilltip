@@ -323,6 +323,8 @@ export function balanceViewOf(input: {
     return { ...base, status: 'signed-out' }
   if (session === undefined) return base
   base.practice = session.practice ? practiceOf(session, input) : null
+  // Only when it is there: an open balance keeps the view it had.
+  if (session.backupClosed) base.backupClosed = session.backupClosed
   // The price the conversion uses, the same one the server's figure used.
   // Floored to four decimals of a dollar, as every conversion is.
   const server =

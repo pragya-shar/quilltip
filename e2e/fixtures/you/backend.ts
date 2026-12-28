@@ -5,6 +5,7 @@
  * and records every write. Tests drive it through `window.__you`.
  */
 import { handleFormatError } from '../../../lib/profile/handleRules'
+import type { PasskeyBackupSummary } from '../../../lib/passkey/backupAnswers'
 import {
   profileBioError,
   profileNameError,
@@ -19,6 +20,8 @@ export type YouState = {
     /** The account is a passkey account (users.getCurrentUser); null: the
      * backend leaves the field out. */
     passkeyAccount?: boolean | null
+    /** The account's passkeys in short, as the server sends them. */
+    passkeyBackup?: PasskeyBackupSummary
   } | null
   /** Handles other people hold. */
   taken: string[]
