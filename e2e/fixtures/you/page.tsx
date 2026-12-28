@@ -79,6 +79,8 @@ if (seed) {
     if (seed === 'older-backend' && s.user) s.user.passkeyAccount = null
     if (seed === 'new' && s.user)
       s.user = { ...s.user, name: '', username: 'q1af2e7b996544ff888a' }
+    // As long as a handle may be, with no place of its own to break.
+    if (seed === 'long-handle' && s.user) s.user.username = 'w'.repeat(30)
   })
   history.replaceState(null, '', location.pathname)
 }
