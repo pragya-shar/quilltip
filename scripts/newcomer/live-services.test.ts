@@ -973,6 +973,63 @@ describe('the grant, when its answer is late', () => {
     }
   })
 
+  it('asked again beside an ask with no answer: the same key and the same tip, and each has its answer', async () => {
+    const m = await load()
+    const made = {
+      prepareId: 'p1',
+      keyId: 0,
+      seq: 1,
+      amount: '100',
+      receipt: { seq: 1 },
+      leafHashes: [],
+    }
+    const open: ((answer: unknown) => void)[] = []
+    const c = convexWith({
+      grantFirst: () => new Promise((resolve) => open.push(resolve)),
+    })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const tip = {
+      requestId: 'first-tip-1',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+      madeAt: { steady: 1, wall: 1 },
+    }
+    const live = m.liveServices()
+    const left = [vi.fn(), vi.fn()]
+    const ask = (n: number) =>
+      live.grantGift({
+        extractable: false,
+        devicePublicKey: KEY,
+        tip,
+        sent: left[n],
+      })
+    const first = ask(0)
+    await vi.waitFor(() => expect(open.length).toBe(1))
+    const second = ask(1)
+    await vi.waitFor(() => expect(open.length).toBe(2))
+    open[1]!({ txHash: 'h', ready: true, prepared: made })
+    open[0]!({ txHash: 'h', ready: true, prepared: made })
+    expect({
+      answers: await Promise.all([first, second]),
+      sameAsk:
+        JSON.stringify(c.convex.action.mock.calls[0]![1]) ===
+        JSON.stringify(c.convex.action.mock.calls[1]![1]),
+      left: left.map((l) => l.mock.calls.length),
+      setups: reservation.opened,
+      forgotten: reservation.notSent,
+    }).toEqual({
+      answers: [
+        { ok: true, prepared: made },
+        { ok: true, prepared: made },
+      ],
+      sameAsk: true,
+      left: [1, 1],
+      setups: 1,
+      forgotten: 0,
+    })
+  })
+
   it('passes on what the server did with the press’s held tip, only in its own words', async () => {
     const m = await load()
     const made = {
@@ -1702,6 +1759,105 @@ describe('the watch beside a pending grant', () => {
     const wait = answered(watch.changed(new AbortController().signal))
     box.throws = true
     update(undefined)
+    await settle()
+    expect(wait.done).toBe(false)
+  })
+
+  /** The reader's balance as `balance.session` answers it. */
+  const session = (over: object = {}, practice: object = {}) => ({
+    status: 'open',
+    practice: { started: true, grantWaiting: false, ...practice },
+    ...over,
+  })
+
+  it.each([
+    ['no answer yet', undefined],
+    ['no session', null],
+    ['no balance', { status: 'none' }],
+    [
+      'a balance made by the grant, its gift not recorded yet',
+      session({}, { grantWaiting: true }),
+    ],
+    [
+      'an open balance no gift was started for',
+      session({}, { started: false }),
+    ],
+    ['a balance that is closed', session({ status: 'none' })],
+  ])('%s: the gift is not said to be here', async (_name, value) => {
+    const { watch, update, settle } = await setup()
+    const wait = answered(watch.funded(new AbortController().signal))
+    update(value)
+    await settle()
+    const before = wait.done
+    update(session())
+    await settle()
+    expect({ before, after: wait.done }).toEqual({ before: false, after: true })
+  })
+
+  it('the gift was here before the wait began: said at once, and again to the next wait', async () => {
+    const { watch, update, settle } = await setup()
+    update(session())
+    const waits = [
+      answered(watch.funded(new AbortController().signal)),
+      answered(watch.funded(new AbortController().signal)),
+    ]
+    await settle()
+    expect(waits.map((w) => w.done)).toEqual([true, true])
+  })
+
+  it('a wait given up, or a watch let go, hears nothing of the gift', async () => {
+    const one = await setup()
+    const over = new AbortController()
+    const gone = answered(one.watch.funded(over.signal))
+    await one.settle()
+    over.abort()
+    // The next wait of the same watch still hears it.
+    const next = answered(one.watch.funded(new AbortController().signal))
+    await one.settle()
+    one.update(session())
+    await one.settle()
+    const two = await setup()
+    const closed = answered(two.watch.funded(new AbortController().signal))
+    await two.settle()
+    two.watch.close()
+    two.update(session())
+    await two.settle()
+    expect({ gone: gone.done, next: next.done, closed: closed.done }).toEqual({
+      gone: false,
+      next: true,
+      closed: false,
+    })
+  })
+
+  it('a wait given up after the next one began does not take it along', async () => {
+    const { watch, update, settle } = await setup()
+    const over = new AbortController()
+    void watch.funded(over.signal)
+    await settle()
+    const next = answered(watch.funded(new AbortController().signal))
+    await settle()
+    over.abort()
+    update(session())
+    await settle()
+    expect(next.done).toBe(true)
+  })
+
+  it('a wait given up with none after it hears nothing', async () => {
+    const { watch, update, settle } = await setup()
+    const over = new AbortController()
+    const gone = answered(watch.funded(over.signal))
+    await settle()
+    over.abort()
+    update(session())
+    await settle()
+    expect(gone.done).toBe(false)
+  })
+
+  it('a query that errors says nothing of the gift', async () => {
+    const { watch, update, settle, box } = await setup()
+    const wait = answered(watch.funded(new AbortController().signal))
+    box.throws = true
+    update(session())
     await settle()
     expect(wait.done).toBe(false)
   })
