@@ -607,9 +607,10 @@ export function createFlow(deps: Deps) {
     )
   }
   /** The bar: the tip is taken, and a run starts. An account known to be
-   * open only waits for its practice money. */
+   * open only waits for its practice money. One that is asked for first
+   * (`cheaper`) may not be. */
   const barOpening = () => {
-    stage = account && !notOpen ? 'money' : 'opening'
+    stage = account && !notOpen && !cheaper ? 'money' : 'opening'
     barSay()
     barSlowLater()
   }
@@ -2753,7 +2754,11 @@ export function createFlow(deps: Deps) {
             lock.release()
             return
           }
-          if (scheduled) return go()
+          if (scheduled) {
+            // The server read it as not open, and opens it again.
+            notOpen = true
+            return go()
+          }
           lock.release()
           set({ name: 'refused', reason })
         }
