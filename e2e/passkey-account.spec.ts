@@ -1022,6 +1022,50 @@ test.describe('passkey account', () => {
     expect(inputSize).toBeGreaterThanOrEqual(16)
   })
 
+  test('someone sent from the passkeys sheet to the sign-in page is back on You with their passkey', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    await showOpenRemoval(page)
+    await authenticatorFor(browserName, context, page)
+    const account = await userIdWith(await createAccountOnPage(page))
+    await (await openSignIn(page, 'sign-in')).click()
+    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+
+    await page.goto(onLocalhost('/you'))
+    const row = page.getByRole('button', { name: /^Passkeys/ })
+    await expect(row).toContainText('Finish removing a passkey')
+    await stillPage(page)
+    await row.click()
+    const sheet = page.getByRole('dialog', { name: 'Passkeys' })
+    await expect(sheet).toContainText(
+      'To see or change your passkeys, sign out. Then sign in with a passkey you still have, here or on another device.'
+    )
+    await stillPage(page)
+    await sheet.getByRole('button', { name: 'Sign out' }).click()
+
+    // The form that signs in, not the one that makes an account, with the
+    // passkey in view beside the email.
+    await page.waitForURL(
+      (url) => url.pathname === '/signin' && url.search === '?returnTo=%2Fyou',
+      { timeout: 20_000 }
+    )
+    await expect(page.getByLabel('Email')).toBeInViewport({ ratio: 1 })
+    await expect(
+      page.getByRole('button', { name: 'Sign in', exact: true })
+    ).toBeVisible()
+    const passkey = page.getByRole('button', { name: 'Sign in with a passkey' })
+    await expect(passkey).toBeInViewport({ ratio: 1 })
+    await expect(passkey).not.toHaveAttribute('data-loading')
+    await passkey.click()
+
+    await page.waitForURL((url) => url.pathname === '/you', { timeout: 20_000 })
+    expect(await userIdOn(page)).toBe(account)
+    await expect(row).toContainText('Finish removing a passkey')
+  })
+
   test('a browser without WebAuthn gets the email form alone', async ({
     browserName,
     page,
@@ -1177,6 +1221,49 @@ async function timeOutRead(
       left = 0
     },
   }
+}
+
+/**
+ * The profile says that a removal of a passkey is open. The local backend
+ * deploys nothing, so no account there has passkeys to change: this one word
+ * is added on its way to the page, and nothing else is.
+ */
+async function showOpenRemoval(page: Page) {
+  await page.routeWebSocket(/\/sync$/, (ws) => {
+    const server = ws.connectToServer()
+    const ids = new Set<number>()
+    ws.onMessage((message) => {
+      const sent = JSON.parse(String(message)) as {
+        type: string
+        modifications?: { type: string; queryId: number; udfPath?: string }[]
+      }
+      if (sent.type === 'ModifyQuerySet')
+        for (const change of sent.modifications ?? [])
+          if (change.udfPath === 'users:getCurrentUser') ids.add(change.queryId)
+      server.send(message)
+    })
+    server.onMessage((message) => {
+      const answer = JSON.parse(String(message)) as {
+        type: string
+        modifications?: { type: string; queryId: number; value?: unknown }[]
+      }
+      for (const change of answer.modifications ?? [])
+        if (
+          change.type === 'QueryUpdated' &&
+          ids.has(change.queryId) &&
+          change.value
+        )
+          change.value = {
+            ...change.value,
+            passkeyBackup: {
+              addEnabled: false,
+              state: 'closed_removal',
+              closedMode: 'act',
+            },
+          }
+      ws.send(JSON.stringify(answer))
+    })
+  })
 }
 
 /** A signed-out draft on localhost and its Publish sheet, name and link
