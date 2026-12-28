@@ -61,17 +61,14 @@ export type DockRefill = {
 }
 
 export function dockAddMoney(
-  balance: Pick<BalanceView, 'holds' | 'practice' | 'available'> &
-    Partial<Pick<BalanceView, 'status'>>,
+  balance: Pick<BalanceView, 'holds' | 'practice' | 'available'>,
   passkey: boolean | null
 ): 'add' | { line: string } | null {
   const way = addMoneyWay(balance, passkey)
   if (way === 'add' || way === null) return way
   if (way === 'on-its-way') return { line: PRACTICE_ON_ITS_WAY }
-  // Spent only when none is left: a few cents short of every amount is not,
-  // and with no balance (`none`) nothing was spent from it.
+  // Spent only when none is left: a few cents short of every amount is not.
   const spent =
-    balance.status !== 'none' &&
     (balance.holds === 'practice' || balance.practice?.started === true) &&
     balance.available?.cents === 0
   return {
