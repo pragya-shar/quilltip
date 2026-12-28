@@ -10,6 +10,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
 })
+/** Each commit React makes, seen before the next one: what a browser may
+ * paint, also between two that follow each other in one `act`. */
+const commits = vi.hoisted(() => {
+  const watch = { on: null as (() => void) | null }
+  Object.assign(globalThis, {
+    __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+      isDisabled: false,
+      supportsFiber: true,
+      inject: () => 1,
+      onCommitFiberRoot: () => watch.on?.(),
+      onPostCommitFiberRoot() {},
+      onCommitFiberUnmount() {},
+    },
+  })
+  return watch
+})
 const router = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
@@ -1378,6 +1394,56 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     expect(signedIn.tip).toHaveBeenCalledTimes(1)
     expect(firstTip.get().phase).toBe('handed')
+    paymentsStore.setSession(null)
+  })
+
+  it('handed over, the bar keeps "Sending" and its words in every draw, and a press in between sends nothing more', async () => {
+    render()
+    await pressSignedOut()
+    const detail = 'Your practice money is ready'
+    await act(async () => firstTipWriter.set({ ...opening, detail }))
+    await flush()
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({
+      signedOut: null,
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: LINE,
+      } as never,
+    })
+    render({ live: live(signedIn) })
+    await flush()
+    const button = () =>
+      host.querySelector<HTMLElement>('[data-when="held"] .qt-tip__button')!
+    const drawn = new Set<string>()
+    commits.on = () =>
+      drawn.add(
+        `${button().textContent}, ${button().getAttribute('aria-disabled') ? 'waits' : 'takes a press'}`
+      )
+    await act(async () =>
+      firstTipWriter.set({
+        ...opening,
+        detail,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
+    )
+    await flush()
+    // The tip is on its way, and the controller has not said so yet.
+    expect(firstTip.get().phase).toBe('handed')
+    expect(signedIn.tip).toHaveBeenCalledTimes(1)
+    act(() => button().click())
+    await flush()
+    const state = { phase: 'sending', requestId: 'r1', amount: money(100) }
+    render({ live: live({ ...signedIn, state: state as never }) })
+    await flush()
+    commits.on = null
+    expect([...drawn]).toEqual([`Sending $1${detail}, waits`])
+    expect(signedIn.tip).toHaveBeenCalledTimes(1)
     paymentsStore.setSession(null)
   })
 

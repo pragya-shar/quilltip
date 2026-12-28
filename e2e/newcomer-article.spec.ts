@@ -680,6 +680,83 @@ test('"Sent $1" stands on the button before the receipt rises over the bar', asy
   expect(drawn.slice(first, last)).not.toContain(false)
 })
 
+// The tip is handed to the bar once its account is open. The controller says
+// "sending" a moment later, and no draw in between may step back.
+test('from the press to "Sent", the words on the button only go forward', async ({
+  page,
+}, info) => {
+  await cold(page, runOf(info))
+  await page.evaluate(() => {
+    const seen: string[] = []
+    Object.assign(window, { seen })
+    const dock = document.querySelector('.qt-read__dock')!
+    // Every change of the bar, also one that no frame shows.
+    new MutationObserver(() => {
+      const button = [
+        ...dock.querySelectorAll<HTMLElement>('.qt-tip__button'),
+      ].find((node) => node.getBoundingClientRect().height)
+      if (!button) return
+      const words = button.innerText.replace(/\s+/g, ' ').trim()
+      if (seen.at(-1) !== words) seen.push(words)
+    }).observe(dock, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    })
+  })
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toBeVisible({
+    timeout: 15_000,
+  })
+  const seen = await page.evaluate(
+    () => (window as unknown as { seen: string[] }).seen
+  )
+  const sending = seen.slice(
+    seen.findIndex((words) => words.startsWith('Sending')),
+    seen.indexOf('Sent $1')
+  )
+  expect(sending.length).toBeGreaterThan(0)
+  // "Sending $1" with what it waits for under it, each said once.
+  for (const words of sending) expect(words).toMatch(/^Sending \$1 \S/)
+  expect(new Set(sending).size).toBe(sending.length)
+  expect((await sent(page, runOf(info))).requests).toBe(1)
+})
+
+test('the first receipt says where the money came from, the next one only what is left', async ({
+  page,
+}, info) => {
+  await cold(page, runOf(info), '&exact=1')
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  const small = receipt(page).locator('.qt-receipt__small')
+  await expect(small).toHaveText(
+    '$4.00 left of $5.00 from Quilltip. Practice money on testnet, no cash value.',
+    { timeout: 15_000 }
+  )
+  await atRest(receipt(page))
+  expect(await fits(small)).toEqual(WHOLE_ON_SCREEN)
+  await page.screenshot({ path: info.outputPath('first-receipt.png') })
+
+  // The text takes no tap until the bar under the receipt has let the sent
+  // tip go.
+  const button = bar(page).locator('.qt-read__control button')
+  await expect(button).toHaveText('Tip Tomás $1')
+  await tapLine(page, LONGER)
+  await expect(receipt(page)).toHaveCount(0)
+  await expect(button).toHaveAccessibleName('Tip this line $1')
+  // The bar takes no press for a second after it changes by itself.
+  await page.waitForTimeout(1_200)
+  await button.tap()
+  await expect(small).toHaveText(
+    '$3.00 left. Practice money on testnet, no cash value.',
+    { timeout: 15_000 }
+  )
+})
+
 test('with less motion asked for, the receipt comes at once', async ({
   page,
 }, info) => {
@@ -2893,6 +2970,34 @@ for (const [font, wide] of FONTS)
     await expect
       .poll(() => calls)
       .toEqual(['savedTips:drop', 'savedTips:drop', 'savedTips:seen'])
+  })
+
+for (const [font, wide] of FONTS)
+  test(`the first receipt at 320 by 568 and 200% text in ${font}: where the money came from is whole and in reach`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        document.documentElement.style.fontSize = '200%'
+      })
+    })
+    if (wide) await wideFromTheStart(page)
+    await cold(page, runOf(info), '&exact=1', async (page) => {
+      if (wide) await setInAWideFont(page)
+    })
+    await tip(page).scrollIntoViewIfNeeded()
+    await tip(page).tap()
+    await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+    await answer(page, 'make')
+    const small = receipt(page).locator('.qt-receipt__small')
+    await expect(small).toContainText('$4.00 left of $5.00 from Quilltip.', {
+      timeout: 15_000,
+    })
+    await atRest(receipt(page))
+    await small.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath('first-receipt-large.png') })
+    expect(await fits(small)).toEqual(WHOLE_ON_SCREEN)
   })
 
 test('a tap where the saved tip stood does not tip when it goes', async ({

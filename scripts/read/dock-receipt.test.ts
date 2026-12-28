@@ -11,7 +11,8 @@ import {
 } from '@/components/read/DockReceipt'
 import type { IslandArticle } from '@/components/read/readModel'
 import type { Id } from '@/convex/_generated/dataModel'
-import { tipAmount } from '@/lib/payments/money'
+import { convertedMoney, money, tipAmount } from '@/lib/payments/money'
+import type { BalanceView } from '@/lib/payments/types'
 import { writerShareCents } from '@/convex/lib/authorEarnings'
 
 vi.mock('convex/react', () => ({
@@ -19,6 +20,9 @@ vi.mock('convex/react', () => ({
   useConvex: () => ({ query: vi.fn(async () => null) }),
   useQuery_experimental: () => ({ status: 'pending' }),
 }))
+/** The balance as the money layer has it, for the first tip's receipt. */
+const balance = vi.hoisted(() => ({ view: {} as Partial<BalanceView> }))
+vi.mock('@/hooks/read/payments', () => ({ useBalance: () => balance.view }))
 vi.mock('@/hooks/auth/usePasskeyAuth', () => ({
   usePasskeyAuth: () => ({ run: vi.fn(), pending: false, state: 'ready' }),
 }))
@@ -31,6 +35,7 @@ let root: Root
 let host: HTMLElement
 let outside: HTMLButtonElement
 beforeEach(() => {
+  balance.view = {}
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
@@ -128,6 +133,57 @@ it('says it is testnet money, and what is left only when it is known', () => {
   expect(facts()).toContain('Practice money on testnet, no cash value.')
   draw()
   expect(facts()).not.toContain('left')
+})
+
+const FIRST = { requestId: 'request-1', gift: money(500) }
+
+it('the first tip out of the gift says where the money came from', () => {
+  balance.view = { available: money(400), onlyTip: FIRST }
+  draw({ left: '$4.00' })
+  expect(facts()).toContain(
+    '$4.00 left of $5.00 from Quilltip. Practice money on testnet, no cash value.'
+  )
+})
+
+it.each<[string, Partial<BalanceView>, Parameters<typeof draw>[0]]>([
+  [
+    'a later tip',
+    { available: money(300), onlyTip: undefined },
+    { left: '$3.00' },
+  ],
+  [
+    'the only listed tip, after an older one the server lists no id for',
+    { available: money(300), onlyTip: FIRST },
+    { left: '$3.00' },
+  ],
+  [
+    'another request',
+    { available: money(400), onlyTip: { ...FIRST, requestId: 'request-0' } },
+    { left: '$4.00' },
+  ],
+  [
+    'a gift given again since',
+    { available: money(900), onlyTip: FIRST },
+    { left: '$9.00' },
+  ],
+  [
+    'a figure the bar has and the money layer does not',
+    { available: convertedMoney(400), onlyTip: FIRST },
+    { left: '$4.00' },
+  ],
+])('%s says only what is left', (_, view, props) => {
+  balance.view = view
+  draw(props)
+  expect(facts()).toContain(`${props!.left} left. Practice money`)
+  expect(facts()).not.toContain('from Quilltip')
+})
+
+it('a tip the wallet paid names no gift, whatever the balance holds', () => {
+  balance.view = { available: money(400), onlyTip: FIRST }
+  draw({ payer: 'wallet' })
+  expect(facts()).not.toContain('left')
+  draw({ payer: 'wallet', left: '$4.00' })
+  expect(facts()).not.toContain('from Quilltip')
 })
 
 it('Share is the first action', () => {
