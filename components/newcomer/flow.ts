@@ -1937,6 +1937,11 @@ export function createFlow(deps: Deps) {
 
     /** Whether this start asks for the gift of a signed-in reader. */
     signedInStart: () => signedInStart,
+    /** Whether a signed-in start is for an account that may not have opened:
+     * the notice does not call it ready. Known before the start has run. */
+    unopened: () =>
+      (signInCredential ?? firstTipWriter.unaskedCredential?.())?.afterSaved ===
+      true,
     asksAgain,
     /** Whether "Try again" would try nothing: an expired or twice
      * unanswered registration, and no sign-in in the services. */

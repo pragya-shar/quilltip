@@ -894,6 +894,7 @@ export function FirstTip({
       // from the sheet's props before the flow's open has run.
       const asGift =
         flow.signedInStart() || (signedIn && view.name === 'preparing')
+      const opened = !flow.unopened()
       // No answer from the server (offline, a limit, or another failure):
       // the primary asks again, and sends nothing.
       const offlineFirst = flow.asksAgain()
@@ -924,7 +925,9 @@ export function FirstTip({
       // comes. They state nothing: the sentence only measures them.
       const unread =
         !offer && view.name === 'preparing'
-          ? (asGift ? words.noticeReady : words.notice)('$5', tip)
+          ? asGift
+            ? words.noticeReady('$5', tip, opened)
+            : words.notice('$5', tip)
           : null
       const notice =
         !offer || !gift
@@ -934,10 +937,16 @@ export function FirstTip({
               ? savedWords.noticeOver
               : savedWords.notice(tip, gift, offer.days ?? SAVED_TIP_DAYS)
             : over
-              ? (asGift ? words.noticeReadyOver : words.noticeOver)(gift)
+              ? asGift
+                ? words.noticeReadyOver(gift, opened)
+                : words.noticeOver(gift)
               : intent.amount.cents === offer.gift.cents
-                ? (asGift ? words.noticeReadyAll : words.noticeAll)(gift)
-                : (asGift ? words.noticeReady : words.notice)(gift, tip)
+                ? asGift
+                  ? words.noticeReadyAll(gift, opened)
+                  : words.noticeAll(gift)
+                : asGift
+                  ? words.noticeReady(gift, tip, opened)
+                  : words.notice(gift, tip)
       return (
         <div className="qt-newcomer" data-view={view.name}>
           {to}
