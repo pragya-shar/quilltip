@@ -2373,6 +2373,22 @@ describe('the send checks again, and closes the reservation when it refuses', ()
     expect(node.sent).toEqual([])
   })
 
+  it('a reader who meets an old check runs a new one, and the gift goes on', async () => {
+    const { t, as } = await setup()
+    await t.action(internal.practice.checkReadiness, {})
+    await t.run(async (ctx) => {
+      const row = await ctx.db
+        .query('signerReadiness')
+        .withIndex('by_service', (q) => q.eq('service', 'practice'))
+        .unique()
+      await ctx.db.patch(row!._id, { checkedAt: Date.now() - 16 * 60_000 })
+    })
+    const checks = () => node.simulated.filter((f) => f === 'has_role').length
+    const before = checks()
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect(checks()).toBe(before + 1)
+  })
+
   it.each([
     ['the alerts', 5, 'PRACTICE_NOT_READY', 'PRACTICE_NOT_READY'],
     ['the session', 4, 'SIGN_IN_AGAIN', 'SIGN_IN_AGAIN'],

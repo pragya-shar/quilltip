@@ -919,6 +919,15 @@ describe('the readiness gate comes before the secret and cannot be skipped', () 
       const row = await ctx.db.query('signerReadiness').first()
       await ctx.db.patch(row!._id, { checkedAt: Date.now() - 16 * 60_000 })
     })
+    // The caller that reads the old record runs the check and goes on.
+    const checks = () => node.simulated.filter((f) => f === 'config').length
+    const before = checks()
+    expect((await outcome(prepare(as))).code).toBe('ALLOWED')
+    expect(checks()).toBe(before + 1)
+    await t.run(async (ctx) => {
+      const row = await ctx.db.query('signerReadiness').first()
+      await ctx.db.patch(row!._id, { checkedAt: Date.now() - 16 * 60_000 })
+    })
     node.balance = '1'
     expect((await outcome(prepare(as))).code).toBe('SPONSOR_NOT_READY')
   })
