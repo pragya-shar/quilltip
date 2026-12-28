@@ -358,24 +358,31 @@ async function faultsNow(page: Page) {
     ...(await unreadableWords(sheet(page).locator('.qt-passkeys'))),
     ...(await pastTheEdge(page)),
   ]
-  for (const mark of await sheet(page).locator('.qt-spinner').all()) {
-    const { width, height } = await mark.evaluate((el) => {
-      // Its laid-out size: turning changes the drawn box.
-      const { offsetWidth: width, offsetHeight: height } = el as HTMLElement
-      return { width, height }
-    })
-    if (width !== height) found.push(`the busy mark: ${width} by ${height} px`)
-  }
-  const { height } = page.viewportSize()!
-  for (const b of await sheet(page).getByRole('button').all()) {
-    await b.scrollIntoViewIfNeeded()
-    const box = (await b.boundingBox())!
-    const name = (await b.textContent()) || 'Close'
-    if (box.height < 43.5) found.push(`${name}: ${box.height} px high`)
-    if (box.y < -0.5 || box.y + box.height > height + 0.5)
-      found.push(`${name}: out of reach`)
-  }
-  return found
+  // In one go: a view has up to four of these, and the walk 190 views.
+  const parts = await sheet(page).evaluate((root) => {
+    const bad: string[] = []
+    // Its laid-out size: turning changes the drawn box.
+    for (const {
+      offsetWidth,
+      offsetHeight,
+    } of root.querySelectorAll<HTMLElement>('.qt-spinner'))
+      if (offsetWidth !== offsetHeight)
+        bad.push(`the busy mark: ${offsetWidth} by ${offsetHeight} px`)
+    const buttons = [...root.querySelectorAll('button')].filter((b) =>
+      b.checkVisibility()
+    )
+    if (!buttons.length) bad.push('no button, not even Close')
+    for (const b of buttons) {
+      b.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+      const { top, bottom, height } = b.getBoundingClientRect()
+      const name = b.textContent || 'Close'
+      if (height < 43.5) bad.push(`${name}: ${height} px high`)
+      if (top < -0.5 || bottom > window.innerHeight + 0.5)
+        bad.push(`${name}: out of reach`)
+    }
+    return bad
+  })
+  return [...found, ...parts]
 }
 
 async function faultsInEveryView(page: Page, state: string) {
@@ -399,29 +406,47 @@ async function faultsInEveryView(page: Page, state: string) {
   return faults
 }
 
-for (const [font, wideFont] of FONTS)
-  test(`every state reads whole from 201 to 1440, and at 200% text, in ${font}`, async ({
-    page,
-  }, info) => {
-    test.skip(!/-768$/.test(info.project.name), 'views set here')
-    test.slow()
-    // Nothing moves, so nothing is measured on its way.
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    const faults: string[] = []
-    const check = async (state: string) =>
-      void faults.push(...(await faultsInEveryView(page, state)))
-    const start = async (state: string) => {
-      await open(page, state)
-      if (wideFont) await setInAWideFont(page)
-      await row(page).press('Enter')
-    }
-    const enter = async (name: string, then: string) => {
-      await button(page, name).press('Enter')
-      await expect(heading(page, then)).toBeVisible()
-    }
+for (const [font, wideFont] of FONTS) {
+  const walk = (
+    what: string,
+    steps: (
+      start: (state: string) => Promise<void>,
+      check: (state: string) => Promise<void>,
+      page: Page
+    ) => Promise<void>
+  ) =>
+    test(`${what} reads whole from 201 to 1440, and at 200% text, in ${font}`, async ({
+      page,
+    }, info) => {
+      test.skip(!/-768$/.test(info.project.name), 'views set here')
+      test.slow()
+      // Nothing moves, so nothing is measured on its way.
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const faults: string[] = []
+      await steps(
+        async (state) => {
+          await open(page, state)
+          if (wideFont) await setInAWideFont(page)
+          await row(page).press('Enter')
+        },
+        async (state) =>
+          void faults.push(...(await faultsInEveryView(page, state))),
+        page
+      )
+      expect(faults).toEqual([])
+    })
+
+  walk('every state', async (start, check) => {
     for (const [state] of STATES) {
       await start(state)
       await check(state)
+    }
+  })
+
+  walk('every step of a change', async (start, check, page) => {
+    const enter = async (name: string, then: string) => {
+      await button(page, name).press('Enter')
+      await expect(heading(page, then)).toBeVisible()
     }
     await start('one')
     await enter('Add a backup passkey', 'Add a backup passkey')
@@ -442,8 +467,8 @@ for (const [font, wideFont] of FONTS)
     await start('cannot')
     await enter('I lost this passkey', 'Not possible here')
     await check('cannot')
-    expect(faults).toEqual([])
   })
+}
 
 test('its words and controls have the contrast they need', async ({ page }) => {
   for (const state of ['unproven', 'waiting', 'step']) {
