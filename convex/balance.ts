@@ -21,6 +21,14 @@ import {
 } from './practiceStore'
 import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
 import {
+  countedOn,
+  cursorLedger,
+  markedLedger,
+  nearAnEnd,
+  type LedgerView,
+} from './lib/chain/ledgerMark'
+import {
+  ACCEPT_MARGIN_LEDGERS,
   listedKeys,
   maxCentsWithin,
   potsOf,
@@ -47,18 +55,9 @@ export const QUICK_TIP_MAX_CENTS = 500
 /** Accepted tips whose `requestId` the session lists, newest first. */
 export const RECENT_REQUESTS = 20
 
-async function cursorClock(
-  ctx: QueryCtx,
-  chain: { network: 'TESTNET' | 'MAINNET'; chainEpoch: string }
-): Promise<{ sequence: number; closedAt: number } | null> {
-  const cursor = await ctx.db
-    .query('chainCursor')
-    .withIndex('by_network', (q) => q.eq('network', chain.network))
-    .first()
-  if (!cursor || cursor.chainEpoch !== chain.chainEpoch) return null
-  if (cursor.latestLedger <= 0) return null
-  return { sequence: cursor.latestLedger, closedAt: cursor.updatedAt }
-}
+/** The ledger a page counts on from: one the event job read, never a guess. */
+const clockOf = (view: LedgerView | null) =>
+  view && { sequence: view.sequence, closedAt: view.closedAt }
 
 /**
  * Practice money for this reader:
@@ -95,6 +94,7 @@ async function practiceStatus(
     practiceCents: number | null
     sessionId: Id<'authSessions'> | null
     passphrase: string
+    ledger: LedgerView | null
   }
 ): Promise<
   {
@@ -128,6 +128,10 @@ async function practiceStatus(
           cfg,
           sessionId: open.sessionId,
           passphrase: open.passphrase,
+          ledger:
+            open.ledger && !open.ledger.stopped
+              ? countedOn(open.ledger, now)
+              : null,
           now,
         })
       : null
@@ -166,8 +170,10 @@ function priceForTips(
  *   indexed; true after it is spent), `grantsOn` (practice money is on) and
  *   `grantWaiting` (a daily grant would wait for the index now), as
  *   `practiceStatus` defines them.
- * - `ledger`: the indexer's latest ledger, for device-key expiry without a
- *   Stellar RPC read.
+ * - `ledger`: a ledger the event job read and when, for device-key expiry
+ *   without a Stellar RPC read. The client counts on from it. It is up to
+ *   about ten minutes old, and about one near a key's end or an unlock
+ *   (`convex/lib/chain/ledgerMark.ts`).
  * - `settlement`: whether settlement is on and how long it normally takes,
  *   and `tabReady`, `tabStateReadAt` and `tabStateMaxSilenceMs`
  *   (`tabStateClock`): tab tips, opening and top-ups are accepted only while
@@ -189,7 +195,7 @@ export const session = query({
       ...settlementExpectation(),
       ...tabStateClock(process.env, await cachedChainConfig(ctx)),
     }
-    const ledger = await cursorClock(ctx, chain)
+    const marked = await markedLedger(ctx, chain)
     const sessionId = me.sessionId
     const base = {
       userId: me.userId,
@@ -205,7 +211,7 @@ export const session = query({
       prices: price ? [{ token: 'xlm', usd: price.usd, at: price.at }] : [],
       /** Prepare refuses a price older than this (from `prices[].at`). */
       priceMaxAgeMs: TAB_PRICE_MAX_AGE_MS,
-      ledger,
+      ledger: clockOf(marked),
       settlement,
     }
     const account =
@@ -311,7 +317,7 @@ export const session = query({
       limits = null
     }
 
-    const keys = await listedKeys(ctx, account._id, ledger?.sequence ?? null)
+    const keys = await listedKeys(ctx, account._id, marked?.sequence ?? null)
     // A closing balance's unlock ledger, the value `tabs.getMyTab` gives:
     // with `ledger`, the client estimates the day it unlocks. Present only
     // while closing, so an open answer is unchanged.
@@ -319,9 +325,27 @@ export const session = query({
       account.status === 'CLOSING'
         ? { withdrawUnlockLedger: account.withdrawUnlockLedger ?? null }
         : {}
+    // Close to one of these the minute counts, so the job's own row is read:
+    // a key's last day of new tips, its end, and the unlock.
+    const ends = [
+      ...keys
+        .filter((k) => !k.revoked)
+        .flatMap((k) => [
+          k.validUntilLedger - ACCEPT_MARGIN_LEDGERS,
+          k.validUntilLedger,
+        ]),
+      ...(typeof unlock.withdrawUnlockLedger === 'number'
+        ? [unlock.withdrawUnlockLedger]
+        : []),
+    ]
+    const ledger =
+      marked && nearAnEnd(marked, ends, Date.now())
+        ? await cursorLedger(ctx, chain)
+        : marked
 
     return {
       ...base,
+      ledger: clockOf(ledger),
       ...unlock,
       status:
         account.status === 'CLOSING' ? ('closing' as const) : ('open' as const),
@@ -361,6 +385,7 @@ export const session = query({
         practiceCents,
         sessionId,
         passphrase: chain.passphrase,
+        ledger,
       }),
     }
   },

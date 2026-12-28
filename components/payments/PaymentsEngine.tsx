@@ -482,6 +482,10 @@ export function PaymentsEngine() {
   // the bar says tipping is not available now and takes no press.
   const [readAgain, setReadAgain] = useState(0)
   const readWait = useRef(READ_AGAIN_MS)
+  // Any other device is read again each minute, by this page's own clock:
+  // storage a browser refused once may answer again, and a sent key may
+  // have run out of time. No question goes to the server for it.
+  const minute = Math.floor(now / 60_000)
   useEffect(() => {
     if (!signer || !session || session.status !== 'open') return
     if (signer.scope.readerAddress !== address) return
@@ -512,13 +516,15 @@ export function PaymentsEngine() {
       alive = false
       window.clearTimeout(again)
     }
-    // Recheck when the device or indexed ledger changes, independently of price updates.
+    // Recheck when the device or the ledger changes and each minute,
+    // independently of price updates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     signer,
     devicesKey,
     session?.ledger?.sequence,
     session?.ledger?.closedAt,
+    minute,
     readAgain,
   ])
 
