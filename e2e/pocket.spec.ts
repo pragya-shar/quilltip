@@ -753,6 +753,173 @@ test.describe('every money scenario', () => {
     }
   })
 
+  // A passkey account that did not open, or never had its first gift
+  // (`BeforeMoney`): what is so, and a press only where the reader alone can
+  // ask for the account again.
+  const LATER =
+    'Adding your own money comes later. Stellar testnet. No cash value.'
+  const FIRST_TIP =
+    'You can still send your first tip. Open an article and tap a sentence. Quilltip gives you practice money for it.'
+  const ENDED_SENT =
+    'Your account did not open, so you cannot use your practice money yet.'
+  const accountPage = (query: string) =>
+    `/pocket?scenario=none&role=reader&account=${query}`
+  const toTip = (root: Locator) =>
+    root.getByRole('region', { name: 'Ready to tip' })
+  const tryAgain = (root: Locator) =>
+    toTip(root).getByRole('button', { name: /^Try(ing)? again$/ })
+  /** By the keyboard: Safari gives a pressed button no focus to pass on. */
+  const enterTryAgain = async (page: Page, root: Locator) => {
+    await tryAgain(root).focus()
+    await page.keyboard.press('Enter')
+  }
+  const accountSays = (page: Page, next: Record<string, unknown>) =>
+    page.evaluate(
+      (next) =>
+        (window as unknown as { accountSays(next: object): void }).accountSays(
+          next
+        ),
+      next
+    )
+  const openingAsks = (page: Page) =>
+    page.evaluate(() =>
+      (window as unknown as { openingAsks(): number }).openingAsks()
+    )
+
+  test('an account that did not open says what is so, and is never sent to a wallet', async ({
+    page,
+  }) => {
+    for (const [query, said, press] of [
+      ['ended&first', FIRST_TIP, false],
+      ['open&first', FIRST_TIP, false],
+      ['opening&gift-sent', 'Your practice money is on its way.', false],
+      ['soon&gift-sent', 'Your practice money is on its way.', false],
+      [
+        'soon',
+        'Your account is not open yet. Quilltip is trying again.',
+        false,
+      ],
+      [
+        'trying&gift-sent',
+        'Your practice money was sent, but your account is not open yet. Quilltip tries again about once an hour.',
+        false,
+      ],
+      ['ended&gift-sent', ENDED_SENT, true],
+      ['ended', 'Your account did not open.', true],
+    ] as const) {
+      await page.goto(accountPage(query))
+      const root = page.locator('.qt-pocket:visible')
+      await expect(toTip(root).getByRole('status'), query).toHaveText(said)
+      await expect(toTip(root), query).toContainText(LATER)
+      await expect(tryAgain(root), query).toHaveCount(press ? 1 : 0)
+      await expect(root, query).not.toContainText(/wallet|spent|quick tips/i)
+      await expect(
+        root.getByRole('link', { name: 'Add testnet money' }),
+        query
+      ).toHaveCount(0)
+    }
+    // A wallet account with no balance keeps its way to add money.
+    await page.goto('/pocket?scenario=none&role=reader')
+    const root = page.locator('.qt-pocket:visible')
+    await expect(
+      root.getByRole('link', { name: 'Add testnet money' })
+    ).toBeVisible()
+    await expect(root).not.toContainText(LATER)
+  })
+
+  test('a writer with earnings reads the same line below them', async ({
+    page,
+  }) => {
+    const writer = '/pocket?scenario=writer-zero&role=writer&account='
+    for (const [query, said, press] of [
+      ['ended&first', FIRST_TIP, false],
+      ['trying&gift-sent', /^Your practice money was sent, but/, false],
+      ['ended&gift-sent', ENDED_SENT, true],
+      ['ended', 'Your account did not open.', true],
+    ] as const) {
+      await page.goto(`${writer}${query}`)
+      const quiet = page
+        .locator('.qt-pocket:visible')
+        .getByRole('region', { name: 'Add money' })
+      await expect(quiet.getByRole('status'), query).toHaveText(said)
+      await expect(
+        quiet.getByRole('button', { name: 'Try again' }),
+        query
+      ).toHaveCount(press ? 1 : 0)
+      await expect(quiet.getByRole('link'), query).toHaveCount(0)
+    }
+  })
+
+  test('Try again asks once, keeps its focus while it asks, and leaves it on the line', async ({
+    page,
+  }) => {
+    await page.goto(accountPage('ended&gift-sent&ask-opening=slow'))
+    const root = page.locator('.qt-pocket:visible')
+    const said = toTip(root).getByRole('status')
+    await enterTryAgain(page, root)
+    const busy = toTip(root).getByRole('button', { name: 'Trying again' })
+    await expect(busy).toHaveAttribute('aria-busy', 'true')
+    await expect(busy).toBeFocused()
+    await busy.dispatchEvent('click')
+    await page.keyboard.press('Enter')
+    expect(await openingAsks(page)).toBe(1)
+    await expect(said).toHaveText(ENDED_SENT)
+    await page.evaluate(() =>
+      (window as unknown as { answerOpening(): void }).answerOpening()
+    )
+    // An attempt starts: the money is on its way again.
+    await expect(said).toHaveText('Your practice money is on its way.')
+    await expect(tryAgain(root)).toHaveCount(0)
+    await expect(said).toBeFocused()
+    // The line stays the same element, so focus stays on it as it changes.
+    await accountSays(page, { account: 'ended' })
+    await expect(said).toHaveText(ENDED_SENT)
+    await expect(said).toBeFocused()
+    await expect(tryAgain(root)).toBeVisible()
+    expect(await openingAsks(page)).toBe(1)
+  })
+
+  test('an account tried again can start the first tip once it did not open or is open', async ({
+    page,
+  }) => {
+    await page.goto(accountPage('ended'))
+    const root = page.locator('.qt-pocket:visible')
+    const said = toTip(root).getByRole('status')
+    await enterTryAgain(page, root)
+    await expect(said).toHaveText(
+      'Your account is not open yet. Quilltip is trying again.'
+    )
+    await accountSays(page, { account: 'open', first: true })
+    await expect(said).toHaveText(FIRST_TIP)
+    await expect(said).toBeFocused()
+  })
+
+  test('Try again with no attempt or no answer says so in the same line', async ({
+    page,
+  }) => {
+    for (const [query, words] of [
+      ['ended&gift-sent', ENDED_SENT],
+      ['ended', 'Your account did not open.'],
+    ] as const) {
+      await page.goto(accountPage(`${query}&ask-opening=refused`))
+      const root = page.locator('.qt-pocket:visible')
+      const said = toTip(root).getByRole('status')
+      await enterTryAgain(page, root)
+      await expect(said, query).toHaveText(`${words} Try again later.`)
+      await expect(tryAgain(root), query).toHaveCount(0)
+      await expect(said, query).toBeFocused()
+      // No answer: it may be pressed again.
+      await page.goto(accountPage(`${query}&ask-opening=none`))
+      await press(tryAgain(root))
+      await expect(said, query).toHaveText(
+        `${words} No answer came. Check your connection and try again.`
+      )
+      await expect(tryAgain(root), query).toBeEnabled()
+      await press(tryAgain(root))
+      await expect.poll(() => openingAsks(page), query).toBe(2)
+    }
+  })
+
   // Practice money again for a passkey account (`PracticeRefill`), where
   // the server offers it: one press, no approval, and one true sentence for
   // each answer.

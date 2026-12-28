@@ -5,6 +5,7 @@ import type { ThanksView } from '@/lib/payments/thanks'
 import type { AskTip } from './askTip'
 import type { ClaimServices } from './claim'
 import { liveSource } from './liveSource'
+import type { OpenAgain } from './openAgain'
 import type { RefillAsk } from './practiceRefill'
 import type { SentStart } from './sentStart'
 import type { StopKeys } from './stopOthers'
@@ -75,6 +76,10 @@ export type PocketSource = {
    * for is the balance's word (`practice.refillFor`). Null where the money
    * layer cannot ask. Absent: never offered. */
   usePracticeAsk?(): RefillAsk | null
+  /** Asks the server to open the reader's passkey account again, where it did
+   * not open (`practice.opening`, `lib/pocket/openAgain.ts`). Null where the
+   * money layer cannot ask. Absent: never offered. */
+  useAskOpening?(): OpenAgain | null
   /** Turns quick tips off for the reader's other devices
    * (`lib/pocket/stopOthers.ts`). Which keys those are is the balance's word
    * (`otherKeys`). Null where the money layer cannot ask. Absent: never
