@@ -6,11 +6,15 @@ import { Icon } from '@/system/components/Icon'
 import { TextLink } from '@/system/components/TextLink'
 import { AddIcon, WithdrawIcon } from '@/system/icons'
 import type { MoneyMove, MoneyMoves } from '@/lib/pocket/moves'
+import { paidTo } from '@/lib/pocket/paidTo'
 import { usePocketSource } from '@/lib/pocket/source'
 import { formatExactAmount } from '@/lib/tokens/exact'
 import { recordHref, whenShort } from './copy'
 
 const ID = 'pocket-activity-moves'
+
+/** A source that does not say: a wallet account. */
+const walletAccount = () => false
 
 /** What each move is called, and the way it went. */
 const KINDS = {
@@ -19,19 +23,20 @@ const KINDS = {
     name: 'Money added',
     icon: AddIcon,
     direction: 'in',
-    way: 'from your wallet',
+    way: () => 'from your wallet',
   },
+  // A person's own money, which only a wallet can add.
   withdrawn: {
     name: 'Balance withdrawn',
     icon: WithdrawIcon,
     direction: 'out',
-    way: 'to your wallet',
+    way: () => 'to your wallet',
   },
   earnings: {
     name: 'Earnings withdrawn',
     icon: WithdrawIcon,
     direction: 'out',
-    way: 'to your wallet',
+    way: paidTo,
   },
 } as const
 
@@ -59,12 +64,12 @@ function useUnlisted(moves: MoneyMoves | null | undefined): boolean {
 
 /**
  * Money that came into the balance, and what went from it and from earnings
- * to the wallet, below the tips and apart from them. Each line is one
- * transaction with its exact amount, its day and its public record, so there
- * is no second receipt to open. Dollars are stated only where the money was
- * given in dollars. Where money came into the balance that no record lists,
- * one line says so: under the rows, or alone, under no title, when there are
- * none.
+ * to the person's wallet or passkey account, below the tips and apart from
+ * them. Each line is one transaction with its exact amount, its day and its
+ * public record, so there is no second receipt to open. Dollars are stated
+ * only where the money was given in dollars. Where money came into the
+ * balance that no record lists, one line says so: under the rows, or alone,
+ * under no title, when there are none.
  */
 export function MoneyMovesList({
   moves,
@@ -76,7 +81,8 @@ export function MoneyMovesList({
   level: 3 | 4
   now: number
 }) {
-  const { format } = usePocketSource()
+  const source = usePocketSource()
+  const passkey = (source.usePasskeyAccount ?? walletAccount)()
   const someUnlisted = useUnlisted(moves)
   const rows = (moves?.newest ?? []).flatMap((move) => {
     const kind = kindOf(move)
@@ -109,12 +115,17 @@ export function MoneyMovesList({
                 amount={
                   move.cents === null
                     ? undefined
-                    : { cents: move.cents, display: format.money(move.cents) }
+                    : {
+                        cents: move.cents,
+                        display: source.format.money(move.cents),
+                      }
                 }
                 direction={kind.direction}
                 status="done"
                 detail={
-                  'way' in kind && move.token ? `${exact} ${kind.way}` : exact
+                  'way' in kind && move.token
+                    ? `${exact} ${kind.way(passkey)}`
+                    : exact
                 }
                 time={move.at === null ? undefined : whenShort(move.at, now)}
                 action={

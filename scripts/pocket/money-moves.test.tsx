@@ -53,9 +53,14 @@ afterEach(() => {
   host.remove()
 })
 /** Draws the list, or draws it again with other moves while it is open. */
-function draw(moves: MoneyMoves | null | undefined) {
+function draw(
+  moves: MoneyMoves | null | undefined,
+  /** The kind of account; absent: a source that does not say. */
+  passkey?: boolean | null
+) {
   const source = {
     ...unwiredSource,
+    ...(passkey === undefined ? {} : { usePasskeyAccount: () => passkey }),
     format: {
       money: (cents: number) => formatMoney(cents),
       token: (base: string) => formatTokenAmount(base),
@@ -94,6 +99,16 @@ describe('money in and out besides tips', () => {
     expect(host.querySelector('.qt-activity__time')).toBeNull()
     draw({ newest: [{ ...earnings, token: 'USDC' }], more: false })
     expect(host.textContent).toContain('25.2992664 USDC to your wallet')
+  })
+
+  it.each([
+    [false, 'to your wallet'],
+    [true, 'to your passkey account'],
+    // Not answered yet, or a server that does not say: no kind is named.
+    [null, 'to you'],
+  ])('says where earnings went by the kind of account: %s', (passkey, way) => {
+    const [line] = draw({ newest: [earnings], more: false }, passkey)
+    expect(line).toContain(`25.2992664 XLM ${way}Public record`)
   })
 
   it('says no amount for an asset nobody here knows', () => {
