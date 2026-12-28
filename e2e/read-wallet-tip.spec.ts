@@ -702,11 +702,14 @@ for (const { width, height, text, wide } of [
           Math.max(0, pressed.y - after.y) + 0.5
         )
       }
-      await page.screenshot({
-        path: info.outputPath(
-          `high-fee-${line ? 'line' : 'article'}-${width}-${text}${wide ? '-wide' : ''}.png`
-        ),
-      })
+      // Chromium only: WebKit on Linux puts a font that came late to use when
+      // a picture is taken, and that moves the line this case measures.
+      if (info.project.name.startsWith('chromium'))
+        await page.screenshot({
+          path: info.outputPath(
+            `high-fee-${line ? 'line' : 'article'}-${width}-${text}${wide ? '-wide' : ''}.png`
+          ),
+        })
 
       // Keep reading: the bar as before the press, nothing kept.
       await tap(page, action(page))
