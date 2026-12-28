@@ -414,6 +414,16 @@ describe('SignOutControl', () => {
       expect(told).toEqual([false, true, false, true, false, true])
     })
 
+    it('until the page turns out not to go', async () => {
+      assign.mockImplementation(() => {
+        throw new Error('refused')
+      })
+      draw()
+      await press('Sign out')
+      expect(assign).toHaveBeenCalledTimes(1)
+      expect(told).toEqual([false, true, false])
+    })
+
     it('for good once signed out, for the page goes', async () => {
       draw()
       await press('Sign out')

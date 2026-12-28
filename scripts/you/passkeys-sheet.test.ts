@@ -2041,6 +2041,36 @@ describe('what a prompt needs is refused', () => {
     }
   })
 
+  test('what ends an answer ends the word of its prompt with it', () => {
+    const told: Flow = { ...FLOW_START, said: { kind: 'busy' }, about: 'test' }
+    const made = madeOf(
+      (preparedFor({ step: 'create' }, 1) as Prepared & { step: 'create' })
+        .begun
+    )
+    for (const [flow, event] of [
+      [told, { type: 'read', passkeys: one }],
+      [told, { type: 'go', to: 'home', passkeys: one }],
+      [told, { type: 'look', at: 'added' }],
+      [
+        { ...told, busy: 'look' },
+        { type: 'looked', answer: 'none' },
+      ],
+      [
+        told,
+        {
+          type: 'ready',
+          step: 'test',
+          result: { held: preparedFor({ step: 'test' }, 1), step: step(1, 3) },
+        },
+      ],
+      [
+        { ...told, busy: 'create' },
+        { type: 'end', step: 'create', result: { end: 'next', made } },
+      ],
+    ] satisfies [Flow, FlowEvent][])
+      expect(flowNext(flow, event).about, event.type).toBeNull()
+  })
+
   test('each refusal is a screen of its own, so a press on its way to the last one is held', () => {
     const first = justAdded()
     const keys = new Set([first.screen.key])

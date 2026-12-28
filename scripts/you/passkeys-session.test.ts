@@ -7,7 +7,11 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { QueryState } from '../../lib/convex/useQueryState'
-import { watchPointer } from '../../hooks/addMoney/useSettlingPresses'
+import {
+  SETTLE_MS,
+  watchPointer,
+} from '../../hooks/addMoney/useSettlingPresses'
+import { SELF_CLOSE_HOLD_MS } from '../../system/pressGuard'
 import type { MyPasskeys } from '../../lib/passkey/backupAnswers'
 import type { PasskeysRead } from '../../components/you/passkeys/source'
 import type { SignOutOutcome } from '../../shell/signOut/session'
@@ -302,8 +306,7 @@ describe.each(Object.entries(SCREENS))('Sign out on %s', (name, at0) => {
   }
   const newerWord = () =>
     act(() => window.__passkeys.set({ now: { kind: 'waiting' } }))
-  /** A newer word with a button that asks for a passkey, and with it the
-   * press on its way to what stood there: held, and one after the hold not. */
+  /** A newer word with a button that asks for a passkey. */
   const newerButton = () =>
     act(() =>
       window.__passkeys.set({
@@ -316,18 +319,21 @@ describe.each(Object.entries(SCREENS))('Sign out on %s', (name, at0) => {
         },
       })
     )
-  const holdsAFinger = async () => {
-    const [name] = buttons()
-    expect(name).not.toBe('Sign out')
+  /** A finger on that button does nothing for so long after it came, though
+   * its prompt is ready, and then it does. */
+  const holdsAFinger = async (ms: number) => {
     const asked = window.__passkeys.asked()
-    await finger(host.querySelector('button')!)
-    await wait(300)
+    const button = host.querySelector('button')!
+    expect(button.textContent).toBe('Approve step 2 of 3')
+    await wait(ms - 50)
+    expect(button.getAttribute('aria-disabled')).toBeNull()
+    await finger(button)
+    await wait(20)
     expect(window.__passkeys.asked()).toEqual(asked)
-    expect(buttons()[0]).toBe(name)
-    await wait(900)
-    await finger(host.querySelector('button')!)
-    await wait(50)
-    expect(window.__passkeys.asked()).not.toEqual(asked)
+    await wait(1000)
+    await finger(button)
+    await wait(20)
+    expect(window.__passkeys.asked()).toEqual([...asked, 'remove'])
   }
 
   beforeEach(async () => {
@@ -408,8 +414,11 @@ describe.each(Object.entries(SCREENS))('Sign out on %s', (name, at0) => {
     expect(buttons()).toEqual(['Sign out', 'Stay'])
     await press('Stay')
     expect(at.signOut).not.toHaveBeenCalled()
-    if (withPassword) expect(buttons()).toEqual(['Sign out'])
-    else expect(host.textContent).toContain('Waiting for Stellar testnet')
+    if (withPassword) return expect(buttons()).toEqual(['Sign out'])
+    expect(host.textContent).toContain('Waiting for Stellar testnet')
+    // With the control gone, nothing of it is kept.
+    answer({ status: 'unread' })
+    expect(host.textContent).toBe(UNREAD)
   })
 
   test('one that did not go through, with the session still here, is read again', async () => {
@@ -433,13 +442,17 @@ describe.each(Object.entries(SCREENS))('Sign out on %s', (name, at0) => {
       expect(buttons()).toEqual(['Sign out', 'Stay'])
       await wait(1000) // the hold of the screen itself is over
       await finger(host.querySelectorAll('button')[1]!)
-      await holdsAFinger()
+      await holdsAFinger(SETTLE_MS)
     }
   )
 
-  test.skipIf(withPassword).each([200, 1300])(
-    'nor does what comes %i ms after the press, as the sign-out fails',
-    async (ms) => {
+  test.skipIf(withPassword).each([
+    { ms: 200, held: SETTLE_MS },
+    // Nobody pressed just before, so nobody expects it.
+    { ms: 1300, held: SELF_CLOSE_HOLD_MS },
+  ])(
+    'nor does what comes $ms ms after the press, as the sign-out fails',
+    async ({ ms, held }) => {
       outcome = 'unverified'
       check.go()
       let fails = () => {}
@@ -452,7 +465,7 @@ describe.each(Object.entries(SCREENS))('Sign out on %s', (name, at0) => {
       await wait(ms)
       expect(buttons()).toEqual(['Sign out'])
       await act(async () => fails())
-      await holdsAFinger()
+      await holdsAFinger(held)
     }
   )
 
