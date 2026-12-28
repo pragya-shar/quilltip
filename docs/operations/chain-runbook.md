@@ -124,10 +124,11 @@ bun run contracts:extend-v2 --set v3 --keys-dir <dir> --max-xlm <n> --submit
 - **Passkey accounts need code of their own.** All of them run the same account
   code and name the same verifier contract. When one of the three entries is
   archived, the next approval of any passkey account has to pay for restoring
-  it, and that can be over every fee limit of the app. No deployment record of
-  a set names them, so the report lists them only after a run with
-  `--account-wasm` (the live backend's `SPONSOR_ACCOUNT_WASM_HASH`) and
-  `--verifier` (its `SPONSOR_ACCOUNT_VERIFIER`). The entries file keeps the
+  it, and that can be over every fee limit of the app. They belong to no
+  contract set, so the report lists them only after a run with `--account-wasm`
+  and `--verifier`. Both values are in the
+  [deployment record](../contracts/v3-testnet-deployment.md#passkey-accounts),
+  with the way to check them on the ledger. The entries file keeps the
   pair for later runs and for the restore tool. A new pair replaces the old
   one, and the report has a note that says what it dropped: accounts made
   before the change still need the old code. After a testnet reset, give the

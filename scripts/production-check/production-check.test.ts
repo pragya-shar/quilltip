@@ -1,9 +1,13 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { LEDGERS_PER_DAY } from '../contracts/ops-v2/common'
-import { instanceWasmHash } from '../contracts/ops-v2/ledger'
+import {
+  codeEntry,
+  instanceEntry,
+  instanceWasmHash,
+} from '../contracts/ops-v2/ledger'
 import { codeEntryXdr, instanceEntryXdr } from '../contracts/token-tab/fixtures'
 import {
   DEPLOY_GRACE_MS,
@@ -13,6 +17,7 @@ import {
   readHealth,
 } from './health'
 import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
+import { parsePasskeyRecord, passkeyTtls } from './passkey'
 import {
   CONTRACT_RECORD,
   MIN_TTL_DAYS,
@@ -162,12 +167,12 @@ describe('parseMainHead', () => {
   )
 })
 
-describe('parseContractIds', () => {
-  const record = readFileSync(
-    path.resolve(import.meta.dirname, '../..', CONTRACT_RECORD),
-    'utf8'
-  )
+const record = readFileSync(
+  path.resolve(import.meta.dirname, '../..', CONTRACT_RECORD),
+  'utf8'
+)
 
+describe('parseContractIds', () => {
   it('reads three different ids from the public record', () => {
     const ids = parseContractIds(record)
     expect(Object.keys(ids)).toEqual(['core', 'tab', 'nft'])
@@ -218,6 +223,92 @@ describe('ttlProblem', () => {
     expect(ttlProblem(entry(-1))).toContain('expired at ledger 999999')
     expect(ttlProblem(entry(undefined))).toContain('no live entry')
     expect(ttlProblem(entry(Number.NaN))).not.toBeNull()
+  })
+})
+
+describe('the code that passkey accounts need', () => {
+  const passkey = parsePasskeyRecord(record)
+  const latestLedger = 1_000_000
+  const limit = MIN_TTL_DAYS * LEDGERS_PER_DAY
+  const account = codeEntry('account', passkey.accountWasm).ledgerKey
+  const instance = instanceEntry('verifier', passkey.verifier).ledgerKey
+  const code = codeEntry('verifier', passkey.verifierWasm).ledgerKey
+  /** What the network answers, in its own order. */
+  const answer = (
+    left: Record<string, number> = {},
+    runs = passkey.verifierWasm
+  ) => ({
+    latestLedger,
+    entries: [code, instance, account].map((key) => ({
+      key,
+      xdr: key === instance ? instanceEntryXdr(runs, passkey.verifier) : '',
+      liveUntilLedger: latestLedger + (left[key] ?? limit + 1),
+    })),
+  })
+  const problems = async (from: ReturnType<typeof answer>) =>
+    (await passkeyTtls(passkey, async () => from)).map(ttlProblem)
+
+  it('is in the public record, one row for each value', () => {
+    expect(passkey.accountWasm).toMatch(/^[0-9a-f]{64}$/)
+    expect(passkey.verifierWasm).toMatch(/^[0-9a-f]{64}$/)
+    expect(passkey.accountWasm).not.toBe(passkey.verifierWasm)
+    expect(passkey.verifier).toMatch(/^C[A-Z2-7]{55}$/)
+    for (const name of [
+      'passkey account code',
+      'passkey verifier',
+      'passkey verifier code',
+    ]) {
+      const row = record.match(new RegExp(`^\\| ${name} +\\|.*$`, 'm'))![0]
+      expect(() => parsePasskeyRecord(record.replace(row, ''))).toThrow(
+        /0 rows for .* is not known/
+      )
+      expect(() =>
+        parsePasskeyRecord(record.replace(row, `${row}\n${row}`))
+      ).toThrow(`2 rows for ${name},`)
+    }
+  })
+
+  it('is asked for in one request and named as the renewal tool names it', async () => {
+    const ask = vi.fn(async () => answer())
+    const ttls = await passkeyTtls(passkey, ask)
+    expect(ask.mock.calls).toEqual([[[account, instance, code]]])
+    expect(ttls.map((t) => t.label)).toEqual([
+      `account code ${passkey.accountWasm}`,
+      `verifier instance ${passkey.verifier}`,
+      `verifier code ${passkey.verifierWasm}`,
+    ])
+    expect(ttls.map(ttlProblem)).toEqual([null, null, null])
+  })
+
+  it('has the same limit as the contracts, each entry on its own', async () => {
+    for (const [i, key] of [account, instance, code].entries()) {
+      const late = await problems(answer({ [key]: limit }))
+      expect(late[i]).toContain('expires in 21.0 days')
+      expect(late.filter((p) => p === null)).toHaveLength(2)
+
+      const from = answer()
+      from.entries = from.entries.filter((e) => e.key !== key)
+      const gone = await problems(from)
+      expect(gone[i]).toContain('no live entry on the network')
+      expect(gone.filter((p) => p === null)).toHaveLength(2)
+    }
+  })
+
+  it('is not known when the verifier runs other code than the record names', async () => {
+    await expect(problems(answer({}, 'ab'.repeat(32)))).rejects.toThrow(
+      /runs code abab.* is not known/
+    )
+  })
+
+  it('is not known when the network does not answer, and says why', async () => {
+    // The SDK throws the first as it is, not as an Error.
+    for (const error of [
+      { code: -32603, message: 'internal error' },
+      new Error('internal error'),
+    ])
+      await expect(
+        passkeyTtls(passkey, () => Promise.reject(error))
+      ).rejects.toThrow(/did not answer \(internal error\)\. .* is not known/)
   })
 })
 

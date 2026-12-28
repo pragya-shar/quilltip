@@ -20,6 +20,7 @@ import {
 } from '../contracts/ops-v2/ledger'
 import { gateAgrees, healthProblems, parseMainHead, readHealth } from './health'
 import { OFFER_QUERY_URL, OFFER_REQUEST, offerResult } from './offer'
+import { parsePasskeyRecord, passkeyTtls } from './passkey'
 import {
   CONTRACT_NAMES,
   CONTRACT_RECORD,
@@ -110,11 +111,21 @@ async function checkOffer(): Promise<string[]> {
   return [result.problem]
 }
 
-async function checkTtls(): Promise<string[]> {
-  const ids = parseContractIds(
-    readFileSync(path.join(ROOT, CONTRACT_RECORD), 'utf8')
+const server = new rpc.Server(RPC_URL, { timeout: TIMEOUT_MS })
+const readRecord = () => readFileSync(path.join(ROOT, CONTRACT_RECORD), 'utf8')
+
+/** The problem with an entry, or none and a line in the log. */
+function report(ttl: EntryTtl): string[] {
+  const problem = ttlProblem(ttl)
+  if (problem) return [problem]
+  console.log(
+    `ok   ${ttl.label}: ${daysLeft(ttl.liveUntilLedger!, ttl.latestLedger).toFixed(1)} days left`
   )
-  const server = new rpc.Server(RPC_URL, { timeout: TIMEOUT_MS })
+  return []
+}
+
+async function checkTtls(): Promise<string[]> {
+  const ids = parseContractIds(readRecord())
   const problems: string[] = []
 
   const read = async (label: string, ledgerKey: string) => {
@@ -122,17 +133,13 @@ async function checkTtls(): Promise<string[]> {
       server.getLedgerEntries(xdr.LedgerKey.fromXDR(ledgerKey, 'base64'))
     )
     const found = answer.entries[0]
-    const ttl: EntryTtl = {
-      label,
-      liveUntilLedger: found?.liveUntilLedgerSeq,
-      latestLedger: answer.latestLedger,
-    }
-    const problem = ttlProblem(ttl)
-    if (problem) problems.push(problem)
-    else
-      console.log(
-        `ok   ${label}: ${daysLeft(ttl.liveUntilLedger!, ttl.latestLedger).toFixed(1)} days left`
-      )
+    problems.push(
+      ...report({
+        label,
+        liveUntilLedger: found?.liveUntilLedgerSeq,
+        latestLedger: answer.latestLedger,
+      })
+    )
     return found
   }
 
@@ -147,6 +154,24 @@ async function checkTtls(): Promise<string[]> {
     await read(`${name} code ${hash}`, codeEntry(name, hash).ledgerKey)
   }
   return problems
+}
+
+/** The code that every passkey account needs: one request. */
+async function checkPasskeyTtls(): Promise<string[]> {
+  const record = parsePasskeyRecord(readRecord())
+  const ttls = await passkeyTtls(record, async (ledgerKeys) => {
+    const keys = ledgerKeys.map((k) => xdr.LedgerKey.fromXDR(k, 'base64'))
+    const answer = await retry(() => server.getLedgerEntries(...keys))
+    return {
+      latestLedger: answer.latestLedger,
+      entries: answer.entries.map((e) => ({
+        key: e.key.toXDR('base64'),
+        xdr: e.val.toXDR('base64'),
+        liveUntilLedger: e.liveUntilLedgerSeq,
+      })),
+    }
+  })
+  return ttls.flatMap(report)
 }
 
 /** A check that cannot finish is a problem, and must not hide the other. */
@@ -164,6 +189,7 @@ const problems = [
   ...(await settle('health', checkHealth)),
   ...(await settle('practice offer', checkOffer)),
   ...(await settle('contract', checkTtls)),
+  ...(await settle('passkey code', checkPasskeyTtls)),
 ]
 for (const problem of problems) console.error(`FAIL ${problem}`)
 if (problems.length > 0) process.exitCode = 1
