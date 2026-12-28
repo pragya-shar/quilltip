@@ -1841,7 +1841,12 @@ test.describe('blocked or full browser storage at the first-tip press', () => {
       await authenticator(page, context, browserName)
       await installToggleableStorage(page, mode)
       const requests: string[] = []
-      page.on('request', (req) => requests.push(req.url()))
+      page.on('request', (req) => {
+        // The icon file is part of the page: a browser may read it again when
+        // the sheet draws its next icon.
+        if (new URL(req.url()).pathname !== '/icons.svg')
+          requests.push(req.url())
+      })
       await open(page)
       await pressTip(page)
       await expect(
@@ -1873,6 +1878,8 @@ test.describe('blocked or full browser storage at the first-tip press', () => {
   }) => {
     const tab1 = await context.newPage()
     const tab2 = await context.newPage()
+    // Both tabs of this case are its own, so each gets what `page` gets.
+    for (const tab of [tab1, tab2]) await tab.addInitScript(webAuthnAsFunction)
     await authenticator(tab1, context, browserName)
     await authenticator(tab2, context, browserName)
     await open(tab1)
