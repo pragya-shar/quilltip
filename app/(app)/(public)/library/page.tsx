@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation'
 import { LibraryTexts } from '@/components/texts/LibraryTexts'
 import { LIBRARY_NAME, LIBRARY_PATH } from '@/lib/library/credit'
 import { PAGE_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
-import { getLibraryOpen } from '@/lib/seo/publicContent'
+import { getLibraryTexts } from '@/lib/seo/publicContent'
 import { SITE_NAME } from '@/lib/seo/siteMetadata'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
@@ -27,11 +27,11 @@ const OPEN: Metadata = {
 }
 
 export async function generateMetadata(): Promise<Metadata> {
-  const open = await getLibraryOpen()
-  if (open) return OPEN
+  const texts = await getLibraryTexts()
+  if (texts) return OPEN
   return {
     title:
-      open === undefined
+      texts === undefined
         ? 'Page unavailable'
         : { absolute: PAGE_NOT_FOUND_TITLE },
     robots: { index: false },
@@ -45,9 +45,9 @@ export async function generateMetadata(): Promise<Metadata> {
  * promises nothing about a tip.
  */
 export default async function LibraryPage() {
-  const open = await getLibraryOpen()
-  if (open) return <LibraryTexts />
-  if (open === false) notFound()
+  const texts = await getLibraryTexts()
+  if (texts) return <LibraryTexts texts={texts} />
+  if (texts === null) notFound()
   return (
     <PushedScreen>
       <div className="qt-page" data-width="read">

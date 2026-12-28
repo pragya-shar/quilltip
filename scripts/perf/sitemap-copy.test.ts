@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { LIBRARY_TEXTS, pathOf } from '../../lib/library/texts'
 
 /**
  * How often the sitemap asks the backend for its articles. The real route runs
@@ -34,7 +35,8 @@ const backend = {
 }
 
 const answerTo = (path: string, args: unknown) => {
-  if (path === 'articleCredits:libraryOpen') return backend.libraryOpen
+  if (path === 'articleCredits:libraryTexts')
+    return backend.libraryOpen ? LIBRARY_TEXTS.map(pathOf) : null
   if (path !== 'articles:listSitemapEntries')
     throw new Error(`No stand-in for ${path}`)
   const { numItems, cursor } = (

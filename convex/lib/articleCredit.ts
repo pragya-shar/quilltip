@@ -1,8 +1,10 @@
 import type { Infer } from 'convex/values'
 import { creditBy } from '../../lib/library/credit'
+import type { LibraryText } from '../../lib/library/texts'
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import type { libraryCredit, sampleCredit } from '../schema/articleCredits'
+import { articleIndexRow } from './readingRoomIndex'
 
 export type ArticleCredit =
   | Infer<typeof libraryCredit>
@@ -46,6 +48,37 @@ export async function libraryIsOpen(
   ctx: Pick<QueryCtx, 'db'>
 ): Promise<boolean> {
   return (await ctx.db.query('articleCredits').first()) !== null
+}
+
+type Named = Pick<LibraryText, 'author' | 'work'>
+const nameOf = ({ author, work }: Named) => JSON.stringify([author, work])
+
+/**
+ * Those of these Library texts that can be opened now, in the same order. A
+ * text that was taken down keeps its credit, because the receipts of its tips
+ * still name its author, so no list may name a text by its credit alone. One
+ * with no credit is left out too.
+ *
+ * Reads the credits and one small row for each text; the article itself only
+ * for a text without that row.
+ */
+export async function textsToOpen<Text extends Named>(
+  ctx: Pick<QueryCtx, 'db'>,
+  texts: readonly Text[]
+): Promise<Text[]> {
+  if (texts.length === 0) return []
+  const credited = new Map<string, Id<'articles'>>()
+  for (const row of await ctx.db.query('articleCredits').collect())
+    if (row.kind === 'library') credited.set(nameOf(row), row.articleId)
+  const open = await Promise.all(
+    texts.map(async (text) => {
+      const articleId = credited.get(nameOf(text))
+      if (!articleId) return false
+      if (await articleIndexRow(ctx, articleId)) return true
+      return (await ctx.db.get(articleId))?.published === true
+    })
+  )
+  return texts.filter((_, at) => open[at])
 }
 
 /**

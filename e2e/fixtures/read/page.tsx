@@ -13,6 +13,7 @@ import type { WriterArticle } from '../../../components/writer/writerModel'
 import type { SharedLanding } from '../../../lib/share/landing'
 import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
+import { nextLibraryText } from '../../../lib/library/nextText'
 import { LIBRARY_TEXTS, sourceNameOf } from '../../../lib/library/texts'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
@@ -280,6 +281,9 @@ const articleView = (
     }}
     bodyHtml={marked ?? window.__READ_BODY__}
     readNext={readNext}
+    libraryNext={
+      text ? nextLibraryText(text.handle, text.slug, LIBRARY_TEXTS) : null
+    }
     tipTerms={tipTerms}
     shared={shared}
     placeShared={marked ? {} : undefined}
