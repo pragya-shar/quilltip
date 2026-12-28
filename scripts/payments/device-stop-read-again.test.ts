@@ -4,7 +4,7 @@
  * the signer stops because this device's key cannot sign (a `device`
  * stop) makes the engine read the device again, so the control offers
  * set-up instead of a retry. No other stop reads it again. Without a stop
- * it is read each minute, by the page's own clock.
+ * it is read each minute while the page is seen.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -272,5 +272,30 @@ describe('the device while nothing changes', () => {
     const before = fake.readings
     for (let i = 0; i < 6; i++) await tick(30_000)
     expect(fake.readings - before).toBe(3)
+  }, 60000)
+
+  it('is not read while the page is hidden, and once when it is seen again', async () => {
+    start()
+    paymentsActions.register('control', { target: LINE, meta })
+    await mountEngine()
+    await vi.waitFor(() => expect(control()?.ready).toBe(true), {
+      timeout: 3000,
+    })
+    const seen = vi.spyOn(document, 'visibilityState', 'get')
+    const turn = (to: DocumentVisibilityState) =>
+      act(async () => {
+        seen.mockReturnValue(to)
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+    await turn('hidden')
+    const before = fake.readings
+    for (let i = 0; i < 6; i++) await tick(30_000)
+    expect(fake.readings - before).toBe(0)
+    await turn('visible')
+    await tick(1_000)
+    expect(fake.readings - before).toBe(1)
+    await tick(60_000)
+    expect(fake.readings - before).toBe(2)
+    seen.mockRestore()
   }, 60000)
 })

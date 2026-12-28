@@ -33,6 +33,7 @@ import { api } from '@/convex/_generated/api'
 import { stopClassOf } from '@/system/money/tipOutcome'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
+import { useSeenMinute } from '@/lib/scheduling/useSeenMinute'
 import { centsToBaseUnits } from '@/lib/payments/money'
 import {
   NO_ANSWER_MS,
@@ -482,10 +483,11 @@ export function PaymentsEngine() {
   // the bar says tipping is not available now and takes no press.
   const [readAgain, setReadAgain] = useState(0)
   const readWait = useRef(READ_AGAIN_MS)
-  // Any other device is read again each minute, by this page's own clock:
-  // storage a browser refused once may answer again, and a sent key may
-  // have run out of time. No question goes to the server for it.
-  const minute = Math.floor(now / 60_000)
+  // Any other device is read again each minute while the page is seen, and
+  // once when it is seen again: storage a browser refused once may answer
+  // again, and a sent key may have run out of time. Nothing goes to the
+  // server for it, but for a stop of an older key that is still due.
+  const minute = useSeenMinute()
   useEffect(() => {
     if (!signer || !session || session.status !== 'open') return
     if (signer.scope.readerAddress !== address) return
