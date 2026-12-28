@@ -33,6 +33,8 @@ vi.mock('@/system/toast', () => ({
 const DAY = 24 * 3600_000
 /** How often a page looks whether another tab let go (shell/firstTip.ts). */
 const ELSEWHERE_LOOK_MS = 2_000
+/** When a page that asks for a saved tip says that it still waits. */
+const SAVED_ASK_SLOW_MS = 10_000
 const NOW = Date.UTC(2027, 0, 11, 12)
 
 type Tip = Exclude<NonNullable<SavedTipAnswer>, { state: 'again' }>
@@ -692,6 +694,164 @@ describe(
           offered: false,
           end: false,
         })
+        expect(record()).toBeNull()
+      })
+    })
+
+    describe('the page reloaded while its tip was being saved', () => {
+      const end = () =>
+        document.documentElement.hasAttribute('data-first-tip-end')
+      const saving = async (then: SavedTipAnswer[] = []) => {
+        const before = await page(null)
+        before.writer.set(opening())
+        writeToken('reader-1|s1')
+        before.writer.accountOpened('press-2', 'reader-1', 'pass-2', true)
+        before.writer.saveAsked('press-2')
+        // Safari fails the open request as the reload begins, and this page
+        // still runs.
+        before.writer.set({
+          phase: 'refused',
+          id: 'press-2',
+          articleId: 'a1',
+          unanswered: true,
+        })
+        const after = await page()
+        for (const word of then) after.hearSavedTip(word)
+        return after
+      }
+      const asks = {
+        phase: 'opening',
+        id: 'press-2',
+        words: 'Checking',
+        detail: 'Your first tip',
+        amount: { cents: 100 },
+      }
+      const notSent = {
+        phase: 'refused',
+        id: 'press-2',
+        notSent: true,
+        unconfirmed: true,
+      }
+      const marks = () => ({
+        marked: marked(),
+        offered: offered(),
+        end: end(),
+      })
+      const nothing = { marked: false, offered: false, end: false }
+
+      it('asks first: it says nothing of the tip and offers no other before the server’s word', async () => {
+        const after = await saving()
+        expect(after.store.get()).toMatchObject(asks)
+        expect(marks()).toEqual(nothing)
+        // The word that this reader may start is no word of this tip.
+        after.writer.startAgain(
+          { user: 'reader-1', credentialId: 'pass-2' },
+          'gift'
+        )
+        expect(marks()).toEqual(nothing)
+        expect(after.store.get()).toMatchObject(asks)
+      })
+
+      it.each<[string, SavedTipAnswer]>([
+        ['none', null],
+        [
+          'none, and that a first tip may start',
+          { state: 'again', reader: 'reader-1', credentialId: 'pass-2' },
+        ],
+      ])(
+        'the server has %s: it was not sent, and one press starts it signed in',
+        async (_name, word) => {
+          const after = await saving([word])
+          expect(after.store.get()).toMatchObject(notSent)
+          expect(marks()).toEqual({ marked: false, offered: true, end: true })
+          expect(after.writer.unaskedCredential()).toEqual({
+            credentialId: 'pass-2',
+            user: 'reader-1',
+            afterSaved: true,
+          })
+          // Its words are not said again later.
+          await vi.advanceTimersByTimeAsync(60_000)
+          expect(after.store.get()).toMatchObject(notSent)
+        }
+      )
+
+      it('the server saved it: the page shows the one saved tip, and offers no other', async () => {
+        const after = await saving([answer({ requestId: 'request-9' })])
+        const saved = { phase: 'saved', id: 'request-9', reader: 'reader-1' }
+        expect(after.store.get()).toMatchObject(saved)
+        expect(marks()).toEqual({ marked: true, offered: false, end: false })
+        await vi.advanceTimersByTimeAsync(11 * 60_000)
+        expect(after.store.get()).toMatchObject(saved)
+        expect(record()).toMatchObject({ id: 'request-9', user: 'reader-1' })
+        expect(toasts).toEqual([])
+      })
+
+      it('it lands after the page was told of none: the saved tip takes the offer’s place', async () => {
+        const after = await saving([null])
+        expect(offered()).toBe(true)
+        after.hearSavedTip(answer({ requestId: 'request-9' }))
+        expect(after.store.get()).toMatchObject({
+          phase: 'saved',
+          id: 'request-9',
+        })
+        expect(marks()).toEqual({ marked: true, offered: false, end: false })
+      })
+
+      it('it was sent already: said once, with no offer', async () => {
+        const after = await saving([
+          answer({ requestId: 'request-9', state: 'sent', sentAt: NOW }),
+        ])
+        expect(after.store.get()).toEqual({ phase: 'idle' })
+        expect(marks()).toEqual(nothing)
+        expect(toasts).toHaveLength(1)
+        expect(record()).toBeNull()
+      })
+
+      it('the word comes before the page has read its note', async () => {
+        const read = vi.fn(async () => {
+          await new Promise((r) => setTimeout(r, 50))
+          return { held: [] }
+        })
+        vi.stubGlobal('navigator', { locks: { query: read } })
+        try {
+          const after = await saving([null])
+          expect(after.store.get().phase).toBe('idle')
+          await vi.advanceTimersByTimeAsync(60)
+          expect(read).toHaveBeenCalled()
+          expect(after.store.get()).toMatchObject(notSent)
+          expect(offered()).toBe(true)
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      })
+
+      it('no word for long: it says that it still waits, and ends with nothing said', async () => {
+        const after = await saving()
+        await vi.advanceTimersByTimeAsync(SAVED_ASK_SLOW_MS - 1)
+        expect(after.store.get()).toMatchObject(asks)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(after.store.get()).toMatchObject({
+          ...asks,
+          detail: 'Still waiting for confirmation. No need to send again.',
+        })
+        await vi.advanceTimersByTimeAsync(10 * 60_000)
+        expect(after.store.get()).toEqual({ phase: 'idle' })
+        expect(marks()).toEqual(nothing)
+        expect(record()).toBeNull()
+        // The word that comes at last speaks of no press.
+        after.hearSavedTip(null)
+        expect(after.store.get()).toEqual({ phase: 'idle' })
+      })
+
+      it('is asked for its own reader only', async () => {
+        const after = await saving()
+        expect(after.store.get()).toMatchObject(asks)
+        writeToken('reader-2|s2')
+        const { paymentsStore } = await import('@/lib/payments/store')
+        paymentsStore.readSession()
+        after.hearSavedTip(null)
+        expect(after.store.get()).toEqual({ phase: 'idle' })
+        expect(marks()).toEqual(nothing)
         expect(record()).toBeNull()
       })
     })

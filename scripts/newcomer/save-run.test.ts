@@ -268,7 +268,9 @@ describe('a press while a first gift costs too much', () => {
       unopened: true,
       amount: { cents: 100 },
     })
-    // Nothing was asked for that may still land.
+    // From the ask on, the server says whether it is saved.
+    expect(record()).toMatchObject({ saving: true })
+    // No gift was asked for that may still land.
     expect(record()).not.toHaveProperty('askedAt')
     expect(record()).not.toHaveProperty('saved')
     answer({ ok: true, endsAt: ENDS })
@@ -369,6 +371,35 @@ describe('an answer to the ask to save', () => {
       phase: 'saved',
       id: s.asks[0]!.tip.requestId,
     })
+  })
+
+  const record = () =>
+    JSON.parse(localStorage.getItem('qt:first-tip:started') ?? 'null')
+
+  it.each<[string, SaveResult | Error]>([
+    ['none', { ok: 'unknown' }],
+    ['a failure on the way', new Error('chunk')],
+  ])(
+    '%s: the page’s note stays, so a reload asks the server',
+    async (_name, answer) => {
+      await saving(answer)
+      expect(record()).toMatchObject({
+        user: 'reader-1',
+        credentialId: 'cred-1',
+        unopened: true,
+        saving: true,
+      })
+      expect(firstTip.get()).toMatchObject({
+        phase: 'refused',
+        unanswered: true,
+      })
+    }
+  )
+
+  it('a refusal: the note goes, there is nothing to ask', async () => {
+    await saving({ ok: false, reason: 'save-limit' })
+    expect(firstTip.get()).not.toHaveProperty('unanswered')
+    expect(record()).toBeNull()
   })
 
   it('a failure on the way counts as none', async () => {

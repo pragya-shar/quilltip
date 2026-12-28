@@ -200,6 +200,8 @@ export function hearSavedTip(answer: SavedTipAnswer) {
   const tip = answer?.state === 'again' ? null : answer
   latest = null
   if (tip) take(tip)
+  const user = reader()
+  if (user) firstTipWriter.savedWord(user, !!tip)
   // The browser's note for a sign-out goes with its tip. None at all is also
   // what the server says of nobody: then the notes stay for the sign-out.
   if (tip && tip.state !== 'saved') forgetSavedTip(tip.requestId)
