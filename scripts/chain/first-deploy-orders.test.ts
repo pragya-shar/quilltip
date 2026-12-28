@@ -658,6 +658,10 @@ afterEach(() => {
 vi.spyOn(console, 'warn').mockImplementation(() => {})
 vi.spyOn(console, 'error').mockImplementation(() => {})
 
+/** How the node answered the sends, each answer once. */
+const answersOf = (sends: { answer: string }[]) => [
+  ...new Set(sends.map((s) => s.answer)),
+]
 /** Seconds after `t0` at which each deploy attempt started. */
 const startsSince = (t0: number) =>
   net.stages
@@ -2852,9 +2856,7 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
   /** Which ledger each account opened in, in the order the readers came. */
   const openedIn = (readers: Reader[]) =>
     readers.map((r) => net.contracts.get(r.contractId) ?? null)
-  const answers = (sends: { answer: string }[]) => [
-    ...new Set(sends.map((s) => s.answer)),
-  ]
+  const answers = answersOf
   /** Nobody has two accounts or two gifts, and everybody has one. */
   const oneEach = async (w: Awaited<ReturnType<typeof crowd>>) => {
     expect(w.pages.map((p) => p.end)).toEqual(w.readers.map(() => null))
@@ -3264,6 +3266,310 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
     await booked(w, [])
   })
 })
+
+describe(
+  'an account that failed with its gift already sent',
+  { timeout: 300_000 },
+  () => {
+    type World = Awaited<ReturnType<typeof world>>
+    const HOUR = 60 * 60_000
+    const sweep = (w: World) =>
+      w.t.mutation(internal.passkeyAccountStore.sweepStuckDeploys, {})
+    /** The world with nobody in it. */
+    const empty = async () => {
+      const w = await world()
+      await w.t.run((ctx) => ctx.db.delete(w.rowId))
+      return w
+    }
+    /** The clock goes on with nothing under way. */
+    const pass = (ms: number) => {
+      vi.setSystemTime(Date.now() + ms)
+      T0 += ms
+    }
+    const accountOf = (w: World, r: { rowId: Reader['rowId'] }) =>
+      w.t.run(async (ctx) => (await ctx.db.get(r.rowId))!.account!)
+    /** A reader as the last attempt left them, `ago` ms ago. */
+    const failed = async (
+      w: World,
+      n: number,
+      opts: {
+        ago?: number
+        attempts?: number
+        error?: string
+        gift?: 'sent' | 'pending' | 'failed' | 'elsewhere' | null
+      } = {}
+    ) => {
+      const { ago = HOUR + 1_000, attempts = 5, gift = 'sent' } = opts
+      const r = await reader(w, n)
+      await w.t.run(async (ctx) => {
+        const row = (await ctx.db.get(r.rowId))!
+        const at = Date.now() - ago
+        await ctx.db.patch(r.rowId, {
+          account: {
+            ...row.account!,
+            stage: 'failed',
+            attempts,
+            error: opts.error ?? 'DEPLOY_FAILED',
+            retrying: false,
+            updatedAt: at,
+          },
+        })
+        if (gift)
+          await ctx.db.insert('practiceGrants', {
+            userId: r.userId,
+            reader: gift === 'elsewhere' ? c(99) : r.contractId,
+            kind: 'session',
+            amount: '50000000',
+            day: '2026-12-28',
+            status: gift === 'elsewhere' ? 'sent' : gift,
+            createdAt: at,
+            updatedAt: at,
+          } as never)
+      })
+      return r
+    }
+
+    it('its five attempts end FAILED beside the gift that landed: an hour after the last one the account opens, with its one gift', async () => {
+      const w = await world()
+      net.deployFails = true
+      w.scheduled()
+      void w.ask()
+      await run(16 * 60_000, 1_000)
+      expect(net.grants.size).toBe(1)
+      const left = await w.account()
+      expect(left).toMatchObject({
+        stage: 'failed',
+        attempts: 5,
+        retrying: false,
+      })
+      net.deployFails = false
+      // Every run of the sweep before the hour leaves it alone.
+      for (let i = 0; i < 4; i++) {
+        await run(10 * 60_000, 5_000)
+        expect(await sweep(w)).toBe(0)
+      }
+      expect(await w.account()).toEqual(left)
+      await run(20 * 60_000, 5_000)
+      expect(await sweep(w)).toBe(1)
+      await run(15_000)
+      expect(await w.account()).toMatchObject({
+        stage: 'deployed',
+        attempts: 6,
+      })
+      expect(net.contracts.size).toBe(1)
+      expect(net.grants.size).toBe(1)
+      expect((await w.grants()).map((g) => g.status)).toEqual(['sent'])
+      // Open: nothing more is done for it.
+      pass(2 * HOUR)
+      expect(await sweep(w)).toBe(0)
+    })
+
+    it('failed longer than a day ago: never touched, however often the run comes', async () => {
+      const w = await empty()
+      const old = [
+        await failed(w, 1, { ago: 24 * HOUR + 1_000 }),
+        await failed(w, 2, { ago: 90 * 24 * HOUR }),
+      ]
+      const before = await Promise.all(old.map((r) => accountOf(w, r)))
+      const calls = net.calls.length
+      for (let i = 0; i < 12; i++) {
+        expect(await sweep(w)).toBe(0)
+        pass(HOUR)
+      }
+      await run(5_000)
+      expect(await Promise.all(old.map((r) => accountOf(w, r)))).toEqual(before)
+      expect(net.calls.length).toBe(calls)
+    })
+
+    it.each([
+      ['no gift', { gift: null }],
+      ['a gift not sent yet', { gift: 'pending' }],
+      ['a gift that failed', { gift: 'failed' }],
+      ['a gift to an address it had before', { gift: 'elsewhere' }],
+      ['less than an hour since its last attempt', { ago: HOUR - 1_000 }],
+      ['twenty-four tries used', { attempts: 29 }],
+      ...[
+        'SPONSOR_DISABLED',
+        'SPONSOR_CONFIG_INVALID',
+        'SPONSOR_DEPLOY_DISABLED',
+        'SPONSOR_DEPLOY_REFUSED',
+        'PASSKEY_CONFIG_INVALID',
+        'NETWORK_NOT_ALLOWED',
+        'NOT_OUR_CREATION',
+        'OUR_CREATION_DIFFERS',
+      ].map((error) => [`a cause that cannot pass (${error})`, { error }]),
+    ] as [string, NonNullable<Parameters<typeof failed>[2]>][])(
+      '%s: not tried again',
+      async (_name, opts) => {
+        const w = await empty()
+        const r = await failed(w, 1, opts)
+        const before = await accountOf(w, r)
+        expect(await sweep(w)).toBe(0)
+        await run(2_000)
+        expect(await accountOf(w, r)).toEqual(before)
+      }
+    )
+
+    it.each([
+      ['its last run died', { error: 'DEPLOY_STUCK' }],
+      ['the retry that was to come was lost', { attempts: 2 }],
+    ])('%s: tried again', async (_name, opts) => {
+      const w = await empty()
+      const r = await failed(w, 1, opts)
+      expect(await sweep(w)).toBe(1)
+      await run(12_000)
+      expect(await accountOf(w, r)).toMatchObject({ stage: 'deployed' })
+    })
+
+    it('it never gets better: one attempt an hour, twenty-four in all, and then none', async () => {
+      const w = await empty()
+      const r = await failed(w, 1)
+      net.fate = (step) =>
+        step === 'simulate_deploy' ? { throws: true } : undefined
+      const tries: number[] = []
+      // Every ten minutes for three days, as the cron runs.
+      for (let i = 0; i < 3 * 24 * 6; i++) {
+        if (await sweep(w)) {
+          tries.push(i)
+          await run(1_000)
+          const now = await accountOf(w, r)
+          expect(now).toMatchObject({ stage: 'failed', retrying: false })
+          expect(now.attempts).toBe(5 + tries.length)
+        }
+        pass(10 * 60_000)
+      }
+      expect(tries).toHaveLength(24)
+      // An hour and one run of the sweep apart.
+      expect(
+        Math.min(...tries.slice(1).map((t, i) => t - tries[i]!))
+      ).toBeGreaterThanOrEqual(6)
+      expect(net.grantSends).toEqual([])
+    })
+
+    it('at most five accounts a run, the ones that wait for their first run before them, one ledger apart', async () => {
+      const w = await empty()
+      for (let n = 1; n <= 7; n++)
+        await failed(w, n, { ago: HOUR + n * 60_000 })
+      const waiting = await reader(w, 8)
+      await w.t.run(async (ctx) => {
+        const row = (await ctx.db.get(waiting.rowId))!
+        await ctx.db.patch(waiting.rowId, {
+          account: { ...row.account!, updatedAt: Date.now() - 20 * 60_000 },
+        })
+      })
+      const jobs = () =>
+        w.t.run(async (ctx) =>
+          (await ctx.db.system.query('_scheduled_functions').collect())
+            .filter((j) => j.name.startsWith('passkeyDeploy'))
+            .map((j) => [
+              (j.args[0] as { rowId: string }).rowId === waiting.rowId,
+              Math.round((j.scheduledTime - Date.now()) / 1000),
+            ])
+        )
+      expect(await sweep(w)).toBe(5)
+      expect(await jobs()).toEqual([
+        [true, 0],
+        [false, 6],
+        [false, 12],
+        [false, 18],
+        [false, 24],
+      ])
+      await run(40_000, 100)
+      expect(net.contracts.size).toBe(5)
+      // The others at the next run.
+      pass(10 * 60_000)
+      expect(await sweep(w)).toBe(3)
+      await run(40_000, 100)
+      expect(net.contracts.size).toBe(8)
+      expect(answersOf(net.deploySends)).toEqual(['PENDING'])
+    })
+
+    it('many that cannot be tried do not hide one that can', async () => {
+      const w = await empty()
+      for (let n = 1; n <= 12; n++)
+        await failed(w, n, { ago: 3 * HOUR, gift: null })
+      const r = await failed(w, 13)
+      expect(await sweep(w)).toBe(1)
+      await run(12_000)
+      expect(await accountOf(w, r)).toMatchObject({ stage: 'deployed' })
+    })
+
+    it('its last deploy landed after all, unseen: found, and nothing is sent', async () => {
+      const w = await empty()
+      const r = await failed(w, 1, { attempts: 0, ago: 0, gift: null })
+      // It opens, and the record of it is lost with its run.
+      void w.t.action(internal.passkeyDeploy.deploy, { rowId: r.rowId })
+      await run(12_000)
+      const opened = await accountOf(w, r)
+      expect(opened.stage).toBe('deployed')
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch(r.rowId, {
+          account: {
+            ...opened,
+            stage: 'failed',
+            error: 'DEPLOY_STUCK',
+            attempts: 5,
+            creationTransactionHash: undefined,
+            creationLedger: undefined,
+            updatedAt: Date.now(),
+          },
+        })
+        await ctx.db.insert('practiceGrants', {
+          userId: r.userId,
+          reader: r.contractId,
+          kind: 'session',
+          amount: '50000000',
+          day: '2026-12-28',
+          status: 'sent',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        } as never)
+      })
+      const sent = net.deploySends.length
+      pass(HOUR + 1_000)
+      expect(await sweep(w)).toBe(1)
+      await run(5_000)
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'deployed',
+        creationTransactionHash: opened.creationTransactionHash,
+      })
+      expect(net.deploySends.length).toBe(sent)
+      expect(net.contracts.size).toBe(1)
+    })
+
+    it('the reader presses for it in the same moment: one attempt', async () => {
+      const w = await empty()
+      const r = await failed(w, 1)
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      expect(await sweep(w)).toBe(1)
+      expect(
+        await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      ).toBe(true)
+      await run(15_000)
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'deployed',
+        attempts: 6,
+      })
+      expect(net.deploySends).toHaveLength(1)
+    })
+
+    it.each([
+      ['SPONSOR_ENABLED', 'false'],
+      ['SPONSOR_DAILY_BUDGET_STROOPS', '1'],
+    ])('%s is %s: nothing is signed or sent for it', async (name, value) => {
+      const w = await empty()
+      const r = await failed(w, 1)
+      vi.stubEnv(name, value)
+      expect(await sweep(w)).toBe(1)
+      await run(5_000)
+      expect(net.deploySends).toEqual([])
+      expect(await accountOf(w, r)).toMatchObject({ stage: 'failed' })
+      expect(
+        await w.t.run((ctx) => ctx.db.query('sendTurns').collect())
+      ).toEqual([])
+    })
+  }
+)
 
 describe('a first tip that starts again', { timeout: 300_000 }, () => {
   /** A reader whose account opened, and whose gift was never asked for. */
