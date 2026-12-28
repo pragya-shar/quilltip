@@ -1,15 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   KNOWN_BACKUP_CODES,
-  UNFINISHED_REMOVAL_TEXT,
-  beforeFirstPromptSentence,
   groupBackupCode,
-  unfinishedRemovalSentence,
   type BackupAnswer,
 } from '@/lib/passkey/backupAnswers'
 
-describe('backupAnswers: 12-group mapper and copy invariants', () => {
-  it('maps every known server code to one of at most 12 groups and returns null for unknown codes', () => {
+describe('backupAnswers: 12-group mapper', () => {
+  it('maps every known server code to one of at most 12 groups and returns null for unknown or unproven-unsent codes', () => {
     const seenKinds = new Set<BackupAnswer['kind']>()
     for (const code of KNOWN_BACKUP_CODES) {
       const grouped = groupBackupCode(code, { context: 'add' })
@@ -46,7 +43,12 @@ describe('backupAnswers: 12-group mapper and copy invariants', () => {
       ])
     )
 
-    // Unknown/unclassified codes MUST return null — never fall into retry_now.
+    // Unknown codes and BACKUP_SEND_REJECTED (unexpected sendTransaction status,
+    // not proven unsent) MUST return null — never fall into retry_now or retry_later.
+    expect(groupBackupCode('BACKUP_SEND_REJECTED')).toBeNull()
+    expect(
+      groupBackupCode('BACKUP_SEND_REJECTED', { context: 'lost' })
+    ).toBeNull()
     expect(groupBackupCode('SOME_UNKNOWN_FUTURE_CODE')).toBeNull()
     expect(groupBackupCode('')).toBeNull()
     expect(groupBackupCode('more_rules_remain')).toBeNull()
@@ -87,21 +89,68 @@ describe('backupAnswers: 12-group mapper and copy invariants', () => {
     }
   })
 
-  it('maps BACKUP_SURVIVOR_UNPROVEN to needs_test and BACKUP_DUPLICATE_KEY to retry_now.duplicate', () => {
+  it('sets lostStillWorks and needsReconcile accurately on retry_now', () => {
     expect(groupBackupCode('BACKUP_SURVIVOR_UNPROVEN')).toEqual({
       kind: 'needs_test',
     })
     expect(groupBackupCode('BACKUP_DUPLICATE_KEY')).toEqual({
       kind: 'retry_now',
+      lostStillWorks: false,
       duplicate: true,
     })
-    expect(groupBackupCode('TARGET_RULE_ALREADY_ENDED')).toEqual({
+
+    // Lost removal that expired/was refused before landing -> lostStillWorks: true.
+    expect(groupBackupCode('BACKUP_OP_EXPIRED', { context: 'lost' })).toEqual({
       kind: 'retry_now',
+      lostStillWorks: true,
+    })
+    expect(groupBackupCode('not_landed_reopened', { context: 'lost' })).toEqual(
+      {
+        kind: 'retry_now',
+        lostStillWorks: true,
+      }
+    )
+    expect(
+      groupBackupCode('BACKUP_RULE_ENDING_SOON', { context: 'lost' })
+    ).toEqual({
+      kind: 'retry_now',
+      lostStillWorks: true,
       needsReconcile: true,
     })
-    expect(groupBackupCode('BACKUP_RULE_ENDING_SOON')).toEqual({
+
+    // Four codes where the target is already absent/ended -> lostStillWorks MUST be false.
+    expect(
+      groupBackupCode('TARGET_RULE_NOT_FOUND', { context: 'lost' })
+    ).toEqual({
       kind: 'retry_now',
+      lostStillWorks: false,
       needsReconcile: true,
+    })
+    expect(
+      groupBackupCode('BACKUP_NOTHING_TO_REMOVE', { context: 'lost' })
+    ).toEqual({
+      kind: 'retry_now',
+      lostStillWorks: false,
+      needsReconcile: true,
+    })
+    expect(
+      groupBackupCode('TARGET_RULE_ALREADY_ENDED', { context: 'lost' })
+    ).toEqual({
+      kind: 'retry_now',
+      lostStillWorks: false,
+      needsReconcile: true,
+    })
+    expect(
+      groupBackupCode('BACKUP_UNKNOWN_LOST_KEY', { context: 'lost' })
+    ).toEqual({
+      kind: 'retry_now',
+      lostStillWorks: false,
+    })
+
+    // Non-lost contexts always have lostStillWorks: false.
+    expect(groupBackupCode('BACKUP_OP_EXPIRED', { context: 'add' })).toEqual({
+      kind: 'retry_now',
+      lostStillWorks: false,
     })
   })
 
@@ -155,7 +204,6 @@ describe('backupAnswers: 12-group mapper and copy invariants', () => {
       kind: 'cannot_here',
       reason: 'last_passkey',
     })
-    // Unreachable node when open is transient retry_later, not cannot_here.
     expect(groupBackupCode('incomplete', { context: 'lost' })).toEqual({
       kind: 'retry_later',
       context: 'lost',
@@ -163,101 +211,80 @@ describe('backupAnswers: 12-group mapper and copy invariants', () => {
     })
   })
 
-  it('uses strict unfinished_removal variants when account is closed and includes cost sentence only for cost refusals', () => {
-    // Fail-closed default when no fresh chain verdict is supplied.
-    const defaultClosed = groupBackupCode('SPONSOR_SENDING_STOPPED', {
-      accountClosed: true,
-      closedCause: 'removal',
-      closedMode: 'act',
-    })
-    expect(defaultClosed).toEqual({
+  it('uses strict unfinished_removal variants when account is closed and sets costReason only for fee caps', () => {
+    expect(
+      groupBackupCode('SPONSOR_SENDING_STOPPED', {
+        accountClosed: true,
+        closedCause: 'removal',
+        closedMode: 'act',
+      })
+    ).toEqual({
       kind: 'unfinished_removal',
       variant: 'chain_unreadable',
       costReason: false,
       cause: 'removal',
       mode: 'act',
     })
-    if (defaultClosed?.kind === 'unfinished_removal') {
-      expect(unfinishedRemovalSentence(defaultClosed)).toBe(
-        UNFINISHED_REMOVAL_TEXT.chainUnreadable
-      )
-    }
 
-    // Cost over cap with another rule active -> cost sentence included.
-    const costClosed = groupBackupCode('BACKUP_RECOVERY_FEE_OVER_CAP', {
-      accountClosed: true,
-      closedCause: 'removal',
-      closedMode: 'act',
-      unfinishedVariant: 'other_rule_active',
-    })
-    expect(costClosed).toEqual({
+    expect(
+      groupBackupCode('BACKUP_RECOVERY_FEE_OVER_CAP', {
+        accountClosed: true,
+        closedCause: 'removal',
+        closedMode: 'act',
+        unfinishedVariant: 'other_rule_active',
+      })
+    ).toEqual({
       kind: 'unfinished_removal',
       variant: 'other_rule_active',
       costReason: true,
       cause: 'removal',
       mode: 'act',
     })
-    if (costClosed?.kind === 'unfinished_removal') {
-      expect(unfinishedRemovalSentence(costClosed)).toBe(
-        UNFINISHED_REMOVAL_TEXT.otherRuleActiveCost
-      )
-      expect(unfinishedRemovalSentence(costClosed)).toContain(
-        'The next step costs more on the network today than Quilltip pays.'
-      )
-    }
 
-    // Pool exhaustion with another rule active -> NO cost sentence.
-    const poolClosed = groupBackupCode('BACKUP_POOL_EXHAUSTED', {
-      accountClosed: true,
-      closedCause: 'removal',
-      closedMode: 'act',
-      unfinishedVariant: 'other_rule_active',
+    expect(
+      groupBackupCode('BACKUP_POOL_EXHAUSTED', {
+        accountClosed: true,
+        closedCause: 'removal',
+        closedMode: 'act',
+        unfinishedVariant: 'other_rule_active',
+      })
+    ).toEqual({
+      kind: 'unfinished_removal',
+      variant: 'other_rule_active',
+      costReason: false,
+      cause: 'removal',
+      mode: 'act',
     })
-    if (poolClosed?.kind === 'unfinished_removal') {
-      expect(poolClosed.costReason).toBe(false)
-      expect(unfinishedRemovalSentence(poolClosed)).toBe(
-        UNFINISHED_REMOVAL_TEXT.otherRuleActive
-      )
-      expect(unfinishedRemovalSentence(poolClosed)).not.toContain('costs more')
-    }
 
-    // Strict only_stay_key variant.
-    const onlyStay = groupBackupCode('SPONSOR_DISABLED', {
-      accountClosed: true,
-      closedCause: 'removal',
-      closedMode: 'act',
-      unfinishedVariant: 'only_stay_key',
+    expect(
+      groupBackupCode('SPONSOR_DISABLED', {
+        accountClosed: true,
+        closedCause: 'removal',
+        closedMode: 'act',
+        unfinishedVariant: 'only_stay_key',
+      })
+    ).toEqual({
+      kind: 'unfinished_removal',
+      variant: 'only_stay_key',
+      costReason: false,
+      cause: 'removal',
+      mode: 'act',
     })
-    if (onlyStay?.kind === 'unfinished_removal') {
-      expect(unfinishedRemovalSentence(onlyStay)).toBe(
-        UNFINISHED_REMOVAL_TEXT.onlyStayKey
-      )
-    }
 
     // Incomplete read overrides any stale unfinishedVariant to chain_unreadable.
-    const incompleteClosed = groupBackupCode('incomplete', {
-      accountClosed: true,
-      closedCause: 'outside',
-      closedMode: 'act',
-      unfinishedVariant: 'only_stay_key',
-    })
-    expect(incompleteClosed).toEqual({
+    expect(
+      groupBackupCode('incomplete', {
+        accountClosed: true,
+        closedCause: 'outside',
+        closedMode: 'act',
+        unfinishedVariant: 'only_stay_key',
+      })
+    ).toEqual({
       kind: 'unfinished_removal',
       variant: 'chain_unreadable',
       costReason: false,
       cause: 'outside',
       mode: 'act',
     })
-  })
-
-  it('formats before-first-prompt warning only when more than 1 step fits today', () => {
-    expect(beforeFirstPromptSentence(0)).toBeNull()
-    expect(beforeFirstPromptSentence(1)).toBeNull()
-    expect(beforeFirstPromptSentence(2)).toBe(
-      'Finish all 2 steps in one go. If you stop, a later step can cost more and may have to wait.'
-    )
-    expect(beforeFirstPromptSentence(5)).toBe(
-      'Finish all 5 steps in one go. If you stop, a later step can cost more and may have to wait.'
-    )
   })
 })

@@ -93,9 +93,19 @@ export type BackupAnswer =
   | {
       /** Only used when "nothing changed" is proven. */
       kind: 'retry_now'
+      /**
+       * True when `context === 'lost'` and the failure proves the lost passkey
+       * is still active; false when the target rule/key was already absent or
+       * ended (`TARGET_RULE_NOT_FOUND`, `BACKUP_NOTHING_TO_REMOVE`,
+       * `BACKUP_UNKNOWN_LOST_KEY`, `TARGET_RULE_ALREADY_ENDED`).
+       */
+      lostStillWorks: boolean
       /** Set for `BACKUP_DUPLICATE_KEY`: choose a different device/manager. */
       duplicate?: true
-      /** Set when the target rule ended on its own and needs a fresh check. */
+      /**
+       * Set when the target may already be gone/ended on chain and the sheet
+       * should ask the server to check the account again.
+       */
       needsReconcile?: true
     }
   | {
@@ -137,42 +147,6 @@ export type MyPasskeys = {
   passkeys: { id: string; here: boolean; tested: boolean; addedAt: number }[]
   /** The change open now (or unfinished closure state) as its grouped answer; null when idle. */
   now: BackupAnswer | null
-}
-
-/** Exact copy for an unfinished removal waiting on the network, pool, stop, or cost. */
-export const UNFINISHED_REMOVAL_TEXT = {
-  onlyStayKey:
-    'This is not finished. Only your passkey can move money from this account now. Quilltip sends nothing from it until this is finished. Try again later.',
-  otherRuleActive:
-    'This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip. Try again later.',
-  otherRuleActiveCost:
-    'This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip. The next step costs more on the network today than Quilltip pays. Try again later.',
-  chainUnreadable:
-    'This is not finished. We could not check this account. A passkey you asked to remove may still work. Try again later.',
-} as const
-
-/** Formats the exact waiting text for an `unfinished_removal` answer. */
-export function unfinishedRemovalSentence(
-  answer: Extract<BackupAnswer, { kind: 'unfinished_removal' }>
-): string {
-  if (answer.variant === 'only_stay_key') {
-    return UNFINISHED_REMOVAL_TEXT.onlyStayKey
-  }
-  if (answer.variant === 'chain_unreadable') {
-    return UNFINISHED_REMOVAL_TEXT.chainUnreadable
-  }
-  return answer.costReason
-    ? UNFINISHED_REMOVAL_TEXT.otherRuleActiveCost
-    : UNFINISHED_REMOVAL_TEXT.otherRuleActive
-}
-
-/**
- * Shown before the first passkey prompt when a removal needs more than one
- * step today (`stepsToday > 1`). Returns `null` for a single step.
- */
-export function beforeFirstPromptSentence(stepsToday: number): string | null {
-  if (!Number.isInteger(stepsToday) || stepsToday <= 1) return null
-  return `Finish all ${stepsToday} steps in one go. If you stop, a later step can cost more and may have to wait.`
 }
 
 export type GroupBackupCodeOptions = {
@@ -242,7 +216,6 @@ const RETRY_LATER_CODES = new Set([
   'BACKUP_SPONSOR_BALANCE_LOW',
   'BACKUP_SIM_FAILED',
   'BACKUP_SEND_ERROR',
-  'BACKUP_SEND_REJECTED',
   'BACKUP_TRY_AGAIN_LATER',
   'BACKUP_TX_BAD_SEQ',
   'BACKUP_TX_FAILED',
@@ -250,6 +223,24 @@ const RETRY_LATER_CODES = new Set([
   'BACKUP_NO_ACCOUNT',
   'BACKUP_SIGNER_NOT_FOUND',
   'incomplete',
+])
+
+/**
+ * Codes in `retry_now` where the target rule/key was already absent or ended,
+ * so the sheet must NOT claim "The lost passkey still works."
+ */
+const LOST_NOT_PROVEN_STILL_ACTIVE = new Set([
+  'TARGET_RULE_NOT_FOUND',
+  'BACKUP_NOTHING_TO_REMOVE',
+  'BACKUP_UNKNOWN_LOST_KEY',
+  'TARGET_RULE_ALREADY_ENDED',
+])
+
+const NEEDS_RECONCILE_CODES = new Set([
+  'BACKUP_RULE_ENDING_SOON',
+  'TARGET_RULE_ALREADY_ENDED',
+  'TARGET_RULE_NOT_FOUND',
+  'BACKUP_NOTHING_TO_REMOVE',
 ])
 
 /** Codes where the server guarantees nothing changed on chain or in the guard. */
@@ -270,8 +261,6 @@ const PROVEN_RETRY_NOW_CODES = new Set([
   'BACKUP_REMOVAL_OUT_OF_ORDER',
   'BACKUP_LOST_KEY_FIRST',
   'BACKUP_TARGET_IS_KNOWN_KEY',
-  'TARGET_RULE_NOT_FOUND',
-  'BACKUP_NOTHING_TO_REMOVE',
   'BACKUP_UNKNOWN_LOST_KEY',
   'BACKUP_REPLACE_REQUIRES_KNOWN_KEY',
   'BACKUP_RECOVERY_REASON_MISMATCH',
@@ -415,16 +404,20 @@ export function groupBackupCode(
   }
 
   if (code === 'BACKUP_DUPLICATE_KEY') {
-    return { kind: 'retry_now', duplicate: true }
+    return { kind: 'retry_now', lostStillWorks: false, duplicate: true }
   }
-  if (
-    code === 'BACKUP_RULE_ENDING_SOON' ||
-    code === 'TARGET_RULE_ALREADY_ENDED'
-  ) {
-    return { kind: 'retry_now', needsReconcile: true }
+  if (NEEDS_RECONCILE_CODES.has(code)) {
+    return {
+      kind: 'retry_now',
+      lostStillWorks: lostStillWorks && !LOST_NOT_PROVEN_STILL_ACTIVE.has(code),
+      needsReconcile: true,
+    }
   }
   if (PROVEN_RETRY_NOW_CODES.has(code)) {
-    return { kind: 'retry_now' }
+    return {
+      kind: 'retry_now',
+      lostStillWorks: lostStillWorks && !LOST_NOT_PROVEN_STILL_ACTIVE.has(code),
+    }
   }
 
   if (RETRY_TOMORROW_CODES.has(code)) {
@@ -458,8 +451,7 @@ export const KNOWN_BACKUP_CODES = [
   'LAST_SIGNER_GUARD',
   'APPROVER_RULE_UNHEALTHY',
   'BACKUP_DUPLICATE_KEY',
-  'BACKUP_RULE_ENDING_SOON',
-  'TARGET_RULE_ALREADY_ENDED',
+  ...NEEDS_RECONCILE_CODES,
   'landed',
   'completed_and_reopened',
   'drift_reopened',
