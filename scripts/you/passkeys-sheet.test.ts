@@ -941,6 +941,20 @@ describe('a passkey added outside Quilltip', () => {
         expect(reads(pressed({ end })).lines).toEqual([UNFINISHED.added])
     })
 
+    test('nor after one that worked, when the account changes once more', () => {
+      const done: BackupAnswer = {
+        kind: 'done',
+        action: 'remove',
+        onlyStayKeyVerified: false,
+      }
+      for (const end of [done, { kind: 'waiting' } as const]) {
+        const s = pressed(answered(end))
+        s.server({ now: null })
+        expect(s.screen.key).toBe('removed')
+        expect(reads(s).lines).toEqual([UNFINISHED.added])
+      }
+    })
+
     test('nor of the removal of a lost one', () => {
       const s = sheet(two)
       s.look({ lost: 'b' })

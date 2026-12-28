@@ -195,6 +195,9 @@ function step(flow: Flow, event: FlowEvent): Flow {
             ? count
             : flow.had,
         sawOpen: flow.sawOpen || isOpen(event.passkeys.now),
+        // Once the account is open again, that removal is over: a later change
+        // is another one.
+        gave: isOpen(event.passkeys.now) ? flow.gave : null,
         // An earlier answer never outlives the server's newer word, except
         // where the two agree.
         said: agrees(flow, event.passkeys) ? flow.said : null,
