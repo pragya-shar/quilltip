@@ -57,20 +57,20 @@ export const BACKUP_EXPIRE_MAX_TIME_S = 150
 export const BACKUP_MAX_PASSKEYS_PER_ACCOUNT = 2
 export const BACKUP_ADD_PER_USER_DAY = 4
 export const BACKUP_RECOVERY_REMOVALS_PER_SIGNER_DAY = 16 // >= 14 required
-export const BACKUP_ADD_POOL_DAILY_STROOPS = BigInt(50_000_000) // 5 test XLM
+export const BACKUP_ADD_POOL_DAILY_STROOPS = BigInt(100_000_000) // 10 test XLM
 export const BACKUP_RECOVERY_POOL_DAILY_STROOPS = BigInt(100_000_000) // 10 test XLM
 /** Lower sponsor balance floor for recovery than normal tips/adds. */
 export const BACKUP_ADD_BALANCE_FLOOR_STROOPS = BigInt(200_000_000) // 20 test XLM
 export const BACKUP_RECOVERY_BALANCE_FLOOR_STROOPS = BigInt(50_000_000) // 5 test XLM
 /**
  * Separate fee ceilings:
- * - Adding a backup key is capped at 0.2 test XLM (`2_000_000` stroops).
+ * - Adding a backup key is capped at 0.5 test XLM (`5_000_000` stroops).
  * - Removing a key or setting an end date is capped at 1.0 test XLM
  *   (`10_000_000` stroops), bounded overall by `BACKUP_RECOVERY_POOL_DAILY_STROOPS`.
  * Each cap is a ceiling, never the fee sent: callers simulate the real signed
  * call plus a margin, and the pool is charged with what the network actually took.
  */
-export const BACKUP_ADD_MAX_FEE_STROOPS = BigInt(2_000_000) // 0.2 test XLM cap
+export const BACKUP_ADD_MAX_FEE_STROOPS = BigInt(5_000_000) // 0.5 test XLM cap
 export const BACKUP_RECOVERY_MAX_FEE_STROOPS = BigInt(10_000_000) // 1.0 test XLM cap
 
 /**
