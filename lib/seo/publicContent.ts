@@ -74,11 +74,15 @@ async function withinLimit<T>(read: Promise<T>, limitMs: number): Promise<T> {
 const PUBLISHED_ARTICLE_REVALIDATE_SECONDS = 60
 
 /**
- * Caches `read` for at most `seconds`. `unstable_cache` alone serves an expired
- * entry while it refreshes in the background, and keeps that entry when the
- * refresh throws (as it does once an article is unpublished). Each entry
- * records when it was read, and an older one is replaced by a direct read, so
- * no copy is ever more than `seconds` old.
+ * Caches `read` for at most `seconds`, with one read for all who ask in that
+ * time. The clock is part of the key: time is cut in windows of `seconds`, and
+ * each window has its own entry. So a request never meets an expired entry,
+ * which `unstable_cache` would serve while it reads again in the background,
+ * and keep when that read throws (as it does once an article is unpublished).
+ *
+ * `unstable_cache` starts a read for each request that meets no entry. Requests
+ * that meet a read under way in this server wait for that one instead. If it
+ * fails, each of them reads for itself: it may have less time left than they do.
  */
 function cachedFor<Args extends unknown[], Result>(
   read: (...args: Args) => Promise<Result>,
@@ -86,17 +90,19 @@ function cachedFor<Args extends unknown[], Result>(
   seconds: number
 ) {
   const cached = unstable_cache(
-    async (...args: Args) => ({
-      value: await read(...args),
-      readAt: Date.now(),
-    }),
+    (_window: number, ...args: Args) => read(...args),
     [key],
     { revalidate: seconds }
   )
-  return async (...args: Args): Promise<Result> => {
-    const entry = await cached(...args)
-    if (Date.now() - entry.readAt <= seconds * 1000) return entry.value
-    return read(...args)
+  const underWay = new Map<string, Promise<Result>>()
+  return (...args: Args): Promise<Result> => {
+    const window = Math.floor(Date.now() / (seconds * 1000))
+    const name = JSON.stringify([window, args])
+    const same = underWay.get(name)
+    if (same) return same.catch(() => cached(window, ...args))
+    const started = cached(window, ...args).finally(() => underWay.delete(name))
+    underWay.set(name, started)
+    return started
   }
 }
 
