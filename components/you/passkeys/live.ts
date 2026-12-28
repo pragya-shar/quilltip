@@ -27,8 +27,7 @@ import type { SignedBalanceCall } from '@/lib/balance/signer'
 import type { Looked, PressEnd, PromptStep, Ready } from './flow'
 import type { PasskeysSource } from './source'
 
-const server = api.passkeyBackupPublic
-type Server = typeof server
+type Server = (typeof api)['passkeyBackupPublic']
 type Answered<Name extends keyof Server> = FunctionReturnType<Server[Name]>
 type Got<Name extends keyof Server> = Extract<Answered<Name>, { ok: true }>
 type Reason = FunctionArgs<Server['prepareRemoval']>['reason']
@@ -153,7 +152,9 @@ export function createLivePasskeys({
   }
 
   async function prepareRemoval() {
-    const got = await convex.action(server.prepareRemoval, { reason })
+    const got = await convex.action(api.passkeyBackupPublic.prepareRemoval, {
+      reason,
+    })
     removal = got.ok ? got : null
     return got
   }
@@ -164,7 +165,10 @@ export function createLivePasskeys({
         const still = createUntil()
         if (still) return { until: still }
         candidate = add = null
-        const got = await convex.action(server.startAddBackup, { origin })
+        const got = await convex.action(
+          api.passkeyBackupPublic.startAddBackup,
+          { origin }
+        )
         if (!got.ok) return { answer: got.answer }
         adding = { ...got, at: now(), sent: false }
         return { until: adding.at + CREATE_HOLD_MS }
@@ -177,9 +181,12 @@ export function createLivePasskeys({
         const still = await approvable(add)
         if (still) return { until: still }
         if (!adding || !createdUntil()) return { answer: UNCHANGED }
-        const got = await convex.action(server.completeAddProofAndPrepare, {
-          enrollmentId: adding.enrollmentId,
-        })
+        const got = await convex.action(
+          api.passkeyBackupPublic.completeAddProofAndPrepare,
+          {
+            enrollmentId: adding.enrollmentId,
+          }
+        )
         if (!got.ok) return { answer: got.answer }
         add = got
         const end = await approvable(add)
@@ -188,7 +195,10 @@ export function createLivePasskeys({
       case 'test': {
         const still = held(testing)
         if (still) return { until: still }
-        const got = await convex.action(server.beginProveBackup, { origin })
+        const got = await convex.action(
+          api.passkeyBackupPublic.beginProveBackup,
+          { origin }
+        )
         if (!got.ok) return { answer: got.answer }
         testing = { ...got, until: now() + CHALLENGE_HOLD_MS }
         return { until: testing.until }
@@ -323,7 +333,7 @@ export function createLivePasskeys({
         const p = await prompt(signal, () => create({ optionsJSON: options }))
         if ('end' in p) return p.end
         const got = await before(
-          convex.action(server.submitAddCandidate, {
+          convex.action(api.passkeyBackupPublic.submitAddCandidate, {
             enrollmentId,
             responseJson: JSON.stringify(p.got),
           })
@@ -344,7 +354,7 @@ export function createLivePasskeys({
         )
         if ('end' in p) return p.end
         const got = await before(
-          convex.action(server.completeAddProofAndPrepare, {
+          convex.action(api.passkeyBackupPublic.completeAddProofAndPrepare, {
             enrollmentId,
             responseJson: JSON.stringify(p.got),
           })
@@ -366,7 +376,7 @@ export function createLivePasskeys({
         add = null
         adding.sent = true
         return after(
-          convex.action(server.submitAdd, {
+          convex.action(api.passkeyBackupPublic.submitAdd, {
             opId: request.opId,
             signedEntryB64: p.entry,
           })
@@ -381,7 +391,7 @@ export function createLivePasskeys({
         if ('end' in p) return p.end
         testing = null
         return after(
-          convex.action(server.completeProveBackup, {
+          convex.action(api.passkeyBackupPublic.completeProveBackup, {
             token: asked.token,
             responseJson: JSON.stringify(p.got),
           })
@@ -408,7 +418,7 @@ export function createLivePasskeys({
         removal = null
         reason = { kind: 'continue' }
         return after(
-          convex.action(server.submitRemoval, {
+          convex.action(api.passkeyBackupPublic.submitRemoval, {
             opId: request.opId,
             signedEntryB64: p.entry,
           })
@@ -418,7 +428,7 @@ export function createLivePasskeys({
   }
 
   async function account(): Promise<Looked> {
-    const got = await convex.action(server.inspectAccount, {})
+    const got = await convex.action(api.passkeyBackupPublic.inspectAccount, {})
     if (!got.ok) return { answer: got.answer }
     // Read, and nothing is open.
     if (got.answer === null) return { answer: 'none' }
@@ -455,11 +465,13 @@ export function createLivePasskeys({
       for (const request of [add, removal])
         if (request)
           quietly(
-            convex.mutation(server.cancelPrepared, { opId: request.opId })
+            convex.mutation(api.passkeyBackupPublic.cancelPrepared, {
+              opId: request.opId,
+            })
           )
       if (adding && !adding.sent)
         quietly(
-          convex.mutation(server.cancelAddEnrollment, {
+          convex.mutation(api.passkeyBackupPublic.cancelAddEnrollment, {
             enrollmentId: adding.enrollmentId,
           })
         )
