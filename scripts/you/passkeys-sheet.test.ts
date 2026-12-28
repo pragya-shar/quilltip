@@ -100,8 +100,9 @@ const ALL: BackupAnswer[] = [
   step(0, 1),
   step(0, 3),
   step(1, 3),
-  { kind: 'retry_now' },
-  { kind: 'retry_now', duplicate: true },
+  { kind: 'retry_now', lostStillWorks: false },
+  { kind: 'retry_now', lostStillWorks: true },
+  { kind: 'retry_now', lostStillWorks: false, duplicate: true },
   { kind: 'retry_later', context: 'lost', lostStillWorks: false },
   { kind: 'retry_later', context: 'lost', lostStillWorks: true },
   { kind: 'retry_tomorrow', context: 'lost', lostStillWorks: true },
@@ -178,6 +179,11 @@ describe('the sentences', () => {
 
   test('a person who lost a device hears that its passkey still works', () => {
     expect(
+      afterRemoving({ kind: 'retry_now', lostStillWorks: true }).text
+    ).toBe(
+      'Nothing changed This did not go through, and nothing changed. The lost passkey still works.'
+    )
+    expect(
       afterRemoving({
         kind: 'retry_tomorrow',
         context: 'lost',
@@ -190,8 +196,14 @@ describe('the sentences', () => {
 
   test('nothing says a lost passkey still works unless the answer does', () => {
     // It can be gone already: the account is read again, not "try again".
-    expect(afterRemoving({ kind: 'retry_now' }).text).not.toMatch(/still works/)
-    const gone = afterRemoving({ kind: 'retry_now', needsReconcile: true })
+    expect(
+      afterRemoving({ kind: 'retry_now', lostStillWorks: false }).text
+    ).not.toMatch(/still works/)
+    const gone = afterRemoving({
+      kind: 'retry_now',
+      lostStillWorks: false,
+      needsReconcile: true,
+    })
     expect(gone.text).not.toMatch(/still works|nothing changed/i)
     expect(gone.screen.main?.does).toEqual({ look: 'review' })
   })

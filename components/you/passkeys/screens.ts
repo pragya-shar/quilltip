@@ -237,10 +237,16 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       case 'retry_now':
         if (a.duplicate) return same()
         if (a.needsReconcile) return unclear()
-        return screen('unchanged', 'Nothing changed', [ANSWERS.unchanged], {
-          main: again,
-          back: isOpen(p.now) ? null : back,
-        })
+        return screen(
+          'unchanged',
+          'Nothing changed',
+          [
+            a.lostStillWorks
+              ? `${ANSWERS.unchanged} ${LOST_STILL_WORKS}`
+              : ANSWERS.unchanged,
+          ],
+          { main: again, back: isOpen(p.now) ? null : back }
+        )
       case 'held':
         return same()
       case 'retry_later':

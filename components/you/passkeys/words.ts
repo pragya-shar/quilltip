@@ -13,7 +13,7 @@ export const ANSWERS = {
     'Your approval is in. Quilltip finishes this by itself, and you can close this.',
   test: 'Sign in with your backup passkey once, so you know it opens this account.',
   removed: 'The passkey is removed.',
-  unchanged: 'This did not go through, and nothing changed. Try again.',
+  unchanged: 'This did not go through, and nothing changed.',
   same: 'This passkey is already on your account. Save the backup in another password manager or on another device.',
   notNow: 'Quilltip cannot do this right now, and nothing changed.',
   signIn: 'Sign in with your passkey again, then come back here.',
