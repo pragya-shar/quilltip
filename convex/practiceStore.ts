@@ -1961,19 +1961,6 @@ export const openGrants = internalQuery({
   },
 })
 
-/** When the treasury last had a grant confirmed on chain, or null. */
-export const lastGoodGrant = internalQuery({
-  args: {},
-  handler: async (ctx) => {
-    const row = await ctx.db
-      .query('practiceGrants')
-      .withIndex('by_status_updated', (q) => q.eq('status', 'sent'))
-      .order('desc')
-      .first()
-    return row ? row.updatedAt : null
-  },
-})
-
 /**
  * The user's grant made for this same device key, so asking again from the
  * same browser answers with that grant (or "still pending") instead of
@@ -2288,16 +2275,27 @@ export const grantSessionLive = internalQuery({
 /** Counts of open alerts (`openAlerts`), for readiness and the cron's log. */
 export const alertState = internalQuery({
   args: { now: v.number() },
-  handler: async (ctx, args) => {
-    const { unexplained, unindexed } = await openAlerts(ctx, args.now)
-    return {
-      unexplained: unexplained.length,
-      unindexed: unindexed.length,
-      /** Public identifiers only: event ids and transaction hashes. */
-      unexplainedEvents: unexplained.map((u) => u.eventId),
-      unindexedHashes: unindexed.map((g) => g.txHash ?? ''),
-    }
-  },
+  handler: (ctx, args) => readAlertState(ctx, args.now),
+})
+
+async function readAlertState(ctx: QueryCtx, now: number) {
+  const { unexplained, unindexed } = await openAlerts(ctx, now)
+  return {
+    unexplained: unexplained.length,
+    unindexed: unindexed.length,
+    /** Public identifiers only: event ids and transaction hashes. */
+    unexplainedEvents: unexplained.map((u) => u.eventId),
+    unindexedHashes: unindexed.map((g) => g.txHash ?? ''),
+  }
+}
+
+/** The stored state the treasury's readiness check asks for, in one call. */
+export const checkState = internalQuery({
+  args: { now: v.number() },
+  handler: async (ctx, args) => ({
+    alerts: await readAlertState(ctx, args.now),
+    price: await cachedXlmPrice(ctx),
+  }),
 })
 
 /**

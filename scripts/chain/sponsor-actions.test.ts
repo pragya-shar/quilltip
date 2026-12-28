@@ -736,6 +736,31 @@ describe('nothing but codes in the log lines a public caller can receive', () =>
     expect(r.message).not.toMatch(/MARKER|rpc-internal|token=/)
   })
 
+  it("what a check found: a line of the timed check, a scheduled one for a reader's call", async () => {
+    const { t, as } = await setup()
+    const lines = captureLogs()
+    const details = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect())
+          .filter((f) => f.name.includes('logDetail'))
+          .map((f) => f.args[0] as { detail: string })
+          .filter(({ detail }) => detail.includes('below_floor'))
+      )
+    node.balance = '5'
+    expect((await outcome(prepare(as))).code).toBe('SPONSOR_NOT_READY')
+    const found = {
+      source: 'sponsor',
+      code: 'SPONSOR_NOT_READY',
+      detail: 'below_floor, no_confirmed_call_yet',
+    }
+    expect(await details()).toEqual([found])
+    expect(lines.join('\n')).not.toContain('below_floor')
+    lines.length = 0
+    await t.action(internal.sponsor.checkReadiness, {})
+    expect(await details()).toEqual([found])
+    expect(lines).toEqual([`[sponsor] SPONSOR_NOT_READY: ${found.detail}`])
+  })
+
   it('a setting whose value is not valid', async () => {
     const { as } = await setup({ STELLAR_RPC_URL: 'MARKER-not-a-url' })
     const lines = captureLogs()

@@ -723,6 +723,110 @@ describe('the public answer for the newcomer sheet', () => {
     }
   })
 
+  it('checks that go on leave one planned end for each service, the last one', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const t = convexTest(schema, modules)
+    /** The planned ends, and the ends the two records name. */
+    const ends = async () => {
+      const [jobs, rows] = await t.run((ctx) =>
+        Promise.all([
+          ctx.db.system.query('_scheduled_functions').collect(),
+          ctx.db.query('signerReadiness').collect(),
+        ])
+      )
+      return {
+        planned: jobs
+          .filter((f) => f.state.kind === 'pending')
+          .map((f) => f.args[0] as { service: string; readyUntil: number }),
+        named: rows.map(({ service, readyUntil }) => ({ service, readyUntil })),
+      }
+    }
+    const ready = async () =>
+      (await t.query(internal.sponsorStore.readiness, { service: 'sponsor' }))
+        ?.ready
+    for (let i = 0; i < 4; i++) {
+      await record(t, true)
+      await record(t, true, 'practice')
+      const { planned, named } = await ends()
+      expect(named).toHaveLength(2)
+      expect(planned).toEqual(named)
+      vi.advanceTimersByTime(10 * 60_000)
+      await t.finishInProgressScheduledFunctions()
+      expect(await ready()).toBe(true)
+    }
+    // A failed check plans nothing, and the end planned before does no harm.
+    await record(t, false, 'practice')
+    expect((await ends()).planned).toHaveLength(2)
+    vi.advanceTimersByTime(READINESS_TTL_MS - 10 * 60_000 + 50)
+    await t.finishInProgressScheduledFunctions()
+    expect(await ready()).toBe(false)
+    expect((await ends()).planned).toEqual([])
+    // The next pass, after an end that came, has its own again.
+    await record(t, true)
+    const { planned, named } = await ends()
+    expect(planned).toEqual([named[0]])
+  })
+
+  it('says with a check when the service last had a call confirmed', async () => {
+    const t = convexTest(schema, modules)
+    const says = async (service: string, lastCall?: boolean) => {
+      const answer = await t.mutation(internal.sponsorStore.recordReadiness, {
+        service,
+        ready: true,
+        failed: [],
+        warnings: ['above_ceiling'],
+        fingerprint: 'f',
+        ...(lastCall === undefined ? {} : { lastCall }),
+      })
+      const row = await t.query(internal.sponsorStore.readiness, { service })
+      expect(row?.warnings).toEqual(answer)
+      return answer
+    }
+    expect(await says('sponsor')).toEqual(['above_ceiling'])
+    expect(await says('sponsor', true)).toEqual([
+      'above_ceiling',
+      'no_confirmed_call_yet',
+    ])
+    expect(await says('practice', true)).toEqual([
+      'above_ceiling',
+      'no_confirmed_grant_yet',
+    ])
+    const reader = await user(t, PASSKEY)
+    const requestId = await prepared(t, reader)
+    await signed(t, reader, requestId)
+    expect(await says('sponsor', true)).toContain('no_confirmed_call_yet')
+    await t.mutation(internal.sponsorStore.finish, {
+      requestId,
+      txHash: 'h',
+      feeStroops: '500',
+      now: NOW,
+    })
+    expect(await says('sponsor', true)).toEqual(['above_ceiling'])
+    expect(await says('practice', true)).toContain('no_confirmed_grant_yet')
+    vi.setSystemTime(NOW + 24 * 60 * 60_000)
+    expect(await says('sponsor', true)).toEqual(['above_ceiling'])
+    vi.setSystemTime(NOW + 24 * 60 * 60_000 + 1)
+    expect(await says('sponsor', true)).toEqual([
+      'above_ceiling',
+      'no_confirmed_call_in_24h',
+    ])
+  })
+
+  it('gives the lease to a caller only for the record it read', async () => {
+    const t = convexTest(schema, modules)
+    const lease = (seen: number) =>
+      t.mutation(internal.sponsorStore.leaseReadinessCheck, {
+        service: 'sponsor',
+        seen,
+      })
+    await record(t, true)
+    // It read before the first check ended: that check answers for it too.
+    expect(await lease(0)).toBe(false)
+    expect(await lease(NOW)).toBe(true)
+    expect(await lease(NOW)).toBe(false)
+  })
+
   it('shows the causes to operations users only', async () => {
     const t = convexTest(schema, modules)
     const ops = await user(t, PASSKEY)

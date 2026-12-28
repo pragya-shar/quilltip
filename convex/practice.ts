@@ -101,7 +101,12 @@ import {
 import type { CallerGate } from './lib/passkey/callerGate'
 import { firstGate } from './lib/practiceConnection'
 import { tokensFor } from './lib/practiceTokens'
-import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
+import {
+  codeOf,
+  errorDetail,
+  toClientError,
+  writeDetail,
+} from './lib/sponsor/clientError'
 import { NotQueued, READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
 import {
   knownNotLanded,
@@ -430,7 +435,7 @@ async function checkTreasury(
   ctx: ActionCtx,
   cfg: Config,
   derived: string | null
-): Promise<Readiness> {
+): Promise<Readiness & { lastCall?: true }> {
   const chain = readChainEnv()
   const fp = fingerprint(cfg, chain.rpcUrl, derived)
   const warnings: string[] = []
@@ -457,15 +462,15 @@ async function checkTreasury(
   // code from before them must be unset (`chain/tabReconcile`).
   if (preGrantWasmSet()) failed.push('pre_grant_wasm_set')
   if (sharedKey(cfg.treasuryPublicKey)) failed.push('key_shared')
-  const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
-    now: Date.now(),
-  })
+  const { alerts, price } = await ctx.runQuery(
+    internal.practiceStore.checkState,
+    { now: Date.now() }
+  )
   if (alerts.unexplained > 0) failed.push('unexplained_grant')
   if (alerts.unindexed > 0) failed.push('grant_not_indexed')
   const net = rpcServer(chain.rpcUrl)
   let latestLedger = 0
   let spendable: string | undefined
-  const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
   if (!price) failed.push('price_unavailable')
   try {
     const entry = await net.getAccountEntry(cfg.treasuryPublicKey)
@@ -641,34 +646,38 @@ async function checkTreasury(
     if (fee === 'near_cap') warnings.push('grant_fee_near_cap')
     if (fee === 'not_simulated') warnings.push('grant_not_simulated')
   }
-  const last = await ctx.runQuery(internal.practiceStore.lastGoodGrant, {})
-  if (last === null) warnings.push('no_confirmed_grant_yet')
   return {
     ready: failed.length === 0,
     failed,
     warnings,
     fingerprint: fp,
+    lastCall: true,
     ...(grantLimits ? { grantLimits } : {}),
     ...(spendable !== undefined ? { spendable } : {}),
   }
 }
 
+/** Runs, records and logs the check, as the sponsor's (`sponsor.ts`). */
 async function runCheck(
   ctx: ActionCtx,
   cfg: Config,
-  derived: string | null
+  derived: string | null,
+  timed = false
 ): Promise<Readiness> {
-  const r = await checkTreasury(ctx, cfg, derived)
-  await ctx.runMutation(internal.sponsorStore.recordReadiness, {
-    service: 'practice',
-    ...r,
-  })
-  if (!r.ready || r.warnings.length > 0) {
-    await ctx.scheduler.runAfter(0, internal.sponsorStore.logDetail, {
+  const { lastCall, ...found } = await checkTreasury(ctx, cfg, derived)
+  const warnings = await ctx.runMutation(
+    internal.sponsorStore.recordReadiness,
+    { service: 'practice', ...found, lastCall }
+  )
+  const r = { ...found, warnings }
+  if (!r.ready || warnings.length > 0) {
+    const line = {
       source: 'practice',
       code: r.ready ? 'PRACTICE_READY_WITH_WARNINGS' : 'PRACTICE_NOT_READY',
-      detail: [...r.failed, ...r.warnings].join(', '),
-    })
+      detail: [...r.failed, ...warnings].join(', '),
+    }
+    if (timed) writeDetail(line)
+    else await ctx.scheduler.runAfter(0, internal.sponsorStore.logDetail, line)
   }
   if (r.warnings.includes('above_ceiling')) {
     // The operator sends the treasury's excess back to the funding account.
@@ -688,10 +697,12 @@ const WAIT_LIMIT_MS = 10_000
 async function requireReady(ctx: ActionCtx, cfg: Config): Promise<string[]> {
   const derived = derivedPublicKey()
   const fp = fingerprint(cfg, readChainEnv().rpcUrl, derived)
+  let seen = 0
   const current = async () => {
     const row = await ctx.runQuery(internal.sponsorStore.readiness, {
       service: 'practice',
     })
+    seen = row?.checkedAt ?? 0
     return row &&
       row.fingerprint === fp &&
       Date.now() - row.checkedAt < READINESS_TTL_MS
@@ -703,6 +714,7 @@ async function requireReady(ctx: ActionCtx, cfg: Config): Promise<string[]> {
     if (
       await ctx.runMutation(internal.sponsorStore.leaseReadinessCheck, {
         service: 'practice',
+        seen,
       })
     ) {
       const r = await runCheck(ctx, cfg, derived)
@@ -741,7 +753,7 @@ export const checkReadiness = internalAction({
       })
       return null
     }
-    return runCheck(ctx, cfg, derivedPublicKey())
+    return runCheck(ctx, cfg, derivedPublicKey(), true)
   },
 })
 
