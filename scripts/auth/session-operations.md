@@ -68,7 +68,7 @@ Live for personal reads and instructions. Public terms and public aggregates rem
 - `highlightTips` — getByTipper, listMySent, getByAuthor, listMyReceived, getOwnArticlePassageStats
 - `thanks` — say, forReceipts, pending, received
 - `firstTips` — hold, sign, release, state
-- `savedTips` — save, sign, mine, drop, signedOut, seen
+- `savedTips` — save, sign, mine, drop, release, signedOut, seen
 
 ### Device consent and sponsorship
 
