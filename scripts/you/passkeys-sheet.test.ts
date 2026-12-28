@@ -41,11 +41,15 @@ const HERE: OwnPasskey = { id: 'a', here: true, tested: true, addedAt: 0 }
 const OTHER: OwnPasskey = { id: 'b', here: false, tested: true, addedAt: 1 }
 const one: MyPasskeys = { addEnabled: true, passkeys: [HERE], now: null }
 const two: MyPasskeys = { ...one, passkeys: [HERE, OTHER] }
-const step = (doneCount: number, totalToday: number): BackupAnswer => ({
+const step = (
+  doneCount: number,
+  totalToday: number,
+  remainingTomorrow = 0
+): BackupAnswer => ({
   kind: 'next_step',
   doneCount,
   totalToday,
-  remainingTomorrow: 0,
+  remainingTomorrow,
   nextUsesEndDate: false,
 })
 
@@ -510,14 +514,36 @@ describe('removing a lost one', () => {
     expect(s.screen.key).toBe('home')
   })
 
-  test('one step says once, and no line about more steps', () => {
-    const s = sheet(two)
-    s.look({ lost: 'b' })
-    s.looked(step(0, 1))
-    expect(s.screen.main?.label).toBe('Remove the passkey')
-    expect(s.text).toContain('You approve this once')
-    expect(s.text).not.toContain('in one go')
-  })
+  test.each([
+    ['a lost one', { lost: 'b' }, 'Remove the passkey'],
+    ['an added one', 'added', 'Remove that passkey'],
+  ] as const)(
+    'one step says once, and no line about more steps: %s',
+    (_, plan, label) => {
+      /** What stands before the first approval. */
+      const before = (today: number, tomorrow = 0) => {
+        const s =
+          plan === 'added'
+            ? sheet({ ...one, now: closed('outside') })
+            : sheet(two)
+        s.look(plan)
+        s.looked(step(0, today, tomorrow))
+        return s
+      }
+      const only = before(1)
+      expect(only.screen.main?.label).toBe(label)
+      expect(only.text).toContain('Until it is removed, ')
+      expect(only.text).toContain('You approve this once')
+      expect(only.text).not.toMatch(/every step|in one go/)
+      // One of them today is not all of them.
+      for (const more of [before(3), before(1, 1)]) {
+        expect(more.text).toContain('Until every step is done, ')
+        expect(more.text).not.toMatch(/Until it is removed|once/)
+      }
+      expect(before(1, 1).text).toContain('can only be done tomorrow')
+      expect(before(3).text).toContain('Finish all 3 steps in one go.')
+    }
+  )
 
   test('without proof the end says only that the passkey is removed', () => {
     const s = sheet(two)

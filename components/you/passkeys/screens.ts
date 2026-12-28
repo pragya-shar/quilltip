@@ -401,14 +401,16 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     plan: Plan
   ): Screen {
     const n = a.totalToday
+    const oneStep = n === 1 && a.remainingTomorrow === 0
     const added = plan === 'added'
     return screen(
       'review',
       planHeading(),
       [
         added ? BEFORE_REMOVING.addedEffect : BEFORE_REMOVING.effect,
-        added ? BEFORE_REMOVING.addedLimit : BEFORE_REMOVING.limit,
-        n > 1 ? BEFORE_REMOVING.inOneGo(n) : BEFORE_REMOVING.once,
+        (added ? BEFORE_REMOVING.addedLimit : BEFORE_REMOVING.limit)(oneStep),
+        oneStep ? BEFORE_REMOVING.once : null,
+        n > 1 ? BEFORE_REMOVING.inOneGo(n) : null,
         a.remainingTomorrow > 0
           ? BEFORE_REMOVING.tomorrow(a.remainingTomorrow)
           : null,

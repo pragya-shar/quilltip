@@ -105,17 +105,20 @@ export const NEXT_STEP = {
   again: 'This step did not go through. Approve it again.',
 } as const
 
+const until = (oneStep: boolean) =>
+  oneStep ? 'Until it is removed' : 'Until every step is done'
+
 /** Said before a passkey is removed: `effect` and `limit` of a lost one, the
  * `added` pair of one that was added outside Quilltip. */
 export const BEFORE_REMOVING = {
   effect:
     'The lost passkey is signed out everywhere, and tipping is on hold until it is removed.',
-  limit:
-    'Until every step is done, someone with that unlocked device can still move money on Stellar testnet, outside Quilltip.',
+  limit: (oneStep: boolean) =>
+    `${until(oneStep)}, someone with that unlocked device can still move money on Stellar testnet, outside Quilltip.`,
   addedEffect:
     'This removes only what was added outside Quilltip. Your own passkeys stay.',
-  addedLimit:
-    'Until every step is done, that passkey can still move your money on Stellar testnet.',
+  addedLimit: (oneStep: boolean) =>
+    `${until(oneStep)}, that passkey can still move your money on Stellar testnet.`,
   once: 'You approve this once, with the passkey you signed in with.',
   /** The exact line for a removal of more than one step. */
   inOneGo: (n: number) =>
