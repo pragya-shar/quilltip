@@ -1,0 +1,359 @@
+import { isOpen, type Flow, type PromptStep, type Said } from './flow'
+import type { MyPasskeys, OwnPasskey, PasskeyAnswer } from './types'
+import {
+  ANSWERS,
+  BEFORE_ADDING,
+  BEFORE_REMOVING,
+  HOME,
+  LOST_STILL_WORKS,
+  ONLY_YOURS,
+  TRY_LATER,
+  TRY_TOMORROW,
+  UNFINISHED,
+  unfinishedLine,
+} from './words'
+
+/** What a button does. */
+export type Does =
+  | { go: 'home' | 'create' }
+  | { look: 'review' | 'again' }
+  | { press: PromptStep }
+  | { sign: 'in' }
+
+export type Act = { label: string; does: Does; busy: boolean }
+
+export type Screen = {
+  /** Another key is another screen: focus moves to it, and a press on its way
+   * to the last one does nothing here. */
+  key: string
+  heading: string | null
+  lines: string[]
+  /** The person's passkeys, on the first screen only. */
+  rows: { id: string; title: string; line: string; lost: Act | null }[]
+  /** Something runs that the person need not press for. */
+  waits: boolean
+  /** The last press's outcome, where the screen stays. */
+  note: string | null
+  main: Act | null
+  back: Act | null
+}
+
+const dateWords = (at: number) =>
+  new Date(at).toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  })
+
+const NOTE = { cancelled: HOME.cancelled, works: HOME.works } as const
+
+/** Whether a change ended while this sheet watched, and what it did. The
+ * server's list can change before the press's own answer arrives, so the count
+ * of passkeys counts too. */
+export function finished(
+  p: MyPasskeys,
+  flow: Flow
+): { action: 'add' | 'remove'; proven: boolean } | null {
+  if (isOpen(p.now)) return null
+  const count = p.passkeys.length
+  const changed = flow.had !== null && count !== flow.had
+  const said = flow.said?.kind === 'done' ? flow.said : null
+  const end = said ?? (p.now?.kind === 'done' ? p.now : null)
+  if (end && (said || flow.sawOpen || changed))
+    return { action: end.action, proven: end.onlyStayKeyVerified }
+  if (!changed) return null
+  return { action: count > flow.had! ? 'add' : 'remove', proven: false }
+}
+
+const back: Act = { label: 'Back', does: { go: 'home' }, busy: false }
+
+export function screenOf(p: MyPasskeys, flow: Flow): Screen {
+  const act = (label: string, does: Does): Act => ({
+    label,
+    does,
+    busy:
+      flow.busy !== null &&
+      ('press' in does ? flow.busy === does.press : 'look' in does),
+  })
+  const screen = (
+    key: string,
+    heading: string | null,
+    lines: (string | null)[],
+    more: Partial<Screen> = {}
+  ): Screen => ({
+    key,
+    heading,
+    lines: lines.filter((line): line is string => line !== null),
+    rows: [],
+    waits: false,
+    note: flow.note && NOTE[flow.note],
+    main: null,
+    back: null,
+    ...more,
+  })
+  const testNow = act('Test the backup passkey', { press: 'test' })
+
+  const end = finished(p, flow)
+  if (end?.action === 'add')
+    return p.passkeys.some((k) => !k.tested)
+      ? screen('added', 'Backup passkey added', [ANSWERS.test], {
+          main: testNow,
+          back: { ...back, label: 'Later' },
+        })
+      : screen('added', 'Backup passkey added', [HOME.two], { back })
+  if (end)
+    return screen(
+      'removed',
+      'Removed',
+      [end.proven ? ONLY_YOURS : ANSWERS.removed],
+      {
+        main: p.addEnabled
+          ? act('Add a new backup passkey', { go: 'create' })
+          : null,
+        back,
+      }
+    )
+
+  const open = (a: PasskeyAnswer): Screen | null => {
+    switch (a.kind) {
+      case 'waiting':
+        return screen(
+          'waiting',
+          'Waiting for Stellar testnet',
+          [ANSWERS.waiting],
+          {
+            waits: true,
+          }
+        )
+      case 'next_step': {
+        if (a.doneCount === 0) return null
+        const n = a.totalToday
+        const step = a.doneCount + 1
+        return screen(
+          `step-${step}`,
+          `Step ${step} of ${n}`,
+          [
+            UNFINISHED.other_rule_active.removal,
+            n > step ? BEFORE_REMOVING.inOneGo(n) : null,
+            a.remainingTomorrow > 0
+              ? BEFORE_REMOVING.tomorrow(a.remainingTomorrow)
+              : null,
+            a.nextUsesEndDate ? BEFORE_REMOVING.endDate : null,
+          ],
+          { main: act(`Approve step ${step} of ${n}`, { press: 'remove' }) }
+        )
+      }
+      case 'unfinished_removal':
+        return screen(
+          `unfinished-${a.cause}-${a.variant}-${a.mode}`,
+          'Tipping is stopped',
+          [unfinishedLine(a)],
+          {
+            main:
+              a.mode === 'wait'
+                ? null
+                : act(
+                    a.variant === 'other_rule_active' && a.cause === 'removal'
+                      ? 'Continue the removal'
+                      : 'Check again',
+                    { look: 'again' }
+                  ),
+          }
+        )
+      default:
+        return null
+    }
+  }
+
+  const { said } = flow
+  const fromSaid = said && saidScreen(said)
+  if (fromSaid) return fromSaid
+  const fromNow = p.now && open(p.now)
+  if (fromNow) return fromNow
+
+  switch (flow.place) {
+    case 'create':
+      return screen(
+        'create',
+        'Add a backup passkey',
+        [
+          BEFORE_ADDING.apart,
+          BEFORE_ADDING.elsewhere,
+          BEFORE_ADDING.control,
+          BEFORE_ADDING.asks,
+        ],
+        {
+          main: act('Create the backup passkey', { press: 'create' }),
+          back,
+        }
+      )
+    case 'check':
+      return screen(
+        'check',
+        'Use it once',
+        ['The new passkey is saved. Use it once now, to see that it works.'],
+        { main: act('Use the new passkey', { press: 'check' }), back }
+      )
+    case 'approve':
+      return screen(
+        'approve',
+        'Approve it',
+        [
+          'The new passkey works. Approve it with the passkey you signed in with.',
+        ],
+        { main: act('Approve the backup passkey', { press: 'approve' }), back }
+      )
+    case 'review':
+      return screen('reading', 'Remove the lost passkey', [HOME.reading], {
+        waits: true,
+        back,
+      })
+    case 'home':
+      return home()
+  }
+
+  function saidScreen(a: Said): Screen | null {
+    const lost = flow.place === 'review'
+    /** Starts over where the person was. */
+    const again = act(
+      'Try again',
+      isOpen(p.now) || flow.place === 'home'
+        ? { go: 'home' }
+        : lost
+          ? { look: 'review' }
+          : { go: 'create' }
+    )
+    switch (a.kind) {
+      case 'waiting':
+      case 'unfinished_removal':
+        return open(a)
+      case 'next_step':
+        return a.doneCount > 0 ? open(a) : lost ? review(a) : null
+      case 'needs_test':
+        return screen('test', 'Test your backup passkey', [ANSWERS.test], {
+          main: testNow,
+          back,
+        })
+      case 'retry_now':
+        return a.duplicate
+          ? same()
+          : screen(
+              'unchanged',
+              'Nothing changed',
+              [
+                ANSWERS.unchanged,
+                lost && !isOpen(p.now) ? LOST_STILL_WORKS : null,
+              ],
+              { main: again, back: isOpen(p.now) ? null : back }
+            )
+      case 'held':
+        return same()
+      case 'retry_later':
+      case 'retry_tomorrow':
+        return screen(
+          a.kind,
+          'Not possible right now',
+          [
+            [
+              ANSWERS.notNow,
+              a.lostStillWorks ? LOST_STILL_WORKS : null,
+              a.kind === 'retry_later' ? TRY_LATER : TRY_TOMORROW,
+            ]
+              .filter(Boolean)
+              .join(' '),
+          ],
+          { back }
+        )
+      case 'sign_in_again':
+        return screen('sign-in', 'Sign in again', [ANSWERS.signIn], {
+          main: act('Sign in', { sign: 'in' }),
+        })
+      case 'already_two':
+        return screen('two', 'Two passkeys already', [ANSWERS.two], { back })
+      case 'cannot_here':
+        return screen(
+          'cannot',
+          'Quilltip cannot do this here',
+          [ANSWERS.cannot],
+          {
+            back,
+          }
+        )
+      case 'busy':
+      case 'unclear':
+        return screen('unclear', 'No clear answer', [ANSWERS.unclear], {
+          main: act('Check again', { look: lost ? 'review' : 'again' }),
+        })
+      case 'done':
+        return null
+    }
+  }
+
+  function same(): Screen {
+    return screen('same', 'Choose another place', [ANSWERS.same], {
+      main: act('Try again', { go: 'create' }),
+      back,
+    })
+  }
+
+  function review(a: Extract<PasskeyAnswer, { kind: 'next_step' }>): Screen {
+    const n = a.totalToday
+    return screen(
+      'review',
+      'Remove the lost passkey',
+      [
+        BEFORE_REMOVING.effect,
+        BEFORE_REMOVING.limit,
+        n > 1 ? BEFORE_REMOVING.inOneGo(n) : BEFORE_REMOVING.once,
+        a.remainingTomorrow > 0
+          ? BEFORE_REMOVING.tomorrow(a.remainingTomorrow)
+          : null,
+        a.nextUsesEndDate ? BEFORE_REMOVING.endDate : null,
+      ],
+      {
+        main: act(n > 1 ? `Approve step 1 of ${n}` : 'Remove the passkey', {
+          press: 'remove',
+        }),
+        back,
+      }
+    )
+  }
+
+  function home(): Screen {
+    const { passkeys } = p
+    const two = passkeys.length > 1
+    // Only the passkey that stays can remove the other one.
+    const signedInWithOne = passkeys.some((k) => k.here)
+    const title = (k: OwnPasskey) =>
+      k.here ? HOME.here : signedInWithOne ? HOME.other : HOME.unknown
+    const untested = two && passkeys.some((k) => !k.tested)
+    return screen(
+      'home',
+      null,
+      [
+        two ? (untested ? ANSWERS.test : HOME.two) : HOME.one,
+        !two && !p.addEnabled ? HOME.addOff : null,
+      ],
+      {
+        rows: passkeys.map((k) => ({
+          id: k.id,
+          title: title(k),
+          line: `Added ${dateWords(k.addedAt)}${
+            two && !k.tested ? ` · ${HOME.untested}` : ''
+          }`,
+          lost:
+            two && signedInWithOne && !k.here
+              ? act('I lost this passkey', { look: 'review' })
+              : null,
+        })),
+        main: two
+          ? untested
+            ? testNow
+            : null
+          : p.addEnabled
+            ? act('Add a backup passkey', { go: 'create' })
+            : null,
+      }
+    )
+  }
+}

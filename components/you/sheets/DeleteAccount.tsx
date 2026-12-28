@@ -39,6 +39,11 @@ const holdsNow = () => {
   return figuresShown(s) ? (s.balance?.holds ?? null) : null
 }
 const noHolds = () => null
+/** Tipping is stopped while a passkey of the account is being removed. */
+const stoppedNow = () => {
+  const s = paymentsStore.get()
+  return figuresShown(s) && !!s.balance?.backupClosed
+}
 
 export default function DeleteAccountSheet({ close }: SheetBodyProps) {
   const reading = useBalanceReading()
@@ -51,6 +56,11 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
       : null
   const holds = useSyncExternalStore(paymentsStore.subscribe, holdsNow, noHolds)
   const practiceOnly = held !== null && holds === 'practice'
+  const stopped = useSyncExternalStore(
+    paymentsStore.subscribe,
+    stoppedNow,
+    () => false
+  )
   const ask = () => {
     close()
     sheetStack.open(FEEDBACK_SHEET, { request: 'delete' })
@@ -68,7 +78,7 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
             value={held}
             status="ready"
             size="s"
-            label="Ready to tip"
+            label={stopped ? 'In your balance' : 'Ready to tip'}
           />
           {practiceOnly ? (
             <p className="qt-you__plain">

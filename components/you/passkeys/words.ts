@@ -1,0 +1,117 @@
+import type { PasskeyAnswer } from './types'
+
+/**
+ * Every sentence for an answer of the server, in one place: eleven in all. An
+ * unfinished removal, and the next step of one, are built from the parts of
+ * `UNFINISHED`.
+ *
+ * Two rules hold for each of them. None says money is safe. "Only your
+ * passkey can move money" is said only from an answer that proved it.
+ */
+export const ANSWERS = {
+  waiting:
+    'Your approval is in. Quilltip finishes this by itself, and you can close this.',
+  test: 'Sign in with your backup passkey once, so you know it opens this account.',
+  removed: 'The passkey is removed.',
+  unchanged: 'This did not go through, and nothing changed. Try again.',
+  same: 'This passkey is already on your account. Save the backup in another password manager or on another device.',
+  notNow: 'Quilltip cannot do this right now, and nothing changed.',
+  signIn: 'Sign in with your passkey again, then come back here.',
+  two: 'This account has two passkeys already. Remove one before you add another.',
+  cannot:
+    'Quilltip cannot read every passkey of this account, so it cannot change them here or confirm that a lost one is gone.',
+  unfinished: 'This is not finished.',
+  unclear:
+    'Quilltip cannot say yet what happened. Check again before you try once more.',
+} as const
+
+export type AnswerWords = keyof typeof ANSWERS
+
+/** Proven in the answer that says it, never remembered. */
+export const ONLY_YOURS =
+  'Only your passkey can move money from this account now.'
+
+type Unfinished = Extract<PasskeyAnswer, { kind: 'unfinished_removal' }>
+
+export const UNFINISHED = {
+  only_stay_key: `${ONLY_YOURS} Quilltip sends nothing from it until this is finished.`,
+  other_rule_active: {
+    removal:
+      'A passkey you asked to remove can still move money from this account, outside Quilltip.',
+    outside:
+      'Another passkey can still move money from this account, outside Quilltip.',
+  },
+  chain_unreadable: {
+    removal:
+      'We could not check this account. A passkey you asked to remove may still work.',
+    outside: 'We could not check this account. Another passkey may still work.',
+  },
+  cost: 'The next step costs more on the network today than Quilltip pays.',
+  later: 'Try again later.',
+  byItself: 'Quilltip finishes this by itself.',
+} as const
+
+/** Why a removal is not finished, and whether the person has anything to do. */
+export function unfinishedLine(a: Unfinished): string {
+  const why =
+    a.variant === 'only_stay_key'
+      ? UNFINISHED.only_stay_key
+      : UNFINISHED[a.variant][a.cause]
+  return [
+    ANSWERS.unfinished,
+    why,
+    a.costReason ? UNFINISHED.cost : null,
+    a.mode === 'wait' ? UNFINISHED.byItself : UNFINISHED.later,
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+/** Added where nothing changed for a person who lost a device: that is not
+ * good news to them. */
+export const LOST_STILL_WORKS = 'The lost passkey still works.'
+export const TRY_LATER = 'Try again later.'
+export const TRY_TOMORROW = 'Try again tomorrow.'
+
+/** Said before a passkey is added. */
+export const BEFORE_ADDING = {
+  apart:
+    'Save your backup passkey on a different device or in a different password manager, so losing one does not lose both.',
+  elsewhere:
+    'For another device, sign in there with this passkey and add the backup there.',
+  control:
+    'Either passkey can sign in, tip and remove the other one on its own. Someone with a lost, unlocked device can still move money or lock this account before you remove its passkey.',
+  asks: 'Your device asks you three times: to create the passkey, to use it once, and to approve it.',
+} as const
+
+/** Said before a lost passkey is removed. */
+export const BEFORE_REMOVING = {
+  effect:
+    'The lost passkey is signed out everywhere, and tipping stops until it is removed.',
+  limit:
+    'Until every step is done, someone with that unlocked device can still move money outside Quilltip.',
+  once: 'You approve this once, with the passkey you signed in with.',
+  /** The exact line for a removal of more than one step. */
+  inOneGo: (n: number) =>
+    `Finish all ${n} steps in one go. If you stop, a later step can cost more and may have to wait.`,
+  tomorrow: (n: number) =>
+    n === 1
+      ? 'One more step can only be done tomorrow.'
+      : `${n} more steps can only be done tomorrow.`,
+  endDate:
+    'This step ends the passkey in about 3 minutes, because it cannot be removed at once.',
+} as const
+
+export const HOME = {
+  one: 'If you lose your only passkey, your balance cannot be recovered. A backup passkey still opens it.',
+  two: 'Either one opens your balance. If you lose both, the balance cannot be recovered.',
+  addOff: 'A backup passkey cannot be added right now.',
+  here: 'The passkey you signed in with',
+  other: 'Your other passkey',
+  unknown: 'Passkey',
+  untested: 'Not tested yet',
+  works: 'Your backup passkey opens this account.',
+  cancelled: 'Nothing was approved.',
+  unread: 'Your passkeys could not be read.',
+  reading: 'Checking this account on Stellar testnet.',
+} as const
