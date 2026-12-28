@@ -196,3 +196,13 @@ const client = {
   },
 }
 export const useConvex = () => client
+
+/** For the account's own passkeys sheet, which here has its own source
+ * (../you/passkeys.ts) and reads nothing. */
+export function useQuery_experimental({
+  query,
+}: {
+  query: FunctionReference<'query'>
+}): never {
+  throw new Error(`[fixture] ${getFunctionName(query)}`)
+}
