@@ -72,6 +72,8 @@ const FOR_NOW: ReadonlySet<Refusal> = new Set([
   'empty',
   'paused',
   'price',
+  // The gift's transaction was refused, or failed.
+  'refused',
   'account-failed',
   'account-fee',
 ])
@@ -2087,11 +2089,12 @@ export function createFlow(deps: Deps) {
           set({ name: 'refused', reason: 'sign-in-again', why: 'back' })
       }
       // Refused for that moment only (this connection's limit, the day's
-      // money, a pause, no price, an account that did not open), and the bar
-      // offers the tip to its signed-in reader again: a new press, never the
-      // old answer. That answer was the server's, and it offers the tip only
-      // while no gift of this reader was sent or waits. An ask that arrives
-      // after all gets that one gift, never a second.
+      // money, a pause, no price, a transaction that failed, an account that
+      // did not open), and the bar offers the tip to its signed-in reader
+      // again: a new press, never the old answer. That answer was the
+      // server's, and it offers the tip only while no gift of this reader was
+      // sent or waits. An ask that arrives after all gets that one gift,
+      // never a second.
       if (
         options.signedIn &&
         view.name === 'refused' &&

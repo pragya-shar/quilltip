@@ -778,6 +778,7 @@ describe('the start offered again after a tip that was not sent', () => {
     'empty',
     'paused',
     'price',
+    'refused',
   ] as const)(
     'refused for now (%s): nothing is asked for until the next press, and that press sends its own tip only',
     async (reason) => {
