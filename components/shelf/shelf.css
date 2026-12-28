@@ -120,13 +120,17 @@
     padding: var(--qt-space-4) var(--qt-space-1);
     color: var(--qt-ink);
   }
+  /* Who wrote it and when, then Read more at the row's end. In large text on
+   * a phone the first would be a column of single letters: Read more takes the
+   * next row. */
   .qt-shelf__foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--qt-space-3);
+    gap: 0 var(--qt-space-3);
   }
   .qt-shelf__foot > .qt-shelf__meta {
-    flex: 1;
+    flex: 1 1 6rem;
     min-width: 0;
   }
   .qt-shelf__read {

@@ -156,6 +156,41 @@ test.describe('with script', () => {
       }
     })
 
+  for (const [font, wideFont] of FONTS)
+    test(`in large text and ${font}, who wrote a kept line and where a reader is read in whole words; at the usual size Read more is beside them`, async ({
+      page,
+    }) => {
+      await seed(page, [PLACE])
+      await page.goto('/shelf?auth=signed-in')
+      if (wideFont) await setInAWideFont(page)
+      const rows = [kept(page), reading(page)].map((section) => {
+        const foot = section.locator('.qt-shelf__foot').first()
+        return {
+          facts: foot.locator('.qt-shelf__meta'),
+          more: foot.getByRole('link', { name: /^Read more/ }),
+        }
+      })
+      const show = async (scale: number, width: number) => {
+        await page.evaluate((scale) => {
+          document.documentElement.style.fontSize = `${scale}%`
+        }, scale)
+        await page.setViewportSize({ width, height: 844 })
+      }
+      for (const width of [320, 390]) {
+        await show(100, width)
+        for (const { facts, more } of rows) {
+          const { y, height } = (await facts.boundingBox())!
+          const link = (await more.boundingBox())!
+          const at = `at ${width}`
+          expect(link.y, at).toBeLessThan(y + height)
+          expect(link.y + link.height, at).toBeGreaterThan(y)
+        }
+        await show(200, width)
+        for (const { facts } of rows)
+          expect(await unreadableWords(facts), `at ${width}`).toEqual([])
+      }
+    })
+
   test('no title on the shelf loses the tail of a letter', async ({ page }) => {
     await seed(page, [PLACE])
     await page.goto('/shelf?auth=signed-in')
