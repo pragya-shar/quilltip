@@ -178,6 +178,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   const [holdingTyping, setHoldingTyping] = useState(false)
   const [saveStalled, setSaveStalled] = useState(false)
   const holdingRef = useRef(false)
+  const saveStalledRef = useRef(false)
   const replaceRef = useRef<(doc: JSONContent, title: string) => void>(() => {})
   const sessionRef = useRef<DraftSession | null>(null)
   // A new draft's id is made once, before anything is stored.
@@ -281,11 +282,15 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   // The address follows the draft: /write/<articleId> once the account has
   // it, /write/l-<uuid> before. The same page view to the shell: no new
   // history entry, open sheets stay open, the reading faces do not change.
+  // Include `version` in the deps: `path` reads mutable fields on `session`,
+  // so a bailed-out render while `serverId` is already set and before `bump`
+  // runs can record the new `path` in React's effect deps without firing the
+  // effect; `version` advances on the committed render and still runs it.
   const path = session && !session.loading ? draftPath(session) : null
   useEffect(() => {
     if (!path || window.location.pathname === path) return
     replaceAddressInView(path)
-  }, [path])
+  }, [path, version])
 
   // Every way of leaving stores the draft on this device first.
   useEffect(() => {
@@ -318,6 +323,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
 
     const finishHold = (proceed: (() => void) | null, stalled = false) => {
       holdingRef.current = false
+      if (stalled) saveStalledRef.current = true
       try {
         flushSync(() => {
           if (stalled) setSaveStalled(true)
@@ -402,7 +408,10 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
           lastRev = rev
           noteEdit()
         }
-        if (!session.needsLeaveGuard) setSaveStalled(false)
+        if (saveStalledRef.current && !session.needsLeaveGuard) {
+          saveStalledRef.current = false
+          setSaveStalled(false)
+        }
       }) ?? (() => {})
     const releaseHold = registerReloadHold((proceed, options) => {
       if (options?.anotherAccount) {
@@ -412,6 +421,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
         const safe = session.pageHidden()
         if (holdingRef.current || !safe) {
           holdingRef.current = false
+          if (!safe) saveStalledRef.current = true
           try {
             flushSync(() => {
               if (!safe) setSaveStalled(true)
