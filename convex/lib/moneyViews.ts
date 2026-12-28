@@ -41,6 +41,7 @@
  *   collected by average cost, once per event, in any order relative to the
  *   settlement that funded it; `available + collected = settled` exactly.
  */
+import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import { liveIdentity } from './liveSession'
@@ -392,11 +393,32 @@ export type MoneyMove = {
   /** When its ledger closed; null where the event is not kept any more. */
   at: number | null
   txHash: string
+  /** Earnings: the kind of account this payment went to, by the address in
+   * its own record, whatever account the writer has now. The address itself
+   * is not sent. Absent where the record's address is neither. */
+  to?: PaidTo
 }
+
+/** A wallet (`G…`) or a passkey account (`C…`). */
+type PaidTo = 'wallet' | 'passkey'
+
+const paidToOf = (address: string): PaidTo | null =>
+  StrKey.isValidEd25519PublicKey(address)
+    ? 'wallet'
+    : StrKey.isValidContract(address)
+      ? 'passkey'
+      : null
 
 /** The moves one table gave, and whether it holds rows older than those read.
  * `own`: for a balance, whether its rows explain it. */
-type MovesRead = { moves: MoneyMove[]; cut: boolean; own?: OwnMoney }
+type MovesRead = {
+  moves: MoneyMove[]
+  cut: boolean
+  own?: OwnMoney
+  /** For earnings: where every withdrawal in the token went, older ones than
+   * those listed too. */
+  to?: (PaidTo | null)[]
+}
 
 const GRANT_EVENTS: ReadonlySet<string> = new Set([
   'session_granted',
@@ -463,9 +485,11 @@ async function earningsMoves(
       .withIndex('by_event_id', (q) => q.eq('eventId', claim.eventId))
       .collect()
     const event = events.find((each) => each.chainEpoch === claim.chainEpoch)
+    const to = paidToOf(claim.recipient)
     moves.push({
       id: claim._id,
       kind: 'earnings',
+      ...(to ? { to } : {}),
       baseUnits: claim.amount,
       token: tokenCodeOf(claim.network, token, me.chain.tokenContractId),
       cents: null,
@@ -473,7 +497,25 @@ async function earningsMoves(
       txHash: claim.txHash,
     })
   }
-  return { moves, cut: claims.length > MONEY_MOVES_LIMIT }
+  const cut = claims.length > MONEY_MOVES_LIMIT
+  // A passkey account is never changed for a wallet, only the other way
+  // round. So of the older ones the first says whether any went to a wallet.
+  // Those of an earlier chain epoch count too: the collected sum has them.
+  const first = cut
+    ? await ctx.db
+        .query('tabClaims')
+        .withIndex('by_user_token', (q) =>
+          q.eq('userId', me.userId).eq('token', token)
+        )
+        .first()
+    : null
+  return {
+    moves,
+    cut,
+    to: [...claims, ...(first ? [first] : [])].map((claim) =>
+      paidToOf(claim.recipient)
+    ),
+  }
 }
 
 /** The person's own money into and out of their balances in the current
@@ -528,20 +570,32 @@ async function ownMoves(ctx: QueryCtx, me: Caller): Promise<MovesRead[]> {
  * (`unlisted`; null while that cannot be told, as for a moment after each
  * settled tip). `collected` are the token contracts the writer withdrew earnings
  * in (the keys of `authorEarnings.collectedBaseUnits`, which every record of
- * a withdrawal adds to).
+ * a withdrawal adds to). `straight`: tips were also paid straight to the
+ * address the writer had, which no record here names.
+ *
+ * `earningsTo` is the one kind of account that everything paid out to the
+ * writer went to; null where it went to both, or where that is not known.
  */
 export async function moneyMovesOf(
   ctx: QueryCtx,
   me: Caller,
-  collected: string[]
+  collected: string[],
+  straight = false
 ): Promise<{
   newest: MoneyMove[]
   more: boolean
   unlisted: boolean | null
+  earningsTo: PaidTo | null
 }> {
   const reads = [await practiceMoves(ctx, me), ...(await ownMoves(ctx, me))]
   for (const token of collected) reads.push(await earningsMoves(ctx, me, token))
   const said = (answer: OwnMoney) => reads.some(({ own }) => own === answer)
+  const went = new Set(reads.flatMap(({ to }) => to ?? []))
+  // Straight to the address of that time: a wallet, as long as the writer has
+  // no passkey account now.
+  if (straight)
+    went.add(me.address && paidToOf(me.address) === 'passkey' ? null : 'wallet')
+  const [earningsTo = null] = went.size === 1 ? went : []
   const all = reads
     .flatMap(({ moves }) => moves)
     .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
@@ -549,5 +603,6 @@ export async function moneyMovesOf(
     newest: all.slice(0, MONEY_MOVES_LIMIT),
     more: all.length > MONEY_MOVES_LIMIT || reads.some(({ cut }) => cut),
     unlisted: said('higher') || (said('not_comparable') ? null : false),
+    earningsTo,
   }
 }

@@ -9019,6 +9019,109 @@ test.describe('review cases', () => {
     )
   })
 
+  for (const [kind, switches, paid, moved, went] of [
+    [
+      'a wallet account',
+      '',
+      'Paid to your wallet',
+      'Earnings withdrawn',
+      'to your wallet',
+    ],
+    [
+      'a passkey account',
+      '&passkey',
+      'Paid to your passkey account',
+      'Earnings paid',
+      'to your passkey account',
+    ],
+    // Neither the kind nor an address has answered: no kind is named.
+    [
+      'an account of a kind not known yet',
+      '&passkey=loading&withdraw=off-no-wallet',
+      'Paid to you',
+      'Earnings paid',
+      'to you',
+    ],
+    // Paid to a wallet before, and to the passkey account of now since: each
+    // payment says its own way, and their sum names neither.
+    [
+      'a passkey account whose writer had a wallet before',
+      '&passkey&went=both',
+      'Paid to you',
+      'Earnings paid',
+      'to your passkey account',
+    ],
+  ] as const)
+    test(`${kind} reads where its earnings were paid, whole at 200% text on a narrow phone`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `/pocket?scenario=ready&role=writer&paid=300&moves=few${switches}`
+      )
+      const earnings = page.getByRole('region', { name: 'Your earnings' })
+      await expect(digits(earnings, paid)).toHaveText('$3.00')
+      const label = earnings.getByText(paid, { exact: true })
+      await expect(label).toBeVisible()
+      // Nothing leaves a passkey account yet, and only its writer is told.
+      const stays = earnings.getByText(
+        'What was paid to your passkey account is yours. You cannot send it on from there yet.',
+        { exact: true }
+      )
+      const inPasskey = went === 'to your passkey account'
+      await expect(stays).toHaveCount(inPasskey ? 1 : 0)
+      const out = page
+        .locator('section.qt-pocket__list', {
+          has: page.getByRole('heading', { name: 'Money in and out' }),
+        })
+        .locator('li', { hasText: moved })
+      await expect(
+        out.getByText(`25.2992664 XLM ${went}`, { exact: true })
+      ).toBeVisible()
+      if (switches === '&passkey&went=both') {
+        await expect(out).toHaveCount(1)
+        const before = page.locator('li', { hasText: 'Earnings withdrawn' })
+        await expect(
+          before.getByText('0.0000001 XLM to your wallet', { exact: true })
+        ).toBeVisible()
+      }
+      if (switches === '&passkey') {
+        await expect(earnings).not.toContainText(/wallet/i)
+        await expect(out).not.toContainText([/wallet/i, /wallet/i])
+        // Nothing was paid: nothing is said about it.
+        await page.goto('/pocket?scenario=ready&role=writer&passkey')
+        await expect(digits(earnings, 'Arrived')).toHaveText('$0.6825')
+        await expect(earnings.getByText('passkey account')).toHaveCount(1)
+        await page.goBack()
+        await expect(label).toBeVisible()
+      }
+      if (wide()) return
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%'
+      })
+      for (const words of [
+        label,
+        ...(inPasskey ? [stays] : []),
+        out.first().getByText(`XLM ${went}`, { exact: false }),
+      ]) {
+        await words.scrollIntoViewIfNeeded()
+        // Every line of the words lies on the page and inside its own box.
+        const over = await words.evaluate((el) => {
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          const box = el.getBoundingClientRect()
+          return Math.max(
+            ...[...range.getClientRects()].flatMap((line) => [
+              line.right - Math.min(innerWidth, box.right),
+              box.left - line.left,
+              -line.left,
+            ])
+          )
+        })
+        expect(over).toBeLessThanOrEqual(1)
+      }
+    })
+
   test('a person with no money in or out besides tips, and an older server, see no such list', async ({
     page,
   }) => {

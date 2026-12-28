@@ -6,7 +6,11 @@ import { ReadingUnavailable } from '@/system/components/ReadingUnavailable'
 import { retryHrefFor } from '@/shell/public/boundedRead'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
-import { readNextBudget, readNextFor } from '@/components/read/readNext'
+import {
+  libraryNextFor,
+  readNextBudget,
+  readNextFor,
+} from '@/components/read/readNext'
 import {
   articleTippable,
   articleWalletTippable,
@@ -164,17 +168,20 @@ export default async function ArticlePage({
   // Read next, the tip state and the public tip terms share what is left
   // of the page's limit.
   const left = readNextBudget(Date.now() - startedAt)
-  const [readNext, tippable, tipTerms, walletTippable] = await Promise.all([
-    readNextFor(article._id, left),
-    articleTippable(article._id, left),
-    publicTipTerms(left),
-    articleWalletTippable(article._id, left),
-  ])
+  const [readNext, libraryNext, tippable, tipTerms, walletTippable] =
+    await Promise.all([
+      readNextFor(article._id, left),
+      libraryNextFor(article, left),
+      articleTippable(article._id, left),
+      publicTipTerms(left),
+      articleWalletTippable(article._id, left),
+    ])
   return (
     <ArticleView
       article={{ ...toReadArticle(article), tippable, walletTippable }}
       bodyHtml={html}
       readNext={readNext}
+      libraryNext={libraryNext}
       tipTerms={tipTerms}
     />
   )

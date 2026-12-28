@@ -38,6 +38,8 @@ const earnings: MoneyMove = {
   at: null,
   txHash: 'b'.repeat(64),
 }
+const toWallet: MoneyMove = { ...earnings, id: 'e2', to: 'wallet' }
+const toPasskey: MoneyMove = { ...earnings, id: 'e3', to: 'passkey' }
 
 let host: HTMLElement
 let root: Root | null = null
@@ -56,6 +58,10 @@ afterEach(() => {
 function draw(moves: MoneyMoves | null | undefined) {
   const source = {
     ...unwiredSource,
+    // Never asked: each payment says itself where it went.
+    usePasskeyAccount: () => {
+      throw new Error('asked for the account of now')
+    },
     format: {
       money: (cents: number) => formatMoney(cents),
       token: (base: string) => formatTokenAmount(base),
@@ -87,17 +93,37 @@ describe('money in and out besides tips', () => {
   })
 
   it('states a withdrawal in its own asset, with no dollars and no day it does not know', () => {
-    const [line] = draw({ newest: [earnings], more: false })
+    const [line] = draw({ newest: [toWallet], more: false })
     expect(line).toContain('Earnings withdrawn')
     expect(line).toContain('25.2992664 XLM to your wallet')
     expect(line).not.toContain('$')
     expect(host.querySelector('.qt-activity__time')).toBeNull()
-    draw({ newest: [{ ...earnings, token: 'USDC' }], more: false })
+    draw({ newest: [{ ...toWallet, token: 'USDC' }], more: false })
     expect(host.textContent).toContain('25.2992664 USDC to your wallet')
   })
 
+  it('says for each payment of earnings what it did and where that one went', () => {
+    const says = [
+      [toPasskey, 'Earnings paid', 'to your passkey account'],
+      [toWallet, 'Earnings withdrawn', 'to your wallet'],
+      // A record or a server that does not say: no kind is named.
+      [earnings, 'Earnings paid', 'to you'],
+    ] as const
+    const rows = draw({
+      newest: [...says.map(([move]) => move), practice],
+      more: false,
+    })
+    for (const [n, [, name, way]] of says.entries()) {
+      expect(rows[n]).toContain(name)
+      expect(rows[n]).toContain(
+        `25.2992664 XLM ${way}Public record of ${name.toLowerCase()}, 25.2992664 XLM`
+      )
+    }
+    expect(rows[3]).toContain('Practice money')
+  })
+
   it('says no amount for an asset nobody here knows', () => {
-    const [line] = draw({ newest: [{ ...earnings, token: null }], more: false })
+    const [line] = draw({ newest: [{ ...toWallet, token: null }], more: false })
     expect(line).toContain('Quilltip does not know this asset.')
     expect(line).not.toMatch(/XLM|to your wallet/)
   })

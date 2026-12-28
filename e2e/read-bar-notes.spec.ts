@@ -860,7 +860,7 @@ test('a sentence too long for half of a very low screen: the bar stops at half, 
   expect(under).toBeGreaterThan(0)
   const scrolled = () => dock(page).evaluate((el) => el.scrollTop)
   const from = await scrolled()
-  await page.keyboard.press(from > 0 ? 'ArrowUp' : 'ArrowDown')
+  await page.keyboard.press(from > 0 ? 'ArrowUp' : 'ArrowDown', { delay: 100 })
   await expect.poll(scrolled).not.toBe(from)
   expect(await page.evaluate(() => scrollY)).toBe(0)
   await nextStop(page)

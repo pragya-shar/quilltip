@@ -19,6 +19,7 @@ import { BACKEND_TIMED_OUT, withinBackendTime } from './auth/backendTime'
 import { test } from './auth/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
+import { createCredential } from '../scripts/passkey/authenticator'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
 
@@ -1904,5 +1905,250 @@ test.describe('a token the server rejected, stored with no refresh token', () =>
     await page.waitForTimeout(1_200)
     await expect(name).toHaveValue('Ines Duarte')
     await expect(sheet.getByLabel('Your link')).toHaveValue('ines_duarte')
+  })
+})
+
+test.describe('concurrent sign-ups and retry after PASSKEY_FAILED', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('30 accounts asked for in the same moment against the local backend: all made or refused by the limit, none lost', async ({
+    browserName,
+    request,
+  }) => {
+    // Pure backend/route concurrency test: run once (on chromium) to avoid
+    // spending 60 of the 120/hour account limit across both projects.
+    test.skip(browserName !== 'chromium', 'Backend concurrency check runs once')
+    test.setTimeout(90_000)
+
+    const regUrl = onLocalhost('/api/passkey/registration')
+    const origin = new URL(regUrl).origin
+    const rpId = new URL(regUrl).hostname
+    const N = 30
+
+    // 1. Fetch 30 registration challenges at the exact same moment through the
+    //    real registration route (exercising rateLimits contention on
+    //    passkey-challenge:all).
+    const beginResults = await Promise.all(
+      Array.from({ length: N }, async () => {
+        const res = await request.post(regUrl, {
+          headers: { origin, 'sec-fetch-site': 'same-origin' },
+        })
+        return (await res.json()) as
+          | {
+              ok: true
+              begun: {
+                challengeId: string
+                options: { challenge: string; user: { id: string } }
+                account: { contractId: string }
+              }
+            }
+          | { ok: false; code: string }
+      })
+    )
+    const beginUnexpected = beginResults.filter(
+      (r) =>
+        !r.ok &&
+        r.code !== 'ACCOUNTS_PAUSED' &&
+        r.code !== 'PASSKEY_BUSY' &&
+        r.code !== 'PASSKEY_BUSY_NETWORK' &&
+        r.code !== 'PASSKEY_BUSY_REQUESTS'
+    )
+    expect(beginUnexpected, 'no beginRegistration lost to OCC').toEqual([])
+    const begunList = beginResults.filter((r) => r.ok).map((r) => r.begun)
+    expect(begunList.length).toBeGreaterThan(0)
+
+    // 2. Build 30 distinct real P-256 WebAuthn registration responses.
+    const prepared = await Promise.all(
+      begunList.map(async (begun) => {
+        const made = await createCredential({
+          challenge: begun.options.challenge,
+          origin,
+          rpId,
+          userHandle: begun.options.user.id,
+        })
+        return { begun, response: made.response }
+      })
+    )
+
+    // 3. Submit all 30 account creations at the exact same moment against the
+    //    real local Convex backend (exercising passkey-accounts:hour/day OCC).
+    const outcomes = await Promise.all(
+      prepared.map(async ({ begun, response }) => {
+        const client = new ConvexHttpClient(CONVEX_URL!)
+        try {
+          const res = (await withinBackendTime(() =>
+            client.action(api.auth.signIn, {
+              provider: 'passkey',
+              params: {
+                flow: 'register',
+                challengeId: begun.challengeId,
+                response: JSON.stringify(response),
+                address: begun.account.contractId,
+              },
+            })
+          )) as { tokens?: { token?: string } }
+          const token = res.tokens?.token
+          if (!token) return { kind: 'unexpected' as const, detail: 'no token' }
+          const uid = await userIdWith(token)
+          return uid
+            ? { kind: 'created' as const, userId: uid }
+            : { kind: 'unexpected' as const, detail: 'no userId' }
+        } catch (error) {
+          const code =
+            typeof (error as { data?: { code?: unknown } })?.data?.code ===
+            'string'
+              ? String((error as { data: { code: string } }).data.code)
+              : null
+          if (code === 'ACCOUNTS_PAUSED' || code === 'PASSKEY_NETWORK_FULL') {
+            return { kind: 'limit' as const, code }
+          }
+          return {
+            kind: 'unexpected' as const,
+            detail:
+              code ?? (error instanceof Error ? error.message : String(error)),
+          }
+        }
+      })
+    )
+
+    const unexpected = outcomes.filter((o) => o.kind === 'unexpected')
+    expect(unexpected, 'zero accounts lost to write conflict or error').toEqual(
+      []
+    )
+    const createdUsers = new Set(
+      outcomes.filter((o) => o.kind === 'created').map((o) => String(o.userId))
+    )
+    const limitRefused = outcomes.filter((o) => o.kind === 'limit').length
+    const beginLimitRefused = beginResults.length - begunList.length
+    expect(createdUsers.size + limitRefused + beginLimitRefused).toBe(N)
+    expect(createdUsers.size).toBeGreaterThan(0)
+  })
+
+  test('press after PASSKEY_FAILED reuses the passkey already on the virtual device and creates no second passkey', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    test.setTimeout(90_000)
+
+    const auth = await authenticatorFor(browserName, context, page)
+    const creates = await countPasskeyCreates(page)
+    let failedFirstRegister = false
+    const sentChallengeIds: string[] = []
+
+    await page.routeWebSocket(/\/sync$/, (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((message) => {
+        const text = String(message)
+        try {
+          const parsed = JSON.parse(text) as {
+            type?: string
+            requestId?: number
+            udfPath?: string
+            args?: Array<{
+              provider?: string
+              params?: { flow?: string; challengeId?: string }
+            }>
+          }
+          if (
+            parsed.type === 'Action' &&
+            parsed.udfPath === 'auth:signIn' &&
+            parsed.args?.[0]?.provider === 'passkey' &&
+            parsed.args?.[0]?.params?.flow === 'register' &&
+            typeof parsed.requestId === 'number'
+          ) {
+            if (parsed.args[0].params.challengeId) {
+              sentChallengeIds.push(parsed.args[0].params.challengeId)
+            }
+            if (!failedFirstRegister) {
+              failedFirstRegister = true
+              ws.send(
+                JSON.stringify({
+                  type: 'ActionResponse',
+                  requestId: parsed.requestId,
+                  success: false,
+                  result: 'That did not go through. Nothing was created.',
+                  errorData: {
+                    code: 'PASSKEY_FAILED',
+                    message: 'That did not go through. Nothing was created.',
+                  },
+                  logLines: [],
+                })
+              )
+              return
+            }
+          }
+        } catch {
+          // Forward non-JSON frames unchanged.
+        }
+        server.send(message)
+      })
+      server.onMessage((message) => ws.send(message))
+    })
+
+    const handle = `retry_${Date.now().toString(36)}`
+    const { sheet, primary } = await signedOutPublish(
+      page,
+      'Retry same passkey',
+      handle
+    )
+    let extraRegistrationRequests = 0
+    page.on('request', (req) => {
+      if (
+        req.method() === 'POST' &&
+        req.url().endsWith('/api/passkey/registration')
+      ) {
+        extraRegistrationRequests += 1
+      }
+    })
+    expect(await auth.credentialIds()).toHaveLength(0)
+
+    // First press: virtual device creates passkey #1, server answers PASSKEY_FAILED.
+    await primary.click()
+    await expect(
+      sheet.getByText(
+        'That did not work, so nothing was published. Try again.',
+        { exact: true }
+      )
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(primary).not.toHaveAttribute('data-loading')
+
+    const idsBeforeRetry = await auth.credentialIds()
+    expect(
+      idsBeforeRetry,
+      'exactly one passkey on device after failure'
+    ).toHaveLength(1)
+    expect(
+      await creates.count(),
+      'one credentials.create call before retry'
+    ).toBe(1)
+
+    // Clear PublishSheet's double-tap guard (SETTLE_MS = 400) before the
+    // deliberate second tap.
+    await page.waitForTimeout(450)
+
+    // Second press: reuses the exact same passkey attestation with zero new device prompt.
+    await primary.click()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 20_000,
+    })
+    await expect.poll(() => userIdOn(page), { timeout: 20_000 }).toBeTruthy()
+
+    const idsAfterRetry = await auth.credentialIds()
+    expect(
+      idsAfterRetry,
+      'same single passkey on virtual device after retry (no second passkey)'
+    ).toEqual(idsBeforeRetry)
+    expect(
+      await creates.count(),
+      'still only one credentials.create call after retry'
+    ).toBe(1)
+    expect(sentChallengeIds).toHaveLength(2)
+    expect(sentChallengeIds[1]).toBe(sentChallengeIds[0])
+    expect(
+      extraRegistrationRequests,
+      'no second registration challenge fetched after PASSKEY_FAILED'
+    ).toBe(0)
   })
 })

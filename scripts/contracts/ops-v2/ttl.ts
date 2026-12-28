@@ -27,12 +27,14 @@ import {
   ledgersToDays,
   loadRegistry,
   mergeEntries,
+  passkeyEntries,
   readTtls,
   registryPath,
   runningCode,
   saveRegistry,
   transactionFootprint,
   type EntryRegistry,
+  type PasskeyCode,
   type TrackedEntry,
   type TtlRow,
 } from './ledger'
@@ -61,19 +63,42 @@ function firstLedger(o: OpsContext): number {
 
 /**
  * Updates `<set>/ledger-entries.json`: the contracts and the code they run
- * now (code that a contract no longer runs leaves the file), then entries from
- * the footprints of transactions found since the last scan, then entries
- * from `--entries-file`. Returns the registry and notes for the report.
+ * now (code that a contract no longer runs leaves the file), what passkey
+ * accounts need, then entries from the footprints of transactions found since
+ * the last scan, then entries from `--entries-file`. A `passkey` replaces the
+ * one in the file. Returns the registry and notes for the report.
  */
 export async function refreshRegistry(
   o: OpsContext,
-  options: { scan: boolean; entriesFile?: string }
+  options: { scan: boolean; entriesFile?: string; passkey?: PasskeyCode }
 ): Promise<{ registry: EntryRegistry; notes: string[] }> {
   const path = registryPath(o.setDir)
   const registry = loadRegistry(path)
   const notes: string[] = []
   const ids = contractIds(o)
-  const running = await runningCode(o.net, ids)
+  const before = registry.passkey
+  const passkey = options.passkey ?? before
+  registry.passkey = passkey
+  const running = await runningCode(o.net, {
+    ...ids,
+    ...(passkey ? { verifier: passkey.verifier } : {}),
+  })
+  if (passkey && passkey.accountWasm === running.verifier)
+    throw new Error(
+      '--account-wasm is the code of the verifier, not of the account.'
+    )
+  if (before && passkey && before.accountWasm !== passkey.accountWasm)
+    notes.push(
+      `account: Wasm ${before.accountWasm} is not tracked any more. Accounts made from it still need it.`
+    )
+  if (before && passkey && before.verifier !== passkey.verifier)
+    notes.push(
+      `verifier: ${before.verifier} is not tracked any more. Accounts that name it still need it.`
+    )
+  if (passkey && !running.verifier)
+    notes.push(
+      'verifier: no instance on the network, so its code is not known.'
+    )
   for (const c of CONTRACTS) {
     const recorded = o.state.uploads?.[c]?.wasmHash
     if (!running[c])
@@ -83,10 +108,14 @@ export async function refreshRegistry(
         `${c} runs Wasm ${running[c]}. The deployment record names ${recorded}, which is not tracked.`
       )
   }
+  // The verifier and the accounts' code leave here and come back from `passkey`.
   registry.entries = registry.entries.filter(
-    (e) => e.kind !== 'code' || running[e.owner as ContractName] === e.wasmHash
+    (e) =>
+      e.owner !== 'verifier' &&
+      (e.kind !== 'code' || running[e.owner as ContractName] === e.wasmHash)
   )
   mergeEntries(registry, deploymentEntries(o.state, running))
+  if (passkey) mergeEntries(registry, passkeyEntries(passkey, running))
 
   if (options.scan) {
     const { latestLedger, oldestLedger } = await health(o.net)

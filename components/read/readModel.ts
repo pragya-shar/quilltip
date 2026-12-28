@@ -114,7 +114,7 @@ export type ReadNextItem = {
   opening: string
 }
 
-type PublishedArticle = {
+export type PublishedArticle = {
   _id: string
   slug: string
   title: string

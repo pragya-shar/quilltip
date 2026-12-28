@@ -292,9 +292,12 @@ needs no secret. It fails when:
   what makes it `none`, a used-up budget among them. The check prints only
   what the offer answers, so no figure about the treasury; or
 - the instance or code entry of the Core, Tab or NFT contract expires within 21
-  days. The routine extension acts below 30 days, so it comes first. The contract ids come from the
+  days, or the code of the passkey accounts, or the instance or code of their
+  verifier. The routine extension acts below 30 days, so it comes first. The
+  contract ids and the passkey values come from the
   [deployment record](contracts/v3-testnet-deployment.md), so update that record
-  when the site moves to another contract.
+  when the site moves to another contract. A value that the record does not
+  name, or that the network does not answer, is not known, and the check fails.
 
 Run it locally with `bun --no-env-file scripts/production-check/run.ts`.
 

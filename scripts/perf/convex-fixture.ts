@@ -2,6 +2,7 @@
 // of the public queries the measured pages read, so CI can render real pages
 // without a backend or secrets. All text here is written for the fixture.
 
+import { LIBRARY_TEXTS, pathOf } from '../../lib/library/texts'
 import {
   fallbackOpeningOf,
   firstSentence,
@@ -333,9 +334,9 @@ export function answerFixtureQuery(
               }
             : null,
       }
-    // The Quilltip Library is open here: its credits are written.
-    case 'articleCredits:libraryOpen':
-      return { value: true }
+    // The Quilltip Library is open here, and none of its texts is hidden.
+    case 'articleCredits:libraryTexts':
+      return { value: LIBRARY_TEXTS.map(pathOf) }
     case 'today:opening':
       return {
         value: todayOpening(Number(args.at) || BASE_TIME, args.exclude),

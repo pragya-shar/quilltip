@@ -68,6 +68,7 @@ import { markSubmitted } from './chain/submissions'
 import { readChainEnv } from './lib/chain/env'
 import { savedTipsEnabled } from './lib/chain/savedTip'
 import { nextFeeWait, noteFeeRefused } from './lib/feeWait'
+import { writeDetail } from './lib/sponsor/clientError'
 import { applyFailure } from './lib/chain/submissionStore'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { verifiedStellarAddress } from './lib/walletVerification'
@@ -984,20 +985,31 @@ export const dropRegistrationCalls = internalMutation({
   },
 })
 
-/** When the sponsor last had a call confirmed on chain, or null. */
-export const lastGoodSubmit = internalQuery({
-  args: {},
-  handler: async (ctx) => {
-    const row = await ctx.db
-      .query('sponsoredCalls')
-      .withIndex('by_status_updated', (q) => q.eq('status', 'sent'))
-      .order('desc')
-      .first()
-    return row ? row.updatedAt : null
-  },
-})
-
 // ----- Readiness -----
+
+/** What a check says about the service's last call confirmed on chain. */
+async function lastCallWarnings(
+  ctx: QueryCtx,
+  service: string,
+  now: number
+): Promise<string[]> {
+  if (service === 'practice') {
+    const grant = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_status_updated', (q) => q.eq('status', 'sent'))
+      .first()
+    return grant ? [] : ['no_confirmed_grant_yet']
+  }
+  const call = await ctx.db
+    .query('sponsoredCalls')
+    .withIndex('by_status_updated', (q) => q.eq('status', 'sent'))
+    .order('desc')
+    .first()
+  if (!call) return ['no_confirmed_call_yet']
+  return now - call.updatedAt > 24 * 60 * 60_000
+    ? ['no_confirmed_call_in_24h']
+    : []
+}
 
 export const readiness = internalQuery({
   args: { service: v.string() },
@@ -1009,8 +1021,10 @@ export const readiness = internalQuery({
 })
 
 /**
- * Records a check. A pass sets `ready` until `readyUntil` and schedules the
- * expiry; a later pass extends it. The lease of the check is released.
+ * Records a check and answers with its warnings. With `lastCall`, those of
+ * `lastCallWarnings` come last. A pass sets `ready` until `readyUntil` and
+ * schedules the expiry; a later pass takes that expiry back and schedules its
+ * own. The lease of the check is released.
  */
 export const recordReadiness = internalMutation({
   args: {
@@ -1028,9 +1042,13 @@ export const recordReadiness = internalMutation({
     ),
     /** What the practice treasury can pay above its floor, if read. */
     spendable: v.optional(v.string()),
+    lastCall: v.optional(v.boolean()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<string[]> => {
     const now = Date.now()
+    const warnings = args.lastCall
+      ? [...args.warnings, ...(await lastCallWarnings(ctx, args.service, now))]
+      : args.warnings
     const readyUntil = args.ready ? now + READINESS_TTL_MS : 0
     const row = await ctx.db
       .query('signerReadiness')
@@ -1041,7 +1059,7 @@ export const recordReadiness = internalMutation({
       ready: args.ready,
       readyUntil,
       failed: args.failed,
-      warnings: args.warnings,
+      warnings,
       fingerprint: args.fingerprint,
       checkedAt: now,
       checkingUntil: 0,
@@ -1056,18 +1074,33 @@ export const recordReadiness = internalMutation({
     }
     if (row) await ctx.db.patch(row._id, doc)
     else await ctx.db.insert('signerReadiness', doc)
-    if (args.ready) {
-      await ctx.scheduler.runAt(
-        readyUntil,
-        internal.sponsorStore.expireReadiness,
-        {
-          service: args.service,
-          readyUntil,
-        }
-      )
-    }
+    if (args.ready) await planExpiry(ctx, args.service, readyUntil)
+    return warnings
   },
 })
+
+/** Plans the end of `ready`, in place of the end planned before. */
+async function planExpiry(
+  ctx: MutationCtx,
+  service: string,
+  readyUntil: number
+): Promise<void> {
+  const planned = await ctx.db
+    .query('readinessExpiries')
+    .withIndex('by_service', (q) => q.eq('service', service))
+    .unique()
+  const earlier = planned && (await ctx.db.system.get(planned.job))
+  if (earlier?.state.kind === 'pending') {
+    await ctx.scheduler.cancel(earlier._id)
+  }
+  const job = await ctx.scheduler.runAt(
+    readyUntil,
+    internal.sponsorStore.expireReadiness,
+    { service, readyUntil }
+  )
+  if (planned) await ctx.db.patch(planned._id, { job })
+  else await ctx.db.insert('readinessExpiries', { service, job })
+}
 
 /** Clears `ready` at its end, unless a later check extended it. */
 export const expireReadiness = internalMutation({
@@ -1085,10 +1118,12 @@ export const expireReadiness = internalMutation({
 
 /**
  * Takes the lease to run a check, so concurrent callers with a stale record
- * run one check between them. False while another caller holds it.
+ * run one check between them. False while another caller holds it, and when a
+ * check ended after the caller read the record: `seen` is the `checkedAt` it
+ * read, 0 without a record.
  */
 export const leaseReadinessCheck = internalMutation({
-  args: { service: v.string() },
+  args: { service: v.string(), seen: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const now = Date.now()
     const row = await ctx.db
@@ -1096,6 +1131,9 @@ export const leaseReadinessCheck = internalMutation({
       .withIndex('by_service', (q) => q.eq('service', args.service))
       .unique()
     if (row && (row.checkingUntil ?? 0) > now) return false
+    if (args.seen !== undefined && (row?.checkedAt ?? 0) !== args.seen) {
+      return false
+    }
     const lease = now + READINESS_LEASE_MS
     if (row) await ctx.db.patch(row._id, { checkingUntil: lease })
     else
@@ -1120,9 +1158,7 @@ export const leaseReadinessCheck = internalMutation({
  */
 export const logDetail = internalMutation({
   args: { source: v.string(), code: v.string(), detail: v.string() },
-  handler: async (_ctx, args) => {
-    console.error(`[${args.source}] ${args.code}: ${args.detail}`)
-  },
+  handler: async (_ctx, args) => writeDetail(args),
 })
 
 /**

@@ -1,9 +1,9 @@
 import { v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
-import { LIBRARY_TEXTS } from '../lib/library/texts'
+import { LIBRARY_TEXTS, pathOf } from '../lib/library/texts'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
-import { creditOf, libraryIsOpen } from './lib/articleCredit'
+import { creditOf, libraryIsOpen, textsToOpen } from './lib/articleCredit'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { getReadingRoomIndexState, token } from './lib/readingRoomIndex'
 import { loadTestAccountIds, withoutWriters } from './lib/testAccounts'
@@ -289,25 +289,30 @@ const libraryWords = (text: string) =>
     .replace(/æ/g, 'ae')
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
-const LIBRARY_INDEX = LIBRARY_TEXTS.map(({ title, author, handle, slug }) => ({
-  words: libraryWords(`${title} ${author}`),
-  text: { title, author, href: `/${handle}/${slug}` },
+const LIBRARY_INDEX = LIBRARY_TEXTS.map((text) => ({
+  words: libraryWords(`${text.title} ${text.author}`),
+  text,
 }))
 
 /**
  * Texts of the Quilltip Library whose title and author hold every word of
- * the query, each from the start of a word. From the list alone: it reads
- * nothing, so the caller asks first whether the Library is open. `articlesFor`
- * leaves these texts out.
+ * the query, each from the start of a word, and that can be opened now. From
+ * the list: with no match it reads nothing. The caller asks first whether the
+ * Library is open. `articlesFor` leaves these texts out.
  */
-function libraryFor(q: string) {
+async function libraryFor(ctx: QueryCtx, q: string) {
   const terms = libraryWords(q)
   if (terms.length === 0) return []
-  return LIBRARY_INDEX.filter(({ words }) =>
+  const matching = LIBRARY_INDEX.filter(({ words }) =>
     terms.every((term) => words.some((word) => word.startsWith(term)))
-  )
+  ).map(({ text }) => text)
+  return (await textsToOpen(ctx, matching))
     .slice(0, LIBRARY_LIMIT)
-    .map(({ text }) => text)
+    .map((text) => ({
+      title: text.title,
+      author: text.author,
+      href: pathOf(text),
+    }))
 }
 
 /**
@@ -343,7 +348,7 @@ export const find = query({
         hidden,
         open
       ),
-      library: open ? libraryFor(q) : null,
+      library: open ? await libraryFor(ctx, q) : null,
       incomplete: !indexed,
     }
   },

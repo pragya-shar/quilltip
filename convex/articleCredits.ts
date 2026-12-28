@@ -2,17 +2,36 @@ import { ConvexError, v } from 'convex/values'
 import {
   LIBRARY_TEXTS,
   SAMPLE_PIECES,
+  pathOf,
   sourceNameOf,
 } from '../lib/library/texts'
 import type { Doc } from './_generated/dataModel'
 import { internalMutation, query, type MutationCtx } from './_generated/server'
-import { libraryIsOpen, type ArticleCredit } from './lib/articleCredit'
+import {
+  libraryIsOpen,
+  textsToOpen,
+  type ArticleCredit,
+} from './lib/articleCredit'
 
-/** Whether the Quilltip Library is open, for its own page and the sitemap. */
+/** Whether the Quilltip Library is open. The site asks `libraryTexts`; this
+ * one stays for the release before it. */
 export const libraryOpen = query({
   args: {},
   returns: v.boolean(),
   handler: (ctx) => libraryIsOpen(ctx),
+})
+
+/**
+ * The addresses of the Library's texts that can be opened now, for its own
+ * page, Read next and the sitemap. Null while the Library is not open.
+ */
+export const libraryTexts = query({
+  args: {},
+  returns: v.union(v.array(v.string()), v.null()),
+  handler: async (ctx) =>
+    (await libraryIsOpen(ctx))
+      ? (await textsToOpen(ctx, LIBRARY_TEXTS)).map(pathOf)
+      : null,
 })
 
 const CREDITS: { handle: string; slug: string; credit: ArticleCredit }[] = [
@@ -70,7 +89,9 @@ const same = (row: Doc<'articleCredits'>, credit: ArticleCredit) =>
  * lib/library/texts.ts. A dry run unless `apply` is true, and `applied` in the
  * answer says which it was. Refuses the whole list unless each entry names
  * exactly one article. Writes only the credit table: no article, account,
- * wallet or address changes. `remove: true` takes the credits off again.
+ * wallet or address changes. `remove: true` takes every credit off, also one of
+ * a text that was taken down and is no longer in the list: one row left would
+ * keep the Library's links alive with no page behind them.
  *
  * `permanentCopies` is how many of them have a permanent copy on Arweave. Such
  * a copy names the account and cannot change, so a credit beside it would say
@@ -132,6 +153,14 @@ export const setCredits = internalMutation({
       for (const row of rows) await ctx.db.delete(row._id)
       if (!args.remove)
         await ctx.db.insert('articleCredits', { ...credit, articleId })
+    }
+    if (args.remove) {
+      const listed = new Set(articles.map(({ article }) => article!._id))
+      for (const row of await ctx.db.query('articleCredits').collect()) {
+        if (listed.has(row.articleId)) continue
+        changed++
+        if (applied) await ctx.db.delete(row._id)
+      }
     }
     return {
       matched: articles.length,

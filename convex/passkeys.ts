@@ -123,6 +123,7 @@ import {
   isPasskeyCode,
   type PasskeyCode,
 } from './lib/passkey/messages'
+import { retryOnWriteConflict } from '../lib/passkey/occRetry'
 import {
   FRESH_SESSION_MAX_AGE_MS,
   hasFreshSession,
@@ -180,18 +181,23 @@ function fail(code: PasskeyCode, _reason?: string): never {
   throw new ConvexError<ErrorData>({ code, message: PASSKEY_MESSAGES[code] })
 }
 
-/**
- * Every error leaving a public passkey function: a known code keeps its fixed
- * sentence; anything else becomes `PASSKEY_FAILED`, logged by code only.
- */
-function asConvexError(error: unknown): ConvexError<ErrorData> {
+function knownPasskeyCode(error: unknown): PasskeyCode | null {
   const code =
     error instanceof PasskeyRefusal
       ? error.code
       : error instanceof ConvexError
         ? (error.data as { code?: unknown } | undefined)?.code
         : undefined
-  if (isPasskeyCode(code)) {
+  return isPasskeyCode(code) ? code : null
+}
+
+/**
+ * Every error leaving a public passkey function: a known code keeps its fixed
+ * sentence; anything else becomes `PASSKEY_FAILED`, logged by code only.
+ */
+function asConvexError(error: unknown): ConvexError<ErrorData> {
+  const code = knownPasskeyCode(error)
+  if (code) {
     return new ConvexError<ErrorData>({ code, message: PASSKEY_MESSAGES[code] })
   }
   console.error('[passkeys] PASSKEY_FAILED')
@@ -693,15 +699,22 @@ export const consumeChallenge = internalMutation({
       // Another account's or another session's request reads as missing.
       return notFound()
     }
-    if (row.usedAt !== undefined) {
+    const retrying = args.purpose === 'register' && row.outcome === 'retryable'
+    if (row.usedAt !== undefined && !retrying) {
       fail('CHALLENGE_USED', 'Start again: that request was already used.')
     }
     const now = Date.now()
-    await ctx.db.patch(row._id, { usedAt: now })
     if (now > row.expiresAt) {
-      await ctx.db.patch(row._id, { outcome: 'expired' })
+      await ctx.db.patch(row._id, {
+        usedAt: row.usedAt ?? now,
+        outcome: 'expired',
+      })
       fail('CHALLENGE_EXPIRED', 'Start again: that request has ended.')
     }
+    await ctx.db.patch(row._id, {
+      usedAt: row.usedAt ?? now,
+      outcome: undefined,
+    })
     return {
       challenge: row.challenge,
       origin: row.origin,
@@ -716,19 +729,28 @@ export const consumeChallenge = internalMutation({
 })
 
 /**
- * Records that a registration answer this call used was refused (internal,
- * from `authorizePasskey`'s catch): that challenge made no account and, used,
- * can make none. Never over an account it made, nor on a challenge that was
- * not used.
+ * Records that a registration answer this call used did not make an account
+ * (internal, from `authorizePasskey`'s catch). Never overwrites an account
+ * the challenge already made, nor touches an unused challenge.
+ *
+ * When `retryable` is true (a transient server failure in `createAccount`
+ * after the passkey attestation verified, where nothing was written), marks
+ * `outcome: 'retryable'` so a next press on the same page can resend the
+ * exact passkey already saved on the device while the challenge lasts.
  */
 export const recordRegistrationRefusal = internalMutation({
-  args: { challengeId: v.string() },
+  args: {
+    challengeId: v.string(),
+    retryable: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const id = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
     const row = id ? await ctx.db.get(id) : null
     if (!row || row.purpose !== 'register' || row.usedAt === undefined) return
     if (row.outcome !== undefined) return
-    await ctx.db.patch(row._id, { outcome: 'refused' })
+    await ctx.db.patch(row._id, {
+      outcome: args.retryable ? 'retryable' : 'refused',
+    })
   },
 })
 
@@ -798,6 +820,11 @@ export const lostPasskeyOutcome = mutation({
       return { outcome: 'wait' as const, retryInMs: settled - now + 1_000 }
     }
     if (row.outcome === 'refused') return { outcome: 'none' as const }
+    if (row.outcome === 'retryable') {
+      const settled = row.expiresAt + LATE_COMMIT_MARGIN_MS
+      if (now > settled) return { outcome: 'none' as const }
+      return { outcome: 'wait' as const, retryInMs: settled - now + 1_000 }
+    }
     return { outcome: 'wait' as const, retryInMs: LOST_OUTCOME_RETRY_MS }
   },
 })
@@ -1116,6 +1143,12 @@ export const createAccount = internalMutation({
     ) {
       fail('PASSKEY_INVALID', 'The answer names another account.')
     }
+    // A registration challenge makes at most one account, even across retries.
+    const used = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
+    const challengeDoc = used ? await ctx.db.get(used) : null
+    if (challengeDoc?.outcome === 'account') {
+      fail('CHALLENGE_USED', 'Start again: that request was already used.')
+    }
     // A credential id already known, under any key, is never registered
     // again: that would be its owner's account.
     await refuseKnownCredential(ctx, args.verified.credentialId)
@@ -1148,7 +1181,6 @@ export const createAccount = internalMutation({
       args.deployer
     )
     // In this transaction: the challenge made this account.
-    const used = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
     if (used) await ctx.db.patch(used, { outcome: 'account' })
     // convex/auth.ts's after-create steps match by email; this account has
     // none, so there is nothing to run.
@@ -1374,28 +1406,43 @@ export async function authorizePasskey(
       })
       // From here this call used the challenge: a refusal is recorded on it,
       // so a create screen can learn that this passkey made no account.
+      let verified: VerifiedRegistration
       try {
-        const verified = await checkRegistration(response, issued)
-        // The salt and deployer chosen with the challenge (a challenge
-        // issued before they were stored gets a new salt here).
-        return await ctx.runMutation(internal.passkeys.createAccount, {
-          verified,
-          userHandle: issued.userHandle!,
-          username: issued.username,
-          caller: issued.caller,
-          challengeId,
-          rpId: issued.rpId,
-          salt: issued.accountSalt ?? newAccountSalt(),
-          ...(issued.accountSalt && issued.accountDeployer
-            ? { deployer: issued.accountDeployer }
-            : {}),
-          ...(typeof params.address === 'string'
-            ? { address: params.address }
-            : {}),
-        })
+        verified = await checkRegistration(response, issued)
       } catch (error) {
         await ctx.runMutation(internal.passkeys.recordRegistrationRefusal, {
           challengeId,
+        })
+        throw error
+      }
+      try {
+        // The salt and deployer chosen with the challenge (a challenge
+        // issued before they were stored gets a new salt here).
+        // Retry only when Convex aborted on a write conflict (wrote nothing).
+        return await retryOnWriteConflict(() =>
+          ctx.runMutation(internal.passkeys.createAccount, {
+            verified,
+            userHandle: issued.userHandle!,
+            username: issued.username,
+            caller: issued.caller,
+            challengeId,
+            rpId: issued.rpId,
+            salt: issued.accountSalt ?? newAccountSalt(),
+            ...(issued.accountSalt && issued.accountDeployer
+              ? { deployer: issued.accountDeployer }
+              : {}),
+            ...(typeof params.address === 'string'
+              ? { address: params.address }
+              : {}),
+          })
+        )
+      } catch (error) {
+        // Transient non-PasskeyCode failure after attestation verified: mark
+        // retryable (never overwriting an already-committed 'account') so the
+        // next press reuses the passkey already saved on the device.
+        await ctx.runMutation(internal.passkeys.recordRegistrationRefusal, {
+          challengeId,
+          retryable: knownPasskeyCode(error) === null,
         })
         throw error
       }
@@ -1510,15 +1557,17 @@ export const addPasskey = action({
         sessionId,
       })
       const verified = await checkRegistration(response, issued)
-      return await ctx.runMutation(internal.passkeys.attachPasskey, {
-        userId,
-        sessionId,
-        verified,
-        userHandle: issued.userHandle!,
-        caller: issued.caller,
-        rpId: issued.rpId,
-        salt: newAccountSalt(),
-      })
+      return await retryOnWriteConflict(() =>
+        ctx.runMutation(internal.passkeys.attachPasskey, {
+          userId,
+          sessionId,
+          verified,
+          userHandle: issued.userHandle!,
+          caller: issued.caller,
+          rpId: issued.rpId,
+          salt: newAccountSalt(),
+        })
+      )
     } catch (error) {
       throw asConvexError(error)
     }

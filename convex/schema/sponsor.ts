@@ -290,6 +290,15 @@ export const sponsorTables = {
     spendable: v.optional(v.string()),
   }).index('by_service', ['service']),
 
+  /**
+   * The planned end of a service's `ready` (`sponsorStore.expireReadiness`),
+   * so that the next passing check can take it back and plan a later one.
+   */
+  readinessExpiries: defineTable({
+    service: v.string(),
+    job: v.id('_scheduled_functions'),
+  }).index('by_service', ['service']),
+
   /** Fees the sponsor paid per UTC day, for the global budget. */
   sponsorDays: defineTable({
     day: v.string(),

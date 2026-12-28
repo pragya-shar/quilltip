@@ -6,6 +6,7 @@ import { Icon } from '@/system/components/Icon'
 import { TextLink } from '@/system/components/TextLink'
 import { AddIcon, WithdrawIcon } from '@/system/icons'
 import type { MoneyMove, MoneyMoves } from '@/lib/pocket/moves'
+import { paidTo } from '@/lib/pocket/paidTo'
 import { usePocketSource } from '@/lib/pocket/source'
 import { formatExactAmount } from '@/lib/tokens/exact'
 import { recordHref, whenShort } from './copy'
@@ -19,19 +20,21 @@ const KINDS = {
     name: 'Money added',
     icon: AddIcon,
     direction: 'in',
-    way: 'from your wallet',
+    way: () => 'from your wallet',
   },
+  // A person's own money, which only a wallet can add.
   withdrawn: {
     name: 'Balance withdrawn',
     icon: WithdrawIcon,
     direction: 'out',
-    way: 'to your wallet',
+    way: () => 'to your wallet',
   },
   earnings: {
-    name: 'Earnings withdrawn',
+    name: 'Earnings paid',
     icon: WithdrawIcon,
     direction: 'out',
-    way: 'to your wallet',
+    // By this payment's own record, not by the account the person has now.
+    way: ({ to }: MoneyMove) => paidTo(to ? to === 'passkey' : null),
   },
 } as const
 
@@ -59,12 +62,12 @@ function useUnlisted(moves: MoneyMoves | null | undefined): boolean {
 
 /**
  * Money that came into the balance, and what went from it and from earnings
- * to the wallet, below the tips and apart from them. Each line is one
- * transaction with its exact amount, its day and its public record, so there
- * is no second receipt to open. Dollars are stated only where the money was
- * given in dollars. Where money came into the balance that no record lists,
- * one line says so: under the rows, or alone, under no title, when there are
- * none.
+ * to the person's wallet or passkey account, below the tips and apart from
+ * them. Each line is one transaction with its exact amount, its day and its
+ * public record, so there is no second receipt to open. Dollars are stated
+ * only where the money was given in dollars. Where money came into the
+ * balance that no record lists, one line says so: under the rows, or alone,
+ * under no title, when there are none.
  */
 export function MoneyMovesList({
   moves,
@@ -76,7 +79,7 @@ export function MoneyMovesList({
   level: 3 | 4
   now: number
 }) {
-  const { format } = usePocketSource()
+  const source = usePocketSource()
   const someUnlisted = useUnlisted(moves)
   const rows = (moves?.newest ?? []).flatMap((move) => {
     const kind = kindOf(move)
@@ -97,6 +100,11 @@ export function MoneyMovesList({
       <ul className="qt-pocket__rows" data-role="moves">
         {rows.map(({ move, kind }) => {
           const exact = formatExactAmount(move.baseUnits, move.token)
+          // Only a writer with a wallet withdraws earnings themselves.
+          const name =
+            move.kind === 'earnings' && move.to === 'wallet'
+              ? 'Earnings withdrawn'
+              : kind.name
           return (
             <li key={move.id}>
               <ActivityRow
@@ -105,16 +113,21 @@ export function MoneyMovesList({
                     <Icon icon={kind.icon} size={20} />
                   </span>
                 }
-                name={kind.name}
+                name={name}
                 amount={
                   move.cents === null
                     ? undefined
-                    : { cents: move.cents, display: format.money(move.cents) }
+                    : {
+                        cents: move.cents,
+                        display: source.format.money(move.cents),
+                      }
                 }
                 direction={kind.direction}
                 status="done"
                 detail={
-                  'way' in kind && move.token ? `${exact} ${kind.way}` : exact
+                  'way' in kind && move.token
+                    ? `${exact} ${kind.way(move)}`
+                    : exact
                 }
                 time={move.at === null ? undefined : whenShort(move.at, now)}
                 action={
@@ -126,7 +139,7 @@ export function MoneyMovesList({
                     Public record
                     <span className="qt-visually-hidden">
                       {' '}
-                      of {kind.name.toLowerCase()}, {exact}
+                      of {name.toLowerCase()}, {exact}
                     </span>
                   </TextLink>
                 }

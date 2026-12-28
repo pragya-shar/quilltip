@@ -59,6 +59,7 @@ describe("the article's byline", () => {
         article: toReadArticle(ARTICLE as never, Date.UTC(2026, 10, 28)),
         bodyHtml: '<p>Text.</p>',
         readNext: [],
+        libraryNext: null,
       })
     )
     const byline = html.match(/<a[^>]*class="qt-read__writer"[^>]*>/)?.[0]
@@ -75,6 +76,7 @@ describe("the article's header", () => {
         article: toReadArticle(ARTICLE as never, Date.UTC(2026, 10, 28)),
         bodyHtml: '<p>Text.</p>',
         readNext: [],
+        libraryNext: null,
       })
     )
     expect(html).toContain(
@@ -90,6 +92,7 @@ describe("a shared line's page with no script", () => {
         article: toReadArticle(ARTICLE as never, Date.UTC(2026, 10, 28)),
         bodyHtml: '<p><mark id="read-shared-line">Text.</mark></p>',
         readNext: [],
+        libraryNext: null,
         placeShared,
       })
     )

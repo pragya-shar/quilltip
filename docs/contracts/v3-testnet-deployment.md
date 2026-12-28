@@ -123,6 +123,37 @@ On 2026-11-27T16:59:55.161Z, these variables were set on the v3 Convex deploymen
 
 <!-- contract-set:v3:end -->
 
+### Passkey accounts
+
+Every passkey account is a contract of its own. All of them run the same code
+and name the same verifier contract, which checks the passkey's signature.
+Neither belongs to the contract set above. The hourly production check and
+`contracts:extend-v2` need the values in this table.
+
+| What                  | Value                                                              |
+| --------------------- | ------------------------------------------------------------------ |
+| passkey account code  | `c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1` |
+| passkey verifier      | `CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F`         |
+| passkey verifier code | `e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76` |
+
+They were read from the ledger on 2026-12-28, from a passkey account made for a
+test. To check them again, take the address of any passkey account (`C...`). The
+three commands only read, and need no key:
+
+```bash
+# The account's code
+stellar contract info hash --network testnet --id <passkey account>
+# Its first signer: "External", then the verifier's address, then the passkey
+stellar contract read --network testnet --id <passkey account> --output json \
+  --key-xdr AAAAEAAAAAEAAAACAAAADwAAAApTaWduZXJEYXRhAAAAAAADAAAAAA==
+# The verifier's code
+stellar contract info hash --network testnet --id <verifier>
+```
+
+An account whose first signer was removed has no such entry: take another one.
+Change the table when the app makes its accounts from other code, or after a
+testnet reset. Accounts made before still need the old code.
+
 ### Upgrading the Tab to the grant code
 
 Upgrade in place only from the code first deployed here (WASM `2773ff1e…`), which has no grant entries. Never upgrade a Tab that ran an earlier build of the grant change, which kept granted marks in temporary storage, to this code: this code reads the marks from persistent storage, so every earlier granted key would read as an ordinary key and its gift could never be tipped or withdrawn. One such Tab exists on testnet, `CBCNPKXOYCF2EBL2QPV2QYWUZ2TKDACHGK6MY7KGJNBCVTGYZTI2WQT3`, deployed to time the grant; leave it as it is.

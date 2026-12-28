@@ -65,7 +65,7 @@ import { chainView } from './closingSessions'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
-import { moneyMoves } from './moves'
+import { moneyMoves, movesWent } from './moves'
 import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 
 // The balance inside the real application shell, on the money layer's own
@@ -77,6 +77,7 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //   ?cents=     one tip of this many cents on each side, arrived, and
 //               earnings of its share
 //   ?on-its-way= earnings of this many cents that have not arrived
+//   ?paid=      earnings of this many cents that were paid out already
 //   ?withdraw=  a withdrawal state or transition (./withdrawal)
 //   ?ready=     with ?withdraw=long: the amount ready, in base units
 //   ?act=       add, add-fail: a stand-in money act. The Add money sheet
@@ -158,6 +159,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //               newer server: a kind and an asset this page has no words
 //               for), `none` (a server that lists them, for a person who has
 //               none). Absent: no answer about them.
+//   ?went=      with ?moves=: where the earnings went (./moves,
+//               `movesWent`). By default to the kind of account of now.
 //   ?sent=, ?thanked=, ?ask=  many tips sent, a first page of them, and which
 //               were thanked (../sentTips)
 //   ?words=     the words the newest tip to the person was for; past 160
@@ -292,6 +295,11 @@ if (params.has('on-its-way') && base.earnings.status === 'ready')
   base.earnings = {
     ...base.earnings,
     pending: money(Number(params.get('on-its-way'))),
+  }
+if (params.has('paid') && base.earnings.status === 'ready')
+  base.earnings = {
+    ...base.earnings,
+    collected: money(Number(params.get('paid'))),
   }
 // `?waiting-tip`: see above. Its receipt offers Send.
 if (params.has('waiting-tip'))
@@ -454,7 +462,15 @@ const earlierWallets = {
 } as const
 const earlier = params.get('earlier') as keyof typeof earlierWallets | null
 
-const moves = moneyMoves(params.get('moves'), Date.now())
+const moves = movesWent(
+  moneyMoves(params.get('moves'), Date.now()),
+  params.get('went') ??
+    (params.get('passkey') === 'loading'
+      ? 'unsaid'
+      : params.has('passkey')
+        ? 'passkey'
+        : 'wallet')
+)
 
 function useEarningsState(given: EarningsView): EarningsView {
   const known =

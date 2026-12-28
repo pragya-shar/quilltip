@@ -2,7 +2,7 @@ import type { MetadataRoute } from 'next'
 import type { FunctionReturnType } from 'convex/server'
 import { api } from '@/convex/_generated/api'
 import { goodAnswerFor } from '@/lib/seo/keptAnswers'
-import { getLibraryOpen } from '@/lib/seo/publicContent'
+import { getLibraryTexts } from '@/lib/seo/publicContent'
 import { publicQuery } from '@/lib/seo/publicQuery'
 import { buildSitemap, type SitemapArticle } from '@/lib/seo/sitemapEntries'
 
@@ -47,7 +47,7 @@ const readArticles = goodAnswerFor(
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   // A read that failed is not a yes.
-  const libraryOpen = (await getLibraryOpen()) === true
+  const libraryOpen = Boolean(await getLibraryTexts())
   try {
     return buildSitemap(await readArticles(PAGE_LIMIT_MS), libraryOpen)
   } catch (error) {

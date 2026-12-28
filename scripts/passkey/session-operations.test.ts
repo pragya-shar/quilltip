@@ -151,6 +151,7 @@ const typed = {
   'articles/listBrowseAuthors': true,
   'articles/getContinueReadingArticle': true,
   'articleCredits/libraryOpen': true,
+  'articleCredits/libraryTexts': true,
   'articles/getArticleVersion': true,
   'articles/getArticleBySlug': true,
   'articles/listSitemapEntries': true,

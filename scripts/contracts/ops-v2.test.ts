@@ -26,6 +26,7 @@ import {
   Keypair,
   Operation,
   SorobanDataBuilder,
+  StrKey,
   TransactionBuilder,
   nativeToScVal,
   xdr,
@@ -120,6 +121,10 @@ const WASM = {
   tab: 'ef11847d42ed950949fa97c1c6722fa68c107d5fdd4757d35aecf24a2367b9f3',
   nft: '42ef93fc23eace86a9a46efbc1705b8c8471f87cbab6c7837b1907fcb74033c3',
 }
+/** What a passkey account runs, and the verifier it names. */
+const ACCOUNT_WASM = 'c5'.repeat(32)
+const VERIFIER_WASM = 'e6'.repeat(32)
+const VERIFIER = StrKey.encodeContract(Buffer.alloc(32, 7))
 /** CONFIG_SETTING_STATE_ARCHIVAL as a Quickstart local network returns it. */
 const ARCHIVAL_XDR =
   'AAAACAAAAAoAL3YAAAAC0AAB2IAAAAAAAAAEvwAAAAAAAAl+AAAD6AAAAB4AAABAAAehIAAAAAc='
@@ -612,6 +617,177 @@ describe('dry run and submit', () => {
     }
     expect(submit).not.toHaveBeenCalled()
   }, 15_000)
+
+  describe('what every passkey account needs', () => {
+    const verifierKey = instanceEntry('verifier', VERIFIER).ledgerKey
+    const names = 'account-code,verifier-code,verifier-instance'
+    const pair = (wasm = ACCOUNT_WASM, verifier = VERIFIER) => [
+      '--account-wasm',
+      wasm,
+      '--verifier',
+      verifier,
+    ]
+    /** `network1000` with a verifier that runs `code`, and without `gone`. */
+    const withVerifier = (
+      code = VERIFIER_WASM,
+      { liveUntil = 1100, gone = '', at = VERIFIER } = {}
+    ): RpcHandler => {
+      const base = network1000(liveUntil)
+      const instance = instanceEntry('verifier', at).ledgerKey
+      return (method, params) => {
+        const answer = base(method, params) as {
+          entries?: { key: string; xdr: string }[]
+        }
+        if (method !== 'getLedgerEntries') return answer
+        return {
+          ...answer,
+          entries: answer
+            .entries!.filter((e) => e.key !== gone)
+            .map((e) =>
+              e.key === instance ? { ...e, xdr: instanceEntryXdr(code, at) } : e
+            ),
+        }
+      }
+    }
+    const setFile = (name: string) =>
+      readFileSync(join(keysDir, 'integration', name), 'utf8')
+    const listed = () =>
+      (
+        JSON.parse(setFile('ttl-report.json')) as {
+          rows: { label: string; owner: string }[]
+        }
+      ).rows
+    const passkeyRows = () =>
+      listed()
+        .filter((r) => r.owner === 'account' || r.owner === 'verifier')
+        .map((r) => r.label)
+        .sort()
+
+    it('is listed once named, and stays in later reports and in the restore tool', async () => {
+      stubRpc(withVerifier())
+      const submit = vi.spyOn(network, 'submit').mockResolvedValue(fakeTx)
+      await extend.main(argv(), LOCAL_ENV)
+      expect(listed()).toHaveLength(7)
+      expect(passkeyRows()).toEqual([])
+
+      const rows = [
+        'account Wasm c5c5c5c5c5c5…',
+        'verifier Wasm e6e6e6e6e6e6…',
+        'verifier instance',
+      ]
+      await extend.main([...argv(), ...pair()], LOCAL_ENV)
+      expect(listed()).toHaveLength(10)
+      expect(passkeyRows()).toEqual(rows)
+      expect(logged()).toContain('cost now: 1.0001000 XLM in all')
+
+      // Without the options, and with other code behind the verifier.
+      stubRpc(withVerifier('d7'.repeat(32)))
+      await extend.main(argv(), LOCAL_ENV)
+      expect(passkeyRows()).toEqual([
+        rows[0],
+        'verifier Wasm d7d7d7d7d7d7…',
+        rows[2],
+      ])
+      expect(setFile('ledger-entries.json')).not.toContain(VERIFIER_WASM)
+
+      expect(submit).not.toHaveBeenCalled()
+      stubRpc(withVerifier(VERIFIER_WASM, { liveUntil: 0 }))
+      await restore.main([...argv(), '--submit'], LOCAL_ENV)
+      expect(submit.mock.calls.map((call) => call[1].slice(0, 4))).toEqual(
+        expect.arrayContaining([
+          ['contract', 'restore', '--wasm-hash', ACCOUNT_WASM],
+          ['contract', 'restore', '--wasm-hash', VERIFIER_WASM],
+          ['contract', 'restore', '--id', VERIFIER],
+        ])
+      )
+    }, 20_000)
+
+    it('--only sends its three entries and no other', async () => {
+      stubRpc(withVerifier())
+      const submit = vi.spyOn(network, 'submit').mockResolvedValue(fakeTx)
+      const only = [...sending(), '--only', names]
+      await expect(extend.main(only, LOCAL_ENV)).rejects.toThrow(
+        '--only account-code needs --account-wasm and --verifier'
+      )
+      expect(submit).not.toHaveBeenCalled()
+
+      const upper = pair(ACCOUNT_WASM.toUpperCase())
+      expect(await extend.main([...only, ...upper], LOCAL_ENV)).toBe(0)
+      expect(submit.mock.calls.map((call) => call[1].slice(0, 4))).toEqual([
+        ['contract', 'extend', '--wasm-hash', ACCOUNT_WASM],
+        ['contract', 'extend', '--wasm-hash', VERIFIER_WASM],
+        ['contract', 'extend', '--id', VERIFIER],
+      ])
+      const instance = submit.mock.calls[2]![1]
+      expect(instance.filter((a) => a === '--key-xdr')).toHaveLength(1)
+      expect(instance[instance.indexOf('--key-xdr') + 1]).toBe('AAAAFA==')
+
+      submit.mockClear()
+      expect(await extend.main(only, LOCAL_ENV)).toBe(0)
+      expect(submit).toHaveBeenCalledTimes(3)
+    }, 20_000)
+
+    it('sends nothing when an entry it was told of is not on the network', async () => {
+      const submit = vi.spyOn(network, 'submit').mockResolvedValue(fakeTx)
+      const only = [...sending(), '--only', names, ...pair()]
+      const account = codeEntry('account', ACCOUNT_WASM).ledgerKey
+      stubRpc(withVerifier(VERIFIER_WASM, { gone: account }))
+      await expect(extend.main(only, LOCAL_ENV)).rejects.toThrow(
+        'Not on the network: account-code. Nothing was sent.'
+      )
+      stubRpc(withVerifier(VERIFIER_WASM, { gone: verifierKey }))
+      await expect(extend.main(only, LOCAL_ENV)).rejects.toThrow(
+        'Not on the network: verifier-code, verifier-instance.'
+      )
+      expect(logged()).toContain('verifier: no instance on the network')
+      expect(submit).not.toHaveBeenCalled()
+    }, 20_000)
+
+    it('a new pair replaces the old one, and the report says what it dropped', async () => {
+      stubRpc(withVerifier())
+      await extend.main([...argv(), ...pair()], LOCAL_ENV)
+      expect(logged()).not.toContain('is not tracked any more')
+
+      const next = StrKey.encodeContract(Buffer.alloc(32, 8))
+      stubRpc(withVerifier('d7'.repeat(32), { at: next }))
+      await extend.main([...argv(), ...pair('a1'.repeat(32), next)], LOCAL_ENV)
+      expect(listed()).toHaveLength(10)
+      const file = setFile('ledger-entries.json')
+      for (const old of [ACCOUNT_WASM, VERIFIER_WASM, VERIFIER])
+        expect(file).not.toContain(old)
+      expect(logged()).toContain(
+        `account: Wasm ${ACCOUNT_WASM} is not tracked any more`
+      )
+      expect(logged()).toContain(
+        `verifier: ${VERIFIER} is not tracked any more`
+      )
+    }, 20_000)
+
+    it('refuses a wrong pair, and keeps the one it has', async () => {
+      const fetched = stubRpc(withVerifier())
+      for (const [wrong, words] of [
+        [pair().slice(0, 2), 'go together'],
+        [pair().slice(2), 'go together'],
+        [pair('c5'.repeat(31)), '64 hex characters'],
+        [pair(ACCOUNT_WASM, CONTRACT_IDS.core.slice(1)), 'contract address'],
+        [
+          pair(ACCOUNT_WASM, Keypair.random().publicKey()),
+          'must be a contract address',
+        ],
+      ] as const)
+        await expect(
+          extend.main([...argv(), ...wrong], LOCAL_ENV)
+        ).rejects.toThrow(words)
+      expect(fetched).not.toHaveBeenCalled()
+
+      await extend.main([...argv(), ...pair()], LOCAL_ENV)
+      const before = setFile('ledger-entries.json')
+      await expect(
+        extend.main([...argv(), ...pair(VERIFIER_WASM)], LOCAL_ENV)
+      ).rejects.toThrow('is the code of the verifier, not of the account')
+      expect(setFile('ledger-entries.json')).toBe(before)
+    }, 20_000)
+  })
 
   it('extend --max-xlm: needed to send, holds for the whole run, and is the fee the CLI signs', async () => {
     const fetched = stubRpc(network1000(1100))

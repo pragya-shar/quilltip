@@ -159,6 +159,30 @@ test('writes one credit for each, once, and takes them off again', async () => {
   expect(await articles()).toEqual(before)
 })
 
+// A text that was taken down keeps its credit when it leaves the list. That one
+// row would keep the Library's links alive with no page behind them.
+test('closing also takes off the credit of a text that left the list', async () => {
+  const { t, ids, set, rows } = await site()
+  await set({ apply: true })
+  await t.run((ctx) =>
+    ctx.db.insert('articleCredits', {
+      kind: 'sample',
+      articleId: ids['by-a-person'] as never,
+    })
+  )
+  // Opening again leaves it alone: the receipts of its tips name it.
+  expect(await set({ apply: true })).toMatchObject({ changed: 0 })
+  expect(await rows()).toHaveLength(43)
+  expect(await set({ remove: true })).toMatchObject({
+    matched: 42,
+    changed: 43,
+  })
+  expect(await rows()).toHaveLength(43)
+  await set({ remove: true, apply: true })
+  expect(await rows()).toEqual([])
+  expect(await set({ remove: true })).toMatchObject({ changed: 0 })
+})
+
 test('corrects a credit that says something else, and leaves one row', async () => {
   const { t, ids, set, rows } = await site()
   await set({ apply: true })
