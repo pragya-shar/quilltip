@@ -17,8 +17,9 @@ import {
 } from './lib/passkey/accountOf'
 import {
   accountGuardByUser,
-  backupAddEnabled,
+  backupAddEnabledFor,
   backupClosedStatus,
+  backupSurfaceOpen,
 } from './lib/passkey/backupCut'
 import { backupAsk, leaveTurn } from './lib/sponsor/turns'
 import {
@@ -127,6 +128,19 @@ export const myPasskeys = query({
           o.kind === 'backup_expire') &&
         (o.status === 'queued' || o.status === 'submitted')
     )
+    const addEnabled = backupAddEnabledFor(parent.account.contractId)
+    const hasUnproven = passkeys.some((p) => !p.tested)
+    if (
+      !backupSurfaceOpen({
+        addEnabled,
+        activeKeyCount: passkeys.length,
+        hasUnproven,
+        closed: closed !== null,
+        hasOpenOp: hasInFlightOp,
+      })
+    ) {
+      return null
+    }
 
     let now: BackupAnswer | null = null
     if (hasInFlightOp) {
@@ -145,7 +159,7 @@ export const myPasskeys = query({
     }
 
     return {
-      addEnabled: backupAddEnabled(),
+      addEnabled,
       passkeys,
       now,
     }

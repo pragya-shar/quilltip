@@ -364,6 +364,7 @@ async function setupTwoKeyReconcilerWorld() {
       },
       proofChallenge: 'proof-ch-2',
       now: NOW + 1_000,
+      allowClosedSwitch: true,
     }
   )
   await t.mutation(internal.passkeyBackupStore.completeCandidateProof, {
@@ -371,6 +372,7 @@ async function setupTwoKeyReconcilerWorld() {
     proofChallenge: proof.proofChallenge,
     credentialId: CRED_2,
     now: NOW + 2_000,
+    allowClosedSwitch: true,
   })
   const prep = await t.mutation(internal.passkeyBackupStore.prepareBackupAdd, {
     userId: n.userId,
@@ -401,6 +403,7 @@ async function setupTwoKeyReconcilerWorld() {
     reading: completeReading(1_001, 1, [healthyRule(0, KEY_1)]),
     now: NOW + 4_000,
     sponsorBalanceStroops: '900000000',
+    allowClosedSwitch: true,
   })
   const added = await t.mutation(
     internal.passkeyBackupStore.reconcileBackupAdd,

@@ -63,7 +63,9 @@ import {
 } from './lib/passkey/accountOf'
 import {
   accountGuardByUser,
+  backupAddEnabledFor,
   backupClosedStatus,
+  backupSurfaceOpen,
   hasOpenOrReservedPracticeGrant,
 } from './lib/passkey/backupCut'
 import {
@@ -197,13 +199,6 @@ const BACKUP_POST_ADD_RENT_DELAY_MS = 2_000
 const BACKUP_RECOVERY_ALERT_AGE_MS = 24 * 60 * 60_000
 /** 14 days at ~5 s/ledger (14 * 17,280): switch-off rent alert threshold. */
 const BACKUP_RENT_SWITCH_OFF_ALERT_LEDGERS = 241_920
-
-/** `PASSKEY_BACKUP` stays closed/absent unless explicitly enabled in tests. */
-export function backupAddEnabled(
-  env: Record<string, string | undefined> = process.env
-): boolean {
-  return env.PASSKEY_BACKUP === 'true'
-}
 
 function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
@@ -981,14 +976,14 @@ export const beginEnrollment = internalMutation({
     allowClosedSwitch: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    if (!args.allowClosedSwitch && !backupAddEnabled()) {
-      backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
-    }
     assertSponsorAllowedForSend({})
     const { parent, account, network } = await requireDeployedParent(
       ctx,
       args.userId
     )
+    if (!args.allowClosedSwitch && !backupAddEnabledFor(account)) {
+      backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
+    }
     const binding = await requireApproverBinding(
       ctx,
       args.userId,
@@ -1092,11 +1087,15 @@ export const submitCandidateAndIssueProof = internalMutation({
     }),
     proofChallenge: v.string(),
     now: v.number(),
+    allowClosedSwitch: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const enrollment = await ctx.db.get(args.enrollmentId)
     if (!enrollment || enrollment.stage !== 'awaiting_candidate') {
       backupError('BACKUP_ENROLLMENT_INVALID', 'Enrollment is not open.')
+    }
+    if (!args.allowClosedSwitch && !backupAddEnabledFor(enrollment.account)) {
+      backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
     }
     if (args.now >= enrollment.expiresAt) {
       await ctx.db.patch(enrollment._id, {
@@ -1161,6 +1160,7 @@ export const completeCandidateProof = internalMutation({
     proofChallenge: v.string(),
     credentialId: v.string(),
     now: v.number(),
+    allowClosedSwitch: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const enrollment = await ctx.db.get(args.enrollmentId)
@@ -1172,6 +1172,9 @@ export const completeCandidateProof = internalMutation({
       enrollment.candidate.credentialId !== args.credentialId
     ) {
       backupError('BACKUP_PROOF_INVALID', 'Proof does not match enrollment.')
+    }
+    if (!args.allowClosedSwitch && !backupAddEnabledFor(enrollment.account)) {
+      backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
     }
     if (args.now >= enrollment.expiresAt) {
       await ctx.db.patch(enrollment._id, {
@@ -1208,11 +1211,11 @@ export const prepareBackupAdd = internalMutation({
     allowClosedSwitch: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    if (!args.allowClosedSwitch && !backupAddEnabled()) {
-      backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
-    }
     assertSponsorAllowedForSend({})
     const { parent, account } = await requireDeployedParent(ctx, args.userId)
+    if (!args.allowClosedSwitch && !backupAddEnabledFor(account)) {
+      backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
+    }
     const binding = await requireApproverBinding(
       ctx,
       args.userId,
@@ -1392,6 +1395,7 @@ export const claimBackupAddSubmit = internalMutation({
     /** Required live sponsor native XLM balance in stroops read right before claim. */
     sponsorBalanceStroops: v.string(),
     now: v.number(),
+    allowClosedSwitch: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     assertSponsorAllowedForSend({})
@@ -1404,6 +1408,9 @@ export const claimBackupAddSubmit = internalMutation({
       !op.open
     ) {
       backupError('BACKUP_BAD_STATE', 'Prepared add operation not found.')
+    }
+    if (!args.allowClosedSwitch && !backupAddEnabledFor(op.account)) {
+      backupError('BACKUP_OFF', 'Backup passkeys are not enabled.')
     }
     if (args.now >= op.createdAt + BACKUP_PREPARE_TTL_MS) {
       backupError('BACKUP_OP_EXPIRED', 'Prepared operation expired.')
@@ -5530,6 +5537,15 @@ export const readPublicCallerContext = internalQuery({
       }
     }
 
+    const addEnabled = backupAddEnabledFor(parent.account.contractId)
+    const surfaceOpen = backupSurfaceOpen({
+      addEnabled,
+      activeKeyCount: passkeys.length,
+      hasUnproven: unprovenTarget !== null,
+      closed: closed !== null,
+      hasOpenOp: inFlightOp !== null,
+    })
+
     return {
       ok: true as const,
       userId: args.userId,
@@ -5538,7 +5554,8 @@ export const readPublicCallerContext = internalQuery({
       account: parent.account.contractId,
       network: parent.account.network,
       wasmHash: effectiveWasmHash(parent, ''),
-      addEnabled: backupAddEnabled(),
+      addEnabled,
+      surfaceOpen,
       freshSession,
       latestConfirmationAt,
       approver: {

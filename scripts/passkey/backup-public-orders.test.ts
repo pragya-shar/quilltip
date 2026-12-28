@@ -47,7 +47,12 @@ import {
   type BackupPublicChainDeps,
   type ChainReadResult,
 } from '../../convex/lib/passkey/backupPublicFlow'
-import { backupClosedStatus } from '../../convex/lib/passkey/backupCut'
+import { StrKey } from '@stellar/stellar-sdk'
+import {
+  backupAddEnabledFor,
+  backupClosedStatus,
+  parsePasskeyBackupSetting,
+} from '../../convex/lib/passkey/backupCut'
 import { checkRegistration } from '../../convex/lib/passkey/webauthn'
 import { buildSignedAuthEntryForTest } from '../../convex/lib/passkey/backupSponsor'
 import {
@@ -2118,5 +2123,508 @@ describe('Step 1 public backup passkey API & orders', () => {
         lostStillWorks: true,
       },
     })
+  })
+
+  it('parses PASSKEY_BACKUP as off, all ("true"), listed C... allowlist, or unreadable (fail-closed on any typo)', () => {
+    const acctA = ACCOUNT
+    const acctB = StrKey.encodeContract(Buffer.alloc(32, 77))
+    const typoA = acctA.slice(0, -1) + (acctA.endsWith('A') ? 'B' : 'A')
+    const classicG = 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7'
+
+    expect(parsePasskeyBackupSetting({})).toEqual({ state: 'off' })
+    expect(parsePasskeyBackupSetting({ PASSKEY_BACKUP: '' })).toEqual({
+      state: 'off',
+    })
+    expect(parsePasskeyBackupSetting({ PASSKEY_BACKUP: '   ' })).toEqual({
+      state: 'off',
+    })
+    expect(parsePasskeyBackupSetting({ PASSKEY_BACKUP: 'true' })).toEqual({
+      state: 'all',
+    })
+    expect(parsePasskeyBackupSetting({ PASSKEY_BACKUP: ' true ' })).toEqual({
+      state: 'all',
+    })
+    expect(backupAddEnabledFor(acctA, { PASSKEY_BACKUP: 'true' })).toBe(true)
+
+    const single = parsePasskeyBackupSetting({ PASSKEY_BACKUP: acctA })
+    expect(single.state).toBe('listed')
+    if (single.state === 'listed') {
+      expect(single.count).toBe(1)
+      expect(single.accounts.has(acctA)).toBe(true)
+      expect(single.accounts.has(acctB)).toBe(false)
+    }
+    expect(backupAddEnabledFor(acctA, { PASSKEY_BACKUP: acctA })).toBe(true)
+    expect(backupAddEnabledFor(acctB, { PASSKEY_BACKUP: acctA })).toBe(false)
+
+    const multi = parsePasskeyBackupSetting({
+      PASSKEY_BACKUP: ` ${acctA} , ${acctB} , ${acctA} `,
+    })
+    expect(multi.state).toBe('listed')
+    if (multi.state === 'listed') expect(multi.count).toBe(2)
+    expect(
+      backupAddEnabledFor(acctB, { PASSKEY_BACKUP: `${acctA}, ${acctB}` })
+    ).toBe(true)
+
+    for (const bad of [
+      'TRUE',
+      'on',
+      'yes',
+      'tru',
+      `true,${acctA}`,
+      `${acctA},`,
+      `,${acctA}`,
+      `${acctA},,${acctB}`,
+      `${acctA}, ${typoA}`,
+      typoA,
+      classicG,
+    ]) {
+      expect(parsePasskeyBackupSetting({ PASSKEY_BACKUP: bad })).toEqual({
+        state: 'unreadable',
+      })
+      expect(backupAddEnabledFor(acctA, { PASSKEY_BACKUP: bad })).toBe(false)
+      expect(backupAddEnabledFor(acctB, { PASSKEY_BACKUP: bad })).toBe(false)
+    }
+  })
+
+  it('with switches absent on a normal 1-passkey open account (with or without a foreign key on chain), all public functions perform zero DB writes and zero outside calls', async () => {
+    const foreignPub =
+      '0488e858380b6f59e03847f6e6f99f773ef24ff1608a6c13301c2cb5218a96be77a78e66e4e73df8df77d33f70a1c78c8f5829cb6f9c7f99e8be7d94a8b7ce2051'
+    const foreignKey = signerKeyHexFor(foreignPub, 'Zm9yZWlnbi1rZXktMTIzNA')!
+
+    const snapshotTables = (t: T) =>
+      t.run(async (ctx) => {
+        const tables = [
+          'rateLimits',
+          'sessionConfirmations',
+          'passkeyBackupEnrollments',
+          'passkeyBackupOps',
+          'passkeyAccountGuards',
+          'passkeyAccountWaits',
+          'passkeySignerRules',
+          'passkeySigners',
+          'passkeyBackupRent',
+          'passkeyBackupPoolDays',
+          'passkeyBackupFeeRefusals',
+          'passkeyBackupOpAlerts',
+        ] as const
+        const out: Record<string, unknown[]> = {}
+        for (const name of tables) {
+          out[name] = await ctx.db.query(name).collect()
+        }
+        return out
+      })
+
+    for (const withForeignKey of [false, true]) {
+      vi.stubEnv('PASSKEY_BACKUP', '')
+      vi.stubEnv('PASSKEY_ADD', '')
+      vi.stubEnv('SPONSOR_SEND_STOP', '')
+      vi.stubEnv('SPONSOR_ENABLED', 'true')
+
+      const { t, userId, sessionId } = await seedPrimaryAccount()
+      const act = makeActionCtx(t)
+      const id = { userId, sessionId }
+      const asUser = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      const state = {
+        now: NOW,
+        reading: completeReading(
+          1_000,
+          withForeignKey ? 2 : 1,
+          withForeignKey
+            ? [healthyRule(0, KEY_1), healthyRule(1, foreignKey, 'stranger')]
+            : [healthyRule(0, KEY_1)]
+        ),
+      }
+      let outsideCalls = 0
+      const strictDeps = makeDeps(state, {
+        readAccountRules: async () => {
+          outsideCalls++
+          return {
+            reading: state.reading,
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            sponsorBalanceStroops: '900000000',
+          }
+        },
+        estimateAddFees: async () => {
+          outsideCalls++
+          throw new Error('must not estimateAddFees')
+        },
+        estimateRemovalFee: async () => {
+          outsideCalls++
+          throw new Error('must not estimateRemovalFee')
+        },
+        submitSignedAdd: async () => {
+          outsideCalls++
+          throw new Error('must not submitSignedAdd')
+        },
+        submitSignedRemoval: async () => {
+          outsideCalls++
+          throw new Error('must not submitSignedRemoval')
+        },
+        reconcileDrift: async () => {
+          outsideCalls++
+          throw new Error('must not reconcileDrift')
+        },
+        scheduleRentRenewal: async () => {
+          outsideCalls++
+          throw new Error('must not scheduleRentRenewal')
+        },
+        recordConfirmation: async () => {
+          outsideCalls++
+          throw new Error('must not recordConfirmation')
+        },
+        logDetail: async () => {
+          outsideCalls++
+          throw new Error('must not logDetail')
+        },
+      })
+
+      const before = await snapshotTables(t)
+
+      // 1. User summary & myPasskeys hide backup surface.
+      const me = (await asUser.query(api.users.getCurrentUser, {}))!
+      expect('passkeyBackup' in me).toBe(false)
+      expect(
+        await asUser.query(api.passkeyBackupPublic.myPasskeys, {})
+      ).toBeNull()
+
+      // 2. Every public action & mutation refuses with zero writes and zero RPC.
+      expect(await runInspectAccount(act, id, strictDeps)).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(await runStartAddBackup(act, id, ORIGIN, strictDeps)).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(
+        await runSubmitAddCandidate(
+          act,
+          id,
+          {
+            enrollmentId: 'fake' as Id<'passkeyBackupEnrollments'>,
+            responseJson: '{}',
+          },
+          strictDeps
+        )
+      ).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(
+        await runCompleteAddProofAndPrepare(
+          act,
+          id,
+          { enrollmentId: 'fake' as Id<'passkeyBackupEnrollments'> },
+          strictDeps
+        )
+      ).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(
+        await runSubmitAdd(
+          act,
+          id,
+          { opId: 'fake' as Id<'passkeyBackupOps'>, signedEntryB64: 'x' },
+          strictDeps
+        )
+      ).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(
+        await runPreviewRemoval(act, id, { kind: 'stray' }, strictDeps)
+      ).toEqual({
+        ok: false,
+        answer: {
+          kind: 'retry_later',
+          context: 'stray',
+          lostStillWorks: false,
+        },
+      })
+      expect(
+        await runPrepareRemoval(
+          act,
+          id,
+          { reason: { kind: 'stray' } },
+          strictDeps
+        )
+      ).toEqual({
+        ok: false,
+        answer: {
+          kind: 'retry_later',
+          context: 'stray',
+          lostStillWorks: false,
+        },
+      })
+      expect(
+        await runSubmitRemoval(
+          act,
+          id,
+          { opId: 'fake' as Id<'passkeyBackupOps'>, signedEntryB64: 'x' },
+          strictDeps
+        )
+      ).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(await runBeginProveBackup(act, id, ORIGIN, strictDeps)).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(
+        await runCompleteProveBackup(
+          act,
+          id,
+          { token: 'a.b', responseJson: '{}' },
+          strictDeps
+        )
+      ).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(await runBeginConfirmSession(act, id, ORIGIN, strictDeps)).toEqual(
+        {
+          ok: false,
+          answer: {
+            kind: 'retry_later',
+            context: 'add',
+            lostStillWorks: false,
+          },
+        }
+      )
+      expect(
+        await runCompleteConfirmSession(
+          act,
+          id,
+          { token: 'a.b', responseJson: '{}' },
+          strictDeps
+        )
+      ).toEqual({
+        ok: false,
+        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+      })
+      expect(
+        await asUser.mutation(api.passkeyBackupPublic.cancelAddEnrollment, {})
+      ).toEqual({ cancelled: 0 })
+
+      const after = await snapshotTables(t)
+      expect(after).toEqual(before)
+      expect(outsideCalls).toBe(0)
+    }
+  })
+
+  it('PASSKEY_BACKUP C... allowlist gates add at every step through claim while letting an account removed from the list finish a half-done removal', async () => {
+    const otherContract = StrKey.encodeContract(Buffer.alloc(32, 88))
+    // 1. Account NOT on allowlist sees nothing and is refused.
+    vi.stubEnv('PASSKEY_BACKUP', otherContract)
+    const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+    const act = makeActionCtx(t)
+    const id = { userId, sessionId }
+    const asUser = t.withIdentity({ subject: `${userId}|${sessionId}` })
+    const state = {
+      now: NOW,
+      reading: completeReading(1_000, 1, [healthyRule(0, KEY_1)]),
+    }
+    const deps = makeDeps(state)
+
+    expect(
+      'passkeyBackup' in (await asUser.query(api.users.getCurrentUser, {}))!
+    ).toBe(false)
+    expect(
+      await asUser.query(api.passkeyBackupPublic.myPasskeys, {})
+    ).toBeNull()
+    expect(await runStartAddBackup(act, id, ORIGIN, deps)).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+
+    // 2. Put ACCOUNT on allowlist -> can start add, then remove ACCOUNT from list
+    // at EACH step (candidate, proof/prepare, submitAdd, claimBackupAddSubmit) ->
+    // every step refuses with BACKUP_OFF ("nothing changed").
+    vi.stubEnv('PASSKEY_BACKUP', `${otherContract}, ${ACCOUNT}`)
+    expect(
+      (await asUser.query(api.users.getCurrentUser, {}))?.passkeyBackup
+    ).toEqual({ addEnabled: true, state: 'one' })
+    expect(
+      (await asUser.query(api.passkeyBackupPublic.myPasskeys, {}))?.addEnabled
+    ).toBe(true)
+
+    const started = await runStartAddBackup(act, id, ORIGIN, deps)
+    expect(started.ok).toBe(true)
+    if (!started.ok) return
+    const k2 = await createCredential({
+      challenge: started.options.challenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+      userHandle: started.options.user.id,
+    })
+
+    // Turn off before submitAddCandidate -> refused.
+    vi.stubEnv('PASSKEY_BACKUP', otherContract)
+    expect(
+      await runSubmitAddCandidate(
+        act,
+        id,
+        {
+          enrollmentId: started.enrollmentId,
+          responseJson: JSON.stringify(k2.response),
+        },
+        deps
+      )
+    ).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+
+    // Re-allow for submitAddCandidate, then remove before completeAddProofAndPrepare -> refused.
+    vi.stubEnv('PASSKEY_BACKUP', ACCOUNT)
+    const cand = await runSubmitAddCandidate(
+      act,
+      id,
+      {
+        enrollmentId: started.enrollmentId,
+        responseJson: JSON.stringify(k2.response),
+      },
+      deps
+    )
+    expect(cand.ok).toBe(true)
+    if (!cand.ok) return
+    const k2Proof = await getAssertion(k2.credential, {
+      challenge: cand.proofChallenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+    })
+    vi.stubEnv('PASSKEY_BACKUP', '')
+    expect(
+      await runCompleteAddProofAndPrepare(
+        act,
+        id,
+        {
+          enrollmentId: started.enrollmentId,
+          responseJson: JSON.stringify(k2Proof),
+        },
+        deps
+      )
+    ).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+
+    // Re-allow for prepare, then remove before submitAdd AND direct claimBackupAddSubmit -> both refused.
+    vi.stubEnv('PASSKEY_BACKUP', ACCOUNT)
+    const prepped = await runCompleteAddProofAndPrepare(
+      act,
+      id,
+      {
+        enrollmentId: started.enrollmentId,
+        responseJson: JSON.stringify(k2Proof),
+      },
+      deps
+    )
+    expect(prepped.ok).toBe(true)
+    if (!prepped.ok) return
+    const signedAdd = buildSignedAuthEntryForTest({
+      preparedEntryB64: prepped.preparedEntryB64,
+      ruleId: prepped.approverRuleId,
+      verifierContractId: VERIFIER,
+      signerKeyHex: KEY_1,
+    })
+    vi.stubEnv('PASSKEY_BACKUP', otherContract)
+    expect(
+      await runSubmitAdd(
+        act,
+        id,
+        { opId: prepped.opId, signedEntryB64: signedAdd },
+        deps
+      )
+    ).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+    await expect(
+      t.mutation(internal.passkeyBackupStore.claimBackupAddSubmit, {
+        opId: prepped.opId,
+        userId,
+        sessionId,
+        signedEntryB64: signedAdd,
+        txHash: 'aa'.repeat(32),
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        reading: state.reading,
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 1_000,
+      })
+    ).rejects.toThrow(/BACKUP_OFF/)
+
+    // 3. An account taken OFF the list while its removal is half done can still finish it.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(prepped.opId, { status: 'cancelled', open: undefined })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_1,
+        publicKeyRaw: PUB_1,
+        ruleId: 0,
+        lifecycle: 'listed',
+        label: 'primary',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_2,
+        publicKeyRaw: PUB_2,
+        ruleId: 1,
+        lifecycle: 'quarantined',
+        label: 'backup',
+        quarantinedAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      await ctx.db.insert('passkeyAccountGuards', {
+        parentId,
+        userId,
+        account: ACCOUNT,
+        intakeState: 'closed_recovery',
+        closedAt: NOW,
+        closedByRecoveryId: 'rec-half',
+        landedRemovalsInRecovery: 1,
+        recoveryTargetRuleIds: [1, 2],
+        recoveryReason: { kind: 'lost', lostCredentialId: CRED_2 },
+        recoveryApproverCredentialId: CRED_1,
+        recoveryRuleReserves: [{ ruleId: 2, reserveStroops: '10000000' }],
+        updatedAt: NOW,
+      })
+    })
+    state.reading = completeReading(1_010, 3, [
+      healthyRule(0, KEY_1),
+      policyRule(2, KEY_2),
+    ])
+    vi.stubEnv('PASSKEY_BACKUP', otherContract) // Account removed from allowlist!
+    expect(
+      (await asUser.query(api.users.getCurrentUser, {}))?.passkeyBackup
+    ).toEqual({
+      addEnabled: false,
+      state: 'closed_removal',
+      closedMode: 'act',
+    })
+    expect(
+      await asUser.query(api.passkeyBackupPublic.myPasskeys, {})
+    ).not.toBeNull()
+    const contPrev = await runPreviewRemoval(
+      act,
+      id,
+      { kind: 'continue' },
+      deps
+    )
+    expect(contPrev.ok).toBe(true)
+    const contPrep = await runPrepareRemoval(
+      act,
+      id,
+      { reason: { kind: 'continue' } },
+      deps
+    )
+    expect(contPrep.ok).toBe(true)
   })
 })

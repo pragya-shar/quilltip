@@ -60,6 +60,7 @@ import {
   signerKeyHexFor,
   type AskLedgerEntries,
 } from './lib/passkey/rules'
+import { backupAddEnabledFor } from './lib/passkey/backupCut'
 import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
 import { backupAsk } from './lib/sponsor/turns'
 
@@ -1062,6 +1063,15 @@ export const submitSignedBackupAdd = internalAction({
         signedEntryB64: args.signedEntryB64,
       })
       if (existing) return existing
+    }
+    if (!backupAddEnabledFor(args.account)) {
+      return {
+        ok: false,
+        stage: 'claim',
+        code: 'BACKUP_OFF',
+        detail: 'Adding a backup passkey is not enabled.',
+        feeStroops: '0',
+      }
     }
     if (sponsorSendingStopped()) {
       return {

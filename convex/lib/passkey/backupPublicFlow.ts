@@ -280,6 +280,7 @@ type CallerContextOk = {
   network: string
   wasmHash: string
   addEnabled: boolean
+  surfaceOpen: boolean
   freshSession: boolean
   latestConfirmationAt: number | null
   approver: {
@@ -592,6 +593,9 @@ export async function runInspectAccount(
   const caller = await loadCaller(ctx, identity, now)
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
+  }
+  if (!caller.surfaceOpen) {
+    return { ok: false, answer: groupBackupCode('BACKUP_OFF') }
   }
   const allowed = await ctx.runMutation(
     internal.passkeyBackupStore.consumeBackupPublicLimit,
@@ -959,6 +963,12 @@ export async function runSubmitAddCandidate(
       answer: groupBackupCode(caller.code, { context: 'add' }),
     }
   }
+  if (!caller.addEnabled) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
   const enrollment = await ctx.runQuery(
     internal.passkeyBackupStore.readEnrollmentForSession,
     {
@@ -1064,6 +1074,12 @@ export async function runCompleteAddProofAndPrepare(
     return {
       ok: false,
       answer: groupBackupCode(caller.code, { context: 'add' }),
+    }
+  }
+  if (!caller.addEnabled) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
     }
   }
   const enrollment = await ctx.runQuery(
@@ -1222,6 +1238,12 @@ export async function runSubmitAdd(
       answer: groupBackupCode(caller.code, { context: 'add' }),
     }
   }
+  if (!caller.addEnabled) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
   const op = await ctx.runQuery(internal.passkeyBackupStore.readOpForSession, {
     opId: input.opId,
     userId: caller.userId,
@@ -1310,6 +1332,14 @@ export async function runPreviewRemoval(
   const caller = await loadCaller(ctx, identity, now)
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
+  }
+  if (!caller.surfaceOpen) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', {
+        context: reasonInput.kind === 'continue' ? 'stray' : reasonInput.kind,
+      }),
+    }
   }
   const resolved = resolveRemovalReason(caller, reasonInput)
   if (!resolved.ok) {
@@ -1457,6 +1487,14 @@ export async function runPrepareRemoval(
   const caller = await loadCaller(ctx, identity, now)
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
+  }
+  if (!caller.surfaceOpen) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', {
+        context: input.reason.kind === 'continue' ? 'stray' : input.reason.kind,
+      }),
+    }
   }
   const resolved = resolveRemovalReason(caller, input.reason)
   if (!resolved.ok) {
@@ -1630,6 +1668,9 @@ export async function runSubmitRemoval(
   const caller = await loadCaller(ctx, identity, now)
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
+  }
+  if (!caller.surfaceOpen) {
+    return { ok: false, answer: groupBackupCode('BACKUP_OFF') }
   }
   const op = await ctx.runQuery(internal.passkeyBackupStore.readOpForSession, {
     opId: input.opId,
@@ -1812,6 +1853,19 @@ export async function runBeginProveBackup(
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
   }
+  if (!caller.surfaceOpen) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
+  const target = caller.unprovenTarget
+  if (!target) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_BAD_STATE', { context: 'add' }),
+    }
+  }
   const allowed = await ctx.runMutation(
     internal.passkeyBackupStore.consumeBackupPublicLimit,
     {
@@ -1825,13 +1879,6 @@ export async function runBeginProveBackup(
     return {
       ok: false,
       answer: groupBackupCode('BACKUP_RATE_LIMITED', { context: 'add' }),
-    }
-  }
-  const target = caller.unprovenTarget
-  if (!target) {
-    return {
-      ok: false,
-      answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },
     }
   }
   try {
@@ -1880,11 +1927,17 @@ export async function runCompleteProveBackup(
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
   }
+  if (!caller.surfaceOpen) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
   const target = caller.unprovenTarget
   if (!target) {
     return {
-      ok: true,
-      answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },
+      ok: false,
+      answer: groupBackupCode('BACKUP_BAD_STATE', { context: 'add' }),
     }
   }
   try {
@@ -2136,6 +2189,12 @@ export async function runBeginConfirmSession(
       answer: groupBackupCode(caller.code, { context: 'add' }),
     }
   }
+  if (!caller.addEnabled) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
   const allowed = await ctx.runMutation(
     internal.passkeyBackupStore.consumeBackupPublicLimit,
     {
@@ -2201,6 +2260,12 @@ export async function runCompleteConfirmSession(
     return {
       ok: false,
       answer: groupBackupCode(caller.code, { context: 'add' }),
+    }
+  }
+  if (!caller.addEnabled) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
     }
   }
   try {
