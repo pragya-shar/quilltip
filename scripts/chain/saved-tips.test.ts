@@ -2567,6 +2567,10 @@ describe('a first tip that can start, and is only saved for now', () => {
     expect(await opening()).toBe('ended')
     const s = await saved(w, r)
     expect(await opening()).toBeUndefined()
+    // Saving is turned off: no tip carries the account any more.
+    vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+    expect(await opening()).toBe('ended')
+    vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
     await accountIs(w, r, { retrying: true, updatedAt: Date.now() })
     expect(await opening()).toBeUndefined()
     // Its tip ended unsent: the account is said as it stands again.
