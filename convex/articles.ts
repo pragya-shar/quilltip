@@ -1103,12 +1103,16 @@ export const saveDraft = mutation({
 })
 
 // One-off after deploy: bunx convex run articles:backfillArticleTagsAndSearchContent
+// Leaves test accounts alone: their articles may be out of the search index on
+// purpose (testAccounts:setArticlesInSearch).
 export const backfillArticleTagsAndSearchContent = internalMutation({
   args: {},
   handler: async (ctx) => {
+    const hidden = await loadTestAccountIds(ctx)
     const articles = await ctx.db.query('articles').collect()
     let updated = 0
     for (const article of articles) {
+      if (hidden.has(article.authorId)) continue
       const searchContent = buildSearchContent(article.title, article.excerpt, {
         tags: article.tags,
         content: article.content,

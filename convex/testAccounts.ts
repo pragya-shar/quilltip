@@ -1,6 +1,11 @@
 import { ConvexError, v } from 'convex/values'
-import { internalMutation, internalQuery } from './_generated/server'
+import {
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+} from './_generated/server'
 import { findPasswordAccount } from './auth'
+import { buildSearchContent } from './lib/articleListing'
 import { deliveryEmail, normalizeEmail } from './lib/email'
 import { emailDomain, normalizeDomain } from './lib/internalAccounts'
 
@@ -59,6 +64,20 @@ export const setTestAccount = internalMutation({
   },
 })
 
+/** The one account with this exact handle. */
+async function accountAt(ctx: MutationCtx, handle: string) {
+  const [user, another] = await ctx.db
+    .query('users')
+    .withIndex('by_username', (q) => q.eq('username', handle))
+    .take(2)
+  if (!user) throw new Error('No account has this handle; nothing changed')
+  if (another)
+    throw new Error(
+      'More than one account has this handle; nothing changed. Pass the userId to setTestAccount'
+    )
+  return user
+}
+
 /**
  * Sets the flag on the one account with this exact handle, for accounts that
  * have no email address (a passkey account). A dry run unless `apply` is
@@ -79,15 +98,7 @@ export const setTestAccountByHandle = internalMutation({
     applied: v.boolean(),
   }),
   handler: async (ctx, args) => {
-    const [user, another] = await ctx.db
-      .query('users')
-      .withIndex('by_username', (q) => q.eq('username', args.handle))
-      .take(2)
-    if (!user) throw new Error('No account has this handle; nothing changed')
-    if (another)
-      throw new Error(
-        'More than one account has this handle; nothing changed. Pass the userId to setTestAccount'
-      )
+    const user = await accountAt(ctx, args.handle)
     const wanted = args.isTestAccount ?? true
     const applied = args.apply === true
     if ((user.isTestAccount === true) === wanted)
@@ -98,6 +109,67 @@ export const setTestAccountByHandle = internalMutation({
         updatedAt: Date.now(),
       })
     return { matched: 1, changed: 1, applied }
+  },
+})
+
+/**
+ * Takes the published articles of one marked account out of the full-text
+ * index of search (`inSearch: false`), or puts them back. Search shows none of
+ * them either way, but passes over each one that matches, whole article by
+ * whole article. A dry run unless `apply` is true. Counts only.
+ *   bunx convex run testAccounts:setArticlesInSearch '{"handle":"qa_writer","inSearch":false}'
+ *
+ * Only a marked account's articles can be taken out: those of any other would
+ * vanish from search. So before a mark is taken off, put the articles back.
+ * That works without the mark too, if the mark went first.
+ *
+ * An article that the account publishes again is back in the index; a dry run
+ * counts it.
+ */
+export const setArticlesInSearch = internalMutation({
+  args: {
+    handle: v.string(),
+    inSearch: v.boolean(),
+    apply: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    matched: v.number(),
+    articles: v.number(),
+    changed: v.number(),
+    applied: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const user = await accountAt(ctx, args.handle)
+    if (!args.inSearch && user.isTestAccount !== true)
+      throw new Error(
+        'This account is not marked as a test account; nothing changed'
+      )
+    const articles = await ctx.db
+      .query('articles')
+      .withIndex('by_author_published', (q) =>
+        q.eq('authorId', user._id).eq('published', true)
+      )
+      .collect()
+    const applied = args.apply === true
+    let changed = 0
+    for (const {
+      _id,
+      title,
+      excerpt,
+      tags,
+      content,
+      searchContent,
+    } of articles) {
+      if ((searchContent !== undefined) === args.inSearch) continue
+      changed++
+      if (applied)
+        await ctx.db.patch(_id, {
+          searchContent: args.inSearch
+            ? buildSearchContent(title, excerpt, { tags, content })
+            : undefined,
+        })
+    }
+    return { matched: 1, articles: articles.length, changed, applied }
   },
 })
 
