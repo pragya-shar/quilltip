@@ -16,8 +16,9 @@ export const AFTER_PRESS_MS = 1000
 
 /** The last pointer press or release anywhere on the page. */
 let lastPointerAt = -Infinity
-/** The last press of any kind: a pointer's, a key's, or one that assistive
- * technology makes, which is a click with neither before it. */
+/** The last press of any kind: a pointer's, or the click that a key or
+ * assistive technology makes. Not a key as it goes down: a Space clicks as it
+ * comes up, which can be after a change. */
 let lastPressAt = -Infinity
 let watching = false
 /** Starts noting presses; called on first use. */
@@ -27,12 +28,8 @@ export function watchPointer() {
   const note = () => {
     lastPointerAt = lastPressAt = performance.now()
   }
-  const noteKey = ({ key }: KeyboardEvent) => {
-    if (key === 'Enter' || key === ' ') lastPressAt = performance.now()
-  }
   window.addEventListener('pointerdown', note, true)
   window.addEventListener('pointerup', note, true)
-  window.addEventListener('keydown', noteKey, true)
   window.addEventListener(
     'click',
     () => (lastPressAt = performance.now()),
