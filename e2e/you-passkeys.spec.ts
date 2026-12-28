@@ -337,6 +337,14 @@ async function faultsNow(page: Page) {
     ...(await unreadableWords(sheet(page).locator('.qt-passkeys'))),
     ...(await pastTheEdge(page)),
   ]
+  for (const mark of await sheet(page).locator('.qt-spinner').all()) {
+    const { width, height } = await mark.evaluate((el) => {
+      // Its laid-out size: turning changes the drawn box.
+      const { offsetWidth: width, offsetHeight: height } = el as HTMLElement
+      return { width, height }
+    })
+    if (width !== height) found.push(`the busy mark: ${width} by ${height} px`)
+  }
   const { height } = page.viewportSize()!
   for (const b of await sheet(page).getByRole('button').all()) {
     await b.scrollIntoViewIfNeeded()

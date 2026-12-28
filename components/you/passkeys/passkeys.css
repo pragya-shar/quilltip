@@ -22,6 +22,10 @@
     gap: var(--qt-space-2);
     margin: 0;
   }
+  /* Beside a heading of two lines it stays a circle. */
+  .qt-passkeys .qt-spinner {
+    flex: none;
+  }
   /* Empty, it stays in the page (a screen reader hears what it says next) and
    * takes no room. */
   .qt-passkeys__note:empty {
