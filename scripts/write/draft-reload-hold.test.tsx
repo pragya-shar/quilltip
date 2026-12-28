@@ -756,4 +756,203 @@ describe('editor retirement reload deferral while typing', () => {
     await vi.advanceTimersByTimeAsync(100)
     expect(reloads).toHaveBeenCalledTimes(1)
   })
+
+  it('reloads immediately and keeps A’s words for A when checked() receives B’s token before any storage event', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    const swaps: GatedConvexClient[] = []
+    gate.swap = (fresh) => swaps.push(fresh)
+    localStorage.setItem(KEY, token('x|s-a'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+    expect(gate.bound).toBe('x')
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    let latestHidden = false
+    function Editor({ userId }: { userId: string | null }) {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      latestHidden = handle.hidden
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: gate },
+          createElement(Editor, { userId: 'x' })
+        )
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    holdStore = true
+    liveSession!.change({
+      title: 'Private A',
+      doc: doc('A words typed before B arrived.'),
+    })
+
+    // Auth library hands checked() Account B's token before any storage event
+    // triggers reconcile(): must reload at once, hide A's draft, and keep A's
+    // words stored under A's ownerId.
+    const nextToken = await move.checked(
+      gate,
+      [async () => token('y|s-b'), vi.fn()],
+      { forceRefreshToken: true }
+    )
+    expect(nextToken).toBeNull()
+    expect(gate.retired).toBe(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: swaps[0]! },
+          createElement(Editor, { userId: null })
+        )
+      )
+    })
+    expect(latestHolding).toBe(false)
+    expect(latestHidden).toBe(true)
+    const dump = Array.from(
+      { length: storage.length },
+      (_, i) => storage.getItem(storage.key(i)!) ?? ''
+    ).join('\n')
+    expect(dump).toContain('A words typed before B arrived.')
+    expect(dump).toContain('"ownerId":"x"')
+  })
+
+  it('holds and keeps the whole sentence when an idle saved draft gets one letter before retirement lands', async () => {
+    vi.resetModules()
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    const baseWrite = store.write.bind(store)
+    let holdStore = false
+    store.write = (...args) =>
+      holdStore ? new Promise(() => {}) : baseWrite(...args)
+    hoisted.store = store
+    hoisted.storage = storage
+
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+    const { useDraft } = await import('@/hooks/write/useDraft')
+
+    const gate = new GatedConvexClient(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    const swaps: GatedConvexClient[] = []
+    gate.swap = (fresh) => swaps.push(fresh)
+    localStorage.setItem(KEY, token('x|s-old-order'))
+    await move.checked(gate, [async () => localStorage.getItem(KEY), vi.fn()], {
+      forceRefreshToken: false,
+    })
+
+    const localId = newLocalId()
+    let liveSession: DraftSession | null = null
+    let latestHolding = false
+    let latestHidden = false
+    function Editor({ userId }: { userId: string | null }) {
+      const handle = useDraft(
+        { kind: 'local', localId },
+        { loading: false, userId }
+      )
+      liveSession = handle.session
+      latestHolding = handle.holdingTyping
+      latestHidden = handle.hidden
+      return null
+    }
+    vi.useRealTimers()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: gate },
+          createElement(Editor, { userId: 'x' })
+        )
+      )
+    })
+    await vi.waitFor(() => expect(liveSession).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    // Draft is saved and sits idle well past the quiet window.
+    liveSession!.change({ title: 'Draft', doc: doc('First words.') })
+    await liveSession!.flushDevice()
+    expect(liveSession!.needsLeaveGuard).toBe(false)
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    // Store stalls; session ends on server, and the writer types a first
+    // letter before retirement lands in the browser.
+    holdStore = true
+    liveSession!.change({ title: 'Draft', doc: doc('First words. E') })
+
+    localStorage.removeItem(KEY)
+    expect(move.reconcile(gate)).toBe(true)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: swaps[0]! },
+          createElement(Editor, { userId: null })
+        )
+      )
+    })
+    expect(reloads).toHaveBeenCalledTimes(0)
+    expect(latestHolding).toBe(true)
+    expect(latestHidden).toBe(false)
+
+    // Writer finishes the rest of the sentence, then pauses: every letter is
+    // kept on the device before reload fires once.
+    liveSession!.change({
+      title: 'Draft',
+      doc: doc('First words. Every last letter kept.'),
+    })
+    await vi.advanceTimersByTimeAsync(1_200)
+    expect(reloads).toHaveBeenCalledTimes(1)
+    expect(latestHolding).toBe(false)
+    expect(latestHidden).toBe(true)
+    const dump = Array.from(
+      { length: storage.length },
+      (_, i) => storage.getItem(storage.key(i)!) ?? ''
+    ).join('\n')
+    expect(dump).toContain('First words. Every last letter kept.')
+  })
 })

@@ -404,7 +404,11 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
         }
         if (!session.needsLeaveGuard) setSaveStalled(false)
       }) ?? (() => {})
-    const releaseHold = registerReloadHold((proceed) => {
+    const releaseHold = registerReloadHold((proceed, options) => {
+      if (options?.anotherAccount) {
+        session.pageHidden()
+        return false
+      }
       const editable =
         !session.locked && !session.held && session.status?.kind !== 'gone'
       if (!editable) return false

@@ -148,12 +148,12 @@ function retire(
     onSignInPage() &&
     (window.location.pathname !== '/signin' || storedToken(gate) !== '')
   const wantsLoad = load && typeof window !== 'undefined' && !skipLoad
-  // Ask any active draft editor before swapping clients so it can keep the
-  // writing surface mounted only while typing finishes (never delaying
-  // closing the old connection, stopping sync, or switching to another
-  // account that is already signed in on this browser).
+  // Ask any active draft editor before swapping clients so it can flush words
+  // synchronously on an account switch or hold briefly while active typing
+  // finishes on a sign-out (never delaying closing the old connection,
+  // stopping sync, or reloading onto another account).
   const deferred =
-    wantsLoad && !anotherAccount && deferReload(() => reloadOnce(move))
+    wantsLoad && deferReload(() => reloadOnce(move), { anotherAccount })
   flushSync(() => gate.swap?.(fresh))
   void gate.close()
   closed(null)
@@ -373,7 +373,7 @@ async function checkedWithHold(
     if (!account) return null
     gate.bound = account
   } else if (account !== gate.bound)
-    return retire(gate, `${gate.bound}>${account}`)
+    return retire(gate, `${gate.bound}>${account}`, true, Boolean(account))
   if (
     token === held &&
     token !== gate.handed &&
