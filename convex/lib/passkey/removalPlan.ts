@@ -101,6 +101,13 @@ export type RemovalPlanInput = {
    */
   excludedApproverRuleId?: number
   excludedFirstTargetRuleId?: number
+  /**
+   * Target end ledger that a `backup_expire` call would set at this reading.
+   * Policy-protected rules whose own `validUntil` is already at or before this
+   * ledger cannot be expired safely and move behind actionable rules so they
+   * never block remaining removals or "lost passkey first".
+   */
+  expireAtLedger?: number
 }
 
 export type RemovalPlanResult = {
@@ -131,6 +138,18 @@ function samePublicKey(a: string, b: string): boolean {
 
 function isRuleActive(rule: ResolvedRule, ledger: number): boolean {
   return rule.validUntil === null || rule.validUntil >= ledger
+}
+
+function ruleEndsBeforeOurExpiry(
+  rule: ResolvedRule,
+  expireAtLedger: number | undefined
+): boolean {
+  return (
+    expireAtLedger !== undefined &&
+    rule.policies.length > 0 &&
+    rule.validUntil !== null &&
+    rule.validUntil <= expireAtLedger
+  )
 }
 
 function ruleHoldsPublicKey(rule: ResolvedRule, publicKeyRaw: string): boolean {
@@ -344,6 +363,18 @@ export function planBackupRemoval(input: RemovalPlanInput): RemovalPlanResult {
     base
 
   if (
+    input.opKind === 'backup_expire' &&
+    input.expireAtLedger !== undefined &&
+    targetRule.validUntil !== null &&
+    targetRule.validUntil <= input.expireAtLedger
+  ) {
+    backupError(
+      'BACKUP_RULE_ENDING_SOON',
+      'That rule ends by itself in a few minutes. Try again then.'
+    )
+  }
+
+  if (
     input.fixedRecoveryTargets !== undefined &&
     !input.fixedRecoveryTargets.includes(input.targetRuleId)
   ) {
@@ -351,6 +382,12 @@ export function planBackupRemoval(input: RemovalPlanInput): RemovalPlanResult {
       'BACKUP_RULE_NOT_IN_RECOVERY_LIST',
       'That rule is not in the fixed target list for the recovery in progress.'
     )
+  }
+
+  const ruleById = new Map(complete.rules.map((r) => [r.id, r]))
+  const isEndingSoon = (id: number) => {
+    const r = ruleById.get(id)
+    return r !== undefined && ruleEndsBeforeOurExpiry(r, input.expireAtLedger)
   }
 
   const preferredByPub = new Map<string, number | undefined>()
@@ -441,8 +478,10 @@ export function planBackupRemoval(input: RemovalPlanInput): RemovalPlanResult {
       : []
     const afterNamedIds = uniqueSortedAsc([...unknownIds, ...dupIds])
 
-    const orderedNamedIds = [...namedRuleIds]
-    const orderedAfterIds = [...afterNamedIds]
+    const orderedNamedIds = namedRuleIds.filter((id) => !isEndingSoon(id))
+    const endingSoonNamedIds = namedRuleIds.filter((id) => isEndingSoon(id))
+    const orderedAfterIds = afterNamedIds.filter((id) => !isEndingSoon(id))
+    const endingSoonAfterIds = afterNamedIds.filter((id) => isEndingSoon(id))
     const excludedFirst = input.excludedFirstTargetRuleId
     if (excludedFirst !== undefined) {
       if (input.targetRuleId === excludedFirst) {
@@ -476,14 +515,23 @@ export function planBackupRemoval(input: RemovalPlanInput): RemovalPlanResult {
       }
     }
 
-    const orderedTargetRuleIds = [...orderedNamedIds, ...orderedAfterIds]
+    const orderedTargetRuleIds = [
+      ...orderedNamedIds,
+      ...orderedAfterIds,
+      ...endingSoonNamedIds,
+      ...endingSoonAfterIds,
+    ]
     if (orderedTargetRuleIds.length === 0) {
       backupError(
         'BACKUP_NOTHING_TO_REMOVE',
         'No remaining target or unknown rules need removal.'
       )
     }
-    if (namedRuleIds.length > 0 && !namedRuleIdSet.has(input.targetRuleId)) {
+    const actionableNamedSet = new Set(orderedNamedIds)
+    if (
+      orderedNamedIds.length > 0 &&
+      !actionableNamedSet.has(input.targetRuleId)
+    ) {
       backupError(
         isLost ? 'BACKUP_LOST_KEY_FIRST' : 'BACKUP_REMOVAL_OUT_OF_ORDER',
         isLost
@@ -578,12 +626,16 @@ export function planBackupRemoval(input: RemovalPlanInput): RemovalPlanResult {
       )
     }
   }
+  const orderedOtherUnknownIds = [
+    ...otherUnknownIds.filter((id) => !isEndingSoon(id)),
+    ...otherUnknownIds.filter((id) => isEndingSoon(id)),
+  ]
   return {
     complete,
     classification,
     approverRule,
     targetRule,
-    orderedTargetRuleIds: [input.targetRuleId, ...otherUnknownIds],
+    orderedTargetRuleIds: [input.targetRuleId, ...orderedOtherUnknownIds],
   }
 }
 

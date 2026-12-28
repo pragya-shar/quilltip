@@ -1912,6 +1912,12 @@ export const prepareBackupRemoval = internalMutation({
       isTakeover && openSubmitted?.targetRuleId !== undefined
         ? openSubmitted.targetRuleId
         : undefined
+    const expireAtLedger =
+      readingObj.state === 'complete'
+        ? isTakeover
+          ? readingObj.ledger + BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS + 1
+          : readingObj.ledger + BACKUP_EXPIRE_AHEAD_LEDGERS
+        : undefined
     const planned = planBackupRemoval({
       reason: args.reason,
       opKind: args.kind,
@@ -1928,6 +1934,7 @@ export const prepareBackupRemoval = internalMutation({
             excludedFirstTargetRuleId: excludedTarget,
           }
         : {}),
+      ...(expireAtLedger !== undefined ? { expireAtLedger } : {}),
     })
 
     let opDay = today
@@ -2361,6 +2368,14 @@ export const claimBackupRemovalSubmit = internalMutation({
       isTakeover && openSubmitted?.targetRuleId !== undefined
         ? openSubmitted.targetRuleId
         : undefined
+    const expireAtLedger =
+      op.kind === 'backup_expire' && op.targetValidUntil !== undefined
+        ? op.targetValidUntil
+        : readingObj.state === 'complete'
+          ? isTakeover
+            ? readingObj.ledger + BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS + 1
+            : readingObj.ledger + BACKUP_EXPIRE_AHEAD_LEDGERS
+          : undefined
     // Fresh complete account re-read & strict ordering check before mutating DB.
     const planned = planBackupRemoval({
       reason: op.reason,
@@ -2379,6 +2394,7 @@ export const claimBackupRemovalSubmit = internalMutation({
             excludedFirstTargetRuleId: excludedTarget,
           }
         : {}),
+      ...(expireAtLedger !== undefined ? { expireAtLedger } : {}),
     })
     if (planned.approverRule.id !== op.approverRuleId) {
       backupError(
@@ -3351,8 +3367,10 @@ export const reconcileBackupRemoval = internalMutation({
     }
 
     // ---- LANDED PATH ----
+    const transitionedToLanded =
+      op.status === 'submitted' || op.status === 'queued'
     let landedCount = guard.landedRemovalsInRecovery
-    if (op.status === 'submitted' || op.status === 'queued') {
+    if (transitionedToLanded) {
       const neverSent =
         op.status === 'queued' &&
         (op.sendCount ?? 0) === 0 &&
@@ -3498,10 +3516,52 @@ export const reconcileBackupRemoval = internalMutation({
         ...remainingTargetRuleIds,
         ...classification.unknownActive.map((r) => r.id),
       ])
+      const remainingRules = reading.rules.filter((r) => remainingSet.has(r.id))
+      const expiryHorizon =
+        reading.ledger + BACKUP_TAKEOVER_SIG_EXPIRY_LEDGERS + 1
+      const allEndSoon =
+        remainingRules.length > 0 &&
+        remainingRules.every(
+          (r) => r.validUntil !== null && r.validUntil <= expiryHorizon
+        )
+      const nextExpiryLedger = allEndSoon
+        ? Math.max(...remainingRules.map((r) => r.validUntil!))
+        : undefined
+      const shouldScheduleExpiryLook =
+        nextExpiryLedger !== undefined &&
+        guard.intakeState !== 'open' &&
+        guard.closedByRecoveryId === op.recoveryId &&
+        (transitionedToLanded ||
+          (op.kind === 'backup_expire' &&
+            op.targetValidUntil !== undefined &&
+            reading.ledger > op.targetValidUntil &&
+            (guard.lastSnapshotLedger ?? 0) <= op.targetValidUntil))
+      if (shouldScheduleExpiryLook) {
+        if (!transitionedToLanded) {
+          await ctx.db.patch(guard._id, {
+            lastSnapshotLedger: reading.ledger,
+            lastSnapshotNextId: reading.next,
+            lastSnapshotCount: reading.count,
+            updatedAt: args.now,
+          })
+        }
+        const waitLedgers = Math.max(1, nextExpiryLedger - reading.ledger + 1)
+        await ctx.scheduler.runAfter(
+          waitLedgers * 5_000,
+          internal.passkeyBackup.followUpBackupOp,
+          { opId: op._id }
+        )
+      }
       return {
         state: 'more_rules_remain' as const,
         remainingActiveCount: remainingSet.size,
         remainingTargetRuleIds,
+        ...(nextExpiryLedger !== undefined
+          ? {
+              nextExpiryLedger,
+              scheduledExpiryLook: shouldScheduleExpiryLook,
+            }
+          : {}),
       }
     }
 

@@ -1635,6 +1635,28 @@ export const followUpBackupOp = internalAction({
                 return { state: 'awaiting_tab_cut_read' }
               }
               if (
+                afterSend.state === 'more_rules_remain' &&
+                afterSend.nextExpiryLedger !== undefined
+              ) {
+                await cancelNext()
+                if (
+                  !afterSend.scheduledExpiryLook &&
+                  attempt < FOLLOW_UP_MAX_ATTEMPTS &&
+                  postReading.state === 'complete'
+                ) {
+                  const waitLedgers = Math.max(
+                    1,
+                    afterSend.nextExpiryLedger - postReading.ledger + 1
+                  )
+                  await ctx.scheduler.runAfter(
+                    waitLedgers * 5_000,
+                    internal.passkeyBackup.followUpBackupOp,
+                    { opId: args.opId, attempt: attempt + 1 }
+                  )
+                }
+                return { state: afterSend.state }
+              }
+              if (
                 afterSend.state !== 'waiting_signature_expiry' &&
                 afterSend.state !== 'waiting_rule_expiry' &&
                 afterSend.state !== 'waiting_practice_grants' &&
@@ -1657,7 +1679,7 @@ export const followUpBackupOp = internalAction({
           ? [op.txHash]
           : []
     const probed =
-      txHashes.length > 0
+      op.status !== 'landed' && txHashes.length > 0
         ? await probeBackupTxHashes(server, {
             txHashes,
             preparedLedger: op.preparedLedger,
@@ -1920,6 +1942,28 @@ export const followUpBackupOp = internalAction({
                   return { state: 'awaiting_tab_cut_read' }
                 }
                 if (
+                  afterResend.state === 'more_rules_remain' &&
+                  afterResend.nextExpiryLedger !== undefined
+                ) {
+                  await cancelNext()
+                  if (
+                    !afterResend.scheduledExpiryLook &&
+                    attempt < FOLLOW_UP_MAX_ATTEMPTS &&
+                    postReading.state === 'complete'
+                  ) {
+                    const waitLedgers = Math.max(
+                      1,
+                      afterResend.nextExpiryLedger - postReading.ledger + 1
+                    )
+                    await ctx.scheduler.runAfter(
+                      waitLedgers * 5_000,
+                      internal.passkeyBackup.followUpBackupOp,
+                      { opId: args.opId, attempt: attempt + 1 }
+                    )
+                  }
+                  return { state: afterResend.state }
+                }
+                if (
                   afterResend.state !== 'waiting_signature_expiry' &&
                   afterResend.state !== 'waiting_rule_expiry' &&
                   afterResend.state !== 'waiting_practice_grants' &&
@@ -1934,6 +1978,25 @@ export const followUpBackupOp = internalAction({
         }
       }
       return { state: 'waiting_signature_expiry' }
+    }
+
+    if (
+      rec.state === 'more_rules_remain' &&
+      rec.nextExpiryLedger !== undefined
+    ) {
+      await cancelNext()
+      if (!rec.scheduledExpiryLook && attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+        const waitLedgers = Math.max(
+          1,
+          rec.nextExpiryLedger - reading.ledger + 1
+        )
+        await ctx.scheduler.runAfter(
+          waitLedgers * 5_000,
+          internal.passkeyBackup.followUpBackupOp,
+          { opId: args.opId, attempt: attempt + 1 }
+        )
+      }
+      return { state: rec.state }
     }
 
     if (rec.state === 'not_landed_drift') {

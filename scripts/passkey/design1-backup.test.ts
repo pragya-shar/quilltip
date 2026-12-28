@@ -5617,4 +5617,193 @@ describe('backup passkey & recovery safeguards', () => {
       true
     )
   })
+
+  it('soon-ending policy rules go to the back of the list so actionable rules claim immediately', async () => {
+    const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
+    const { t, userId, parentId, k1Session } = await seedAccount()
+    await addK2ToAccount(t, userId, k1Session)
+    const k2 = await createK2Session(t, userId, parentId, 0)
+    const R1 = healthyRule(1, KEY_2)
+    const guardedSoon: ResolvedRule = {
+      ...healthyRule(3, KEY_1, 'Phone guarded soon'),
+      policies: [POLICY],
+      policyIds: [1],
+      validUntil: 1_040,
+    }
+    const plainK1 = healthyRule(4, KEY_1, 'Phone plain')
+    const rules = [R1, guardedSoon, plainK1]
+
+    // Rule 3 ends at 1040 (<= 1010 + 36 = 1046): expiring rule 3 is refused,
+    // and removing rule 4 prepares and claims immediately, closing the account.
+    await expect(
+      t.mutation(internal.passkeyBackupStore.prepareBackupRemoval, {
+        userId,
+        sessionId: k2,
+        recoveryId: 'rec-soon-back',
+        kind: 'backup_expire',
+        targetRuleId: 3,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        ...fixed,
+        nonce: '9401',
+        reading: completeReading(1_010, 5, rules),
+        ...EST_REM,
+        now: NOW + 8_000,
+      })
+    ).rejects.toThrow(/BACKUP_RULE_ENDING_SOON/)
+
+    const prep4 = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId: k2,
+        recoveryId: 'rec-soon-back',
+        kind: 'backup_remove',
+        targetRuleId: 4,
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        ...fixed,
+        nonce: '9402',
+        reading: completeReading(1_010, 5, rules),
+        ...EST_REM,
+        now: NOW + 8_500,
+      }
+    )
+    expect(prep4.orderedTargetRuleIds).toEqual([4, 3])
+
+    await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+      opId: prep4.opId,
+      userId,
+      sessionId: k2,
+      signedEntryB64: buildSignedAuthEntryForTest({
+        preparedEntryB64: prep4.preparedEntryB64,
+        ruleId: 1,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_2,
+      }),
+      txHash: 'f4'.repeat(32),
+      ...fixed,
+      reading: completeReading(1_011, 5, rules),
+      now: NOW + 9_000,
+      submittedMaxFeeStroops: '100000',
+      sponsorBalanceStroops: '900000000',
+    })
+    const guardAfterClaim = await t.run((ctx) =>
+      ctx.db.query('passkeyAccountGuards').first()
+    )
+    expect(guardAfterClaim?.intakeState).toBe('closed_recovery')
+    expect(guardAfterClaim?.recoveryTargetRuleIds).toEqual([4, 3])
+  })
+
+  it('plans one follow-up look one ledger after the last soon-ending remaining rule', async () => {
+    const fixed = { verifierContractId: VERIFIER, expectedWasmHash: WASM_HASH }
+    const PUB_X =
+      '045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032'
+    const KEY_X = signerKeyHexFor(PUB_X, 'dW5rbm93bi1rZXktMTIzNDU2Nzg5MDEyMzQ')!
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    try {
+      const { t, userId, parentId, k1Session } = await seedAccount()
+      await addK2ToAccount(t, userId, k1Session)
+      const k2 = await createK2Session(t, userId, parentId, 0)
+      const R0 = healthyRule(0, KEY_1)
+      const R1 = healthyRule(1, KEY_2)
+      const P1: ResolvedRule = {
+        ...healthyRule(2, KEY_X, 'Policy 1'),
+        policies: [POLICY],
+        policyIds: [1],
+        validUntil: 1_020,
+      }
+      const P2: ResolvedRule = {
+        ...healthyRule(3, KEY_X, 'Policy 2'),
+        policies: [POLICY],
+        policyIds: [1],
+        validUntil: 1_026,
+      }
+
+      const prep = await t.mutation(
+        internal.passkeyBackupStore.prepareBackupRemoval,
+        {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-soon-look',
+          kind: 'backup_remove',
+          targetRuleId: 0,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          ...fixed,
+          nonce: '9501',
+          reading: completeReading(1_005, 4, [R0, R1, P1, P2]),
+          ...EST_REM,
+          now: NOW + 8_000,
+        }
+      )
+      await t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+        opId: prep.opId,
+        userId,
+        sessionId: k2,
+        signedEntryB64: buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 1,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_2,
+        }),
+        txHash: 'f5'.repeat(32),
+        ...fixed,
+        reading: completeReading(1_006, 4, [R0, R1, P1, P2]),
+        now: NOW + 9_000,
+        submittedMaxFeeStroops: '100000',
+        sponsorBalanceStroops: '900000000',
+      })
+
+      const beforeJobs = await t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect()).map(
+          (j) => j._id
+        )
+      )
+      vi.setSystemTime(NOW + 20_000)
+      const landed = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: prep.opId,
+          ...fixed,
+          reading: completeReading(1_008, 4, [R1, P1, P2]),
+          actualFeeStroops: '100000',
+          now: NOW + 20_000,
+        }
+      )
+      // Last soon-ending rule expires at 1026 -> 1026 - 1008 + 1 = 19 ledgers = 95 s.
+      expect(landed).toMatchObject({
+        state: 'more_rules_remain',
+        remainingActiveCount: 2,
+        nextExpiryLedger: 1_026,
+        scheduledExpiryLook: true,
+      })
+      const addedJobs = await t.run(async (ctx) =>
+        (await ctx.db.system.query('_scheduled_functions').collect())
+          .filter(
+            (j) =>
+              !beforeJobs.includes(j._id) &&
+              j.state.kind === 'pending' &&
+              j.name.includes('followUpBackupOp')
+          )
+          .map((j) => Math.round((j.scheduledTime - Date.now()) / 1_000))
+      )
+      expect(addedJobs).toEqual([95])
+
+      // One ledger after the last expiry (1027), reconciling opens the account with its cut.
+      const opened = await t.mutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: prep.opId,
+          ...fixed,
+          reading: completeReading(1_027, 4, [R1, P1, P2]),
+          tabNextKeyId: { nextKeyId: 5, readAtLedger: 1_028 },
+          now: NOW + 120_000,
+        }
+      )
+      expect(opened).toMatchObject({
+        state: 'completed_and_reopened',
+        minKeyId: 5,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

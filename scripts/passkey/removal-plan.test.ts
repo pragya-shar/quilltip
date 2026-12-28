@@ -1120,5 +1120,136 @@ describe('planBackupRemoval — required three-form removal policy and public-ke
         )
       ).toBe('BACKUP_TARGET_IN_FLIGHT')
     })
+
+    it('moves policy rules ending at or before expireAtLedger behind actionable rules and does not let them block lost-passkey-first', () => {
+      const guardedSoon: ResolvedRule = {
+        ...healthyRule(3, KEY_1, 'K1 guarded soon'),
+        policies: [POLICY],
+        policyIds: [1],
+        validUntil: 1_040,
+      }
+      const guardedLater: ResolvedRule = {
+        ...healthyRule(3, KEY_1, 'K1 guarded later'),
+        policies: [POLICY],
+        policyIds: [1],
+        validUntil: 1_110,
+      }
+      const plainSoon: ResolvedRule = {
+        ...healthyRule(3, KEY_1, 'K1 plain soon'),
+        validUntil: 1_040,
+      }
+      const plainK1 = healthyRule(4, KEY_1, 'K1 plain')
+      const strayPlain = healthyRule(5, KEY_STRAY, 'Unknown plain')
+      const expireAtLedger = 1_046
+
+      // 1. K1 has a policy rule ending at 1040 (<= 1046) and a plain rule 4:
+      //    expiring rule 3 is refused as ending soon; removing rule 4 goes first.
+      expect(
+        errorCode(() =>
+          planBackupRemoval({
+            reason: { kind: 'lost', lostCredentialId: CRED_1 },
+            opKind: 'backup_expire',
+            reading: completeReading([
+              healthyRule(1, KEY_2),
+              guardedSoon,
+              plainK1,
+            ]),
+            expectedWasmHash: WASM_HASH,
+            verifierContractId: VERIFIER,
+            accountKeys: [K1, K2_PROVEN],
+            approverCredentialId: CRED_2,
+            targetRuleId: 3,
+            expireAtLedger,
+          })
+        )
+      ).toBe('BACKUP_RULE_ENDING_SOON')
+
+      const removePlain = planBackupRemoval({
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        opKind: 'backup_remove',
+        reading: completeReading([healthyRule(1, KEY_2), guardedSoon, plainK1]),
+        expectedWasmHash: WASM_HASH,
+        verifierContractId: VERIFIER,
+        accountKeys: [K1, K2_PROVEN],
+        approverCredentialId: CRED_2,
+        targetRuleId: 4,
+        expireAtLedger,
+      })
+      expect(removePlain.orderedTargetRuleIds).toEqual([4, 3])
+      expect(removePlain.quarantineCredentialId).toBe(CRED_1)
+
+      // 2. When K1 only has a soon-ending policy rule, it does not block an unknown rule behind it.
+      const removeUnknown = planBackupRemoval({
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        opKind: 'backup_remove',
+        reading: completeReading([
+          healthyRule(1, KEY_2),
+          guardedSoon,
+          strayPlain,
+        ]),
+        expectedWasmHash: WASM_HASH,
+        verifierContractId: VERIFIER,
+        accountKeys: [K1, K2_PROVEN],
+        approverCredentialId: CRED_2,
+        targetRuleId: 5,
+        expireAtLedger,
+      })
+      expect(removeUnknown.orderedTargetRuleIds).toEqual([5, 3])
+      expect(removeUnknown.quarantineCredentialId).toBe(CRED_1)
+
+      // 3. When K1 still has an actionable rule 4 beside soon-ending rule 3, rule 4 still precedes unknown rule 5.
+      expect(
+        errorCode(() =>
+          planBackupRemoval({
+            reason: { kind: 'lost', lostCredentialId: CRED_1 },
+            opKind: 'backup_remove',
+            reading: completeReading([
+              healthyRule(1, KEY_2),
+              guardedSoon,
+              plainK1,
+              strayPlain,
+            ]),
+            expectedWasmHash: WASM_HASH,
+            verifierContractId: VERIFIER,
+            accountKeys: [K1, K2_PROVEN],
+            approverCredentialId: CRED_2,
+            targetRuleId: 5,
+            expireAtLedger,
+          })
+        )
+      ).toBe('BACKUP_LOST_KEY_FIRST')
+
+      // 4. Policy rule ending after expireAtLedger (1110 > 1046) stays first.
+      const expireLater = planBackupRemoval({
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        opKind: 'backup_expire',
+        reading: completeReading([
+          healthyRule(1, KEY_2),
+          guardedLater,
+          plainK1,
+        ]),
+        expectedWasmHash: WASM_HASH,
+        verifierContractId: VERIFIER,
+        accountKeys: [K1, K2_PROVEN],
+        approverCredentialId: CRED_2,
+        targetRuleId: 3,
+        expireAtLedger,
+      })
+      expect(expireLater.orderedTargetRuleIds).toEqual([3, 4])
+
+      // 5. Plain rule without a policy ending at 1040 stays actionable first so it is removed immediately.
+      const removePlainSoon = planBackupRemoval({
+        reason: { kind: 'lost', lostCredentialId: CRED_1 },
+        opKind: 'backup_remove',
+        reading: completeReading([healthyRule(1, KEY_2), plainSoon, plainK1]),
+        expectedWasmHash: WASM_HASH,
+        verifierContractId: VERIFIER,
+        accountKeys: [K1, K2_PROVEN],
+        approverCredentialId: CRED_2,
+        targetRuleId: 3,
+        expireAtLedger,
+      })
+      expect(removePlainSoon.orderedTargetRuleIds).toEqual([3, 4])
+    })
   })
 })
