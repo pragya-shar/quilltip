@@ -24,10 +24,8 @@ import {
 import { backupAsk, leaveTurn } from './lib/sponsor/turns'
 import {
   defaultChainDeps,
-  runBeginConfirmSession,
   runBeginProveBackup,
   runCompleteAddProofAndPrepare,
-  runCompleteConfirmSession,
   runCompleteProveBackup,
   runInspectAccount,
   runPrepareRemoval,
@@ -349,29 +347,5 @@ export const completeProveBackup = action({
   handler: async (ctx, args) => {
     const identity = await liveIdentity(ctx)
     return runCompleteProveBackup(ctx, identity, args, defaultChainDeps(ctx))
-  },
-})
-
-export const beginConfirmSession = action({
-  args: { origin: v.string() },
-  handler: async (ctx, args) => {
-    const identity = await liveIdentity(ctx)
-    return runBeginConfirmSession(
-      ctx,
-      identity,
-      args.origin,
-      defaultChainDeps(ctx)
-    )
-  },
-})
-
-export const completeConfirmSession = action({
-  args: {
-    token: v.string(),
-    responseJson: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const identity = await liveIdentity(ctx)
-    return runCompleteConfirmSession(ctx, identity, args, defaultChainDeps(ctx))
   },
 })

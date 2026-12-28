@@ -45,7 +45,6 @@ import {
 } from './_generated/server'
 import { endSavedTip } from './lib/chain/savedTip'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
-import { isSessionFresh } from './lib/freshSession'
 import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
 import {
   askTurn,
@@ -5502,21 +5501,6 @@ export const readPublicCallerContext = internalQuery({
             o.kind === 'backup_expire') &&
           (o.status === 'queued' || o.status === 'submitted')
       ) ?? null
-    const freshSession = await isSessionFresh(
-      ctx,
-      args.userId,
-      args.sessionId,
-      args.now
-    )
-    const latestConfirmation = await ctx.db
-      .query('sessionConfirmations')
-      .withIndex('by_session', (q) => q.eq('sessionId', args.sessionId))
-      .order('desc')
-      .first()
-    const latestConfirmationAt =
-      latestConfirmation && latestConfirmation.userId === args.userId
-        ? latestConfirmation.at
-        : null
 
     const unprovenRuleRow =
       activeRuleRows.find((r) => r.lifecycle === 'added_unproven') ?? null
@@ -5565,8 +5549,6 @@ export const readPublicCallerContext = internalQuery({
       wasmHash: effectiveWasmHash(parent, ''),
       addEnabled,
       surfaceOpen,
-      freshSession,
-      latestConfirmationAt,
       approver: {
         credentialId: binding.credentialId,
         publicKey: approverSigner.publicKey,

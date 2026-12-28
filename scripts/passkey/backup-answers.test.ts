@@ -71,21 +71,15 @@ describe('backupAnswers: 12-group mapper', () => {
     }
   })
 
-  it('keeps fresh-sign-in-required separate from retired/ended sessions', () => {
-    expect(groupBackupCode('BACKUP_FRESH_SIGN_IN_REQUIRED')).toEqual({
-      kind: 'sign_in_again',
-      why: 'fresh_required',
-    })
+  it('maps ended/retired session codes to sign_in_again and no longer maps BACKUP_FRESH_SIGN_IN_REQUIRED', () => {
+    expect(groupBackupCode('BACKUP_FRESH_SIGN_IN_REQUIRED')).toBeNull()
     for (const code of [
       'SESSION_RETIRED',
       'SIGN_IN_AGAIN',
       'BACKUP_SIGNER_RETIRED',
       'NOT_SIGNED_IN',
     ]) {
-      expect(groupBackupCode(code)).toEqual({
-        kind: 'sign_in_again',
-        why: 'session_ended',
-      })
+      expect(groupBackupCode(code)).toEqual({ kind: 'sign_in_again' })
     }
   })
 

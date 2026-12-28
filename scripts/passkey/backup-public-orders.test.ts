@@ -5,11 +5,8 @@
  * - Live `myPasskeys` query returns opaque server handles (never raw
  *   credential IDs), `here`, `tested`, `addedAt`, and live `now` state.
  * - Journey 1A add flow with real WebAuthn registration + proof assertion:
- *   - Stale session (> 10 min) at `startAddBackup` returns
- *     `{ kind: 'sign_in_again', why: 'fresh_required' }` (never `session_ended`).
- *   - Session started at minute 7 and completed at minute 11 succeeds because
- *     `submitAddCandidate`, `completeAddProofAndPrepare`, and `submitAdd` check
- *     the live initiator session without re-rejecting on 10-min sign-in age.
+ *   - Works on any live passkey session regardless of session age (live UV=required
+ *     passkey approval + server-side WebAuthn UP/UV/type/origin checks protect adds).
  *   - Neutral on-chain rule name `'backup'` (zero user-typed labels).
  * - Proving an `added_unproven` backup key via dedicated `'backupProve'` HMAC
  *   token + fresh healthy `readRules` check.
@@ -31,10 +28,8 @@ import type { Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx } from '../../convex/_generated/server'
 import {
   openProveToken,
-  runBeginConfirmSession,
   runBeginProveBackup,
   runCompleteAddProofAndPrepare,
-  runCompleteConfirmSession,
   runCompleteProveBackup,
   runInspectAccount,
   runPrepareRemoval,
@@ -53,8 +48,10 @@ import {
   backupClosedStatus,
   parsePasskeyBackupSetting,
 } from '../../convex/lib/passkey/backupCut'
-import { checkRegistration } from '../../convex/lib/passkey/webauthn'
-import { buildSignedAuthEntryForTest } from '../../convex/lib/passkey/backupSponsor'
+import {
+  buildSignedAuthEntryForTest,
+  verifySignedBackupEntry,
+} from '../../convex/lib/passkey/backupSponsor'
 import {
   signerKeyHexFor,
   type ResolvedRule,
@@ -262,7 +259,6 @@ function makeDeps(
     }),
     reconcileDrift: async () => ({ state: 'clean' }),
     scheduleRentRenewal: async () => {},
-    recordConfirmation: async () => {},
     logDetail: async (line) => {
       logs.push(line)
     },
@@ -347,25 +343,17 @@ describe('Step 1 public backup passkey API & orders', () => {
     expect(JSON.stringify(two)).not.toContain(CRED_2)
   })
 
-  it('Journey 1A: enforces fresh_required at start only, allows minute-7 start + minute-11 finish with neutral on-chain rule name, and proves K2 via dedicated token', async () => {
+  it('Journey 1A: allows live sessions older than 10 min to add with neutral on-chain rule name, and proves K2 via dedicated token', async () => {
     const { t, userId, sessionId } = await seedPrimaryAccount()
     const act = makeActionCtx(t)
     const id = { userId, sessionId }
     const state = {
-      now: NOW + 11 * 60_000, // stale session (> 10 min)
+      now: NOW + 15 * 60_000, // older than 10 min -> still allowed on live session!
       reading: completeReading(1_000, 1, [healthyRule(0, KEY_1)]),
       logs: [] as Array<{ source: string; code: string; detail: string }>,
     }
 
-    // 1. Stale session at startAddBackup -> fresh_required (never session_ended!).
-    const staleRes = await runStartAddBackup(act, id, ORIGIN, makeDeps(state))
-    expect(staleRes).toEqual({
-      ok: false,
-      answer: { kind: 'sign_in_again', why: 'fresh_required' },
-    })
-
-    // 2. Start at minute 7 (fresh <= 10 min).
-    state.now = NOW + 7 * 60_000
+    // 1. Live session at minute 15 starts add cleanly (no 10-min sign-in wall).
     const started = await runStartAddBackup(act, id, ORIGIN, makeDeps(state))
     expect(started.ok).toBe(true)
     if (!started.ok) return
@@ -373,9 +361,8 @@ describe('Step 1 public backup passkey API & orders', () => {
       { id: CRED_1, type: 'public-key' },
     ])
 
-    // 3. Advance to minute 11 (> 10 min since sign-in!): submitAddCandidate,
-    // completeAddProofAndPrepare, and submitAdd MUST succeed on live initiator session!
-    state.now = NOW + 11 * 60_000
+    // 2. Complete candidate + proof + prepare + submit on the same session.
+    state.now = NOW + 19 * 60_000
     const created = await createCredential({
       challenge: started.options.challenge,
       origin: ORIGIN,
@@ -1290,145 +1277,243 @@ describe('Step 1 public backup passkey API & orders', () => {
     })
   })
 
-  it('confirms a stale passkey session in place (single-use dedicated token) so startAddBackup proceeds without signing out', async () => {
-    const k1Created = await createCredential({
-      challenge: 'seed-k1-ch',
-      origin: ORIGIN,
-      rpId: RP_ID,
-      userHandle: 'uh-real-k1',
-    })
-    const k1Verified = await checkRegistration(k1Created.response, {
-      challenge: 'seed-k1-ch',
-      origin: ORIGIN,
-      rpId: RP_ID,
-    })
-    const k1KeyHex = signerKeyHexFor(
-      k1Verified.publicKeyRaw,
-      k1Verified.credentialId
-    )!
-
-    const t = convexTest(schema, modules)
-    const { userId, sessionId } = await t.run(async (ctx) => {
-      const userId = await ctx.db.insert('users', {
-        username: 'stale_reader',
-        usernameLower: 'stale_reader',
-        name: 'Stale Reader',
-        stellarAddress: ACCOUNT,
-        stellarAddressVerifiedNetwork: PASSPHRASE,
-        stellarAddressVerifiedAt: NOW,
-        createdAt: NOW,
-        updatedAt: NOW,
-      })
-      const parentId = await ctx.db.insert('passkeyCredentials', {
-        userId,
-        credentialId: k1Verified.credentialId,
-        publicKey: k1Verified.publicKey,
-        publicKeyRaw: k1Verified.publicKeyRaw,
-        userHandle: 'uh-real-k1',
-        rpId: RP_ID,
-        counter: k1Verified.counter,
-        backupEligible: true,
-        backedUp: true,
-        aaguid: '00000000-0000-0000-0000-000000000000',
-        account: {
-          contractId: ACCOUNT,
-          salt: '22'.repeat(32),
-          deployer: 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7',
-          network: PASSPHRASE,
-          stage: 'deployed',
-          attempts: 1,
-          birthWasmHash: WASM_HASH,
-          updatedAt: NOW,
-        },
-        createdAt: NOW,
-        lastUsedAt: NOW,
-      })
-      const sessionId = await ctx.db.insert('authSessions', {
-        userId,
-        expirationTime: NOW + 3_600_000,
-      })
-      await ctx.db.insert('passkeySessionBindings', {
-        sessionId,
-        userId,
-        parentId,
-        credentialId: k1Verified.credentialId,
-        generation: 0,
-        verifiedAt: NOW,
-        expiresAt: NOW + 3_600_000,
-      })
-      return { userId, sessionId }
-    })
-
+  it('verifySignedBackupEntry and both claim mutations refuse entries missing UP, missing UV, invalid BE/BS, wrong client_data type, disallowed origin, bad sig length, or malformed XDR before sponsoring', async () => {
+    const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
     const act = makeActionCtx(t)
     const id = { userId, sessionId }
     const state = {
-      now: NOW + 15 * 60_000,
-      reading: completeReading(3_000, 1, [healthyRule(0, k1KeyHex)]),
+      now: NOW,
+      reading: completeReading(1_000, 1, [healthyRule(0, KEY_1)]),
       logs: [] as Array<{ source: string; code: string; detail: string }>,
     }
-    vi.setSystemTime(state.now)
-    const deps = makeDeps(state, {
-      recordConfirmation: async (input) => {
-        await t.mutation(internal.confirm.recordConfirmation, input)
+    const deps = makeDeps(state)
+
+    // Prepare a real backup_add op.
+    const started = await runStartAddBackup(act, id, ORIGIN, deps)
+    expect(started.ok).toBe(true)
+    if (!started.ok) return
+    const k2 = await createCredential({
+      challenge: started.options.challenge,
+      origin: ORIGIN,
+      rpId: RP_ID,
+      userHandle: started.options.user.id,
+    })
+    const cand = await runSubmitAddCandidate(
+      act,
+      id,
+      {
+        enrollmentId: started.enrollmentId,
+        responseJson: JSON.stringify(k2.response),
       },
-    })
-
-    // At minute 15 (> 10 min): startAddBackup asks for fresh_required.
-    expect(await runStartAddBackup(act, id, ORIGIN, deps)).toEqual({
-      ok: false,
-      answer: { kind: 'sign_in_again', why: 'fresh_required' },
-    })
-
-    // beginConfirmSession issues a dedicated sessionConfirm token targeting K1.
-    const begun = await runBeginConfirmSession(act, id, ORIGIN, deps)
-    expect(begun.ok).toBe(true)
-    if (!begun.ok) return
-    expect(begun.credentialId).toBe(k1Verified.credentialId)
-
-    // Token MUST be refused by both signIn and backupProve verifiers (domain separation).
-    await expect(
-      openSignInChallenge(deps.env(), begun.token, state.now)
-    ).rejects.toThrow()
-    await expect(
-      openProveToken(deps.env(), begun.token, {
-        userId: String(userId),
-        sessionId: String(sessionId),
-        credentialId: k1Verified.credentialId,
-        now: state.now,
-      })
-    ).rejects.toThrow()
-
-    // Complete confirmation with K1's real WebAuthn assertion (advance 1 s so at > issuedAt).
-    const assertion = await getAssertion(k1Created.credential, {
-      challenge: begun.challenge,
+      deps
+    )
+    expect(cand.ok).toBe(true)
+    if (!cand.ok) return
+    const k2Proof = await getAssertion(k2.credential, {
+      challenge: cand.proofChallenge,
       origin: ORIGIN,
       rpId: RP_ID,
     })
-    state.now += 1_000
-    vi.setSystemTime(state.now)
-    const confirmed = await runCompleteConfirmSession(
+    const addPrep = await runCompleteAddProofAndPrepare(
       act,
       id,
-      { token: begun.token, responseJson: JSON.stringify(assertion) },
+      {
+        enrollmentId: started.enrollmentId,
+        responseJson: JSON.stringify(k2Proof),
+      },
       deps
     )
-    expect(confirmed).toEqual({ ok: true, fresh: true })
+    expect(addPrep.ok).toBe(true)
+    if (!addPrep.ok) return
 
-    // Replaying the exact same confirm token MUST be refused (single-use).
-    const replay = await runCompleteConfirmSession(
-      act,
-      id,
-      { token: begun.token, responseJson: JSON.stringify(assertion) },
-      deps
-    )
-    expect(replay).toEqual({
-      ok: false,
-      answer: { kind: 'retry_now', lostStillWorks: false },
+    const badVariants: Array<{
+      label: string
+      over: Parameters<typeof buildSignedAuthEntryForTest>[0] extends infer P
+        ? Partial<P>
+        : never
+      env?: Record<string, string | undefined>
+    }> = [
+      { label: 'missing UP (UV only = 0x04)', over: { flags: 0x04 } },
+      { label: 'missing UV (UP only = 0x01)', over: { flags: 0x01 } },
+      { label: 'missing UP and UV (0x00)', over: { flags: 0x00 } },
+      { label: 'invalid BE=0 BS=1 (0x15)', over: { flags: 0x15 } },
+      {
+        label: 'short authenticator_data (36 bytes)',
+        over: { authenticatorData: new Uint8Array(36).fill(0x05) },
+      },
+      {
+        label: 'wrong client_data type (webauthn.create)',
+        over: { clientDataType: 'webauthn.create' },
+      },
+      {
+        label: 'foreign origin (https://evil.example)',
+        over: { origin: 'https://evil.example' },
+      },
+      {
+        label: 'localhost origin refused when SITE_URL is https://quilltip.me',
+        over: { origin: 'http://localhost:3000' },
+        env: { SITE_URL: 'https://quilltip.me' },
+      },
+      {
+        label: 'bad signature length (63 bytes)',
+        over: { sigBytes: new Uint8Array(63).fill(7) },
+      },
+      {
+        label: 'raw 64-byte non-XDR signature payload',
+        over: { rawPayloadBytes: new Uint8Array(64).fill(7) },
+      },
+      {
+        label: 'non-JSON client_data',
+        over: { clientDataRaw: new TextEncoder().encode('{not-json') },
+      },
+    ]
+
+    const addOp = (await t.run((ctx) => ctx.db.get(addPrep.opId)))!
+    for (const v of badVariants) {
+      const badSigned = buildSignedAuthEntryForTest({
+        preparedEntryB64: addPrep.preparedEntryB64,
+        ruleId: addPrep.approverRuleId,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_1,
+        ...v.over,
+      })
+      expect(
+        () =>
+          verifySignedBackupEntry({
+            preparedEntryB64: addPrep.preparedEntryB64,
+            signedEntryB64: badSigned,
+            expectedAccount: ACCOUNT,
+            expectedNonce: addOp.preparedNonce,
+            expectedSignatureExpirationLedger:
+              addPrep.signatureExpirationLedger,
+            approverRuleId: addPrep.approverRuleId,
+            verifierContractId: VERIFIER,
+            approverSignerKeyHex: KEY_1,
+            ...(v.env ? { env: v.env } : {}),
+          }),
+        `add verify should refuse: ${v.label}`
+      ).toThrow(/BACKUP_BAD_SIGNATURE/)
+
+      if (!v.env) {
+        await expect(
+          t.mutation(internal.passkeyBackupStore.claimBackupAddSubmit, {
+            opId: addPrep.opId,
+            userId,
+            sessionId,
+            signedEntryB64: badSigned,
+            txHash: 'ab'.repeat(32),
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            reading: state.reading,
+            sponsorBalanceStroops: '900000000',
+            now: NOW + 1_000,
+          }),
+          `claimBackupAddSubmit should refuse: ${v.label}`
+        ).rejects.toThrow(/BACKUP_BAD_SIGNATURE/)
+      }
+    }
+
+    // Production origin accepted when SITE_URL matches.
+    const prodSigned = buildSignedAuthEntryForTest({
+      preparedEntryB64: addPrep.preparedEntryB64,
+      ruleId: addPrep.approverRuleId,
+      verifierContractId: VERIFIER,
+      signerKeyHex: KEY_1,
+      origin: 'https://quilltip.me',
     })
+    expect(() =>
+      verifySignedBackupEntry({
+        preparedEntryB64: addPrep.preparedEntryB64,
+        signedEntryB64: prodSigned,
+        expectedAccount: ACCOUNT,
+        expectedNonce: addOp.preparedNonce,
+        expectedSignatureExpirationLedger: addPrep.signatureExpirationLedger,
+        approverRuleId: addPrep.approverRuleId,
+        verifierContractId: VERIFIER,
+        approverSignerKeyHex: KEY_1,
+        env: { SITE_URL: 'https://quilltip.me' },
+      })
+    ).not.toThrow()
 
-    // Same session is now fresh -> startAddBackup succeeds without signing out!
-    const started = await runStartAddBackup(act, id, ORIGIN, deps)
-    expect(started.ok).toBe(true)
+    // Prepare a real backup_remove op and verify claimBackupRemovalSubmit refuses every bad variant before paying.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(addPrep.opId, { status: 'cancelled', open: undefined })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_1,
+        publicKeyRaw: PUB_1,
+        ruleId: 0,
+        lifecycle: 'listed',
+        label: 'primary',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_2,
+        publicKeyRaw: PUB_2,
+        ruleId: 1,
+        lifecycle: 'proven_usable',
+        label: 'backup',
+        provenAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    })
+    const twoKeysReading = completeReading(1_010, 2, [
+      healthyRule(0, KEY_1),
+      healthyRule(1, KEY_2),
+    ])
+    const remPrep = await t.mutation(
+      internal.passkeyBackupStore.prepareBackupRemoval,
+      {
+        userId,
+        sessionId,
+        recoveryId: 'rec-uv-check',
+        kind: 'backup_remove',
+        targetRuleId: 1,
+        reason: { kind: 'lost', lostCredentialId: CRED_2 },
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        nonce: '7777',
+        reading: twoKeysReading,
+        estimatedFeeStroops: '358476',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 2_000,
+      }
+    )
+    for (const v of badVariants.filter((x) => !x.env)) {
+      const badRemSigned = buildSignedAuthEntryForTest({
+        preparedEntryB64: remPrep.preparedEntryB64,
+        ruleId: remPrep.approverRuleId,
+        verifierContractId: VERIFIER,
+        signerKeyHex: KEY_1,
+        ...v.over,
+      })
+      await expect(
+        t.mutation(internal.passkeyBackupStore.claimBackupRemovalSubmit, {
+          opId: remPrep.opId,
+          userId,
+          sessionId,
+          signedEntryB64: badRemSigned,
+          txHash: 'cd'.repeat(32),
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          reading: twoKeysReading,
+          submittedMaxFeeStroops: '45000',
+          sponsorBalanceStroops: '900000000',
+          now: NOW + 3_000,
+        }),
+        `claimBackupRemovalSubmit should refuse: ${v.label}`
+      ).rejects.toThrow(/BACKUP_BAD_SIGNATURE/)
+    }
+    // Confirm op stayed untouched ('prepared', never claimed) and guard stayed null.
+    expect((await t.run((ctx) => ctx.db.get(remPrep.opId)))?.status).toBe(
+      'prepared'
+    )
+    expect(
+      await t.run((ctx) => ctx.db.query('passkeyAccountGuards').first())
+    ).toBeNull()
   })
 
   it('refuses forged backup proof signature, cross-session proof token, unverified/expired/foreign/ended omitted-response add continuation, and rule retired or deleted mid-proof', async () => {
@@ -1647,7 +1732,7 @@ describe('Step 1 public backup passkey API & orders', () => {
     )
     expect(endedRes).toEqual({
       ok: false,
-      answer: { kind: 'sign_in_again', why: 'session_ended' },
+      answer: { kind: 'sign_in_again' },
     })
 
     // Now land K2 as added_unproven so we can test proof security cases 1, 2, and 4.
@@ -2269,10 +2354,6 @@ describe('Step 1 public backup passkey API & orders', () => {
           outsideCalls++
           throw new Error('must not scheduleRentRenewal')
         },
-        recordConfirmation: async () => {
-          outsideCalls++
-          throw new Error('must not recordConfirmation')
-        },
         logDetail: async () => {
           outsideCalls++
           throw new Error('must not logDetail')
@@ -2375,27 +2456,6 @@ describe('Step 1 public backup passkey API & orders', () => {
       })
       expect(
         await runCompleteProveBackup(
-          act,
-          id,
-          { token: 'a.b', responseJson: '{}' },
-          strictDeps
-        )
-      ).toEqual({
-        ok: false,
-        answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
-      })
-      expect(await runBeginConfirmSession(act, id, ORIGIN, strictDeps)).toEqual(
-        {
-          ok: false,
-          answer: {
-            kind: 'retry_later',
-            context: 'add',
-            lostStillWorks: false,
-          },
-        }
-      )
-      expect(
-        await runCompleteConfirmSession(
           act,
           id,
           { token: 'a.b', responseJson: '{}' },

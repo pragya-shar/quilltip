@@ -120,14 +120,7 @@ export type BackupAnswer =
       /** True when removing a lost passkey hit a daily limit before landing. */
       lostStillWorks: boolean
     }
-  | {
-      kind: 'sign_in_again'
-      /**
-       * `'fresh_required'` (`BACKUP_FRESH_SIGN_IN_REQUIRED`) must never claim
-       * that a passkey changed; `'session_ended'` is for retired/ended sessions.
-       */
-      why: 'fresh_required' | 'session_ended'
-    }
+  | { kind: 'sign_in_again' }
   | { kind: 'already_two' }
   | { kind: 'busy' }
   | { kind: 'cannot_here'; reason: BackupCannotHereReason }
@@ -310,16 +303,13 @@ export function groupBackupCode(
     return { kind: 'waiting' }
   }
 
-  if (code === 'BACKUP_FRESH_SIGN_IN_REQUIRED') {
-    return { kind: 'sign_in_again', why: 'fresh_required' }
-  }
   if (
     code === 'SESSION_RETIRED' ||
     code === 'SIGN_IN_AGAIN' ||
     code === 'BACKUP_SIGNER_RETIRED' ||
     code === 'NOT_SIGNED_IN'
   ) {
-    return { kind: 'sign_in_again', why: 'session_ended' }
+    return { kind: 'sign_in_again' }
   }
 
   if (code === 'BACKUP_SURVIVOR_UNPROVEN') {
@@ -438,7 +428,6 @@ export const KNOWN_BACKUP_CODES = [
   ...RETRY_TOMORROW_CODES,
   ...RETRY_LATER_CODES,
   ...PROVEN_RETRY_NOW_CODES,
-  'BACKUP_FRESH_SIGN_IN_REQUIRED',
   'SESSION_RETIRED',
   'SIGN_IN_AGAIN',
   'BACKUP_SIGNER_RETIRED',
