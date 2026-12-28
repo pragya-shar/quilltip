@@ -43,6 +43,7 @@ vi.mock('@/components/read/tipState', () => ({}))
 import { ArticleView } from '@/components/read/ArticleView'
 import { islandArticle, toReadArticle } from '@/components/read/readModel'
 import { shareLineText } from '@/components/read/shareLine'
+import { WhoWrote } from '@/components/read/WhoWrote'
 import { writtenBy } from '@/components/read/writtenBy'
 import type { ArticleCredit } from '@/convex/lib/articleCredit'
 import { LIBRARY_TEXTS, sourceNameOf } from '@/lib/library/texts'
@@ -233,6 +234,36 @@ describe('what the tip bar gets', () => {
     const own = island()
     expect(own).not.toHaveProperty('credit')
     expect(own.writer).toMatchObject({ id: 'u1', name: 'Camila Nakamura' })
+  })
+})
+
+describe("the bar's sentence, before a stranger's first tip", () => {
+  const said = (credit: ArticleCredit | undefined, line: boolean) =>
+    renderToStaticMarkup(
+      createElement(WhoWrote, {
+        article: islandArticle(toReadArticle(articleWith(credit))),
+        line,
+      })
+    )
+
+  it.each([
+    [true, 'line'],
+    [false, 'article'],
+  ])('says who wrote it and who is paid, chosen line: %s', (line, what) => {
+    expect(words(said(library, line)).trim()).toBe(
+      `Joseph Conrad wrote this ${what}. Tips go to Quilltip, not to the author.`
+    )
+  })
+  it('says it in the words under the title', () => {
+    expect(words(page(library))).toContain(
+      'Tips go to Quilltip, not to the author.'
+    )
+  })
+  it('is one sentence where nobody else is paid', () => {
+    expect(said(undefined, true)).toBe(
+      '<bdi>Camila Nakamura</bdi> wrote this line.'
+    )
+    expect(said({ kind: 'sample' }, true)).toBe('Written to test Quilltip.')
   })
 })
 

@@ -1125,7 +1125,15 @@ export function TipBar({
       : // Taken: the control as it was, amount button included, so nothing
         // moves under the finger; the pressed look and aria-busy say it.
         taken && (live || firstPaint.known)
-        ? state
+        ? // A handed first tip keeps its own words, also before the
+          // controller says it is sending.
+          (FIRST_TIP &&
+            newcomer?.sending(
+              handedOver && state.phase === 'idle' && tip.amount
+                ? { phase: 'sending', amount: tip.amount }
+                : state
+            )) ||
+          state
         : taken
           ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
           : (early.missed || tip.missed) && state.phase === 'idle'

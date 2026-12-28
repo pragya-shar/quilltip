@@ -234,6 +234,14 @@ export type BalanceView = {
    */
   practiceLeft?: Money | null
   /**
+   * For the first receipt: the one tip the server lists for this balance,
+   * and what a gift from Quilltip holds. Set only while every figure is the
+   * server's own (practice money counted in cents, nothing sending here).
+   * One listed id is not proof that no earlier tip exists: say the gift only
+   * where the money left and that tip add up to it.
+   */
+  onlyTip?: { requestId: string; gift: Money }
+  /**
    * Practice money for this reader (convex/balance.ts `practice`): whether
    * it started (the first grant was sent, or a granted key is indexed; never
    * undone), whether this browser holds a live practice key, whether grants

@@ -182,9 +182,9 @@ describe('practice grant information', () => {
     const before = { status: 'none' as const, tokens: [], availableCents: 0 }
     expect({
       notOpen: seen({ ...before, accountAddress: null, wallet: null }),
-      // The account is open, and its balance is not there: not on its way,
-      // and nothing was spent from it.
-      noBalance: seen(before),
+      // The account is open, and its balance was closed once the gift was
+      // spent and the reader's own money withdrawn: not on its way.
+      closed: seen(before),
       // No practice money was sent.
       notSent: seen({
         ...before,
@@ -197,9 +197,11 @@ describe('practice grant information', () => {
         waiting: true,
         bar: { line: 'Your practice money is on its way.' },
       },
-      noBalance: {
+      closed: {
         waiting: false,
-        bar: { line: 'Adding your own money comes later.' },
+        bar: {
+          line: 'Your practice money is spent. Adding your own money comes later.',
+        },
       },
       notSent: false,
     })

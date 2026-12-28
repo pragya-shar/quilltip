@@ -421,6 +421,17 @@ export function balanceViewOf(input: {
       : exactPractice
         ? Math.max(0, practiceCents - sendingCents)
         : practiceCents
+  // This device's own accepted tips can be listed twice.
+  const [tipId, another] = new Set(session.recentRequestIds)
+  const giftCents = session.practice?.giftCents
+  const onlyTip =
+    exactPractice &&
+    giftCents &&
+    tipId &&
+    !another &&
+    unansweredEntries(input.outbox, session).length === 0
+      ? { requestId: tipId, gift: money(giftCents) }
+      : null
   const availableCents = exactPractice
     ? practiceLeftCents!
     : tokenCents + (holds === 'both' ? (practiceLeftCents ?? 0) : 0)
@@ -497,6 +508,7 @@ export function balanceViewOf(input: {
           },
     holds,
     practiceLeft: practiceLeftCents === null ? null : money(practiceLeftCents),
+    ...(onlyTip && { onlyTip }),
     asOf: input.asOf ?? null,
     price: priceView,
     pending: money(session.pendingCents + sendingCents),
