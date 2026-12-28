@@ -17,8 +17,11 @@ import type {
   BackupClosedState,
   PasskeyBackupSummary,
 } from '../../../lib/passkey/backupAnswers'
-import { accountGeneration, activeSignerByCredential } from './accountOf'
-import { isStellarAddressVerified } from '../walletVerification'
+import {
+  accountGeneration,
+  activeSignerByCredential,
+  isPasskeyAccountForUser,
+} from './accountOf'
 
 export async function accountGuardByUser(
   ctx: QueryCtx,
@@ -294,7 +297,8 @@ export function backupAddEnabled(): boolean {
  *   2. An open `queued`/`submitted` removal/expire op for the active recovery
  *      covers the final remaining step with zero deferred rules.
  * - Every `'wait'` state has an active scheduled job that writes a row to
- *   reopen intake or clear it to `'act'`.
+ *   reopen intake or clear it to `'act'`, with the daily job as the net past
+ *   40 looks.
  */
 export async function backupClosedStatus(
   ctx: QueryCtx,
@@ -356,18 +360,7 @@ export async function passkeyUserSummary(
     .query('passkeyCredentials')
     .withIndex('by_user', (q) => q.eq('userId', user._id))
     .take(2)
-  const passkeyAccount =
-    rows.length > 1 ||
-    rows.some((row) => {
-      const a = row.account
-      if (!a) return false
-      if (a.stage === 'pending' || a.stage === 'deploying') return true
-      return (
-        a.stage === 'deployed' &&
-        user.stellarAddress === a.contractId &&
-        isStellarAddressVerified(user, a.network)
-      )
-    })
+  const passkeyAccount = isPasskeyAccountForUser(user, rows)
   const parent = rows.length === 1 ? rows[0]! : null
   if (!passkeyAccount || !parent || parent.account?.stage !== 'deployed') {
     return { passkeyAccount }

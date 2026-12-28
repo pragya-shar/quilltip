@@ -76,15 +76,14 @@ export async function activeSignerByCredential(
  * deployed one that is not the verified address, does not count: it never
  * locks the person out of their own wallet.
  */
-export async function hasPasskeyAccount(
-  ctx: QueryCtx,
-  userId: Id<'users'>
-): Promise<boolean> {
-  const user = await ctx.db.get(userId)
-  const rows = await ctx.db
-    .query('passkeyCredentials')
-    .withIndex('by_user', (q) => q.eq('userId', userId))
-    .take(2)
+/**
+ * Pure rule shared by `hasPasskeyAccount` and `passkeyUserSummary`: true while
+ * the user's address is, or is becoming, their passkey account.
+ */
+export function isPasskeyAccountForUser(
+  user: Doc<'users'> | null,
+  rows: readonly Doc<'passkeyCredentials'>[]
+): boolean {
   // Ambiguous ownership must never make a wallet replaceable.
   if (rows.length > 1) return true
   return rows.some((row) => {
@@ -98,6 +97,18 @@ export async function hasPasskeyAccount(
       isStellarAddressVerified(user, a.network)
     )
   })
+}
+
+export async function hasPasskeyAccount(
+  ctx: QueryCtx,
+  userId: Id<'users'>
+): Promise<boolean> {
+  const user = await ctx.db.get(userId)
+  const rows = await ctx.db
+    .query('passkeyCredentials')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .take(2)
+  return isPasskeyAccountForUser(user, rows)
 }
 
 export type PasskeyAccount = {
