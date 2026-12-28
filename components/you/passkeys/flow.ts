@@ -10,13 +10,7 @@ import type { MyPasskeys, BackupAnswer } from '@/lib/passkey/backupAnswers'
  */
 
 /** One press, one prompt. */
-export type PromptStep =
-  | 'confirm'
-  | 'create'
-  | 'check'
-  | 'approve'
-  | 'test'
-  | 'remove'
+export type PromptStep = 'create' | 'check' | 'approve' | 'test' | 'remove'
 
 /** What was asked for ahead of a prompt. */
 export type Ready =
@@ -27,8 +21,22 @@ export type Ready =
   | { answer: BackupAnswer | null }
 
 /** What is read: how the account stands, how its open removal goes on, or
- * what removing a passkey takes. */
-export type Look = 'account' | 'open' | { lost: string }
+ * what a removal takes: of a passkey added outside Quilltip, or a lost one. */
+export type Look = 'account' | 'open' | Plan
+export type Plan = 'added' | { lost: string }
+export const isPlan = (at: Look): at is Plan =>
+  at === 'added' || typeof at === 'object'
+
+/** How the account stood when it was read. */
+export type Looked = {
+  /** `none`: nothing is open. Null: no clear answer. */
+  answer: BackupAnswer | 'none' | null
+  /** The step it names can be approved until then. */
+  until?: number
+  /** A passkey added outside Quilltip can be removed here, and none that the
+   * person added in Quilltip goes with it. */
+  added?: boolean
+}
 
 export type PressEnd =
   /** The prompt is done, and another one follows. */
@@ -44,14 +52,7 @@ export type PressEnd =
   /** No answer came: it may or may not have arrived. */
   | { end: 'silent' }
 
-export type Place =
-  | 'home'
-  | 'confirm'
-  | 'create'
-  | 'check'
-  | 'approve'
-  | 'test'
-  | 'review'
+export type Place = 'home' | 'create' | 'check' | 'approve' | 'test' | 'review'
 
 /** `held` and `unclear` are this page's own. */
 export type Said = BackupAnswer | { kind: 'held' } | { kind: 'unclear' }
@@ -60,13 +61,22 @@ export type Flow = {
   place: Place
   /** The prompt that is open, or the read that runs. */
   busy: PromptStep | 'look' | null
+  /** What was read last, or is read now. */
+  at: Look | null
   /** The prompt that can be opened, and until when. */
   held: { step: PromptStep; until: number } | null
   /** How far a new passkey came: it exists, so going back and in again goes
    * on with it, and makes no second one. */
   made: 'check' | 'approve' | null
-  /** The passkey the person asked to remove. */
-  lost: string | null
+  /** The removal the person asked for. */
+  plan: Plan | null
+  /** `Looked.added`, for as long as `said` is that answer. */
+  added: boolean
+  /** A step of the open removal is done: the account opens again only when the
+   * removal is finished. */
+  begun: boolean
+  /** An approval was given here, and it may have reached the server. */
+  sent: boolean
   note: 'cancelled' | 'other' | 'works' | null
   /** The answer to the last press or read here, until the server's own word
    * changes. */
@@ -86,8 +96,7 @@ export type FlowEvent =
   | { type: 'read'; passkeys: MyPasskeys }
   | { type: 'go'; to: Goal; passkeys: MyPasskeys }
   | { type: 'look'; at: Look }
-  /** `none`: the account was read and nothing is open. */
-  | { type: 'looked'; answer: BackupAnswer | 'none' | null; until?: number }
+  | ({ type: 'looked' } & Looked)
   | { type: 'ready'; step: PromptStep; result: Ready }
   /** What was held ran out. */
   | { type: 'lapsed' }
@@ -97,9 +106,13 @@ export type FlowEvent =
 export const FLOW_START: Flow = {
   place: 'home',
   busy: null,
+  at: null,
   held: null,
   made: null,
-  lost: null,
+  plan: null,
+  added: false,
+  begun: false,
+  sent: false,
   note: null,
   said: null,
   had: null,
@@ -122,12 +135,9 @@ export const isOpen = (a: BackupAnswer | null): boolean =>
 export const isUnread = (
   a: BackupAnswer | null
 ): a is Extract<BackupAnswer, { kind: 'unfinished_removal' }> =>
-  a?.kind === 'unfinished_removal' &&
-  a.variant === 'chain_unreadable' &&
-  a.mode === 'act'
+  a?.kind === 'unfinished_removal' && a.variant === 'chain_unreadable'
 
 const AFTER = {
-  confirm: 'create',
   create: 'check',
   check: 'approve',
 } as const satisfies Partial<Record<PromptStep, Place & PromptStep>>
@@ -136,18 +146,18 @@ const after = (step: PromptStep) =>
 
 /** An answer the server's newer word (`p`) does not end: the account is only
  * known to be closed still, or a removal's end is what the list now shows. */
-function agrees(said: Said | null, { now, passkeys }: MyPasskeys): boolean {
+function agrees({ said }: Flow, { now, passkeys }: MyPasskeys): boolean {
   if (isUnread(now))
     return said?.kind === 'unfinished_removal'
-      ? said.mode === 'act' && said.cause === now.cause
+      ? said.mode === now.mode && said.cause === now.cause
       : said?.kind === 'next_step' &&
           said.doneCount > 0 &&
           now.cause === 'removal'
   return (
     now === null &&
-    passkeys.length === 1 &&
     said?.kind === 'done' &&
-    said.action === 'remove'
+    said.action === 'remove' &&
+    passkeys.length === 1
   )
 }
 
@@ -159,18 +169,31 @@ const isMade = (step: PromptStep, a: BackupAnswer | null): boolean =>
     : false
 
 export function flowNext(flow: Flow, event: FlowEvent): Flow {
+  const next = step(flow, event)
+  return next.said?.kind === 'next_step' && next.said.doneCount > 0
+    ? { ...next, begun: true }
+    : next
+}
+
+function step(flow: Flow, event: FlowEvent): Flow {
   switch (event.type) {
     case 'read': {
       const read = nowKey(event.passkeys)
       if (read === flow.read) return flow
+      const count = event.passkeys.passkeys.length
       return {
         ...flow,
         read,
-        had: flow.had ?? event.passkeys.passkeys.length,
+        // One more is a new one only where this sheet added it: a removal
+        // that did not go through brings the lost passkey back.
+        had:
+          flow.had === null || (count > flow.had && flow.place !== 'approve')
+            ? count
+            : flow.had,
         sawOpen: flow.sawOpen || isOpen(event.passkeys.now),
         // An earlier answer never outlives the server's newer word, except
         // where the two agree.
-        said: agrees(flow.said, event.passkeys) ? flow.said : null,
+        said: agrees(flow, event.passkeys) ? flow.said : null,
       }
     }
     case 'go':
@@ -179,6 +202,8 @@ export function flowNext(flow: Flow, event: FlowEvent): Flow {
         place: event.to === 'create' ? (flow.made ?? 'create') : event.to,
         busy: null,
         held: null,
+        begun: false,
+        sent: false,
         note: null,
         said: null,
         had: event.passkeys.passkeys.length,
@@ -186,24 +211,33 @@ export function flowNext(flow: Flow, event: FlowEvent): Flow {
       }
     case 'look':
       if (flow.busy) return flow
-      return typeof event.at === 'object'
-        ? {
-            ...flow,
-            place: 'review',
-            lost: event.at.lost,
-            busy: 'look',
-            held: null,
-            note: null,
-            said: null,
-          }
-        : { ...flow, busy: 'look', held: null, note: null }
+      return {
+        ...flow,
+        ...(isPlan(event.at)
+          ? {
+              place: 'review',
+              plan: event.at,
+              begun: false,
+              sent: false,
+              said: null,
+              // Only an open account has a lost passkey to remove, and only a
+              // closed one what was added outside Quilltip.
+              sawOpen: event.at === 'added',
+            }
+          : {}),
+        at: event.at,
+        busy: 'look',
+        held: null,
+        note: null,
+      }
     case 'looked': {
       if (flow.busy !== 'look') return flow
-      const { answer, until } = event
+      const { answer, until, added = false } = event
       const idle: Flow = {
         ...flow,
         busy: null,
         held: until ? { step: 'remove', until } : null,
+        added,
       }
       return answer === 'none'
         ? { ...idle, place: 'home', said: null }
@@ -225,9 +259,7 @@ export function flowNext(flow: Flow, event: FlowEvent): Flow {
         ...flow,
         held: null,
         made: null,
-        ...(answer?.kind === 'sign_in_again' && answer.why === 'fresh_required'
-          ? { place: 'confirm', said: null }
-          : { said: answer ?? { kind: 'unclear' } }),
+        said: answer ?? { kind: 'unclear' },
       }
     }
     case 'lapsed':
@@ -236,8 +268,17 @@ export function flowNext(flow: Flow, event: FlowEvent): Flow {
       return flow.busy ? flow : { ...flow, busy: event.step, note: null }
     case 'end': {
       if (flow.busy !== event.step) return flow
-      const idle: Flow = { ...flow, busy: null, held: null, made: null }
       const { result } = event
+      const approval = event.step === 'approve' || event.step === 'remove'
+      const idle: Flow = {
+        ...flow,
+        busy: null,
+        held: null,
+        made: null,
+        sent:
+          flow.sent ||
+          (approval && (result.end === 'answered' || result.end === 'silent')),
+      }
       switch (result.end) {
         case 'next': {
           const next = after(event.step)

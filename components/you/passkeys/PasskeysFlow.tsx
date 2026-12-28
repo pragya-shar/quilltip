@@ -5,6 +5,8 @@ import { Heading } from '@/system/components/Heading'
 import { Spinner } from '@/system/components/Spinner'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { sheetStack } from '@/shell/sheetStack'
+import { FEEDBACK_SHEET } from '../sheetIds'
 import { ActButton } from './ActButton'
 import { FLOW_START, flowNext, isUnread, nowKey, type Look } from './flow'
 import { PasskeyRows } from './PasskeyRows'
@@ -54,6 +56,7 @@ export function PasskeysFlow({
       dispatch({ type: 'go', to: does.go, passkeys: mine })
     } else if ('look' in does) void look(does.look)
     else if ('sign' in does) source.signIn()
+    else if ('write' in does) sheetStack.open(FEEDBACK_SHEET)
     else if (!flow.busy) {
       const step = does.press
       const { signal } = (prompt.current = new AbortController())
@@ -128,7 +131,12 @@ export function PasskeysFlow({
         />
       ) : null}
       {screen.back ? (
-        <ActButton act={screen.back} onAct={act} variant="quiet" />
+        <ActButton
+          act={screen.back}
+          onAct={act}
+          variant="quiet"
+          disabled={busy && !('go' in screen.back.does)}
+        />
       ) : null}
     </div>
   )

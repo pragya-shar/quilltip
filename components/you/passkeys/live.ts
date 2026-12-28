@@ -24,7 +24,7 @@ import { createLedgerClock, type LedgerClock } from '@/lib/passkey/ledgerClock'
 import { startPromptSeen } from '@/lib/passkey/promptSeen'
 import { buildTipsChain, type TipsChain } from '@/lib/passkey/tipsChain'
 import type { SignedBalanceCall } from '@/lib/balance/signer'
-import type { PressEnd, PromptStep, Ready } from './flow'
+import type { Looked, PressEnd, PromptStep, Ready } from './flow'
 import type { PasskeysSource } from './source'
 
 const server = api.passkeyBackupPublic
@@ -117,7 +117,6 @@ export function createLivePasskeys({
   let adding: (Got<'startAddBackup'> & { at: number; sent: boolean }) | null =
     null
   let candidate: Got<'submitAddCandidate'> | null = null
-  let confirming: (Got<'beginConfirmSession'> & { until: number }) | null = null
   let testing: (Got<'beginProveBackup'> & { until: number }) | null = null
   let add: Got<'completeAddProofAndPrepare'> | null = null
   let removal: Got<'prepareRemoval'> | null = null
@@ -161,14 +160,6 @@ export function createLivePasskeys({
 
   async function ask(step: PromptStep): Promise<Ready> {
     switch (step) {
-      case 'confirm': {
-        const still = held(confirming)
-        if (still) return { until: still }
-        const got = await convex.action(server.beginConfirmSession, { origin })
-        if (!got.ok) return { answer: got.answer }
-        confirming = { ...got, until: now() + CHALLENGE_HOLD_MS }
-        return { until: confirming.until }
-      }
       case 'create': {
         const still = createUntil()
         if (still) return { until: still }
@@ -326,20 +317,6 @@ export function createLivePasskeys({
     signal: AbortSignal
   ): Promise<PressEnd> {
     switch (step) {
-      case 'confirm': {
-        if (!confirming || !held(confirming)) return { end: 'stale' }
-        const asked = confirming
-        const p = await prompt(signal, () => passkey(asked, asked.credentialId))
-        if ('end' in p) return p.end
-        confirming = null
-        const got = await before(
-          convex.action(server.completeConfirmSession, {
-            token: asked.token,
-            responseJson: JSON.stringify(p.got),
-          })
-        )
-        return got.ok ? { end: 'next' } : answered(got.answer)
-      }
       case 'create': {
         if (!adding || !createUntil()) return { end: 'stale' }
         const { options, enrollmentId } = adding
@@ -440,10 +417,12 @@ export function createLivePasskeys({
     }
   }
 
-  async function account(): Promise<BackupAnswer | 'none' | null> {
+  async function account(): Promise<Looked> {
     const got = await convex.action(server.inspectAccount, {})
+    if (!got.ok) return { answer: got.answer }
     // Read, and nothing is open.
-    return got.ok && got.answer === null ? 'none' : got.answer
+    if (got.answer === null) return { answer: 'none' }
+    return { answer: got.answer, added: got.canRemoveAdded }
   }
 
   return {
@@ -451,11 +430,13 @@ export function createLivePasskeys({
     press,
     async look(at) {
       try {
-        if (at === 'account') return { answer: await account() }
+        if (at === 'account') return await account()
         reason =
           at === 'open'
             ? { kind: 'continue' }
-            : { kind: 'lost', passkeyId: at.lost }
+            : at === 'added'
+              ? { kind: 'stray' }
+              : { kind: 'lost', passkeyId: at.lost }
         const got = await prepareRemoval()
         if (got.ok) {
           const end = await approvable(got).catch(() => null)
@@ -463,7 +444,7 @@ export function createLivePasskeys({
         }
         // Nothing left to remove: how the account stands decides.
         return got.answer?.kind === 'retry_now' && got.answer.needsReconcile
-          ? { answer: await account() }
+          ? await account()
           : { answer: got.answer }
       } catch {
         return { answer: null }
@@ -482,7 +463,7 @@ export function createLivePasskeys({
             enrollmentId: adding.enrollmentId,
           })
         )
-      adding = candidate = confirming = testing = add = removal = null
+      adding = candidate = testing = add = removal = null
     },
   }
 }

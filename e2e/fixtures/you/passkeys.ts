@@ -10,9 +10,12 @@
  *             | waiting | step (step 2 of 3)
  *             | act | act-own | act-unread | act-cost | wait
  *             | outside | outside-wait | cannot
+ *             | added | added-two (a passkey added outside Quilltip, beside
+ *               one or two of the person's own)
  */
 import { useSyncExternalStore } from 'react'
 import {
+  isPlan,
   isUnread,
   type Look,
   type PressEnd,
@@ -61,9 +64,9 @@ const step = (doneCount: number, totalToday: number): BackupAnswer => ({
   nextUsesEndDate: false,
 })
 
-/** The live read's word for an account that waits for a press. */
-const closed = (cause: 'removal' | 'outside') =>
-  unfinished({ cause, variant: 'chain_unreadable' })
+/** The live read's word for a closed account. */
+const closed = (cause: 'removal' | 'outside', mode: 'act' | 'wait' = 'act') =>
+  unfinished({ cause, mode, variant: 'chain_unreadable' })
 
 /** How each closed account stands, once it is read. */
 const DETAIL: Record<string, BackupAnswer> = {
@@ -73,19 +76,22 @@ const DETAIL: Record<string, BackupAnswer> = {
   'act-unread': closed('removal'),
   'act-cost': unfinished({ costReason: true }),
   outside: unfinished({ cause: 'outside' }),
-}
-const WAITS: Record<string, BackupAnswer> = {
-  waiting: { kind: 'waiting' },
-  wait: unfinished({ variant: 'only_stay_key', mode: 'wait' }),
   'outside-wait': unfinished({
     cause: 'outside',
     variant: 'only_stay_key',
     mode: 'wait',
   }),
+  added: unfinished({ cause: 'outside' }),
+  'added-two': unfinished({ cause: 'outside' }),
+}
+const isAdded = (state: string | null) => /^added/.test(state ?? '')
+const WAITS: Record<string, BackupAnswer> = {
+  waiting: { kind: 'waiting' },
+  wait: unfinished({ variant: 'only_stay_key', mode: 'wait' }),
 }
 
 function first(state: string): MyPasskeys {
-  const two = state === 'two' || state === 'unproven' || state === 'cannot'
+  const two = ['two', 'unproven', 'cannot', 'added-two'].includes(state)
   return {
     addEnabled: state !== 'off',
     passkeys: two
@@ -94,7 +100,10 @@ function first(state: string): MyPasskeys {
     now:
       WAITS[state] ??
       (state in DETAIL
-        ? closed(state === 'outside' ? 'outside' : 'removal')
+        ? closed(
+            /^(outside|added)/.test(state) ? 'outside' : 'removal',
+            /-wait$/.test(state) ? 'wait' : 'act'
+          )
         : null),
   }
 }
@@ -142,6 +151,8 @@ export type PasskeysControl = {
   release: () => void
   /** The change that waits is confirmed. */
   land: () => void
+  /** The change that waits does not go through. */
+  fail: () => void
   /** From now on an approval is confirmed before its answer comes. */
   atOnce: () => void
   /** The server's own word, as another tab or a later read leaves it. */
@@ -175,6 +186,8 @@ export function passkeysFixture(
   let steps = state === 'step' ? 3 : 1
   let done = state === 'step' ? 1 : 0
   let changing: 'add' | 'remove' | null = null
+  let added = isAdded(state)
+  let before = mine.passkeys
   let forced: PressEnd | null = null
   let forcedLook: { answer: BackupAnswer | 'none' | null } | null =
     state === 'cannot'
@@ -206,6 +219,12 @@ export function passkeysFixture(
     if (held) await held
   }
 
+  /** As on the server: with no step done yet, everything is as it was. */
+  function fail() {
+    changing = null
+    put({ passkeys: before, now: added ? closed('outside') : null })
+  }
+
   function land() {
     if (changing === 'add') {
       changing = null
@@ -215,8 +234,9 @@ export function passkeysFixture(
       })
       return
     }
-    // The lost passkey left the list with the first approval.
-    const passkeys = mine.passkeys.filter((k) => k.here)
+    // The lost passkey left the list with the first approval. One that was
+    // added outside Quilltip never stood in it.
+    const passkeys = added ? mine.passkeys : mine.passkeys.filter((k) => k.here)
     done += 1
     if (done < steps) {
       detail = step(done, steps)
@@ -226,6 +246,7 @@ export function passkeysFixture(
     done = 0
     detail = null
     changing = null
+    added = false
     put({ passkeys, now: null })
   }
 
@@ -244,7 +265,6 @@ export function passkeysFixture(
       return end
     }
     switch (name) {
-      case 'confirm':
       case 'create':
       case 'check':
         return { end: 'next' }
@@ -256,18 +276,33 @@ export function passkeysFixture(
           onlyStayKeyVerified: false,
         })
       case 'approve':
-      case 'remove':
+      case 'remove': {
         changing = name === 'approve' ? 'add' : 'remove'
-        put({ now: { kind: 'waiting' } })
-        if (!quick) return answered({ kind: 'waiting' })
+        const waiting: BackupAnswer =
+          name === 'remove' && done + 1 < steps
+            ? {
+                kind: 'waiting',
+                left: { step: done + 1, today: steps, tomorrow: 0 },
+              }
+            : { kind: 'waiting' }
+        before = mine.passkeys
+        // The first approval takes the lost passkey off the list.
+        put({
+          now: waiting,
+          passkeys:
+            name === 'remove' && !added ? before.filter((k) => k.here) : before,
+        })
+        if (!quick) return answered(waiting)
         land()
         return answered(
           detail ?? {
             kind: 'done',
             action: name === 'approve' ? 'add' : 'remove',
-            onlyStayKeyVerified: name === 'remove',
+            onlyStayKeyVerified:
+              name === 'remove' && mine.passkeys.length === 1,
           }
         )
+      }
     }
   }
 
@@ -285,6 +320,7 @@ export function passkeysFixture(
       release()
     },
     land,
+    fail,
     atOnce: () => void (quick = true),
     set: put,
     asked: () => [...asked],
@@ -325,12 +361,12 @@ export function passkeysFixture(
         return { answer }
       }
       return {
-        answer:
-          typeof at === 'object'
-            ? step(0, steps)
-            : isUnread(mine.now)
-              ? detail
-              : (mine.now ?? 'none'),
+        answer: isPlan(at)
+          ? step(0, steps)
+          : isUnread(mine.now)
+            ? detail
+            : (mine.now ?? 'none'),
+        added: added && mine.now?.kind === 'unfinished_removal',
       }
     },
     leave: () => void asked.push('left'),

@@ -156,7 +156,9 @@ test('a lost passkey is removed step by step, over a close and a reload of the s
   )
   expect(await asked(page)).toEqual(['look'])
   await tapAfterWait(page, 'Approve step 1 of 3')
-  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await expect(heading(page, 'Step 1 of 3 is on its way')).toBeVisible()
+  await expect(sheet(page)).toContainText('Stay here. Step 2 comes next.')
+  await expect(sheet(page)).not.toContainText('close this')
   // The account is closed from here on, and nothing says otherwise.
   await expect(money(page)).toHaveText(
     /Another passkey may still be able to move your balance on Stellar testnet\./
@@ -170,7 +172,13 @@ test('a lost passkey is removed step by step, over a close and a reload of the s
   await page.waitForTimeout(SETTLE_MS + 50)
   await row(page).tap()
   await tapAfterWait(page, 'Approve step 2 of 3')
-  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await expect(heading(page, 'Step 2 of 3 is on its way')).toBeVisible()
+  // Closed all the same, and opened again: it still says to stay.
+  await tapAfterWait(page, 'Close')
+  await expect(sheet(page)).toHaveCount(0)
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await row(page).tap()
+  await expect(sheet(page)).toContainText('Stay here. Step 3 comes next.')
   await land(page)
   await expect(sheet(page)).not.toContainText('in one go')
   await expect(sheet(page)).not.toContainText(ONLY)
@@ -309,26 +317,22 @@ test('a removal begun on another tab takes the place of what stands here', async
   await expect(button(page, 'Remove the passkey')).toHaveCount(0)
 })
 
-test('an older sign-in is confirmed in place, before the backup is made', async ({
+test('a session that ended asks for a sign-in, not for a press that cannot work', async ({
   page,
 }) => {
   await openSheet(page, 'one')
   await page.evaluate(() =>
     window.__passkeys.readyNext({
-      answer: { kind: 'sign_in_again', why: 'fresh_required' },
+      answer: { kind: 'sign_in_again' },
     })
   )
   await tap(page, 'Add a backup passkey')
-  await expect(heading(page, 'Confirm it is you')).toBeVisible()
+  await expect(heading(page, 'Sign in again')).toBeVisible()
   await expect(sheet(page)).toContainText(
-    'Use the passkey you signed in with. Then you create the backup.'
+    'Sign in with your passkey again, then come back here.'
   )
-  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
-  await tapAfterWait(page, 'Confirm your passkey')
-  await expect(heading(page, 'Add a backup passkey')).toBeVisible()
-  await tap(page, 'Create the backup passkey')
-  await expect(heading(page, 'Use it once')).toBeVisible()
-  expect(await asked(page)).toEqual(['confirm', 'create'])
+  await tapAfterWait(page, 'Sign in')
+  expect(await asked(page)).toEqual(['sign in'])
 })
 
 test('a button waits until its prompt can open, and a press before that opens nothing', async ({
@@ -403,10 +407,99 @@ test('an opened sheet reads a closed account once, and holds a press as the answ
   await page.waitForTimeout(200)
   expect(await asked(page)).toEqual(['look'])
   await tapAfterWait(page, 'Approve step 2 of 3')
-  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await expect(heading(page, 'Step 2 of 3 is on its way')).toBeVisible()
 })
 
-/** What each state says, and the one press it offers. */
+test('a passkey added outside Quilltip is removed, and the person’s own stay', async ({
+  page,
+}) => {
+  await openSheet(page, 'added-two')
+  await expect(heading(page, 'Tipping is on hold')).toBeVisible()
+  await expect(sheet(page)).toContainText(
+    'A passkey was added to this account outside Quilltip. It can move your money on Stellar testnet.'
+  )
+  // For someone who removed it with the app that added it.
+  await tapAfterWait(page, 'Check again')
+  await expect.poll(() => asked(page)).toEqual(['look', 'look'])
+  await tapAfterWait(page, 'Remove that passkey')
+  await expect(heading(page, 'Remove that passkey')).toBeVisible()
+  await expect(sheet(page)).toContainText('Your own passkeys stay.')
+  await expect(sheet(page)).not.toContainText(/lost/i)
+  await page.evaluate(() => window.__passkeys.atOnce())
+  await settled(page)
+  await tapAfterWait(page, 'Remove that passkey')
+  await expect(heading(page, 'Removed')).toBeVisible()
+  await expect(sheet(page)).not.toContainText(ONLY)
+  await tapAfterWait(page, 'Back')
+  await expect(sheet(page).getByRole('listitem')).toHaveCount(2)
+})
+
+test('that an added passkey is gone is said when it is confirmed later', async ({
+  page,
+}) => {
+  await openSheet(page, 'added-two')
+  await tapAfterWait(page, 'Remove that passkey')
+  await settled(page)
+  await tapAfterWait(page, 'Remove that passkey')
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await page.evaluate(() => window.__passkeys.land())
+  await expect(heading(page, 'Removed')).toBeVisible()
+  await expect(sheet(page)).toContainText('The passkey is removed.')
+})
+
+test('a change that does not go through is said, and can be tried again', async ({
+  page,
+}) => {
+  const fail = () => page.evaluate(() => window.__passkeys.fail())
+  await openSheet(page, 'two')
+  await tap(page, 'I lost this passkey')
+  await settled(page)
+  await tapAfterWait(page, 'Remove the passkey')
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await fail()
+  await expect(heading(page, 'Nothing changed')).toBeVisible()
+  await expect(sheet(page)).toContainText('The lost passkey still works.')
+  await tapAfterWait(page, 'Try again')
+  await expect(button(page, 'Remove the passkey')).toBeVisible()
+
+  await openSheet(page, 'one')
+  await tap(page, 'Add a backup passkey')
+  for (const name of [
+    'Create the backup passkey',
+    'Use the new passkey',
+    'Approve the backup passkey',
+  ]) {
+    await settled(page)
+    await tapAfterWait(page, name)
+  }
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await fail()
+  await expect(heading(page, 'Nothing changed')).toBeVisible()
+  await expect(sheet(page)).not.toContainText(/lost/i)
+  await tapAfterWait(page, 'Try again')
+  await expect(button(page, 'Create the backup passkey')).toBeVisible()
+})
+
+test('a lost passkey that comes back is not called a new backup', async ({
+  page,
+}) => {
+  // Opened while its removal was on its way.
+  await openSheet(page, 'waiting')
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await page.evaluate(() =>
+    window.__passkeys.set({
+      now: null,
+      passkeys: [
+        { id: 'first', here: true, tested: true, addedAt: 0 },
+        { id: 'backup', here: false, tested: true, addedAt: 0 },
+      ],
+    })
+  )
+  await expect(button(page, 'I lost this passkey')).toBeVisible()
+  await expect(sheet(page)).not.toContainText('Backup passkey added')
+})
+
+/** What each state says, and the presses it offers. */
 const STATES = [
   [
     'one',
@@ -445,17 +538,25 @@ const STATES = [
     'Check again',
   ],
   ['outside-wait', 'Quilltip finishes this by itself.', null],
+  [
+    'added',
+    'A passkey was added to this account outside Quilltip.',
+    'Remove that passkey',
+    'Check again',
+  ],
 ] as const
 
 test('each state says what it is, and has a press only where there is something to do', async ({
   page,
 }) => {
-  for (const [state, words, press] of STATES) {
+  for (const [state, words, ...presses] of STATES) {
     await openSheet(page, state)
     await expect(sheet(page), state).toContainText(words)
     await expect(sheet(page), state).not.toContainText(NEVER)
-    const main = sheet(page).locator('.qt-passkeys > .qt-button')
-    await expect(main, state).toHaveText(press ? [press] : [])
+    await expect(
+      sheet(page).locator('.qt-passkeys > .qt-button'),
+      state
+    ).toHaveText(presses.filter((press) => press !== null))
     if (!/^(one|off|two|unproven|waiting)$/.test(state))
       await expect(money(page), state).toContainText(
         'Another passkey may still be able to move your balance on Stellar testnet.'
@@ -470,9 +571,13 @@ test('what Quilltip cannot do here it says, with no promise about the lost one',
   await tap(page, 'I lost this passkey')
   await expect(heading(page, 'Not possible here')).toBeVisible()
   await expect(sheet(page)).toContainText(
-    'Quilltip cannot change the passkeys of this account, or confirm that a lost one is gone.'
+    'Quilltip cannot change the passkeys of this account, or confirm that a lost one is gone. Write to us about it.'
   )
   expect(await asked(page)).toEqual(['look'])
+  await tapAfterWait(page, 'Send feedback')
+  await expect(
+    page.getByRole('dialog', { name: 'Send feedback' })
+  ).toBeVisible()
 })
 
 const VIEWS = [
@@ -615,13 +720,14 @@ for (const [font, wideFont] of FONTS) {
     await start('one')
     await page.evaluate(() =>
       window.__passkeys.readyNext({
-        answer: { kind: 'sign_in_again', why: 'fresh_required' },
+        answer: { kind: 'sign_in_again' },
       })
     )
-    await enter('Add a backup passkey', 'Confirm it is you')
-    await check('confirm')
+    await enter('Add a backup passkey', 'Sign in again')
+    await check('sign in again')
+    await start('one')
     await page.evaluate(() => window.__passkeys.readyNext({ after: 600_000 }))
-    await button(page, 'Confirm your passkey').press('Enter')
+    await button(page, 'Add a backup passkey').press('Enter')
     await expect(heading(page, 'Add a backup passkey')).toBeVisible()
     await check('getting ready')
     await button(page, 'Back').press('Enter')
@@ -646,6 +752,14 @@ for (const [font, wideFont] of FONTS) {
     await expect(button(page, 'Approve step 1 of 3')).toBeVisible()
     await settled(page)
     await check('before removing')
+    await enter('Approve step 1 of 3', 'Step 1 of 3 is on its way')
+    await check('a step on its way')
+    await start('added')
+    await page.evaluate(() => window.__passkeys.steps(3))
+    await enter('Remove that passkey', 'Remove that passkey')
+    await expect(button(page, 'Approve step 1 of 3')).toBeVisible()
+    await settled(page)
+    await check('before removing what was added')
     await start('cannot')
     await enter('I lost this passkey', 'Not possible here')
     await check('cannot')

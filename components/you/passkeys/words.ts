@@ -1,7 +1,7 @@
 import type { BackupAnswer } from '@/lib/passkey/backupAnswers'
 
 /**
- * Every sentence for an answer of the server, in one place: eleven in all. An
+ * Every sentence for an answer of the server, in one place: twelve in all. An
  * unfinished removal, and the next step of one, are built from the parts of
  * `UNFINISHED`.
  *
@@ -13,6 +13,7 @@ import type { BackupAnswer } from '@/lib/passkey/backupAnswers'
 export const ANSWERS = {
   waiting:
     'Your approval is in. Quilltip finishes this by itself, and you can close this.',
+  stay: 'Stay here.',
   test: 'Use your backup passkey once, so you know it opens this account.',
   removed: 'The passkey is removed.',
   unchanged: 'This did not go through, and nothing changed.',
@@ -21,7 +22,7 @@ export const ANSWERS = {
   signIn: 'Sign in with your passkey again, then come back here.',
   two: 'This account has two passkeys already. Remove one before you add another.',
   cannot:
-    'Quilltip cannot change the passkeys of this account, or confirm that a lost one is gone.',
+    'Quilltip cannot change the passkeys of this account, or confirm that a lost one is gone. Write to us about it.',
   unfinished: 'The removal is not finished.',
   unclear:
     'Quilltip cannot say yet what happened. Check again before you try once more.',
@@ -51,6 +52,9 @@ export const UNFINISHED = {
       'We could not check this account. A passkey you asked to remove may still work.',
     outside: 'We could not check this account. Another passkey may still work.',
   },
+  /** In place of `other_rule_active`, where Quilltip can remove it. */
+  added:
+    'A passkey was added to this account outside Quilltip. It can move your money on Stellar testnet.',
   cost: 'The next step costs more on Stellar testnet today than Quilltip pays.',
   later: 'Try again later.',
   byItself: 'Quilltip finishes this by itself.',
@@ -79,6 +83,11 @@ export const LOST_STILL_WORKS = 'The lost passkey still works.'
 export const TRY_LATER = 'Try again later.'
 export const TRY_TOMORROW = 'Try again tomorrow.'
 
+/** Said before a passkey is added, and once it is. A password manager is no
+ * such tool: it keeps a passkey, and changes nothing on the account. */
+export const ONLY_HERE =
+  'Add or remove passkeys only here, in Quilltip. Changing this account on Stellar testnet with another tool can lock you out for good.'
+
 /** Said before a passkey is added. */
 export const BEFORE_ADDING = {
   apart:
@@ -87,21 +96,26 @@ export const BEFORE_ADDING = {
     'To save it on another device, sign in there with this passkey and add it there.',
   control:
     'Each passkey opens the whole account. If you lose a device, remove its passkey at once. Until then, someone who can unlock it can move your money on Stellar testnet or lock you out.',
-  onlyHere:
-    'Change the passkeys of this account only in Quilltip. With another app you can lock yourself out for good.',
   asks: 'Your device asks you four times: to create the backup, to use it, to approve it and, at the end, to test it.',
 } as const
 
-/** Said where adding needs a passkey sign-in from the last minutes. */
-export const CONFIRM_FIRST =
-  'Use the passkey you signed in with. Then you create the backup.'
+/** Said while a step of a removal is on its way and another one follows. */
+export const NEXT_STEP = {
+  heading: (step: number, of: number) => `Step ${step} of ${of} is on its way`,
+  comes: (step: number) => `Step ${step} comes next.`,
+} as const
 
-/** Said before a lost passkey is removed. */
+/** Said before a passkey is removed: `effect` and `limit` of a lost one, the
+ * `added` pair of one that was added outside Quilltip. */
 export const BEFORE_REMOVING = {
   effect:
     'The lost passkey is signed out everywhere, and tipping is on hold until it is removed.',
   limit:
     'Until every step is done, someone with that unlocked device can still move money on Stellar testnet, outside Quilltip.',
+  addedEffect:
+    'This removes only what was added outside Quilltip. Your own passkeys stay.',
+  addedLimit:
+    'Until every step is done, that passkey can still move your money on Stellar testnet.',
   once: 'You approve this once, with the passkey you signed in with.',
   /** The exact line for a removal of more than one step. */
   inOneGo: (n: number) =>

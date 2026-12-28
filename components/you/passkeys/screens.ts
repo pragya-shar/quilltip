@@ -4,6 +4,7 @@ import {
   type Flow,
   type Goal,
   type Look,
+  type Plan,
   type PromptStep,
   type Said,
 } from './flow'
@@ -13,9 +14,10 @@ import {
   ANSWERS,
   BEFORE_ADDING,
   BEFORE_REMOVING,
-  CONFIRM_FIRST,
   HOME,
   LOST_STILL_WORKS,
+  NEXT_STEP,
+  ONLY_HERE,
   ONLY_YOURS,
   TRY_LATER,
   TRY_TOMORROW,
@@ -29,6 +31,7 @@ export type Does =
   | { look: Look }
   | { press: PromptStep }
   | { sign: 'in' }
+  | { write: 'feedback' }
 
 export type Act = { label: string; does: Does; busy: boolean }
 
@@ -78,8 +81,14 @@ export function finished(
   const end = said ?? (p.now?.kind === 'done' ? p.now : null)
   if (end && (said || flow.sawOpen || changed))
     return { action: end.action, proven: end.onlyStayKeyVerified }
-  if (!changed) return null
-  return { action: count > flow.had! ? 'add' : 'remove', proven: false }
+  if (changed)
+    return { action: count > flow.had! ? 'add' : 'remove', proven: false }
+  // The list does not show the end of a removal that had begun before, nor of
+  // what was added outside Quilltip. The account is open again, so it is gone.
+  return flow.sawOpen &&
+    (flow.begun || (flow.place === 'review' && flow.plan === 'added'))
+    ? { action: 'remove', proven: false }
+    : null
 }
 
 const back: Act = { label: 'Back', does: { go: 'home' }, busy: false }
@@ -94,7 +103,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       'press' in does
         ? flow.busy === does.press ||
           (flow.busy === null && flow.held?.step !== does.press)
-        : flow.busy !== null && 'look' in does,
+        : flow.busy === 'look' && 'look' in does && does.look === flow.at,
   })
   const screen = (
     key: string,
@@ -124,39 +133,61 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
   const end = finished(p, flow)
   if (end?.action === 'add')
     return untested
-      ? screen('added', 'Backup passkey added', [ANSWERS.test], {
+      ? screen('added', 'Backup passkey added', [ANSWERS.test, ONLY_HERE], {
           main: testNow,
           back: { ...back, label: 'Later' },
         })
-      : screen('added-tested', 'Backup passkey added', [HOME.two], { back })
+      : screen('added-tested', 'Backup passkey added', [HOME.two, ONLY_HERE], {
+          back,
+        })
   if (end)
     return screen(
       'removed',
       'Removed',
       [end.proven ? ONLY_YOURS : ANSWERS.removed],
       {
-        main: p.addEnabled
-          ? act('Add a new backup passkey', { go: 'create' })
-          : null,
+        main:
+          p.addEnabled && !two
+            ? act('Add a new backup passkey', { go: 'create' })
+            : null,
         back,
       }
     )
 
-  const { said } = flow
+  // What was approved here has ended, and it changed nothing.
+  const said: Said | null =
+    flow.said ??
+    (flow.sent && p.now === null
+      ? { kind: 'retry_now', lostStillWorks: flow.place === 'review' }
+      : null)
   /** Nothing can be done here now, though the account is closed: what is known
    * of it is said, not that nothing changed. */
   const stands = said?.kind === 'retry_later' || said?.kind === 'retry_tomorrow'
   const open = (a: BackupAnswer): Screen | null => {
     switch (a.kind) {
-      case 'waiting':
+      case 'waiting': {
+        const { left } = a
+        if (left)
+          return screen(
+            `waiting-${left.step}`,
+            NEXT_STEP.heading(left.step, left.today),
+            [
+              left.step < left.today
+                ? `${ANSWERS.stay} ${NEXT_STEP.comes(left.step + 1)}`
+                : null,
+              left.tomorrow > 0
+                ? BEFORE_REMOVING.tomorrow(left.tomorrow)
+                : null,
+            ],
+            { waits: true }
+          )
         return screen(
           'waiting',
           'Waiting for Stellar testnet',
           [ANSWERS.waiting],
-          {
-            waits: true,
-          }
+          { waits: true }
         )
+      }
       case 'next_step': {
         if (a.doneCount === 0) return null
         const n = a.totalToday
@@ -182,6 +213,17 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
             waits: true,
             reads: at,
           })
+        if (flow.added && a.cause === 'outside' && a.mode === 'act')
+          return screen(
+            'unfinished-added',
+            TIPPING_STOPPED,
+            [UNFINISHED.added],
+            {
+              main: act('Remove that passkey', { look: 'added' }),
+              // For someone who removed it with the app that added it.
+              back: act('Check again', { look: 'account' }),
+            }
+          )
         return screen(
           `unfinished-${a.cause}-${a.variant}-${a.mode}`,
           TIPPING_STOPPED,
@@ -206,15 +248,13 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
 
   const fromSaid = said && saidScreen(said)
   if (fromSaid) return fromSaid
-  const fromNow = p.now && open(p.now)
+  // The removal of what was added is asked for while the account is closed.
+  const planning =
+    flow.busy === 'look' && flow.at === 'added' && isUnread(p.now)
+  const fromNow = p.now && !planning && open(p.now)
   if (fromNow) return fromNow
 
   switch (flow.place) {
-    case 'confirm':
-      return screen('confirm', 'Confirm it is you', [CONFIRM_FIRST], {
-        main: act('Confirm your passkey', { press: 'confirm' }),
-        back,
-      })
     case 'create':
       return screen(
         'create',
@@ -223,7 +263,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           BEFORE_ADDING.apart,
           BEFORE_ADDING.elsewhere,
           BEFORE_ADDING.control,
-          BEFORE_ADDING.onlyHere,
+          ONLY_HERE,
           BEFORE_ADDING.asks,
         ],
         {
@@ -250,23 +290,31 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     case 'test':
       return test()
     case 'review':
-      return screen('reading', 'Remove the lost passkey', [HOME.reading], {
-        waits: true,
-        back,
-      })
+      return flow.busy === 'look'
+        ? screen('reading', planHeading(), [HOME.reading], {
+            waits: true,
+            back,
+          })
+        : home()
     case 'home':
       return home()
   }
 
+  function planHeading() {
+    return flow.plan === 'added'
+      ? 'Remove that passkey'
+      : 'Remove the lost passkey'
+  }
+
   function saidScreen(a: Said): Screen | null {
-    const lost = flow.place === 'review' && flow.lost ? flow.lost : null
+    const plan = flow.place === 'review' ? flow.plan : null
     /** Starts over where the person was. */
     const again = act(
       'Try again',
       isOpen(p.now) || flow.place === 'home'
         ? { go: 'home' }
-        : lost
-          ? { look: { lost } }
+        : plan
+          ? { look: plan }
           : { go: flow.place === 'test' ? 'test' : 'create' }
     )
     switch (a.kind) {
@@ -274,7 +322,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       case 'unfinished_removal':
         return open(a)
       case 'next_step':
-        return a.doneCount > 0 ? open(a) : lost ? review(a) : null
+        return a.doneCount > 0 ? open(a) : plan ? review(a, plan) : null
       case 'needs_test':
         return test()
       case 'retry_now':
@@ -317,6 +365,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
         return screen('two', 'Two passkeys already', [ANSWERS.two], { back })
       case 'cannot_here':
         return screen('cannot', 'Not possible here', [ANSWERS.cannot], {
+          main: act('Send feedback', { write: 'feedback' }),
           back,
         })
       case 'busy':
@@ -328,8 +377,8 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     function unclear() {
       return screen('unclear', 'No clear answer', [ANSWERS.unclear], {
         main: act('Check again', {
-          look: lost
-            ? { lost }
+          look: plan
+            ? plan
             : p.now?.kind === 'unfinished_removal' && p.now.cause === 'removal'
               ? 'open'
               : 'account',
@@ -352,14 +401,18 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     })
   }
 
-  function review(a: Extract<BackupAnswer, { kind: 'next_step' }>): Screen {
+  function review(
+    a: Extract<BackupAnswer, { kind: 'next_step' }>,
+    plan: Plan
+  ): Screen {
     const n = a.totalToday
+    const added = plan === 'added'
     return screen(
       'review',
-      'Remove the lost passkey',
+      planHeading(),
       [
-        BEFORE_REMOVING.effect,
-        BEFORE_REMOVING.limit,
+        added ? BEFORE_REMOVING.addedEffect : BEFORE_REMOVING.effect,
+        added ? BEFORE_REMOVING.addedLimit : BEFORE_REMOVING.limit,
         n > 1 ? BEFORE_REMOVING.inOneGo(n) : BEFORE_REMOVING.once,
         a.remainingTomorrow > 0
           ? BEFORE_REMOVING.tomorrow(a.remainingTomorrow)
@@ -367,9 +420,14 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
         a.nextUsesEndDate ? BEFORE_REMOVING.endDate : null,
       ],
       {
-        main: act(n > 1 ? `Approve step 1 of ${n}` : 'Remove the passkey', {
-          press: 'remove',
-        }),
+        main: act(
+          n > 1
+            ? `Approve step 1 of ${n}`
+            : added
+              ? 'Remove that passkey'
+              : 'Remove the passkey',
+          { press: 'remove' }
+        ),
         back,
       }
     )
