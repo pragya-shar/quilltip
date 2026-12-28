@@ -3,7 +3,7 @@
 // that a newcomer's first tip takes, the line kept while the account opens,
 // the store's unsent end said in the bar, and the tip sent only from the
 // account's own user.
-import { act, createElement } from 'react'
+import { act, createElement, type SetStateAction } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -1943,9 +1943,17 @@ describe("a first tip's receipt stays until the reader acts", () => {
 })
 
 describe('the unsent note says only what is known', () => {
-  const drawNote = async (end: Record<string, unknown>) => {
+  /** What the bar's status holds now, and everything it was given. */
+  const status = { now: '', said: [] as string[] }
+  const onSaid = (next: SetStateAction<string>) => {
+    status.now = typeof next === 'function' ? next(status.now) : next
+    if (status.now) status.said.push(status.now)
+  }
+  const drawNote = async (
+    end: Record<string, unknown>,
+    over: Record<string, unknown> = {}
+  ) => {
     const View = (await import('@/components/read/FirstTipView')).default
-    const said: string[] = []
     firstTipWriter.set({
       phase: 'refused',
       id: 'x',
@@ -1963,13 +1971,21 @@ describe('the unsent note says only what is known', () => {
           } as never,
           passage: null,
           phase: 'idle',
-          onSaid: (w: string) => void said.push(w),
-        })
+          onSaid,
+          ...over,
+        } as never)
       )
     )
     await flush()
-    return { text: host.querySelector('.qt-read__peek')?.textContent, said }
+    return {
+      text: host.querySelector('.qt-read__peek')?.textContent,
+      said: status.said,
+    }
   }
+  beforeEach(() => {
+    status.now = ''
+    status.said = []
+  })
 
   it('at the opening limit: the tip was not sent, and nothing about the account', async () => {
     expect(await drawNote({ articleId: 'a1', unconfirmed: true })).toEqual({
@@ -1983,6 +1999,7 @@ describe('the unsent note says only what is known', () => {
     const here = await drawNote({ ...end, articleId: 'a1' })
     act(() => root.unmount())
     root = createRoot(host)
+    status.said = []
     const elsewhere = await drawNote({
       ...end,
       id: 'y',
@@ -1996,6 +2013,24 @@ describe('the unsent note says only what is known', () => {
       { text: note, said: [note] },
       { text: named, said: [named] },
     ])
+  })
+
+  it('a receipt takes its place: its words are gone from the status', async () => {
+    const { said } = await drawNote({ articleId: 'a1' })
+    act(() => root.unmount())
+    root = createRoot(host)
+    expect({ said, now: status.now }).toEqual({
+      said: ['Your account is ready. The tip was not sent.'],
+      now: '',
+    })
+  })
+
+  it('the note goes after a newer sentence: that one stays', async () => {
+    await drawNote({ articleId: 'a1' })
+    const newer = 'Nothing was sent. Try again.'
+    onSaid(newer)
+    const { text } = await drawNote({ articleId: 'a1' }, { phase: 'sending' })
+    expect({ text, now: status.now }).toEqual({ text: undefined, now: newer })
   })
 
   it('on another article: the first tip named, with what is known', async () => {
@@ -2019,6 +2054,69 @@ describe('the unsent note says only what is known', () => {
       opening:
         'Your first tip of $1 to Mara Ito for “Field Notes” was not sent. You were not charged.',
     })
+  })
+})
+
+describe('the unsent note goes, and its words leave the bar’s status', () => {
+  const NOTE = 'Your account is ready. The tip was not sent.'
+  /** The bar with the note, and what its status holds. */
+  const noted = async () => {
+    render({ live: live(controller({ signedOut: null })), passage: null })
+    await pressSignedOut()
+    await act(async () => firstTipWriter.set(opening))
+    await flush()
+    await act(async () =>
+      firstTipWriter.set({
+        phase: 'refused',
+        id: opening.id,
+        articleId: opening.articleId,
+        notSent: true,
+      })
+    )
+    await flush()
+    const status = host.querySelector('.qt-read__said')!
+    expect({
+      note: host.querySelector('.qt-read__peek')?.textContent,
+      status: status.textContent,
+    }).toEqual({ note: NOTE, status: NOTE })
+    return status
+  }
+  const signedIn = (state: Record<string, unknown>) =>
+    live(controller({ signedOut: null, state } as never))
+  const gone = async (status: Element) => {
+    await flush()
+    expect(host.querySelector('.qt-read__peek')).toBeNull()
+    return status.textContent
+  }
+
+  it('the next tip is on its way', async () => {
+    const status = await noted()
+    render({
+      live: signedIn({
+        phase: 'sending',
+        requestId: 'r2',
+        amount: money(100),
+      }),
+    })
+    expect(await gone(status)).toBe('')
+  })
+
+  it('a line is chosen', async () => {
+    const status = await noted()
+    render({ passage: LINE })
+    expect(await gone(status)).toBe('')
+  })
+
+  it('Keep reading is pressed', async () => {
+    const status = await noted()
+    act(() => host.querySelector<HTMLElement>('.qt-read__keep-on')!.click())
+    expect(await gone(status)).toBe('')
+  })
+
+  it('the first tip starts again', async () => {
+    const status = await noted()
+    await act(async () => firstTipWriter.set({ ...opening, id: 'first-tip-2' }))
+    expect(await gone(status)).toBe('')
   })
 })
 

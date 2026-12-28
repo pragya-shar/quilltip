@@ -3710,6 +3710,34 @@ for (const [name, note] of [
     await expect(spoken(page)).toHaveText('')
   })
 
+test('a tip that was not saved is pressed again: the bar no longer holds the old sentence while the new one is on its way', async ({
+  page,
+}, info) => {
+  await openSaved(page, runOf(info), reloadedWhileSaving)
+  await expect(spoken(page)).toHaveText(NOT_SAVED)
+  await hear(page, AGAIN)
+  await page.waitForTimeout(1_100)
+  await bar(page).getByRole('button', { name: 'Tip $1', exact: true }).tap()
+  await start(page).getByRole('button', { name: 'Save this $1' }).tap()
+  await expect(taken(page)).toContainText('Saving your tip')
+  await expect(bar(page)).not.toContainText(NOT_SAVED)
+  await expect(spoken(page)).toHaveText('')
+  await page.screenshot({ path: info.outputPath('saving-again.png') })
+})
+
+test('the first tip is refused at the price of its press: the bar says that it was not sent, on the screen and to a screen reader', async ({
+  page,
+}, info) => {
+  await cold(page, runOf(info), '&thenPay=price-at-press')
+  await tip(page).tap()
+  await expect.poll(async () => (await passkey(page)).asked).toBe(1)
+  await answer(page, 'make')
+  const words = 'The tip was not sent. You were not charged.'
+  await expect(bar(page).locator('.qt-read__peek')).toHaveText(words)
+  await expect(spoken(page)).toHaveText(words)
+  await page.screenshot({ path: info.outputPath('not-sent.png') })
+})
+
 test('the page opens with a tip saved before: its button says so, and nothing is said on top', async ({
   page,
 }, info) => {

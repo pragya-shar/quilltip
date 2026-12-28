@@ -109,6 +109,7 @@ const walletNext = (page: Page, next: 'decline' | 'fee') =>
 /** As long as a name may be (PROFILE_NAME_MAX_LENGTH), with parts no line
  * of a small phone at 200% text holds. */
 const LONGEST_NAME = 'Aleksandra Wiśniewska-Kowalczyk Montgomery-Fitzger'
+const FIRST_TIP_ENDED = 'Your account is ready. The tip was not sent.'
 const HIGH_FEE = highFeeWords('this tip', '334912345')
 const KEEP_READING = /^Keep reading$/
 const BALANCE = /Open balance$/
@@ -139,7 +140,7 @@ const NOTES: Note[] = [
   {
     when: 'a first tip here was not sent',
     query: '&firstTipEnd=here',
-    says: 'Your account is ready. The tip was not sent.',
+    says: FIRST_TIP_ENDED,
     ways: 'an end',
   },
   {
@@ -838,6 +839,7 @@ test('a first tip’s end: Keep reading brings the usual bar back, with focus on
 }) => {
   await onA(page, SCREENS[0]!)
   await open(page, '&wallet=connected&firstTipEnd=here')
+  await expect(status(page)).toHaveText(FIRST_TIP_ENDED)
   await listen(page)
   const requests: string[] = []
   page.on('request', (request) => requests.push(request.url()))
@@ -847,8 +849,40 @@ test('a first tip’s end: Keep reading brings the usual bar back, with focus on
   await expect(tipButton(page)).toBeFocused()
   await expect(inBar(page, BALANCE)).toBeVisible()
   expect(await said(page)).toEqual([])
+  // A screen reader that moves through the bar does not meet it either.
+  await expect(status(page)).toBeEmpty()
   expect(requests).toEqual([])
 })
+
+for (const [how, next] of [
+  [
+    'the next tip is on its way',
+    async (page: Page) => {
+      // No answer comes: the tip stays on its way.
+      await page.route('**/api/tip*', (route) => route.abort())
+      await press(page)
+      await expect(tipButton(page)).toContainText('Sending')
+    },
+  ],
+  [
+    'a line is chosen',
+    async (page: Page) => {
+      await tapLine(page, LINES.pesos)
+      await expect(inBar(page, /^Share/)).toBeVisible()
+    },
+  ],
+] as const)
+  test(`a first tip’s end goes when ${how}, and the bar’s status keeps none of its words`, async ({
+    page,
+  }) => {
+    await onA(page, { width: 390, height: 844, text: 100 })
+    await open(page, '&wallet=connected&firstTipEnd=here')
+    await expect(note(page)).toHaveText(FIRST_TIP_ENDED)
+    await expect(status(page)).toHaveText(FIRST_TIP_ENDED)
+    await next(page)
+    await expect(note(page)).toHaveCount(0)
+    await expect(status(page)).toBeEmpty()
+  })
 
 test('the text size back at 100%: the sentence stands over the usual bar, with no Keep reading', async ({
   page,
@@ -861,9 +895,7 @@ test('the text size back at 100%: the sentence stands over the usual bar, with n
   })
   await expect(tipButton(page)).toBeVisible()
   await expect(inBar(page, KEEP_READING)).toBeHidden()
-  await expect(note(page)).toHaveText(
-    'Your account is ready. The tip was not sent.'
-  )
+  await expect(note(page)).toHaveText(FIRST_TIP_ENDED)
   await expect.poll(() => bar(page)).toEqual(HOLDS)
 })
 
