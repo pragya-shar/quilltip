@@ -1386,6 +1386,9 @@ export const reconcileDriftAction = internalAction({
 export const followUpBackupOp = internalAction({
   args: {
     opId: v.id('passkeyBackupOps'),
+    /** The turn that started it, in the line of sends (`lib/sponsor/turns`):
+     * given back by `sendTurns.leave` when it ends without a send. */
+    turn: v.optional(v.number()),
     attempt: v.optional(v.number()),
     now: v.optional(v.number()),
   },

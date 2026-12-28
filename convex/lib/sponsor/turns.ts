@@ -23,9 +23,15 @@
  * recorded then. The next one can be refused for it, as it can for a send
  * that takes no turn (a balance call, an article's registration): a deploy
  * then tries again by itself (`passkeyDeploy`), a gift is asked for again.
+ *
+ * A change of an account's passkeys (`passkeyBackup`) takes its turn here too,
+ * and its rent when nobody else wants one. Their rows look like a deploy's of
+ * that account, so that the release before them can read each row after a
+ * rollback: its deploy finds the account open and does nothing. What a row
+ * really is says its `ref` (`backupAsk`, `rentAsk`).
  */
 import { internal } from '../../_generated/api'
-import type { Doc } from '../../_generated/dataModel'
+import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 
 /**
@@ -43,6 +49,39 @@ export const RANK_NORMAL = 1
 type Turn = Doc<'sendTurns'>
 type Account = Turn['account']
 export type TurnAsk = Pick<Turn, 'account' | 'ref' | 'run'> & { rank?: number }
+
+const BACKUP = 'backup:'
+const RENT = 'rent:'
+
+/** What a change of an account's passkeys asks for. One that ends a passkey
+ * goes before every other send: a person who gets back into their account. */
+export const backupAsk = (
+  op: Pick<Doc<'passkeyBackupOps'>, '_id' | 'parentId' | 'kind'>
+): TurnAsk => ({
+  account: 'sponsor',
+  ref: `${BACKUP}${op._id}`,
+  run: { kind: 'deploy', rowId: op.parentId },
+  rank:
+    op.kind === 'backup_remove' || op.kind === 'backup_expire'
+      ? RANK_RECOVERY
+      : RANK_NORMAL,
+})
+
+/** What a payment of an account's rent asks for (`takeFreeTurn`). */
+export const rentAsk = (
+  rowId: Id<'passkeyCredentials'>,
+  userId: Id<'users'>
+): TurnAsk => ({
+  account: 'sponsor',
+  ref: `${RENT}${userId}`,
+  run: { kind: 'deploy', rowId },
+})
+
+/** The change a row is for, if it is for one. */
+const opOf = (ctx: QueryCtx, ref: string) =>
+  ref.startsWith(BACKUP)
+    ? ctx.db.normalizeId('passkeyBackupOps', ref.slice(BACKUP.length))
+    : null
 
 const placeOf = (ctx: QueryCtx, ref: string) =>
   ctx.db
@@ -80,6 +119,15 @@ export async function waitsForTurn(
 
 async function startRun(ctx: MutationCtx, turn: Turn, inMs: number) {
   const { run } = turn
+  const opId = opOf(ctx, turn.ref)
+  if (opId) {
+    await ctx.scheduler.runAfter(
+      inMs,
+      internal.passkeyBackup.followUpBackupOp,
+      { opId, turn: turn.askedAt }
+    )
+    return
+  }
   if (run.kind === 'gift') {
     await ctx.scheduler.runAfter(inMs, internal.practice.sendWhenDeployed, {
       grantId: run.grantId,
@@ -115,16 +163,29 @@ async function startNext(ctx: MutationCtx, account: Account, pauseMs = 0) {
  * mutation. `turn`: it has the turn, and goes on. Not: it waits, and its run
  * is started when its turn comes; nothing is claimed or sent now. Asked
  * again, by whichever run, it keeps its place and its time.
+ *
+ * `held` names the turn for a change of an account's passkeys, whose run can
+ * end without a send and then gives the turn back (`giveBackTurn`). Whoever
+ * claims has a new name for it: a run that came to nothing meanwhile cannot
+ * end the turn that another run sends in.
  */
 export async function askTurn(
   ctx: MutationCtx,
   ask: TurnAsk
-): Promise<{ turn: boolean; waited: boolean }> {
+): Promise<
+  { turn: true; waited: boolean; held: number } | { turn: false; waited: true }
+> {
   const now = Date.now()
   const { rank = RANK_NORMAL, ...rest } = ask
   let mine = await placeOf(ctx, ask.ref)
-  if (mine && leftOf(mine, now) > 0)
-    return { turn: true, waited: mine.waited === true }
+  if (mine && leftOf(mine, now) > 0) {
+    let held = mine.askedAt
+    if (opOf(ctx, mine.ref)) {
+      held = Math.max(now, held + 1)
+      await ctx.db.patch(mine._id, { askedAt: held })
+    }
+    return { turn: true, waited: mine.waited === true, held }
+  }
   const holder = await holderOf(ctx, ask.account)
   const left = holder ? leftOf(holder, now) : 0
   if (holder && left <= 0) {
@@ -135,7 +196,7 @@ export async function askTurn(
   const place = { ...rest, rank, askedAt: now }
   if (left <= 0 && !(await nextOf(ctx, ask.account))) {
     await ctx.db.insert('sendTurns', { ...place, heldAt: now })
-    return { turn: true, waited: false }
+    return { turn: true, waited: false, held: now }
   }
   if (!mine) await ctx.db.insert('sendTurns', place)
   if (holder && left > 0) {
@@ -164,9 +225,53 @@ export async function leaveTurn(
   if (place.heldAt !== undefined) await startNext(ctx, place.account, pauseMs)
 }
 
+/**
+ * The run of a turn ends without a send: that one turn is over, and no other.
+ * Nothing changes when the turn has a new name since (`askTurn`), is over, or
+ * is still to come.
+ */
+export async function giveBackTurn(
+  ctx: MutationCtx,
+  ref: string,
+  held: number
+): Promise<void> {
+  const place = await placeOf(ctx, ref)
+  if (place?.heldAt !== undefined && place.askedAt === held)
+    await leaveTurn(ctx, ref)
+}
+
+/**
+ * Takes the account's turn for a send that can wait for hours, and only when
+ * nobody has it and nobody waits. It never stands in the line: without a turn
+ * nothing is claimed or sent, and it is asked for again later.
+ */
+export async function takeFreeTurn(
+  ctx: MutationCtx,
+  { account, ref, run, rank = RANK_NORMAL }: TurnAsk
+): Promise<boolean> {
+  const now = Date.now()
+  const holder = await holderOf(ctx, account)
+  if (holder && leftOf(holder, now) > 0) return false
+  // The end of a turn that somebody waits behind is its watch's.
+  if (await nextOf(ctx, account)) return false
+  if (holder) await ctx.db.delete(holder._id)
+  await ctx.db.insert('sendTurns', {
+    ...{ account, ref, run, rank },
+    askedAt: now,
+    heldAt: now,
+  })
+  return true
+}
+
 /** Whether the run of a turn claimed nothing: it was lost, and nothing else
  * may send for it any more. */
 async function neverStarted(ctx: QueryCtx, { run, ref }: Turn) {
+  const opId = opOf(ctx, ref)
+  if (opId) {
+    // `queued`: approved and paid for, and never sent.
+    const op = await ctx.db.get(opId)
+    return op?.open === true && op.status === 'queued'
+  }
   if (run.kind === 'gift') {
     const gift = await ctx.db.get(run.grantId)
     return gift?.status === 'pending' && !gift.txHash && !gift.signClaim
@@ -195,7 +300,12 @@ export async function endTurn(ctx: MutationCtx, turn: Turn['_id']) {
   await ctx.db.delete(turn)
   const again = !place.again && (await neverStarted(ctx, place))
   // By kind only: nothing here names a person.
-  console.warn('[sendTurns] SEND_TURN_OVER', { kind: run.kind, again })
+  const kind = opOf(ctx, ref)
+    ? 'backup'
+    : ref.startsWith(RENT)
+      ? 'rent'
+      : run.kind
+  console.warn('[sendTurns] SEND_TURN_OVER', { kind, again })
   if (again)
     await ctx.db.insert('sendTurns', {
       ...{ account, ref, run, rank, again },

@@ -9,7 +9,8 @@ export const sendTurnTables = {
    */
   sendTurns: defineTable({
     account: v.union(v.literal('sponsor'), v.literal('treasury')),
-    /** What is sent: the address of the account to open, or the grant's id. */
+    /** What is sent: the address of the account to open, the grant's id, or a
+     * change of an account's passkeys or its rent (`backupAsk`, `rentAsk`). */
     ref: v.string(),
     /** The run that its turn starts. */
     run: v.union(
@@ -23,6 +24,8 @@ export const sendTurnTables = {
     ),
     /** Lower goes first; the same rank goes in the order asked. */
     rank: v.number(),
+    /** When it asked. For a change of passkeys that has the turn, the turn's
+     * name too: a new one each time that a run claims in it (`askTurn`). */
     askedAt: v.number(),
     /** When it got the turn (ms). Absent while it waits. */
     heldAt: v.optional(v.number()),
