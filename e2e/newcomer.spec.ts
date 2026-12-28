@@ -148,6 +148,11 @@ async function open(page: Page, query = '') {
 }
 
 const tipButton = (page: Page) => page.locator('.qt-tip__button').first()
+/** With `?offer=held`: the offer comes now. */
+const letOfferGo = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __letOfferGo: () => void }).__letOfferGo()
+  )
 const sheet = (page: Page) => page.getByRole('dialog')
 const caption = (page: Page) => page.locator('[data-fixture="caption"]')
 
@@ -435,7 +440,7 @@ test.describe('a slow start', () => {
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?offerMs=1000&prepareMs=800')
+    await open(page, '?offer=held&prepareMs=800')
     await pressTip(page)
     const primary = sheet(page).getByRole('button', {
       name: /Create a passkey and tip \$1/,
@@ -449,6 +454,8 @@ test.describe('a slow start', () => {
       timeout: 300,
     })
     await primary.tap({ force: true })
+    expect(await prompts(page)).toEqual([])
+    await letOfferGo(page)
     await expect(sheet(page)).toBeHidden({ timeout: 5_000 })
     await expect(tipButton(page)).toContainText('Sending')
     expect(await prompts(page)).toEqual(['create'])
@@ -512,7 +519,7 @@ for (const size of [
       browserName,
     }) => {
       await authenticator(page, context, browserName)
-      await open(page, '?offerMs=1500')
+      await open(page, '?offer=held')
       await pressTip(page)
       const notice = sheet(page).locator('.qt-newcomer__notice')
       const primary = sheet(page).getByRole('button', {
@@ -524,6 +531,7 @@ for (const size of [
         notice: await settledBox(notice),
         primary: await settledBox(primary),
       }
+      await letOfferGo(page)
       await expect(notice).toContainText('$5 of practice money')
       expect({
         notice: await settledBox(notice),
