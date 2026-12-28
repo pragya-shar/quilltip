@@ -1,0 +1,460 @@
+import { describe, expect, test } from 'vitest'
+import { stoppedWords } from '../../components/pocket/stoppedWords'
+import {
+  FLOW_START,
+  flowNext,
+  type Flow,
+  type FlowEvent,
+  type PressEnd,
+  type PromptStep,
+} from '../../components/you/passkeys/flow'
+import {
+  passkeysSentence,
+  rowLine,
+} from '../../components/you/passkeys/rowWords'
+import { screenOf } from '../../components/you/passkeys/screens'
+import type {
+  MyPasskeys,
+  OwnPasskey,
+  PasskeyAnswer,
+  UnfinishedVariant,
+} from '../../components/you/passkeys/types'
+import { ANSWERS, ONLY_YOURS } from '../../components/you/passkeys/words'
+import {
+  passkeySummary,
+  type PasskeySummary,
+} from '../../lib/profile/passkeySummary'
+
+const HERE: OwnPasskey = { id: 'a', here: true, tested: true, addedAt: 0 }
+const OTHER: OwnPasskey = { id: 'b', here: false, tested: true, addedAt: 1 }
+const one: MyPasskeys = { addEnabled: true, passkeys: [HERE], now: null }
+const two: MyPasskeys = { ...one, passkeys: [HERE, OTHER] }
+const step = (doneCount: number, totalToday: number): PasskeyAnswer => ({
+  kind: 'next_step',
+  doneCount,
+  totalToday,
+  remainingTomorrow: 0,
+  nextUsesEndDate: false,
+})
+
+/** A sheet as the component drives it: the server's word is read before each
+ * drawing. */
+function sheet(start: MyPasskeys) {
+  let mine = start
+  let flow: Flow = FLOW_START
+  const send = (event: FlowEvent) => {
+    flow = flowNext(flow, event)
+    flow = flowNext(flow, { type: 'read', passkeys: mine })
+  }
+  send({ type: 'read', passkeys: mine })
+  return {
+    server(next: Partial<MyPasskeys>) {
+      mine = { ...mine, ...next }
+      send({ type: 'read', passkeys: mine })
+    },
+    go: (to: 'home' | 'create') => send({ type: 'go', to, passkeys: mine }),
+    look: (review: boolean) => send({ type: 'look', review }),
+    looked: (answer: PasskeyAnswer | null) => send({ type: 'looked', answer }),
+    press: (name: PromptStep) => send({ type: 'press', step: name }),
+    end: (name: PromptStep, result: PressEnd) =>
+      send({ type: 'end', step: name, result }),
+    get screen() {
+      return screenOf(mine, flow)
+    },
+    get text() {
+      const s = screenOf(mine, flow)
+      return [s.heading, ...s.lines, s.note].filter(Boolean).join(' ')
+    },
+  }
+}
+const answered = (answer: PasskeyAnswer | null): PressEnd => ({
+  end: 'answered',
+  answer,
+})
+
+const VARIANTS: UnfinishedVariant[] = [
+  'only_stay_key',
+  'other_rule_active',
+  'chain_unreadable',
+]
+const UNFINISHED_ALL = VARIANTS.flatMap((variant) =>
+  (['removal', 'outside'] as const).flatMap((cause) =>
+    (['act', 'wait'] as const).flatMap((mode) =>
+      [false, true].map((costReason) => ({
+        kind: 'unfinished_removal' as const,
+        variant,
+        cause,
+        mode,
+        costReason,
+      }))
+    )
+  )
+)
+const ALL: PasskeyAnswer[] = [
+  { kind: 'waiting' },
+  { kind: 'needs_test' },
+  { kind: 'done', action: 'add', onlyStayKeyVerified: false },
+  { kind: 'done', action: 'remove', onlyStayKeyVerified: false },
+  { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
+  step(0, 1),
+  step(0, 3),
+  step(1, 3),
+  { kind: 'retry_now' },
+  { kind: 'retry_now', duplicate: true },
+  { kind: 'retry_later', lostStillWorks: false },
+  { kind: 'retry_later', lostStillWorks: true },
+  { kind: 'retry_tomorrow', lostStillWorks: true },
+  { kind: 'sign_in_again', why: 'fresh_required' },
+  { kind: 'sign_in_again', why: 'session_ended' },
+  { kind: 'already_two' },
+  { kind: 'busy' },
+  { kind: 'cannot_here' },
+  ...UNFINISHED_ALL,
+]
+
+/** The answer to a press that removes the other passkey. */
+function afterRemoving(answer: PasskeyAnswer | null) {
+  const s = sheet(two)
+  s.look(true)
+  s.looked(step(0, 1))
+  s.press('remove')
+  s.end('remove', answered(answer))
+  return s
+}
+
+describe('the sentences', () => {
+  test('there are at most twelve for all answers', () => {
+    expect(Object.keys(ANSWERS).length).toBeLessThanOrEqual(12)
+  })
+
+  test.each(ALL.map((a) => [JSON.stringify(a), a] as const))(
+    '%s says something, and promises nothing',
+    (_, answer) => {
+      for (const s of [
+        afterRemoving(answer),
+        (() => {
+          const added = sheet(one)
+          added.go('create')
+          added.press('create')
+          added.end('create', answered(answer))
+          return added
+        })(),
+      ]) {
+        expect(s.screen.lines.join(' ')).not.toBe('')
+        expect(s.text).not.toMatch(
+          /safe|ready to tip|only key|sponsor|rule|failed|withdraw|undefined/i
+        )
+      }
+    }
+  )
+
+  test('only an answer that proved it says that only this passkey can act', () => {
+    const says = ALL.filter((a) => afterRemoving(a).text.includes(ONLY_YOURS))
+    expect(says).toEqual([
+      { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
+      ...UNFINISHED_ALL.filter((a) => a.variant === 'only_stay_key'),
+    ])
+  })
+
+  test('an answer this page does not know says that, not that nothing changed', () => {
+    const s = afterRemoving(null)
+    expect(s.text).toContain(ANSWERS.unclear)
+    expect(s.text).not.toMatch(/nothing changed/i)
+    expect(s.screen.main?.does).toEqual({ look: 'review' })
+  })
+
+  test('no answer at all says the same', () => {
+    const s = sheet(two)
+    s.look(true)
+    s.looked(step(0, 1))
+    s.press('remove')
+    s.end('remove', { end: 'silent' })
+    expect(s.text).toContain(ANSWERS.unclear)
+  })
+
+  test('a person who lost a device hears that its passkey still works', () => {
+    expect(afterRemoving({ kind: 'retry_now' }).text).toContain(
+      'The lost passkey still works.'
+    )
+    expect(
+      afterRemoving({ kind: 'retry_tomorrow', lostStillWorks: true }).text
+    ).toBe(
+      'Not possible right now Quilltip cannot do this right now, and nothing changed. The lost passkey still works. Try again tomorrow.'
+    )
+  })
+
+  test('a change made outside Quilltip is not said to be the person’s own', () => {
+    for (const a of UNFINISHED_ALL.filter((x) => x.cause === 'outside')) {
+      const s = sheet({ ...one, now: a })
+      expect(s.text).not.toMatch(/asked to remove|the removal/i)
+      expect(s.screen.main?.label ?? '').not.toMatch(/removal/i)
+    }
+  })
+})
+
+describe('an unfinished removal', () => {
+  test('has a press only where the person has something to do', () => {
+    for (const a of UNFINISHED_ALL) {
+      const { main, back } = sheet({ ...one, now: a }).screen
+      expect(main !== null).toBe(a.mode === 'act')
+      expect(back).toBeNull()
+    }
+  })
+
+  test('says what it is, in the exact words', () => {
+    const line = (over: Partial<(typeof UNFINISHED_ALL)[number]>) =>
+      sheet({ ...one, now: { ...UNFINISHED_ALL[0]!, ...over } }).screen.lines
+    expect(line({ variant: 'only_stay_key' })).toEqual([
+      'This is not finished. Only your passkey can move money from this account now. Quilltip sends nothing from it until this is finished. Try again later.',
+    ])
+    expect(line({ variant: 'other_rule_active' })).toEqual([
+      'This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip. Try again later.',
+    ])
+    expect(line({ variant: 'other_rule_active', costReason: true })).toEqual([
+      'This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip. The next step costs more on the network today than Quilltip pays. Try again later.',
+    ])
+    expect(line({ variant: 'chain_unreadable' })).toEqual([
+      'This is not finished. We could not check this account. A passkey you asked to remove may still work. Try again later.',
+    ])
+  })
+})
+
+describe('adding a backup', () => {
+  test('is three presses, one for each prompt, and ends with a test', () => {
+    const s = sheet(one)
+    expect(s.screen.main?.label).toBe('Add a backup passkey')
+    s.go('create')
+    s.press('create')
+    s.end('create', { end: 'next' })
+    expect(s.screen.key).toBe('check')
+    s.press('check')
+    s.end('check', { end: 'next' })
+    expect(s.screen.key).toBe('approve')
+    s.press('approve')
+    s.end('approve', answered({ kind: 'waiting' }))
+    s.server({ now: { kind: 'waiting' } })
+    expect(s.screen).toMatchObject({ key: 'waiting', main: null, waits: true })
+    s.server({ now: null, passkeys: [HERE, { ...OTHER, tested: false }] })
+    expect(s.screen.heading).toBe('Backup passkey added')
+    expect(s.screen.main?.does).toEqual({ press: 'test' })
+    s.press('test')
+    s.server({ passkeys: [HERE, OTHER] })
+    s.end(
+      'test',
+      answered({ kind: 'done', action: 'add', onlyStayKeyVerified: false })
+    )
+    expect(s.screen).toMatchObject({
+      note: 'Your backup passkey opens this account.',
+      main: null,
+    })
+  })
+
+  test('it can land before its own answer arrives', () => {
+    const s = sheet(one)
+    s.go('create')
+    s.press('create')
+    s.end('create', { end: 'next' })
+    s.press('check')
+    s.end('check', { end: 'next' })
+    s.press('approve')
+    s.server({ now: { kind: 'waiting' } })
+    s.server({ now: null, passkeys: [HERE, { ...OTHER, tested: false }] })
+    s.end('approve', answered({ kind: 'waiting' }))
+    expect(s.screen.key).toBe('added')
+  })
+
+  test('a closed prompt keeps the step, and says that nothing was approved', () => {
+    const s = sheet(one)
+    s.go('create')
+    s.press('create')
+    s.end('create', { end: 'next' })
+    s.press('check')
+    s.end('check', { end: 'cancelled' })
+    expect(s.screen).toMatchObject({
+      key: 'check',
+      note: 'Nothing was approved.',
+    })
+  })
+
+  test('a password manager that holds one already asks for another place', () => {
+    const s = sheet(one)
+    s.go('create')
+    s.press('create')
+    s.end('create', { end: 'held' })
+    expect(s.screen.key).toBe('same')
+    expect(s.screen.main?.does).toEqual({ go: 'create' })
+  })
+
+  test('is not offered while adding is off', () => {
+    const s = sheet({ ...one, addEnabled: false })
+    expect(s.screen.main).toBeNull()
+    expect(s.text).toContain('A backup passkey cannot be added right now.')
+  })
+})
+
+describe('removing a lost one', () => {
+  test('is offered on the passkey that is not in use here, and only there', () => {
+    const lost = (mine: MyPasskeys) =>
+      sheet(mine).screen.rows.map((row) => row.lost !== null)
+    expect(lost(two)).toEqual([false, true])
+    expect(lost(one)).toEqual([false])
+    // Signed in another way: no passkey here could approve it.
+    expect(
+      lost({ ...two, passkeys: [{ ...HERE, here: false }, OTHER] })
+    ).toEqual([false, false])
+  })
+
+  test('goes through its steps and ends with what was proven', () => {
+    const s = sheet(two)
+    s.look(true)
+    expect(s.screen).toMatchObject({ key: 'reading', waits: true, main: null })
+    s.looked(step(0, 3))
+    expect(s.screen.main?.label).toBe('Approve step 1 of 3')
+    expect(s.text).toContain(
+      'Finish all 3 steps in one go. If you stop, a later step can cost more and may have to wait.'
+    )
+    s.press('remove')
+    s.end('remove', answered({ kind: 'waiting' }))
+    s.server({ now: { kind: 'waiting' }, passkeys: [HERE] })
+    s.server({ now: step(1, 3) })
+    expect(s.screen).toMatchObject({ key: 'step-2', heading: 'Step 2 of 3' })
+    expect(s.screen.main?.label).toBe('Approve step 2 of 3')
+    s.server({ now: step(2, 3) })
+    expect(s.text).not.toContain('in one go')
+    s.server({
+      now: { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
+    })
+    expect(s.screen).toMatchObject({ key: 'removed', lines: [ONLY_YOURS] })
+    // The person goes on: the ended change is not said again.
+    s.go('home')
+    expect(s.screen.key).toBe('home')
+  })
+
+  test('one step says once, and no line about more steps', () => {
+    const s = sheet(two)
+    s.look(true)
+    s.looked(step(0, 1))
+    expect(s.screen.main?.label).toBe('Remove the passkey')
+    expect(s.text).toContain('You approve this once')
+    expect(s.text).not.toContain('in one go')
+  })
+
+  test('without proof the end says only that the passkey is removed', () => {
+    const s = sheet(two)
+    s.look(true)
+    s.looked(step(0, 1))
+    s.press('remove')
+    s.end('remove', answered({ kind: 'waiting' }))
+    s.server({ now: { kind: 'waiting' } })
+    s.server({ now: null, passkeys: [HERE] })
+    expect(s.screen.lines).toEqual([ANSWERS.removed])
+  })
+
+  test('a sheet opened during a removal says its end too', () => {
+    const s = sheet({ ...one, now: step(2, 3) })
+    s.server({
+      now: { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
+    })
+    expect(s.screen.key).toBe('removed')
+  })
+
+  test('a removal that ended before the sheet opened is not said', () => {
+    expect(
+      sheet({
+        ...one,
+        now: { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
+      }).screen.key
+    ).toBe('home')
+  })
+})
+
+describe('two tabs', () => {
+  test('a change that begins elsewhere takes the place of what stood here', () => {
+    const s = sheet(two)
+    s.look(true)
+    s.looked(step(0, 1))
+    s.server({ now: { kind: 'waiting' } })
+    expect(s.screen.key).toBe('waiting')
+  })
+
+  test('a plan with no step done, from another tab, changes nothing here', () => {
+    const s = sheet(two)
+    s.server({ now: step(0, 2) })
+    expect(s.screen.key).toBe('home')
+  })
+
+  test('an answer to an earlier press never outlives the server’s newer word', () => {
+    const s = afterRemoving({ kind: 'retry_later', lostStillWorks: true })
+    s.server({ now: { kind: 'waiting' } })
+    expect(s.screen.key).toBe('waiting')
+  })
+
+  test('one press at a time, and a late end of another press does nothing', () => {
+    const s = sheet(two)
+    s.look(true)
+    s.looked(step(0, 1))
+    s.press('remove')
+    s.press('test')
+    s.end('test', { end: 'cancelled' })
+    expect(s.screen.main?.busy).toBe(true)
+    expect(s.screen.note).toBeNull()
+  })
+})
+
+describe('the lines that lead there', () => {
+  const summary = (over: Partial<PasskeySummary>): PasskeySummary => ({
+    addEnabled: true,
+    state: 'one',
+    ...over,
+  })
+
+  test('the only-passkey sentence stands for one passkey only', () => {
+    expect(passkeysSentence(null)).toBeNull()
+    expect(passkeysSentence(summary({}))).toBeNull()
+    for (const state of [
+      'unproven',
+      'two',
+      'closed_removal',
+      'closed_outside',
+    ] as const)
+      for (const closedMode of ['act', 'wait'] as const)
+        expect(passkeysSentence(summary({ state, closedMode }))).toEqual(
+          expect.not.stringMatching(/only key|safe/)
+        )
+  })
+
+  test('an open removal never sounds finished', () => {
+    for (const state of ['closed_removal', 'closed_outside'] as const)
+      for (const closedMode of ['act', 'wait'] as const) {
+        const s = summary({ state, closedMode })
+        expect(passkeysSentence(s)).toContain(
+          'Another passkey may still be able to move your balance.'
+        )
+        expect(rowLine(s)).not.toMatch(/\d passkey/)
+      }
+  })
+
+  test('the row says what to do next', () => {
+    expect(rowLine(summary({}))).toBe('1 passkey · Add a backup')
+    expect(rowLine(summary({ addEnabled: false }))).toBe('1 passkey')
+    expect(rowLine(summary({ state: 'unproven' }))).toBe(
+      '2 passkeys · Test your backup'
+    )
+  })
+
+  test('a backend that sends nothing, or a state not known here, shows no row', () => {
+    for (const value of [undefined, null, false, {}, { state: 'three' }])
+      expect(passkeySummary(value)).toBeNull()
+  })
+
+  test('the balance offers a press only where there is one', () => {
+    for (const cause of ['removal', 'outside'] as const) {
+      expect(stoppedWords({ cause, mode: 'act' }).label).not.toBeNull()
+      expect(stoppedWords({ cause, mode: 'wait' }).label).toBeNull()
+      for (const mode of ['act', 'wait'] as const)
+        expect(stoppedWords({ cause, mode }).body).not.toMatch(
+          /safe|tomorrow|used up|ready to tip/i
+        )
+    }
+  })
+})
