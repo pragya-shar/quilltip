@@ -38,7 +38,8 @@ import {
 const publicRemovalReasonValidator = v.union(
   v.object({ kind: v.literal('lost'), passkeyId: v.string() }),
   v.object({ kind: v.literal('replace'), passkeyId: v.string() }),
-  v.object({ kind: v.literal('stray') })
+  v.object({ kind: v.literal('stray') }),
+  v.object({ kind: v.literal('continue') })
 )
 
 /**

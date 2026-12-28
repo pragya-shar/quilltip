@@ -5775,6 +5775,25 @@ export const planRemovalPreview = internalQuery({
       !isTakeover && inClosedRecovery && guard.landedRemovalsInRecovery > 0
     )
 
+    if (isContinuation && guard) {
+      if (
+        guard.recoveryReason?.kind !== 'stray' &&
+        guard.recoveryApproverCredentialId !== undefined &&
+        binding.credentialId !== guard.recoveryApproverCredentialId
+      ) {
+        backupError(
+          'SIGN_IN_AGAIN',
+          'Finish recovery using the same passkey that started it.'
+        )
+      }
+      if (!sameRemovalReason(guard.recoveryReason, args.reason)) {
+        backupError(
+          'BACKUP_RECOVERY_REASON_MISMATCH',
+          'Continue recovery with the same reason that started it.'
+        )
+      }
+    }
+
     const accountKeys = await allAccountKeys(ctx, parent, guard)
     const reading = args.reading as RulesReading
     let fixedRecoveryTargets: readonly number[] | undefined
@@ -5895,14 +5914,38 @@ export const planRemovalPreview = internalQuery({
       }
     }
     if (!planned) {
-      if (
+      const lastCode =
         lastSkippableError instanceof ConvexError &&
         typeof lastSkippableError.data === 'object' &&
         lastSkippableError.data !== null &&
-        'code' in lastSkippableError.data &&
-        String((lastSkippableError.data as { code: unknown }).code) !==
-          'BACKUP_TARGET_IS_KNOWN_KEY'
-      ) {
+        'code' in lastSkippableError.data
+          ? String((lastSkippableError.data as { code: unknown }).code)
+          : null
+      if (lastCode === 'LAST_SIGNER_GUARD') {
+        const namedCredId =
+          args.reason.kind === 'lost'
+            ? args.reason.lostCredentialId
+            : args.reason.kind === 'replace'
+              ? args.reason.replaceCredentialId
+              : null
+        const approverKey = accountKeys.find(
+          (k) => k.credentialId === binding.credentialId
+        )
+        const namedKey = namedCredId
+          ? accountKeys.find((k) => k.credentialId === namedCredId)
+          : null
+        const approverPub = approverKey?.publicKeyRaw
+          .toLowerCase()
+          .slice(0, 130)
+        const namedPub = namedKey?.publicKeyRaw.toLowerCase().slice(0, 130)
+        if (
+          namedCredId !== null &&
+          (namedCredId === binding.credentialId ||
+            (approverPub !== undefined && approverPub === namedPub))
+        ) {
+          throw lastSkippableError
+        }
+      } else if (lastCode && lastCode !== 'BACKUP_TARGET_IS_KNOWN_KEY') {
         throw lastSkippableError
       }
       backupError(

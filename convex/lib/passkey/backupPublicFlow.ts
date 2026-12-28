@@ -71,6 +71,7 @@ export type PublicRemovalReasonInput =
   | { kind: 'lost'; passkeyId: string }
   | { kind: 'replace'; passkeyId: string }
   | { kind: 'stray' }
+  | { kind: 'continue' }
 
 export type ChainReadResult = {
   reading: RulesReading
@@ -358,6 +359,25 @@ function resolveRemovalReason(
   if (input.kind === 'stray') {
     return { ok: true, reason: { kind: 'stray' }, context: 'stray' }
   }
+  if (input.kind === 'continue') {
+    if (
+      caller.guard?.intakeState === 'closed_recovery' &&
+      caller.guard.recoveryReason
+    ) {
+      return {
+        ok: true,
+        reason: caller.guard.recoveryReason,
+        context: caller.guard.recoveryReason.kind,
+      }
+    }
+    if (
+      caller.guard?.intakeState === 'closed_drift' ||
+      caller.guard?.intakeState === 'closed_recovery'
+    ) {
+      return { ok: true, reason: { kind: 'stray' }, context: 'stray' }
+    }
+    return { ok: false, code: 'BACKUP_NOTHING_TO_REMOVE' }
+  }
   const found =
     caller.passkeys.find((p) => p.id === input.passkeyId) ??
     caller.allPasskeyHandles.find((p) => p.id === input.passkeyId)
@@ -575,12 +595,7 @@ export async function runInspectAccount(
   if (!allowed) {
     return {
       ok: false,
-      answer: groupBackupCode('BACKUP_TRY_AGAIN_LATER', {
-        context: caller.closed ? 'lost' : 'add',
-        accountClosed: caller.closed !== null,
-        closedCause: caller.closed?.cause,
-        closedMode: caller.closed?.mode,
-      }),
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
     }
   }
 
@@ -1278,7 +1293,9 @@ export async function runPreviewRemoval(
   if (!resolved.ok) {
     return {
       ok: false,
-      answer: groupBackupCode(resolved.code, { context: reasonInput.kind }),
+      answer: groupBackupCode(resolved.code, {
+        context: reasonInput.kind === 'continue' ? 'stray' : reasonInput.kind,
+      }),
     }
   }
 
@@ -1407,7 +1424,9 @@ export async function runPrepareRemoval(
   if (!resolved.ok) {
     return {
       ok: false,
-      answer: groupBackupCode(resolved.code, { context: input.reason.kind }),
+      answer: groupBackupCode(resolved.code, {
+        context: input.reason.kind === 'continue' ? 'stray' : input.reason.kind,
+      }),
     }
   }
 

@@ -1042,4 +1042,235 @@ describe('Step 1 public backup passkey API & orders', () => {
       answer: { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
     })
   })
+
+  it('supports continue reason across reloads/tabs, matches preview/prepare refusals, handles clean closed_drift with needsReconcile, and never claims lostStillWorks on inspectAccount rate limit', async () => {
+    const { t, userId, parentId } = await seedPrimaryAccount()
+    const act = makeActionCtx(t)
+
+    // Seed a 2-step lost recovery where K1 is already quarantined after step 1 landed
+    // (rule 0 removed, stray rule 2 remains alongside staying K2 rule 1).
+    const { k2Session } = await t.run(async (ctx) => {
+      await ctx.db.patch(parentId, { convertedGeneration: 1 })
+      await ctx.db.insert('passkeySigners', {
+        parentId,
+        credentialId: CRED_1,
+        publicKey: 'cose-k1',
+        publicKeyRaw: PUB_1,
+        userHandle: 'uh-k1',
+        rpId: RP_ID,
+        counter: 1,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        state: 'retired',
+        createdAt: NOW,
+        lastUsedAt: NOW,
+      })
+      await ctx.db.insert('passkeySigners', {
+        parentId,
+        credentialId: CRED_2,
+        publicKey: 'cose-k2',
+        publicKeyRaw: PUB_2,
+        userHandle: 'uh-k2',
+        rpId: RP_ID,
+        counter: 1,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        state: 'active',
+        createdAt: NOW + 100,
+        lastUsedAt: NOW + 100,
+      })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_1,
+        publicKeyRaw: PUB_1,
+        ruleId: 0,
+        lifecycle: 'quarantined',
+        quarantinedAt: NOW + 200,
+        label: 'primary',
+        createdAt: NOW,
+        updatedAt: NOW + 200,
+      })
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_2,
+        publicKeyRaw: PUB_2,
+        ruleId: 1,
+        lifecycle: 'proven_usable',
+        provenAt: NOW + 100,
+        label: 'backup',
+        createdAt: NOW + 100,
+        updatedAt: NOW + 100,
+      })
+      const k2Session = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId: k2Session,
+        userId,
+        parentId,
+        credentialId: CRED_2,
+        generation: 1,
+        verifiedAt: NOW + 200,
+        expiresAt: NOW + 3_600_000,
+      })
+      await ctx.db.insert('passkeyAccountGuards', {
+        parentId,
+        userId,
+        account: ACCOUNT,
+        intakeState: 'closed_recovery',
+        closedAt: NOW + 200,
+        recoveryStartedAt: NOW + 200,
+        closedByRecoveryId: 'rec-2step',
+        recoveryApproverCredentialId: CRED_2,
+        recoveryReason: { kind: 'lost', lostCredentialId: CRED_1 },
+        recoveryTargetRuleIds: [0, 2],
+        recoveryRuleReserves: [{ ruleId: 2, reserveStroops: '10000000' }],
+        landedRemovalsInRecovery: 1,
+        updatedAt: NOW + 300,
+      })
+      return { k2Session }
+    })
+
+    const k2Id = { userId, sessionId: k2Session }
+    const asK2 = t.withIdentity({ subject: `${userId}|${k2Session}` })
+    // Reloaded sheet sees ONLY K2 (quarantined K1 is absent from myPasskeys).
+    const view = (await asK2.query(api.passkeyBackupPublic.myPasskeys, {}))!
+    expect(view.passkeys).toHaveLength(1)
+    expect(view.passkeys[0]!.here).toBe(true)
+
+    const strayKey = '04' + 'cd'.repeat(64) + '22'.repeat(16)
+    const state = {
+      now: NOW + 500,
+      reading: completeReading(2_010, 3, [
+        healthyRule(1, KEY_2),
+        healthyRule(2, strayKey, 'stray'),
+      ]),
+      logs: [] as Array<{ source: string; code: string; detail: string }>,
+    }
+    const deps = makeDeps(state)
+
+    // Wrong reason ('stray' during a 'lost' recovery): preview AND prepare MUST agree!
+    const strayPreview = await runPreviewRemoval(
+      act,
+      k2Id,
+      { kind: 'stray' },
+      deps
+    )
+    const strayPrepare = await runPrepareRemoval(
+      act,
+      k2Id,
+      { reason: { kind: 'stray' } },
+      deps
+    )
+    expect(strayPreview).toEqual({
+      ok: false,
+      answer: { kind: 'retry_now', lostStillWorks: false },
+    })
+    expect(strayPrepare).toEqual(strayPreview)
+
+    // { kind: 'continue' } resolves guard.recoveryReason on server -> both preview and prepare succeed!
+    const contPreview = await runPreviewRemoval(
+      act,
+      k2Id,
+      { kind: 'continue' },
+      deps
+    )
+    expect(contPreview).toEqual({
+      ok: true,
+      recoveryId: 'rec-2step',
+      targetCount: 1,
+      isTakeover: false,
+      answer: {
+        kind: 'next_step',
+        doneCount: 1,
+        totalToday: 2,
+        remainingTomorrow: 0,
+        nextUsesEndDate: false,
+      },
+    })
+    const contPrep = await runPrepareRemoval(
+      act,
+      k2Id,
+      { reason: { kind: 'continue' } },
+      deps
+    )
+    expect(contPrep.ok).toBe(true)
+    if (!contPrep.ok) return
+    expect(contPrep.recoveryId).toBe('rec-2step')
+    expect(contPrep.targetRuleId).toBe(2)
+    expect(contPrep.step).toEqual({
+      kind: 'next_step',
+      doneCount: 1,
+      totalToday: 2,
+      remainingTomorrow: 0,
+      nextUsesEndDate: false,
+    })
+
+    // 13th inspectAccount call within 1 minute on closed_recovery -> lostStillWorks MUST be false!
+    for (let i = 0; i < 12; i++) {
+      const okInspect = await runInspectAccount(act, k2Id, deps)
+      expect(okInspect.ok).toBe(true)
+    }
+    const limitedRecovery = await runInspectAccount(act, k2Id, deps)
+    expect(limitedRecovery).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+
+    // Switch guard to closed_drift with ONLY the staying passkey left on chain:
+    // both { kind: 'continue' } and { kind: 'stray' } MUST return retry_now + needsReconcile
+    // (never cannot_here / last_passkey), and rate-limited inspectAccount still has lostStillWorks: false.
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('passkeyAccountGuards').collect()).find(
+        (x) => x.parentId === parentId
+      )!
+      await ctx.db.patch(g._id, {
+        intakeState: 'closed_drift',
+        closedByRecoveryId: undefined,
+        recoveryReason: undefined,
+        recoveryTargetRuleIds: undefined,
+        recoveryRuleReserves: undefined,
+        landedRemovalsInRecovery: 0,
+      })
+    })
+    state.reading = completeReading(2_020, 3, [healthyRule(1, KEY_2)])
+    const driftCont = await runPreviewRemoval(
+      act,
+      k2Id,
+      { kind: 'continue' },
+      deps
+    )
+    const driftStray = await runPreviewRemoval(
+      act,
+      k2Id,
+      { kind: 'stray' },
+      deps
+    )
+    const driftPrep = await runPrepareRemoval(
+      act,
+      k2Id,
+      { reason: { kind: 'continue' } },
+      deps
+    )
+    const expectedReconcile = {
+      ok: false,
+      answer: {
+        kind: 'retry_now',
+        lostStillWorks: false,
+        needsReconcile: true,
+      },
+    }
+    expect(driftCont).toEqual(expectedReconcile)
+    expect(driftStray).toEqual(expectedReconcile)
+    expect(driftPrep).toEqual(expectedReconcile)
+
+    const limitedDrift = await runInspectAccount(act, k2Id, deps)
+    expect(limitedDrift).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+  })
 })
