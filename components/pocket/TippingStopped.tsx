@@ -20,7 +20,10 @@ export function TippingStopped({
 }) {
   const { body, label } = stoppedWords(closed)
   return (
-    <section className="qt-pocket__closing" aria-label={TIPPING_STOPPED}>
+    <section
+      className="qt-pocket__closing qt-pocket__stopped"
+      aria-label={TIPPING_STOPPED}
+    >
       <p className="qt-pocket__closing-title">{TIPPING_STOPPED}</p>
       <p className="qt-pocket__fine">{body}</p>
       {label ? (

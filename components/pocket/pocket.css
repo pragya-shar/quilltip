@@ -273,6 +273,14 @@
     flex-direction: column;
     gap: var(--qt-space-1);
   }
+  /* First on the page, under its title: a line of its own, not a part of the
+   * title. */
+  .qt-pocket__stopped {
+    margin-block-start: var(--qt-space-3);
+  }
+  .qt-pocket__stopped > .qt-button {
+    margin-block-start: var(--qt-space-2);
+  }
   .qt-pocket__closing-title {
     margin: 0;
     font-weight: 600;

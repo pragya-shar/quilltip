@@ -13,7 +13,7 @@ const widths = [
 
 export default defineConfig({
   testDir: '../..',
-  testMatch: /you\.spec\.ts/,
+  testMatch: /you(-passkeys)?\.spec\.ts/,
   globalSetup: '../../global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

@@ -173,14 +173,19 @@ describe('the sentences', () => {
   })
 
   test('a person who lost a device hears that its passkey still works', () => {
-    expect(afterRemoving({ kind: 'retry_now' }).text).toContain(
-      'The lost passkey still works.'
-    )
     expect(
       afterRemoving({ kind: 'retry_tomorrow', lostStillWorks: true }).text
     ).toBe(
       'Not possible right now Quilltip cannot do this right now, and nothing changed. The lost passkey still works. Try again tomorrow.'
     )
+  })
+
+  test('nothing says a lost passkey still works unless the answer does', () => {
+    // It can be gone already: the account is read again, not "try again".
+    expect(afterRemoving({ kind: 'retry_now' }).text).not.toMatch(/still works/)
+    const gone = afterRemoving({ kind: 'retry_now', needsReconcile: true })
+    expect(gone.text).not.toMatch(/still works|nothing changed/i)
+    expect(gone.screen.main?.does).toEqual({ look: 'review' })
   })
 
   test('a change made outside Quilltip is not said to be the person’s own', () => {

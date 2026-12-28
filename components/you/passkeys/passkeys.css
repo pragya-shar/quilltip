@@ -43,8 +43,10 @@
     text-overflow: clip;
     white-space: normal;
   }
+  /* Apart from the button that follows: a finger meant for one of them never
+   * reaches the other. */
   .qt-passkeys__rows .qt-button {
-    margin-block-start: var(--qt-space-2);
+    margin-block: var(--qt-space-2) var(--qt-space-3);
   }
   .qt-passkeys .qt-button {
     max-width: 100%;

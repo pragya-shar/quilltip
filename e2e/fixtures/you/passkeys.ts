@@ -83,8 +83,14 @@ function first(state: string): MyPasskeys {
   }
 }
 
-function summaryOf(mine: MyPasskeys): PasskeySummary {
+function summaryOf(
+  mine: MyPasskeys,
+  changing: 'add' | 'remove' | null = null
+): PasskeySummary {
   const { now, passkeys, addEnabled } = mine
+  // The account closes with the approval, before the network confirms it.
+  if (now?.kind === 'waiting' && changing === 'remove')
+    return { addEnabled, state: 'closed_removal', closedMode: 'wait' }
   if (now?.kind === 'unfinished_removal')
     return {
       addEnabled,
@@ -121,6 +127,8 @@ export type PasskeysControl = {
   /** The prompts opened, the reads asked for, and the prompts ended by the
    * page. */
   asked: () => string[]
+  /** Whether the list of passkeys was read: only the open sheet reads it. */
+  listed: () => boolean
 }
 
 declare global {
@@ -148,12 +156,13 @@ export function passkeysFixture(
   let held: Promise<void> | null = null
   let release = () => {}
   const asked: string[] = []
+  let listed = false
   const listeners = new Set<() => void>()
   const put = (over: Partial<MyPasskeys>) => {
     mine = { ...mine, ...over }
     read = { status: 'ready', reader: 'user-kim', mine }
     listeners.forEach((l) => l())
-    tell(summaryOf(mine))
+    tell(summaryOf(mine, changing))
   }
   const answered = (answer: PasskeyAnswer): PressEnd => ({
     end: 'answered',
@@ -228,6 +237,7 @@ export function passkeysFixture(
     },
     set: put,
     asked: () => [...asked],
+    listed: () => listed,
   }
   if (state) tell(summaryOf(mine))
 
@@ -235,6 +245,7 @@ export function passkeysFixture(
     usePasskeys: () =>
       useSyncExternalStore(
         (l) => {
+          listed = true
           listeners.add(l)
           return () => listeners.delete(l)
         },

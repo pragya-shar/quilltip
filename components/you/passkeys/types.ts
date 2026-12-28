@@ -28,7 +28,7 @@ export type PasskeyAnswer =
       nextUsesEndDate: boolean
     }
   /** Nothing changed, proven. */
-  | { kind: 'retry_now'; duplicate?: true }
+  | { kind: 'retry_now'; duplicate?: true; needsReconcile?: true }
   | { kind: 'retry_later' | 'retry_tomorrow'; lostStillWorks: boolean }
   | { kind: 'sign_in_again'; why: 'fresh_required' | 'session_ended' }
   | { kind: 'already_two' }

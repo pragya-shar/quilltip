@@ -5,7 +5,9 @@ export const suites: readonly FixtureSuite[] = [
   {
     // You (`/you`) in the shell over a stand-in backend: profile edits that
     // show at once and roll back, the handle rule, sign-out and the honest
-    // delete-account sheet. Phone in Chromium and WebKit (its own config).
+    // delete-account sheet; then the passkeys sheet over emulated passkeys
+    // (e2e/you-passkeys.spec.ts). Phone in Chromium and WebKit (its own
+    // config).
     name: 'you',
     shard: 'account',
     server: 'e2e/fixtures/you/server.mjs',

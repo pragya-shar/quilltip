@@ -19,7 +19,7 @@ export const ANSWERS = {
   signIn: 'Sign in with your passkey again, then come back here.',
   two: 'This account has two passkeys already. Remove one before you add another.',
   cannot:
-    'Quilltip cannot read every passkey of this account, so it cannot change them here or confirm that a lost one is gone.',
+    'Quilltip cannot change the passkeys of this account, or confirm that a lost one is gone.',
   unfinished: 'This is not finished.',
   unclear:
     'Quilltip cannot say yet what happened. Check again before you try once more.',
@@ -103,7 +103,8 @@ export const BEFORE_REMOVING = {
 } as const
 
 export const HOME = {
-  one: 'If you lose your only passkey, your balance cannot be recovered. A backup passkey still opens it.',
+  one: 'If you lose your only passkey, your balance cannot be recovered.',
+  addOn: 'A backup passkey still opens it.',
   two: 'Either one opens your balance. If you lose both, the balance cannot be recovered.',
   addOff: 'A backup passkey cannot be added right now.',
   here: 'The passkey you signed in with',

@@ -235,17 +235,12 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           back,
         })
       case 'retry_now':
-        return a.duplicate
-          ? same()
-          : screen(
-              'unchanged',
-              'Nothing changed',
-              [
-                ANSWERS.unchanged,
-                lost && !isOpen(p.now) ? LOST_STILL_WORKS : null,
-              ],
-              { main: again, back: isOpen(p.now) ? null : back }
-            )
+        if (a.duplicate) return same()
+        if (a.needsReconcile) return unclear()
+        return screen('unchanged', 'Nothing changed', [ANSWERS.unchanged], {
+          main: again,
+          back: isOpen(p.now) ? null : back,
+        })
       case 'held':
         return same()
       case 'retry_later':
@@ -271,21 +266,19 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       case 'already_two':
         return screen('two', 'Two passkeys already', [ANSWERS.two], { back })
       case 'cannot_here':
-        return screen(
-          'cannot',
-          'Quilltip cannot do this here',
-          [ANSWERS.cannot],
-          {
-            back,
-          }
-        )
+        return screen('cannot', 'Not possible here', [ANSWERS.cannot], {
+          back,
+        })
       case 'busy':
       case 'unclear':
-        return screen('unclear', 'No clear answer', [ANSWERS.unclear], {
-          main: act('Check again', { look: lost ? 'review' : 'again' }),
-        })
+        return unclear()
       case 'done':
         return null
+    }
+    function unclear() {
+      return screen('unclear', 'No clear answer', [ANSWERS.unclear], {
+        main: act('Check again', { look: lost ? 'review' : 'again' }),
+      })
     }
   }
 
@@ -331,8 +324,11 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       'home',
       null,
       [
-        two ? (untested ? ANSWERS.test : HOME.two) : HOME.one,
-        !two && !p.addEnabled ? HOME.addOff : null,
+        two
+          ? untested
+            ? ANSWERS.test
+            : HOME.two
+          : `${HOME.one} ${p.addEnabled ? HOME.addOn : HOME.addOff}`,
       ],
       {
         rows: passkeys.map((k) => ({
