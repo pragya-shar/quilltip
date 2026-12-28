@@ -13,6 +13,7 @@ import type { WriterArticle } from '../../../components/writer/writerModel'
 import type { SharedLanding } from '../../../lib/share/landing'
 import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
+import { LIBRARY_TEXTS } from '../../../lib/library/texts'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
@@ -37,6 +38,9 @@ declare global {
   }
 }
 
+// The app's router writes a state on the entry of every page it draws.
+history.replaceState(history.state ?? { __NA: true }, '')
+
 const query = new URLSearchParams(location.search)
 // `?writer=`: the writer's name in other lengths. `longest` has the longest
 // first name a tip's words show (20 letters), `over` one past it (24
@@ -54,8 +58,47 @@ const WRITER_NAMES: Record<string, string> = {
 const writerName = WRITER_NAMES[query.get('writer') ?? '']
 // `?title=`: the article's title, as the writer wrote it.
 const title = query.get('title')
+// `?credit=`: a text Quilltip put up itself. `library`, in the public domain
+// and shortened; `long`, with a long author and source; `earlier`, one that
+// was in print before its book; `sample`, written to test the site.
+const EARLIER = LIBRARY_TEXTS.find(({ slug }) => slug === 'the-way-to-wealth')!
+const CREDITS = {
+  library: {
+    kind: 'library',
+    author: 'Joseph Conrad',
+    work: 'The Mirror of the Sea',
+    book: 'The Mirror of the Sea',
+    year: 1906,
+    sourceName: 'Project Gutenberg',
+    sourceUrl: 'https://www.gutenberg.org/ebooks/1058',
+    shortened: true,
+  },
+  long: {
+    kind: 'library',
+    author: 'Robert Bontine Cunninghame Graham of Gartmore',
+    work: 'Success',
+    book: 'Success',
+    year: 1902,
+    sourceName: 'Project Gutenberg',
+    sourceUrl: 'https://www.gutenberg.org/ebooks/1058',
+    shortened: true,
+  },
+  earlier: {
+    kind: 'library',
+    author: EARLIER.author,
+    work: EARLIER.work,
+    book: EARLIER.book,
+    year: EARLIER.year,
+    sourceName: 'Wikisource',
+    sourceUrl: EARLIER.sourceUrl,
+    shortened: true,
+  },
+  sample: { kind: 'sample' },
+} as const
+const credit = CREDITS[query.get('credit') as keyof typeof CREDITS]
 const articleFixture = {
   ...ARTICLE,
+  ...(credit ? { credit } : {}),
   ...(title ? { title } : {}),
   ...(writerName ? { author: { ...ARTICLE.author, name: writerName } } : {}),
 }
@@ -141,7 +184,8 @@ const tipTerms =
 // `nbsp`: the same, with a no-break space in the page's text and a plain
 // space in the shared text (as `shares.resolve` normalises it); `stale`:
 // the same offsets with text the body no longer reads; `changed`: the line
-// changed since it was shared. Offsets are found in the rendered body's
+// changed since it was shared; `long`: a sentence that fills a small phone's
+// screen at large text, and `pesos` one that has just the room there. Offsets are found in the rendered body's
 // text, as the kept line's are (convex-react.ts). The line is drawn in the
 // body and placed before the first paint, as the server page does.
 const sharedKind = query.get('shared')
@@ -153,14 +197,17 @@ if (sharedKind === 'nbsp')
 function sharedLanding(): SharedLanding | undefined {
   const kind = sharedKind
   if (kind === 'changed') return { kind: 'changed', code: 'k7m2p9qa' }
-  if (kind !== 'line' && kind !== 'stale' && kind !== 'nbsp') return undefined
+  if (!['line', 'stale', 'nbsp', 'long', 'pesos'].includes(kind ?? ''))
+    return undefined
   const body = document.createElement('div')
   body.innerHTML = window.__READ_BODY__
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
   const text =
-    kind === 'nbsp'
-      ? 'It rarely\u00a0remembers anyone.'
-      : 'It rarely remembers anyone.'
+    kind === 'long' || kind === 'pesos'
+      ? LINES[kind]
+      : kind === 'nbsp'
+        ? 'It rarely\u00a0remembers anyone.'
+        : 'It rarely remembers anyone.'
   let seen = 0
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.parentElement?.closest('figcaption, [data-read-skip]')) continue
@@ -175,7 +222,7 @@ function sharedLanding(): SharedLanding | undefined {
           text:
             kind === 'stale'
               ? 'It seldom remembers anyone.'
-              : 'It rarely remembers anyone.',
+              : text.replace('\u00a0', ' '),
         },
       }
     seen += node.textContent!.length
@@ -265,6 +312,8 @@ function writerView() {
         avatarShown: null,
         href: read.writer.href,
         payTo: read.writer.payTo,
+        // `?sample=yes`: an account Quilltip made to test the site.
+        ...(query.get('sample') === 'yes' && { sample: true as const }),
       }}
       articles={[newest, ...older]}
       more={false}

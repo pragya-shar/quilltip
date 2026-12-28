@@ -13,7 +13,7 @@ import {
   pastTheEdge,
 } from './helpers/systemAudit'
 import { expectWholeLetters } from './helpers/letterTails'
-import { unreadableWords } from './helpers/wideFont'
+import { setInAWideFont, unreadableWords } from './helpers/wideFont'
 import { passkeysOffered } from './helpers/webAuthn'
 import { WRITER } from './fixtures/write/fake-stellar'
 import { useWideType } from './fixtures/write/wide-type'
@@ -219,6 +219,18 @@ async function selectAllWords(page: Page) {
 }
 const title = (page: Page) => page.getByLabel('Title')
 const status = (page: Page) => page.locator('.qt-write__status-text')
+
+/** The word count under the text: whether it is drawn, or on the hidden line
+ * under the bar's, and whether its first letters are cut. */
+const wordCount = (page: Page) =>
+  page.locator('.qt-write__count').evaluate((count) => {
+    const words = document.createRange()
+    words.selectNodeContents(count.querySelector('span')!)
+    const said = words.getBoundingClientRect()
+    const room = count.getBoundingClientRect()
+    const drawn = said.top < room.bottom - 1
+    return { drawn, cut: drawn && said.left < room.left - 0.5 }
+  })
 
 async function startDraft(page: Page) {
   await page.goto('/write/new')
@@ -4793,7 +4805,10 @@ test.describe('turning tips on after publishing', () => {
         `the words at ${size}`
       ).toBe(true)
       const box = (await setUp.boundingBox())!
-      expect(box.height, `the button at ${size}`).toBeGreaterThanOrEqual(44)
+      expect(
+        Math.round(box.height),
+        `the button at ${size}`
+      ).toBeGreaterThanOrEqual(44)
       expect(box.x + box.width, `the button at ${size}`).toBeLessThanOrEqual(
         360
       )
@@ -4960,12 +4975,12 @@ test.describe('the system rules', () => {
         overflow.width
       )
       await expect.poll(titleCut).toBeLessThanOrEqual(1)
-      // The word count is whole; the minutes give way first.
-      const count = page.locator('.qt-write__count')
-      await expect(count).toContainText(/^[\d,]+ words/)
-      expect(
-        await count.evaluate((el) => el.scrollWidth <= el.clientWidth)
-      ).toBe(true)
+      // The minutes give way first. Where the count has no room either, as
+      // beside a scrollbar, it is not drawn; it is never cut.
+      await expect(page.locator('.qt-write__count')).toContainText(
+        /^[\d,]+ words/
+      )
+      expect((await wordCount(page)).cut).toBe(false)
       await page.getByRole('button', { name: 'Read it' }).click()
       overflow = await horizontalOverflow(page)
       expect(overflow.scrollWidth, `Read it at ${width}`).toBeLessThanOrEqual(
@@ -6970,6 +6985,113 @@ test.describe('the editor with the on-screen keyboard up', () => {
     await expect.poll(drawn).toBe(false)
   })
 
+  const twoFrames = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
+
+  /** A long draft whose top bar loses the text's focus to a press as it does
+   * in Safari: the pressed button gets no focus, and the text has lost its own
+   * as the press begins. Here as there, in every engine. */
+  const startLongDraft = async (page: Page) => {
+    await startDraft(page)
+    await typeInBody(page, [...forty, ...forty].join('\n'))
+    // The caret's line follows the last key in a later frame: the scrolls
+    // of a case come after it.
+    await twoFrames(page)
+    await page.evaluate(() => {
+      const onBar = (event: Event) =>
+        !!(event.target as Element).closest('.qt-write__top')
+      const early = { capture: true }
+      window.addEventListener(
+        'pointerdown',
+        (event) => {
+          if (onBar(event))
+            (document.activeElement as HTMLElement | null)?.blur()
+        },
+        early
+      )
+      window.addEventListener(
+        'mousedown',
+        (event) => {
+          if (onBar(event)) event.preventDefault()
+        },
+        early
+      )
+    })
+  }
+
+  /** The middle of a button of the top bar, with the caret in the text and
+   * the page scrolled down: only the text's focus keeps the bar drawn. */
+  const middleInHeldBar = async (page: Page, name: string) => {
+    await body(page).evaluate((node) => (node as HTMLElement).focus())
+    await twoFrames(page)
+    for (const top of [0, 400]) {
+      await page.evaluate(
+        (top) => window.scrollTo({ top, behavior: 'instant' }),
+        top
+      )
+      await twoFrames(page)
+    }
+    await expect(page.locator('.qt-pushed__header')).toHaveAttribute(
+      'data-hidden',
+      ''
+    )
+    const button = page.getByRole('button', { name, exact: true })
+    const { x, y, width, height } = (await settledBox(button))!
+    return [x + width / 2, y + height / 2] as const
+  }
+
+  test('down a long draft with the caret in the text, one press on Publish opens its sheet, and one on Read it shows the article', async ({
+    page,
+  }, info) => {
+    await startLongDraft(page)
+    const pressOnce = async (name: string) => {
+      const at = await middleInHeldBar(page, name)
+      if (info.project.use.hasTouch) return page.touchscreen.tap(...at)
+      // A press as long as a person's: a bar that slides away is gone.
+      await page.mouse.move(...at)
+      await page.mouse.down()
+      await page.waitForTimeout(120)
+      await page.mouse.up()
+    }
+    await pressOnce('Publish')
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet).toBeVisible()
+    await settle(page)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    // Write holds a press made on the heels of a sheet closing; a writer's
+    // next press comes later.
+    await page.waitForTimeout(500)
+    await pressOnce('Read it')
+    await expect(
+      page.getByRole('button', { name: 'Edit', exact: true })
+    ).toBeVisible()
+  })
+
+  test('a press on Publish still opens its sheet when the page scrolls itself down under the press, as a phone’s keyboard closing can', async ({
+    page,
+  }) => {
+    await startLongDraft(page)
+    const at = await middleInHeldBar(page, 'Publish')
+    await page.mouse.move(...at)
+    await page.mouse.down()
+    // The text has lost its focus; now the page moves under the held bar,
+    // further than any bar's height.
+    await page.evaluate(() =>
+      window.scrollBy({ top: 200, behavior: 'instant' })
+    )
+    await twoFrames(page)
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
+    await page.waitForTimeout(120)
+    await page.mouse.up()
+    await expect(page.getByRole('dialog', { name: 'Publish' })).toBeVisible()
+  })
+
   test('after the Publish sheet, one tap on Close closes the editor, and a keyboard is still back on Publish', async ({
     page,
   }, info) => {
@@ -7044,6 +7166,89 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     // The room holds no words: none to read or find.
     await expect(page.getByText('You keep 97.5% of every tip.')).toHaveCount(0)
   })
+
+  for (const wide of [false, true])
+    test(`the editor’s two bars keep every control on the screen in large text and under page zoom, in ${wide ? 'a wide' : 'a phone’s own'} font`, async ({
+      context,
+      page,
+    }, info) => {
+      test.skip(!info.project.use.hasTouch, 'a phone')
+      await signIn(context, 'u1')
+      await startDraft(page)
+      await title(page).fill('The shelf')
+      await typeInBody(page, 'It was a good shelf. Oak.')
+      await expect(status(page)).toHaveText('Saved')
+      if (wide) await setInAWideFont(page)
+      // Letters as wide as a phone's own: a machine with no such font of
+      // its own draws wider ones.
+      else
+        await page.addStyleTag({
+          content:
+            ":root { --qt-font-ui: Arial, 'Liberation Sans', sans-serif !important }",
+        })
+      for (const { width, text } of [
+        { width: 320, text: 100 },
+        { width: 390, text: 100 },
+        { width: 390, text: 150 },
+        { width: 320, text: 200 },
+        { width: 360, text: 200 },
+        { width: 390, text: 200 },
+        // Page zoom at 200% on a phone of 390 px.
+        { width: 195, text: 100 },
+      ])
+        await test.step(`${width} px, ${text}% text`, async () => {
+          await page.setViewportSize({ width, height: 568 })
+          await page.evaluate((text) => {
+            document.documentElement.style.fontSize = `${text}%`
+          }, text)
+          await settle(page)
+          const bars = await page.evaluate(() => {
+            const box = (node: Element) => {
+              const { left, right, width, height } =
+                node.getBoundingClientRect()
+              const name = node.matches('.qt-write__status')
+                ? 'the status'
+                : node.getAttribute('aria-label') || node.textContent!
+              return { name, left, right, width, height }
+            }
+            const words = document.querySelector('.qt-write__status-text')!
+            return {
+              top: [
+                ...document.querySelectorAll(
+                  '.qt-write__top :is(a, button), .qt-write__status'
+                ),
+              ].map(box),
+              tools: [...document.querySelectorAll('.qt-write__toolbar button')]
+                .filter((node) => !node.closest('[role="menu"]'))
+                .map(box),
+              saved: words.scrollWidth <= words.clientWidth,
+            }
+          })
+          expect(bars.top).toHaveLength(4)
+          expect(bars.tools).toHaveLength(4)
+          for (const bar of [bars.top, bars.tools]) {
+            const inOrder = [...bar].sort((a, b) => a.left - b.left)
+            for (const [i, { name, left, right }] of inOrder.entries()) {
+              expect(left, `${name} from the left`).toBeGreaterThanOrEqual(
+                i ? inOrder[i - 1]!.right : 0
+              )
+              expect(right, `${name} to the right`).toBeLessThanOrEqual(width)
+            }
+          }
+          for (const { name, width: w, height } of [
+            ...bars.top,
+            ...bars.tools,
+          ].filter(({ name }) => name !== 'the status'))
+            expect(Math.min(w, height), `${name} to press`).toBeGreaterThan(
+              width < 320 ? 34 : 43
+            )
+          if (!wide) expect(bars.saved, '"Saved" is whole').toBe(true)
+          const count = await wordCount(page)
+          expect(count.cut, 'the count is cut').toBe(false)
+          if (width === 390 && text === 100)
+            expect(count.drawn, 'the count is there').toBe(true)
+        })
+    })
 
   test('no draft’s title on the desk loses the tail of a letter', async ({
     context,

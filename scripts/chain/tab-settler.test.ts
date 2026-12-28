@@ -73,6 +73,7 @@ import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
 import {
   convexSettlementLedger,
   runDueRule,
+  settleDue,
   settlerConfig,
 } from '../../convex/tabSettler'
 import {
@@ -91,6 +92,7 @@ import {
   SETTLE_INCLUSION_FEE,
   localKeySubmitter,
 } from '../../convex/lib/chain/settlementSubmitter'
+import { activityItemOf } from '../../lib/payments/views'
 import { signEd25519 } from '../../lib/stellar/v2/tab/encoding'
 import shared from '../../contracts/shared/test-vectors.json'
 import { rpcEventId } from './coreEvents'
@@ -114,6 +116,7 @@ function run<R>(
 const EPOCH = 'testnet-settle'
 const PASSPHRASE = 'Test SDF Network ; September 2015'
 const TAB = shared.tab_contract
+const CORE = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM'
 const TOKEN = 'CAJS4RVGLFL2ANWW7W6Q4RGOZQXSVXW5BQKJ7A3ISE4EOUM5HHO77CQL'
 const SESSION_SEED = hexToBytes(shared.keys.session.seed)
 const SESSION_PUBLIC = shared.keys.session.public_key
@@ -1867,6 +1870,290 @@ describe('settlement soon after acceptance, by default', () => {
     expect(fake.calls.send).toBe(2)
     expect(await scheduledRuns(t)).toEqual([])
   }, 60_000)
+
+  // ---- After a payment, the index is asked to read ----
+
+  /** The runs of the index that the settler asked for. */
+  const indexAsks = (t: T) =>
+    run(t, async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.name === 'chain/indexer:pollEvents'
+      )
+    )
+
+  /** Lets the read that was asked for start and end; it needs no minute. */
+  async function readAsked(t: T) {
+    await vi.advanceTimersByTimeAsync(10)
+    await t.finishInProgressScheduledFunctions()
+    expect((await indexAsks(t)).map((f) => f.state.kind)).toEqual(['success'])
+  }
+
+  /** The fake Tab's own events, as the index reads them from RPC. */
+  function wireIndex(fake: FakeTab) {
+    vi.stubEnv('CORE_CONTRACT_ID', CORE)
+    vi.stubEnv('INDEXER_START_LEDGER', String(LEDGER - 1_000))
+    const window = () => ({
+      latestLedger: fake.ledger,
+      latestLedgerCloseTime: fake.closeTime,
+      oldestLedger: LEDGER - 50_000,
+      oldestLedgerCloseTime: 0,
+    })
+    vi.mocked(createBackendRpcClient).mockImplementation(
+      () =>
+        ({
+          getHealth: async () => ({ status: 'healthy', ...window() }),
+          simulateTransaction: async () => ({
+            retvalXdr: u32(250).toXdr('base64'),
+          }),
+          getEvents: async (params: { pagination?: { cursor?: string } }) => ({
+            events: fake
+              .rpcEvents()
+              .filter((e) => e.id > (params.pagination?.cursor ?? '')),
+            cursor: rpcEventId(fake.ledger, 0xfffff, 0xfff, 4294967295),
+            ...window(),
+          }),
+        }) as never
+    )
+  }
+
+  /**
+   * A pair whose tip is joined to its receipt as an acceptance joins them: the
+   * writer's screen says a tip arrived only where the whole record agrees.
+   */
+  async function seedAccepted(t: T): Promise<Pair> {
+    const pair = await seedPair(t, { ageMs: DUE })
+    await run(t, async (ctx) => {
+      for (const r of await ctx.db.query('tabReceipts').collect()) {
+        await ctx.db.patch(r.tipRowId as Id<'tips'>, {
+          tabReceiptId: r._id,
+          tabPrepare: {
+            tabAccountId: r.tabAccountId,
+            keyId: r.keyId,
+            seq: r.seq,
+            cumulativeBefore: (
+              BigInt(r.cumulativeAfter) - BigInt(r.amount)
+            ).toString(),
+            contentHash: r.contentHash,
+          },
+          chainArticleKey: r.articleKey,
+          chainEpoch: r.chainEpoch,
+          stellarNetwork: r.network,
+          expectedTipperAddress: pair.reader,
+          expectedAuthorAddress: r.writerAddress,
+          tokenContractId: TOKEN,
+        })
+      }
+    })
+    return pair
+  }
+
+  /** What the writer reads: the state of each tip, and the two figures. */
+  async function asWriter(t: T, pair: Pair) {
+    const userId = await run(t, (ctx) => userIn(ctx, pair.writer, Date.now()))
+    const writer = testReader(t, userId)
+    const { page } = await writer.query(api.activity.mine, {
+      role: 'writer',
+      paginationOpts: { numItems: 20, cursor: null },
+    })
+    const money = (await writer.query(api.earnings.mine, {}))!
+    return {
+      tips: page.map((entry) => activityItemOf(entry, Date.now()).status),
+      onItsWay: money.oldestPendingAt !== null,
+      available: money.availableCents > 0,
+    }
+  }
+
+  it('asks the index to read once after a run that paid, however many pairs', async () => {
+    for (const pairs of [1, 3]) {
+      const t = convexTest(schema, modules)
+      wireAction(new FakeTab())
+      await seedPairs(t, pairs, { ageMs: DUE })
+      expect(await settleDueNow(t)).toMatchObject({
+        status: 'confirmed',
+        settled: pairs,
+      })
+      const asks = await indexAsks(t)
+      expect(asks.map((f) => f.args)).toEqual([[{}]])
+      expect(asks[0]!.scheduledTime).toBeLessThanOrEqual(Date.now())
+      // The next run has nothing to pay, and nothing to say.
+      expect(await settleDueNow(t)).toMatchObject({ status: 'nothing_due' })
+      expect(await indexAsks(t)).toHaveLength(1)
+    }
+  })
+
+  it('does not ask before the payment is proven, and asks in the run that proves it', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    await seedPair(t, { ageMs: DUE })
+    fake.pendingLookups = 1_000
+    expect(await settleDueNow(t)).toMatchObject({
+      status: 'pending',
+      submitted: 1,
+      settled: 0,
+    })
+    expect(fake.calls.send).toBe(1)
+    expect(await indexAsks(t)).toEqual([])
+
+    // The next run proves that payment, makes another, and asks once.
+    fake.pendingLookups = 0
+    await seedPair(t, { ageMs: DUE })
+    expect(await settleDueNow(t)).toMatchObject({
+      status: 'confirmed',
+      resumed: 1,
+      settled: 2,
+    })
+    expect(fake.calls.send).toBe(2)
+    expect(await indexAsks(t)).toHaveLength(1)
+  })
+
+  it('asks for a proven payment also when the run leaves one of its own open', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    await seedPair(t, { ageMs: DUE })
+    fake.pendingLookups = 1_000
+    await settleDueNow(t)
+    fake.pendingLookups = 0
+    await seedPair(t, { ageMs: DUE })
+    const submitter = fake.submitter()
+    let lookups = 0
+    vi.mocked(localKeySubmitter).mockImplementation(() => ({
+      ...submitter,
+      lookup: async (prepared) =>
+        lookups++ === 0 ? submitter.lookup(prepared) : { status: 'pending' },
+    }))
+    expect(await settleDueNow(t)).toMatchObject({
+      status: 'pending',
+      settled: 1,
+    })
+    expect(await indexAsks(t)).toHaveLength(1)
+  })
+
+  it('does not ask after a run that failed, or that paid nobody', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    expect(await settleDueNow(t)).toMatchObject({ status: 'nothing_due' })
+    const pair = await seedPair(t, { ageMs: DUE })
+    fake.simulateSystemic = 'HostError: Error(Contract, #1)'
+    expect(await settleDueNow(t)).toMatchObject({ status: 'failed' })
+    fake.simulateSystemic = null
+    // Included, with its one voucher skipped.
+    fake.notAccepted.add(pair.writer)
+    expect(await settleDueNow(t)).toMatchObject({
+      status: 'confirmed',
+      settled: 0,
+    })
+    expect(await indexAsks(t)).toEqual([])
+  })
+
+  it('asks in each run of a chain, and the chain goes on', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    await seedPairs(t, MAX_SETTLE_BATCH + 8, { ageMs: DUE })
+    expect(await settleDueNow(t)).toMatchObject({
+      settled: MAX_SETTLE_BATCH,
+      remainingDue: 8,
+    })
+    await untilChainEnds(t)
+    expect(await scheduledRuns(t)).toHaveLength(1)
+    expect(fake.calls.send).toBe(2)
+    expect(await readyCount(t)).toBe(0)
+    expect(await indexAsks(t)).toHaveLength(2)
+  }, 30_000)
+
+  it('asks only once the run has let go of its lease, and does not need the answer', async () => {
+    const t = convexTest(schema, modules)
+    wireAction(new FakeTab())
+    const logs = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await seedPairs(t, MAX_SETTLE_BATCH + 8, { ageMs: DUE })
+    const free: boolean[] = []
+    const { _handler } = settleDue as unknown as {
+      _handler: (ctx: unknown, args: object) => Promise<object>
+    }
+    const run = t.action((ctx) => {
+      const runAfter = async () => {
+        const lease = { holder: 'another run' }
+        const { acquireSettlerLease, releaseSettlerLease } =
+          internal.tabSettlement
+        free.push(await ctx.runMutation(acquireSettlerLease, lease))
+        await ctx.runMutation(releaseSettlerLease, lease)
+        throw new Error('no room for another job')
+      }
+      return _handler({ ...ctx, scheduler: { ...ctx.scheduler, runAfter } }, {})
+    })
+    for (let i = 0; i < 60; i++) await vi.advanceTimersByTimeAsync(1_000)
+    expect(await run).toMatchObject({
+      status: 'confirmed',
+      settled: MAX_SETTLE_BATCH,
+      remainingDue: 8,
+    })
+    expect(free).toEqual([true])
+    expect(logs.mock.calls.flat().map(String).join('\n')).toContain(
+      'TAB_SETTLER_INDEX_NOT_ASKED'
+    )
+    // The run behind it was still asked for.
+    expect((await scheduledRuns(t)).map((f) => f.args[0])).toEqual([
+      { requested: true, followUp: 1 },
+    ])
+  }, 30_000)
+
+  it('the writer’s tip says it arrived once that read has ended', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    wireIndex(fake)
+    const pair = await seedAccepted(t)
+    expect(await asWriter(t, pair)).toEqual({
+      tips: ['sent'],
+      onItsWay: true,
+      available: false,
+    })
+    const ended = await settleDueNow(t)
+    expect(ended).toMatchObject({ status: 'confirmed', settled: 1 })
+    // The settler's own record is not the proof the screen waits for.
+    expect((await asWriter(t, pair)).tips).toEqual(['sent'])
+    await readAsked(t)
+    expect(await asWriter(t, pair)).toEqual({
+      tips: ['on-chain'],
+      onItsWay: false,
+      available: true,
+    })
+  })
+
+  it('changes nothing where the index read the payment before the settler proved it', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    wireIndex(fake)
+    const pair = await seedAccepted(t)
+    fake.pendingLookups = 1_000
+    expect(await settleDueNow(t)).toMatchObject({ status: 'pending' })
+    await t.action(internal.chain.indexer.pollEvents, {})
+    const read = await asWriter(t, pair)
+    expect(read).toEqual({
+      tips: ['on-chain'],
+      onItsWay: false,
+      available: true,
+    })
+    const money = async () => {
+      const { earnedNet, paidOnChain, pendingNet } = await voucher(
+        t,
+        pair.voucherId
+      )
+      return { earnedNet, paidOnChain, pendingNet }
+    }
+    const before = await money()
+
+    fake.pendingLookups = 0
+    await settleDueNow(t)
+    await readAsked(t)
+    expect(await asWriter(t, pair)).toEqual(read)
+    expect(await money()).toEqual(before)
+    expect(fake.calls.send).toBe(1)
+  })
 
   it('parks a pair that a confirmed transaction did not answer for', async () => {
     const t = convexTest(schema, modules)

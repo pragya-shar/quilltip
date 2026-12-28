@@ -15,6 +15,7 @@ import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import { api } from '@/convex/_generated/api'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { useAddedDeposit } from './addedDeposit'
+import { useAskTip } from './askTip'
 import { useSentStart } from './sentStart'
 import type { PocketSource } from './source'
 
@@ -42,6 +43,7 @@ export const liveSource: PocketSource = {
   useBalance,
   useEarnings,
   useActivity,
+  useAskTip,
   // Adding money is its own sheet (components/pocket/sheets/AddMoney.tsx),
   // reached through the "Add testnet money" link, which opens it.
   useAddMoney: () => null,

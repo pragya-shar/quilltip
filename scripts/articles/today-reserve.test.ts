@@ -187,6 +187,14 @@ const cases: [string, Record<string, string>, string?][] = [
   ],
   ['remembered tips, signed out', { [ROWS_MEMORY_KEY]: '{"tips":true}' }],
   [
+    'a thanks that waits',
+    { [ROWS_MEMORY_KEY]: '{"thanks":{"at":5,"tip":"receipt1"}}', ...held },
+  ],
+  [
+    'a thanks that waits, from before it kept the time',
+    { [ROWS_MEMORY_KEY]: '{"thanks":true}', ...held },
+  ],
+  [
     'tips seen since, nothing else',
     { [ROWS_MEMORY_KEY]: '{"tips":false}', ...held },
   ],

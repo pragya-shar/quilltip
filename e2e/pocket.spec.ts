@@ -145,11 +145,17 @@ const settled = async (page: Page) => {
   )
   // WebKit ends an animation by its running clock, while everything still
   // stands where the last frame drew it. When the next frame is late, a sheet
-  // is measured far from its place: so one more frame.
+  // is measured far from its place: so one more frame. An observer's first
+  // answer comes with a frame that was drawn. `requestAnimationFrame` is only
+  // a timer where a case holds the page's clock.
   await page.evaluate(
     () =>
       new Promise<void>((done) => {
-        requestAnimationFrame(() => setTimeout(done, 0))
+        const frame = new IntersectionObserver(() => {
+          frame.disconnect()
+          done()
+        })
+        frame.observe(document.documentElement)
       })
   )
 }
@@ -6454,6 +6460,97 @@ test.describe('receipts and money sheets', () => {
     await expect(receipt.getByRole('link', { name: /Add/ })).toHaveCount(0)
   })
 
+  test('a second press on a sheet that closed does nothing when a busy page handles it after the hold', async ({
+    page,
+    browserName,
+  }) => {
+    // Every click, when it was made and when the page came to it, and
+    // whether the page under the sheet got it.
+    await page.addInitScript(() => {
+      type Click = { made: number; handled: number; under: boolean }
+      const clicks: Click[] = []
+      Object.assign(window, { __clicks: clicks })
+      addEventListener(
+        'click',
+        (event) =>
+          clicks.push({
+            made: event.timeStamp,
+            handled: performance.now(),
+            under: false,
+          }),
+        true
+      )
+      document.addEventListener('click', () => (clicks.at(-1)!.under = true), {
+        capture: true,
+      })
+    })
+    /** The receipt's Close, then the same place again after `wait` ms, with
+     * the page busy for `busy` ms from the moment the receipt closes. */
+    const twice = async (busy: number, wait: number) => {
+      await page.goto('/pocket?scenario=ready&role=both&withdraw=ready')
+      await press(page.getByRole('button', { name: /Wen Hsu/ }).first())
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      await expect(receipt).toBeVisible()
+      await receipt.evaluate((el) =>
+        Promise.all(
+          (el.querySelector('.qt-modal__panel')?.getAnimations() ?? []).map(
+            (animation) => animation.finished.catch(() => undefined)
+          )
+        )
+      )
+      const box = (await receipt
+        .getByRole('button', { name: /^Close/ })
+        .boundingBox())!
+      const at = () => {
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+        // Playwright's tap in WebKit is made only when the page comes to it.
+        return hasTouch() && browserName === 'chromium'
+          ? page.touchscreen.tap(x, y)
+          : page.mouse.click(x, y)
+      }
+      await page.evaluate((busy) => {
+        const w = window as unknown as { __clicks: object[]; __closed: number }
+        w.__clicks.length = 0
+        new MutationObserver((_, own) => {
+          if (document.querySelector('dialog[open]:not([data-closing])')) return
+          own.disconnect()
+          w.__closed = performance.now()
+          if (busy)
+            setTimeout(() => {
+              while (performance.now() < w.__closed + busy);
+            }, 20)
+        }).observe(document.documentElement, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+        })
+      }, busy)
+      await at()
+      await page.waitForTimeout(wait)
+      await at()
+      return page.evaluate(() => {
+        const w = window as unknown as {
+          __clicks: { made: number; handled: number; under: boolean }[]
+          __closed: number
+        }
+        return { closed: w.__closed, ...w.__clicks.at(-1)! }
+      })
+    }
+
+    // A machine so slow that the press comes after the hold is asked again.
+    let second = await twice(PRESS_HOLD_MS + 300, 60)
+    for (let go = 0; go < 4; go++) {
+      if (second.made < second.closed + PRESS_HOLD_MS - 50) break
+      second = await twice(PRESS_HOLD_MS + 300, 60)
+    }
+    expect(second.made).toBeLessThan(second.closed + PRESS_HOLD_MS)
+    expect(second.handled).toBeGreaterThan(second.closed + PRESS_HOLD_MS)
+    expect(second.under).toBe(false)
+
+    // On a page that is not busy, a press made after the hold works.
+    expect((await twice(0, PRESS_HOLD_MS + 100)).under).toBe(true)
+  })
+
   test('a double press that closes a sheet never presses the page under it; a press 500 ms later works', async ({
     page,
   }) => {
@@ -8659,6 +8756,204 @@ test.describe('review cases', () => {
       ).toBeNull()
     })
 
+  test.describe('a dot for one thanked tip', () => {
+    type Fixture = {
+      thankedAt: Record<string, number>
+      tipAsks: string[]
+      answerTip: () => void
+    }
+    const LINE = 'Wen thanked you.'
+    const receipt = (page: Page) =>
+      page.getByRole('dialog', { name: 'Receipt' })
+    const dot = (page: Page) => balanceItem(page).locator('.qt-balance-news')
+    const yourTips = (page: Page) =>
+      pocket(page).getByRole('heading', { name: 'Your tips', exact: true })
+    const asks = (page: Page) =>
+      page.evaluate(() => (window as unknown as Fixture).tipAsks)
+    const answerTip = (page: Page) =>
+      page.evaluate(() => (window as unknown as Fixture).answerTip())
+    /** Whether the last thanks this browser showed is the one on `tip`. */
+    const lastSeenIs = (page: Page, tip: string) =>
+      page.evaluate((tip) => {
+        const seen = JSON.parse(
+          localStorage.getItem('quilltip:thanks-seen:v1') ?? '{}'
+        )
+        return seen.person1 === (window as unknown as Fixture).thankedAt[tip]
+      }, tip)
+
+    /** Today, with a dot for the thanks on `tip`, as its answers leave it. */
+    const withDot = async (page: Page, query: string, tip: string) => {
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(String(error)))
+      await page.goto(`/?scenario=ready&${query}`)
+      await drawn(page)
+      await page.evaluate((tip) => {
+        const at = (window as unknown as Fixture).thankedAt[tip]
+        localStorage.setItem(
+          'quilltip:today-rows:v1',
+          JSON.stringify({ account: 'person1', thanks: { at, tip } })
+        )
+        window.dispatchEvent(new Event('storage'))
+      }, tip)
+      await expect(dot(page)).toBeVisible()
+      return errors
+    }
+    /** At the tips, with nothing over them, and it stays so. */
+    const atYourTips = async (page: Page) => {
+      await expect(receipt(page)).toHaveCount(0)
+      await expect(yourTips(page)).toBeFocused()
+      await expect(yourTips(page)).toBeInViewport({ ratio: 1 })
+      await page.waitForTimeout(600)
+      await expect(receipt(page)).toHaveCount(0)
+      await expect(yourTips(page)).toBeFocused()
+    }
+    const closeBalance = async (page: Page) => {
+      await page.keyboard.press('Escape')
+      await expect(yourTips(page)).toHaveCount(0)
+      // Past the hold after a close.
+      await page.waitForTimeout(450)
+    }
+
+    for (const by of ['Close', 'Escape', 'Back'])
+      test(`opens the receipt of a tip the list does not hold; ${by} leaves the balance at Your tips, and it opens once`, async ({
+        page,
+      }) => {
+        const errors = await withDot(page, 'sent=21&thanked=21', 'sent-21')
+        await openFromBar(page)
+        await expect(
+          receipt(page).getByText(LINE, { exact: true })
+        ).toBeInViewport({ ratio: 1 })
+        expect(await asks(page)).toEqual(['sent-21'])
+        await expect.poll(() => lastSeenIs(page, 'sent-21')).toBe(true)
+        await expect(dot(page)).toHaveCount(0)
+        await settled(page)
+        if (by === 'Escape') await page.keyboard.press('Escape')
+        else if (by === 'Back') await page.goBack()
+        else await press(receipt(page).getByRole('button', { name: 'Close' }))
+        await atYourTips(page)
+        await closeBalance(page)
+        await openFromBar(page)
+        await page.waitForTimeout(600)
+        await expect(receipt(page)).toHaveCount(0)
+        expect(await asks(page)).toEqual(['sent-21'])
+        expect(errors).toEqual([])
+      })
+
+    test('closed before its line was in view, it does not come back in this visit, and the dot stays', async ({
+      page,
+    }) => {
+      // The read of who thanked them has no answer yet: no line to see.
+      await withDot(page, 'thanks=held&sent=21&thanked=21', 'sent-21')
+      await openFromBar(page)
+      await expect(receipt(page)).toBeVisible()
+      await expect(receipt(page).getByText(LINE)).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await atYourTips(page)
+      await expect(dot(page)).toHaveCount(1)
+      await closeBalance(page)
+      await openFromBar(page)
+      await atYourTips(page)
+      expect(await lastSeenIs(page, 'sent-21')).toBe(false)
+      await expect(dot(page)).toHaveCount(1)
+    })
+
+    test('opens the receipt of a listed tip that is below the screen, with nothing asked', async ({
+      page,
+    }) => {
+      await withDot(page, 'sent=20&thanked=20', 'sent-20')
+      await openFromBar(page)
+      await expect(
+        receipt(page).getByText(LINE, { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+      expect(await asks(page)).toEqual([])
+      await page.keyboard.press('Escape')
+      await atYourTips(page)
+      await expect(dot(page)).toHaveCount(0)
+    })
+
+    test('opens no receipt for a tip on the screen the balance opens at', async ({
+      page,
+    }) => {
+      await withDot(page, 'sent=21&thanked=2', 'sent-2')
+      await openFromBar(page)
+      await expect(
+        pocket(page).getByText('Wen thanked you', { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+      await atYourTips(page)
+      expect(await asks(page)).toEqual([])
+      await expect.poll(() => lastSeenIs(page, 'sent-2')).toBe(true)
+      await expect(dot(page)).toHaveCount(0)
+    })
+
+    test('a tip that cannot be read opens the balance as ever; an older thanks there leaves the dot', async ({
+      page,
+    }) => {
+      const errors = await withDot(
+        page,
+        'ask=fails&sent=21&thanked=21,1',
+        'sent-21'
+      )
+      await openFromBar(page)
+      await atYourTips(page)
+      expect(await asks(page)).toEqual(['sent-21'])
+      await expect(
+        pocket(page).getByText('Wen thanked you', { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+      expect(await lastSeenIs(page, 'sent-1')).toBe(true)
+      await expect(dot(page)).toHaveCount(1)
+      expect(errors).toEqual([])
+    })
+
+    test('a slow answer: the balance is at Your tips at once, and the receipt follows', async ({
+      page,
+    }) => {
+      await withDot(page, 'ask=slow&sent=21&thanked=21', 'sent-21')
+      await openFromBar(page)
+      await atYourTips(page)
+      await answerTip(page)
+      await expect(
+        receipt(page).getByText(LINE, { exact: true })
+      ).toBeInViewport({ ratio: 1 })
+    })
+
+    for (const after of ['the person acted', 'four seconds'])
+      test(`a slow answer after ${after} opens nothing`, async ({ page }) => {
+        await withDot(page, 'ask=slow&sent=21&thanked=21', 'sent-21')
+        await openFromBar(page)
+        await atYourTips(page)
+        if (after === 'four seconds') await page.waitForTimeout(4_000)
+        else await page.keyboard.press('Shift')
+        await answerTip(page)
+        await atYourTips(page)
+        await expect(dot(page)).toHaveCount(1)
+      })
+
+    test('fits a 320 wide phone at 200% text, and gives the balance back', async ({
+      page,
+    }) => {
+      test.skip(wide() || !hasTouch(), 'A phone')
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.addInitScript(() => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = '200%'
+        })
+      })
+      await withDot(page, 'sent=21&thanked=21', 'sent-21')
+      await openFromBar(page)
+      const line = receipt(page).getByText(LINE, { exact: true })
+      await expect(line).toBeVisible()
+      await line.scrollIntoViewIfNeeded()
+      await expect.poll(() => lastSeenIs(page, 'sent-21')).toBe(true)
+      expect(
+        await receipt(page).evaluate((el) => el.scrollWidth - el.clientWidth)
+      ).toBeLessThanOrEqual(0)
+      await page.keyboard.press('Escape')
+      await expect(receipt(page)).toHaveCount(0)
+      await expect(yourTips(page)).toBeFocused()
+      await expect(yourTips(page)).toBeInViewport({ ratio: 1 })
+    })
+  })
+
   test('money in and out besides tips has its own list, exact, with its public record and no second receipt', async ({
     page,
   }) => {
@@ -8697,11 +8992,108 @@ test.describe('review cases', () => {
   test('a person with no money in or out besides tips, and an older server, see no such list', async ({
     page,
   }) => {
-    await page.goto('/pocket?scenario=ready')
-    await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
-    await expect(
-      page.getByRole('heading', { name: 'Money in and out' })
-    ).toHaveCount(0)
+    for (const moves of ['', '&moves=none']) {
+      await page.goto(`/pocket?scenario=ready${moves}`)
+      await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
+      await expect(
+        page.getByRole('heading', { name: 'Money in and out' })
+      ).toHaveCount(0)
+      await expect(page.getByText(/not listed here/)).toHaveCount(0)
+    }
+  })
+
+  const UNLISTED = 'Some money that came into your balance is not listed here.'
+  for (const [address, title] of [
+    ['scenario=ready&moves=unlisted', 1],
+    ['scenario=ready&moves=only-unlisted', 0],
+    ['scenario=none&role=reader&moves=only-unlisted', 0],
+  ] as const)
+    test(`money that came in and has no record is said in one plain line, whole at 320 and 200% text (${address})`, async ({
+      page,
+    }) => {
+      await page.goto(`/pocket?${address}`)
+      const line = page.getByText(UNLISTED, { exact: true })
+      await expect(line).toHaveCount(1)
+      await expect(
+        page.getByRole('heading', { name: 'Money in and out' })
+      ).toHaveCount(title)
+      const measured = () =>
+        line.evaluate((el) => {
+          const wide = document.documentElement
+          const box = el.getBoundingClientRect()
+          const above = el.previousElementSibling!.getBoundingClientRect()
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          const words = range.getBoundingClientRect()
+          // What stands after it and is drawn: more than a hidden pixel.
+          let after = 0
+          for (let to = el.nextElementSibling; to; to = to.nextElementSibling) {
+            const { width, height } = to.getBoundingClientRect()
+            if (width * height > 1) after += 1
+          }
+          return {
+            // Less than none where the scrollbar has room of its own.
+            sideways: Math.max(0, wide.scrollWidth - wide.clientWidth),
+            cut: Math.max(
+              el.scrollWidth - el.clientWidth,
+              el.scrollHeight - el.clientHeight
+            ),
+            out: Math.max(box.left - words.left, words.right - box.right, 0),
+            over: above.bottom - box.top,
+            inside: el.children.length,
+            after,
+          }
+        })
+      const width = page.viewportSize()!.width
+      for (const [to, px] of [
+        [width, 16],
+        [320, 32],
+      ] as const) {
+        await page.setViewportSize({ width: to, height: 800 })
+        await page.evaluate((px) => {
+          document.documentElement.style.fontSize = `${px}px`
+        }, px)
+        const drawnAt = await measured()
+        // Text alone: no icon, no link, no button. Under all the rows.
+        expect(drawnAt).toMatchObject({ sideways: 0, inside: 0, after: 0 })
+        expect(drawnAt.cut).toBeLessThanOrEqual(0)
+        expect(drawnAt.out).toBeLessThan(1)
+        expect(drawnAt.over).toBeLessThanOrEqual(0)
+        await line.scrollIntoViewIfNeeded()
+        await expect(line).toBeInViewport({ ratio: 1 })
+      }
+    })
+
+  test('a balance filled from a wallet and withdrawn to zero shows both moves, each with its record', async ({
+    page,
+  }) => {
+    for (const address of [
+      'scenario=ready&moves=own',
+      'scenario=none&role=reader&moves=own',
+    ]) {
+      await page.goto(`/pocket?${address}`)
+      const list = page.locator('section.qt-pocket__list', {
+        has: page.getByRole('heading', { name: 'Money in and out' }),
+      })
+      await expect(list.locator('li')).toHaveCount(2)
+      const [out, into] = [0, 1].map((n) => list.locator('li').nth(n))
+      await expect(out!).toContainText('Balance withdrawn')
+      await expect(out!).toContainText('99.9999993 XLM to your wallet')
+      await expect(out!).toContainText('1 h ago')
+      await expect(into!).toContainText('Money added')
+      await expect(into!).toContainText('100 XLM from your wallet')
+      // Never stated in dollars: no figure is made up.
+      await expect(list.locator('.qt-money__digits')).toHaveCount(0)
+      await expect(
+        list.getByRole('link', {
+          name: 'Public record of money added, 100 XLM',
+        })
+      ).toHaveAttribute(
+        'href',
+        `https://stellar.expert/explorer/testnet/tx/${'1'.padStart(64, '0')}`
+      )
+      await expect(page.getByText(/not listed here/)).toHaveCount(0)
+    }
   })
 
   test('the longest money in and out keeps every amount whole, says older ones are left out, and each record takes a finger', async ({
@@ -8753,6 +9145,77 @@ test.describe('review cases', () => {
       }
     }
   })
+
+  test('a tip on a library text says who is paid apart from who wrote it', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=ready&credit=library&thanks=said&supporter=12'
+    )
+    const sent = page.locator('[data-role="reader"]')
+    await expect(sent).toContainText('Quilltip thanked you')
+    await expect(sent).not.toContainText('Conrad')
+    // The tip that arrived: it has a public record.
+    for (const each of await sent.getByRole('button').all()) {
+      await press(each)
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      await expect(receipt).toBeVisible()
+      if ((await receipt.getByText('Public record').count()) > 0) break
+      await page.keyboard.press('Escape')
+      await expect(receipt).toBeHidden()
+    }
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText(
+      /to Quilltip for (a line|the article) by Joseph Conrad/
+    )
+    await expect(receipt).toContainText('Quilltip thanked you.')
+    await expect(receipt).toContainText('It reached Quilltip.')
+    await expect(receipt).toContainText(
+      'This text is in the public domain. Tips go to Quilltip, not to the author.'
+    )
+    // Its amount and its record stay; no share of it is a writer's.
+    await expect(receipt.getByText('Exact amount')).toBeVisible()
+    await expect(receipt.getByRole('link', { name: 'View' })).toHaveAttribute(
+      'href',
+      /stellar\.expert\/explorer\/testnet\/tx\//
+    )
+    await expect(receipt).not.toContainText(/writer|supporter/i)
+  })
+
+  for (const text of [16, 32])
+    test(`a library text by a long name fits a 320 wide receipt (text ${text}px)`, async ({
+      page,
+    }) => {
+      test.skip(wide(), 'phone widths')
+      await page.setViewportSize({ width: 320, height: 568 })
+      const author =
+        'Wolfgangalexandrovichius Maximilianopolis-Featherstonehaugh the Younger'
+      await page.goto(
+        `/pocket?scenario=ready&credit=library&author=${encodeURIComponent(author)}`
+      )
+      await page.evaluate((px) => {
+        document.documentElement.style.fontSize = `${px}px`
+      }, text)
+      await press(page.getByRole('button', { name: 'Quilltip' }).last())
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      const label = receipt.getByText(author)
+      await expect(label).toBeVisible()
+      expect(await pastTheEdge(page)).toEqual([])
+      expect(
+        await receipt.evaluate((sheet) =>
+          [...sheet.querySelectorAll('p, bdi, dt, dd')]
+            .filter((el) => {
+              const style = getComputedStyle(el)
+              return (
+                style.overflow !== 'visible' &&
+                (el.scrollWidth > el.clientWidth + 1 ||
+                  el.scrollHeight > el.clientHeight + 1)
+              )
+            })
+            .map((el) => el.textContent)
+        )
+      ).toEqual([])
+    })
 
   test('money of a kind or in an asset this page does not know is not called something else', async ({
     page,

@@ -524,6 +524,7 @@ export function activityItemOf(
     requestId: entry.role === 'reader' ? entry.requestId : null,
     role: entry.role,
     counterparty: entry.counterparty,
+    ...(entry.credit ? { credit: entry.credit } : {}),
     article: {
       id: entry.article.id,
       title: entry.article.title,
@@ -550,6 +551,7 @@ export function activityItemOf(
 /** A tip of this browser the server has not answered yet. */
 
 export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
+  const { credit } = entry.meta
   const kept = !entry.meta.articleTitle && !entry.meta.writerName
   return {
     id: `sending:${entry.requestId}`,
@@ -557,7 +559,11 @@ export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
     role: 'reader',
     // A tip kept through a sign-out keeps no words of its own: a plain
     // title, and no writer.
-    counterparty: { name: entry.meta.writerName, username: null },
+    counterparty: {
+      name: credit ? 'Quilltip' : entry.meta.writerName,
+      username: null,
+    },
+    ...(credit ? { credit } : {}),
     article: {
       id: entry.articleId,
       title: entry.meta.articleTitle,
@@ -612,8 +618,6 @@ const movesOf = (e: NonNullable<EarningsRead>): MoneyMoves | null =>
 export function earningsViewOf(input: {
   signedIn: boolean
   earnings: EarningsRead | undefined
-  /** The newest page of the writer's list, for the lag notice. */
-  entries: ActivityEntry[]
   now: number
   asOf?: number | null
 }): EarningsView {

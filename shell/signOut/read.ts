@@ -4,10 +4,14 @@ import type { SignOutCleanup, SignOutWarning } from './types'
 export const cleanups: readonly SignOutCleanup[] = [
   {
     // Reading places belong to this browser, not the account: the next
-    // person on it must not inherit them (the store and both cookies).
+    // person on it must not inherit them (the store, both cookies, and this
+    // tab's visits).
     name: 'reading places',
     run: () =>
-      import('@/hooks/read/readingPlace').then((m) => m.clearReadingPlaces()),
+      Promise.all([
+        import('@/hooks/read/readingPlace').then((m) => m.clearReadingPlaces()),
+        import('@/hooks/read/visit').then((m) => m.clearVisits()),
+      ]).then(() => {}),
   },
   {
     // A tip or keep kept across sign-in or a set-up names a line and an

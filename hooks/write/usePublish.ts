@@ -167,7 +167,8 @@ export function usePublish(props: PublishProps) {
   )
   const storage = useQueryState(
     api.permanentStorage.isEnabled,
-    user && serverId ? {} : 'skip'
+    user && serverId ? {} : 'skip',
+    { callerIndependent: true }
   )
   const copyOffer = permanentCopyOffer(
     storage.status === 'success' ? storage.data : undefined,

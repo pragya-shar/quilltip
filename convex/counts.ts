@@ -21,6 +21,7 @@ import {
   syncTipCountsForReceipt,
   type TipSource,
 } from './lib/counts/sync'
+import { writtenBy } from './lib/articleCredit'
 import { getAuthUserId } from './lib/liveSession'
 import {
   MIN_CONTRIBUTORS,
@@ -402,7 +403,11 @@ export const mySharedLines = query({
           opened.set(key, {
             article,
             text: readShareable(article.content),
-            writerName: author?.name ?? article.authorName ?? username,
+            writerName: await writtenBy(
+              ctx,
+              article._id,
+              author?.name ?? article.authorName ?? username
+            ),
             href: `/${username}/${article.slug}`,
           })
         }

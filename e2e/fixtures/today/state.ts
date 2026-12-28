@@ -24,9 +24,12 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  * - `tips`: none (default), one, many (three), long (a long title),
  *   unpublished (its article has no link now) or error: the writer's tips
  *   not thanked. The newest is at `TIPS_AT`. Balance lists them.
- * - `thanks`: none (default), one, long (a long name and title), or error:
- *   the newest writer's thanks for the reader's tips whose article is
- *   public now, said at `THANKS_AT`.
+ * - `thanks`: none (default), one, long (a long name and title), unnamed (a
+ *   server from before it said which receipt), or error: the newest writer's
+ *   thanks for the reader's tips whose article is public now, said at
+ *   `THANKS_AT`, for the first tip of `thanked`.
+ * - `sent`, `thanked`, `ask`: the tips the reader sent, in Balance
+ *   (../sentTips).
  * - `slow`: the name of one row's query that answers 5 s late (`latest`,
  *   `draft`, `tips` or `thanks`). `todayLive(row, value)`: that row's answer changes
  *   now, on every open page.
@@ -156,6 +159,13 @@ export function answerRow(
         ? null
         : {
             newestAt: THANKS_AT,
+            ...(value === 'unnamed'
+              ? // As an earlier server answers: the page must do without it.
+                ({} as { receiptId: Id<'tabReceipts'> })
+              : {
+                  receiptId:
+                    `sent-${params.get('thanked')?.split(',')[0] ?? 1}` as Id<'tabReceipts'>,
+                }),
             writerName:
               value === 'long'
                 ? 'Wilhelmina-Alexandra Okonkwo'

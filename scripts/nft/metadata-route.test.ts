@@ -146,6 +146,62 @@ describe('nftMetadataResponse', () => {
     })
   })
 
+  describe('an article its account did not write', () => {
+    const LIBRARY: NftTokenMetadata['credit'] = {
+      kind: 'library',
+      author: 'Joseph Conrad',
+      work: 'Landfalls and Departures',
+      book: 'The Mirror of the Sea',
+      year: 1905,
+      shortened: true,
+      sourceName: 'Project Gutenberg',
+      sourceUrl: 'https://www.gutenberg.org/ebooks/1058',
+    }
+    const CONRAD = 'A text by Joseph Conrad, from the Quilltip Library.'
+    const SAMPLE = 'A sample text, written to test Quilltip.'
+    const describes = async (part: Partial<NftTokenMetadata>) =>
+      (
+        (await respond('3', { ...META, ...part })).body as {
+          description: string
+        }
+      ).description
+
+    it.each([
+      ['a text of the Library', LIBRARY, CONRAD],
+      ['a sample text', { kind: 'sample' } as const, SAMPLE],
+    ])(
+      'names who wrote %s, with a summary and without',
+      async (_, credit, line) => {
+        expect(await describes({ credit })).toBe(
+          `About words. ${line} Minted on the Stellar testnet.`
+        )
+        expect(await describes({ credit, excerpt: null })).toBe(
+          `${line} Minted on the Stellar testnet.`
+        )
+      }
+    )
+
+    it('says nothing more of one its account wrote, or from an earlier backend', async () => {
+      for (const credit of [null, undefined]) {
+        expect(await describes({ credit })).toBe(
+          'About words. Minted on the Stellar testnet.'
+        )
+        expect(await describes({ credit, excerpt: null })).toBe(
+          'An article by @writer on Quilltip. Minted on the Stellar testnet.'
+        )
+      }
+    })
+
+    it('does not name the writer while the article is not available', async () => {
+      const res = await respond('3', {
+        ...META,
+        available: false,
+        credit: LIBRARY,
+      })
+      expect(JSON.stringify(res.body)).not.toContain('Conrad')
+    })
+  })
+
   it('omits a missing anchor of an available article', async () => {
     const res = await respond('3', { ...META, arweaveId: null })
     expect((res.body as { attributes: unknown[] }).attributes).toEqual([

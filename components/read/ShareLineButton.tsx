@@ -6,6 +6,7 @@ import { sheetStack } from '@/shell/sheetStack'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 import { SHARE_SHEET, type ShareLineProps } from './shareLine'
+import { writtenBy } from './writtenBy'
 
 /**
  * Share, beside Keep for a chosen line: opens the line's Share sheet
@@ -30,7 +31,8 @@ export function ShareLineButton({
             endOffset: line.endOffset,
             text: line.text,
           },
-          writerName: article.writer.name,
+          writerName: writtenBy(article),
+          credit: article.credit,
           articleTitle: article.title,
           fallbackHref: line.anchor
             ? `${article.href}#${line.anchor}`

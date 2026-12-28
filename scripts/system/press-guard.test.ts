@@ -6,6 +6,7 @@ import {
   isPointerClick,
   holdPresses,
   noteModalOpened,
+  pressedAt,
   pressesHeld,
   resetPresses,
 } from '@/system/pressGuard'
@@ -82,7 +83,7 @@ describe('a pointer click', () => {
     const t = document.createElement('button')
     document.body.appendChild(t)
     at(1000)
-    holdPresses() // installs the pointer listener
+    holdPresses()
     t.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     expect(
       isPointerClick({ target: t, detail: 0, pointerType: '' }, 1200)
@@ -110,7 +111,7 @@ describe('a pointer click', () => {
       b = document.createElement('button')
       document.body.append(a, b)
       at(1000)
-      holdPresses() // installs the listeners; the hold runs to 1400
+      holdPresses() // to 1400
     })
     afterEach(() => {
       a.remove()
@@ -195,5 +196,169 @@ describe('a sheet that closes by itself', () => {
     holdPresses()
     expect(clickPasses(page, 1950, false)).toBe(false)
     expect(clickPasses(page, 2000, false)).toBe(true)
+  })
+})
+
+describe('a busy page', () => {
+  /** Made at `made`, handled at `handled`. */
+  const click = (made: number, handled: number, detail = 1) => {
+    at(handled)
+    const event = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      detail,
+    })
+    Object.defineProperty(event, 'timeStamp', { value: made })
+    let pressed = false
+    const onClick = () => (pressed = true)
+    document.body.addEventListener('click', onClick)
+    document.body.dispatchEvent(event)
+    document.body.removeEventListener('click', onClick)
+    return pressed
+  }
+  const closedAt = (ms: number, ...hold: Parameters<typeof holdPresses>) => {
+    at(ms)
+    holdPresses(...hold)
+  }
+
+  it('a press made during the hold does nothing, however late it is handled', () => {
+    closedAt(1000)
+    expect(click(1100, 1101)).toBe(false)
+    expect(click(1100, 1750)).toBe(false)
+    expect(click(1399, 5000)).toBe(false)
+  })
+
+  it('nor does one made before the modal closed', () => {
+    closedAt(1000)
+    expect(click(950, 1750)).toBe(false)
+  })
+
+  it('a press made after the hold works, at once or late', () => {
+    closedAt(1000)
+    expect(click(1400, 1400)).toBe(true)
+    expect(click(1500, 1501)).toBe(true)
+    expect(click(1500, 2900)).toBe(true)
+  })
+
+  it('a key works, but not under a sheet that closed by itself', () => {
+    closedAt(1000)
+    expect(click(1100, 1101, 0)).toBe(true)
+    closedAt(2000, 1000, { keyboard: true })
+    expect(click(2100, 3500, 0)).toBe(false)
+    expect(click(3000, 3500, 0)).toBe(true)
+  })
+
+  it('a time no press can have is not used: the clock is', () => {
+    at(9000)
+    // None, not a number, later than now, and from a clock that drifted.
+    for (const timeStamp of [0, -5, NaN, Infinity, 9001, 1.7e12, 3999])
+      expect(pressedAt({ timeStamp })).toBe(9000)
+    expect(pressedAt({ timeStamp: 8300 })).toBe(8300)
+    expect(pressedAt({ timeStamp: 4000 })).toBe(4000)
+    // So a clock that stood still for minutes makes no press do nothing.
+    closedAt(600_000)
+    expect(click(120_000, 600_100)).toBe(false)
+    expect(click(120_300, 600_400)).toBe(true)
+  })
+
+  describe('a tap in Safari on an iPhone: its click has the time it was handled', () => {
+    let button: HTMLButtonElement
+    let presses = 0
+    beforeEach(() => {
+      presses = 0
+      button = document.createElement('button')
+      button.append(document.createElement('span'))
+      button.addEventListener('click', () => (presses += 1))
+      document.body.append(button)
+    })
+    afterEach(() => button.remove())
+
+    /** Down at `down`, up at `up`; the page handles all of it at `handled`. */
+    const tap = (
+      { down, up, handled }: { down: number; up: number; handled: number },
+      { detail = 1, on = button as Element } = {}
+    ) => {
+      at(handled)
+      for (const [type, made, target] of [
+        ['pointerdown', down, on],
+        ['pointerup', up, on],
+        ['click', handled, button],
+      ] as const) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          detail: type === 'click' ? detail : 0,
+        })
+        Object.defineProperty(event, 'timeStamp', { value: made })
+        target.dispatchEvent(event)
+      }
+      return presses
+    }
+
+    it.each([1, 0])(
+      'made during the hold it does nothing, however late (count %i)',
+      (detail) => {
+        closedAt(1000)
+        expect(tap({ down: 1100, up: 1200, handled: 1210 }, { detail })).toBe(0)
+        expect(tap({ down: 1100, up: 1200, handled: 3000 }, { detail })).toBe(0)
+        // On the words in the button.
+        expect(
+          tap(
+            { down: 1100, up: 1200, handled: 3000 },
+            { detail, on: button.firstElementChild! }
+          )
+        ).toBe(0)
+      }
+    )
+
+    it('made after the hold it works, once', () => {
+      closedAt(1000)
+      expect(tap({ down: 1450, up: 1500, handled: 3000 })).toBe(1)
+    })
+
+    it('counts from the finger’s way up: a long press is not judged by its start', () => {
+      closedAt(1000)
+      expect(tap({ down: 1100, up: 1900, handled: 3000 })).toBe(1)
+    })
+
+    it('a second tap of the two is held as well', () => {
+      closedAt(1000)
+      tap({ down: 1050, up: 1100, handled: 3000 })
+      expect(tap({ down: 1200, up: 1250, handled: 3000 })).toBe(0)
+    })
+
+    it('beside the button, which the finger still presses, it is the same tap', () => {
+      closedAt(1000)
+      const beside = document.body.appendChild(document.createElement('p'))
+      expect(tap({ down: 1100, up: 1200, handled: 3000 }, { on: beside })).toBe(
+        0
+      )
+      beside.remove()
+    })
+
+    it('says nothing of a key press after it', () => {
+      closedAt(1000)
+      tap({ down: 1100, up: 1200, handled: 1210 })
+      at(1500)
+      button.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      )
+      const press = { type: 'click', timeStamp: 1500, target: button }
+      expect(pressedAt({ ...press, detail: 0 })).toBe(1500)
+      expect(pressedAt({ ...press, detail: 1 })).toBe(1200)
+    })
+
+    it('with no count and no time of its own it is still a tap, a long wait later', () => {
+      closedAt(3000)
+      at(3100)
+      const down = new Event('pointerdown', { bubbles: true })
+      Object.defineProperty(down, 'timeStamp', { value: 1600 })
+      button.dispatchEvent(down)
+      at(3150)
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+      Object.defineProperty(click, 'timeStamp', { value: 3150 })
+      button.dispatchEvent(click)
+      expect(presses).toBe(0)
+    })
   })
 })

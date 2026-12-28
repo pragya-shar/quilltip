@@ -554,7 +554,8 @@ describe('a scheduled run', () => {
     const scheduled = await run(t, ({ db }) =>
       db.system.query('_scheduled_functions').collect()
     )
-    expect(scheduled).toEqual([])
+    // The index alone is asked, to read what that settlement paid.
+    expect(scheduled.map((f) => f.name)).toEqual(['chain/indexer:pollEvents'])
   })
 })
 

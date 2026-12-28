@@ -9,8 +9,9 @@ import type { AmountAsset } from '@/lib/tokens/exact'
 export type MoneyMove = {
   id: string
   /** `practice`: practice money given to their balance. `earnings`: their
-   * earnings, paid out to their wallet. */
-  kind: 'practice' | 'earnings' | (string & {})
+   * earnings, paid out to their wallet. `added` and `withdrawn`: their own
+   * money, from their wallet into their balance and back out. */
+  kind: 'practice' | 'earnings' | 'added' | 'withdrawn' | (string & {})
   /** Exact, in `token`. */
   baseUnits: string
   token: AmountAsset
@@ -22,5 +23,11 @@ export type MoneyMove = {
   txHash: string
 }
 
-/** The newest moves, newest first, and whether older ones are left out. */
-export type MoneyMoves = { newest: MoneyMove[]; more: boolean }
+/** The newest moves, newest first, and whether older ones are left out.
+ * `unlisted`: the server compared the balance with its records, and money
+ * came in that none of them explains; null while it cannot tell. */
+export type MoneyMoves = {
+  newest: MoneyMove[]
+  more: boolean
+  unlisted?: boolean | null
+}

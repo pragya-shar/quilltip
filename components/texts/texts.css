@@ -1,0 +1,71 @@
+/* The Quilltip Library (`/library`): a list that ends. Tokens only. */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-texts {
+    padding-block-end: var(--qt-space-10);
+  }
+  .qt-texts > .qt-heading {
+    margin: var(--qt-space-4) var(--qt-space-1) 0;
+  }
+  .qt-texts__intro {
+    margin: var(--qt-space-3) var(--qt-space-1) var(--qt-space-6);
+    max-width: 36rem;
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui-l);
+    line-height: var(--qt-lh-ui-l);
+  }
+  .qt-texts__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-block-start: 1px solid var(--qt-line);
+  }
+  .qt-texts__item {
+    position: relative;
+    padding: var(--qt-space-4) var(--qt-space-1) var(--qt-space-2);
+    border-block-end: 1px solid var(--qt-line);
+  }
+  .qt-texts__item:active {
+    background: var(--qt-press);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .qt-texts__item:hover {
+      background: var(--qt-hover);
+    }
+  }
+  .qt-texts__title.qt-heading[data-variant='title'] {
+    margin: 0;
+    font-size: 1.375rem;
+    overflow-wrap: anywhere;
+  }
+  .qt-texts__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: var(--qt-space-4);
+    margin: 0;
+    color: var(--qt-ink-3);
+    font-size: var(--qt-text-ui-s);
+  }
+  .qt-texts__link {
+    line-height: var(--qt-hit);
+    color: var(--qt-ink);
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    text-decoration: none;
+  }
+  .qt-texts__link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .qt-texts__link:focus-visible {
+    outline: none;
+  }
+  .qt-texts__item:has(.qt-texts__link:focus-visible) {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: calc(-1 * var(--qt-focus-width));
+  }
+}

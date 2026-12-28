@@ -1,14 +1,17 @@
 import { AppLink } from '@/system/components/AppLink'
 import './read.css'
-import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
 import { Notice } from '@/system/components/Notice'
 import { TextLink } from '@/system/components/TextLink'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { CoverImage } from './CoverImage'
+import { ArticleEnd } from './ArticleEnd'
 import { ArticleIsland } from './ArticleIsland'
+import { Byline } from './Byline'
 import { ColdFine } from './ColdFine'
+import { CreditByline } from './CreditByline'
+import { FirstPrint } from './FirstPrint'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
@@ -26,6 +29,7 @@ import {
   type ReadArticle,
   type ReadNextItem,
 } from './readModel'
+import { writtenBy } from './writtenBy'
 
 /** A build with the first-tip path on: a signed-out press can be a tip. */
 const FIRST_TIP_ON = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
@@ -71,7 +75,7 @@ export function ArticleView({
           backLabel="Back to Today"
           // Who wrote it first: on a narrow header the title is what gets
           // cut, never the writer.
-          title={`${article.writer.name} · ${article.title}`}
+          title={`${writtenBy(article)} · ${article.title}`}
         />
         <article className="qt-read__article" aria-labelledby={READ_TITLE_ID}>
           {shared?.kind === 'changed' ? (
@@ -83,38 +87,14 @@ export function ArticleView({
             <Heading level={1} variant="display" id={READ_TITLE_ID}>
               {article.title}
             </Heading>
-            <p className="qt-read__byline">
-              <Avatar
-                name={article.writer.name}
-                src={article.writer.avatar}
-                size={42}
-                decorative
+            {article.credit ? (
+              <CreditByline
+                credit={article.credit}
+                readTime={article.readTime}
               />
-              <span className="qt-read__byline-text">
-                {/* A plain link while the writer page is a legacy page; an
-                    in-app link once it is the app's (AppLink decides). */}
-                <AppLink
-                  className="qt-read__writer"
-                  href={article.writer.href}
-                  prefetch={false}
-                >
-                  {article.writer.name}
-                </AppLink>
-                {article.readTime || article.published ? (
-                  <span className="qt-read__meta">
-                    {article.readTime}
-                    {article.readTime && article.published ? (
-                      <span aria-hidden="true"> · </span>
-                    ) : null}
-                    {article.published ? (
-                      <time dateTime={article.publishedIso ?? undefined}>
-                        {article.published}
-                      </time>
-                    ) : null}
-                  </span>
-                ) : null}
-              </span>
-            </p>
+            ) : (
+              <Byline article={article} />
+            )}
           </header>
           {/* With no script nothing places the shared line: a plain link
               to it, under who wrote it. */}
@@ -161,18 +141,8 @@ export function ArticleView({
               />
             ) : null}
           </div>
-          <footer className="qt-read__end">
-            <Avatar
-              name={article.writer.name}
-              src={article.writer.avatar}
-              size={56}
-              decorative
-            />
-            <p className="qt-read__end-name">{article.writer.name}</p>
-            <TextLink href={article.writer.href} variant="standalone">
-              {`Read more from ${article.writer.firstName}`}
-            </TextLink>
-          </footer>
+          <FirstPrint credit={article.credit} />
+          <ArticleEnd article={article} />
         </article>
         {shared ? null : <div id={READ_PASSAGE_TIPS_ID} />}
         {readNext.length > 0 ? (

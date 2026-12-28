@@ -8,7 +8,7 @@ import type { ActivityItem } from './types'
 
 /**
  * A row's label and detail, in the words the Balance uses (components/
- * pocket/copy.ts): "On its way" until a tip reaches the writer, then
+ * pocket/copy.ts): "On its way" until a tip reaches who it is paid to, then
  * "Arrived". "Paid to your wallet" is only for collected money. Details
  * state exact amounts (`formatMoney`).
  */
@@ -18,6 +18,8 @@ export function statusCopy(item: ActivityItem): {
   tone: 'plain' | 'done' | 'danger'
 } {
   const reader = item.role === 'reader'
+  // Quilltip is paid for a text it put up itself, never the text's author.
+  const payee = item.credit ? 'Quilltip' : 'the writer'
   const short = (cents: number) => formatMoney(cents)
   switch (item.status) {
     case 'sending':
@@ -27,8 +29,8 @@ export function statusCopy(item: ActivityItem): {
         label: 'On its way',
         detail: reader
           ? item.lagging
-            ? 'It is taking longer than usual to reach the writer.'
-            : 'It is on its way to the writer.'
+            ? `It is taking longer than usual to reach ${payee}.`
+            : `It is on its way to ${payee}.`
           : item.lagging
             ? 'It is taking longer than usual to reach your earnings.'
             : 'It is on its way to your earnings.',
@@ -38,7 +40,9 @@ export function statusCopy(item: ActivityItem): {
       return {
         label: 'Arrived',
         detail: reader
-          ? "Added to the writer's earnings."
+          ? item.credit
+            ? 'It reached Quilltip.'
+            : "Added to the writer's earnings."
           : 'Added to your earnings, ready to withdraw.',
         tone: 'done',
       }

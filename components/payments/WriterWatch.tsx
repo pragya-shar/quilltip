@@ -18,7 +18,7 @@ import {
   type ActivityEntry,
 } from '@/lib/payments/views'
 
-export const WRITER_PAGE = 20
+const WRITER_PAGE = 20
 
 /** The writer's list of tips, while a screen shows it; written only while
  * the engine's binding holds (`live`), and again when it holds again. A

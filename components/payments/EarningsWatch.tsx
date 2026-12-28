@@ -2,15 +2,15 @@
 
 import { useVisibleAuth } from '@/lib/auth/privateView'
 import { useEffect, useMemo } from 'react'
-import { usePaginatedQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { paymentsStore } from '@/lib/payments/store'
-import { earningsViewOf, type ActivityEntry } from '@/lib/payments/views'
+import { earningsViewOf } from '@/lib/payments/views'
 import { useAsOf } from './useAsOf'
-import { WRITER_PAGE } from './WriterWatch'
 
-/** The writer's earnings, while a screen shows them. */
+/** The writer's earnings, while a screen shows them: one read, which the
+ * server answers again whenever a tip, a settlement or a withdrawal changes
+ * them. It needs no list of tips beside it. */
 export function EarningsWatch({
   now,
   online,
@@ -28,22 +28,16 @@ export function EarningsWatch({
     isAuthenticated ? {} : 'skip',
     { lasting: 'throw' }
   )
-  const newest = usePaginatedQuery(
-    api.activity.mine,
-    isAuthenticated ? { role: 'writer' } : 'skip',
-    { initialNumItems: WRITER_PAGE }
-  )
   const asOf = useAsOf(online && earnings !== undefined, now)
   const view = useMemo(
     () =>
       earningsViewOf({
         signedIn: isLoading || isAuthenticated,
         earnings: isLoading ? undefined : earnings,
-        entries: newest.results as ActivityEntry[],
         now,
         asOf,
       }),
-    [isLoading, isAuthenticated, earnings, newest.results, now, asOf]
+    [isLoading, isAuthenticated, earnings, now, asOf]
   )
   useEffect(() => {
     if (live) paymentsStore.set({ earnings: view })

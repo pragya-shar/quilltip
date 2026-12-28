@@ -53,6 +53,7 @@ describe('measured routes from scripts/perf/routes', () => {
   it('has one file per package', () => {
     expect(Object.keys(PERF_ROUTE_PACKAGES).sort()).toEqual([
       'foundation',
+      'library',
       'ops',
       'pocket',
       'read',

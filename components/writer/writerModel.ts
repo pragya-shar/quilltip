@@ -40,6 +40,9 @@ export type WriterPage = {
   /** The verified payout address the dock's tip is signed to; null when
    * none. Page data for the tip only, never shown. */
   payTo: string | null
+  /** Quilltip made this account to test the site: it is no person, so
+   * nobody can follow it, and the page offers no tip. */
+  sample?: true
 }
 
 export type WriterArticle = {
@@ -54,6 +57,8 @@ export type WriterArticle = {
   /** "Nov 19" this year, "Nov 19, 2025" before. */
   published: string
   publishedIso: string
+  /** Who wrote it, where Quilltip put the text up itself. */
+  by?: string
   version: { updatedAt?: number; contentVersion?: number }
 }
 
@@ -67,6 +72,8 @@ export type PageRead = {
     /** The small copy of the photo, where there is one. */
     avatarSmall?: string | null
     payTo: string | null
+    /** Quilltip made this account: no person writes here. */
+    sample?: boolean
   }
   articles: {
     articleId: Id<'articles'>
@@ -76,6 +83,8 @@ export type PageRead = {
     first: string
     readMinutes: number
     publishedAt: number
+    /** Who wrote it, where Quilltip put the text up itself. */
+    by?: string
     updatedAt: number
     contentVersion?: number
   }[]
@@ -104,6 +113,7 @@ export function toWriterPage(
       safeImageSrc(read.avatar, sources),
     href: `/${encodeURIComponent(read.username)}`,
     payTo: read.payTo,
+    ...(read.sample && { sample: true as const }),
   }
 }
 
@@ -119,6 +129,7 @@ export function toWriterArticle(
     first: plainText(row.first, MAX_FIRST) || null,
     minutes: `${Math.max(1, Math.round(row.readMinutes))} min`,
     published: publishedLabel(row.publishedAt, now),
+    ...(row.by && { by: row.by }),
     publishedIso: new Date(row.publishedAt).toISOString(),
     version: {
       updatedAt: row.updatedAt,

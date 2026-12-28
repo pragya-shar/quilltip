@@ -2,11 +2,13 @@ import {
   MODAL_CLOSED,
   MODAL_DEPTH,
   MODAL_ENTRY_EVENT,
+  VISIT_FIELD,
   attachModalHistory,
   historyFields,
   modalClosed,
   modalDepth,
 } from './modalHistory'
+import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
 
 /**
  * The modal history's steps. useModal imports this file, so its code is
@@ -20,6 +22,8 @@ import {
  * - Opening a modal adds an entry at the same address. A modal opened
  *   before the person has done anything on the page (a deep link, a load)
  *   adds none, so Back leaves the page as usual.
+ * - That entry is the same visit to the page, and says so: after a close the
+ *   person reads on from it, and a reload finds their place by it.
  * - Back closes every modal above the entry it lands on, through the
  *   modal's own `onClose`.
  * - A close by the modal's own controls marks its entry closed at once
@@ -35,6 +39,16 @@ import {
  * The press hold after a close (system/pressGuard.ts) applies to a close
  * by Back too: it is a close like any other.
  */
+
+/** What names the reader's visit to an article on an entry, and tells the
+ * script before paint that it landed. */
+function visitFields(state: unknown): Record<string, unknown> {
+  const all = historyFields(state)
+  const own: Record<string, unknown> = {}
+  for (const name of [VISIT_FIELD, LANDED_FIELD])
+    if (name in all) own[name] = all[name]
+  return own
+}
 
 type Entry = { depth: number; close: () => void }
 
@@ -81,7 +95,7 @@ export function createModalHistory(port: HistoryPort) {
       if (!port.active()) return
       const depth = modalDepth(state) + 1
       open.set(token, { depth, close })
-      port.push({ [MODAL_DEPTH]: depth })
+      port.push({ ...visitFields(state), [MODAL_DEPTH]: depth })
     },
     closed(token: object) {
       const entry = open.get(token)

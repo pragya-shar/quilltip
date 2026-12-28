@@ -135,7 +135,7 @@ export function useLiveTabServices(): TabServices {
         useSteadyQuery(
           api.chain.config.getChainConfig,
           {},
-          { lasting: 'throw' }
+          { lasting: 'throw', callerIndependent: true }
         ),
       useTabSettlement: () =>
         useSteadyQuery(

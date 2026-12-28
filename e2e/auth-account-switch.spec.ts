@@ -1921,16 +1921,9 @@ test.describe('session ends by itself and password reset return', () => {
           })
       )
 
-      // The session ends, on the server and in this browser's storage. The
-      // page has not acted on it yet.
-      const jwt = await page.evaluate(
-        (key) => localStorage.getItem(key),
-        tokenKey()
-      )
-      const http = new ConvexHttpClient(CONVEX_URL!)
-      http.setAuth(jwt!)
-      await http.action(api.auth.signOut, {})
-
+      // The writer is mid-sentence while the store does not answer when the
+      // session ends on the server, finishes the sentence, and moves to
+      // /signin inside the app.
       let asked = 0
       page.on('dialog', (dialog) => {
         asked += 1
@@ -1939,7 +1932,17 @@ test.describe('session ends by itself and password reset return', () => {
       await body.click()
       await page.keyboard.press('ControlOrMeta+End')
       await markPage(page)
-      await page.keyboard.type(' Every last letter kept.')
+      await page.keyboard.type(' Every last ')
+
+      const jwt = await page.evaluate(
+        (key) => localStorage.getItem(key),
+        tokenKey()
+      )
+      const http = new ConvexHttpClient(CONVEX_URL!)
+      http.setAuth(jwt!)
+      await http.action(api.auth.signOut, {})
+
+      await page.keyboard.type('letter kept.')
       await page.evaluate(
         ({ keys, to }) => {
           for (const key of keys) localStorage.removeItem(key)

@@ -15,7 +15,14 @@ import { query, type QueryCtx } from './_generated/server'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
 import { walletTipsEnabled } from './lib/chain/tipPrepare'
 import { unpaidCents } from './lib/chain/balanceFigures'
+import {
+  CREDITED_PAYEE,
+  creditsOnce,
+  tipCreditOf,
+  type TipCredit,
+} from './lib/creditedPayee'
 import { receiptArticlePublication } from './lib/publishedArticle'
+import { receiptReader } from './lib/receiptParties'
 import {
   paidPartOf,
   receiptNet,
@@ -42,7 +49,11 @@ export type ActivityEntry = {
   /** Reader-only reconciliation key. Writers identify their entries by id. */
   requestId: string | null
   role: 'reader' | 'writer'
+  /** For the reader, who is paid. */
   counterparty: { name: string; username: string | null }
+  /** Reader only, and only for a text Quilltip put up itself: what it is and
+   * who wrote it. `counterparty` is then Quilltip, which is paid. */
+  credit?: TipCredit
   article: {
     id: string
     title: string
@@ -180,6 +191,17 @@ async function activityPage(
   for (const receipt of receipts)
     page.push(await entryOf(ctx, receipt, role, ownToken))
 
+  // The writer of a credited article is Quilltip's own account: only the
+  // reader is told who is paid. Read before the links below, which stop
+  // when the query has little left to read.
+  const credits = creditsOnce(ctx)
+  for (const [index, receipt] of role === 'reader' ? receipts.entries() : []) {
+    const credit = await credits(receipt.articleId)
+    if (!credit) continue
+    page[index]!.counterparty = { name: CREDITED_PAYEE, username: null }
+    page[index]!.credit = tipCreditOf(credit)
+  }
+
   const published = receiptArticlePublication(ctx)
   for (const [index, receipt] of receipts.entries()) {
     const article = page[index]!.article
@@ -235,6 +257,32 @@ export const mine = query({
       ...result,
       page: await activityPage(ctx, result.page, 'writer', ownToken),
     }
+  },
+})
+
+/**
+ * One tip the signed-in reader sent, as `mine` lists it, for a tip their
+ * loaded list does not hold (a writer can thank an old one). Null, and
+ * nothing else, for any other question: another person's receipt, the
+ * writer's side of one, one of an earlier epoch, an id that is no receipt's,
+ * and signed out.
+ */
+export const sent = query({
+  args: { receiptId: v.string() },
+  handler: async (ctx, args): Promise<ActivityEntry | null> => {
+    const me = await caller(ctx)
+    const id = ctx.db.normalizeId('tabReceipts', args.receiptId)
+    const receipt = me && id ? await ctx.db.get(id) : null
+    if (!me || !receipt || receipt.chainEpoch !== me.chain.chainEpoch)
+      return null
+    if ((await receiptReader(ctx, receipt)) !== me.userId) return null
+    const [entry] = await activityPage(
+      ctx,
+      [receipt],
+      'reader',
+      me.chain.tokenContractId
+    )
+    return entry ?? null
   },
 })
 

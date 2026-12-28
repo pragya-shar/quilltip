@@ -451,7 +451,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
 
   const status = session.status
   // The writer's draft, and the session ended: say so, and the way back.
-  if (session.ownerSignedOut)
+  // Keep the surface mounted only while an automatic retirement reload is
+  // briefly waiting for active typing to pause so no keystrokes are lost.
+  if (session.ownerSignedOut && !draft.holdingTyping)
     return (
       <EditorFrame onClose={storeAndLeave}>
         <div className="qt-write__column">
@@ -460,7 +462,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             notSaved={
               status.kind === 'not-saved'
                 ? notSavedText(status.sameDraft)
-                : undefined
+                : draft.saveStalled
+                  ? notSavedText()
+                  : undefined
             }
           />
         </div>

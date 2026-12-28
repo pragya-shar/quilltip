@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto'
 
 import type { NftTokenMetadata } from '@/convex/nftsV2'
+import { LIBRARY_NAME } from '@/lib/library/credit'
 import { articlePath } from '@/lib/seo/siteMetadata'
 
 export const MAX_TOKEN_ID = 0xffffffff
@@ -48,6 +49,14 @@ export function parseTokenId(raw: string): number | null {
 
 function networkLabel(network: NftTokenMetadata['network']): string {
   return network === 'TESTNET' ? 'Stellar testnet' : 'Stellar'
+}
+
+/** Who wrote an article its account did not write; the account only holds it. */
+function writtenLine(credit: NonNullable<NftTokenMetadata['credit']> | null) {
+  if (!credit) return null
+  return credit.kind === 'library'
+    ? `A text by ${credit.author}, from the ${LIBRARY_NAME}.`
+    : 'A sample text, written to test Quilltip.'
 }
 
 export function buildNftMetadata(
@@ -86,12 +95,19 @@ export function buildNftMetadata(
       attributes,
     }
   }
-  const summary = asSentence(
-    meta.excerpt?.trim() || `An article by @${meta.authorUsername} on Quilltip.`
-  )
+  const excerpt = meta.excerpt?.trim()
+  const written = writtenLine(meta.credit ?? null)
+  const about = [
+    excerpt ? asSentence(excerpt) : null,
+    written,
+    excerpt || written
+      ? null
+      : `An article by @${meta.authorUsername} on Quilltip.`,
+    `Minted on the ${network}.`,
+  ]
   return {
     name: meta.title,
-    description: `${summary} Minted on the ${network}.`,
+    description: about.filter(Boolean).join(' '),
     external_url: `${origin.replace(/\/+$/, '')}${articlePath(meta.authorUsername, meta.slug)}`,
     attributes,
   }

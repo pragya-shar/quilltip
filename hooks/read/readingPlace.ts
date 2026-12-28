@@ -52,6 +52,9 @@ export type ReadingPlace = {
   percent: number
   /** The sentence's start in the body's text, where the view returns. */
   at?: number
+  /** How far below the reading line it began, in px: 0 while it was on the
+   * line, more where a picture or a video was. Not on places saved earlier. */
+  gap?: number
   updatedAt: number
   finished: boolean
 }
@@ -111,6 +114,7 @@ function toPlace(value: unknown): ReadingPlace | null {
     ...(Number.isSafeInteger(v.at) && (v.at as number) >= 0
       ? { at: v.at }
       : {}),
+    ...(Number.isFinite(v.gap) && (v.gap as number) >= 0 ? { gap: v.gap } : {}),
     percent: Math.max(0, Math.min(1, v.percent)),
     updatedAt: v.updatedAt,
     finished: v.finished === true,

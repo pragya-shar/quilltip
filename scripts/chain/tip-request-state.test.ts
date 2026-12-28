@@ -127,6 +127,36 @@ describe('checkTipRequests', () => {
     })
   })
 
+  it('names Quilltip as paid for a text it put up itself, never its author or account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await submit(t, s, await prepare(t, s, { requestId: 'lost-1' }))
+    const paid = async () => {
+      const [answer] = await as(t, s.readerId).mutation(
+        api.tabs.checkTipRequests,
+        { requestIds: ['lost-1'] }
+      )
+      return answer?.state === 'accepted' ? answer.receipt.writerName : answer
+    }
+    expect(await paid()).toBe('writer')
+    const credit = await t.run((ctx) =>
+      ctx.db.insert('articleCredits', {
+        kind: 'library',
+        articleId: s.articleId,
+        author: 'Joseph Conrad',
+        work: 'Landfalls and Departures',
+        book: 'The Mirror of the Sea',
+        year: 1905,
+        shortened: true,
+        sourceName: 'Wikisource',
+        sourceUrl: 'https://example.test/source',
+      })
+    )
+    expect(await paid()).toBe('Quilltip')
+    await t.run((ctx) => ctx.db.delete(credit))
+    expect(await paid()).toBe('writer')
+  })
+
   it('answers open inside the window, closed only after the window and its margin', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)

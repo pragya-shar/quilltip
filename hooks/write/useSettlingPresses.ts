@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
-import { isPointerClick } from '@/system/pressGuard'
+import { isPointerClick, pressedAt } from '@/system/pressGuard'
 
 /** How long after a press a second tap is part of a double tap. */
 export const SETTLE_MS = 400
@@ -81,7 +81,8 @@ export function useSettlingPresses<T extends HTMLElement>(
       return event.target instanceof Node && !!region?.contains(event.target)
     }
     const swallow = (event: MouseEvent) => {
-      const at = performance.now()
+      // The press's own time: a busy page can handle it after the hold.
+      const at = pressedAt(event)
       if (at >= until.current || !inside(event)) return
       const pointer = isPointerClick(
         {

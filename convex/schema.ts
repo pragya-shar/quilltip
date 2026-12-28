@@ -4,11 +4,13 @@ import { authTables } from '@convex-dev/auth/server'
 import { nftChainFields, nftTransferChainFields } from './lib/chain/nftSchema'
 import { chainTables, tabTables, tipChainFields } from './lib/chain/schema'
 import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
+import { articleCreditTables } from './schema/articleCredits'
 import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
 import { firstTipTables } from './schema/firstTips'
 import { savedTipTables } from './schema/savedTips'
 import { loopTables } from './schema/loop'
+import { moneyMovesTables } from './schema/moneyMoves'
 import { nftAutoMintTables } from './schema/nftAutoMints'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
@@ -26,6 +28,7 @@ export default defineSchema({
   ...authTables,
   ...withdrawalTables,
   ...nftAutoMintTables,
+  ...articleCreditTables,
   // Convex Auth's accounts, with the lookup key of a password account
   // (`emailKey` in convex/lib/email.ts). The stored id stays the address as
   // entered; the key is written with the account, or by the data step
@@ -945,6 +948,7 @@ export default defineSchema({
   ...confirmationTables,
   ...countsTables,
   ...loopTables,
+  ...moneyMovesTables,
   ...sponsorTables,
   ...practiceTables,
   ...firstTipTables,

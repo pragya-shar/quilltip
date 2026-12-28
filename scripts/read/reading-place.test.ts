@@ -52,6 +52,15 @@ describe('reading places for Today', () => {
     expect(shortSentence('  Two  pesos. ')).toBe('Two pesos.')
   })
 
+  it('reads how far off the sentence began, and a place saved without it', () => {
+    const stored = [place('a', { at: 9, gap: 120 }), place('b', { at: 9 })]
+    const bad = place('c', { at: 9, gap: -4 })
+    const [a, b, c] = parsePlaces(JSON.stringify([...stored, bad]))
+    expect(a).toMatchObject({ at: 9, gap: 120 })
+    expect(b).not.toHaveProperty('gap')
+    expect(c).not.toHaveProperty('gap')
+  })
+
   it('reads nothing from a bad stored value', () => {
     expect(parsePlaces(null)).toEqual([])
     expect(parsePlaces('{')).toEqual([])

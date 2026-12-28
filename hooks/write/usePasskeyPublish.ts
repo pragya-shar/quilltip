@@ -48,7 +48,8 @@ export function usePasskeyPublish(
   const asks = signedOut && supported && hooks !== null
   const registration = useQueryState(
     api.passkeys.registrationIsOpen,
-    asks ? {} : 'skip'
+    asks ? {} : 'skip',
+    { callerIndependent: true }
   )
   // A backend without the function, or any error, counts as closed.
   const registrationOpen =

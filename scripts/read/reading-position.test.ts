@@ -21,6 +21,12 @@ describe('reading position', () => {
     expect(scrollDeltaFor(saved, { top: 120, height: 2000 }, 800)).toBe(620)
   })
 
+  it('returns past the end of the body, to what follows it', () => {
+    const saved = positionIn('a', { top: -2300, height: 2000 }, 800)!
+    expect(saved.offset).toBe(1.15)
+    expect(scrollDeltaFor(saved, { top: 120, height: 2000 }, 800)).toBe(2420)
+  })
+
   it('never jumps past what was read while the body was below the top', () => {
     const saved = positionIn('a', { top: 200, height: 2000 }, 800)!
     expect(saved.offset).toBe(0)
@@ -43,5 +49,17 @@ describe('reading position', () => {
     expect(
       shouldRestore({ hash: '', navigationType: 'navigate', aimed: true })
     ).toBe(false)
+  })
+
+  it('restores over a named place once the reader read on in this visit', () => {
+    expect(
+      shouldRestore({
+        hash: '#s-1-0',
+        navigationType: 'reload',
+        sameVisit: true,
+      })
+    ).toBe(true)
+    expect(shouldRestore({ hash: '', aimed: true, sameVisit: true })).toBe(true)
+    expect(shouldRestore({ hash: '#s-1-0', sameVisit: false })).toBe(false)
   })
 })

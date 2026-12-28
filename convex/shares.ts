@@ -47,6 +47,8 @@ import {
   query,
   type MutationCtx,
 } from './_generated/server'
+import { creditBy } from '../lib/library/credit'
+import { creditOf } from './lib/articleCredit'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   canonicalText,
@@ -164,6 +166,8 @@ const resolvedValidator = v.union(
       slug: v.string(),
       title: v.string(),
       writerName: v.string(),
+      /** A text of the Quilltip Library: `writerName` is its author. */
+      library: v.optional(v.literal(true)),
       href: v.string(),
       /** The text version the line was found in: the page compares it
        * with the body it renders. Optional: an older deployment omits it. */
@@ -598,11 +602,15 @@ export const resolve = query({
     const located = text ? locate(share, article, text) : null
     const author = await ctx.db.get(article.authorId)
     const username = author?.username ?? article.authorUsername
+    const credit = await creditOf(ctx, article._id)
     const summary = {
       id: article._id,
       slug: article.slug,
       title: article.title,
-      writerName: author?.name ?? article.authorName ?? username,
+      writerName: credit
+        ? creditBy(credit)
+        : (author?.name ?? article.authorName ?? username),
+      ...(credit?.kind === 'library' ? { library: true as const } : {}),
       href: `/${username}/${article.slug}`,
       contentVersion: article.contentVersion ?? 0,
     }

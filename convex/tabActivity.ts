@@ -17,6 +17,7 @@ import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { DAY_LEDGERS, tabAccountForReader } from './lib/chain/tabLedger'
 import { readTabReadiness } from './lib/chain/tabReadiness'
+import { CREDITED_PAYEE, creditsOnce } from './lib/creditedPayee'
 import {
   indexedPair,
   receiptDisplayStatus,
@@ -106,6 +107,7 @@ export type TabTipRow = {
   seq: number
   articleTitle: string | null
   articleSlug: string | null
+  /** Who is paid: Quilltip for a text it put up itself. */
   authorName: string | null
   authorUsername: string | null
   highlight: boolean
@@ -162,6 +164,7 @@ export const getMyTabTips = query({
       .query('tabVouchers')
       .withIndex('by_pair', (q) => q.eq('tabAccountId', account._id))
       .take(VOUCHER_SCAN)
+    const credits = creditsOnce(ctx)
     const tips: TabTipRow[] = []
     for (const receipt of latest) {
       const row = await ctx.db.get(receipt.tipRowId)
@@ -176,7 +179,11 @@ export const getMyTabTips = query({
         seq: receipt.seq,
         articleTitle: row?.articleTitle ?? null,
         articleSlug: row?.articleSlug ?? null,
-        authorName: author ? author.name || author.username || null : null,
+        authorName: (await credits(receipt.articleId))
+          ? CREDITED_PAYEE
+          : author
+            ? author.name || author.username || null
+            : null,
         authorUsername: author?.username ?? null,
         highlight: receipt.highlightId !== undefined,
         acceptedAt: receipt.acceptedAt,

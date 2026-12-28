@@ -1,4 +1,8 @@
-import { isPointerClick, SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
+import {
+  isPointerClick,
+  pressedAt,
+  SELF_CLOSE_HOLD_MS,
+} from '@/system/pressGuard'
 
 /**
  * The tip buttons of the bar `from` is in take no press for a moment
@@ -18,10 +22,10 @@ export function holdTips(from: Element | null | undefined) {
 
 function heldLink(event: MouseEvent) {
   const dock = event.currentTarget as HTMLElement
-  const now = performance.now()
-  if (now >= Number(dock.dataset.tipsFrom))
+  const at = pressedAt(event)
+  if (at >= Number(dock.dataset.tipsFrom))
     return dock.removeEventListener('click', heldLink, true)
-  if (!(event.target as Element).closest('a') || !isPointerClick(event, now))
+  if (!(event.target as Element).closest('a') || !isPointerClick(event, at))
     return
   event.preventDefault()
   event.stopPropagation()

@@ -915,6 +915,53 @@ the row by its id, and find the tip or claim that the units are from.
 The token of the deployment's own balance contract is fixed: a change needs a
 new deployment, or a migration that is built for it.
 
+## Money a person added or took out
+
+`moneyMoves` lists a person's own money in and out of their balance for the
+page: one row for each `Deposited` that no grant made, and one for each
+`Withdrawn` above 0. The indexer writes it where it applies the event. No
+balance and no total is read from it.
+
+Events applied before the table existed get their rows once, by hand:
+
+1. Run `chain/backfill:moneyMoves '{"kind":"added"}'`. It is a dry run and
+   answers with counts only. Follow `continueCursor` until `isDone`.
+2. Start again with `"apply":true` on every page.
+3. Do both for `{"kind":"withdrawn"}`.
+4. A last dry run of each kind answers `rows: 0` on every page.
+
+It can run beside the indexer and more than once. `practice` counts deposits
+that were gifts, `noAccount` events of an address nobody here uses, and
+`noToken` events of a contract without a token setting. `fromLedger` is the
+oldest ledger of the page with an event of this chain epoch.
+
+`notApplied` counts events whose `handled` is not `done`. The backfill writes
+nothing for them. The indexer writes the row of a `pending` or `error` event
+itself, once it applies the event. It never applies an `orphan`: an event of an
+address that belonged to no single account here when the indexer read it. Such
+a deposit gets no row, also if a person links the address later.
+
+So three things have no row: a ledger the indexer missed, a deposit that a
+reconciliation found in the balance without its event, and a deposit the
+indexer read before the person linked its address here.
+
+After it, `chain/backfill:moneyMovesCheck '{}'` counts the accounts whose rows
+explain their balance: what the person added, less what they took out, less
+the tips their own keys paid, against the balance without the unspent gift.
+It only reads. Follow `continueCursor` until `isDone`.
+
+| Count           | Meaning                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------- |
+| `equal`         | The rows explain the balance                                                                      |
+| `higher`        | Money came in without a row, such as one of the three things above                                |
+| `lower`         | Money went out without a row: a withdrawal, or a tip this site never accepted                     |
+| `notComparable` | The balance waits for a reconciliation or a payment's event, or its contract has no token setting |
+
+`CHAIN_MONEY_MOVE_GRANT_AMOUNT` in the log means that a grant and the deposit
+of its transaction name different amounts. The contract publishes no such
+pair. The deposit keeps its row; compare the transaction with the contract's
+code before anything else.
+
 ## Tab activity not accepted here
 
 `/ops/chain` shows a count above 0 under "Tab activity not accepted here",

@@ -524,6 +524,10 @@
     border-radius: var(--qt-radius-card);
     min-width: 0;
   }
+  /* Who a tip went to, and who wrote the text: a long name breaks. */
+  .qt-pocket__slip .qt-money__label {
+    overflow-wrap: anywhere;
+  }
   .qt-pocket__thanker {
     min-height: calc(1em * var(--qt-lh-ui));
     margin: 0;

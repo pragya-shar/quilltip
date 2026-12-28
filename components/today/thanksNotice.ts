@@ -8,11 +8,15 @@ export type ThanksSummary = {
   href: string
   /** When the thanks was said: the seen time once the row has shown. */
   newestAt: number
+  /** The receipt it was said for, where the balance's dot leads; null from a
+   * server that does not say. */
+  tip: string | null
 }
 
 /** What `thanks.received` answers, as far as the row reads it. */
 type Received = {
   newestAt: number
+  receiptId?: string
   writerName: string
   article: { title: string; href: string }
 }
@@ -41,7 +45,7 @@ export function thanksToShow(
   now = Date.now()
 ): ThanksSummary | null | undefined {
   if (!received) return received
-  const { newestAt, writerName, article } = received
+  const { newestAt, receiptId, writerName, article } = received
   if (now - newestAt > THANKS_SHOW_MS) return null
   if (seenAt !== null && newestAt <= seenAt) return null
   return {
@@ -49,5 +53,6 @@ export function thanksToShow(
     title: article.title,
     href: article.href,
     newestAt,
+    tip: receiptId ?? null,
   }
 }

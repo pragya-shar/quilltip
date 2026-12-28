@@ -9,6 +9,7 @@
  */
 
 import type * as activity from "../activity.js";
+import type * as articleCredits from "../articleCredits.js";
 import type * as articleImageHosts from "../articleImageHosts.js";
 import type * as articles from "../articles.js";
 import type * as arweave from "../arweave.js";
@@ -46,6 +47,7 @@ import type * as http from "../http.js";
 import type * as idleLook from "../idleLook.js";
 import type * as lib_articleBrowseSort from "../lib/articleBrowseSort.js";
 import type * as lib_articleContent from "../lib/articleContent.js";
+import type * as lib_articleCredit from "../lib/articleCredit.js";
 import type * as lib_articleImages from "../lib/articleImages.js";
 import type * as lib_articleListing from "../lib/articleListing.js";
 import type * as lib_articleListingReady from "../lib/articleListingReady.js";
@@ -78,6 +80,7 @@ import type * as lib_chain_mintJobs from "../lib/chain/mintJobs.js";
 import type * as lib_chain_mintPolicy from "../lib/chain/mintPolicy.js";
 import type * as lib_chain_mintTotals from "../lib/chain/mintTotals.js";
 import type * as lib_chain_mintWorker from "../lib/chain/mintWorker.js";
+import type * as lib_chain_moneyMoves from "../lib/chain/moneyMoves.js";
 import type * as lib_chain_nftEventHandlers from "../lib/chain/nftEventHandlers.js";
 import type * as lib_chain_nftEvents from "../lib/chain/nftEvents.js";
 import type * as lib_chain_nftSchema from "../lib/chain/nftSchema.js";
@@ -116,6 +119,7 @@ import type * as lib_counts_public from "../lib/counts/public.js";
 import type * as lib_counts_shareSource from "../lib/counts/shareSource.js";
 import type * as lib_counts_sync from "../lib/counts/sync.js";
 import type * as lib_coverCopy from "../lib/coverCopy.js";
+import type * as lib_creditedPayee from "../lib/creditedPayee.js";
 import type * as lib_email from "../lib/email.js";
 import type * as lib_enrich from "../lib/enrich.js";
 import type * as lib_feeWait from "../lib/feeWait.js";
@@ -214,10 +218,12 @@ import type * as publishing from "../publishing.js";
 import type * as readingRoomIndex from "../readingRoomIndex.js";
 import type * as rowGaps from "../rowGaps.js";
 import type * as savedTips from "../savedTips.js";
+import type * as schema_articleCredits from "../schema/articleCredits.js";
 import type * as schema_confirmations from "../schema/confirmations.js";
 import type * as schema_counts from "../schema/counts.js";
 import type * as schema_firstTips from "../schema/firstTips.js";
 import type * as schema_loop from "../schema/loop.js";
+import type * as schema_moneyMoves from "../schema/moneyMoves.js";
 import type * as schema_nftAutoMints from "../schema/nftAutoMints.js";
 import type * as schema_passages from "../schema/passages.js";
 import type * as schema_passkeyBackup from "../schema/passkeyBackup.js";
@@ -270,6 +276,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   activity: typeof activity;
+  articleCredits: typeof articleCredits;
   articleImageHosts: typeof articleImageHosts;
   articles: typeof articles;
   arweave: typeof arweave;
@@ -307,6 +314,7 @@ declare const fullApi: ApiFromModules<{
   idleLook: typeof idleLook;
   "lib/articleBrowseSort": typeof lib_articleBrowseSort;
   "lib/articleContent": typeof lib_articleContent;
+  "lib/articleCredit": typeof lib_articleCredit;
   "lib/articleImages": typeof lib_articleImages;
   "lib/articleListing": typeof lib_articleListing;
   "lib/articleListingReady": typeof lib_articleListingReady;
@@ -339,6 +347,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/mintPolicy": typeof lib_chain_mintPolicy;
   "lib/chain/mintTotals": typeof lib_chain_mintTotals;
   "lib/chain/mintWorker": typeof lib_chain_mintWorker;
+  "lib/chain/moneyMoves": typeof lib_chain_moneyMoves;
   "lib/chain/nftEventHandlers": typeof lib_chain_nftEventHandlers;
   "lib/chain/nftEvents": typeof lib_chain_nftEvents;
   "lib/chain/nftSchema": typeof lib_chain_nftSchema;
@@ -377,6 +386,7 @@ declare const fullApi: ApiFromModules<{
   "lib/counts/shareSource": typeof lib_counts_shareSource;
   "lib/counts/sync": typeof lib_counts_sync;
   "lib/coverCopy": typeof lib_coverCopy;
+  "lib/creditedPayee": typeof lib_creditedPayee;
   "lib/email": typeof lib_email;
   "lib/enrich": typeof lib_enrich;
   "lib/feeWait": typeof lib_feeWait;
@@ -475,10 +485,12 @@ declare const fullApi: ApiFromModules<{
   readingRoomIndex: typeof readingRoomIndex;
   rowGaps: typeof rowGaps;
   savedTips: typeof savedTips;
+  "schema/articleCredits": typeof schema_articleCredits;
   "schema/confirmations": typeof schema_confirmations;
   "schema/counts": typeof schema_counts;
   "schema/firstTips": typeof schema_firstTips;
   "schema/loop": typeof schema_loop;
+  "schema/moneyMoves": typeof schema_moneyMoves;
   "schema/nftAutoMints": typeof schema_nftAutoMints;
   "schema/passages": typeof schema_passages;
   "schema/passkeyBackup": typeof schema_passkeyBackup;

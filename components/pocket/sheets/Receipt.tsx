@@ -1,23 +1,27 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import '../pocket.css'
 import { Button } from '@/system/components/Button'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { labelAmount } from '@/system/money/tip'
 import { sheetStack } from '@/shell/sheetStack'
+import { noteThanksSeen } from '@/components/today/thanksSeen'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { ActivityItem } from '@/lib/pocket/types'
 import {
+  CREDIT_WORDS,
   KEPT_TITLE,
+  paidTo,
   recordHref,
   rowWords,
   SHORT_WHEN_PAID,
   whenLong,
 } from '../copy'
 import { useItemNow } from '../itemNow'
+import { PaidTo } from '../PaidTo'
 import { LargeMoney } from '../LargeMoney'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount, shareReadsZero } from '../rowAmount'
@@ -28,6 +32,7 @@ import { SupporterLine } from '@/components/payments/SupporterLine'
 import { ThankedYou } from '@/components/payments/ThankedYou'
 import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { ThankAction } from '../ThankAction'
+import { useSeen } from '../useSeen'
 import { AddMoneyLink } from '../money/AddMoneyLink'
 import {
   ADD_MONEY_LATER,
@@ -78,8 +83,10 @@ export default function ReceiptBody({
   const ifFull = item.status === 'not-paid'
   // A tip the server has not accepted has no share or fee yet.
   const accepted = item.status !== 'sending'
-  // Only a reader's tip that counts has a supporter number.
-  const supporterOf = reader && tipCounts(item) ? item.requestId : null
+  // Only a reader's tip that counts has a supporter number, and a text that
+  // Quilltip put up itself has no writer to support.
+  const supporterOf =
+    reader && tipCounts(item) && !item.credit ? item.requestId : null
   const useSupporterNumber = source.useSupporterNumber ?? noSupporterNumber
   const supporter = useSupporterNumber(supporterOf)
   const useThanks = source.useThanks ?? noThanks
@@ -89,6 +96,15 @@ export default function ReceiptBody({
   // A thanks not known when the receipt opens has one line held for it, for
   // as long as the receipt is open. The list under it usually knows.
   const [thanksHeld] = useState(reader && !read.settled)
+  // Read here, it no longer waits: the balance's dot and Today's row.
+  const slip = useRef<HTMLDivElement>(null)
+  const said = thanker ? thanks?.thankedAt : null
+  useSeen(
+    slip,
+    said ? { id: item.id, at: said } : undefined,
+    '.qt-pocket__thanker',
+    noteThanksSeen
+  )
   const thankers = useMemo(
     () => [{ id: item.id, by: thanker, writer: item.counterparty.name }],
     [item.id, item.counterparty.name, thanker]
@@ -101,7 +117,7 @@ export default function ReceiptBody({
     : null
   return (
     <div className="qt-pocket__receipt">
-      <div className="qt-pocket__slip">
+      <div className="qt-pocket__slip" ref={slip}>
         {zero ? (
           <p className="qt-pocket__fine">
             {`A tip from a reader, for ${item.passage ? 'this line' : 'your article'}`}
@@ -115,10 +131,7 @@ export default function ReceiptBody({
               item.kept ? (
                 KEPT_TITLE
               ) : reader ? (
-                <>
-                  to <bdi>{item.counterparty.name}</bdi> for{' '}
-                  {item.passage ? 'this line' : 'the article'}
-                </>
+                <PaidTo item={item} />
               ) : (
                 `your share of a ${item.amount.display} tip from a reader, for ${item.passage ? 'this line' : 'your article'}`
               )
@@ -142,8 +155,8 @@ export default function ReceiptBody({
           </blockquote>
         ) : null}
         <dl className="qt-pocket__facts">
-          {/* "Arrived" only for a tip that reached the writer: a part paid
-          whose share reads $0.00 still says what its row says. */}
+          {/* "Arrived" only for a tip that was paid out: a part paid whose
+          share reads $0.00 still says what its row says. */}
           <Fact label="Status">
             <span aria-live="polite">
               {item.status === 'on-chain' ? 'Arrived' : words.short}
@@ -152,7 +165,7 @@ export default function ReceiptBody({
           {rest ? (
             <Fact label={reader ? 'Paid so far' : 'Arrived so far'}>
               {format.money(paid.cents)}{' '}
-              {reader ? 'reached the writer' : 'arrived'};{' '}
+              {reader ? `reached ${paidTo(item)}` : 'arrived'};{' '}
               {format.money(rest.cents)}{' '}
               {item.reason === 'shortfall'
                 ? 'is waiting'
@@ -168,7 +181,9 @@ export default function ReceiptBody({
           <Fact label={reader ? 'From' : 'To'}>
             {reader ? 'Your balance' : 'Your earnings'}
           </Fact>
-          {accepted && words.status !== 'failed' ? (
+          {/* All of a tip on a credited text is Quilltip's: no share of it
+              is a writer's. */}
+          {accepted && words.status !== 'failed' && !item.credit ? (
             <Fact
               label={
                 reader
@@ -247,6 +262,9 @@ export default function ReceiptBody({
       ) : (
         <p className="qt-pocket__fine">{words.long}</p>
       )}
+      {item.credit ? (
+        <p className="qt-pocket__fine">{CREDIT_WORDS[item.credit.kind]}</p>
+      ) : null}
       {item.article.href ? (
         // Leaving for the article closes this receipt and the balance under
         // it, so nothing stays open over the next page.

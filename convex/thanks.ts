@@ -19,7 +19,9 @@ import { ConvexError, v } from 'convex/values'
 import { getAuthUserId } from './lib/liveSession'
 import type { Doc, Id } from './_generated/dataModel'
 import { mutation, query, type QueryCtx } from './_generated/server'
+import { creditOf } from './lib/articleCredit'
 import { currentChainEpoch } from './lib/chain/env'
+import { CREDITED_PAYEE, creditsOnce } from './lib/creditedPayee'
 import { passagePreview, tipRowOf } from './lib/moneyViews'
 import {
   publishedArticleHref,
@@ -88,7 +90,8 @@ const thanksAnswerValidator = v.object({
   thanked: v.boolean(),
   /**
    * For the reader, once thanked: the writer's public name (their name,
-   * else their username). The web shows its first word. Null otherwise.
+   * else their username), or Quilltip for a text it put up itself. The web
+   * shows its first word. Null otherwise.
    */
   writerName: v.union(v.string(), v.null()),
   /** For the reader, once thanked: when it was said, as `received` gives
@@ -115,6 +118,7 @@ export const forReceipts = query({
     if (!userId) return []
     const answers: (typeof thanksAnswerValidator)['type'][] = []
     const seen = new Set<string>()
+    const credits = creditsOnce(ctx)
     for (const raw of args.receiptIds) {
       const receiptId = ctx.db.normalizeId('tabReceipts', raw)
       if (!receiptId || seen.has(receiptId)) continue
@@ -134,7 +138,11 @@ export const forReceipts = query({
       let thankedAt: number | null = null
       if (thanked && role === 'reader') {
         const writer = await ctx.db.get(receipt.authorId)
-        writerName = writer ? writerDisplayName(writer) : null
+        writerName = (await credits(receipt.articleId))
+          ? CREDITED_PAYEE
+          : writer
+            ? writerDisplayName(writer)
+            : null
         thankedAt = said.createdAt
       }
       answers.push({ receiptId, role, thanked, writerName, thankedAt })
@@ -203,10 +211,10 @@ export const pending = query({
  * The reader's notice: among the newest RECEIVED_SCAN thanks for their tips,
  * the newest whose receipt is of the current epoch, whose tip counts now (by
  * the rule `forReceipts` and `pending` use) and whose article has a public
- * link now. Returns when it was said, its writer's public name and its
- * article; null when there is none or the caller is signed out. When the
- * reader last looked is kept on their device, not here. No amount, no
- * count and no receipt id.
+ * link now. Returns when it was said, the reader's own receipt it was said
+ * for (`activity.sent` answers it), its writer's public name and its article;
+ * null when there is none or the caller is signed out. When the reader last
+ * looked is kept on their device, not here. No amount and no count.
  */
 export const received = query({
   args: {},
@@ -214,8 +222,10 @@ export const received = query({
     v.null(),
     v.object({
       newestAt: v.number(),
-      /** The writer's public name (their name, else their username). The
-       * web shows its first word. */
+      receiptId: v.id('tabReceipts'),
+      /** The writer's public name (their name, else their username), or
+       * Quilltip for a text it put up itself. The web shows its first
+       * word. */
       writerName: v.string(),
       article: v.object({ title: v.string(), href: v.string() }),
     })
@@ -240,7 +250,10 @@ export const received = query({
       if (!article || !writer || !href) continue
       return {
         newestAt: row.createdAt,
-        writerName: writerDisplayName(writer),
+        receiptId: receipt._id,
+        writerName: (await creditOf(ctx, article._id))
+          ? CREDITED_PAYEE
+          : writerDisplayName(writer),
         article: { title: article.title.trim() || 'Article', href },
       }
     }

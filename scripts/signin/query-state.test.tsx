@@ -120,6 +120,74 @@ it('suppresses blocked reads and reports session end without a payments engine',
   expect(sessionEnds.has(pair)).toBe(true)
 })
 
+it('lets reads run signed out once a stored token is rejected (visibility signed-out)', async () => {
+  const { PrivateView, VisiblePair } = await import('@/lib/auth/privateView')
+  const pair = 'reader|rejected'
+  answer = () => true
+  act(() =>
+    root.render(
+      createElement(
+        ConvexProvider,
+        { client },
+        createElement(
+          VisiblePair.Provider,
+          { value: pair },
+          createElement(
+            PrivateView.Provider,
+            { value: 'signed-out' },
+            createElement(Reader)
+          )
+        )
+      )
+    )
+  )
+  expect(watchQuery).toHaveBeenCalled()
+  expect(seen.at(-1)).toEqual({ status: 'success', data: true })
+})
+
+it('keeps a caller-independent read answered while another tab token is checked and subscribes immediately on initial checking load', async () => {
+  const { PrivateView, VisiblePair } = await import('@/lib/auth/privateView')
+  function PublicReader() {
+    seen.push(useQueryState(QUERY, {}, { callerIndependent: true }))
+    return null
+  }
+  const draw = (
+    pair: string | null,
+    visibility: 'signed-out' | 'checking' | 'current'
+  ) =>
+    act(() =>
+      root.render(
+        createElement(
+          ConvexProvider,
+          { client },
+          createElement(
+            VisiblePair.Provider,
+            { value: pair },
+            createElement(
+              PrivateView.Provider,
+              { value: visibility },
+              createElement(PublicReader)
+            )
+          )
+        )
+      )
+    )
+
+  // Normal signed-in initial load while token is checking: public query
+  // subscribes immediately without waiting for auth confirmation.
+  answer = () => true
+  draw('reader|live', 'checking')
+  expect(watchQuery).toHaveBeenCalled()
+  expect(seen.at(-1)).toEqual({ status: 'success', data: true })
+
+  // Signed out first, then another tab stores a live token: public answer
+  // stays answered instead of reverting to pending.
+  draw(null, 'signed-out')
+  expect(seen.at(-1)).toEqual({ status: 'success', data: true })
+  draw('reader|other-tab', 'checking')
+  expect(seen.at(-1)).toEqual({ status: 'success', data: true })
+})
+
 it('a paginated read reports expiry without any other subscriber', async () => {
   const { watchPages } = await import('@/lib/auth/sessionClock')
   const { sessionEnds } = await import('@/lib/auth/sessionEnd')

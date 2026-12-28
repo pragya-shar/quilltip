@@ -5,6 +5,7 @@ import {
 } from 'convex/server'
 import { getAuthUserId } from './lib/liveSession'
 import { query } from './_generated/server'
+import { writtenBy } from './lib/articleCredit'
 
 /** At most this many lines (and article reads) per page. */
 export const KEPT_PAGE_LIMIT = 50
@@ -15,7 +16,7 @@ const keptLineValidator = v.object({
   /** The article at this line: `/{username}/{slug}?highlight=<id>`. */
   href: v.string(),
   articleTitle: v.string(),
-  /** The writer's name, or their handle when they gave no name. */
+  /** Who wrote it: a name, or the writer's handle when they gave none. */
   writer: v.string(),
   at: v.number(),
 })
@@ -66,7 +67,11 @@ export const keptLines = query({
           article.slug
         )}?highlight=${encodeURIComponent(line._id)}`,
         articleTitle: article.title,
-        writer: article.authorName?.trim() || username,
+        writer: await writtenBy(
+          ctx,
+          article._id,
+          article.authorName?.trim() || username
+        ),
         at: line.createdAt,
       })
     }

@@ -51,7 +51,7 @@ Live for personal balances, activity, receipts and withdrawals. Public terms rem
 
 - `balance` — session, tipContext, acceptedRequests, depositReceipt, publicTipTerms
 - `earnings` — mine
-- `activity` — mine, mineOnArticle, mineDirect
+- `activity` — mine, mineOnArticle, mineDirect, sent
 - `supporters` — mine
 - `tabActivity` — getTabSettlement, getMyTabTips, getMyTabEarnings
 - `tabWithdraw` — status, request
@@ -98,6 +98,7 @@ Live for account and operator actions and private reads. Keep operator restricti
 
 Live for drafts, edits, private previews, upload grants and attachment. Public article content and published assets stay public. OPTIONS is transport only.
 
+- `articleCredits` — libraryOpen
 - `articles` — listArticles, scanReadingRoomSearch, loadReadingRoomSearchPage, loadReadingRoomWriterOptions, getReadNextArticles, listBrowseTags, listBrowseAuthors, getContinueReadingArticle, getArticleVersion, getArticleBySlug, listSitemapEntries, getArticleById, getUserDrafts, getCreatorRecentWork, getCreatorWorkspaceSummary, createArticle, updateArticle, deleteArticle, saveDraft
 - `write` — desk, saveDraft, publish, deskDrafts, deskPublished
 - `publishing` — registrationState

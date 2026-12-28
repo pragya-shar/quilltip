@@ -1,5 +1,6 @@
 import '@/components/read/read.css'
 import './writer.css'
+import { SAMPLE_ACCOUNT_NOTE } from '@/lib/library/credit'
 import { AppLink } from '@/system/components/AppLink'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
@@ -85,14 +86,19 @@ export function WriterView({
           <Heading level={1} variant="display" id={TITLE_ID}>
             <bdi>{writer.name}</bdi>
           </Heading>
+          {writer.sample ? (
+            <p className="qt-writer__sample">{SAMPLE_ACCOUNT_NOTE}</p>
+          ) : null}
           {writer.bio ? (
             <p className="qt-writer__bio" dir="auto">
               {writer.bio}
             </p>
           ) : null}
-          <div className="qt-writer__action">
-            <WriterAction writerId={writer.userId} name={writer.name} />
-          </div>
+          {writer.sample ? null : (
+            <div className="qt-writer__action">
+              <WriterAction writerId={writer.userId} name={writer.name} />
+            </div>
+          )}
         </header>
         <OwnLines userId={writer.userId}>{publicLines}</OwnLines>
         <section
@@ -128,11 +134,21 @@ export function WriterView({
                     ) : null}
                     <p className="qt-writer__article-meta">
                       <span>
-                        {article.minutes}
-                        <MetaDot />
-                        <time dateTime={article.publishedIso}>
-                          {article.published}
-                        </time>
+                        {article.by ? (
+                          <>
+                            <bdi>{article.by}</bdi>
+                            <MetaDot />
+                            {article.minutes}
+                          </>
+                        ) : (
+                          <>
+                            {article.minutes}
+                            <MetaDot />
+                            <time dateTime={article.publishedIso}>
+                              {article.published}
+                            </time>
+                          </>
+                        )}
                       </span>
                       <AppLink
                         href={article.href}

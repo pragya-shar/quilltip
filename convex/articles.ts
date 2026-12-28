@@ -57,6 +57,7 @@ import {
   removeTagLinksForArticle,
   replaceTagLinksForArticle,
 } from './lib/articleListing'
+import { creditOf } from './lib/articleCredit'
 import { isPlaceholderArticleTitle } from './lib/articleTitle'
 import { isArticleListingReady } from './lib/articleListingReady'
 import {
@@ -69,6 +70,11 @@ import {
   paginateReadingRoomMatches,
 } from './lib/articleBrowseSort'
 import { extractTextFromTiptapJson } from './lib/tiptapContent'
+import {
+  loadTestAccountIds,
+  placesOf,
+  publishedAround,
+} from './lib/testAccounts'
 import { scheduleShareReconcile } from './shares'
 import { forgetDraftClientIds } from './lib/write/clientIds'
 import { nextUpdatedAt } from './lib/write/clock'
@@ -158,6 +164,18 @@ async function findBrowseAuthor(ctx: QueryCtx, username: string) {
     .first()
 }
 
+/**
+ * The writers a public list leaves out: test accounts. A list asked for one
+ * writer by handle is that writer's own page, and a list of bookmarks is the
+ * reader's own, so those two leave out nobody.
+ */
+async function writersLeftOut(
+  ctx: QueryCtx,
+  { author, bookmarkIds }: { author?: string; bookmarkIds?: string[] }
+): Promise<ReadonlySet<Id<'users'>>> {
+  return author || bookmarkIds ? new Set() : loadTestAccountIds(ctx)
+}
+
 async function loadReadingRoomArticle(
   ctx: QueryCtx,
   id: Id<'articles'>,
@@ -230,6 +248,7 @@ export const listArticles = query({
       }
     }
 
+    const hidden = await writersLeftOut(ctx, args)
     const writerTitleSearch =
       search && args.searchByWriterOrTitle ? search : undefined
     const indexed =
@@ -253,6 +272,7 @@ export const listArticles = query({
         tag,
         category: args.category,
         bookmarkIds: args.bookmarkIds,
+        hidden,
       }
       const probe = await probeReadingRoomIndex(ctx, terms, filters, bounded)
       if (!probe) return scan
@@ -314,6 +334,7 @@ export const listArticles = query({
         authorUsername: args.author,
         authorId,
         filterTag: tag,
+        hidden,
       })
     } else if (tag) {
       rows = await fetchArticlesByTagSearch(ctx, tag, authorId)
@@ -332,7 +353,10 @@ export const listArticles = query({
             .order('desc')
             .collect()
     }
-    rows = rows.filter(isArticleListingReady)
+    rows = rows.filter(
+      (article) =>
+        isArticleListingReady(article) && !hidden.has(article.authorId)
+    )
     if (args.category) {
       rows = rows.filter(
         (article) => articleCategory(article.tags) === args.category
@@ -437,14 +461,17 @@ export const scanReadingRoomSearch = query({
         ).paginate(options)
 
     if (batch.pageStatus === 'SplitRequired') return { ...batch, page: [] }
+    const hidden = await writersLeftOut(ctx, args)
     const candidates = batch.page.flatMap<
       Parameters<typeof matchReadingRoomRows>[1][number]
     >((row) =>
-      'articleId' in row
-        ? [row]
-        : isArticleListingReady(row)
-          ? [{ ...row, articleId: row._id, createdAt: row._creationTime }]
-          : []
+      hidden.has(row.authorId)
+        ? []
+        : 'articleId' in row
+          ? [row]
+          : isArticleListingReady(row)
+            ? [{ ...row, articleId: row._id, createdAt: row._creationTime }]
+            : []
     )
     // The writer picker counts every public article using the same bounded
     // cursor source. It resolves only the final top writers' profiles.
@@ -502,11 +529,12 @@ export const loadReadingRoomSearchPage = query({
   handler: async (ctx, { ids }) => {
     if (ids.length > READING_ROOM_HYDRATION_SIZE)
       throw new Error('Too many article IDs')
+    const hidden = await loadTestAccountIds(ctx)
     const authors = new Map<Id<'users'>, PublicUser | null>()
     const articles = []
     for (const id of ids) {
       const article = await loadReadingRoomArticle(ctx, id, authors)
-      if (article) articles.push(article)
+      if (article && !hidden.has(article.authorId)) articles.push(article)
     }
     return articles
   },
@@ -525,15 +553,24 @@ export const loadReadingRoomWriterOptions = query({
       const article = await ctx.db.get(id)
       if (!article?.published || !isArticleListingReady(article)) continue
       const user = await ctx.db.get(article.authorId)
-      const username = user?.username.trim()
-      if (user && username) writers.push({ username, name: user.name ?? null })
+      if (!user || user.isTestAccount) continue
+      const username = user.username.trim()
+      if (username) writers.push({ username, name: user.name ?? null })
     }
     return writers
   },
 })
 
+// The most articles Read next looks at, and how many more it passes over
+// when they are test accounts' own.
+const READ_NEXT_SCAN = 50
+const READ_NEXT_PASSED = 200
+
 // Small public reader projection. Keep selection bounded and check that each
 // destination is readable before counting it toward the two end-matter rows.
+// A test account's article does not use up the selection. Most of them are
+// never loaded (`publishedAround`); one that is loaded is passed over here.
+// The article being read is always loaded, because it counts as looked at.
 export const getReadNextArticles = query({
   args: { articleId: v.id('articles') },
   returns: v.array(
@@ -547,15 +584,23 @@ export const getReadNextArticles = query({
   ),
   handler: async (ctx, { articleId }) => {
     const next = []
+    const authors = new Map<Id<'users'>, Doc<'users'> | null>()
     let scanned = 0
-    const candidates = ctx.db
-      .query('articles')
-      .withIndex('by_published_date', (q) => q.eq('published', true))
-      .order('desc')
-    for await (const article of candidates) {
-      if (++scanned > 50) break
+    let passed = 0
+    const places = (await placesOf(ctx, await loadTestAccountIds(ctx))).filter(
+      (place) => place.articleId !== articleId
+    )
+    for await (const article of publishedAround(ctx, places)) {
+      if (++scanned > READ_NEXT_SCAN) break
       if (article._id === articleId || !isArticleListingReady(article)) continue
-      const author = await ctx.db.get(article.authorId)
+      if (!authors.has(article.authorId))
+        authors.set(article.authorId, await ctx.db.get(article.authorId))
+      const author = authors.get(article.authorId)
+      if (author?.isTestAccount) {
+        if (++passed > READ_NEXT_PASSED) break
+        scanned--
+        continue
+      }
       if (!author?.username.trim() || !article.slug.trim()) continue
       const text = extractTextFromTiptapJson(article.content)
         .replace(/\s+/g, ' ')
@@ -584,9 +629,11 @@ export const listBrowseTags = query({
   },
   handler: async (ctx, args) => {
     const limit = Math.min(Math.max(args.limit ?? 12, 1), 30)
+    const hidden = await loadTestAccountIds(ctx)
     const links = await ctx.db.query('articleTagLinks').collect()
     const counts = new Map<string, number>()
     for (const link of links) {
+      if (hidden.has(link.authorId)) continue
       counts.set(link.tag, (counts.get(link.tag) ?? 0) + 1)
     }
     return [...counts.entries()]
@@ -608,9 +655,11 @@ export const listBrowseAuthors = query({
       .order('desc')
       .collect()
 
+    const hidden = await loadTestAccountIds(ctx)
     const counts = new Map<Id<'users'>, number>()
     for (const article of rows) {
       if (!isArticleListingReady(article)) continue
+      if (hidden.has(article.authorId)) continue
       counts.set(article.authorId, (counts.get(article.authorId) ?? 0) + 1)
     }
 
@@ -749,6 +798,7 @@ export const getArticleBySlug = query({
 
     const tipStats = { count: tips.length }
     const shown = withShownCover(withoutPrivateFields(article))
+    const credit = await creditOf(ctx, article._id)
 
     return {
       ...shown,
@@ -766,12 +816,20 @@ export const getArticleBySlug = query({
         stellarAddress: verifiedStellarAddress(author),
       },
       tipStats,
+      // Who wrote it, when that is not `author`, who is then only paid.
+      ...(credit ? { credit } : {}),
+      // A test account's article opens from its link and stays out of every
+      // list; the page asks search engines to leave it out too.
+      ...(author.isTestAccount ? { unlisted: true } : {}),
     }
   },
 })
 
 // Public sitemap data, one page at a time so each call stays well inside
 // Convex read limits as articles grow. Published articles only, public fields.
+// Test accounts' articles are left out, and with them the accounts' writer
+// pages, which the sitemap takes from these rows. A page can then be short or
+// empty; the caller reads on until `isDone`.
 export const listSitemapEntries = query({
   args: { paginationOpts: paginationOptsValidator },
   returns: v.object({
@@ -801,7 +859,10 @@ export const listSitemapEntries = query({
     for (const article of result.page) {
       if (!usernames.has(article.authorId)) {
         const author = await ctx.db.get(article.authorId)
-        usernames.set(article.authorId, author?.username ?? null)
+        usernames.set(
+          article.authorId,
+          author && !author.isTestAccount ? author.username : null
+        )
       }
       const username = usernames.get(article.authorId)
       if (!username) continue

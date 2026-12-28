@@ -82,18 +82,21 @@ test('published articles that match, with their writer and first sentence; never
         readMinutes: expect.any(Number),
       },
     ],
+    library: null,
     // No reading index here: the answer says so.
     incomplete: true,
   })
   expect(await t.query(api.search.find, { q: 'zebra' })).toEqual({
     writers: [],
     articles: [],
+    library: null,
     incomplete: true,
   })
   // An empty query reads nothing, not even the index's state.
   expect(await t.query(api.search.find, { q: '   ' })).toEqual({
     writers: [],
     articles: [],
+    library: null,
     incomplete: false,
   })
 })

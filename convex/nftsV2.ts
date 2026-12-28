@@ -38,6 +38,7 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { readView } from './chain/config'
+import { creditOf, type ArticleCredit } from './lib/articleCredit'
 import { readChainEnv, requireChainV2Enabled } from './lib/chain/env'
 import { hexToBytes } from './lib/chain/ids'
 import {
@@ -1179,6 +1180,11 @@ export type NftTokenMetadata = {
   authorUsername: string | null
   slug: string | null
   /**
+   * Who wrote the article when its account did not. Null for every other
+   * article and while it is not available; missing from an earlier backend.
+   */
+  credit?: ArticleCredit | null
+  /**
    * Core `content_hash` of the latest anchored version, lowercase hex. Null,
    * like `contentVersion` and `arweaveId`, when the article is not available.
    */
@@ -1240,6 +1246,7 @@ export const getTokenMetadata = query({
       excerpt: available ? (article!.excerpt ?? null) : null,
       authorUsername: available ? article!.authorUsername : null,
       slug: available ? article!.slug : null,
+      credit: available ? await creditOf(ctx, nft.articleId) : null,
       contentHash: anchor?.contentHash ?? null,
       contentVersion: anchor?.contentVersion ?? null,
       arweaveId: arweaveIdFromHex(anchor?.arweaveId),

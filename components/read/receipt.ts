@@ -9,7 +9,7 @@ export type SentReceipt = {
   /** Where it came from: the balance, or the reader's own wallet, which
    * pays the writer directly, so it has arrived once it is verified. */
   payer: 'balance' | 'wallet'
-  article: Pick<IslandArticle, 'id' | 'href' | 'title'> & {
+  article: Pick<IslandArticle, 'id' | 'href' | 'title' | 'credit'> & {
     writer: Pick<IslandArticle['writer'], 'id' | 'name' | 'firstName'>
   }
   /** The tipped line, or null for a tip on the whole article. */

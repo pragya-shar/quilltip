@@ -14,6 +14,8 @@
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { HighlightInput } from './tipPrepare'
 import type { QueryCtx } from '../../_generated/server'
+import { creditOf } from '../articleCredit'
+import { CREDITED_PAYEE } from '../creditedPayee'
 import {
   TAB_NOT_ACCEPTED,
   TAB_PREPARE_TTL_MS,
@@ -151,7 +153,10 @@ async function stateOf(
         articleId: receipt.articleId,
         amountCents: receipt.amountCents ?? owner.amountCents ?? null,
         passage: line,
-        writerName: owner.authorName ?? null,
+        // Who is paid: Quilltip for a text it put up itself.
+        writerName: (await creditOf(ctx, receipt.articleId))
+          ? CREDITED_PAYEE
+          : (owner.authorName ?? null),
         articleTitle: owner.articleTitle ?? null,
       },
     }

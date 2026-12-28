@@ -1,21 +1,27 @@
+import { LIBRARY_NAME, LIBRARY_PATH } from '@/lib/library/credit'
 import { directionOf } from '@/lib/text/direction'
 import { AppLink } from '@/system/components/AppLink'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
 import { MetaDot } from '@/system/components/MetaDot'
+import { LibraryFound } from './LibraryFound'
 import type { SearchFound } from './types'
 
 /**
- * What a query found: writers first (at most three), then articles. A
- * section heading shows only when both kinds are there; with one kind the
- * rows speak for themselves. Stored text is React text, isolated and set in
+ * What a query found: writers first (at most three), then articles, then
+ * texts of the Quilltip Library. The heading of the writers or the articles
+ * shows only when there is another kind; alone, their rows speak for
+ * themselves. Stored text is React text, isolated and set in
  * its own direction.
  */
 export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
   const { writers, articles } = found
+  // Null, or no answer from an older backend: the Library is not open.
+  const library = found.library ?? []
   // A backend still building its index may miss what it has: never say
   // "Nothing for" then.
-  if (writers.length === 0 && articles.length === 0 && found.incomplete)
+  const none = writers.length === 0 && articles.length === 0
+  if (none && library.length === 0 && found.incomplete)
     return (
       <div className="qt-search__none">
         <Heading level={2} variant="title">
@@ -26,16 +32,24 @@ export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
         </p>
       </div>
     )
-  if (writers.length === 0 && articles.length === 0)
+  if (none && library.length === 0)
     return (
       <div className="qt-search__none">
         <Heading level={2} variant="title">
           Nothing for “<bdi>{q}</bdi>”.
         </Heading>
         <p>Try a writer’s name, or a word from a title.</p>
+        {found.library ? (
+          <p>
+            <AppLink href={LIBRARY_PATH} className="qt-search__more">
+              {`From the ${LIBRARY_NAME}`}
+            </AppLink>
+          </p>
+        ) : null}
       </div>
     )
-  const both = writers.length > 0 && articles.length > 0
+  const both =
+    [writers, articles, library].filter((kind) => kind.length > 0).length > 1
   return (
     <>
       {writers.length > 0 ? (
@@ -129,6 +143,7 @@ export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
           </ul>
         </section>
       ) : null}
+      {library.length > 0 ? <LibraryFound texts={library} /> : null}
     </>
   )
 }

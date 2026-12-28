@@ -14,6 +14,7 @@ import {
 } from '@/components/read/tipState'
 import { PREVIEW_CARD_SIZE } from '@/components/read/shareCardSize'
 import { readCover, toReadArticle } from '@/components/read/readModel'
+import { creditBy } from '@/lib/library/credit'
 import {
   getPublishedArticle,
   movedPublicPath,
@@ -62,7 +63,10 @@ export async function generateMetadata({
     return { title: 'Page not found', robots: { index: false } }
   const article = load.article
 
-  const authorName = article.author.name || article.author.username
+  // Who wrote it, not who is paid.
+  const authorName = article.credit
+    ? creditBy(article.credit)
+    : article.author.name || article.author.username
   // From the excerpt, or the opening words within the reading limits.
   const description = toMetaDescription(
     article.excerpt?.trim() || readingPlainText(article.content)
@@ -80,6 +84,8 @@ export async function generateMetadata({
     // referrer: a reader's address and visit are not told to any host.
     referrer: 'no-referrer',
     description,
+    // A test account's article opens from its link only.
+    ...(article.unlisted ? { robots: { index: false } } : {}),
     authors: [{ name: authorName }],
     alternates: { canonical: url },
     openGraph: {

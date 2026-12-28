@@ -1,16 +1,15 @@
 /**
  * The words of Tip from wallet. The reader never sees "contract", "intent",
- * "client reference" or "observer": their wallet, the writer, the line,
- * testnet.
+ * "client reference" or "observer": their wallet, who is paid by name, the
+ * line, testnet.
  */
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
-/** The action on the tip bar, for the article. */
-export const ACTION = 'Tip $1 from wallet'
-/** The action with a line chosen, in the words of the button beside it
- * ("Tip this line $1"), short enough to stay whole on a 320 wide phone in a
- * wide font. */
-export const ACTION_LINE = 'Tip line $1 from wallet'
+/** The action on the tip bar, for the article or a chosen line: who is paid
+ * is on the button before the wallet is asked. "Tip Deniz $1 from wallet",
+ * over two lines where one is too short. */
+export const action = (writer: string) => `Tip ${writer}`
+export const ACTION_FROM = 'from wallet'
 /** The same, as the second way in beside a newcomer's one button. */
 export const QUIET = 'Use a wallet'
 
@@ -21,10 +20,12 @@ export function amountLine(display: string): string {
 
 export const TESTNET = TESTNET_NOTE_SHORT
 
+/** Who is paid is on the button and in the sheet, and is Quilltip for a text
+ * it put up itself: no sentence here calls them "the writer". */
 export const WORDS = {
   choose: 'Choose your wallet',
   chooseNote:
-    'Your wallet pays the writer directly, with one approval. No Quilltip account needed.',
+    'Your wallet pays directly, with one approval. No Quilltip account needed.',
   noWalletHeading: 'No wallet yet',
   whatIsAWallet:
     'A Stellar wallet is an app or website that holds your XLM and approves each payment you make.',
@@ -50,7 +51,7 @@ export const WORDS = {
   /** The writer changed their wallet while the tip was on its way: paid in
    * full to the new one, and nobody reviews it (history: "Sent to updated
    * address"). */
-  paidElsewhere: 'Your tip was paid to the writer’s updated address.',
+  paidElsewhere: 'Your tip was paid to the updated address.',
   tryAgain: 'Try again',
   anotherWallet: 'Choose another wallet',
   keepReading: 'Keep reading',
@@ -66,7 +67,7 @@ export const WORDS = {
   offline: 'You are offline. Nothing was sent.',
   failed: 'The tip did not go through. Nothing was sent.',
   unconfirmed:
-    'We could not confirm this tip in time. If your wallet sent it, the writer still receives it. You can tip again now.',
+    'We could not confirm this tip in time. If your wallet sent it, it still arrives. You can tip again now.',
 } as const
 
 /** The one thing that helps after a tip that ended without being sent, or

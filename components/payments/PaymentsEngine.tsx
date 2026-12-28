@@ -277,7 +277,7 @@ export function PaymentsEngine() {
   const publicTerms = useSteadyQuery(
     api.balance.publicTipTerms,
     !isLoading && !isAuthenticated ? {} : 'skip',
-    { lasting: 'throw' }
+    { lasting: 'throw', callerIndependent: true }
   )
   const reader = usePaginatedQuery(
     api.activity.mine,

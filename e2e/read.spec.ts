@@ -23,6 +23,7 @@ import {
   UNAVAILABLE_DETAIL,
   unavailableHeading,
 } from '../lib/outage/unavailableCopy'
+import { AT_TOP_PX } from '../hooks/read/atTop'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 
 // The article view on the application shell, on a fake payments runtime
@@ -332,8 +333,10 @@ async function placeHeld(page: Page) {
 }
 
 /**
- * How far the saved sentence sits from the reading line, a third down. The
- * saved offset counts the body's text as the view does, without captions.
+ * How far the saved sentence is from the reading line, a third down: 0 while
+ * it is on it, more where a picture or a gap is there and the sentence is the
+ * next one. The saved offset counts the body's text as the view does, without
+ * captions.
  */
 async function offFromReadingLine(page: Page) {
   return page.evaluate((skip) => {
@@ -342,20 +345,34 @@ async function offFromReadingLine(page: Page) {
     )
     const body = document.getElementById('read-body')!
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
     let seen = 0
+    let words = ''
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.parentElement?.closest(skip)) continue
-      const length = node.textContent!.length
-      if (seen + length > place.at) {
-        const range = document.createRange()
-        range.setStart(node, place.at - seen)
-        range.setEnd(node, place.at - seen + 1)
-        return Math.abs(range.getBoundingClientRect().top - innerHeight / 3)
-      }
-      seen += length
+      const text = node.textContent!
+      const from = Math.max(0, place.at - seen)
+      seen += text.length
+      if (seen <= place.at) continue
+      if (!words) range.setStart(node, from)
+      const rest = text.slice(from)
+      // The end of the sentence, or of its paragraph.
+      const end = rest.search(/[.?!][”’)]?(\s|$)/)
+      words += rest
+      range.setEnd(node, end < 0 ? text.length : from + end + 1)
+      if (end >= 0) break
     }
-    return Infinity
+    if (!words) return Infinity
+    const box = range.getBoundingClientRect()
+    const line = innerHeight / 3
+    return Math.max(0, box.top - line, line - box.bottom)
   }, SKIP_SELECTOR)
+}
+
+/** The reader is back where they were: the saved sentence is no further from
+ * the reading line than it was as they left (`was`). */
+async function backAtPlace(page: Page, was: number) {
+  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(was + 60)
 }
 
 /** The external page an article links to, served by the suite. */
@@ -1073,14 +1090,18 @@ test.describe('Follow on the receipt', () => {
     await expect(
       card.getByRole('status').filter({ hasText: 'You follow Tomás.' })
     ).toHaveCount(1)
-    expect(await following(card).boundingBox()).toEqual(box)
+    // At rest: the button shows the press for a moment.
+    await expect.poll(() => following(card).boundingBox()).toEqual(box)
 
     await press(page, following(card))
     await expect(follow(card)).toBeVisible()
-    expect(await asked(page)).toEqual([
-      { writerId: ARTICLE.author.id, on: true },
-      { writerId: ARTICLE.author.id, on: false },
-    ])
+    // The button turns at the press; its request can come a moment later.
+    await expect
+      .poll(() => asked(page))
+      .toEqual([
+        { writerId: ARTICLE.author.id, on: true },
+        { writerId: ARTICLE.author.id, on: false },
+      ])
     await expect(card).toBeVisible()
   })
 
@@ -2366,6 +2387,145 @@ test("a shared line's page draws and places its line before the page's code, and
   ).toBeLessThan(4)
 })
 
+test("a shared line's page names its article in the header above the line, before any scroll of the reader's", async ({
+  page,
+}) => {
+  // The page places its line before its code comes, so the header's watch
+  // never sees that scroll.
+  await page.addInitScript(() =>
+    window.addEventListener(
+      'scroll',
+      (event) => event.stopImmediatePropagation(),
+      true
+    )
+  )
+  // Short, so the line is always well down the page.
+  await page.setViewportSize({ ...page.viewportSize()!, height: 480 })
+  await open(page, '&shared=line')
+  await expect(page.locator('.qt-pushed__header')).toHaveAttribute(
+    'data-watching',
+    ''
+  )
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(140)
+  await expect(page.locator('.qt-pushed__title')).toBeVisible()
+  await expect(page.locator('.qt-pushed__title')).toHaveText(
+    `Tomás Reyes · ${TITLE}`
+  )
+})
+
+for (const text of ['usual', 'large'] as const)
+  test(`a shared line's page keeps its header, with the writer's name, over the line until the reader scrolls on (${text} text)`, async ({
+    page,
+  }) => {
+    if (text === 'large') await textSize(page, 200)
+    await page.setViewportSize({ ...page.viewportSize()!, height: 700 })
+    await open(page, '&shared=line&pay=no-balance')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const header = page.locator('.qt-pushed__header')
+    await expect(header).not.toHaveAttribute('data-hidden', '')
+    await expect(page.locator('.qt-pushed__title')).toBeVisible()
+    await expect(page.locator('.qt-pushed__title')).toContainText('Tomás Reyes')
+    // Clear of the line's first words.
+    const under = await header.evaluate(
+      (node) => node.getBoundingClientRect().bottom
+    )
+    expect(await topOf(page, LINES.quote)).toBeGreaterThanOrEqual(under)
+    await page.keyboard.press('PageDown')
+    await expect(header).toHaveAttribute('data-hidden', '')
+  })
+
+test('a shared line taller than the screen starts under the header, its first words in sight (large text, a small phone)', async ({
+  page,
+}) => {
+  await textSize(page, 200)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await open(page, '&shared=long')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  const line = page.locator('mark.qt-mark[data-state="chosen"]').first()
+  const box = (await line.boundingBox())!
+  expect(box.height).toBeGreaterThan(400)
+  const under = await page
+    .locator('.qt-pushed__header')
+    .evaluate((node) =>
+      node.hasAttribute('data-hidden') ? 0 : node.getBoundingClientRect().bottom
+    )
+  expect(under).toBeGreaterThan(0)
+  expect(box.y).toBeGreaterThanOrEqual(under)
+  expect(box.y).toBeLessThan(under + 60)
+})
+
+/** Where the chosen line is, between the header (0 while that is away) and
+ * the bar. */
+const linePlace = (page: Page) =>
+  page.evaluate(() => {
+    const box = (selector: string) =>
+      document.querySelector(selector)?.getBoundingClientRect()
+    const line = box('mark.qt-mark[data-state="chosen"]')!
+    return {
+      line: { top: line.top, bottom: line.bottom },
+      head: box('.qt-pushed__header:not([data-hidden])')?.bottom ?? 0,
+      bar: box('.qt-read__dock')!.top,
+    }
+  })
+
+/** The chosen line is whole between the header and the bar, and stays so. A
+ * busy machine can take longer to the smooth move than `scrollQuiet` waits. */
+async function lineWhole(page: Page) {
+  const covered = async () => {
+    const { line, head, bar } = await linePlace(page)
+    return Math.max(head - line.top, line.bottom - bar)
+  }
+  await expect.poll(covered).toBeLessThanOrEqual(0)
+  await scrollQuiet(page)
+  expect(await covered()).toBeLessThanOrEqual(0)
+}
+
+// At 548 px the line has no room beside the header, and the header leaves.
+for (const height of [600, 568, 548])
+  test(`a shared line with little room, ${height} px high at large text, is whole between the header and the bar`, async ({
+    page,
+  }) => {
+    await textSize(page, 200)
+    await page.setViewportSize({ width: 320, height })
+    await open(page, '&shared=pesos')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const header = page.locator('.qt-pushed__header')
+    if (height === 548) await expect(header).toHaveAttribute('data-hidden', '')
+    await lineWhole(page)
+    // The reader's own scroll up brings the header back.
+    await page.keyboard.press('ArrowUp')
+    await expect(header).not.toHaveAttribute('data-hidden')
+  })
+
+// The room left over is less than the page keeps above a line: 20 px, and 2.
+// The font of the visit decides how high the line is, so the screen is set by
+// the line itself.
+for (const left of [20, 2])
+  test(`a shared line at large text that fits the screen without the header and with ${left} px to spare is whole over the bar`, async ({
+    page,
+  }) => {
+    await page.route(/\.woff2/, (route) => route.abort())
+    await textSize(page, 200)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await open(page, '&shared=pesos')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const { line, bar } = await linePlace(page)
+    await page.setViewportSize({
+      width: 320,
+      height: Math.ceil(line.bottom - line.top + (568 - bar) + 8 + left),
+    })
+    await page.context().clearCookies()
+    await page.reload()
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    await lineWhole(page)
+    expect((await linePlace(page)).head).toBe(0)
+  })
+
 test("a shared line's page never moves a reader who scrolled before the line engine came", async ({
   page,
 }) => {
@@ -2413,6 +2573,741 @@ test("a shared line's page chooses nothing when the text no longer reads the lin
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
+
+/** Mounts the lines a `&hold-lines` page keeps back, as late code would. */
+async function mountLines(page: Page) {
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  await page.evaluate(() => document.fonts.ready)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+}
+
+/** Reads on by the keys until `line` has left the screen, and the place is
+ * saved: one is kept between 3% and 95% of the article. */
+async function readOnFrom(page: Page, line: string) {
+  await scrollQuiet(page)
+  for (let screens = 0; screens < 5; screens++) {
+    if ((await topOf(page, line)) < 0) break
+    await page.keyboard.press('PageDown')
+    await scrollQuiet(page, 300)
+  }
+  expect(await topOf(page, line)).toBeLessThan(0)
+  await placeHeld(page)
+}
+
+// Each address names a line of the article.
+const NAMED = [
+  { name: "a shared line's page", query: '&shared=line', line: LINES.quote },
+  { name: 'a link to a sentence', query: '#s-3-1', line: LINES.quote },
+  {
+    name: 'a link to a kept line',
+    query: '&kept=1&highlight=hk1',
+    line: LINES.quote,
+  },
+] as const
+
+/** The top of the words on the screen, wherever a mark splits the text. */
+const topOf = (page: Page, words: string) =>
+  page.evaluate((words) => {
+    const walker = document.createTreeWalker(
+      document.getElementById('read-body')!,
+      NodeFilter.SHOW_TEXT
+    )
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf(words)
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, at + words.length)
+      return range.getBoundingClientRect().top
+    }
+    return Infinity
+  }, words)
+
+for (const { name, query, line } of NAMED) {
+  for (const way of ['a reload', 'Back'] as const)
+    test(`${name}: after ${way}, a reader who read on is where they were, not at the line`, async ({
+      page,
+    }) => {
+      await open(page, `&hold-lines${query}`)
+      await mountLines(page)
+      await linesLoaded(page)
+      await scrollQuiet(page)
+      const landed = await topOf(page, line)
+      expect(landed).toBeGreaterThanOrEqual(0)
+      expect(landed).toBeLessThan(page.viewportSize()!.height * 0.6)
+      await readOnFrom(page, line)
+      const was = await offFromReadingLine(page)
+
+      if (way === 'Back') {
+        await externalPage(page)
+        await page.goto('https://example.org/ledgers')
+        await page.goBack()
+      } else await page.reload()
+      await expect(
+        page.getByRole('heading', { level: 1, name: TITLE })
+      ).toBeVisible()
+      await mountLines(page)
+      await backAtPlace(page, was)
+      await scrollQuiet(page)
+      await backAtPlace(page, was)
+      expect(await topOf(page, line)).toBeLessThan(0)
+      if (query === '&shared=line') {
+        // The line is still the chosen one, ready to tip, keep and share.
+        await expect(
+          page.locator('mark.qt-mark[data-state="chosen"]')
+        ).toHaveText(line)
+        await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+      } else await expect(chosenTick(page)).toHaveCount(0)
+    })
+
+  test(`${name}: opened again after reading on, it goes to the line`, async ({
+    page,
+  }) => {
+    await open(page, query)
+    await linesLoaded(page)
+    await readOnFrom(page, line)
+    await page.goto('about:blank')
+    await open(page, query)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const top = await topOf(page, line)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+  })
+}
+
+/** The external page, as a page of the browser's history. */
+const externalPage = (page: Page) =>
+  page.route(EXTERNAL, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><title>Ledgers</title><p>Elsewhere.</p>',
+    })
+  )
+
+/** The page is here again and its line code too (`clearCookies` came before),
+ * and the scroll holds. */
+async function linesBack(page: Page) {
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await linesLoaded(page)
+  await scrollQuiet(page)
+}
+
+// The sheet has an entry of its own in the browser's history, and the reader
+// reads on from it. Back leaves from it, and Forward comes to the entry below.
+for (const way of ['a reload', 'Back and Forward'] as const)
+  test(`a shared line's page: a reader who closed the Share sheet and read on is where they were after ${way}`, async ({
+    page,
+  }) => {
+    await externalPage(page)
+    await page.goto('https://example.org/ledgers')
+    await open(page, '&shared=line')
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Share', exact: true })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    await expect(sheet).toBeVisible()
+    await sheetAtRest(sheet)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await readOnFrom(page, LINES.quote)
+    const was = await offFromReadingLine(page)
+
+    await page.context().clearCookies()
+    if (way === 'a reload') await page.reload()
+    else {
+      await page.evaluate(() => history.back())
+      await page.waitForURL(EXTERNAL)
+      await page.goForward()
+    }
+    await linesBack(page)
+    await backAtPlace(page, was)
+    expect(await topOf(page, LINES.quote)).toBeLessThan(0)
+    await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+      LINES.quote
+    )
+  })
+
+/** Where the page rests. WebKit can tell of the last pixels of a key's scroll
+ * much later, with the next frame it draws: this draws frames until the page
+ * stands still. */
+const scrolledTo = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((done) => {
+        let still = 0
+        let last = window.scrollY
+        const look = () => {
+          still = window.scrollY === last ? still + 1 : 0
+          last = window.scrollY
+          if (still === 10) done(last)
+          else requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      })
+  )
+
+/** The article in a tab of its own: no page of the browser's history is before
+ * it. A line of it is chosen: the one of the address, or one tapped. */
+async function inOwnTab(from: Page, query: string, baseURL: string) {
+  const context = from.context()
+  await context.route(VIDEO_HOST, (route) => route.abort())
+  await from.route(EXTERNAL, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><title>Ledgers</title><a target="_blank">Read</a>',
+    })
+  )
+  await from.goto('https://example.org/ledgers')
+  const [page] = await Promise.all([
+    context.waitForEvent('page'),
+    from.evaluate((href) => {
+      const link = document.querySelector('a')!
+      link.href = href
+      link.click()
+    }, `${baseURL}${ARTICLE_PATH}?run=${run}${query}`),
+  ])
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  if (query.startsWith('#')) await tapLine(page, 'rarely remembers')
+  return page
+}
+
+/** The Share sheet of the chosen line, open and at rest. */
+async function lineSheet(page: Page) {
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Share', exact: true })
+  )
+  const sheet = page.getByRole('dialog', { name: 'Share this line' })
+  await expect(sheet).toBeVisible()
+  await sheetAtRest(sheet)
+  return sheet
+}
+
+/** The browser's own Back, on this page, and the scroll it brings. */
+async function stepBack(page: Page) {
+  await page.evaluate(() => {
+    addEventListener('popstate', () => {
+      document.documentElement.dataset.stepped = ''
+    })
+    history.back()
+  })
+  await expect(page.locator('html[data-stepped]')).toBeAttached()
+  await scrollQuiet(page)
+}
+
+// With no page before this one, Back from the closed sheet's entry leaves the
+// reader on the page. The browser itself knows the paragraph of the second
+// address, and Safari goes to it before it says that there was a step.
+for (const { name, query } of [
+  { name: "a shared line's page", query: '&shared=line' },
+  { name: 'a link to a paragraph', query: '#s-2-0' },
+]) {
+  test(`${name} in a tab of its own: Back after the Share sheet was closed keeps the reader where they read on to`, async ({
+    page: from,
+    baseURL,
+  }) => {
+    const page = await inOwnTab(from, query, baseURL!)
+    const sheet = await lineSheet(page)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await readOnFrom(page, LINES.quote)
+    const was = await scrolledTo(page)
+    await stepBack(page)
+    expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(2)
+  })
+
+  // The second sheet takes the entry of the first: Back closes it, and the
+  // browser brings the scroll from before the first one.
+  for (const reducedMotion of ['no-preference', 'reduce'] as const)
+    test(`${name}, motion ${reducedMotion}: Back closes a second Share sheet and keeps the reader where they read on to`, async ({
+      page: from,
+      baseURL,
+    }) => {
+      const page = await inOwnTab(from, query, baseURL!)
+      await page.emulateMedia({ reducedMotion })
+      const first = await lineSheet(page)
+      await page.keyboard.press('Escape')
+      await expect(first).toBeHidden()
+      await readOnFrom(page, LINES.quote)
+      const was = await scrolledTo(page)
+      const second = await lineSheet(page)
+      await stepBack(page)
+      await expect(second).toBeHidden()
+      expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(2)
+    })
+}
+
+// The place holds for a moment after a load. The reader can leave it at once.
+for (const way of ['a wheel', 'the focus, with no key'] as const)
+  test(`after a reload, a reader who moves on at once with ${way} is not pulled back`, async ({
+    page,
+  }) => {
+    await oneFont(page)
+    await open(page, '&shared=line')
+    await linesLoaded(page)
+    await readOnFrom(page, LINES.quote)
+    const was = await scrolledTo(page)
+    await page.addInitScript((was) => {
+      const look = () => {
+        if (Math.abs(scrollY - was) > 2) return requestAnimationFrame(look)
+        setTimeout(() => {
+          document.documentElement.dataset.back = ''
+        }, 100)
+      }
+      look()
+    }, was)
+    await page.reload()
+    await page.locator('html[data-back]').waitFor({ state: 'attached' })
+    if (way === 'a wheel') await page.mouse.wheel(0, -400)
+    else await page.locator('.qt-read__writer').focus()
+    await expect.poll(() => scrolledTo(page)).toBeLessThan(was - 200)
+    await scrollQuiet(page, 1200)
+    expect(await scrolledTo(page)).toBeLessThan(was - 200)
+  })
+
+/** Both loads in one font, so one scroll is one place. */
+const oneFont = (page: Page) => page.route(/\.woff2/, (route) => route.abort())
+
+for (const { name, query } of [
+  ...NAMED,
+  // The browser itself knows this one, and can go to it as a reload ends.
+  { name: 'a link to a paragraph', query: '#s-2-0' },
+])
+  for (const way of ['a reload', 'Back'] as const)
+    test(`${name}: after ${way}, a reader who read to the end is at the end`, async ({
+      page,
+    }) => {
+      await oneFont(page)
+      await open(page, query)
+      await linesLoaded(page)
+      await scrollQuiet(page)
+      await page.keyboard.press('End')
+      await scrollQuiet(page)
+      const end = await scrolledTo(page)
+      expect(end).toBeGreaterThan(1000)
+      await page.context().clearCookies()
+      if (way === 'Back') {
+        await externalPage(page)
+        await page.goto('https://example.org/ledgers')
+        await page.goBack()
+      } else await page.reload()
+      await linesBack(page)
+      expect(Math.abs((await scrolledTo(page)) - end)).toBeLessThan(4)
+    })
+
+test('two links to one article, read on from both: Back is where the reader was on the first, and Forward on the second', async ({
+  page,
+}) => {
+  await oneFont(page)
+  await open(page, '&shared=line')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  await readOnFrom(page, LINES.quote)
+  const first = await scrolledTo(page)
+  await open(page, '#s-3-1')
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  await readOnFrom(page, LINES.quote)
+  await page.keyboard.press('PageDown')
+  await scrollQuiet(page)
+  const second = await scrolledTo(page)
+  expect(second).toBeGreaterThan(first + 40)
+
+  await page.context().clearCookies()
+  await page.goBack()
+  await expect(page).toHaveURL(/shared=line/)
+  await linesBack(page)
+  expect(Math.abs((await scrolledTo(page)) - first)).toBeLessThan(4)
+  await page.context().clearCookies()
+  await page.goForward()
+  await expect(page).toHaveURL(/#s-3-1$/)
+  await linesBack(page)
+  expect(Math.abs((await scrolledTo(page)) - second)).toBeLessThan(4)
+})
+
+/** The text takes other room on every visit after `wider` is set. Both visits
+ * have one font: the reading font can come on one of them only, and moves the
+ * line by a row or two. */
+const textWiderLater = async (page: Page) => {
+  await oneFont(page)
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('wider')) return
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent = '#read-body { letter-spacing: 0.3em !important }'
+      document.head.append(style)
+    })
+  })
+}
+
+/** Reloads, and lets the page finish loading only once its line code is there
+ * and the scroll holds: a picture at its foot comes late. */
+async function reloadedLate(page: Page) {
+  let come = () => {}
+  const late = new Promise<void>((done) => (come = done))
+  await page.route('**/late-picture.png', async (route) => {
+    await late
+    await route.abort()
+  })
+  await page.addInitScript(() =>
+    addEventListener('DOMContentLoaded', () => {
+      const picture = new Image()
+      picture.src = '/late-picture.png'
+      document.body.append(picture)
+    })
+  )
+  await page.context().clearCookies()
+  await page.reload({ waitUntil: 'commit' })
+  // Not `linesLoaded`: a busy machine can take longer than its five seconds
+  // from the first byte.
+  await expect
+    .poll(() => page.evaluate(() => document.cookie), { timeout: 15_000 })
+    .toContain('qt_opened=')
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => document.readyState)).toBe('interactive')
+  come()
+  await page.waitForLoadState('load')
+  await scrollQuiet(page)
+}
+
+test('a place in the text is the same after a reload with the text set another way, when the page has loaded after its code', async ({
+  page,
+}) => {
+  await textWiderLater(page)
+  await open(page)
+  await linesLoaded(page)
+  await readOnFrom(page, LINES.quote)
+  const was = await offFromReadingLine(page)
+  const from = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => sessionStorage.setItem('wider', '1'))
+  await reloadedLate(page)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(from + 60)
+  expect(Math.abs((await offFromReadingLine(page)) - was)).toBeLessThan(4)
+})
+
+// Beside the video the saved sentence is the next one, and so it is anywhere
+// along the video: how far off it was is the reader's place there. What stands
+// above can take more room on one of two visits, as with the other font; here
+// both visits have the same font, so that only the room added counts.
+test('a place beside the video is the same part of it after a reload, with more room taken above it', async ({
+  page,
+}) => {
+  await page.route(/\.woff2/, (route) => route.abort())
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('taller')) return
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style')
+      style.textContent =
+        '#read-body > p:first-of-type { padding-bottom: 80px }'
+      document.head.append(style)
+    })
+  })
+  await open(page, '&hold-lines')
+  await mountLines(page)
+  await linesLoaded(page)
+  await page.evaluate(() => {
+    const video = document.querySelector('#read-body iframe')!
+    const { top, height } = video.getBoundingClientRect()
+    window.scrollBy({
+      top: top + height / 2 - innerHeight / 3,
+      behavior: 'instant',
+    })
+  })
+  await placeHeld(page)
+  const was = await offFromReadingLine(page)
+  expect(was).toBeGreaterThan(60)
+  const from = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => sessionStorage.setItem('taller', '1'))
+  await page.reload()
+  await mountLines(page)
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(from + 60)
+  expect(Math.abs((await offFromReadingLine(page)) - was)).toBeLessThan(4)
+})
+
+// Chromium lays the text out again in a font that came late as the page is
+// left, and scrolls the page itself. The reader has not moved. WebKit does not
+// scroll it here.
+test('the place stays as the reader left it where the text is laid out again under them', async ({
+  page,
+}) => {
+  await open(page, '&hold-lines')
+  await mountLines(page)
+  await linesLoaded(page)
+  await readOnFrom(page, LINES.quote)
+  const stored = () =>
+    page.evaluate(() => {
+      const [first] = JSON.parse(
+        localStorage.getItem('quilltip:reading-progress:v1')!
+      )
+      const [second] = JSON.parse(
+        localStorage.getItem('quilltip:reading-position:v2')!
+      )
+      return { first, at: second.at, gap: second.gap }
+    })
+  const before = await stored()
+  const from = await page.evaluate(() => window.scrollY)
+  await page.addStyleTag({
+    content:
+      '#read-body { letter-spacing: 0.3em !important } h1 { padding-bottom: 34px }',
+  })
+  await page.waitForTimeout(600)
+  if (test.info().project.name.startsWith('chromium'))
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(from)
+  expect(await stored()).toEqual(before)
+  // The reader's next scroll counts again.
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(stored).not.toEqual(before)
+})
+
+for (const { name, query, line } of NAMED) {
+  const y = (page: Page) => page.evaluate(() => window.scrollY)
+  /** The article again on the same history entry, its lines mounted. */
+  const reload = async (page: Page) => {
+    await page.reload()
+    await expect(
+      page.getByRole('heading', { level: 1, name: TITLE })
+    ).toBeVisible()
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+  }
+
+  test(`${name}: reloaded before the reader moves, it is still at the line`, async ({
+    page,
+  }) => {
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    await reload(page)
+    const top = await topOf(page, line)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+  })
+
+  // The reading font can come on one of the two visits only. Here the text
+  // above the line takes many more rows on the second, at every width, so the
+  // line stands lower in the page.
+  test(`${name}: reloaded before the reader moves, with the text set another way, it is at the line and not at the old scroll`, async ({
+    page,
+  }) => {
+    await textWiderLater(page)
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const landed = await topOf(page, line)
+    const was = await y(page)
+    await page.evaluate(() => sessionStorage.setItem('wider', '1'))
+    await reload(page)
+    expect((await y(page)) - was).toBeGreaterThan(60)
+    expect(Math.abs((await topOf(page, line)) - landed)).toBeLessThan(4)
+  })
+
+  // Chromium goes to the old scroll once more as the page has loaded.
+  test(`${name}: with the text set another way, it is at the line when the page has loaded after its code`, async ({
+    page,
+  }) => {
+    await textWiderLater(page)
+    await open(page, query)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const landed = await topOf(page, line)
+    const was = await y(page)
+    await page.evaluate(() => sessionStorage.setItem('wider', '1'))
+    await reloadedLate(page)
+    expect((await y(page)) - was).toBeGreaterThan(60)
+    expect(Math.abs((await topOf(page, line)) - landed)).toBeLessThan(4)
+    expect(await page.evaluate(() => history.scrollRestoration)).toBe('auto')
+  })
+
+  test(`${name}: a reader who went up above the line, or to the title, is there after a reload`, async ({
+    page,
+  }) => {
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const landed = await topOf(page, line)
+    for (let step = 0; step < 12; step++) {
+      if ((await topOf(page, line)) > landed + 100) break
+      await page.keyboard.press('ArrowUp')
+      await scrollQuiet(page, 200)
+    }
+    expect(await topOf(page, line)).toBeGreaterThan(landed + 60)
+    await placeHeld(page)
+    const was = await offFromReadingLine(page)
+    await reload(page)
+    await backAtPlace(page, was)
+    expect(await topOf(page, line)).toBeGreaterThan(landed + 60)
+
+    await page.keyboard.press('Home')
+    await scrollQuiet(page, 300)
+    expect(await y(page)).toBe(0)
+    await reload(page)
+    expect(await y(page)).toBe(0)
+  })
+
+  test(`${name}: it goes to the line over a place from an older visit, and a reload then keeps the new place`, async ({
+    page,
+  }) => {
+    await open(page)
+    await linesLoaded(page)
+    await readOnFrom(page, line)
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const top = await topOf(page, line)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+    await readOnFrom(page, line)
+    const was = await offFromReadingLine(page)
+    await reload(page)
+    await backAtPlace(page, was)
+    expect(await topOf(page, line)).toBeLessThan(0)
+  })
+
+  test(`${name}: after a reload, a reader who scrolls before the page's code comes is not moved`, async ({
+    page,
+  }) => {
+    await open(page, `&hold-lines${query}`)
+    await mountLines(page)
+    await linesLoaded(page)
+    await readOnFrom(page, line)
+    await page.reload()
+    await page.waitForFunction(
+      () => typeof window.mountReadFixtureLines === 'function'
+    )
+    await page.keyboard.press('PageDown')
+    await scrollQuiet(page)
+    const moved = await y(page)
+    expect(moved).toBeGreaterThan(0)
+    await page.evaluate(() => window.mountReadFixtureLines!())
+    await linesLoaded(page)
+    await page.waitForTimeout(400)
+    expect(Math.abs((await y(page)) - moved)).toBeLessThan(4)
+  })
+}
+
+test.describe('a reload by a reader who had gone up to the title', () => {
+  /** On a link to a paragraph, up to the title, and the page again: its text
+   * is there, its lines are not. `short`: the way up ended that many px below
+   * the very top, as Home does in Safari's engine on a Mac. */
+  async function reloadedAtTitle(page: Page, short = 0) {
+    await open(page, '&hold-lines#s-3-0')
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(200)
+    await page.keyboard.press('Home')
+    await scrollQuiet(page)
+    if (short) {
+      await page.evaluate(
+        (top) => window.scrollTo({ top, behavior: 'instant' }),
+        short
+      )
+      await scrollQuiet(page)
+    }
+    const { scrollY, visits } = await page.evaluate(() => ({
+      scrollY: window.scrollY,
+      visits: JSON.parse(
+        sessionStorage.getItem('quilltip:reading-visits:v1') ?? '[]'
+      ) as { reader?: string }[],
+    }))
+    expect(scrollY).toBeLessThanOrEqual(AT_TOP_PX)
+    expect(visits[0]?.reader).toBe('top')
+    await page.reload()
+    await page.waitForFunction(
+      () => typeof window.mountReadFixtureLines === 'function'
+    )
+  }
+  /** Safari can go to the address's paragraph by itself as a reload ends. */
+  const toParagraph = (page: Page) =>
+    page.evaluate(() => {
+      document
+        .getElementById('s-3-0')!
+        .scrollIntoView({ block: 'start', behavior: 'instant' })
+      return window.scrollY
+    })
+
+  for (const short of [0, 2])
+    test(`it ends at the title where the browser went to the paragraph first${short ? `, from ${short} px below it` : ''}`, async ({
+      page,
+    }) => {
+      await reloadedAtTitle(page, short)
+      expect(await toParagraph(page)).toBeGreaterThan(200)
+      await mountLines(page)
+      await linesLoaded(page)
+      await scrollQuiet(page)
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    })
+
+  for (const short of [0, 2])
+    test(`it ends at the title where the browser goes to the paragraph as the page has loaded${short ? `, from ${short} px below it` : ''}`, async ({
+      page,
+    }) => {
+      await reloadedAtTitle(page, short)
+      await mountLines(page)
+      await linesLoaded(page)
+      expect(await toParagraph(page)).toBeGreaterThan(200)
+      await page.evaluate(() => window.dispatchEvent(new Event('load')))
+      await scrollQuiet(page)
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    })
+
+  test('it leaves alone a reader who reads on before the lines come', async ({
+    page,
+  }) => {
+    await reloadedAtTitle(page)
+    await page.keyboard.press('PageDown')
+    await scrollQuiet(page)
+    const at = await page.evaluate(() => window.scrollY)
+    expect(at).toBeGreaterThan(200)
+    await mountLines(page)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    expect(
+      Math.abs((await page.evaluate(() => window.scrollY)) - at)
+    ).toBeLessThan(4)
+  })
+})
+
+test('Back from a link inside the page returns to where the reader was', async ({
+  page,
+}) => {
+  await open(page, '#s-1-1')
+  await linesLoaded(page)
+  await readOnFrom(page, LINES.bus)
+  const left = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => {
+    location.hash = '#s-3-1'
+  })
+  await scrollQuiet(page)
+  const top = await topOf(page, LINES.quote)
+  expect(top).toBeGreaterThanOrEqual(0)
+  expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+  await page.goBack()
+  await scrollQuiet(page)
+  expect(
+    Math.abs((await page.evaluate(() => window.scrollY)) - left)
+  ).toBeLessThan(4)
 })
 
 test('a failed tip says nothing was charged and takes focus', async ({
@@ -2602,11 +3497,15 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
 }) => {
   await open(page)
   await linesLoaded(page)
-  // The middle of the article: a place is kept between 3% and 95% read.
+  // The middle of the article: a place is kept between 3% and 95% read. The
+  // scroll is the reader's own: with no input before it, the page takes it for
+  // the browser's where the font lays the text out again at that moment.
+  await page.evaluate(() => dispatchEvent(new WheelEvent('wheel')))
   await pointAt(page, 'Ten to the school')
   await placeHeld(page)
   const before = await page.evaluate(() => window.scrollY)
   expect(before).toBeGreaterThan(400)
+  const was = await offFromReadingLine(page)
   // Today's "Your place" reads the sentence and the share read from here.
   const [saved] = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('quilltip:reading-position:v2') ?? '[]')
@@ -2623,9 +3522,9 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  // The saved sentence, not a share of the scroll, sits at the reading line
-  // (a third down), wherever the reader had it on the screen.
-  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  // The saved sentence is at the reading line (a third down) as it was,
+  // whatever the text above it does.
+  await backAtPlace(page, was)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(400)
   await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
@@ -2674,9 +3573,10 @@ test('a reader who scrolls before the lines load, and no more, comes back to tha
   await page.evaluate(() => window.mountReadFixtureLines!())
   await expect.poll(() => savedPlace(page)).not.toBeNull()
   expect(await page.evaluate(() => window.scrollY)).toBe(left)
+  const was = await offFromReadingLine(page)
   await open(page)
   await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
-  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  await backAtPlace(page, was)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
 })
 
@@ -2712,6 +3612,7 @@ test('a returning reader who only nudges the page before the lines load still go
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const old = (await savedPlace(page))!
+  const was = await offFromReadingLine(page)
   await open(page, '&hold-lines')
   await page.waitForFunction(
     () => typeof window.mountReadFixtureLines === 'function'
@@ -2719,7 +3620,7 @@ test('a returning reader who only nudges the page before the lines load still go
   await nudge(page)
   await page.evaluate(() => window.mountReadFixtureLines!())
   await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
-  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  await backAtPlace(page, was)
   await placeHeld(page)
   expect(Math.abs((await savedPlace(page))!.read - old.read)).toBeLessThan(0.1)
 })
@@ -2753,6 +3654,7 @@ test('an external link opens in place, and Back returns to the same passage', as
   await placeHeld(page)
   const before = await page.evaluate(() => window.scrollY)
   expect(before).toBeGreaterThan(400)
+  const was = await offFromReadingLine(page)
   const pages = page.context().pages().length
   // An inline link can wrap. The middle of its bounding box can be plain
   // paragraph text between the two fragments. Press a letter in the link.
@@ -2782,7 +3684,7 @@ test('an external link opens in place, and Back returns to the same passage', as
     description: restored === 'true' ? 'back-forward cache' : 'loaded again',
   })
   // The passage the reader left, at the reading line.
-  await expect.poll(() => offFromReadingLine(page)).toBeLessThan(60)
+  await backAtPlace(page, was)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(400)
   // Back is a return, not a choice: nothing chosen, nothing sent.
   await expect(chosenTick(page)).toHaveCount(0)
@@ -3853,8 +4755,10 @@ test('a second press while practice money is asked for sends nothing', async ({
   // The same button, busy, and focus stays on it.
   await expect(button).toHaveAttribute('aria-busy', 'true')
   await expect(button).toBeFocused()
-  await page.keyboard.press('Enter')
   await button.click({ force: true })
+  // Safari on a Mac takes the focus off a button that a mouse presses.
+  await button.focus()
+  await page.keyboard.press('Enter')
   expect(await refillAsks(page)).toEqual(['offer-1'])
   await page.evaluate(() =>
     (window as unknown as { answerRefill: () => void }).answerRefill()
@@ -4088,6 +4992,88 @@ for (const { what, query, before, land } of SWAPS)
       await expect(receiptIn(page).getByRole('heading')).toBeVisible()
       expect((await server(page)).accepted).toHaveLength(1)
     })
+
+test('a press made in that second sends no tip when a busy page handles it later; one made after it sends one', async ({
+  page,
+}) => {
+  // Every click, when it was made and when the page came to it: noted before
+  // the page's own guards see it.
+  await page.addInitScript(() => {
+    const clicks: { made: number; handled: number }[] = []
+    Object.assign(window, { __clicks: clicks })
+    addEventListener(
+      'click',
+      (event) =>
+        clicks.push({ made: event.timeStamp, handled: performance.now() }),
+      true
+    )
+  })
+  /** A press on the tip button while the page is busy for `ms`; `first` runs
+   * right before. When the page became busy, and the press. */
+  const pressWhileBusy = async (ms: number, first?: '__moneyArrives') => {
+    const dock = page.locator('.qt-read__dock')
+    const box = (await dock
+      .getByRole('button', { name: /to tip \$1$|^Tip Tomás/ })
+      .boundingBox())!
+    await page.evaluate(
+      async ([ms, first]) => {
+        const w = window as unknown as Record<string, unknown>
+        ;(w.__clicks as object[]).length = 0
+        if (first) (w[first] as () => void)()
+        while (
+          !document.querySelector(
+            '.qt-read__dock [data-when="held"] .qt-tip__button'
+          )
+        )
+          await new Promise(requestAnimationFrame)
+        setTimeout(() => {
+          const from = (w.__busyFrom = performance.now())
+          while (performance.now() < from + ms);
+        }, 30)
+      },
+      [ms, first] as const
+    )
+    await page.waitForTimeout(60)
+    // Playwright's tap in WebKit is made only when the page comes to it.
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+    if (touch(page) && !isWebKit(page)) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    return page.evaluate(() => {
+      const w = window as unknown as {
+        __clicks: { made: number; handled: number }[]
+        __busyFrom: number
+      }
+      return { from: w.__busyFrom, ...w.__clicks[0]! }
+    })
+  }
+  const LATE = 300
+  // A machine so slow that the press comes after the second is asked again.
+  let held = false
+  for (let go = 0; go < 4 && !held; go++) {
+    await open(page, '&pay=no-balance')
+    await expect(
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Add money to tip $1' })
+    ).toBeVisible()
+    await settled(page)
+    const press = await pressWhileBusy(
+      SELF_CLOSE_HOLD_MS + LATE,
+      '__moneyArrives'
+    )
+    held =
+      press.made < press.from + SELF_CLOSE_HOLD_MS - LATE &&
+      press.handled >= press.from + SELF_CLOSE_HOLD_MS
+  }
+  expect(held, 'made in the second, handled after it').toBe(true)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
+  expect((await server(page)).requests).toBe(0)
+  const later = await pressWhileBusy(700)
+  expect(later.handled - later.made).toBeGreaterThan(100)
+  await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+  expect((await server(page)).accepted).toHaveLength(1)
+})
 
 test('while the tip button that came by itself takes no press, the line and the amounts do', async ({
   page,
@@ -5821,6 +6807,7 @@ test('back from sign-in, the line is chosen again where the reader left it', asy
   page,
 }) => {
   await open(page, '&pay=signed-out&offer=high')
+  await linesLoaded(page)
   await tapLine(page, 'person next to')
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
@@ -5873,6 +6860,7 @@ for (const [reader, does] of [
       'On a wide page this text breaks alike in both fonts'
     )
     await open(page, '&pay=signed-out&offer=high')
+    await linesLoaded(page)
     await tapLine(page, 'person next to')
     await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
       LINES.gate
