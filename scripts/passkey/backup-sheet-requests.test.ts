@@ -7,7 +7,7 @@
 import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { PasskeysFlow } from '../../components/you/passkeys/PasskeysFlow'
 import type { PasskeysSource } from '../../components/you/passkeys/source'
 import type { LiveDeps } from '../../components/you/passkeys/live'
@@ -23,6 +23,14 @@ import {
   world,
   type World,
 } from './backup-sheet-world'
+
+// Every press here is meant for the screen it is made on. On a slow machine
+// a step takes longer than a press counts as recent, and the sheet would hold
+// the next one: that hold has its own cases (settling-presses.test.tsx).
+vi.mock('@/system/pressGuard', async (original) => ({
+  ...(await original<object>()),
+  SELF_CLOSE_HOLD_MS: 0,
+}))
 
 const LOST = 'I lost this passkey'
 const REMOVE_LOST = 'Remove the passkey'
