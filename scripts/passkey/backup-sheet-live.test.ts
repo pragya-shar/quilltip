@@ -633,6 +633,10 @@ test('another sheet goes on with a removal of two steps, without the lost passke
     cause: 'removal',
     mode: 'act',
   })
+  // A button for a passkey added outside Quilltip never goes on with it.
+  const stale = await sheetOf(w).live.look('added')
+  expect(stale.answer).not.toMatchObject({ kind: 'next_step' })
+  expect(stale).not.toHaveProperty('until')
   expect(await again.live.look('open')).toMatchObject({
     answer: { kind: 'next_step', doneCount: 1, totalToday: 2 },
     until: expect.any(Number),
