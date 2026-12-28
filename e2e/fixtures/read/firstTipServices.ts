@@ -69,11 +69,12 @@ if (params.get('firstTip') === 'fixture') {
       : { mode: 'grant' as const, gift, perTip: gift }
   const services: NewcomerServices = {
     support: () => detectSupport(),
-    async prepare(onOffer): Promise<Prepared> {
+    async prepare(onOffer, signedIn): Promise<Prepared> {
       counts.prepares++
       await wait(40)
       onOffer?.(offer)
-      await wait(Number(params.get('prepareMs') ?? 120))
+      // Signed in: no challenge is asked for, as in the live service.
+      if (!signedIn) await wait(Number(params.get('prepareMs') ?? 120))
       return {
         create: { challenge: random(32), handle: 'reader-7f3k' },
         keys: 'yes',

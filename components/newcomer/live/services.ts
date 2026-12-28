@@ -617,7 +617,7 @@ export function liveServices(): NewcomerServices {
       warmed = kept
     },
 
-    async prepare(onOffer): Promise<Prepared> {
+    async prepare(onOffer, signedIn = false): Promise<Prepared> {
       const { convex } = await deps()
       // The offer first: with no practice money offered, no passkey is
       // made here, so no registration is started (with passkey sign-up
@@ -644,6 +644,15 @@ export function liveServices(): NewcomerServices {
       const offered = offerOf(offer, terms)
       if (!offered) return none()
       onOffer?.(offered)
+      // An account is here, so no passkey is made: a registration would only
+      // keep the press waiting, count against this network's limit, and be
+      // refused for reasons that are not this reader's. A start that turns
+      // into a passkey's after all asks for its challenge at the press
+      // (`nextChallenge`).
+      if (signedIn) {
+        if (clientRetired(convex)) throw new NewcomerError('page-retired')
+        return { create: flow, ...offered, keys, ...lostStart }
+      }
       const closed = await flow.prepare().then(
         () => false,
         (error) => {

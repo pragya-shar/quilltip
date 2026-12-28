@@ -974,7 +974,9 @@ test.describe('when it stops', () => {
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?scenario=gift-not-started&giftMs=300')
+    // A passkey's challenge would take its time: this start needs none, so
+    // the button works from the moment it shows.
+    await open(page, '?scenario=gift-not-started&giftMs=300&prepareMs=1500')
     await pressTip(page)
     const primary = sheet(page).getByRole('button', {
       name: 'Get $5 and tip $1',

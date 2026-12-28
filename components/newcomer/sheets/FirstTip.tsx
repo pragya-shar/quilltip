@@ -918,10 +918,10 @@ export function FirstTip({
         ? (saves ? savedWords : words).overLimit(short(limit))
         : ''
       // A signed-in start's primary names the gift ("Get $5 and tip $1"):
-      // while its offer is first asked for, a placeholder of its size,
-      // never a passkey's words, and nothing to press (no press is held
-      // for it). Its group says it is busy.
-      const giftLabelUnknown = asGift && !gift && view.name === 'preparing'
+      // while the sheet prepares, a placeholder of its size, never a
+      // passkey's words, and nothing to press: no press is held for it, so
+      // it shows only once a press on it sends. Its group says it is busy.
+      const giftNotReady = asGift && view.name === 'preparing'
       // Its place is held from the first paint: until the offer is read,
       // bars stand where the usual sentence will, and nothing moves when it
       // comes. They state nothing: the sentence only measures them.
@@ -964,7 +964,7 @@ export function FirstTip({
           ) : null}
           <div
             className="qt-newcomer__actions"
-            aria-busy={giftLabelUnknown || undefined}
+            aria-busy={giftNotReady || undefined}
           >
             {over ? (
               <p id="qt-newcomer-over" className="qt-newcomer__note">
@@ -1016,7 +1016,7 @@ export function FirstTip({
                             ? words.passkeyAnswered
                             : ''}
             </p>
-            {giftLabelUnknown ? (
+            {giftNotReady ? (
               <Skeleton shape="block" height="var(--qt-control-h-l)" />
             ) : (
               <Button

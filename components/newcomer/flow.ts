@@ -788,7 +788,7 @@ export function createFlow(deps: Deps) {
         early = offer
         // Said with the sheet, not once the challenge is here too.
         if (view.name === 'preparing') set({ ...view })
-      })
+      }, signedInStart)
       .then((answer) => {
         // Arrived after its reader signed out: given back at once.
         if (ended) {

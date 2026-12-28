@@ -319,6 +319,59 @@ describe('the system sheet', () => {
       expect(s.calls).toContain('openAccount')
     })
 
+    it('also with an offer asked for as signed in, which has no challenge: the first press asks for one and makes the passkey', async () => {
+      // As the live services: a challenge only for a reader with no account,
+      // and the next one asked for where none is here.
+      const one = { fresh: false }
+      const nextChallenge = vi.fn((create: unknown) =>
+        (create as typeof one).fresh
+          ? null
+          : Promise.resolve().then(() => void (one.fresh = true))
+      )
+      const made: boolean[] = []
+      let session = true
+      const s = await opened(
+        setup(
+          {
+            prepare: vi.fn(async (_onOffer?: unknown, signedIn?: boolean) => {
+              one.fresh = !signedIn
+              return { create: one, mode: 'grant', gift, perTip } as Prepared
+            }),
+            nextChallenge,
+            createPasskey: vi.fn((create) => {
+              if (session) return Promise.reject(new NewcomerError('signed-in'))
+              made.push((create as typeof one).fresh)
+              return Promise.resolve({ passkey: 'pk' })
+            }),
+          },
+          'grant',
+          { signedIn: () => session }
+        )
+      )
+      s.flow.create()
+      await tick()
+      expect(s.flow.signedInStart()).toBe(true)
+      // The offer ages, and is asked for again: as signed in now.
+      s.timers.find((t) => t.ms === PREPARED_MAX_MS)!.run()
+      await tick()
+      expect(vi.mocked(s.services.prepare).mock.lastCall).toEqual([
+        expect.any(Function),
+        true,
+      ])
+      session = false
+      s.flow.sessionChanged()
+      expect(s.flow.get()).toEqual({ name: 'start', note: null })
+      expect(s.flow.signedInStart()).toBe(false)
+      nextChallenge.mockClear()
+      s.flow.create()
+      expect(s.flow.get()).toEqual({ name: 'preparing', held: true })
+      await tick()
+      await tick()
+      expect(nextChallenge).toHaveBeenCalled()
+      expect(made).toEqual([true])
+      expect(s.calls).toContain('openAccount')
+    })
+
     it('the sheet follows the change at once, and on its next opening', async () => {
       const { s, leave } = await refused()
       s.flow.sessionChanged()
@@ -1384,6 +1437,15 @@ describe('a press while the sheet prepares', () => {
     p.flow.open(intent)
     await p.ready()
     expect(p.services.createPasskey).not.toHaveBeenCalled()
+  })
+
+  it('says who asks: only a reader with no account needs a passkey’s challenge', () => {
+    const prepareOf = (p: ReturnType<typeof preparing>) =>
+      vi.mocked(p.services.prepare).mock.calls as unknown[][]
+    expect(prepareOf(preparing(true, { signedIn: true }))).toEqual([
+      [expect.any(Function), true],
+    ])
+    expect(prepareOf(preparing())).toEqual([[expect.any(Function), false]])
   })
 
   it('a signed-in start holds no press: it sends with no prompt, so it waits for its label', async () => {

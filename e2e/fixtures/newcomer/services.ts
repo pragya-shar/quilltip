@@ -148,14 +148,15 @@ export const fixtureServices: NewcomerServices = {
   support: () =>
     (params.get('support') as PasskeySupport | null) ?? detectSupport(),
 
-  async prepare(onOffer): Promise<Prepared> {
+  async prepare(onOffer, signedIn): Promise<Prepared> {
     await wait(ms('offerMs', 40))
     const mode = (params.get('mode') ?? 'grant') as Prepared['mode']
     const gift = { cents: 500, display: '$5.00', short: '$5' }
     const perTip = gift
     if (mode === 'grant' && prepareFailures === 0)
       onOffer?.({ mode, gift, perTip })
-    await wait(ms('prepareMs', 120))
+    // Signed in: no registration is asked for, as in the live service.
+    if (!signedIn) await wait(ms('prepareMs', 120))
     if (prepareFailures > 0) {
       prepareFailures -= 1
       throw new NewcomerError('network')
