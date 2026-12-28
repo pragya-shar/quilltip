@@ -2654,3 +2654,319 @@ describe(
     })
   }
 )
+
+/** Another reader in the same world, with an account of their own to open. */
+async function reader(w: Awaited<ReturnType<typeof world>>, n: number) {
+  const now = Date.now()
+  const salt = (0x20 + n).toString(16).repeat(32)
+  const contractId = accountAddress(salt, PASS, w.sponsor.publicKey())
+  const credentialId = Buffer.alloc(16, n).toString('base64url')
+  const ids = await w.t.run(async (ctx) => {
+    const userId = await ctx.db.insert('users', {
+      username: `reader${n}`,
+      createdAt: now,
+      updatedAt: now,
+    } as never)
+    const sessionId = await ctx.db.insert('authSessions', {
+      userId,
+      expirationTime: now + 864e5,
+    })
+    const made = (await ctx.db.get(sessionId))!._creationTime
+    const rowId = await ctx.db.insert('passkeyCredentials', {
+      userId,
+      credentialId,
+      publicKey: 'pk',
+      publicKeyRaw: KEY,
+      userHandle: `h${n}`,
+      rpId: 'localhost',
+      counter: 0,
+      backupEligible: true,
+      backedUp: true,
+      aaguid: '0',
+      account: {
+        contractId,
+        salt,
+        deployer: w.sponsor.publicKey(),
+        network: PASS,
+        stage: 'pending',
+        attempts: 0,
+        updatedAt: now,
+      },
+      createdAt: made,
+      lastUsedAt: made,
+    } as never)
+    await ctx.db.insert('authAccounts', {
+      userId,
+      provider: 'passkey',
+      providerAccountId: credentialId,
+    })
+    await bindFixtureSession(ctx, sessionId)
+    return { userId, sessionId, rowId }
+  })
+  return {
+    ...ids,
+    contractId,
+    device: n.toString(16).padStart(2, '0').repeat(32),
+  }
+}
+type Reader = Awaited<ReturnType<typeof reader>>
+
+/** The page's part of a first tip: it asks for the gift, and again while the
+ * answer is that it is on its way, for two minutes
+ * (`components/newcomer/flow.ts`). */
+function page(w: Awaited<ReturnType<typeof world>>, r: Reader) {
+  const from = Date.now()
+  const seen = { ready: null as number | null, end: null as string | null }
+  const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+  const seconds = () => (Date.now() - from) / 1000
+  const opened = () =>
+    w.t.run(async (ctx) => (await ctx.db.get(r.rowId))!.account!.stage)
+  void (async () => {
+    // As a new account schedules it (`passkeys.insertCredential`).
+    void w.t
+      .action(internal.passkeyDeploy.deploy, {
+        rowId: r.rowId,
+        firstOnly: true,
+      })
+      .catch(() => {})
+    while (seconds() < 120) {
+      try {
+        await as.action(api.practice.grantFirst, {
+          devicePublicKey: r.device,
+          extractable: false,
+        })
+        seen.ready = seconds()
+        return
+      } catch (e) {
+        const code = (e as Loose)?.data?.code
+        if (
+          code !== 'PRACTICE_PENDING' &&
+          code !== 'PRACTICE_ACCOUNT_WAITING'
+        ) {
+          seen.end = code ?? String(e)
+          return
+        }
+      }
+      // The next ask comes when the account opens, or after its pause.
+      const next = seconds() + (seconds() < 30 ? 3 : 10)
+      const before = await opened()
+      while (seconds() < next) {
+        await new Promise((ok) => setTimeout(ok, 500))
+        if ((await opened()) === 'deployed' && before !== 'deployed') break
+      }
+    }
+    seen.end = 'not in two minutes'
+  })()
+  return seen
+}
+
+describe('several first tips at once', { timeout: 300_000 }, () => {
+  const crowd = async (
+    n: number,
+    first?: (
+      readers: Reader[],
+      t: Awaited<ReturnType<typeof world>>['t']
+    ) => Promise<void>
+  ) => {
+    const w = await world()
+    vi.stubEnv('PRACTICE_DAILY_BUDGET_STROOPS', '26400000000')
+    vi.stubEnv('PRACTICE_TOTAL_BUDGET_STROOPS', '126400000000')
+    const readers: Reader[] = []
+    for (let i = 1; i <= n; i++) readers.push(await reader(w, i))
+    await run(100)
+    await first?.(readers, w.t)
+    net.deploySends = []
+    net.grantSends = []
+    return { ...w, readers, pages: readers.map((r) => page(w, r)) }
+  }
+
+  const line = (w: { t: Awaited<ReturnType<typeof world>>['t'] }) =>
+    w.t.run((ctx) => ctx.db.query('sendTurns').collect())
+  const jobs = (w: { t: Awaited<ReturnType<typeof world>>['t'] }) =>
+    w.t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).map(
+        (j) => j.name
+      )
+    )
+  /** Which ledger each account opened in, in the order the readers came. */
+  const openedIn = (readers: Reader[]) =>
+    readers.map((r) => net.contracts.get(r.contractId) ?? null)
+  const answers = (sends: { answer: string }[]) => [
+    ...new Set(sends.map((s) => s.answer)),
+  ]
+  /** Nobody has two accounts or two gifts, and everybody has one. */
+  const oneEach = async (w: Awaited<ReturnType<typeof crowd>>) => {
+    expect(w.pages.map((p) => p.end)).toEqual(w.readers.map(() => null))
+    expect(net.contracts.size).toBe(w.readers.length)
+    expect(net.grants.size).toBe(w.readers.length)
+    const sent = (await w.grants()).filter((g) => g.status === 'sent')
+    expect(sent.map((g) => g.reader).sort()).toEqual(
+      w.readers.map((r) => r.contractId).sort()
+    )
+    expect(await line(w)).toEqual([])
+  }
+
+  it.each([
+    [4, 25],
+    [10, 55],
+  ])(
+    '%i people: one account and its gift in each ledger, in the order they came, all within %i s',
+    async (n, within) => {
+      const w = await crowd(n)
+      await run(within * 1000, 100)
+      await oneEach(w)
+      // Sent once each, and never refused by the node.
+      expect(net.deploySends).toHaveLength(n)
+      expect(net.grantSends).toHaveLength(n)
+      expect(answers([...net.deploySends, ...net.grantSends])).toEqual([
+        'PENDING',
+      ])
+      const first = openedIn(w.readers)[0]!
+      expect(openedIn(w.readers)).toEqual(w.readers.map((_, i) => first + i))
+      // Its gift lands beside it.
+      expect(w.readers.map((r) => net.grants.get(r.contractId))).toEqual(
+        openedIn(w.readers)
+      )
+    }
+  )
+
+  it('one person alone: no watch, and no run more than before the line', async () => {
+    const w = await crowd(1)
+    const before = (await jobs(w)).length
+    await run(20_000, 100)
+    await oneEach(w)
+    const names = (await jobs(w)).slice(before)
+    expect(names.filter((name) => name.startsWith('sendTurns'))).toEqual([])
+    expect(names.filter((name) => name.includes('sendWhenDeployed'))).toEqual([
+      'practice:sendWhenDeployed',
+    ])
+    expect(names.filter((name) => name.includes('passkeyDeploy'))).toEqual([])
+  })
+
+  it('an account that never gets into a ledger holds up the others for 20 s, and opens later', async () => {
+    const w = await crowd(4)
+    let sends = 0
+    // The node never has the first one, and its answer is lost.
+    net.fate = (step) =>
+      step === 'send_deploy' && ++sends === 1 ? { throws: true } : undefined
+    await run(45_000, 100)
+    const [stuck, ...others] = openedIn(w.readers)
+    expect(stuck).toBeNull()
+    expect(others.every((ledger) => ledger !== null)).toBe(true)
+    expect(w.pages.slice(1).every((p) => p.ready !== null)).toBe(true)
+    // The second one is sent as the first one's turn ends, not later.
+    const gap = (net.deploySends[1]!.at - net.deploySends[0]!.at) / 1000
+    expect(gap).toBeGreaterThan(18)
+    expect(gap).toBeLessThan(22)
+    expect(await line(w)).toEqual([])
+    // Its time bound passes without it: it is sent once more, and lands.
+    await run(120_000, 100)
+    expect(w.pages[0]!.end).toBe('not in two minutes')
+    w.pages[0] = page(w, w.readers[0]!)
+    await run(20_000, 100)
+    await oneEach(w)
+    expect(net.deploySends).toHaveLength(5)
+  })
+
+  it('a turn whose run is lost: the ones behind it go on after 20 s, and then it gets another', async () => {
+    const w = await crowd(4)
+    const second = w.readers[1]!
+    net.lose = (args) => {
+      const run = args as { rowId?: string; firstOnly?: boolean }
+      return !net.lost && !run.firstOnly && run.rowId === second.rowId
+    }
+    await run(55_000, 100)
+    expect(net.lost).toBe(1)
+    await oneEach(w)
+    expect(net.deploySends).toHaveLength(4)
+    const [a, b, c, d] = openedIn(w.readers) as number[]
+    expect([c! - a!, d! - c!, b! - d!]).toEqual([5, 1, 1])
+  })
+
+  /** A send of the account's that takes no turn: it lands with the ledger. */
+  const inTheWay = (src: string) => {
+    const seq = (net.seq.get(src) ?? BigInt(1)) + BigInt(1)
+    net.queue.set(src, {
+      hash: 'other',
+      seq,
+      until: 0,
+      xdr: '',
+      apply: () => 'SUCCESS',
+    })
+  }
+
+  it('another send of the sponsor in the way: the same attempt sends again by itself, in its turn', async () => {
+    const w = await crowd(2)
+    inTheWay(w.sponsor.publicKey())
+    await run(25_000, 100)
+    await oneEach(w)
+    expect(net.deploySends[0]!.answer).toBe('TRY_AGAIN_LATER')
+    expect(answers(net.deploySends.slice(-2))).toEqual(['PENDING'])
+    const attempts = await w.t.run(async (ctx) =>
+      Promise.all(
+        w.readers.map(
+          async (r) => (await ctx.db.get(r.rowId))!.account!.attempts
+        )
+      )
+    )
+    expect(attempts).toEqual([1, 1])
+    // In the order they came all the same.
+    const [a, b] = openedIn(w.readers)
+    expect(b! - a!).toBe(1)
+  })
+
+  it('another send of the treasury in the way: the gift is asked for again, once each', async () => {
+    const w = await crowd(3)
+    inTheWay(w.treasury.publicKey())
+    await run(45_000, 100)
+    await oneEach(w)
+    expect(net.grantSends[0]!.answer).toBe('TRY_AGAIN_LATER')
+  })
+
+  it('gifts for accounts that are open already go one after the other too', async () => {
+    const w = await crowd(3, async (readers, t) => {
+      for (const { rowId } of readers)
+        void t.action(internal.passkeyDeploy.deploy, { rowId })
+      await run(25_000, 100)
+      expect(net.contracts.size).toBe(3)
+      expect(net.grants.size).toBe(0)
+    })
+    await run(20_000, 100)
+    await oneEach(w)
+    expect(net.grantSends).toHaveLength(3)
+    expect(answers(net.grantSends)).toEqual(['PENDING'])
+    const landed = w.readers.map((r) => net.grants.get(r.contractId)!)
+    expect(landed.map((ledger) => ledger - landed[0]!)).toEqual([0, 1, 2])
+  })
+
+  it('signed out while waiting: no gift for them, and the ones behind go on', async () => {
+    const w = await crowd(4)
+    await run(3_000, 100)
+    const gone = w.readers[2]!
+    await w.t.run((ctx) => ctx.db.delete(gone.sessionId))
+    await run(40_000, 100)
+    expect(net.grants.has(gone.contractId)).toBe(false)
+    expect(w.pages.map((p) => p.ready !== null)).toEqual([
+      true,
+      true,
+      false,
+      true,
+    ])
+    expect(net.grants.size).toBe(3)
+    expect(await line(w)).toEqual([])
+  })
+
+  it('asked from two tabs, and again after a reload, in the line: one account and one gift', async () => {
+    const w = await crowd(4)
+    const last = w.readers[3]!
+    const again = page(w, last)
+    await run(4_000, 100)
+    const reloaded = page(w, last)
+    expect(await line(w)).toHaveLength(4)
+    await run(40_000, 100)
+    await oneEach(w)
+    expect([again.end, reloaded.end]).toEqual([null, null])
+    expect(net.deploySends).toHaveLength(4)
+    expect(net.grantSends).toHaveLength(4)
+  })
+})
