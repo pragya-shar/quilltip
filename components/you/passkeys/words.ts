@@ -83,20 +83,18 @@ export const LOST_STILL_WORKS = 'The lost passkey still works.'
 export const TRY_LATER = 'Try again later.'
 export const TRY_TOMORROW = 'Try again tomorrow.'
 
-/** Said before a passkey is added, and once it is. A password manager is no
- * such tool: it keeps a passkey, and changes nothing on the account. */
+/** Said once a passkey is added. A password manager is no such tool: it keeps
+ * a passkey, and changes nothing on the account. */
 export const ONLY_HERE =
   'Add or remove passkeys only here, in Quilltip. Changing this account on Stellar testnet with another tool can lock you out for good.'
 
 /** Said before a passkey is added. */
 export const BEFORE_ADDING = {
   apart:
-    'Save the backup on another device or in another password manager, so losing one does not lose both.',
-  elsewhere:
-    'To save it on another device, sign in there with this passkey and add it there.',
+    'Save the backup on another device or in another password manager. For another device, sign in there with this passkey and add it there.',
   control:
-    'Each passkey opens the whole account. If you lose a device, remove its passkey at once. Until then, someone who can unlock it can move your money on Stellar testnet or lock you out.',
-  asks: 'Your device asks you four times: to create the backup, to use it, to approve it and, at the end, to test it.',
+    'If you lose a device, remove its passkey at once. Until then, someone who can unlock it can move your money on Stellar testnet or lock you out.',
+  asks: 'Your device asks you four times, the last time to test the backup.',
 } as const
 
 /** Said while a step of a removal is on its way and another one follows. */

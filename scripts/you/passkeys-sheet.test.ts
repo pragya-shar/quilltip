@@ -939,11 +939,16 @@ test('each step that waits is another screen', () => {
   expect(s.screen.key).not.toBe(first)
 })
 
-test('that passkeys are changed only here is said before adding, and after', () => {
+test('before adding, three things are said, and once it is added a fourth', () => {
   const s = sheet(one)
   s.go('create')
-  // After what each passkey can do, as the last thing but the prompts.
-  expect(s.screen.lines.slice(-2)).toEqual([ONLY_HERE, BEFORE_ADDING.asks])
+  // Whole: a person who adds a backup reads each of them.
+  expect(s.screen.lines).toEqual([
+    BEFORE_ADDING.apart,
+    BEFORE_ADDING.control,
+    BEFORE_ADDING.asks,
+  ])
+  expect(s.text).not.toContain(ONLY_HERE)
   for (const [tested, key] of [
     [false, 'added'],
     [true, 'added-tested'],

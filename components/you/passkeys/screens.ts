@@ -260,13 +260,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
       return screen(
         'create',
         'Add a backup passkey',
-        [
-          BEFORE_ADDING.apart,
-          BEFORE_ADDING.elsewhere,
-          BEFORE_ADDING.control,
-          ONLY_HERE,
-          BEFORE_ADDING.asks,
-        ],
+        [BEFORE_ADDING.apart, BEFORE_ADDING.control, BEFORE_ADDING.asks],
         {
           main: act('Create the backup passkey', { press: 'create' }),
           back,
