@@ -410,8 +410,8 @@ describe('a first tip whose row the server made with the gift', () => {
       highlight: LINE,
       madeAt: { steady: 0, wall: Date.now() },
     }
+    // Nothing else is drawn again: the list alone tells the bar.
     await act(async () => leftTips.leave(session, request))
-    await draw()
     expect(text()).not.toContain('Checking your earlier tip for this.')
     expect(button()?.getAttribute('aria-disabled')).not.toBe('true')
     // Another tab took it: from here on this page only sees its row.
@@ -422,7 +422,6 @@ describe('a first tip whose row the server made with the gift', () => {
         new StorageEvent('storage', { key: 'qt:first-tip:left' })
       )
     )
-    await draw()
     expect(button()?.getAttribute('aria-disabled')).toBe('true')
     localStorage.setItem('qt:first-tip:left', list)
     await act(async () =>
@@ -430,7 +429,6 @@ describe('a first tip whose row the server made with the gift', () => {
         new StorageEvent('storage', { key: 'qt:first-tip:left' })
       )
     )
-    await draw()
     expect(button()?.getAttribute('aria-disabled')).not.toBe('true')
     // Any other open tip for this line still holds it.
     await read(open('this-press', 90_000), open('an-older-tip', 90_000))

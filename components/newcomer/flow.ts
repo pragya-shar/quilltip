@@ -1751,10 +1751,14 @@ export function createFlow(deps: Deps) {
       runFailed(error)
     } finally {
       endCalls(ended)
-      leaveAsk()
-      // Not sent: its held tip, if any, is let go.
-      if (releaseAtEnd)
-        void holding.then((held) => held && services.releaseHeld?.(held))
+      // Ended from outside: its held tip, if any, is let go; without one the
+      // ask's request is kept.
+      const leave = leaveAsk
+      const release = releaseAtEnd
+      void holding.then((held) => {
+        if (!held) leave()
+        else if (release) void services.releaseHeld?.(held)
+      })
     }
   }
 

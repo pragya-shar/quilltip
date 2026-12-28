@@ -265,7 +265,7 @@ describe('runTabTip', () => {
       const sign = vi.fn(deps.sign)
       const prepareTip: TabTipDeps['prepareTip'] = async (args) => {
         asked.push([args.requestId, args.replacesRequestId])
-        throw refusal('TAB_PREPARE_EXPIRED')
+        throw refusal(asked.length < 4 ? 'TAB_PREPARE_EXPIRED' : 'NO_END')
       }
       expect(
         await runTabTip({ ...deps, sign, prepareTip, tooOld }, input)

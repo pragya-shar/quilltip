@@ -746,15 +746,23 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
       expect(window.localStorage.getItem('qt:first-tip:left')).toBeNull()
     })
 
-    it("held by Quilltip: the hold sends it, and no control's press goes under it", async () => {
+    it("held by Quilltip: the hold sends it, and no control's press goes under it, here or after a reload", async () => {
       ASKED[1].madeAt.wall = Date.now()
       const before = await pressedAndAsked()
-      const { leftTips } = await import('@/lib/payments/leftTips')
-      leftTips.leave('reader-1|s1', ASKED[1])
-      before.firstTipWriter.heldTip('run-1', {
-        requestId: 'request-1',
-        endsAt: Date.now() + 60_000,
-      })
+      const held = { requestId: 'request-1', endsAt: Date.now() + 60_000 }
+      const leftBefore = async () =>
+        (await import('@/lib/payments/leftTips')).leftTips.leave(
+          'reader-1|s1',
+          ASKED[1]
+        )
+      await leftBefore()
+      before.firstTipWriter.heldTip('run-1', held)
+      expect(await nextPress('reader-1|s1')).toBeNull()
+      await page('reader-1')
+      expect(await nextPress('reader-1|s1')).toBeNull()
+      // The page lost the hold's answer, and learns of it from the grant.
+      await leftBefore()
+      before.firstTipWriter.followHeld('run-1', 'reader-1', held, true)
       expect(await nextPress('reader-1|s1')).toBeNull()
     })
   })

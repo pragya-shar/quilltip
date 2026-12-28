@@ -3135,6 +3135,77 @@ describe('the gift comes about when the page stops waiting', () => {
     }
   )
 
+  it.each([
+    [
+      'the server refuses the ask for good',
+      () => new NewcomerError('accounts-paused'),
+      false,
+    ],
+    [
+      'this browser can no longer keep the key, after an ask that left',
+      () => new NewcomerError('failed', 'device'),
+      true,
+    ],
+  ])(
+    '%s: the bar hears of the end with the request already kept',
+    async (_name, error, second) => {
+      const r = await asking()
+      const atEnd: (string | undefined)[] = []
+      const stop = firstTip.subscribe(() => {
+        if (firstTip.get().phase === 'refused') atEnd.push(state().left)
+      })
+      if (second) {
+        r.gg.calls[0]!.resolve({ ok: 'pending' })
+        await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+      }
+      r.gg.calls[second ? 1 : 0]!.reject(error())
+      for (let i = 0; i < 4; i++) await flush()
+      stop()
+      expect(atEnd).toEqual([r.ask(0).tip.requestId])
+    }
+  )
+
+  it('the run is ended from outside while its ask is with the server: the request is kept', async () => {
+    const r = await asking()
+    r.flow.stop()
+    r.gg.calls[0]!.resolve({ ok: 'pending' })
+    for (let i = 0; i < 6; i++) await flush()
+    expect(state().left).toBe(r.ask(0).tip.requestId)
+  })
+
+  it.each([
+    ['its run ends', false],
+    ['the run is ended from outside', true],
+  ])(
+    'a hold of the same tip was let go as %s: no press goes under its request',
+    async (_name, outside) => {
+      const gg = manual<GiftResult>()
+      const releaseHeld = vi.fn(async () => 'released' as const)
+      const r = rig({
+        grantGift: gg.fn,
+        releaseHeld,
+        holdFirstTip: vi.fn(async (input) => {
+          const { requestId } = input.tip
+          const held = { requestId, endsAt: 0 }
+          input.onHold?.(held)
+          return { ...held, holdId: 'h1', writer: 'GWRITER', leafHash: 'aa' }
+        }),
+      })
+      r.flow.open(one, { payTo: 'GWRITER' })
+      await flush()
+      r.flow.create()
+      for (let i = 0; i < 4; i++) await flush()
+      ;(gg.fn.mock.calls[0]![0] as Ask).sent()
+      if (outside) r.flow.stop()
+      gg.calls[0]!.resolve({ ok: false, reason: 'paused' })
+      for (let i = 0; i < 6; i++) await flush()
+      expect({
+        released: releaseHeld.mock.calls.length,
+        left: state().left,
+      }).toEqual({ released: 1, left: undefined })
+    }
+  )
+
   it('signed out while it waits: nothing is kept in this browser', async () => {
     const r = await asking()
     tokenNames(null)

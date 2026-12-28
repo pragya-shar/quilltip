@@ -4,7 +4,7 @@
  * single flight, errors that end one job only, a bound on retries, and jobs
  * bound to one reader across sign-out and sign-in.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createOutbox,
   OUTBOX_TTL_MS,
@@ -118,7 +118,10 @@ function setup(user: QueueBinding, signer: QueueSigner | null) {
   const ctx: { current: QueueContext } = {
     current: { binding: user, signer, keyId: 0 },
   }
-  const make = (binding: QueueBinding) =>
+  const make = (
+    binding: QueueBinding,
+    over: Partial<Parameters<typeof createSendQueue>[1]> = {}
+  ) =>
     createSendQueue(binding, {
       context: () => ctx.current,
       outbox,
@@ -132,6 +135,7 @@ function setup(user: QueueBinding, signer: QueueSigner | null) {
       },
       newRequestId: () => `fresh-${++seq}`,
       report: (id, job) => reports.push([id, job]),
+      ...over,
     })
   return { outbox, reports, ctx, make }
 }
@@ -582,6 +586,9 @@ const SIGNED = {
   signature: 'sig',
 }
 
+const refused = (code: string) =>
+  Object.assign(new Error(code), { data: { code } })
+
 describe('a tip is never sent unsaved', () => {
   /** The tip flow as the live signer runs it, over this queue's deps. */
   function liveSigner(user: QueueBinding, submits: string[]): QueueSigner {
@@ -837,6 +844,55 @@ describe('a tip is never sent unsaved', () => {
     queue.enqueue(tip)
     await queue.idle()
     expect(sent).toBe(1)
+  })
+
+  it('a first tip made again, and the page ends before it is signed: on return that one is signed, not made a third time', async () => {
+    const asked: (string | undefined)[][] = []
+    const signed: string[] = []
+    let gone = true
+    const signer = signerFor(A, (e, deps) =>
+      sendBalanceTip(e, 0, {
+        ...deps,
+        prepareTip: async ({ requestId, replacesRequestId }) => {
+          asked.push([requestId, replacesRequestId])
+          if (asked.length > 4) throw refused('NO_END')
+          // The second id's prepare is made; the page never hears of it.
+          if (replacesRequestId && gone) return new Promise<never>(() => {})
+          return { prepareId: `p-${requestId}`, existing: true } as never
+        },
+        sign: async ({ prepareId }) => {
+          signed.push(prepareId)
+          return { kind: 'signed', submit: SIGNED } as never
+        },
+        submitTip: async () =>
+          ({
+            receiptId: 'r',
+            receipt: { amount: '1' },
+            voucher: { writer: 'GWRITER' },
+          }) as never,
+        commit: async () => {},
+      })
+    )
+    const { outbox, reports, make } = setup(A, signer)
+    const tip = entry(A, { freshUntil: Date.now() - 1 })
+    outbox.put(tip)
+    make(A).enqueue(tip)
+    await vi.waitFor(() => expect(asked).toHaveLength(2))
+    // The next page: the one that ended holds no lock on the tip.
+    gone = false
+    const again = make(A, {
+      lock: async (_name, run) => ({ ran: true, value: await run() }),
+    })
+    const kept = outbox.list(A.userId)[0]!
+    again.enqueue(kept)
+    await again.idle()
+    expect(asked).toEqual([
+      [tip.requestId, undefined],
+      [kept.requestId, tip.requestId],
+      [kept.requestId, tip.requestId],
+    ])
+    expect(signed).toEqual([`p-${kept.requestId}`])
+    expect(last(reports, kept.requestId)).toEqual({ status: 'sent' })
   })
 
   it('stops the tip flow at the failed save: no submit and no second prepare', async () => {
