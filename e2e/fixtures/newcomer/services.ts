@@ -21,6 +21,8 @@ import { ACCOUNT, session } from './session'
 //   ?mode=       grant (default), none
 //   ?offerMs=    the offer is read this long after the open (default 40),
 //                the challenge after ?prepareMs= more
+//   ?offer=held  the offer is read once the test lets it go
+//                (`window.__letOfferGo()`), never by the clock
 //   ?support=    yes, in-app, no (default: what the browser says)
 //   ?prepare=    offline: the sheet opens with no answer (then answers)
 //   ?account=    fail, fail-once
@@ -46,6 +48,14 @@ const ms = (name: string, fallback: number) => {
   return Number.isFinite(value) && params.has(name) ? value : fallback
 }
 const wait = (time: number) => new Promise((r) => setTimeout(r, time))
+
+/** ?offer=held: settled by the test. */
+const offerLetGo =
+  params.get('offer') === 'held'
+    ? new Promise<void>((resolve) => {
+        Object.assign(window, { __letOfferGo: resolve })
+      })
+    : null
 
 let accountFailures = params.get('account') === 'fail-once' ? 1 : 0
 let pendingOnce = 1
@@ -149,7 +159,7 @@ export const fixtureServices: NewcomerServices = {
     (params.get('support') as PasskeySupport | null) ?? detectSupport(),
 
   async prepare(onOffer, signedIn): Promise<Prepared> {
-    await wait(ms('offerMs', 40))
+    await (offerLetGo ?? wait(ms('offerMs', 40)))
     const mode = (params.get('mode') ?? 'grant') as Prepared['mode']
     const gift = { cents: 500, display: '$5.00', short: '$5' }
     const perTip = gift
