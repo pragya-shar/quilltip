@@ -432,7 +432,18 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      # On this image the install takes one to three minutes, and now and then
+      # it stands still until the job's time limit. So the first try is stopped
+      # after six minutes, and a second one follows. That one decides.
       - name: Install dependencies
+        id: packages
+        continue-on-error: true
+        timeout-minutes: 6
+        run: bun install --frozen-lockfile
+
+      - name: Install dependencies again
+        if: steps.packages.outcome != 'success'
+        timeout-minutes: 6
         run: bun install --frozen-lockfile
 
       - name: Install ${{ matrix.engine }}
@@ -836,7 +847,16 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      # Two tries of six minutes, as in the font job above.
       - name: Install dependencies
+        id: packages
+        continue-on-error: true
+        timeout-minutes: 6
+        run: bun install --frozen-lockfile
+
+      - name: Install dependencies again
+        if: steps.packages.outcome != 'success'
+        timeout-minutes: 6
         run: bun install --frozen-lockfile
 
       - name: Install WebKit
