@@ -374,11 +374,21 @@ async function faultsNow(page: Page) {
     if (!buttons.length) bad.push('no button, not even Close')
     for (const b of buttons) {
       b.scrollIntoView({ block: 'nearest', behavior: 'instant' })
-      const { top, bottom, height } = b.getBoundingClientRect()
+      const { top, bottom, left, right, height } = b.getBoundingClientRect()
       const name = b.textContent || 'Close'
       if (height < 43.5) bad.push(`${name}: ${height} px high`)
       if (top < -0.5 || bottom > window.innerHeight + 0.5)
         bad.push(`${name}: out of reach`)
+      else if (
+        !b.contains(
+          document.elementFromPoint((left + right) / 2, (top + bottom) / 2)
+        )
+      )
+        bad.push(`${name}: covered`)
+      // Code scrolls a box that hides what does not fit. A finger does not.
+      for (let box: Element = b; box !== root; box = box.parentElement!)
+        if (box.scrollTop > 0 && getComputedStyle(box).overflowY === 'hidden')
+          bad.push(`${name}: cut off`)
     }
     return bad
   })
