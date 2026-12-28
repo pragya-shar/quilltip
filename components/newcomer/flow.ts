@@ -98,8 +98,9 @@ type Renewal = {
 
 export type View =
   /** The sheet opened; what the tap needs is on its way. `held`: the
-   * primary was pressed meanwhile, and that press acts when it arrives. */
-  | { name: 'preparing'; held?: true }
+   * primary was pressed meanwhile, and that press acts when it arrives.
+   * `again`: a signed-in reader pressed "Try again", which stays, busy. */
+  | { name: 'preparing'; held?: true; again?: true }
   | { name: 'start'; note: StartNote | null }
   | { name: 'unsupported'; why: Exclude<PasskeySupport, 'yes'> }
   /** No first tip with a passkey now, known before the press: the other
@@ -2238,9 +2239,14 @@ export function createFlow(deps: Deps) {
         // The one before aged, and the button still names the passkey: this
         // press is held for the answer, as while the sheet prepares.
         const held = !old && !asksAgain()
+        const again = signedInStart
         if (held) holdPress(now(), ui.shown?.() ?? null)
         // Offline at open: this press asks again; no prompt without it.
-        set({ name: 'preparing', ...(held ? { held } : {}) })
+        set({
+          name: 'preparing',
+          ...(held ? { held } : {}),
+          ...(again ? { again } : {}),
+        })
         prepare().then(
           // This tap's permission went on the new challenge: one more tap.
           () => preparedFor(old ? 'tap-again' : null),

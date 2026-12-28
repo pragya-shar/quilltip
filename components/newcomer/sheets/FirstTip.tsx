@@ -897,11 +897,14 @@ export function FirstTip({
       // No answer from the server (offline, a limit, or another failure):
       // the primary asks again, and sends nothing.
       const offlineFirst = flow.asksAgain()
+      // Pressed: the same button stays, busy, and keeps the focus.
+      const askingAgain = view.name === 'preparing' && view.again === true
       // Busy once pressed: from the press while the sheet prepares (it
       // acts when the answer comes), and while the system's sheet is up.
       // Before the press the primary takes it, and shows that it did.
       const waiting =
         (view.name === 'preparing' && view.held === true) ||
+        askingAgain ||
         view.name === 'prompting'
       // Above what a first tip can be (an old link, a stale tab): the
       // amount stays as asked, the primary is off, and one sentence says
@@ -915,7 +918,7 @@ export function FirstTip({
       // while the sheet prepares, a placeholder of its size, never a
       // passkey's words, and nothing to press: no press is held for it, so
       // it shows only once a press on it sends. Its group says it is busy.
-      const giftNotReady = asGift && view.name === 'preparing'
+      const giftNotReady = asGift && view.name === 'preparing' && !askingAgain
       // Its place is held from the first paint: until the offer is read,
       // bars stand where the usual sentence will, and nothing moves when it
       // comes. They state nothing: the sentence only measures them.
@@ -1030,7 +1033,7 @@ export function FirstTip({
                 // Straight to the system prompt: nothing awaited first.
                 onClick={() => flow.create()}
               >
-                {offlineFirst
+                {offlineFirst || askingAgain
                   ? words.tryAgain
                   : view.name === 'prompting'
                     ? words.waitingForPasskey

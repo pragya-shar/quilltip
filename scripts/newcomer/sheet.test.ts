@@ -827,13 +827,25 @@ describe('true words on every view', () => {
       )
       expect(retry, buttons(el).join(' | ')).toBeDefined()
       expect(retry!.disabled).toBe(false)
-      // Its press asks again and sends nothing; the offer then names the
-      // gift once more.
-      answer.prepare = defaults.prepare
+      // Its press asks again and sends nothing. The button stays, busy, with
+      // the focus; the offer then names the gift once more.
+      let arrives!: () => void
+      const wait = new Promise<void>((done) => (arrives = done))
+      answer.prepare = async () => {
+        await wait
+        return defaults.prepare()
+      }
+      retry!.focus()
       await act(async () => retry!.click())
+      expect(retry!.getAttribute('aria-busy')).toBe('true')
+      expect(retry!.textContent?.trim()).toBe('Try again')
+      expect(document.activeElement).toBe(retry)
+      await act(async () => arrives())
       await settle()
       expect(grants).not.toHaveBeenCalled()
-      expect(buttons(el)).toContain('Get $5 and tip $1')
+      expect(retry!.textContent?.trim()).toBe('Get $5 and tip $1')
+      expect(retry!.getAttribute('aria-busy')).toBeNull()
+      expect(document.activeElement).toBe(retry)
     } finally {
       vi.useRealTimers()
     }
