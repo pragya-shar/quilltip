@@ -59,11 +59,36 @@ export type BackupCannotHereReason =
   | 'last_passkey'
 
 /**
+ * Remaining approval progress while a multi-step removal or end-date step is
+ * in flight (`queued` or `submitted`).
+ */
+export type BackupWaitingLeft = {
+  /** 1-based step currently on its way (`landedRemovalsInRecovery + 1`). */
+  step: number
+  /** Total steps for today including steps done (matches `next_step.totalToday`). */
+  today: number
+  /** Remaining steps deferred until tomorrow (matches `next_step.remainingTomorrow`). */
+  tomorrow: number
+}
+
+/**
  * The 12 reader-facing answer groups. Server endpoints keep their exact
  * internal codes; `groupBackupCode` maps them here in one place.
  */
 export type BackupAnswer =
-  | { kind: 'waiting' }
+  | {
+      kind: 'waiting'
+      /**
+       * Present while an in-flight removal or end-date step still leaves at
+       * least one later approval (`step < today` or `tomorrow > 0`), or
+       * whenever the server cannot prove the step is final (fail-closed so the
+       * sheet never says "you can close this" while a step may remain).
+       * Absent for adds, proven-final removal steps with zero deferred rules,
+       * and post-removal waits (`rule_expiry`, `practice_grants`, `tab_cut`)
+       * with no op in flight.
+       */
+      left?: BackupWaitingLeft
+    }
   | { kind: 'needs_test' }
   | {
       kind: 'done'
@@ -419,6 +444,56 @@ export function groupBackupCode(
   }
 
   return null
+}
+
+/**
+ * Builds the `waiting` answer for `myPasskeys`, `inspectAccount`, and
+ * `submitRemoval`.
+ *
+ * Fail-closed: for any in-flight `backup_remove` or `backup_expire`, `left` is
+ * omitted ONLY when stored rows prove this step is the final approval of the
+ * active recovery with zero deferred steps. Otherwise `left` is included (with
+ * `step < today` or `tomorrow > 0`) so the sheet never tells the person "you
+ * can close this" while an approval may still be missing.
+ */
+export function waitingAnswerFor(input: {
+  inFlightOp: {
+    kind: 'backup_add' | 'backup_remove' | 'backup_expire' | 'backup_rent'
+    recoveryId?: string
+  } | null
+  guard: {
+    intakeState: 'open' | 'closed_recovery' | 'closed_drift'
+    landedRemovalsInRecovery: number
+    closedByRecoveryId?: string
+    recoveryTargetRuleIds?: number[]
+    recoveryDeferredRuleIds?: number[]
+  } | null
+}): Extract<BackupAnswer, { kind: 'waiting' }> {
+  const op = input.inFlightOp
+  if (!op || op.kind === 'backup_add' || op.kind === 'backup_rent') {
+    return { kind: 'waiting' }
+  }
+  const g = input.guard
+  const targets = g?.recoveryTargetRuleIds
+  const matchingRecovery =
+    g !== null &&
+    g.intakeState === 'closed_recovery' &&
+    (!g.closedByRecoveryId || op.recoveryId === g.closedByRecoveryId)
+  if (matchingRecovery && targets && targets.length > 0) {
+    const step = g.landedRemovalsInRecovery + 1
+    const tomorrow = g.recoveryDeferredRuleIds?.length ?? 0
+    const today = Math.max(step, targets.length - tomorrow)
+    if (step >= today && tomorrow === 0) {
+      return { kind: 'waiting' }
+    }
+    return { kind: 'waiting', left: { step, today, tomorrow } }
+  }
+  const landed = g?.landedRemovalsInRecovery ?? 0
+  const step = landed + 1
+  const tomorrow = g?.recoveryDeferredRuleIds?.length ?? 0
+  const total = targets?.length ?? 0
+  const today = Math.max(step + 1, total - tomorrow)
+  return { kind: 'waiting', left: { step, today, tomorrow } }
 }
 
 /** All server codes intentionally covered by `groupBackupCode`, for tests. */

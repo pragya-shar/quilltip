@@ -7,7 +7,11 @@
  * scheduled `sponsorStore.logDetail`, never returned to callers.
  */
 import { v } from 'convex/values'
-import type { BackupAnswer, MyPasskeys } from '../lib/passkey/backupAnswers'
+import {
+  waitingAnswerFor,
+  type BackupAnswer,
+  type MyPasskeys,
+} from '../lib/passkey/backupAnswers'
 import { action, mutation, query } from './_generated/server'
 import { liveIdentity } from './lib/liveSession'
 import {
@@ -119,13 +123,14 @@ export const myPasskeys = query({
     }
 
     const closed = await backupClosedStatus(ctx, guard)
-    const hasInFlightOp = openOps.some(
-      (o) =>
-        (o.kind === 'backup_add' ||
-          o.kind === 'backup_remove' ||
-          o.kind === 'backup_expire') &&
-        (o.status === 'queued' || o.status === 'submitted')
-    )
+    const inFlightOp =
+      openOps.find(
+        (o) =>
+          (o.kind === 'backup_add' ||
+            o.kind === 'backup_remove' ||
+            o.kind === 'backup_expire') &&
+          (o.status === 'queued' || o.status === 'submitted')
+      ) ?? null
     const addEnabled = backupAddEnabledFor(parent.account.contractId)
     const hasUnproven = passkeys.some((p) => !p.tested)
     if (
@@ -134,15 +139,15 @@ export const myPasskeys = query({
         activeKeyCount: passkeys.length,
         hasUnproven,
         closed: closed !== null,
-        hasOpenOp: hasInFlightOp,
+        hasOpenOp: inFlightOp !== null,
       })
     ) {
       return null
     }
 
     let now: BackupAnswer | null = null
-    if (hasInFlightOp) {
-      now = { kind: 'waiting' }
+    if (inFlightOp) {
+      now = waitingAnswerFor({ inFlightOp, guard })
     } else if (closed) {
       now =
         closed.mode === 'wait' && closed.cause === 'removal'

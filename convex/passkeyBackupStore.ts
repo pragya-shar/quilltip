@@ -5539,6 +5539,15 @@ export const readPublicCallerContext = internalQuery({
       hasOpenOp: inFlightOp !== null,
     })
 
+    const quarantinedPublicKeys = Array.from(
+      new Set(
+        rules
+          .filter((r) => r.lifecycle === 'quarantined')
+          .map((r) => r.publicKeyRaw.toLowerCase().slice(0, 130))
+          .filter((pub) => pub.length === 130)
+      )
+    )
+
     return {
       ok: true as const,
       userId: args.userId,
@@ -5563,10 +5572,19 @@ export const readPublicCallerContext = internalQuery({
       unprovenTarget,
       passkeys,
       allPasskeyHandles,
+      quarantinedPublicKeys,
       excludeCredentialIds: passkeys.map((p) => p.credentialId),
       guard,
       closed,
       hasInFlightOp: inFlightOp !== null,
+      inFlightOp: inFlightOp
+        ? {
+            kind: inFlightOp.kind,
+            ...(inFlightOp.recoveryId !== undefined
+              ? { recoveryId: inFlightOp.recoveryId }
+              : {}),
+          }
+        : null,
       canTakeOverStray: Boolean(
         guard?.intakeState === 'closed_recovery' &&
         guard.recoveryReason?.kind === 'stray'

@@ -15,6 +15,7 @@ import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import { ConvexError } from 'convex/values'
 import {
   groupBackupCode,
+  waitingAnswerFor,
   type BackupActionContext,
   type BackupAnswer,
   type BackupClosedState,
@@ -307,6 +308,7 @@ type CallerContextOk = {
     credentialId: string
     publicKeyRaw: string
   }>
+  quarantinedPublicKeys: string[]
   excludeCredentialIds: string[]
   guard: {
     intakeState: 'open' | 'closed_recovery' | 'closed_drift'
@@ -321,6 +323,10 @@ type CallerContextOk = {
   } | null
   closed: BackupClosedState | null
   hasInFlightOp: boolean
+  inFlightOp: {
+    kind: 'backup_add' | 'backup_remove' | 'backup_expire' | 'backup_rent'
+    recoveryId?: string
+  } | null
   canTakeOverStray: boolean
 }
 
@@ -577,6 +583,7 @@ export async function runInspectAccount(
       reconciled: boolean
       onlyStayKeyVerified: boolean
       hasUnknownActive: boolean
+      canRemoveAdded: boolean
       canTakeOverStray: boolean
       answer: BackupAnswer | null
     }
@@ -649,6 +656,7 @@ export async function runInspectAccount(
   const onlyStayKeyVerified = variant === 'only_stay_key'
 
   let hasUnknownActive = false
+  let healthyPubs = new Set<string>()
   if (chainRead && chainRead.reading.state === 'complete') {
     const cls = classifyRules(chainRead.reading, {
       expectedWasmHash: expectedWasm,
@@ -659,6 +667,9 @@ export async function runInspectAccount(
       })),
     })
     hasUnknownActive = cls.unknownActive.length > 0
+    healthyPubs = new Set(
+      cls.healthy.map((h) => h.signerKeyHex.slice(0, 130).toLowerCase())
+    )
   }
 
   // Quietly trigger background 90-day rent renewal when healthy with a backup.
@@ -676,6 +687,7 @@ export async function runInspectAccount(
       reconciled,
       onlyStayKeyVerified: false,
       hasUnknownActive,
+      canRemoveAdded: false,
       canTakeOverStray: freshCaller.canTakeOverStray,
       answer: { kind: 'cannot_here', reason: 'too_many_rules' },
     }
@@ -686,6 +698,7 @@ export async function runInspectAccount(
       reconciled: true,
       onlyStayKeyVerified,
       hasUnknownActive,
+      canRemoveAdded: false,
       canTakeOverStray: false,
       answer: { kind: 'done', action: 'remove', onlyStayKeyVerified },
     }
@@ -696,16 +709,66 @@ export async function runInspectAccount(
       reconciled,
       onlyStayKeyVerified,
       hasUnknownActive,
+      canRemoveAdded: false,
       canTakeOverStray: freshCaller.canTakeOverStray,
-      answer: { kind: 'waiting' },
+      answer: waitingAnswerFor({
+        inFlightOp: freshCaller.inFlightOp,
+        guard: freshCaller.guard,
+      }),
     }
   }
   if (freshCaller.closed) {
+    let canRemoveAdded = false
+    if (
+      freshCaller.closed.cause === 'outside' &&
+      chainRead?.reading.state === 'complete' &&
+      hasUnknownActive
+    ) {
+      try {
+        const strayPlan = await ctx.runQuery(
+          internal.passkeyBackupStore.planRemovalPreview,
+          {
+            userId: freshCaller.userId,
+            sessionId: freshCaller.sessionId,
+            reason: { kind: 'stray' },
+            verifierContractId: chainRead.verifierContractId,
+            expectedWasmHash: chainRead.expectedWasmHash,
+            reading: chainRead.reading,
+            now: deps.now(),
+          }
+        )
+        const protectedPubs = new Set<string>(
+          [
+            ...freshCaller.passkeys.map((p) =>
+              p.publicKeyRaw.slice(0, 130).toLowerCase()
+            ),
+            ...freshCaller.quarantinedPublicKeys,
+          ].filter((pub) => pub.length === 130 && !healthyPubs.has(pub))
+        )
+        const targetSet = new Set(strayPlan.orderedTargetRuleIds)
+        const touchesProtectedKnownKey =
+          protectedPubs.size > 0 &&
+          chainRead.reading.rules.some(
+            (r) =>
+              targetSet.has(r.id) &&
+              r.signers.some(
+                (s) =>
+                  s.kind === 'External' &&
+                  protectedPubs.has(s.keyHex.slice(0, 130).toLowerCase())
+              )
+          )
+        canRemoveAdded =
+          strayPlan.orderedTargetRuleIds.length > 0 && !touchesProtectedKnownKey
+      } catch {
+        canRemoveAdded = false
+      }
+    }
     return {
       ok: true,
       reconciled,
       onlyStayKeyVerified,
       hasUnknownActive,
+      canRemoveAdded,
       canTakeOverStray: freshCaller.canTakeOverStray,
       answer:
         freshCaller.closed.mode === 'wait' &&
@@ -725,6 +788,7 @@ export async function runInspectAccount(
     reconciled,
     onlyStayKeyVerified,
     hasUnknownActive,
+    canRemoveAdded: false,
     canTakeOverStray: false,
     answer: null,
   }
@@ -1768,7 +1832,10 @@ export async function runSubmitRemoval(
         return {
           ok: true,
           txHash: res.txHash,
-          answer: { kind: 'waiting' },
+          answer: waitingAnswerFor({
+            inFlightOp: { kind: op.kind, recoveryId: op.recoveryId },
+            guard: null,
+          }),
         }
       }
       if (afterCaller.closed === null) {
@@ -1793,7 +1860,10 @@ export async function runSubmitRemoval(
           answer: { kind: 'done', action: 'remove', onlyStayKeyVerified },
         }
       }
-      if (afterCaller.closed.mode === 'wait') {
+      if (
+        afterCaller.closed.mode === 'wait' &&
+        afterCaller.closed.cause === 'removal'
+      ) {
         return {
           ok: true,
           txHash: res.txHash,
@@ -1822,10 +1892,37 @@ export async function runSubmitRemoval(
     }
 
     if (res.stage === 'pending') {
+      const afterCaller = await loadCaller(ctx, identity, deps.now())
+      let answer: Extract<BackupAnswer, { kind: 'waiting' }>
+      if (!afterCaller.ok) {
+        answer = waitingAnswerFor({
+          inFlightOp: { kind: op.kind, recoveryId: op.recoveryId },
+          guard: null,
+        })
+      } else if (afterCaller.closed === null) {
+        answer = { kind: 'waiting' }
+      } else if (afterCaller.inFlightOp) {
+        answer = waitingAnswerFor({
+          inFlightOp: afterCaller.inFlightOp,
+          guard: afterCaller.guard,
+        })
+      } else if (
+        afterCaller.closed.mode === 'wait' &&
+        afterCaller.closed.cause === 'removal'
+      ) {
+        answer = { kind: 'waiting' }
+      } else {
+        const landed = afterCaller.guard?.landedRemovalsInRecovery ?? 0
+        const tomorrow = afterCaller.guard?.recoveryDeferredRuleIds?.length ?? 0
+        const total = afterCaller.guard?.recoveryTargetRuleIds?.length ?? 0
+        const step = Math.max(1, landed)
+        const today = Math.max(step + 1, total - tomorrow)
+        answer = { kind: 'waiting', left: { step, today, tomorrow } }
+      }
       return {
         ok: true,
         ...(res.txHash ? { txHash: res.txHash } : {}),
-        answer: { kind: 'waiting' },
+        answer,
       }
     }
 

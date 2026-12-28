@@ -769,12 +769,26 @@ describe('Step 1 public backup passkey API & orders', () => {
       k2Id,
       { opId: preparedAgain.opId, signedEntryB64: 'signed' },
       makeDeps(state, {
-        submitSignedRemoval: async () => ({
-          ok: false,
-          stage: 'pending',
-          code: 'BACKUP_WAITING_TURN',
-          queued: true,
-        }),
+        submitSignedRemoval: async (args) => {
+          await t.run(async (ctx) => {
+            const op = await ctx.db.get(args.opId)
+            await ctx.db.patch(args.opId, { status: 'queued' })
+            const g = (
+              await ctx.db.query('passkeyAccountGuards').collect()
+            ).find((x) => x.parentId === parentId)!
+            await ctx.db.patch(g._id, {
+              closedByRecoveryId: op?.recoveryId,
+              recoveryTargetRuleIds: [0],
+              landedRemovalsInRecovery: 0,
+            })
+          })
+          return {
+            ok: false,
+            stage: 'pending',
+            code: 'BACKUP_WAITING_TURN',
+            queued: true,
+          }
+        },
       })
     )
     expect(pendingRes).toEqual({ ok: true, answer: { kind: 'waiting' } })
@@ -1041,6 +1055,7 @@ describe('Step 1 public backup passkey API & orders', () => {
       reconciled: true,
       onlyStayKeyVerified: true,
       hasUnknownActive: false,
+      canRemoveAdded: false,
       canTakeOverStray: false,
       answer: { kind: 'done', action: 'remove', onlyStayKeyVerified: true },
     })
@@ -2053,7 +2068,10 @@ describe('Step 1 public backup passkey API & orders', () => {
         expect(closedForBalance).toEqual({ mode: 'act', cause: 'removal' })
 
         const my = (await asUser.query(api.passkeyBackupPublic.myPasskeys, {}))!
-        expect(my.now).toEqual({ kind: 'waiting' })
+        expect(my.now).toEqual({
+          kind: 'waiting',
+          left: { step: 1, today: 3, tomorrow: 0 },
+        })
 
         const insp = await runInspectAccount(
           act,
@@ -2063,7 +2081,13 @@ describe('Step 1 public backup passkey API & orders', () => {
           })
         )
         expect(insp.ok).toBe(true)
-        if (insp.ok) expect(insp.answer).toEqual({ kind: 'waiting' })
+        if (insp.ok) {
+          expect(insp.answer).toEqual({
+            kind: 'waiting',
+            left: { step: 1, today: 3, tomorrow: 0 },
+          })
+          expect(insp.canRemoveAdded).toBe(false)
+        }
       }
     }
 
@@ -2849,5 +2873,362 @@ describe('Step 1 public backup passkey API & orders', () => {
         now: NOW + 1_000,
       })
     ).rejects.toThrow(/BACKUP_RECOVERY_SUPERSEDED/)
+  })
+
+  it('submitRemoval pending carries waiting.left when approvals remain (today or tomorrow) and omits left on the final step', async () => {
+    const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+    const act = makeActionCtx(t)
+    const id = { userId, sessionId }
+    const state = {
+      now: NOW,
+      reading: completeReading(1_000, 4, [
+        healthyRule(0, KEY_1),
+        healthyRule(1, KEY_2),
+        policyRule(2, KEY_2),
+        policyRule(3, KEY_2),
+      ]),
+    }
+
+    const rule2Id = await t.run(async (ctx) => {
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_1,
+        publicKeyRaw: PUB_1,
+        ruleId: 0,
+        lifecycle: 'listed',
+        label: 'primary',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      return ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_2,
+        publicKeyRaw: PUB_2,
+        ruleId: 1,
+        lifecycle: 'proven_usable',
+        label: 'backup',
+        provenAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    })
+
+    const prep = await runPrepareRemoval(
+      act,
+      id,
+      { reason: { kind: 'lost', passkeyId: String(rule2Id) } },
+      makeDeps(state)
+    )
+    expect(prep.ok).toBe(true)
+    if (!prep.ok) return
+    const signed = buildSignedAuthEntryForTest({
+      preparedEntryB64: prep.preparedEntryB64,
+      ruleId: prep.approverRuleId,
+      verifierContractId: VERIFIER,
+      signerKeyHex: KEY_1,
+    })
+
+    // Case A: Step 1 of 3 returns stage: 'pending' while queued -> left { step: 1, today: 3, tomorrow: 0 }.
+    const pending1 = await runSubmitRemoval(
+      act,
+      id,
+      { opId: prep.opId, signedEntryB64: signed },
+      makeDeps(state, {
+        submitSignedRemoval: async (args) => {
+          await t.mutation(
+            internal.passkeyBackupStore.claimBackupRemovalSubmit,
+            {
+              opId: args.opId,
+              userId,
+              sessionId,
+              signedEntryB64: args.signedEntryB64,
+              verifierContractId: VERIFIER,
+              expectedWasmHash: WASM_HASH,
+              reading: state.reading,
+              submittedMaxFeeStroops: '45000',
+              sponsorBalanceStroops: '900000000',
+              now: NOW + 1_000,
+            }
+          )
+          return {
+            ok: false,
+            stage: 'pending',
+            code: 'BACKUP_WAITING_TURN',
+            queued: true,
+          }
+        },
+      })
+    )
+    expect(pending1).toEqual({
+      ok: true,
+      answer: { kind: 'waiting', left: { step: 1, today: 3, tomorrow: 0 } },
+    })
+
+    // Case B: Step 2 of 2 today with 1 deferred tomorrow -> left { step: 2, today: 2, tomorrow: 1 }.
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('passkeyAccountGuards').first())!
+      await ctx.db.patch(g._id, {
+        landedRemovalsInRecovery: 1,
+        recoveryDeferredRuleIds: [3],
+      })
+    })
+    const pending2 = await runSubmitRemoval(
+      act,
+      id,
+      { opId: prep.opId, signedEntryB64: signed },
+      makeDeps(state, {
+        submitSignedRemoval: async () => ({
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_TX_PENDING',
+          txHash: 'ef'.repeat(32),
+        }),
+      })
+    )
+    expect(pending2).toEqual({
+      ok: true,
+      txHash: 'ef'.repeat(32),
+      answer: { kind: 'waiting', left: { step: 2, today: 2, tomorrow: 1 } },
+    })
+
+    // Case C: Final step (3 of 3, 0 deferred) -> plain { kind: 'waiting' } (no left).
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('passkeyAccountGuards').first())!
+      await ctx.db.patch(g._id, {
+        landedRemovalsInRecovery: 2,
+        recoveryDeferredRuleIds: [],
+      })
+    })
+    const pendingFinal = await runSubmitRemoval(
+      act,
+      id,
+      { opId: prep.opId, signedEntryB64: signed },
+      makeDeps(state, {
+        submitSignedRemoval: async () => ({
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_TX_PENDING',
+          txHash: 'fe'.repeat(32),
+        }),
+      })
+    )
+    expect(pendingFinal).toEqual({
+      ok: true,
+      txHash: 'fe'.repeat(32),
+      answer: { kind: 'waiting' },
+    })
+
+    // Case D: Fail-closed when stored recovery cannot prove finality (target list missing).
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('passkeyAccountGuards').first())!
+      await ctx.db.patch(g._id, {
+        landedRemovalsInRecovery: 0,
+        recoveryTargetRuleIds: undefined,
+        recoveryDeferredRuleIds: undefined,
+      })
+    })
+    const pendingUnknown = await runSubmitRemoval(
+      act,
+      id,
+      { opId: prep.opId, signedEntryB64: signed },
+      makeDeps(state, {
+        submitSignedRemoval: async () => ({
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_WAITING_TURN',
+          queued: true,
+        }),
+      })
+    )
+    expect(pendingUnknown).toEqual({
+      ok: true,
+      answer: { kind: 'waiting', left: { step: 1, today: 2, tomorrow: 0 } },
+    })
+  })
+
+  it('inspectAccount.canRemoveAdded is true for 3 keys (2 known + 1 unknown) with stray targeting only the unknown rule, and false when a known passkey got a policy (before and after real reconcileDrift)', async () => {
+    const pub3 =
+      '0488e858380b6f59e03847f6e6f99f773ef24ff1608a6c13301c2cb5218a96be77a78e66e4e73df8df77d33f70a1c78c8f5829cb6f9c7f99e8be7d94a8b7ce2051'
+    const key3 = signerKeyHexFor(pub3, 'c3RyYW5nZXIta2V5LTEyMzQ1')!
+
+    const setupTwoKeys = async () => {
+      const seeded = await seedPrimaryAccount()
+      const { t, userId, parentId } = seeded
+      await t.run(async (ctx) => {
+        await ctx.db.patch(parentId, { convertedGeneration: 0 })
+        await ctx.db.insert('passkeySigners', {
+          parentId,
+          credentialId: CRED_1,
+          publicKey: 'cose-k1',
+          publicKeyRaw: PUB_1,
+          userHandle: 'uh-k1',
+          rpId: RP_ID,
+          counter: 0,
+          backupEligible: true,
+          backedUp: true,
+          aaguid: '00000000-0000-0000-0000-000000000000',
+          state: 'active',
+          createdAt: NOW,
+          lastUsedAt: NOW,
+        })
+        await ctx.db.insert('passkeySigners', {
+          parentId,
+          credentialId: CRED_2,
+          publicKey: 'cose-k2',
+          publicKeyRaw: PUB_2,
+          userHandle: 'uh-k2',
+          rpId: RP_ID,
+          counter: 0,
+          backupEligible: true,
+          backedUp: true,
+          aaguid: '00000000-0000-0000-0000-000000000000',
+          state: 'active',
+          createdAt: NOW,
+          lastUsedAt: NOW,
+        })
+        await ctx.db.insert('passkeySignerRules', {
+          parentId,
+          credentialId: CRED_1,
+          publicKeyRaw: PUB_1,
+          ruleId: 0,
+          lifecycle: 'listed',
+          label: 'primary',
+          createdAt: NOW,
+          updatedAt: NOW,
+        })
+        await ctx.db.insert('passkeySignerRules', {
+          parentId,
+          credentialId: CRED_2,
+          publicKeyRaw: PUB_2,
+          ruleId: 1,
+          lifecycle: 'proven_usable',
+          label: 'backup',
+          provenAt: NOW,
+          createdAt: NOW,
+          updatedAt: NOW,
+        })
+        await ctx.db.insert('passkeyAccountGuards', {
+          parentId,
+          userId,
+          account: ACCOUNT,
+          intakeState: 'closed_drift',
+          closedAt: NOW,
+          landedRemovalsInRecovery: 0,
+          updatedAt: NOW,
+        })
+      })
+      return seeded
+    }
+
+    // 1. Three keys on account (K1 healthy, K2 healthy, unknown K3 at rule 2):
+    // canRemoveAdded === true, and stray plan targets ONLY rule 2.
+    {
+      const { t, userId, sessionId } = await setupTwoKeys()
+      const act = makeActionCtx(t)
+      const id = { userId, sessionId }
+      const reading = completeReading(2_000, 3, [
+        healthyRule(0, KEY_1),
+        healthyRule(1, KEY_2),
+        healthyRule(2, key3, 'Stranger'),
+      ])
+      const deps = makeDeps(
+        { now: NOW, reading },
+        {
+          reconcileDrift: async () =>
+            t.mutation(internal.passkeyBackupStore.reconcileDrift, {
+              userId,
+              verifierContractId: VERIFIER,
+              expectedWasmHash: WASM_HASH,
+              reading,
+              now: NOW,
+            }),
+        }
+      )
+      const insp = await runInspectAccount(act, id, deps)
+      expect(insp.ok).toBe(true)
+      if (insp.ok) {
+        expect(insp.hasUnknownActive).toBe(true)
+        expect(insp.canRemoveAdded).toBe(true)
+      }
+      const preview = await runPreviewRemoval(act, id, { kind: 'stray' }, deps)
+      expect(preview.ok).toBe(true)
+      if (preview.ok) expect(preview.targetCount).toBe(1)
+      const prep = await runPrepareRemoval(
+        act,
+        id,
+        { reason: { kind: 'stray' } },
+        deps
+      )
+      expect(prep.ok).toBe(true)
+      if (prep.ok) expect(prep.targetRuleId).toBe(2)
+    }
+
+    // 2. Known passkey K2 has a policy on its sole rule (rule 1):
+    // canRemoveAdded === false BOTH without reconcileDrift (K2 still active) AND
+    // after real reconcileDrift (K2 quarantined in closed_drift).
+    for (const runRealDrift of [false, true]) {
+      const { t, userId, sessionId } = await setupTwoKeys()
+      const act = makeActionCtx(t)
+      const id = { userId, sessionId }
+      const reading = completeReading(2_000, 2, [
+        healthyRule(0, KEY_1),
+        policyRule(1, KEY_2),
+      ])
+      const deps = makeDeps(
+        { now: NOW, reading },
+        {
+          reconcileDrift: runRealDrift
+            ? async () =>
+                t.mutation(internal.passkeyBackupStore.reconcileDrift, {
+                  userId,
+                  verifierContractId: VERIFIER,
+                  expectedWasmHash: WASM_HASH,
+                  reading,
+                  now: NOW,
+                })
+            : async () => ({ state: 'drift_detected' }),
+        }
+      )
+      const insp = await runInspectAccount(act, id, deps)
+      expect(insp.ok).toBe(true)
+      if (insp.ok) {
+        expect(insp.hasUnknownActive).toBe(true)
+        expect(insp.canRemoveAdded).toBe(false)
+      }
+    }
+
+    // 3. Known passkey K2 given an end date outside Quilltip -> canRemoveAdded === false.
+    {
+      const { t, userId, sessionId } = await setupTwoKeys()
+      const act = makeActionCtx(t)
+      const id = { userId, sessionId }
+      const datedK2: ResolvedRule = {
+        ...healthyRule(1, KEY_2),
+        validUntil: 900_000,
+      }
+      const reading = completeReading(2_000, 2, [
+        healthyRule(0, KEY_1),
+        datedK2,
+      ])
+      const deps = makeDeps(
+        { now: NOW, reading },
+        {
+          reconcileDrift: async () =>
+            t.mutation(internal.passkeyBackupStore.reconcileDrift, {
+              userId,
+              verifierContractId: VERIFIER,
+              expectedWasmHash: WASM_HASH,
+              reading,
+              now: NOW,
+            }),
+        }
+      )
+      const insp = await runInspectAccount(act, id, deps)
+      expect(insp.ok).toBe(true)
+      if (insp.ok) {
+        expect(insp.hasUnknownActive).toBe(true)
+        expect(insp.canRemoveAdded).toBe(false)
+      }
+    }
   })
 })

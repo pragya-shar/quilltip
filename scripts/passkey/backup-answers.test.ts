@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   KNOWN_BACKUP_CODES,
   groupBackupCode,
+  waitingAnswerFor,
   type BackupAnswer,
 } from '@/lib/passkey/backupAnswers'
 
@@ -280,5 +281,89 @@ describe('backupAnswers: 12-group mapper', () => {
       cause: 'outside',
       mode: 'act',
     })
+  })
+
+  it('waitingAnswerFor includes left when removal steps remain or finality is unproven, and omits left only for adds, final steps, and post-removal waits', () => {
+    // No op in flight (post-removal wait) or backup_add -> no left.
+    expect(waitingAnswerFor({ inFlightOp: null, guard: null })).toEqual({
+      kind: 'waiting',
+    })
+    expect(
+      waitingAnswerFor({
+        inFlightOp: { kind: 'backup_add' },
+        guard: null,
+      })
+    ).toEqual({ kind: 'waiting' })
+
+    // Step 1 of 3 in flight -> left: { step: 1, today: 3, tomorrow: 0 }.
+    expect(
+      waitingAnswerFor({
+        inFlightOp: { kind: 'backup_remove', recoveryId: 'r1' },
+        guard: {
+          intakeState: 'closed_recovery',
+          landedRemovalsInRecovery: 0,
+          closedByRecoveryId: 'r1',
+          recoveryTargetRuleIds: [1, 2, 3],
+        },
+      })
+    ).toEqual({ kind: 'waiting', left: { step: 1, today: 3, tomorrow: 0 } })
+
+    // Step 2 of 2 today + 1 deferred to tomorrow -> tomorrow: 1.
+    expect(
+      waitingAnswerFor({
+        inFlightOp: { kind: 'backup_expire', recoveryId: 'r1' },
+        guard: {
+          intakeState: 'closed_recovery',
+          landedRemovalsInRecovery: 1,
+          closedByRecoveryId: 'r1',
+          recoveryTargetRuleIds: [1, 2, 3],
+          recoveryDeferredRuleIds: [3],
+        },
+      })
+    ).toEqual({ kind: 'waiting', left: { step: 2, today: 2, tomorrow: 1 } })
+
+    // Proven final step (3 of 3, 0 deferred) -> no left.
+    expect(
+      waitingAnswerFor({
+        inFlightOp: { kind: 'backup_remove', recoveryId: 'r1' },
+        guard: {
+          intakeState: 'closed_recovery',
+          landedRemovalsInRecovery: 2,
+          closedByRecoveryId: 'r1',
+          recoveryTargetRuleIds: [1, 2, 3],
+          recoveryDeferredRuleIds: [],
+        },
+      })
+    ).toEqual({ kind: 'waiting' })
+
+    // Fail-closed whenever guard/targets cannot prove finality (missing guard,
+    // empty targets, or superseded recoveryId): step < today so sheet says Stay.
+    for (const unknown of [
+      waitingAnswerFor({
+        inFlightOp: { kind: 'backup_remove', recoveryId: 'r1' },
+        guard: null,
+      }),
+      waitingAnswerFor({
+        inFlightOp: { kind: 'backup_remove', recoveryId: 'r1' },
+        guard: {
+          intakeState: 'closed_recovery',
+          landedRemovalsInRecovery: 0,
+          closedByRecoveryId: 'r1',
+          recoveryTargetRuleIds: [],
+        },
+      }),
+      waitingAnswerFor({
+        inFlightOp: { kind: 'backup_remove', recoveryId: 'old-rec' },
+        guard: {
+          intakeState: 'closed_recovery',
+          landedRemovalsInRecovery: 0,
+          closedByRecoveryId: 'new-rec',
+          recoveryTargetRuleIds: [1],
+        },
+      }),
+    ]) {
+      expect(unknown.left).toBeDefined()
+      expect(unknown.left!.step).toBeLessThan(unknown.left!.today)
+    }
   })
 })
