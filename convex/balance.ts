@@ -156,6 +156,15 @@ function priceForTips(
 }
 
 /**
+ * Whether no new price has come for 15 minutes, while this one still counts.
+ * Such an answer must be given again once the price is too old. A price comes
+ * each 5 minutes, and an open page is asked again at least each 10, so it is
+ * asked in time and then each minute.
+ */
+const priceEndsSoon = (price: { at: number } | null): boolean =>
+  price !== null && Date.now() - price.at >= TAB_PRICE_MAX_AGE_MS / 2
+
+/**
  * The signed-in reader's balance, or null when signed out.
  *
  * - `status`: `none` (no verified address or no balance yet), `open`, or
@@ -172,8 +181,8 @@ function priceForTips(
  *   `practiceStatus` defines them.
  * - `ledger`: a ledger the event job read and when, for device-key expiry
  *   without a Stellar RPC read. The client counts on from it. It is up to
- *   about ten minutes old, and about one near a key's end or an unlock
- *   (`convex/lib/chain/ledgerMark.ts`).
+ *   about ten minutes old, and about one near a key's end, an unlock or the
+ *   end of an old price (`convex/lib/chain/ledgerMark.ts`).
  * - `settlement`: whether settlement is on and how long it normally takes,
  *   and `tabReady`, `tabStateReadAt` and `tabStateMaxSilenceMs`
  *   (`tabStateClock`): tab tips, opening and top-ups are accepted only while
@@ -294,9 +303,8 @@ export const session = query({
         ? BigInt(config.minTip)
         : null
     let limits = null
-    // Limits only from a price prepare would still use. A query's clock is
-    // read once per evaluation and the query is not run again as time
-    // passes, so a client also applies `priceMaxAgeMs` to `prices[].at`.
+    // Limits only from a price prepare would still use. Time passing does not
+    // run a query again: `priceEndsSoon` below sees to that.
     const tipPrice = priceForTips(price)
     try {
       const l = tabLimits(process.env, tipPrice ? tipPrice.usd : null)
@@ -326,7 +334,8 @@ export const session = query({
         ? { withdrawUnlockLedger: account.withdrawUnlockLedger ?? null }
         : {}
     // Close to one of these the minute counts, so the job's own row is read:
-    // a key's last day of new tips, its end, and the unlock.
+    // a key's last day of new tips, its end, the unlock, and the moment the
+    // price is too old for the limits above.
     const ends = [
       ...keys
         .filter((k) => !k.revoked)
@@ -339,7 +348,7 @@ export const session = query({
         : []),
     ]
     const ledger =
-      marked && nearAnEnd(marked, ends, Date.now())
+      marked && (priceEndsSoon(tipPrice) || nearAnEnd(marked, ends, Date.now()))
         ? await cursorLedger(ctx, chain)
         : marked
 

@@ -16,7 +16,10 @@ import {
   MARK_MS,
   NEAR_LEDGERS,
 } from '../../convex/lib/chain/ledgerMark'
-import { ACCEPT_MARGIN_LEDGERS } from '../../convex/lib/chain/tabLedger'
+import {
+  ACCEPT_MARGIN_LEDGERS,
+  TAB_PRICE_MAX_AGE_MS,
+} from '../../convex/lib/chain/tabLedger'
 import { RAISE_MARGIN_LEDGERS } from '../../convex/practiceStore'
 import { tablesRead } from './fixtures/tablesRead'
 import {
@@ -323,6 +326,84 @@ describe('near a moment the ledger decides', () => {
     expect(await exactAt(t, s, end)).toBe(true)
     expect(await exactAt(t, s, end + NEAR_LEDGERS + 1)).toBe(false)
   })
+
+  /** A page held open: asked again only when a row its answer read is
+   * written. The price job has run once, half a minute ago, `after` minutes
+   * after a mark. */
+  async function openPage(after: number) {
+    const { t, s } = await world('own money')
+    let answer!: Awaited<ReturnType<typeof session>>
+    let tables: string[] = []
+    let asks = 0
+    const ask = async () => {
+      tables = await tablesRead(async () => {
+        answer = await session(t, s)
+      })
+      asks++
+    }
+    /** The price job: its row, and the page is asked. */
+    const price = async (fetchedAt: number) => {
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('xlmPriceCache').unique())!
+        await ctx.db.patch(row._id, { fetchedAt })
+      })
+      expect(tables).toContain('xlmPriceCache')
+      await ask()
+    }
+    /** The event job, `n` times. */
+    const run = async (n: number) => {
+      const from = asks
+      for (let i = 0; i < n; i++) {
+        const mark = await markRow(t)
+        await minutes(t, 1)
+        const marked = (await markRow(t)).readAt !== mark.readAt
+        if (marked || tables.includes('chainCursor')) await ask()
+      }
+      return asks - from
+    }
+    await minutes(t, after)
+    await ask()
+    await price(Date.now() - 30_000)
+    return { price, run, now: () => ({ answer, tables }) }
+  }
+  const PHASES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+  it.each(PHASES)(
+    'no new price, %i min after a mark: the limits go within a minute of its end',
+    async (after) => {
+      const page = await openPage(after)
+      const last = TAB_PRICE_MAX_AGE_MS / MINUTE - 1
+      let asks = 0
+      for (let age = 1; age <= last; age++) {
+        asks += await page.run(1)
+        expect(page.now().answer.limits, `${age} min`).not.toBeNull()
+      }
+      asks += await page.run(1)
+      expect(page.now().answer.limits).toBeNull()
+      expect(page.now().answer.prices).toHaveLength(1)
+      expect(page.now().tables).not.toContain('chainCursor')
+      // An hour without a price: each minute only towards the end of it.
+      asks += await page.run(30)
+      expect(asks).toBeGreaterThanOrEqual(6)
+      expect(asks).toBeLessThanOrEqual(20)
+      await page.price(Date.now())
+      expect(page.now().answer.limits).not.toBeNull()
+      expect(page.now().tables).not.toContain('chainCursor')
+    }
+  )
+
+  it.each(PHASES)(
+    'a price that comes back after 20 min, %i min after a mark: no question each minute any more',
+    async (after) => {
+      const page = await openPage(after)
+      await page.run(20)
+      await page.price(Date.now())
+      expect(page.now().answer.limits).not.toBeNull()
+      expect(page.now().tables).not.toContain('chainCursor')
+      // Ten minutes hold one mark.
+      expect(await page.run(10)).toBe(1)
+    }
+  )
 
   it('a key that was turned off has no end to wait for', async () => {
     const { t, s } = await world('own money')

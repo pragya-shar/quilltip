@@ -121,6 +121,25 @@ it('the other devices that can tip: of an open balance only, and only once known
     expect(of(over)).not.toHaveProperty('otherKeys')
 })
 
+it('a phone whose clock is 40 minutes ahead is offered the same amounts', () => {
+  // The server's clock decides whether a price still counts (`limits`). The
+  // price's own time is no reason here, or that phone could never tip.
+  const at = (now: number) =>
+    balanceViewOf({
+      authLoading: false,
+      signedIn: true,
+      session: session({ priceMaxAgeMs: 30 * 60_000 }),
+      outbox: [],
+      device: 'ready',
+      online: true,
+      now,
+    })
+  const ahead = at(NOW + 40 * 60_000)
+  expect(ahead.amounts.length).toBeGreaterThan(0)
+  expect(ahead.amounts).toEqual(at(NOW).amounts)
+  expect(ahead.noAmountReason).toBeNull()
+})
+
 describe('practice grant information', () => {
   const practice = { started: true, grantsOn: true, grantWaiting: true }
   const input = {
