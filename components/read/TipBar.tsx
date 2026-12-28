@@ -385,6 +385,10 @@ export function TipBar({
     state.phase === 'needs-funds' ||
     state.phase === 'offline' ||
     (state.phase === 'failed' && !checking)
+  // Its tip has no outcome yet, or was just sent: the control keeps the
+  // tip's own words to its end. What stops the next tip (tipping paused, no
+  // money left for it, a limit reached, this phone's key) is said after it.
+  const underWay = !still && state.phase !== 'found'
   const showDisabledTip = newTipsOff && still && !finalShown
   const pausedAtPress = state.phase === 'failed' && state.code === PRICE_STOP
   const priceRefused =
@@ -1294,7 +1298,7 @@ export function TipBar({
         {stopWords}
       </p>
     )
-  } else if (!showDisabledTip && tip.unavailable === 'device') {
+  } else if (!underWay && !showDisabledTip && tip.unavailable === 'device') {
     held = ways?.device({
       label,
       amount: deviceAmount ? short(deviceAmount).display : undefined,
@@ -1307,6 +1311,7 @@ export function TipBar({
     })
     shortDrawn = !!deviceWay && deviceWay !== true
   } else if (
+    !underWay &&
     !showDisabledTip &&
     (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
   ) {
@@ -1334,7 +1339,7 @@ export function TipBar({
       onGift: (opener) =>
         signInWith('tip', article.href, opener, () => ways?.openAddMoney(need)),
     })
-  } else if (tip.blocked === 'price') {
+  } else if (!underWay && tip.blocked === 'price') {
     // No price known: no button to offer, stopped or paused or not.
     held = (
       <p className="qt-read__dock-line">
@@ -1345,13 +1350,14 @@ export function TipBar({
     // The words come with the money layer (`LiveTip`), the only source of
     // a reason or a limit.
     const words =
-      tip.unavailable &&
-      !paused &&
-      // Here only over a tip on its way, which keeps its words, or one that
+      underWay ||
+      // Here only over an earlier tip with no outcome yet, or over one that
       // was found, whose button takes no press.
-      (tip.unavailable !== 'passkey-change' || state.phase === 'found')
-        ? (live?.words?.[tip.unavailable] ?? 'Tipping is not available now')
-        : (tip.blocked && live?.words?.[tip.blocked]) || null
+      (tip.unavailable === 'passkey-change' && state.phase !== 'found')
+        ? null
+        : tip.unavailable && !paused
+          ? (live?.words?.[tip.unavailable] ?? 'Tipping is not available now')
+          : (tip.blocked && live?.words?.[tip.blocked]) || null
     // Off for a reason of its own (paused, not available, today's limit):
     // there is no tip button to press until that ends.
     tipDrawn = !words
