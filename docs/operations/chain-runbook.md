@@ -1253,6 +1253,34 @@ own every 10 or 30 minutes, so until this is repaired their work is late.
 3. After the repair the row moves within five minutes. The next hourly check
    that passes closes its issue.
 
+## Several accounts opened at once
+
+The network takes one transaction at a time from an account. So the deploys of
+new passkey accounts, which the sponsor pays, go one after the other, and so do
+the gifts of practice money from the treasury. Each paying account has its own
+line in the table `sendTurns`: the next send starts in the write that records
+how the one before ended. A turn is over after 20 seconds in any case. With one
+account opened in each ledger of 5 seconds, 10 people at once are all ready in
+under a minute.
+
+A row leaves the table when its send is over. An empty table is the normal
+state, and one row whose `heldAt` is older than 20 seconds is harmless: the next
+person who comes removes it.
+
+| Log line                                           | Means                                                                                      |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `SEND_TURN_OVER`, `kind: 'deploy'`, `again: false` | A deploy had no result within its 20 seconds. It can still land. Its own checks go on      |
+| `SEND_TURN_OVER`, `kind: 'gift'`, `again: false`   | The same for a gift. The reconciler closes it or records it                                |
+| `SEND_TURN_OVER`, `again: true`                    | The run of that turn was lost before it claimed anything. It gets one more turn at the end |
+
+A few of these lines while the network is slow need nothing. Many in a row mean
+that no transaction of that account gets into a ledger: check the account's
+balance and whether another program signs with its key.
+
+Other sends of the sponsor (balance calls, the registration of an article) take
+no turn. A deploy that the node refuses for one of them is sent again after 2.5
+seconds, at most 8 times.
+
 ## Tips that need a person
 
 `GET /api/health` answers `needsAttention: true` while an accepted tip is at

@@ -46,6 +46,7 @@ const net = vi.hoisted(() => ({
   stages: [] as { stage: string; at: number; fresh?: boolean }[],
   deployFails: false,
   /** Deploys sent before this time (ms) land only after it. */
+  noLedgerUntil: 0,
   holdDeployUntil: 0,
   /** The node is behind the network: it refuses its health. */
   behind: false,
@@ -426,6 +427,7 @@ const DEVICE = 'ab'.repeat(32)
 let T0 = 0
 
 function closeLedger() {
+  if (Date.now() < net.noLedgerUntil) return
   net.ledger++
   for (const [src, q] of [...net.queue]) {
     if (Date.now() < q.until) continue
@@ -477,6 +479,7 @@ async function world(saltByte = 9) {
     stages: [],
     deployFails: false,
     holdDeployUntil: 0,
+    noLedgerUntil: 0,
     behind: false,
     poorTreasury: '',
     appliedAt: new Map(),
@@ -2968,5 +2971,89 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
     expect([again.end, reloaded.end]).toEqual([null, null])
     expect(net.deploySends).toHaveLength(4)
     expect(net.grantSends).toHaveLength(4)
+  })
+
+  /** Every row of the books names the one transaction that landed for it, and
+   * nothing else is booked as sent. */
+  const booked = async (
+    w: Awaited<ReturnType<typeof crowd>>,
+    open: string[] = ['pending']
+  ) => {
+    const landed = [...net.done].filter(([, d]) => d.status === 'SUCCESS')
+    const hashes = new Set(landed.map(([hash]) => hash))
+    const deploys = (await w.calls()).filter((r) => r.call === 'deploy')
+    const paid = deploys.filter((r) => r.txHash && hashes.has(r.txHash))
+    expect(paid.map((r) => r.reader).sort()).toEqual(
+      w.readers.map((r) => r.contractId).sort()
+    )
+    expect(paid.map((r) => r.status)).toEqual(paid.map(() => 'sent'))
+    const rest = deploys.filter((r) => !paid.includes(r))
+    expect(rest.map((r) => r.status)).toEqual(
+      expect.not.arrayContaining(['sent'])
+    )
+    expect(
+      rest.filter((r) => r.status !== 'failed' && !open.includes(r.status))
+    ).toEqual([])
+    const gifts = (await w.grants()).filter((g) => g.status === 'sent')
+    expect(gifts.map((g) => hashes.has(g.txHash!))).toEqual(
+      gifts.map(() => true)
+    )
+    expect(new Set(gifts.map((g) => g.txHash)).size).toBe(w.readers.length)
+  }
+
+  it('no ledger for 25 s: the first one lands after the next one has started, and all are booked once', async () => {
+    const w = await crowd(3)
+    net.noLedgerUntil = Date.now() + 25_000
+    await run(24_000, 100)
+    // The second one's turn has come, and nothing is in a ledger yet.
+    expect(net.deploySends.length).toBeGreaterThan(1)
+    expect(net.contracts.size + net.grants.size).toBe(0)
+    await run(60_000, 100)
+    await oneEach(w)
+    await booked(w)
+    // Refused while the first one was in the way, then sent once.
+    expect(net.deploySends.filter((x) => x.answer === 'PENDING')).toHaveLength(
+      3
+    )
+    expect(net.grantSends.filter((x) => x.answer === 'PENDING')).toHaveLength(3)
+  })
+
+  it('the node forgets the first one, takes the next one, and the first one lands all the same: one account and one gift each', async () => {
+    const w = await crowd(3)
+    const src = w.sponsor.publicKey()
+    net.noLedgerUntil = Date.now() + 25_000
+    await run(15_000, 100)
+    // Another node still has it.
+    const first = net.queue.get(src)!
+    net.queue.delete(src)
+    await run(9_000, 100)
+    const next = net.queue.get(src)!
+    // Both carry the same number: only one of them can ever land.
+    expect([next.hash === first.hash, next.seq === first.seq]).toEqual([
+      false,
+      true,
+    ])
+    net.queue.set(src, first)
+    await run(16_000, 100)
+    expect(net.contracts.has(w.readers[0]!.contractId)).toBe(true)
+    // The other one can never land. Its time bound passes, and it is sent
+    // once more; its reader reads that it is not open yet, and asks again.
+    await run(120_000, 100)
+    expect(w.pages.map((p) => p.end)).toEqual([
+      null,
+      'not in two minutes',
+      null,
+    ])
+    w.pages[1] = page(w, w.readers[1]!)
+    await run(10_000, 100)
+    await oneEach(w)
+    await booked(w)
+    expect(net.deploySends).toHaveLength(4)
+    expect(net.done.has(next.hash)).toBe(false)
+    // The reconciler closes the one that never landed.
+    await run(600_000, 1_000)
+    await w.crons()
+    await run(20_000, 100)
+    await booked(w, [])
   })
 })
