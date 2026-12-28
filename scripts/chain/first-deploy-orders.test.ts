@@ -3554,6 +3554,83 @@ describe(
     })
 
     it.each([
+      ['for good', () => void vi.stubEnv('SPONSOR_ENABLED', 'false')],
+      [
+        'for now',
+        () =>
+          void (net.fate = (step) =>
+            step === 'simulate_deploy' ? { throws: true } : undefined),
+      ],
+    ])(
+      'the reader presses while its try waits some seconds, and that attempt fails %s: it was the try, no second one follows at once',
+      async (_how, fails) => {
+        const w = await empty()
+        await failed(w, 1, { ago: HOUR + 60_000 })
+        const r = await failed(w, 2)
+        const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+        // Its own try comes six seconds after the first account's.
+        expect(await sweep(w)).toBe(2)
+        fails()
+        expect(
+          await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
+        ).toBe(true)
+        await run(5_000, 100)
+        const own = await accountOf(w, r)
+        expect(own).toMatchObject({ stage: 'failed', attempts: 6 })
+        await run(20_000, 100)
+        expect(await accountOf(w, r)).toEqual(own)
+      }
+    )
+
+    it('the deploy that landed is older than thirty failed ones: found, and nothing is sent', async () => {
+      const w = await empty()
+      const r = await failed(w, 1, { attempts: 0, ago: 0 })
+      void w.t.action(internal.passkeyDeploy.deploy, { rowId: r.rowId })
+      await run(12_000)
+      const opened = await accountOf(w, r)
+      expect(opened.stage).toBe('deployed')
+      await w.t.run(async (ctx) => {
+        const [landed] = await ctx.db.query('sponsoredCalls').collect()
+        const { _id, _creationTime, ...call } = landed!
+        void _id
+        void _creationTime
+        for (let n = 0; n < 30; n++) {
+          const txHash = n.toString(16).padStart(64, 'f')
+          await ctx.db.insert('sponsoredCalls', {
+            ...call,
+            requestId: `later-${n}`,
+            status: 'failed',
+            txHash,
+          })
+          net.done.set(txHash, {
+            ...net.done.get(landed!.txHash!)!,
+            status: 'FAILED',
+          })
+        }
+        await ctx.db.patch(r.rowId, {
+          account: {
+            ...opened,
+            stage: 'failed',
+            error: 'DEPLOY_STUCK',
+            attempts: 28,
+            creationTransactionHash: undefined,
+            creationLedger: undefined,
+            updatedAt: Date.now(),
+          },
+        })
+      })
+      const sent = net.deploySends.length
+      pass(HOUR + 1_000)
+      expect(await sweep(w)).toBe(1)
+      await run(5_000)
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'deployed',
+        creationTransactionHash: opened.creationTransactionHash,
+      })
+      expect(net.deploySends.length).toBe(sent)
+    })
+
+    it.each([
       ['SPONSOR_ENABLED', 'false'],
       ['SPONSOR_DAILY_BUDGET_STROOPS', '1'],
     ])('%s is %s: nothing is signed or sent for it', async (name, value) => {

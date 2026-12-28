@@ -68,6 +68,13 @@ export const GIFTED_RETRY_MS = 60 * 60_000
 export const GIFTED_ATTEMPTS = 24
 const GIFTED_MAX_AGE_MS = 24 * 60 * 60_000
 /**
+ * The sponsor's calls read for one address: more than every attempt it can
+ * have in the time the node keeps a result (each attempt stores one call,
+ * and one more for each send the node did not queue). A list cut short could
+ * leave out the one deploy that landed.
+ */
+const OUR_DEPLOYS = 200
+/**
  * Conflicts that mean the address cannot become this passkey's account, so
  * a new salt (and the sponsor's current key) gives it another: another user
  * holds the address verified, or the sponsor's key changed before the deploy.
@@ -164,6 +171,10 @@ function held(
  * `takeover`: only attempt `takeover`, still `deploying` (a run inside a
  * request that stopped; `checkInlineDeploy`).
  *
+ * `after`: only while the account has had this many attempts (the sweep's
+ * hourly one, scheduled some seconds ahead). An attempt in between, the
+ * person's own, was the retry.
+ *
  * Accounts are opened one at a time (`lib/sponsor/turns.ts`): while another
  * send has the sponsor's turn, this one waits in line and claims nothing. The
  * account is still opening then, and its turn starts its run.
@@ -176,11 +187,13 @@ export const claimDeploy = internalMutation({
     takeover: v.optional(v.number()),
     /** With `takeover`: the address that attempt held. */
     contractId: v.optional(v.string()),
+    after: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.rowId)
     const a = row?.account
     if (!row || !a) return null
+    if (args.after !== undefined && a.attempts !== args.after) return null
     const now = Date.now()
     if (args.takeover !== undefined) {
       // Only the attempt a stopped run left: the same address and number,
@@ -517,7 +530,7 @@ export const sweepStuckDeploys = internalMutation({
       await ctx.scheduler.runAfter(
         (SWEEP_PENDING_PAGE - places--) * SWEEP_PENDING_GAP_MS,
         internal.passkeyDeploy.deploy,
-        { rowId: row._id }
+        { rowId: row._id, after: a.attempts }
       )
       restarted++
     }
@@ -752,7 +765,7 @@ export const ourDeploys = internalQuery({
       .query('sponsoredCalls')
       .withIndex('by_reader', (q) => q.eq('reader', args.contractId))
       .order('desc')
-      .take(20)
+      .take(OUR_DEPLOYS)
     return rows
       .filter((r) => r.call === 'deploy' && r.txHash)
       .map((r) => ({

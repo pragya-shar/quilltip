@@ -189,7 +189,8 @@ function rpcChain(
 /**
  * `firstOnly`: the run scheduled for a new address, which claims the first
  * attempt only. `takeover`: the attempt a stopped run inside a request left
- * (`passkeyAccountStore.checkInlineDeploy`). Neither: a retry, the sweep, or
+ * (`passkeyAccountStore.checkInlineDeploy`). `after`: the sweep's hourly one
+ * for an account that had this many attempts. None: a retry, the sweep, or
  * the person's own retry.
  */
 export const deploy = internalAction({
@@ -199,12 +200,14 @@ export const deploy = internalAction({
     takeover: v.optional(v.number()),
     /** With `takeover`: the address that attempt held. */
     contractId: v.optional(v.string()),
+    after: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const fresh = freshProcess()
     await deployAccount(ctx, args.rowId, {
       fresh,
       firstOnly: args.firstOnly,
+      after: args.after,
       ...(args.takeover !== undefined
         ? { takeover: { attempt: args.takeover, contractId: args.contractId } }
         : {}),
@@ -275,6 +278,7 @@ export async function deployAccount(
   opts: {
     firstOnly?: boolean
     takeover?: { attempt: number; contractId?: string }
+    after?: number
     ask?: AskBounds
     /** A scheduled run: whether it is its process's first call. */
     fresh?: boolean
@@ -296,6 +300,7 @@ export async function deployAccount(
             contractId: opts.takeover.contractId,
           }
         : {}),
+      ...(opts.after !== undefined ? { after: opts.after } : {}),
     }
   )
   if (!target) {
