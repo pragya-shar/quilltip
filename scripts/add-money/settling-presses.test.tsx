@@ -25,9 +25,19 @@ let root: Root
 let host: HTMLDivElement
 let pressed = 0
 
-type Props = { step: string; openingMs?: number; leaving?: boolean }
-function Sheet({ step, openingMs, leaving }: Props) {
-  const ref = useSettlingPresses<HTMLDivElement>(step, openingMs, leaving)
+type Props = {
+  step: string
+  openingMs?: number
+  leaving?: boolean
+  alone?: boolean
+}
+function Sheet({ step, openingMs, leaving, alone }: Props) {
+  const ref = useSettlingPresses<HTMLDivElement>(
+    step,
+    openingMs,
+    leaving,
+    alone
+  )
   return createElement(
     'div',
     { ref },
@@ -39,11 +49,12 @@ const show = (
   step: string,
   at: number,
   openingMs?: number,
-  leaving = false
+  leaving = false,
+  alone = false
 ) => {
   clock = at
   return act(() =>
-    root.render(createElement(Sheet, { step, openingMs, leaving }))
+    root.render(createElement(Sheet, { step, openingMs, leaving, alone }))
   )
 }
 
@@ -217,6 +228,44 @@ describe('a wait that offers a way out and ends by itself', () => {
   it('holds nothing when it offered no way out', async () => {
     await wait(false, 190_000)
     click(190_050)
+    expect(pressed).toBe(1)
+  })
+})
+
+describe('a sheet at rest that the server can change', () => {
+  const at = 300_000
+  const change = async (pressedBefore?: number) => {
+    await show('one step', at - 60_000, undefined, false, true)
+    if (pressedBefore) pressBefore(at - pressedBefore)
+    await show('two steps', at, undefined, false, true)
+  }
+
+  it('holds a press that was meant for the content before it', async () => {
+    await change()
+    click(at + SELF_CLOSE_HOLD_MS - 1)
+    expect(pressed).toBe(0)
+    click(at + SELF_CLOSE_HOLD_MS)
+    expect(pressed).toBe(1)
+  })
+
+  it('holds nothing as it opens', async () => {
+    // Long after any press this file made.
+    await show('one step', at + 60_000, undefined, false, true)
+    click(at + 60_001)
+    expect(pressed).toBe(1)
+  })
+
+  it('holds for the usual time after a press of the reader', async () => {
+    await change(100)
+    click(at + SETTLE_MS - 1)
+    expect(pressed).toBe(0)
+    click(at + SETTLE_MS)
+    expect(pressed).toBe(1)
+  })
+
+  it('lets a key press through', async () => {
+    await change()
+    click(at + 50, 'key')
     expect(pressed).toBe(1)
   })
 })

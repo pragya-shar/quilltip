@@ -137,7 +137,8 @@ function summaryOf(
 }
 
 export type PasskeysControl = {
-  /** The steps a removal takes. */
+  /** The steps a removal takes. One prepared before takes other ones now, so
+   * it is prepared anew. */
   steps: (n: number) => void
   /** The next press ends so, in place of what it would do. */
   endNext: (end: PressEnd) => void
@@ -194,6 +195,8 @@ export function passkeysFixture(
     : { status: 'unread' }
   let detail = DETAIL[state ?? ''] ?? null
   let steps = state === 'step' ? 3 : 1
+  /** The steps of the removal that was prepared last. */
+  let planned = steps
   let done = state === 'step' ? 1 : 0
   let changing: 'add' | 'remove' | null = null
   let added = isAdded(state)
@@ -390,12 +393,16 @@ export function passkeysFixture(
         setTimeout(r, next && 'after' in next ? next.after : ANSWER_MS)
       )
       if (next && !('after' in next)) return next
+      const removing = ask.step === 'remove'
       // As the live source: the same thing until it runs out.
-      if (held && held.until > Date.now()) return { held }
+      if (held && held.until > Date.now() && !(removing && steps !== planned))
+        return { held }
+      planned = steps
       return {
         held: stand(
           preparedFor(ask, Date.now() + holdsFor, added ? 'stray' : 'lost')
         ),
+        ...(removing ? { step: step(done, steps) } : {}),
       }
     },
     press,
@@ -424,6 +431,7 @@ export function passkeysFixture(
             : (mine.now ?? 'none')
       const isStep =
         answer !== null && answer !== 'none' && answer.kind === 'next_step'
+      planned = steps
       if (change && !isStep) ended(change)
       return {
         answer,

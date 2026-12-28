@@ -529,14 +529,17 @@ describe('removing a lost one', () => {
     })
     s.look('open')
     s.looked(step(1, 3))
-    expect(s.screen).toMatchObject({ key: 'step-2', heading: 'Step 2 of 3' })
+    expect(s.screen).toMatchObject({
+      key: 'step-2-of-3-0',
+      heading: 'Step 2 of 3',
+    })
     expect(s.screen.main?.label).toBe('Approve step 2 of 3')
     // Confirmed before the answer came: the answer itself names the next.
     s.press('remove')
     s.server({ now: { kind: 'waiting' } })
     s.end('remove', answered(step(2, 3)))
     s.server({ now: closed() })
-    expect(s.screen).toMatchObject({ key: 'step-3', reads: null })
+    expect(s.screen).toMatchObject({ key: 'step-3-of-3-0', reads: null })
     expect(s.text).not.toContain('in one go')
     s.press('remove')
     s.server({ now: { kind: 'waiting' } })
@@ -651,7 +654,47 @@ describe('a change that ends with no answer here', () => {
     s.look({ lost: 'b' })
     expect(s.screen.key).toBe('reading')
     s.looked(step(0, 1))
-    expect(s.screen.key).toBe('review')
+    expect(s.screen.key).toBe('review-1-0')
+  })
+
+  test('a removal prepared anew with other steps is another screen, and one with the same is not', () => {
+    const s = sheet(two)
+    s.look({ lost: 'b' })
+    const reviewed = (next: BackupAnswer) => {
+      s.ready(next)
+      return [s.screen.key, s.screen.main?.label]
+    }
+    s.looked(step(0, 1))
+    expect(s.screen.main?.label).toBe('Remove the passkey')
+    const { key } = s.screen
+    s.lapsed()
+    expect(reviewed(step(0, 1))).toEqual([key, 'Remove the passkey'])
+    // Before the first one runs out too: its button never waited.
+    const other = reviewed(step(0, 2))
+    expect(other).toEqual(['review-2-0', 'Approve step 1 of 2'])
+    expect(other[0]).not.toBe(key)
+    // One for today and one for tomorrow: the words are others again.
+    expect(reviewed(step(0, 1, 1))).toEqual([
+      'review-1-1',
+      'Remove the passkey',
+    ])
+  })
+
+  test('so is a step of an open removal', () => {
+    const s = sheet({ ...two, passkeys: [HERE], now: closed() })
+    s.look('open')
+    s.looked(step(1, 2))
+    const { key } = s.screen
+    s.ready(step(1, 2))
+    expect(s.screen.key).toBe(key)
+    s.ready(step(1, 3))
+    expect(s.screen).toMatchObject({
+      key: 'step-2-of-3-0',
+      heading: 'Step 2 of 3',
+    })
+    expect(s.screen.key).not.toBe(key)
+    s.ready(step(1, 2, 1))
+    expect(s.screen.key).toBe('step-2-of-2-1')
   })
 
   test('a backup that did not go through is said', () => {
@@ -676,16 +719,16 @@ describe('a change that ends with no answer here', () => {
 
   test('nothing has ended before the server knew of it', () => {
     expect(afterRemoving(waiting).screen.key).toBe('waiting')
-    expect(afterRemoving(step(1, 3)).screen.key).toBe('step-2')
+    expect(afterRemoving(step(1, 3)).screen.key).toBe('step-2-of-3-0')
     // Nor after another change that this sheet saw.
     const s = sheet({ ...two, now: waiting })
     s.server({ now: null })
     s.look({ lost: 'b' })
     s.looked(step(0, 3))
-    expect(s.screen.key).toBe('review')
+    expect(s.screen.key).toBe('review-3-0')
     s.press('remove')
     s.end('remove', answered(step(1, 3)))
-    expect(s.screen.key).toBe('step-2')
+    expect(s.screen.key).toBe('step-2-of-3-0')
   })
 
   test('with no answer at all, the list says how it ended', () => {
@@ -1663,7 +1706,7 @@ describe('a later step of a removal that did not go through', () => {
 
   test('the same step comes back, and says why', () => {
     const screen = reads(second(), 1)
-    expect(screen.key).toBe('step-2')
+    expect(screen.key).toBe('step-2-of-3-0')
     expect(screen.lines[0]).toBe(NEXT_STEP.again)
   })
 
@@ -1673,7 +1716,7 @@ describe('a later step of a removal that did not go through', () => {
 
   test('the next step says nothing of it', () => {
     const s = second()
-    expect(reads(s, 2).key).toBe('step-3')
+    expect(reads(s, 2).key).toBe('step-3-of-3-0')
     expect(s.text).not.toContain(NEXT_STEP.again)
   })
 
@@ -1683,13 +1726,13 @@ describe('a later step of a removal that did not go through', () => {
     )
     s.server({ now: null })
     s.go('home')
-    expect(reads(s, 1).key).toBe('step-2')
+    expect(reads(s, 1).key).toBe('step-2-of-3-0')
     expect(s.text).not.toContain(NEXT_STEP.again)
   })
 
   test('a prompt that was closed approved nothing', () => {
     const s = second({ end: 'cancelled' })
-    expect(s.screen.key).toBe('step-2')
+    expect(s.screen.key).toBe('step-2-of-3-0')
     expect(s.text).not.toContain(NEXT_STEP.again)
   })
 })

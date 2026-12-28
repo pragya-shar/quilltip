@@ -217,7 +217,7 @@ test('a removal of what was added outside never takes the person’s own passkey
   await s.rest()
   first.reply()
   await s.rest()
-  await s.press(REMOVE_ADDED, 'review')
+  await s.press(REMOVE_ADDED, 'review-1-0')
   await until(() => s.called.includes('submitRemoval'), 'approval')
   await s.rest()
   expect(w.chain.state.rules).toEqual(own)
@@ -300,7 +300,7 @@ describe('a sheet that is closed', () => {
       const again = await open(w)
       expect(again.screen()).toBe('home')
       await again.press(LOST)
-      expect(again.screen()).toBe('review')
+      expect(again.screen()).toBe('review-1-0')
       expect(await statuses(w)).toEqual(['cancelled', 'prepared'])
     })
 
@@ -383,7 +383,7 @@ test('a look that was left before it was sent is not sent', async () => {
   first.arrive()
   first.reply()
   await s.rest()
-  expect(s.screen()).toBe('review')
+  expect(s.screen()).toBe('review-1-0')
   expect(s.called.filter((name) => name === 'prepareRemoval')).toHaveLength(2)
   expect(await statuses(w)).toEqual(['cancelled', 'prepared'])
 })
@@ -486,7 +486,7 @@ describe('no prompt opens for a change the screen does not name', () => {
     )
     await addedOutside(w)
     await s.press(REMOVE_ADDED, 'unfinished-added')
-    await s.press(REMOVE_ADDED, 'review')
+    await s.press(REMOVE_ADDED, 'review-1-0')
     expect(s.device.limits).toEqual([])
     expect(s.text()).toContain(UNCHANGED)
     expect(w.chain.state.signed).toBe(0)
@@ -578,7 +578,7 @@ describe('two looks, "Back" and two answers, in every order', () => {
             expect((await live(w)).length).toBeLessThanOrEqual(1)
           }
           const label = [REMOVE_LOST, REMOVE_ADDED].find((l) => s.button(l))
-          if (s.screen() !== 'review' || !label) {
+          if (s.screen() !== 'review-1-0' || !label) {
             expect(w.chain.state.signed).toBe(0)
             return
           }

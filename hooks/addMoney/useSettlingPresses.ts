@@ -52,6 +52,9 @@ export function watchPointer() {
  * asks the wallet. So the end of such a step holds presses with no press
  * before it, for the time of a sheet that closes by itself.
  *
+ * A sheet whose content the server can change at any moment (`alone`) holds
+ * them so after every change with no press before it. Its opening is none.
+ *
  * Presses after a sheet closes are the shell's: it holds every pointer
  * click for 400 ms after any modal closes, for any reason
  * (system/pressGuard.ts).
@@ -59,7 +62,8 @@ export function watchPointer() {
 export function useSettlingPresses<T extends HTMLElement>(
   step: string,
   openingMs: number = SETTLE_MS,
-  leaving = false
+  leaving = false,
+  alone = false
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
@@ -68,17 +72,21 @@ export function useSettlingPresses<T extends HTMLElement>(
   const hold = useRef(openingMs)
   /** The content drawn last offered a way out of a wait. */
   const offered = useRef(false)
+  /** The step drawn last; null before the first. */
+  const drawn = useRef<string | null>(null)
   watchPointer()
 
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
     const at = performance.now()
-    if (at - lastPointerAt <= AFTER_PRESS_MS)
-      until.current = Math.max(until.current, at + hold.current)
-    if (offered.current)
+    const pressed = at - lastPointerAt <= AFTER_PRESS_MS
+    if (pressed) until.current = Math.max(until.current, at + hold.current)
+    const changed = drawn.current !== null && drawn.current !== step
+    drawn.current = step
+    if (offered.current || (alone && changed && !pressed))
       until.current = Math.max(until.current, at + SELF_CLOSE_HOLD_MS)
     hold.current = SETTLE_MS
-  }, [step])
+  }, [step]) // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     offered.current = leaving
   }, [leaving, step])
