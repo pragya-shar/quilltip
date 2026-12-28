@@ -142,11 +142,6 @@ export const isUnread = (
 /** Not signed before it was looked at once more. */
 const rested = (held: Prepared | null): Prepared | null =>
   held?.until ? { ...held, until: 0 } : held
-/** A challenge changes nothing on the account: it is used again by the next
- * screen that asks for one. A prepared change ends with its screen. */
-const challenge = (held: Prepared | null): Prepared | null =>
-  held?.step === 'create' || held?.step === 'test' ? held : null
-
 /** An answer the server's newer word (`p`) does not end: the account is only
  * known to be closed still, or a removal's end is what the list now shows. */
 function agrees({ said }: Flow, { now, passkeys }: MyPasskeys): boolean {
@@ -209,10 +204,8 @@ function step(flow: Flow, event: FlowEvent): Flow {
         ...flow,
         place: event.to === 'create' ? (flow.made?.step ?? 'create') : event.to,
         busy: null,
-        held: challenge(flow.held),
         begun: false,
         sent: false,
-        gave: null,
         note: null,
         said: null,
         had: event.passkeys.passkeys.length,
@@ -329,7 +322,7 @@ function step(flow: Flow, event: FlowEvent): Flow {
         case 'held':
           return {
             ...idle,
-            held: challenge(flow.held),
+            held: flow.held,
             said: { kind: 'held' },
           }
         case 'silent':

@@ -56,7 +56,9 @@ export function createSheet(source: PasskeysSource, first: MyPasskeys) {
       asking.stop.abort()
       asking = null
     }
-    // A prepared change ends with the screen that names it.
+    // A prepared change ends with the screen that names it. A challenge
+    // changes nothing on the account, and is used by the next screen that asks
+    // for one.
     if (
       !flow.busy &&
       flow.held &&
