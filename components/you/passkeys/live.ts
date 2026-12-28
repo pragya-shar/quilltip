@@ -150,7 +150,7 @@ export function createLivePasskeys({
   credentials,
   origin = window.location.origin,
   now = Date.now,
-}: LiveDeps): Omit<PasskeysSource, 'usePasskeys' | 'signIn'> {
+}: LiveDeps): Omit<PasskeysSource, 'usePasskeys' | 'useSignOut'> {
   /** Approved, or let go already. */
   const over = new Set<string>()
   function letGo(it: Standing) {

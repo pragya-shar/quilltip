@@ -6,9 +6,11 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from 'react'
 import { Heading } from '@/system/components/Heading'
 import { Spinner } from '@/system/components/Spinner'
+import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { sheetStack } from '@/shell/sheetStack'
@@ -31,9 +33,12 @@ export const LOOK_AFTER_MS = 10_000
 export function PasskeysFlow({
   mine,
   source,
+  signOutFirst,
 }: {
   mine: MyPasskeys
   source: PasskeysSource
+  /** The button of a screen that asks for another sign-in. */
+  signOutFirst: ReactNode
 }) {
   const [sheet] = useState(() => createSheet(source, mine))
   const kept = useSyncExternalStore(sheet.subscribe, sheet.flow, sheet.flow)
@@ -44,11 +49,11 @@ export function PasskeysFlow({
   // nobody sees.
   useEffect(() => sheet.leave, [sheet])
 
-  const screen = screenOf(mine, flow)
+  const supported = usePasskeySupported()
+  const screen = screenOf(mine, flow, supported)
   const act = (does: Does) => {
-    if ('sign' in does) source.signIn()
-    else if ('write' in does) sheetStack.open(FEEDBACK_SHEET)
-    else sheet.act(does)
+    if ('write' in does) sheetStack.open(FEEDBACK_SHEET)
+    else if (!('sign' in does)) sheet.act(does)
   }
 
   const next = wantedBy(screen)
@@ -106,14 +111,16 @@ export function PasskeysFlow({
       <p className="qt-passkeys__note" role="status">
         {screen.note}
       </p>
-      {screen.main ? (
+      {!screen.main ? null : 'sign' in screen.main.does ? (
+        signOutFirst
+      ) : (
         <ActButton
           act={screen.main}
           onAct={act}
           variant="primary"
           disabled={busy}
         />
-      ) : null}
+      )}
       {screen.back ? (
         <ActButton
           act={screen.back}

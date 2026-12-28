@@ -181,6 +181,45 @@ export async function world({
 export type World = Awaited<ReturnType<typeof world>>
 type T = World['t']
 
+/** Signed out, and in again: with the passkey of the session before, or with
+ * an email and a password, which leaves no word of a passkey. */
+export async function signedInAgain(
+  w: World,
+  by: 'passkey' | 'password'
+): Promise<World> {
+  const { userId } = w.ids
+  const sessionId = await w.t.run(async (ctx) => {
+    const before = await ctx.db
+      .query('passkeySessionBindings')
+      .withIndex('by_session', (q) => q.eq('sessionId', w.ids.sessionId))
+      .unique()
+    if (before) await ctx.db.delete(before._id)
+    await ctx.db.delete(w.ids.sessionId)
+    const parent = (await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', userId))
+      .unique())!
+    const now = Date.now()
+    const expiresAt = now + 60 * MINUTE
+    const id = await ctx.db.insert('authSessions', {
+      userId,
+      expirationTime: expiresAt,
+    })
+    if (by === 'passkey')
+      await ctx.db.insert('passkeySessionBindings', {
+        sessionId: id,
+        userId,
+        parentId: parent._id,
+        credentialId: w.here.checked.credentialId,
+        generation: parent.convertedGeneration ?? 0,
+        verifiedAt: now,
+        expiresAt,
+      })
+    return id
+  })
+  return { ...w, ids: { userId, sessionId } }
+}
+
 /** The network and the sponsor: an approval lands as the server's own store
  * records it, with the server's own check of what was signed. */
 function chainOf(t: T, keys: string[]) {

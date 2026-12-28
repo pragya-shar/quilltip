@@ -6,6 +6,7 @@ import {
   auditTextContrast,
   pastTheEdge,
 } from './helpers/systemAudit'
+import { passkeysOffered } from './helpers/webAuthn'
 import {
   FONTS,
   setInAWideFont,
@@ -17,6 +18,10 @@ import {
 // (e2e/fixtures/you/passkeys.ts): no passkey, no prompt, no network. A press
 // is answered as the test says, and a change lands when the test lands it.
 // The sheet from the balance is in pocket.spec.ts.
+
+// In a browser that has passkeys, whatever the engine here gives the page
+// (WebKit on Linux gives none). One case takes them away again.
+test.beforeEach(({ page }) => page.addInitScript(passkeysOffered))
 
 const sheet = (page: Page) => page.getByRole('dialog', { name: 'Passkeys' })
 const button = (page: Page, name: string) =>
@@ -398,6 +403,14 @@ test('a removal begun on another tab takes the place of what stands here', async
   await expect(button(page, 'Remove the passkey')).toHaveCount(0)
 })
 
+/** Out of the session, to the sign-in page, with You as the way back. */
+async function leavesForYou(page: Page) {
+  await page.waitForURL(
+    (url) => url.pathname === '/signin' && url.search === '?returnTo=%2Fyou'
+  )
+  expect(await page.evaluate(() => window.__you.state().user)).toBeNull()
+}
+
 test('a session that ended asks for a sign-in, not for a press that cannot work', async ({
   page,
 }) => {
@@ -409,11 +422,254 @@ test('a session that ended asks for a sign-in, not for a press that cannot work'
   )
   await tap(page, 'Add a backup passkey')
   await expect(heading(page, 'Sign in again')).toBeVisible()
+  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
   await expect(sheet(page)).toContainText(
-    'Sign in with your passkey again, then come back here.'
+    'Sign out, then sign in with a passkey you still have, here or on another device.'
   )
-  await tapAfterWait(page, 'Sign in')
-  expect(await asked(page)).toEqual(['sign in'])
+  await tapAfterWait(page, 'Sign out')
+  await leavesForYou(page)
+})
+
+/** An account whose session was made with an email and a password. */
+const WITH_PASSWORD = '&signed-in-with=password'
+
+test('someone who signed in with a password is told how to get to an open removal', async ({
+  page,
+}) => {
+  await open(page, 'step' + WITH_PASSWORD)
+  await expect(row(page)).toContainText('Finish removing a passkey')
+  await row(page).tap()
+  await expect(sheet(page)).toContainText(
+    'You are signed in without a passkey. To see or change your passkeys, sign out. Then sign in with a passkey you still have, here or on another device.'
+  )
+  await expect(sheet(page)).not.toContainText('could not be read')
+  await tap(page, 'Sign out')
+  await leavesForYou(page)
+})
+
+for (const [width, height, how] of [
+  [375, 553, 'finger'],
+  [1440, 900, 'mouse'],
+] as const)
+  test(`a double press with a ${how} on the row at ${width} by ${height} signs nobody out`, async ({
+    page,
+  }) => {
+    const state = 'two' + WITH_PASSWORD + '&read-after=60'
+    await page.setViewportSize({ width, height })
+    await openSheet(page, state)
+    await expect(button(page, 'Sign out')).toBeVisible()
+    await page.waitForTimeout(400) // it has slid in
+    const out = (await button(page, 'Sign out').boundingBox())!
+    const end = Math.min(out.y + out.height, height)
+    const x = out.x + 24
+    for (const gap of [200, 300]) {
+      await open(page, state)
+      // The page stands so that the row is, as far as it goes, where the
+      // button will be.
+      await row(page).evaluate(
+        (element, middle) => {
+          const { top, height } = element.getBoundingClientRect()
+          scrollBy({ top: top + height / 2 - middle, behavior: 'instant' })
+        },
+        (out.y + end) / 2
+      )
+      await page.waitForTimeout(100)
+      const on = (await row(page).boundingBox())!
+      const from = Math.max(on.y, out.y)
+      const to = Math.min(on.y + on.height, end)
+      expect(to - from).toBeGreaterThan(8)
+      const y = (from + to) / 2
+      const press = () =>
+        how === 'mouse' ? page.mouse.click(x, y) : page.touchscreen.tap(x, y)
+      await press()
+      await page.waitForTimeout(gap)
+      const under = await page.evaluate(
+        ([x, y]) =>
+          document.elementFromPoint(x!, y!)?.closest('button')?.innerText,
+        [x, y]
+      )
+      expect(under).toBe('Sign out')
+      await press()
+      await page.waitForTimeout(300)
+      expect(new URL(page.url()).pathname).toBe('/you')
+      expect(await asked(page)).toEqual([])
+      await expect(button(page, 'Sign out')).toBeVisible()
+    }
+    await tapAfterWait(page, 'Sign out')
+    await leavesForYou(page)
+  })
+
+test('signing out from there asks first about a saved tip, and Stay leaves the sheet', async ({
+  page,
+}) => {
+  await open(page, 'two' + WITH_PASSWORD)
+  await page.evaluate(() =>
+    window.__you.saveTip('1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed')
+  )
+  await row(page).tap()
+  await tap(page, 'Sign out')
+  const question = page.getByRole('alertdialog', { name: 'Sign out?' })
+  await expect(question).toContainText('Signing out drops it.')
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await question.getByRole('button', { name: 'Stay' }).tap()
+  await expect(question).toHaveCount(0)
+  await expect(button(page, 'Sign out')).toBeVisible()
+  expect(await asked(page)).toEqual([])
+  await tap(page, 'Sign out')
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await question.getByRole('button', { name: 'Sign out anyway' }).tap()
+  await leavesForYou(page)
+})
+
+test('a browser that has no passkeys sends nobody away to sign in with one', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(window, 'PublicKeyCredential')
+  })
+  const other =
+    'This browser cannot use passkeys. Open Quilltip in Safari or Chrome.'
+  await openSheet(page, 'two' + WITH_PASSWORD)
+  await expect(sheet(page)).toContainText(
+    `You are signed in without a passkey. ${other}`
+  )
+  await expect(sheet(page).getByRole('button')).toHaveCount(1) // Close
+
+  await openSheet(page, 'one')
+  await page.evaluate(() =>
+    window.__passkeys.readyNext({ answer: { kind: 'sign_in_again' } })
+  )
+  await tap(page, 'Add a backup passkey')
+  await expect(heading(page, 'Sign in again')).toBeVisible()
+  await expect(sheet(page)).toContainText(other)
+  await expect(sheet(page)).not.toContainText(/sign out/i)
+  await expect(sheet(page).getByRole('button')).toHaveCount(1)
+})
+
+/** Adds a backup up to the moment before the network confirms it. */
+async function addUpToTheWait(page: Page) {
+  await openSheet(page, 'one')
+  await tap(page, 'Add a backup passkey')
+  for (const name of [
+    'Create the backup passkey',
+    'Use the new passkey',
+    'Approve the backup passkey',
+  ]) {
+    await settled(page)
+    await tapAfterWait(page, name)
+  }
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+}
+
+test('a backup that cannot be tested yet is said to be added, and nothing waits', async ({
+  page,
+}) => {
+  await addUpToTheWait(page)
+  await page.evaluate(() =>
+    window.__passkeys.readyNext({
+      answer: { kind: 'retry_later', context: 'add', lostStillWorks: false },
+    })
+  )
+  await land(page)
+  await expect(sheet(page)).toContainText(
+    'It cannot be tested right now. Try again later.'
+  )
+  await expect(heading(page, 'Backup passkey added')).toBeVisible()
+  await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
+  await expect(sheet(page).locator('.qt-passkeys > .qt-button')).toHaveText([
+    'Later',
+  ])
+  await expect(sheet(page).locator('[aria-busy="true"]')).toHaveCount(0)
+  // Later has come: the first screen has the press for it.
+  await tapAfterWait(page, 'Later')
+  await tap(page, 'Test the backup passkey')
+  await settled(page)
+  await tapAfterWait(page, 'Use the backup passkey')
+  await expect(note(page)).toHaveText('Your backup passkey opens this account.')
+})
+
+test('the way out of a session stands alone, and nothing takes its place once it is pressed', async ({
+  page,
+}) => {
+  await addUpToTheWait(page)
+  await page.evaluate(() => {
+    window.__you.saveTip('1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed')
+    window.__passkeys.readyNext({ answer: { kind: 'sign_in_again' } })
+  })
+  await land(page)
+  const added = heading(page, 'Backup passkey added')
+  await expect(added).toBeVisible()
+  await expect(sheet(page)).toContainText('Sign out, then sign in')
+  const presses = sheet(page).locator('.qt-passkeys > .qt-button')
+  await expect(presses).toHaveText(['Sign out'])
+
+  await tapAfterWait(page, 'Sign out')
+  const question = page.getByRole('alertdialog', { name: 'Sign out?' })
+  await expect(question).toBeVisible()
+  // The account changes meanwhile. That is shown once the person stays.
+  await page.evaluate(() => window.__passkeys.set({ now: { kind: 'waiting' } }))
+  await page.waitForTimeout(100)
+  await expect(added).toBeVisible()
+  await expect(presses).toHaveText(['Sign out'])
+  await question.getByRole('button', { name: 'Stay' }).tap()
+  await expect(question).toHaveCount(0)
+  await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
+  await expect(added).toHaveCount(0)
+})
+
+test('a session that ends elsewhere leaves the way out of it, and a new opening reads anew', async ({
+  page,
+}) => {
+  const ends = () => page.evaluate(() => window.__passkeys.sessionEnds())
+  const unread = 'Your passkeys could not be read.'
+  await openSheet(page, 'two' + WITH_PASSWORD)
+  await ends()
+  await page.waitForTimeout(100)
+  await expect(sheet(page)).toContainText('You are signed in without a passkey')
+  await expect(sheet(page)).not.toContainText(unread)
+  await tap(page, 'Close')
+  await expect(sheet(page)).toHaveCount(0)
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await row(page).tap()
+  await expect(sheet(page)).toContainText(unread)
+
+  await openSheet(page, 'two' + WITH_PASSWORD)
+  await ends()
+  await tap(page, 'Sign out')
+  await leavesForYou(page)
+})
+
+test('a sheet that is closed in the moment of its sign-out lets it go on', async ({
+  page,
+}) => {
+  await openSheet(page, 'two' + WITH_PASSWORD)
+  await expect(button(page, 'Sign out')).toBeVisible()
+  await page.waitForTimeout(SETTLE_MS + 50)
+  await sheet(page).evaluate((dialog) => {
+    const press = (name: string) =>
+      [...dialog.querySelectorAll('button')]
+        .find((b) => (b.ariaLabel ?? b.textContent) === name)!
+        .click()
+    press('Sign out')
+    press('Close')
+  })
+  await leavesForYou(page)
+})
+
+test('where no later time is named, the test is asked for again at once', async ({
+  page,
+}) => {
+  await addUpToTheWait(page)
+  await page.evaluate(() => window.__passkeys.readyNext({ answer: null }))
+  await land(page)
+  await expect(sheet(page)).toContainText('It cannot be tested right now.')
+  await expect(heading(page, 'Backup passkey added')).toBeVisible()
+  await expect(sheet(page)).not.toContainText('Try again later')
+  await tapAfterWait(page, 'Try again')
+  await expect(heading(page, 'Test your backup passkey')).toBeVisible()
+  await settled(page)
+  await tapAfterWait(page, 'Use the backup passkey')
+  await expect(note(page)).toHaveText('Your backup passkey opens this account.')
 })
 
 test('a button waits until its prompt can open, and a press before that opens nothing', async ({
@@ -695,6 +951,16 @@ const STATES = [
     'Remove that passkey',
     'Check again',
   ],
+  [
+    'two&signed-in-with=password',
+    'You are signed in without a passkey.',
+    'Sign out',
+  ],
+  [
+    'step&signed-in-with=password',
+    'You are signed in without a passkey.',
+    'Sign out',
+  ],
 ] as const
 
 test('each state says what it is, and has a press only where there is something to do', async ({
@@ -708,7 +974,7 @@ test('each state says what it is, and has a press only where there is something 
       sheet(page).locator('.qt-passkeys > .qt-button'),
       state
     ).toHaveText(presses.filter((press) => press !== null))
-    if (!/^(one|off|two|unproven|waiting)$/.test(state))
+    if (!/^(one|off|two|unproven|waiting)(&|$)/.test(state))
       await expect(money(page), state).toContainText(
         'Another passkey may still be able to move your balance on Stellar testnet.'
       )
@@ -889,11 +1155,30 @@ for (const [font, wideFont] of FONTS) {
     await check('use it once')
     await enter('Use the new passkey', 'Approve it')
     await check('approve it')
-    await enter('Approve the backup passkey', 'Waiting for Stellar testnet')
-    await land(page)
-    await expect(heading(page, 'Backup passkey added')).toBeVisible()
-    await settled(page)
+    const added = async () => {
+      await enter('Approve the backup passkey', 'Waiting for Stellar testnet')
+      await land(page)
+      await expect(heading(page, 'Backup passkey added')).toBeVisible()
+      await settled(page)
+    }
+    await added()
     await check('added')
+    for (const answer of [
+      { kind: 'retry_tomorrow', context: 'add', lostStillWorks: false },
+      { kind: 'sign_in_again' },
+      null,
+    ] as const) {
+      await start('one')
+      await enter('Add a backup passkey', 'Add a backup passkey')
+      await enter('Create the backup passkey', 'Use it once')
+      await enter('Use the new passkey', 'Approve it')
+      await page.evaluate((answer) => {
+        window.__passkeys.readyNext({ answer })
+      }, answer)
+      await added()
+      await expect(sheet(page)).not.toContainText('Use it once now')
+      await check(`added, and its test refused: ${answer?.kind}`)
+    }
     await start('unproven')
     await enter('Test the backup passkey', 'Test your backup passkey')
     await check('test')

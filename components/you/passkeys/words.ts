@@ -19,7 +19,8 @@ export const ANSWERS = {
   unchanged: 'This did not go through, and nothing changed.',
   same: 'This passkey is already on your account. Save the backup in another password manager or on another device.',
   notNow: 'Quilltip cannot do this right now, and nothing changed.',
-  signIn: 'Sign in with your passkey again, then come back here.',
+  signIn:
+    'Sign out, then sign in with a passkey you still have, here or on another device.',
   two: 'This account has two passkeys already. Remove one before you add another.',
   cannot:
     'Quilltip cannot change the passkeys of this account, or confirm that a lost one is gone. Write to us about it.',
@@ -141,6 +142,16 @@ export const HOME = {
   /** After a test with a passkey that is not the backup. */
   otherUsed: 'That was not your backup passkey.',
   cancelled: 'Nothing was approved.',
+  /** After it was added, where its test is refused. */
+  untestable: 'It cannot be tested right now.',
   unread: 'Your passkeys could not be read.',
+  /** To someone who signed in with an email and a password, and what they do:
+   * with the email they would come back to this. */
+  noPasskeyUsed: 'You are signed in without a passkey.',
+  signOutFirst:
+    'To see or change your passkeys, sign out. Then sign in with a passkey you still have, here or on another device.',
+  /** In place of any word of signing out: it would lead nowhere. */
+  cannotUse:
+    'This browser cannot use passkeys. Open Quilltip in Safari or Chrome.',
   reading: 'Checking this account on Stellar testnet.',
 } as const

@@ -36,7 +36,9 @@ export type Does =
   | { look: Look }
   /** Opens the prompt for `held`, which answers this very ask, or none. */
   | { press: Ask; held: Prepared | null }
-  | { sign: 'in' }
+  /** Out, and in again with a passkey: the sheet draws the control for it, and
+   * no screen with it has anything else to press. */
+  | { sign: 'out' }
   | { write: 'feedback' }
 
 export type Act = { label: string; does: Does; busy: boolean }
@@ -107,11 +109,26 @@ const stepsOf = (a: { totalToday: number; remainingTomorrow: number }) =>
 
 const back: Act = { label: 'Back', does: { go: 'home' }, busy: false }
 
+/** When to try again, where the server says so. */
+const whenAgain = (a: Said) =>
+  a.kind === 'retry_later'
+    ? TRY_LATER
+    : a.kind === 'retry_tomorrow'
+      ? TRY_TOMORROW
+      : null
+
+/** Why a backup that was just added is not tested here now. It is added: that
+ * nothing changed is not said. */
+const untestable = (a: Said) =>
+  [HOME.untestable, whenAgain(a)].filter(Boolean).join(' ')
+
 /** What the button of this screen needs for its prompt. */
 export const wantedBy = ({ main }: Screen): Ask | null =>
   main && 'press' in main.does ? main.does.press : null
 
-export function screenOf(p: MyPasskeys, flow: Flow): Screen {
+/** `supported`: this browser has passkeys, so that signing in with one can be
+ * asked for. */
+export function screenOf(p: MyPasskeys, flow: Flow, supported = true): Screen {
   const act = (label: string, does: Exclude<Does, { press: Ask }>): Act => ({
     label,
     does,
@@ -145,6 +162,9 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     back: null,
     ...more,
   })
+  const signIn = supported
+    ? { line: ANSWERS.signIn, main: act('Sign out', { sign: 'out' }) }
+    : { line: HOME.cannotUse, main: null }
   const testNow = prompt('Use the backup passkey', { step: 'test' })
 
   // An answer can arrive before the list that shows it: a test that passed is
@@ -154,16 +174,44 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
     flow.note !== 'works' && (!two || p.passkeys.some((k) => !k.tested))
 
   const end = finished(p, flow)
-  if (end?.action === 'add')
-    return untested
-      ? screen('added', 'Backup passkey added', [ANSWERS.test, ONLY_HERE], {
-          main: testNow,
-          back: { ...back, label: 'Later' },
-        })
-      : screen('added-tested', 'Backup passkey added', [HOME.two, ONLY_HERE], {
-          back,
-        })
-  if (end)
+  // The answer to a test. The list can show an added backup before its approval
+  // is answered: that answer is none about the test.
+  const refused = flow.about === 'test' ? flow.said : null
+  // An account that closed meanwhile says how it stands instead (below).
+  if (end?.action === 'add' && !(refused && isOpen(refused))) {
+    if (!untested)
+      return screen(
+        'added-tested',
+        'Backup passkey added',
+        [HOME.two, ONLY_HERE],
+        { back }
+      )
+    const main = !refused
+      ? testNow
+      : refused.kind === 'sign_in_again'
+        ? signIn.main
+        : whenAgain(refused)
+          ? null
+          : act('Try again', { go: 'test' })
+    return screen(
+      refused ? `added-${refused.kind}` : 'added',
+      'Backup passkey added',
+      [
+        !refused
+          ? ANSWERS.test
+          : refused.kind === 'sign_in_again'
+            ? signIn.line
+            : untestable(refused),
+        ONLY_HERE,
+      ],
+      {
+        main,
+        // Nothing stands beside the way out of this session.
+        back: main && 'sign' in main.does ? null : { ...back, label: 'Later' },
+      }
+    )
+  }
+  if (end?.action === 'remove')
     return screen(
       'removed',
       'Removed',
@@ -263,7 +311,13 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
         return screen(
           `unfinished-${a.cause}-${a.variant}-${a.mode}`,
           TIPPING_STOPPED,
-          [unfinishedLine(a)],
+          [
+            unfinishedLine(a),
+            // The refusal of a step stands beside how the account stands.
+            stands && a === p.now && a.mode === 'act' && !a.costReason
+              ? whenAgain(said)
+              : null,
+          ],
           {
             main:
               a.mode === 'wait'
@@ -393,7 +447,7 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
             [
               ANSWERS.notNow,
               a.lostStillWorks ? LOST_STILL_WORKS : null,
-              a.kind === 'retry_later' ? TRY_LATER : TRY_TOMORROW,
+              whenAgain(a),
             ]
               .filter(Boolean)
               .join(' '),
@@ -401,8 +455,8 @@ export function screenOf(p: MyPasskeys, flow: Flow): Screen {
           { back }
         )
       case 'sign_in_again':
-        return screen('sign-in', 'Sign in again', [ANSWERS.signIn], {
-          main: act('Sign in', { sign: 'in' }),
+        return screen('sign-in', 'Sign in again', [signIn.line], {
+          main: signIn.main,
         })
       case 'already_two':
         return screen('two', 'Two passkeys already', [ANSWERS.two], { back })

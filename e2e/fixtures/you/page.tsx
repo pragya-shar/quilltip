@@ -84,12 +84,16 @@ if (seed) {
   })
   history.replaceState(null, '', location.pathname)
 }
-const passkeys = passkeysFixture(params.get('passkeys'), (summary) =>
-  backend.update((s) => {
-    if (!s.user) return
-    s.user.passkeyAccount = true
-    s.user.passkeyBackup = summary
-  })
+const passkeys = passkeysFixture(
+  params.get('passkeys'),
+  (summary) =>
+    backend.update((s) => {
+      if (!s.user) return
+      s.user.passkeyAccount = true
+      s.user.passkeyBackup = summary
+    }),
+  params.get('signed-in-with') === 'password',
+  Number(params.get('read-after'))
 )
 window.__you = {
   state: () => backend.current(),

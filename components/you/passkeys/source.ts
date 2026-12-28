@@ -9,7 +9,11 @@ import type { MyPasskeys } from '@/lib/passkey/backupAnswers'
  * ever its own reader's. */
 export type PasskeysRead =
   | { status: 'loading' }
+  /** The read failed, or gave nothing to show. */
   | { status: 'unread' }
+  /** This session was not made with a passkey of the account, so it neither
+   * shows nor changes them. */
+  | { status: 'no-passkey-used' }
   | { status: 'ready'; reader: string; mine: MyPasskeys }
 
 /** The account at the server and in this browser. It keeps nothing that was
@@ -30,7 +34,8 @@ export type PasskeysSource = {
   look(at: Look, signal: AbortSignal): Promise<Looked>
   /** Nobody will approve this any more. What was approved stays. */
   letGo(it: Standing): void
-  signIn(): void
+  /** Ends this session. Only one made with a passkey goes on here. */
+  useSignOut(): () => Promise<void>
 }
 
 /** Null: the signed-in person's own (`useLivePasskeys`). A fixture gives its
