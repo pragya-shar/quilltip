@@ -92,3 +92,25 @@ export function moneyMoves(
       return null
   }
 }
+
+/** Where the earnings went, by each payment's own record (?went=): all to a
+ * `wallet`, all to a `passkey` account, `both` (the newest to the passkey
+ * account, the older ones to a wallet), or `unsaid`: an older server. */
+export function movesWent(
+  moves: MoneyMoves | null,
+  went: string
+): MoneyMoves | null {
+  if (!moves || went === 'unsaid') return moves
+  const newest = moves.newest.findIndex(({ kind }) => kind === 'earnings')
+  const wentTo = (n: number) =>
+    went === 'passkey' || (went === 'both' && n === newest)
+      ? 'passkey'
+      : 'wallet'
+  return {
+    ...moves,
+    newest: moves.newest.map((move, n) =>
+      move.kind === 'earnings' ? { ...move, to: wentTo(n) } : move
+    ),
+    earningsTo: went === 'both' || newest < 0 ? null : wentTo(newest),
+  }
+}

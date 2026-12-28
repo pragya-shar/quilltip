@@ -69,8 +69,19 @@ export function EarningsSection({
     (wallet === undefined || (wallet === null && profile === null))
   const passkey = profile === true || wallet?.startsWith('C') === true
   const classicWallet = !passkey && wallet?.startsWith('G') === true
-  // The verified address says the kind too, when the profile has not yet.
-  const paidPasskey = passkey ? true : classicWallet ? false : profile
+  // Where the money paid out so far went, by its own records: a writer can
+  // have had a wallet before this passkey account. From a server that does
+  // not say, by the account of now; the verified address says its kind too,
+  // when the profile has not yet.
+  const went = earnings.moves?.earningsTo
+  const paidPasskey =
+    went !== undefined
+      ? went && went === 'passkey'
+      : passkey
+        ? true
+        : classicWallet
+          ? false
+          : profile
   const withdrawal = withdraw?.entry
   const updating = withdraw?.updating
   const liveUnavailable =
@@ -254,7 +265,10 @@ export function EarningsSection({
         </p>
       ) : null}
       {withdrawalHelp}
-      {ready && paidPasskey && positive(earnings.collected) ? (
+      {ready &&
+      passkey &&
+      paidPasskey !== false &&
+      positive(earnings.collected) ? (
         <p className="qt-pocket__plain">{passkeyPaidStays}</p>
       ) : null}
       {collect === 'collect' && !canWithdraw && !canViewWithdrawal ? (
