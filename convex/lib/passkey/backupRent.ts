@@ -15,7 +15,7 @@
  *    - 5 entries when 2 keys are active; 3 entries after a removal or after
  *      `backup_expire` (never includes removed or ended keys).
  *    - The client never names an entry.
- * 2. Own cap `BACKUP_RENT_MAX_FEE_STROOPS = 10_000_000` (1.0 test XLM),
+ * 2. Own cap `BACKUP_RENT_MAX_FEE_STROOPS = 25_000_000` (2.5 test XLM),
  *    charged to the `'add'` pool. Before signing/sending, simulated total fee
  *    must fit within the cap; resource fee gets a ×1.5 margin capped at ceiling.
  * 3. `ExtendFootprintTTL` silently skips expired entries while returning
@@ -59,7 +59,7 @@ export const BACKUP_RENT_EXTEND_TO_LEDGERS = 1_555_200
 /** Renew back to 90 days once fewer than 45 days remain. */
 export const BACKUP_RENT_RENEW_BELOW_LEDGERS = 777_600
 /** Own fee ceiling for 90-day rent-ahead (`add` pool). */
-export const BACKUP_RENT_MAX_FEE_STROOPS = BigInt(10_000_000)
+export const BACKUP_RENT_MAX_FEE_STROOPS = BigInt(25_000_000)
 /**
  * Pre-passkey estimate factor: 90-day rent for 5 entries costs ~14–16x an
  * unsigned `remove_context_rule(0)` simulation, so ×17 provides a conservative

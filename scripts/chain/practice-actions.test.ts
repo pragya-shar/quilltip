@@ -787,6 +787,48 @@ it('checks the connection before signing and lets a lost reply replay even witho
   ).toBe(saved.amount)
 })
 
+it.each([
+  ['paused', 'PRACTICE_PAUSED'],
+  ['without a price', 'PRACTICE_PRICE_UNAVAILABLE'],
+] as const)(
+  'practice money %s: nothing is kept of that ask, and once it is back an ask that arrives late gets the one gift',
+  async (what, code) => {
+    const { as, t } = await setup()
+    if (what === 'paused') vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+    const price = await t.run(async (ctx) => {
+      const row = (await ctx.db.query('xlmPriceCache').unique())!
+      if (what === 'without a price') await ctx.db.delete(row._id)
+      return { priceUsd: row.priceUsd, source: row.source }
+    })
+    expect((await first(as)).code).toBe(code)
+    expect(node.sent).toHaveLength(0)
+    expect(await grants(t)).toHaveLength(0)
+    expect(await given(t)).toEqual([])
+    // It is back: the reader's new press, then the old press's own ask, which
+    // was on its way all this time.
+    if (what === 'paused') vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
+    else
+      await t.run((ctx) =>
+        ctx.db.insert('xlmPriceCache', { ...price, fetchedAt: Date.now() })
+      )
+    const gift = (await first(as)).value as { txHash: string; amount: string }
+    const kept = await given(t)
+    expect((await first(as)).value).toMatchObject({ txHash: gift.txHash })
+    // The same, had that press used another key.
+    const other = await outcome(
+      as.action(api.practice.grantFirst, {
+        extractable: false,
+        devicePublicKey: 'ef'.repeat(32),
+      })
+    )
+    expect(other.code).toBe('PRACTICE_ALREADY_STARTED')
+    expect(node.sent).toEqual([gift.txHash])
+    expect(await grants(t)).toHaveLength(1)
+    expect(kept).toEqual([gift.amount])
+    expect(await given(t)).toEqual(kept)
+  }
+)
+
 it('refuses an extractable or undeclared practice key before attempting a reservation', async () => {
   const { as } = await setup()
   const args = { devicePublicKey: DEVICE, extractable: true }

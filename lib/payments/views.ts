@@ -177,6 +177,7 @@ function practiceOf(
     refillFor,
     refillNew,
     first,
+    opening: accountOpening,
   } = session.practice
   const open = session.status === 'open'
   // Sent to an account that is not open yet: the money is at its address, and
@@ -198,6 +199,7 @@ function practiceOf(
     keyHere,
     grantsOn,
     grantWaiting: grantWaiting || opening,
+    ...(accountOpening ? { opening: accountOpening } : {}),
     ...offer,
     ...(first
       ? {

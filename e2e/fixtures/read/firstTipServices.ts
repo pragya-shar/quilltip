@@ -2,6 +2,7 @@ import {
   NewcomerError,
   detectSupport,
   installNewcomerServices,
+  type GiftRefusal,
   type NewcomerServices,
   type Prepared,
 } from '../../../components/newcomer/services'
@@ -20,8 +21,12 @@ import { hearSavedTip } from '../../../shell/savedTip'
 // Counted for the tests: `window.__firstTip.prepares` (challenges asked
 // for), `creates` (passkeys asked for) and `disposes` (challenges given
 // back unused); `asked`: what the server was asked for after the press, in
-// order (`account`: a closed account again; `gift`). `window.__firstTipNow()` reads the first tip the bar
-// carries (shell/firstTip.ts): its phase and the line it sends.
+// order (`account`: a closed account again; `gift`). `window.__firstTipNow()`
+// reads the first tip the bar carries (shell/firstTip.ts): its phase and the
+// line it sends.
+//
+// `&firstTipGift=<reason>`: each gift is refused for it. Else no gift gets an
+// answer.
 //
 // `&firstTipMode=save`: the network costs too much for a first gift, so the
 // start offers to save the tip, up to $1, for 7 days.
@@ -155,9 +160,12 @@ if (params.get('firstTip') === 'fixture') {
       await wait(300)
       return true
     },
-    grantGift: () => {
+    grantGift: async () => {
       asked.push('gift')
-      return new Promise(() => {})
+      const reason = params.get('firstTipGift') as GiftRefusal | null
+      if (!reason) return new Promise(() => {})
+      await wait(200)
+      return { ok: false, reason }
     },
     registerGiftKey: async () => ({ ok: false, reason: 'network' }),
     giftKey: async () => ({ held: false }),
