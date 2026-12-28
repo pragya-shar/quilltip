@@ -17,9 +17,10 @@ import { Keypair, StrKey, rpc, xdr } from '@stellar/stellar-sdk'
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
-import { internalAction } from './_generated/server'
+import { internalAction, type ActionCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import {
+  claimBackupRentWhenLineFree,
   estimateBackupAddFees as runEstimateAddFees,
   estimateBackupRemovalFee as runEstimateRemovalFee,
   followUpDelayMs,
@@ -50,6 +51,7 @@ import {
 import {
   BACKUP_ADD_MAX_FEE_STROOPS,
   BACKUP_RECOVERY_MAX_FEE_STROOPS,
+  backupError,
   type BackupInvocationSpec,
 } from './lib/passkey/backupSponsor'
 import {
@@ -59,6 +61,7 @@ import {
   type AskLedgerEntries,
 } from './lib/passkey/rules'
 import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
+import { backupAsk } from './lib/sponsor/turns'
 
 const FOLLOW_UP_TAB_NEXT_LEDGER_MS = 6_000
 /** `NOT_FOUND` says nothing about an envelope until its ledger can have closed. */
@@ -191,6 +194,38 @@ function buildSpecForOp(input: {
   return null
 }
 
+async function releaseRentTurn(
+  ctx: ActionCtx,
+  userId: Id<'users'>
+): Promise<void> {
+  await ctx
+    .runMutation(internal.passkeyBackupStore.releaseBackupRentTurn, { userId })
+    .catch(() => undefined)
+}
+
+async function waitForFreeRentExtraTurn(
+  ctx: ActionCtx,
+  userId: Id<'users'>
+): Promise<boolean> {
+  const res = await claimBackupRentWhenLineFree({
+    tryClaim: async () => {
+      const ok = await ctx.runMutation(
+        internal.passkeyBackupStore.takeFreeBackupRentTurn,
+        { userId }
+      )
+      if (!ok) {
+        backupError(
+          'BACKUP_RENT_LINE_BUSY',
+          'The sponsor sending line is busy; rent payment will try again later.'
+        )
+      }
+      return true
+    },
+    canContinue: () => sponsorEnabled() && !sponsorSendingStopped(),
+  })
+  return res.claimed
+}
+
 /**
  * Daily renewal and alert action scheduled by `counts.startSnapshot` only when
  * at least one living-backup rent row or open recovery exists.
@@ -258,16 +293,50 @@ export const renewDueBackupRent = internalAction({
       readAccountRules: (account) => readRules(ask, account),
       readLives: (keys) => readRentLives(server, keys),
       claim: async (c): Promise<unknown> => {
-        const sponsorBalanceStroops = await readSponsorBalanceStroops(
-          server,
-          sponsor.publicKey()
-        )
-        return ctx.runMutation(
-          internal.passkeyBackupStore.claimBackupRentPayment,
-          { ...c, sponsorBalanceStroops }
-        )
+        const claimed = await claimBackupRentWhenLineFree({
+          tryClaim: async () => {
+            const sponsorBalanceStroops = await readSponsorBalanceStroops(
+              server,
+              sponsor.publicKey()
+            )
+            return ctx.runMutation(
+              internal.passkeyBackupStore.claimBackupRentPayment,
+              { ...c, sponsorBalanceStroops }
+            )
+          },
+          canContinue: () => sponsorEnabled() && !sponsorSendingStopped(),
+        })
+        if (!claimed.claimed) {
+          backupError(
+            'BACKUP_RENT_LINE_BUSY',
+            'The sponsor sending line is busy; rent payment will try again later.'
+          )
+        }
+        return claimed.value
       },
-      pay: (p) => payBackupRent(deps, p),
+      pay: async (p) => {
+        const userId = p.userId
+        let keepRentTurn = false
+        try {
+          const paid = await payBackupRent(deps, {
+            ...p,
+            ...(userId
+              ? {
+                  onBeforeExtraTx: () => waitForFreeRentExtraTurn(ctx, userId),
+                  onAfterTx: () => releaseRentTurn(ctx, userId),
+                }
+              : {}),
+          })
+          if (!paid.ok && paid.stage === 'pending') {
+            keepRentTurn = true
+          }
+          return paid
+        } finally {
+          if (userId && !keepRentTurn) {
+            await releaseRentTurn(ctx, userId)
+          }
+        }
+      },
       recordResult: async (r): Promise<unknown> =>
         ctx.runMutation(internal.passkeyBackupStore.recordBackupRentResult, r),
     })
@@ -539,38 +608,56 @@ export const payPostAddBackupRent = internalAction({
       return { ok: true as const, alreadyPaid: true }
     }
 
-    const sponsorBalanceStroops = await readSponsorBalanceStroops(
-      server,
-      sponsor.publicKey()
-    )
-    await ctx.runMutation(internal.passkeyBackupStore.claimBackupRentPayment, {
-      userId: args.userId,
-      sponsorBalanceStroops,
-      now,
+    const claimed = await claimBackupRentWhenLineFree({
+      tryClaim: async () => {
+        const sponsorBalanceStroops = await readSponsorBalanceStroops(
+          server,
+          sponsor.publicKey()
+        )
+        return ctx.runMutation(
+          internal.passkeyBackupStore.claimBackupRentPayment,
+          {
+            userId: args.userId,
+            sponsorBalanceStroops,
+            now,
+          }
+        )
+      },
+      canContinue: () => sponsorEnabled() && !sponsorSendingStopped(),
     })
-    const paid = await payBackupRent(deps, {
-      keys: keysRes.keys,
-      extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
-      maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,
-      opId: `rent:${String(args.userId)}`,
-    })
-    if (paid.ok) {
-      await ctx.runMutation(
-        internal.passkeyBackupStore.recordBackupRentResult,
-        {
-          userId: args.userId,
-          ok: true,
-          minLiveUntilLedger: paid.minLiveUntilLedger,
-          verifiedAtLedger: paid.verifiedAtLedger,
-          coveredEntries: paid.entries.length,
-          actualFeeStroops: paid.feeStroops,
-          txHash: paid.txHash,
-          now,
-        }
-      )
-      return { ok: true as const, txHash: paid.txHash }
+    if (!claimed.claimed) {
+      return { ok: false as const, code: 'BACKUP_RENT_LINE_BUSY' }
     }
-    if (paid.stage !== 'pending') {
+    let keepRentTurn = false
+    try {
+      const paid = await payBackupRent(deps, {
+        keys: keysRes.keys,
+        extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
+        maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,
+        opId: `rent:${String(args.userId)}`,
+        onBeforeExtraTx: () => waitForFreeRentExtraTurn(ctx, args.userId),
+        onAfterTx: () => releaseRentTurn(ctx, args.userId),
+      })
+      if (paid.ok) {
+        await ctx.runMutation(
+          internal.passkeyBackupStore.recordBackupRentResult,
+          {
+            userId: args.userId,
+            ok: true,
+            minLiveUntilLedger: paid.minLiveUntilLedger,
+            verifiedAtLedger: paid.verifiedAtLedger,
+            coveredEntries: paid.entries.length,
+            actualFeeStroops: paid.feeStroops,
+            txHash: paid.txHash,
+            now,
+          }
+        )
+        return { ok: true as const, txHash: paid.txHash }
+      }
+      if (paid.stage === 'pending') {
+        keepRentTurn = true
+        return { ok: false as const, code: paid.code }
+      }
       await ctx.runMutation(
         internal.passkeyBackupStore.recordBackupRentResult,
         {
@@ -587,8 +674,12 @@ export const payPostAddBackupRent = internalAction({
           now,
         }
       )
+      return { ok: false as const, code: paid.code }
+    } finally {
+      if (!keepRentTurn) {
+        await releaseRentTurn(ctx, args.userId)
+      }
     }
-    return { ok: false as const, code: paid.code }
   },
 })
 
@@ -610,6 +701,7 @@ export const renewAccountBackupRentIfDue = internalAction({
       | 'sponsor_off'
       | 'no_account'
       | 'not_due'
+      | 'later'
       | 'in_progress'
       | 'paid'
       | 'failed'
@@ -674,18 +766,26 @@ export const renewAccountBackupRentIfDue = internalAction({
       return { state: 'not_due' as const }
     }
     try {
-      const sponsorBalanceStroops = await readSponsorBalanceStroops(
-        server,
-        sponsor.publicKey()
-      )
-      await ctx.runMutation(
-        internal.passkeyBackupStore.claimBackupRentPayment,
-        {
-          userId: args.userId,
-          sponsorBalanceStroops,
-          now,
-        }
-      )
+      const claimed = await claimBackupRentWhenLineFree({
+        tryClaim: async () => {
+          const sponsorBalanceStroops = await readSponsorBalanceStroops(
+            server,
+            sponsor.publicKey()
+          )
+          return ctx.runMutation(
+            internal.passkeyBackupStore.claimBackupRentPayment,
+            {
+              userId: args.userId,
+              sponsorBalanceStroops,
+              now,
+            }
+          )
+        },
+        canContinue: () => sponsorEnabled() && !sponsorSendingStopped(),
+      })
+      if (!claimed.claimed) {
+        return { state: 'later' as const, code: 'BACKUP_RENT_LINE_BUSY' }
+      }
     } catch (err) {
       const code =
         typeof (err as { data?: { code?: unknown } })?.data?.code === 'string'
@@ -696,45 +796,58 @@ export const renewAccountBackupRentIfDue = internalAction({
       }
       return { state: 'failed' as const, code }
     }
-    const paid = await payBackupRent(deps, {
-      keys: keysRes.keys,
-      extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
-      maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,
-      opId: `rent:${String(args.userId)}`,
-    })
-    if (paid.ok) {
+    let keepRentTurn = false
+    try {
+      const paid = await payBackupRent(deps, {
+        keys: keysRes.keys,
+        extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
+        maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,
+        opId: `rent:${String(args.userId)}`,
+        onBeforeExtraTx: () => waitForFreeRentExtraTurn(ctx, args.userId),
+        onAfterTx: () => releaseRentTurn(ctx, args.userId),
+      })
+      if (paid.ok) {
+        await ctx.runMutation(
+          internal.passkeyBackupStore.recordBackupRentResult,
+          {
+            userId: args.userId,
+            ok: true,
+            minLiveUntilLedger: paid.minLiveUntilLedger,
+            verifiedAtLedger: paid.verifiedAtLedger,
+            coveredEntries: paid.entries.length,
+            actualFeeStroops: paid.feeStroops,
+            txHash: paid.txHash,
+            now,
+          }
+        )
+        return { state: 'paid' as const, txHash: paid.txHash }
+      }
+      if (paid.stage === 'pending') {
+        keepRentTurn = true
+        return { state: 'in_progress' as const, code: paid.code }
+      }
       await ctx.runMutation(
         internal.passkeyBackupStore.recordBackupRentResult,
         {
           userId: args.userId,
-          ok: true,
-          minLiveUntilLedger: paid.minLiveUntilLedger,
-          verifiedAtLedger: paid.verifiedAtLedger,
-          coveredEntries: paid.entries.length,
-          actualFeeStroops: paid.feeStroops,
-          txHash: paid.txHash,
+          ok: false,
+          error: paid.code,
+          ...(BigInt(paid.feeStroops) > BigInt(0)
+            ? { actualFeeStroops: paid.feeStroops }
+            : {}),
+          ...(paid.estimatedFeeStroops !== undefined
+            ? { estimatedFeeStroops: paid.estimatedFeeStroops }
+            : {}),
+          ...(paid.txHash !== undefined ? { txHash: paid.txHash } : {}),
           now,
         }
       )
-      return { state: 'paid' as const, txHash: paid.txHash }
+      return { state: 'failed' as const, code: paid.code }
+    } finally {
+      if (!keepRentTurn) {
+        await releaseRentTurn(ctx, args.userId)
+      }
     }
-    if (paid.stage === 'pending') {
-      return { state: 'in_progress' as const, code: paid.code }
-    }
-    await ctx.runMutation(internal.passkeyBackupStore.recordBackupRentResult, {
-      userId: args.userId,
-      ok: false,
-      error: paid.code,
-      ...(BigInt(paid.feeStroops) > BigInt(0)
-        ? { actualFeeStroops: paid.feeStroops }
-        : {}),
-      ...(paid.estimatedFeeStroops !== undefined
-        ? { estimatedFeeStroops: paid.estimatedFeeStroops }
-        : {}),
-      ...(paid.txHash !== undefined ? { txHash: paid.txHash } : {}),
-      now,
-    })
-    return { state: 'failed' as const, code: paid.code }
   },
 })
 
@@ -798,100 +911,146 @@ export const submitSignedBackupAdd = internalAction({
       name: args.name,
       signerKeyHex: args.signerKeyHex,
     }
-    const result = await sendInBackupSponsorLine({
-      opId: String(args.opId),
-      priority: 'normal',
-      firstSend: () =>
-        submitSignedBackupCall(deps, {
-          spec,
-          signedEntryB64: args.signedEntryB64,
-          maxTime: args.maxTime,
-          onBeforeSend: async ({ txHash }) => {
-            const [freshReading, sponsorBalanceStroops] = await Promise.all([
-              readRules(ask, args.account),
-              readSponsorBalanceStroops(server, sponsor.publicKey()),
-            ])
-            await ctx.runMutation(
-              internal.passkeyBackupStore.claimBackupAddSubmit,
-              {
-                opId: args.opId,
-                userId: args.userId,
-                sessionId: args.sessionId,
-                signedEntryB64: args.signedEntryB64,
-                txHash,
-                verifierContractId,
-                expectedWasmHash,
-                reading: freshReading,
-                sponsorBalanceStroops,
-                now,
+    const turnRef = backupAsk(opCtx.op).ref
+    let activeTurn: number | undefined
+    let keepTurnAfterReturn = false
+    let claimedReadingLedger = 0
+    let currentSendCount = 0
+    try {
+      const result = await sendInBackupSponsorLine({
+        opId: String(args.opId),
+        priority: 'normal',
+        firstSend: () =>
+          submitSignedBackupCall(deps, {
+            spec,
+            signedEntryB64: args.signedEntryB64,
+            maxTime: args.maxTime,
+            onClaimTurn: async () => {
+              const [freshReading, sponsorBalanceStroops] = await Promise.all([
+                readRules(ask, args.account),
+                readSponsorBalanceStroops(server, sponsor.publicKey()),
+              ])
+              const claimed = await ctx.runMutation(
+                internal.passkeyBackupStore.claimBackupAddSubmit,
+                {
+                  opId: args.opId,
+                  userId: args.userId,
+                  sessionId: args.sessionId,
+                  signedEntryB64: args.signedEntryB64,
+                  verifierContractId,
+                  expectedWasmHash,
+                  reading: freshReading,
+                  sponsorBalanceStroops,
+                  now,
+                }
+              )
+              if (freshReading.state === 'complete') {
+                claimedReadingLedger = freshReading.ledger
               }
-            )
-          },
-        }),
-      canRetry: async () => {
-        if (sponsorSendingStopped() || !sponsorEnabled()) {
-          return { ok: false as const }
-        }
-        const currentLedger = (await server.getLatestLedger()).sequence
-        return currentLedger < opCtx.op.signatureExpirationLedger
-          ? { ok: true as const, readingLedger: currentLedger }
-          : { ok: false as const }
-      },
-      resendSameApproval: (previousTxHash, readingLedger) =>
-        resendSignedBackupCall(deps, {
-          spec,
-          signedEntryB64: args.signedEntryB64,
-          maxTime: freshBackupEnvelopeMaxTime({
-            kind: 'backup_add',
-            signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
-            readingLedger,
-            nowMs: Date.now(),
+              if (claimed.queued) {
+                return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+              }
+              activeTurn = claimed.held
+            },
+            onBeforeSend: async ({ txHash }) => {
+              const marked = await ctx.runMutation(
+                internal.passkeyBackupStore.markQueuedBackupOpSubmitted,
+                {
+                  opId: args.opId,
+                  txHash,
+                  readingLedger: claimedReadingLedger,
+                  now: Date.now(),
+                }
+              )
+              if (!marked.turn) {
+                return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+              }
+              activeTurn = marked.held
+              currentSendCount = 1
+            },
           }),
-          maxFeeCapStroops: BACKUP_ADD_MAX_FEE_STROOPS,
-          onBeforeResend: async ({ newTxHash }) => {
-            await ctx.runMutation(
-              internal.passkeyBackupStore.replaceBackupOpTxHash,
-              {
-                opId: args.opId,
-                expectedPreviousTxHash: previousTxHash,
-                newTxHash,
-                readingLedger,
-                now: Date.now(),
+        canRetry: async () => {
+          if (sponsorSendingStopped() || !sponsorEnabled()) {
+            return { ok: false as const }
+          }
+          const currentLedger = (await server.getLatestLedger()).sequence
+          return currentLedger < opCtx.op.signatureExpirationLedger
+            ? { ok: true as const, readingLedger: currentLedger }
+            : { ok: false as const }
+        },
+        resendSameApproval: (previousTxHash, readingLedger) =>
+          resendSignedBackupCall(deps, {
+            spec,
+            signedEntryB64: args.signedEntryB64,
+            maxTime: freshBackupEnvelopeMaxTime({
+              kind: 'backup_add',
+              signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
+              readingLedger,
+              nowMs: Date.now(),
+            }),
+            maxFeeCapStroops: BACKUP_ADD_MAX_FEE_STROOPS,
+            onBeforeResend: async ({ newTxHash }) => {
+              const replaced = await ctx.runMutation(
+                internal.passkeyBackupStore.replaceBackupOpTxHash,
+                {
+                  opId: args.opId,
+                  expectedPreviousTxHash: previousTxHash,
+                  expectedSendCount: currentSendCount,
+                  newTxHash,
+                  readingLedger,
+                  now: Date.now(),
+                }
+              )
+              if (!replaced.turn) {
+                return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
               }
-            )
-          },
-        }),
-    })
-    if (result.ok || result.stage === 'failed') {
-      const postReading = await readRules(ask, args.account)
-      await ctx.runMutation(internal.passkeyBackupStore.reconcileBackupAdd, {
-        opId: args.opId,
-        verifierContractId,
-        expectedWasmHash,
-        reading: postReading,
-        actualFeeStroops: result.feeStroops,
-        now: Date.now(),
+              activeTurn = replaced.held
+              currentSendCount = replaced.sendCount
+            },
+          }),
       })
-    } else if (result.stage === 'cap') {
-      await ctx.runMutation(
-        internal.passkeyBackupStore.recordBackupFeeRefusal,
-        {
-          kind: 'backup_add',
-          estimatedFeeStroops: result.estimatedFeeStroops ?? '0',
-          now,
-        }
-      )
-      await ctx.runMutation(
-        internal.passkeyBackupStore.cancelPreparedBackupOp,
-        {
+      if (result.ok || result.stage === 'failed') {
+        const postReading = await readRules(ask, args.account)
+        await ctx.runMutation(internal.passkeyBackupStore.reconcileBackupAdd, {
           opId: args.opId,
-          userId: args.userId,
-          sessionId: args.sessionId,
-          now,
-        }
-      )
+          verifierContractId,
+          expectedWasmHash,
+          reading: postReading,
+          actualFeeStroops: result.feeStroops,
+          now: Date.now(),
+        })
+      } else if (result.stage === 'cap') {
+        await ctx.runMutation(
+          internal.passkeyBackupStore.recordBackupFeeRefusal,
+          {
+            kind: 'backup_add',
+            estimatedFeeStroops: result.estimatedFeeStroops ?? '0',
+            now,
+          }
+        )
+        await ctx.runMutation(
+          internal.passkeyBackupStore.cancelPreparedBackupOp,
+          {
+            opId: args.opId,
+            userId: args.userId,
+            sessionId: args.sessionId,
+            now,
+          }
+        )
+      } else if (result.stage === 'pending' && !result.queued) {
+        keepTurnAfterReturn = true
+      }
+      return result
+    } finally {
+      if (activeTurn !== undefined && !keepTurnAfterReturn) {
+        await ctx
+          .runMutation(internal.sendTurns.leave, {
+            ref: turnRef,
+            turn: activeTurn,
+          })
+          .catch(() => undefined)
+      }
     }
-    return result
   },
 })
 
@@ -1033,131 +1192,179 @@ export const submitSignedBackupRemoval = internalAction({
         ? BigInt(opCtx.op.maxFeeStroops)
         : BACKUP_RECOVERY_MAX_FEE_STROOPS
 
+    const turnRef = backupAsk(opCtx.op).ref
+    let activeTurn: number | undefined
+    let keepTurnAfterReturn = false
+    let claimedReadingLedger = 0
     let claimedMaxFee = maxFeeCapStroops
-    const result = await sendInBackupSponsorLine({
-      opId: String(args.opId),
-      priority: 'recovery',
-      firstSend: () =>
-        submitSignedBackupCall(deps, {
-          spec,
-          signedEntryB64: args.signedEntryB64,
-          maxTime: args.maxTime,
-          maxFeeCapStroops,
-          onBeforeSend: async ({ txHash, maxFeeStroops }) => {
-            const [freshReading, sponsorBalanceStroops] = await Promise.all([
-              readRules(ask, args.account),
-              readSponsorBalanceStroops(server, sponsor.publicKey()),
-            ])
-            const claimed = await ctx.runMutation(
-              internal.passkeyBackupStore.claimBackupRemovalSubmit,
+    let currentSendCount = 0
+    try {
+      const result = await sendInBackupSponsorLine({
+        opId: String(args.opId),
+        priority: 'recovery',
+        firstSend: () =>
+          submitSignedBackupCall(deps, {
+            spec,
+            signedEntryB64: args.signedEntryB64,
+            maxTime: args.maxTime,
+            maxFeeCapStroops,
+            onClaimTurn: async ({ maxFeeStroops }) => {
+              const [freshReading, sponsorBalanceStroops] = await Promise.all([
+                readRules(ask, args.account),
+                readSponsorBalanceStroops(server, sponsor.publicKey()),
+              ])
+              const claimed = await ctx.runMutation(
+                internal.passkeyBackupStore.claimBackupRemovalSubmit,
+                {
+                  opId: args.opId,
+                  userId: args.userId,
+                  sessionId: args.sessionId,
+                  signedEntryB64: args.signedEntryB64,
+                  verifierContractId,
+                  expectedWasmHash,
+                  reading: freshReading,
+                  submittedMaxFeeStroops: maxFeeStroops,
+                  sponsorBalanceStroops,
+                  now,
+                }
+              )
+              claimedMaxFee = BigInt(claimed.maxFeeStroops)
+              if (freshReading.state === 'complete') {
+                claimedReadingLedger = freshReading.ledger
+              }
+              if (claimed.queued) {
+                return {
+                  sendNow: false,
+                  code: claimed.waitingForOpId
+                    ? 'BACKUP_QUEUED_AFTER_TAKEOVER'
+                    : 'BACKUP_WAITING_TURN',
+                }
+              }
+              activeTurn = claimed.held
+            },
+            onBeforeSend: async ({ txHash }) => {
+              const marked = await ctx.runMutation(
+                internal.passkeyBackupStore.markQueuedBackupRemovalSubmitted,
+                {
+                  opId: args.opId,
+                  txHash,
+                  readingLedger: claimedReadingLedger,
+                  now: Date.now(),
+                }
+              )
+              if (!marked.turn) {
+                return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+              }
+              activeTurn = marked.held
+              currentSendCount = 1
+            },
+          }),
+        canRetry: async () => {
+          if (sponsorSendingStopped()) return { ok: false as const }
+          const currentLedger = (await server.getLatestLedger()).sequence
+          return currentLedger < opCtx.op.signatureExpirationLedger
+            ? { ok: true as const, readingLedger: currentLedger }
+            : { ok: false as const }
+        },
+        resendSameApproval: (previousTxHash, readingLedger) =>
+          resendSignedBackupCall(deps, {
+            spec,
+            signedEntryB64: args.signedEntryB64,
+            maxTime: freshBackupEnvelopeMaxTime({
+              kind: opCtx.op.kind,
+              signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
+              targetValidUntil: opCtx.op.targetValidUntil,
+              readingLedger,
+              nowMs: Date.now(),
+            }),
+            maxFeeCapStroops: claimedMaxFee,
+            onBeforeResend: async ({ newTxHash }) => {
+              const replaced = await ctx.runMutation(
+                internal.passkeyBackupStore.replaceBackupOpTxHash,
+                {
+                  opId: args.opId,
+                  expectedPreviousTxHash: previousTxHash,
+                  expectedSendCount: currentSendCount,
+                  newTxHash,
+                  readingLedger,
+                  now: Date.now(),
+                }
+              )
+              if (!replaced.turn) {
+                return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+              }
+              activeTurn = replaced.held
+              currentSendCount = replaced.sendCount
+            },
+          }),
+      })
+
+      if (result.ok || result.stage === 'failed') {
+        const postReading = await readRules(ask, args.account)
+        const rec = await ctx.runMutation(
+          internal.passkeyBackupStore.reconcileBackupRemoval,
+          {
+            opId: args.opId,
+            verifierContractId,
+            expectedWasmHash,
+            reading: postReading,
+            actualFeeStroops: result.feeStroops,
+            now: Date.now(),
+          }
+        )
+        if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
+          const tabRead = await readTabNextKeyIdAfterLedger(server, {
+            tabContractId,
+            passphrase,
+            account: args.account,
+            afterLedger: rec.afterLedger,
+          })
+          if (tabRead) {
+            await ctx.runMutation(
+              internal.passkeyBackupStore.reconcileBackupRemoval,
               {
                 opId: args.opId,
-                userId: args.userId,
-                sessionId: args.sessionId,
-                signedEntryB64: args.signedEntryB64,
-                txHash,
                 verifierContractId,
                 expectedWasmHash,
-                reading: freshReading,
-                submittedMaxFeeStroops: maxFeeStroops,
-                sponsorBalanceStroops,
-                now,
-              }
-            )
-            claimedMaxFee = BigInt(claimed.maxFeeStroops)
-            if (claimed.queued) {
-              return { sendNow: false }
-            }
-          },
-        }),
-      canRetry: async () => {
-        if (sponsorSendingStopped()) return { ok: false as const }
-        const currentLedger = (await server.getLatestLedger()).sequence
-        return currentLedger < opCtx.op.signatureExpirationLedger
-          ? { ok: true as const, readingLedger: currentLedger }
-          : { ok: false as const }
-      },
-      resendSameApproval: (previousTxHash, readingLedger) =>
-        resendSignedBackupCall(deps, {
-          spec,
-          signedEntryB64: args.signedEntryB64,
-          maxTime: freshBackupEnvelopeMaxTime({
-            kind: opCtx.op.kind,
-            signatureExpirationLedger: opCtx.op.signatureExpirationLedger,
-            targetValidUntil: opCtx.op.targetValidUntil,
-            readingLedger,
-            nowMs: Date.now(),
-          }),
-          maxFeeCapStroops: claimedMaxFee,
-          onBeforeResend: async ({ newTxHash }) => {
-            await ctx.runMutation(
-              internal.passkeyBackupStore.replaceBackupOpTxHash,
-              {
-                opId: args.opId,
-                expectedPreviousTxHash: previousTxHash,
-                newTxHash,
-                readingLedger,
+                reading: postReading,
+                tabNextKeyId: tabRead,
                 now: Date.now(),
               }
             )
-          },
-        }),
-    })
-
-    if (result.ok || result.stage === 'failed') {
-      const postReading = await readRules(ask, args.account)
-      const rec = await ctx.runMutation(
-        internal.passkeyBackupStore.reconcileBackupRemoval,
-        {
-          opId: args.opId,
-          verifierContractId,
-          expectedWasmHash,
-          reading: postReading,
-          actualFeeStroops: result.feeStroops,
-          now: Date.now(),
+          }
         }
-      )
-      if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
-        const tabRead = await readTabNextKeyIdAfterLedger(server, {
-          tabContractId,
-          passphrase,
-          account: args.account,
-          afterLedger: rec.afterLedger,
-        })
-        if (tabRead) {
-          await ctx.runMutation(
-            internal.passkeyBackupStore.reconcileBackupRemoval,
-            {
-              opId: args.opId,
-              verifierContractId,
-              expectedWasmHash,
-              reading: postReading,
-              tabNextKeyId: tabRead,
-              now: Date.now(),
-            }
-          )
-        }
+      } else if (result.stage === 'cap') {
+        await ctx.runMutation(
+          internal.passkeyBackupStore.recordBackupFeeRefusal,
+          {
+            kind: args.kind,
+            estimatedFeeStroops: result.estimatedFeeStroops ?? '0',
+            now,
+          }
+        )
+        await ctx.runMutation(
+          internal.passkeyBackupStore.cancelPreparedBackupOp,
+          {
+            opId: args.opId,
+            userId: args.userId,
+            sessionId: args.sessionId,
+            now,
+          }
+        )
+      } else if (result.stage === 'pending' && !result.queued) {
+        keepTurnAfterReturn = true
       }
-    } else if (result.stage === 'cap') {
-      await ctx.runMutation(
-        internal.passkeyBackupStore.recordBackupFeeRefusal,
-        {
-          kind: args.kind,
-          estimatedFeeStroops: result.estimatedFeeStroops ?? '0',
-          now,
-        }
-      )
-      await ctx.runMutation(
-        internal.passkeyBackupStore.cancelPreparedBackupOp,
-        {
-          opId: args.opId,
-          userId: args.userId,
-          sessionId: args.sessionId,
-          now,
-        }
-      )
+      return result
+    } finally {
+      if (activeTurn !== undefined && !keepTurnAfterReturn) {
+        await ctx
+          .runMutation(internal.sendTurns.leave, {
+            ref: turnRef,
+            turn: activeTurn,
+          })
+          .catch(() => undefined)
+      }
     }
-    return result
   },
 })
 
@@ -1395,438 +1602,280 @@ export const followUpBackupOp = internalAction({
   handler: async (ctx, args): Promise<{ state: string }> => {
     const attempt = args.attempt ?? 0
     const now = args.now ?? Date.now()
-    const opCtx = await ctx.runQuery(
-      internal.passkeyBackupStore.getBackupOpForFollowUp,
-      { opId: args.opId }
-    )
-    if (!opCtx) return { state: 'noop' }
+    let turnRef = backupAsk({
+      _id: args.opId,
+      parentId: '' as Id<'passkeyCredentials'>,
+      kind: 'backup_remove',
+    }).ref
+    let activeTurn: number | undefined = args.turn
+    let keepTurnAfterReturn = false
+    try {
+      const opCtx = await ctx.runQuery(
+        internal.passkeyBackupStore.getBackupOpForFollowUp,
+        { opId: args.opId }
+      )
+      if (!opCtx) return { state: 'noop' }
+      turnRef = backupAsk(opCtx.op).ref
 
-    const { op, guard, waitingForOp } = opCtx
-    const stillNeedsWork =
-      op.status === 'submitted' ||
-      op.status === 'queued' ||
-      (op.status === 'landed' &&
-        (op.kind === 'backup_remove' || op.kind === 'backup_expire') &&
-        guard !== null &&
-        guard.intakeState !== 'open' &&
-        guard.closedByRecoveryId === op.recoveryId)
-    if (!stillNeedsWork) return { state: 'noop' }
+      const { op, guard, waitingForOp } = opCtx
+      const stillNeedsWork =
+        op.status === 'submitted' ||
+        op.status === 'queued' ||
+        (op.status === 'landed' &&
+          (op.kind === 'backup_remove' || op.kind === 'backup_expire') &&
+          guard !== null &&
+          guard.intakeState !== 'open' &&
+          guard.closedByRecoveryId === op.recoveryId)
+      if (!stillNeedsWork) return { state: 'noop' }
 
-    const isSuperseded =
-      op.recoveryListSeq !== undefined &&
-      guard?.recoveryListSeq !== undefined &&
-      op.recoveryListSeq !== guard.recoveryListSeq
+      const isSuperseded =
+        op.recoveryListSeq !== undefined &&
+        guard?.recoveryListSeq !== undefined &&
+        op.recoveryListSeq !== guard.recoveryListSeq
 
-    // Plan the next look BEFORE asking the network so a thrown RPC request can
-    // never break the follow-up chain; cancel it if this pass finishes cleanly.
-    // Queued take-over ops and superseded ops stay capped at 15 s so a missed
-    // read near expiry never backs off to 5 minutes.
-    const nextJobId =
-      attempt < FOLLOW_UP_MAX_ATTEMPTS
-        ? await ctx.scheduler.runAfter(
-            followUpDelayMs(attempt, {
-              queuedOrSuperseded: op.status === 'queued' || isSuperseded,
-            }),
-            internal.passkeyBackup.followUpBackupOp,
-            { opId: args.opId, attempt: attempt + 1 }
-          )
-        : null
-    const cancelNext = async () => {
-      if (nextJobId) await ctx.scheduler.cancel(nextJobId)
-    }
-
-    const {
-      server,
-      passphrase,
-      tabContractId,
-      verifierContractId,
-      expectedWasmHash,
-      ask,
-    } = loadBackupReadConfig()
-    const reading = await readRules(ask, opCtx.account)
-    if (reading.state !== 'complete') {
-      return { state: 'incomplete' }
-    }
-
-    // Queued first removal of a `lost` take-over: wait until the superseded
-    // open old change is booked, then verify survivor usability and send once.
-    if (op.status === 'queued') {
-      if (waitingForOp && waitingForOp.status === 'submitted') {
-        const waitLedgers = Math.max(
-          1,
-          waitingForOp.signatureExpirationLedger - reading.ledger + 1
-        )
-        const delayMs = Math.max(5_000, Math.min(30_000, waitLedgers * 5_000))
-        await cancelNext()
-        if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
-          await ctx.scheduler.runAfter(
-            delayMs,
-            internal.passkeyBackup.followUpBackupOp,
-            { opId: args.opId, attempt: attempt + 1 }
-          )
-        }
-        return { state: 'waiting_prior_op' }
+      // Plan the next look BEFORE asking the network so a thrown RPC request can
+      // never break the follow-up chain; cancel it if this pass finishes cleanly.
+      // Queued ops and superseded ops stay capped at 15 s so a missed read near
+      // expiry never backs off to 5 minutes.
+      const nextJobId =
+        attempt < FOLLOW_UP_MAX_ATTEMPTS
+          ? await ctx.scheduler.runAfter(
+              followUpDelayMs(attempt, {
+                queuedOrSuperseded: op.status === 'queued' || isSuperseded,
+              }),
+              internal.passkeyBackup.followUpBackupOp,
+              { opId: args.opId, attempt: attempt + 1 }
+            )
+          : null
+      const cancelNext = async () => {
+        if (nextJobId) await ctx.scheduler.cancel(nextJobId)
       }
-      if (reading.ledger > op.signatureExpirationLedger) {
-        const expired = await ctx.runMutation(
-          internal.passkeyBackupStore.reconcileBackupRemoval,
-          {
-            opId: args.opId,
-            verifierContractId,
-            expectedWasmHash,
-            reading,
-            now,
-          }
-        )
-        if (expired.state === 'not_landed_drift') {
-          await ctx.scheduler.runAfter(
-            0,
-            internal.passkeyBackup.reconcileDriftAction,
-            { userId: op.userId }
-          )
-        }
-        await cancelNext()
-        return { state: expired.state }
+
+      const {
+        server,
+        passphrase,
+        tabContractId,
+        verifierContractId,
+        expectedWasmHash,
+        ask,
+      } = loadBackupReadConfig()
+      const reading = await readRules(ask, opCtx.account)
+      if (reading.state !== 'complete') {
+        return { state: 'incomplete' }
       }
-      if (
-        !sponsorSendingStopped() &&
-        op.signedEntryB64 &&
-        process.env.SPONSOR_SECRET?.trim()
-      ) {
-        if (op.kind === 'backup_expire' && op.targetValidUntil !== undefined) {
-          const targetNow = reading.rules.find((r) => r.id === op.targetRuleId)
-          if (
-            !targetNow ||
-            (targetNow.validUntil !== null &&
-              targetNow.validUntil <= op.targetValidUntil)
-          ) {
-            return { state: 'waiting_rule_expiry' }
-          }
-        }
-        const spec = buildSpecForOp({
-          op,
-          verifierContractId,
-          enrollmentCandidate: opCtx.enrollmentCandidate,
-        })
-        const approver = opCtx.knownSigners.find(
-          (s) => s.credentialId === op.approverCredentialId
-        )
-        if (spec && approver) {
-          const usable = await isSurvivorUsableForLedger(server, {
-            account: opCtx.account,
-            reading,
-            expectedWasmHash: opCtx.wasmHash || expectedWasmHash,
-            verifierContractId,
-            approverCredentialId: approver.credentialId,
-            approverPublicKeyRaw: approver.publicKeyRaw,
-            approverRuleId: op.approverRuleId,
-            requiredLivePastLedger: op.signatureExpirationLedger,
-          })
-          if (usable.usable) {
-            const signCfg = loadBackupSigningConfig({
-              allowRecoveryWhileDisabled: true,
-            })
-            const sent = await sendInBackupSponsorLine({
-              opId: String(args.opId),
-              priority: 'recovery',
-              firstSend: () =>
-                submitSignedBackupCall(signCfg.deps, {
-                  spec,
-                  signedEntryB64: op.signedEntryB64!,
-                  maxTime: freshBackupEnvelopeMaxTime({
-                    kind: op.kind,
-                    signatureExpirationLedger: op.signatureExpirationLedger,
-                    targetValidUntil: op.targetValidUntil,
-                    readingLedger: reading.ledger,
-                    nowMs: Date.now(),
-                  }),
-                  maxFeeCapStroops: BigInt(op.maxFeeStroops),
-                  onBeforeSend: async ({ txHash }) => {
-                    await ctx.runMutation(
-                      internal.passkeyBackupStore
-                        .markQueuedBackupRemovalSubmitted,
-                      {
-                        opId: args.opId,
-                        txHash,
-                        readingLedger: reading.ledger,
-                        now: Date.now(),
-                      }
-                    )
-                  },
-                }),
-              canRetry: async () => {
-                if (sponsorSendingStopped()) return { ok: false as const }
-                const currentLedger = (await server.getLatestLedger()).sequence
-                return currentLedger < op.signatureExpirationLedger
-                  ? { ok: true as const, readingLedger: currentLedger }
-                  : { ok: false as const }
-              },
-              resendSameApproval: (previousTxHash, readingLedger) =>
-                resendSignedBackupCall(signCfg.deps, {
-                  spec,
-                  signedEntryB64: op.signedEntryB64!,
-                  maxTime: freshBackupEnvelopeMaxTime({
-                    kind: op.kind,
-                    signatureExpirationLedger: op.signatureExpirationLedger,
-                    targetValidUntil: op.targetValidUntil,
-                    readingLedger,
-                    nowMs: Date.now(),
-                  }),
-                  maxFeeCapStroops: BigInt(op.maxFeeStroops),
-                  onBeforeResend: async ({ newTxHash }) => {
-                    await ctx.runMutation(
-                      internal.passkeyBackupStore.replaceBackupOpTxHash,
-                      {
-                        opId: args.opId,
-                        expectedPreviousTxHash: previousTxHash,
-                        newTxHash,
-                        readingLedger,
-                        now: Date.now(),
-                      }
-                    )
-                  },
-                }),
-            })
-            if (sent.ok || sent.stage === 'failed') {
-              const postReading = await readRules(ask, opCtx.account)
-              const afterSend = await ctx.runMutation(
-                internal.passkeyBackupStore.reconcileBackupRemoval,
-                {
-                  opId: args.opId,
-                  verifierContractId,
-                  expectedWasmHash,
-                  reading: postReading,
-                  actualFeeStroops: sent.feeStroops,
-                  now: Date.now(),
-                }
-              )
-              if (
-                afterSend.state === 'awaiting_tab_cut_read' &&
-                tabContractId
-              ) {
-                const tabRead = await readTabNextKeyIdAfterLedger(server, {
-                  tabContractId,
-                  passphrase,
-                  account: opCtx.account,
-                  afterLedger: afterSend.afterLedger,
-                })
-                if (tabRead) {
-                  const reopened = await ctx.runMutation(
-                    internal.passkeyBackupStore.reconcileBackupRemoval,
-                    {
-                      opId: args.opId,
-                      verifierContractId,
-                      expectedWasmHash,
-                      reading: postReading,
-                      tabNextKeyId: tabRead,
-                      now: Date.now(),
-                    }
-                  )
-                  if (reopened.state === 'completed_and_reopened') {
-                    await cancelNext()
-                  }
-                  return { state: reopened.state }
-                }
-                await cancelNext()
-                if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
-                  await ctx.scheduler.runAfter(
-                    FOLLOW_UP_TAB_NEXT_LEDGER_MS,
-                    internal.passkeyBackup.followUpBackupOp,
-                    { opId: args.opId, attempt: attempt + 1 }
-                  )
-                }
-                return { state: 'awaiting_tab_cut_read' }
+
+      // Queued add or removal waiting for its sponsor turn (or for a superseded
+      // prior change to settle): send once its turn is held, or settle past expiry.
+      if (op.status === 'queued') {
+        if (op.kind === 'backup_add') {
+          if (reading.ledger > op.signatureExpirationLedger) {
+            const expired = await ctx.runMutation(
+              internal.passkeyBackupStore.reconcileBackupAdd,
+              {
+                opId: args.opId,
+                verifierContractId,
+                expectedWasmHash,
+                reading,
+                now,
               }
-              if (
-                afterSend.state === 'more_rules_remain' &&
-                afterSend.nextExpiryLedger !== undefined
-              ) {
-                await cancelNext()
+            )
+            await cancelNext()
+            return { state: expired.state }
+          }
+          if (guard && guard.intakeState !== 'open') {
+            return { state: 'queued_waiting' }
+          }
+          if (
+            sponsorEnabled() &&
+            !sponsorSendingStopped() &&
+            op.signedEntryB64 &&
+            process.env.SPONSOR_SECRET?.trim()
+          ) {
+            const spec = buildSpecForOp({
+              op,
+              verifierContractId,
+              enrollmentCandidate: opCtx.enrollmentCandidate,
+            })
+            if (spec) {
+              const signCfg = loadBackupSigningConfig()
+              let currentSendCount = 0
+              const sent = await sendInBackupSponsorLine({
+                opId: String(args.opId),
+                priority: 'normal',
+                firstSend: () =>
+                  submitSignedBackupCall(signCfg.deps, {
+                    spec,
+                    signedEntryB64: op.signedEntryB64!,
+                    maxTime: freshBackupEnvelopeMaxTime({
+                      kind: 'backup_add',
+                      signatureExpirationLedger: op.signatureExpirationLedger,
+                      readingLedger: reading.ledger,
+                      nowMs: Date.now(),
+                    }),
+                    maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                    onClaimTurn:
+                      activeTurn === undefined
+                        ? async () => {
+                            const claimedTurn = await ctx.runMutation(
+                              internal.passkeyBackupStore
+                                .claimQueuedBackupOpTurn,
+                              {
+                                opId: args.opId,
+                                readingLedger: reading.ledger,
+                              }
+                            )
+                            if (!claimedTurn.turn) {
+                              return {
+                                sendNow: false,
+                                code: 'BACKUP_WAITING_TURN',
+                              }
+                            }
+                            activeTurn = claimedTurn.held
+                          }
+                        : undefined,
+                    onBeforeSend: async ({ txHash }) => {
+                      const marked = await ctx.runMutation(
+                        internal.passkeyBackupStore.markQueuedBackupOpSubmitted,
+                        {
+                          opId: args.opId,
+                          txHash,
+                          readingLedger: reading.ledger,
+                          now: Date.now(),
+                        }
+                      )
+                      if (!marked.turn) {
+                        return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+                      }
+                      activeTurn = marked.held
+                      currentSendCount = 1
+                    },
+                  }),
+                canRetry: async () => {
+                  if (sponsorSendingStopped() || !sponsorEnabled()) {
+                    return { ok: false as const }
+                  }
+                  const currentLedger = (await server.getLatestLedger())
+                    .sequence
+                  return currentLedger < op.signatureExpirationLedger
+                    ? { ok: true as const, readingLedger: currentLedger }
+                    : { ok: false as const }
+                },
+                resendSameApproval: (previousTxHash, readingLedger) =>
+                  resendSignedBackupCall(signCfg.deps, {
+                    spec,
+                    signedEntryB64: op.signedEntryB64!,
+                    maxTime: freshBackupEnvelopeMaxTime({
+                      kind: 'backup_add',
+                      signatureExpirationLedger: op.signatureExpirationLedger,
+                      readingLedger,
+                      nowMs: Date.now(),
+                    }),
+                    maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                    onBeforeResend: async ({ newTxHash }) => {
+                      const replaced = await ctx.runMutation(
+                        internal.passkeyBackupStore.replaceBackupOpTxHash,
+                        {
+                          opId: args.opId,
+                          expectedPreviousTxHash: previousTxHash,
+                          expectedSendCount: currentSendCount,
+                          newTxHash,
+                          readingLedger,
+                          now: Date.now(),
+                        }
+                      )
+                      if (!replaced.turn) {
+                        return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+                      }
+                      activeTurn = replaced.held
+                      currentSendCount = replaced.sendCount
+                    },
+                  }),
+              })
+              if (sent.ok || sent.stage === 'failed') {
+                const postReading = await readRules(ask, opCtx.account)
+                const afterSend = await ctx.runMutation(
+                  internal.passkeyBackupStore.reconcileBackupAdd,
+                  {
+                    opId: args.opId,
+                    verifierContractId,
+                    expectedWasmHash,
+                    reading: postReading,
+                    actualFeeStroops: sent.feeStroops,
+                    now: Date.now(),
+                  }
+                )
                 if (
-                  !afterSend.scheduledExpiryLook &&
-                  attempt < FOLLOW_UP_MAX_ATTEMPTS &&
-                  postReading.state === 'complete'
+                  afterSend.state !== 'waiting_signature_expiry' &&
+                  afterSend.state !== 'incomplete'
                 ) {
-                  const waitLedgers = Math.max(
-                    1,
-                    afterSend.nextExpiryLedger - postReading.ledger + 1
-                  )
-                  await ctx.scheduler.runAfter(
-                    waitLedgers * 5_000,
-                    internal.passkeyBackup.followUpBackupOp,
-                    { opId: args.opId, attempt: attempt + 1 }
-                  )
+                  await cancelNext()
                 }
                 return { state: afterSend.state }
               }
-              if (
-                afterSend.state !== 'waiting_signature_expiry' &&
-                afterSend.state !== 'waiting_rule_expiry' &&
-                afterSend.state !== 'waiting_practice_grants' &&
-                afterSend.state !== 'incomplete'
-              ) {
-                await cancelNext()
+              if (!sent.ok && sent.stage === 'pending' && !sent.queued) {
+                keepTurnAfterReturn = true
               }
-              return { state: afterSend.state }
             }
           }
+          return { state: 'queued_waiting' }
         }
-      }
-      return { state: 'queued_waiting' }
-    }
 
-    const txHashes =
-      op.txHashes && op.txHashes.length > 0
-        ? op.txHashes
-        : op.txHash
-          ? [op.txHash]
-          : []
-    const probed =
-      op.status !== 'landed' && txHashes.length > 0
-        ? await probeBackupTxHashes(server, {
-            txHashes,
-            preparedLedger: op.preparedLedger,
-            signatureExpirationLedger: op.signatureExpirationLedger,
-          })
-        : {
-            observedFeeStroops: null,
-            observedFeeTxHashes: [],
-            provenAbsentTxHashes: [],
-            anyLanded: false,
-          }
-
-    if (op.kind === 'backup_add') {
-      const rec = await ctx.runMutation(
-        internal.passkeyBackupStore.reconcileBackupAdd,
-        {
-          opId: args.opId,
-          verifierContractId,
-          expectedWasmHash,
-          reading,
-          ...(probed.observedFeeStroops !== null
-            ? { actualFeeStroops: probed.observedFeeStroops }
-            : {}),
-          observedFeeTxHashes: probed.observedFeeTxHashes,
-          provenAbsentTxHashes: probed.provenAbsentTxHashes,
-          now,
-        }
-      )
-      if (
-        rec.state !== 'waiting_signature_expiry' &&
-        rec.state !== 'incomplete'
-      ) {
-        await cancelNext()
-      }
-      return { state: rec.state }
-    }
-
-    if (op.kind !== 'backup_remove' && op.kind !== 'backup_expire') {
-      await cancelNext()
-      return { state: 'noop' }
-    }
-
-    const rec = await ctx.runMutation(
-      internal.passkeyBackupStore.reconcileBackupRemoval,
-      {
-        opId: args.opId,
-        verifierContractId,
-        expectedWasmHash,
-        reading,
-        ...(probed.observedFeeStroops !== null
-          ? { actualFeeStroops: probed.observedFeeStroops }
-          : {}),
-        observedFeeTxHashes: probed.observedFeeTxHashes,
-        provenAbsentTxHashes: probed.provenAbsentTxHashes,
-        now,
-      }
-    )
-
-    if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
-      const tabRead = await readTabNextKeyIdAfterLedger(server, {
-        tabContractId,
-        passphrase,
-        account: opCtx.account,
-        afterLedger: rec.afterLedger,
-      })
-      if (tabRead) {
-        const reopened = await ctx.runMutation(
-          internal.passkeyBackupStore.reconcileBackupRemoval,
-          {
-            opId: args.opId,
-            verifierContractId,
-            expectedWasmHash,
-            reading,
-            tabNextKeyId: tabRead,
-            now: Date.now(),
-          }
-        )
-        if (reopened.state === 'completed_and_reopened') {
-          await cancelNext()
-        }
-        return { state: reopened.state }
-      }
-      // Need a strictly later ledger than `reading.ledger`: reschedule quickly.
-      await cancelNext()
-      if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
-        await ctx.scheduler.runAfter(
-          FOLLOW_UP_TAB_NEXT_LEDGER_MS,
-          internal.passkeyBackup.followUpBackupOp,
-          { opId: args.opId, attempt: attempt + 1 }
-        )
-      }
-      return { state: 'awaiting_tab_cut_read' }
-    }
-
-    if (rec.state === 'waiting_signature_expiry') {
-      // A superseded old op is only read and booked, never sent again; set the
-      // next look straight at its expiry ledger so a queued take-over op is
-      // not delayed behind five-minute backoff.
-      if (isSuperseded) {
-        const waitLedgers = Math.max(
-          1,
-          op.signatureExpirationLedger - reading.ledger + 1
-        )
-        const delayMs = Math.max(5_000, Math.min(30_000, waitLedgers * 5_000))
-        await cancelNext()
-        if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
-          await ctx.scheduler.runAfter(
-            delayMs,
-            internal.passkeyBackup.followUpBackupOp,
-            { opId: args.opId, attempt: attempt + 1 }
+        if (waitingForOp && waitingForOp.status === 'submitted') {
+          const waitLedgers = Math.max(
+            1,
+            waitingForOp.signatureExpirationLedger - reading.ledger + 1
           )
+          const delayMs = Math.max(5_000, Math.min(30_000, waitLedgers * 5_000))
+          await cancelNext()
+          if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+            await ctx.scheduler.runAfter(
+              delayMs,
+              internal.passkeyBackup.followUpBackupOp,
+              { opId: args.opId, attempt: attempt + 1 }
+            )
+          }
+          return { state: 'waiting_prior_op' }
         }
-        return { state: 'waiting_signature_expiry' }
-      }
-      // Claimed removal not yet landed before signature expiry: if the latest
-      // envelope is NOT_FOUND and sending is not globally stopped, resend the
-      // exact same signed approval with a fresh sponsor sequence number (works
-      // even when SPONSOR_ENABLED is off) after confirming survivor usability.
-      const latestHash = op.txHash
-      if (
-        !probed.anyLanded &&
-        probed.observedFeeStroops === null &&
-        op.signedEntryB64 &&
-        latestHash &&
-        !sponsorSendingStopped() &&
-        reading.ledger < op.signatureExpirationLedger
-      ) {
-        const latestGot = await server
-          .getTransaction(latestHash)
-          .catch(() => null)
-        if (latestGot && latestGot.status === 'NOT_FOUND') {
-          // The action or another look may have sent it a moment ago: look
-          // again when its ledger can have closed, before sending it twice.
-          const resendInMs = op.updatedAt + FOLLOW_UP_RESEND_AFTER_MS - now
-          if (resendInMs > 0) {
-            await cancelNext()
-            if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
-              await ctx.scheduler.runAfter(
-                resendInMs,
-                internal.passkeyBackup.followUpBackupOp,
-                { opId: args.opId, attempt: attempt + 1 }
-              )
+        if (reading.ledger > op.signatureExpirationLedger) {
+          const expired = await ctx.runMutation(
+            internal.passkeyBackupStore.reconcileBackupRemoval,
+            {
+              opId: args.opId,
+              verifierContractId,
+              expectedWasmHash,
+              reading,
+              now,
             }
-            return { state: 'waiting_ledger' }
+          )
+          if (expired.state === 'not_landed_drift') {
+            await ctx.scheduler.runAfter(
+              0,
+              internal.passkeyBackup.reconcileDriftAction,
+              { userId: op.userId }
+            )
+          }
+          await cancelNext()
+          return { state: expired.state }
+        }
+        if (
+          !sponsorSendingStopped() &&
+          op.signedEntryB64 &&
+          process.env.SPONSOR_SECRET?.trim()
+        ) {
+          if (
+            op.kind === 'backup_expire' &&
+            op.targetValidUntil !== undefined
+          ) {
+            const targetNow = reading.rules.find(
+              (r) => r.id === op.targetRuleId
+            )
+            if (
+              !targetNow ||
+              (targetNow.validUntil !== null &&
+                targetNow.validUntil <= op.targetValidUntil)
+            ) {
+              return { state: 'waiting_rule_expiry' }
+            }
           }
           const spec = buildSpecForOp({
             op,
@@ -1836,7 +1885,7 @@ export const followUpBackupOp = internalAction({
           const approver = opCtx.knownSigners.find(
             (s) => s.credentialId === op.approverCredentialId
           )
-          if (spec && approver && process.env.SPONSOR_SECRET?.trim()) {
+          if (spec && approver) {
             const usable = await isSurvivorUsableForLedger(server, {
               account: opCtx.account,
               reading,
@@ -1851,38 +1900,60 @@ export const followUpBackupOp = internalAction({
               const signCfg = loadBackupSigningConfig({
                 allowRecoveryWhileDisabled: true,
               })
-              const resendOnce = (
-                expectedPreviousTxHash: string,
-                readingLedger: number
-              ) =>
-                resendSignedBackupCall(signCfg.deps, {
-                  spec,
-                  signedEntryB64: op.signedEntryB64!,
-                  maxTime: freshBackupEnvelopeMaxTime({
-                    kind: op.kind,
-                    signatureExpirationLedger: op.signatureExpirationLedger,
-                    targetValidUntil: op.targetValidUntil,
-                    readingLedger,
-                    nowMs: Date.now(),
-                  }),
-                  maxFeeCapStroops: BigInt(op.maxFeeStroops),
-                  onBeforeResend: async ({ newTxHash }) => {
-                    await ctx.runMutation(
-                      internal.passkeyBackupStore.replaceBackupOpTxHash,
-                      {
-                        opId: args.opId,
-                        expectedPreviousTxHash,
-                        newTxHash,
-                        readingLedger,
-                        now: Date.now(),
-                      }
-                    )
-                  },
-                })
-              const resent = await sendInBackupSponsorLine({
+              let currentSendCount = 0
+              const sent = await sendInBackupSponsorLine({
                 opId: String(args.opId),
                 priority: 'recovery',
-                firstSend: () => resendOnce(latestHash, reading.ledger),
+                firstSend: () =>
+                  submitSignedBackupCall(signCfg.deps, {
+                    spec,
+                    signedEntryB64: op.signedEntryB64!,
+                    maxTime: freshBackupEnvelopeMaxTime({
+                      kind: op.kind,
+                      signatureExpirationLedger: op.signatureExpirationLedger,
+                      targetValidUntil: op.targetValidUntil,
+                      readingLedger: reading.ledger,
+                      nowMs: Date.now(),
+                    }),
+                    maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                    onClaimTurn:
+                      activeTurn === undefined
+                        ? async () => {
+                            const claimedTurn = await ctx.runMutation(
+                              internal.passkeyBackupStore
+                                .claimQueuedBackupOpTurn,
+                              {
+                                opId: args.opId,
+                                readingLedger: reading.ledger,
+                              }
+                            )
+                            if (!claimedTurn.turn) {
+                              return {
+                                sendNow: false,
+                                code: 'BACKUP_WAITING_TURN',
+                              }
+                            }
+                            activeTurn = claimedTurn.held
+                          }
+                        : undefined,
+                    onBeforeSend: async ({ txHash }) => {
+                      const marked = await ctx.runMutation(
+                        internal.passkeyBackupStore
+                          .markQueuedBackupRemovalSubmitted,
+                        {
+                          opId: args.opId,
+                          txHash,
+                          readingLedger: reading.ledger,
+                          now: Date.now(),
+                        }
+                      )
+                      if (!marked.turn) {
+                        return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+                      }
+                      activeTurn = marked.held
+                      currentSendCount = 1
+                    },
+                  }),
                 canRetry: async () => {
                   if (sponsorSendingStopped()) return { ok: false as const }
                   const currentLedger = (await server.getLatestLedger())
@@ -1892,30 +1963,59 @@ export const followUpBackupOp = internalAction({
                     : { ok: false as const }
                 },
                 resendSameApproval: (previousTxHash, readingLedger) =>
-                  resendOnce(previousTxHash, readingLedger),
+                  resendSignedBackupCall(signCfg.deps, {
+                    spec,
+                    signedEntryB64: op.signedEntryB64!,
+                    maxTime: freshBackupEnvelopeMaxTime({
+                      kind: op.kind,
+                      signatureExpirationLedger: op.signatureExpirationLedger,
+                      targetValidUntil: op.targetValidUntil,
+                      readingLedger,
+                      nowMs: Date.now(),
+                    }),
+                    maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                    onBeforeResend: async ({ newTxHash }) => {
+                      const replaced = await ctx.runMutation(
+                        internal.passkeyBackupStore.replaceBackupOpTxHash,
+                        {
+                          opId: args.opId,
+                          expectedPreviousTxHash: previousTxHash,
+                          expectedSendCount: currentSendCount,
+                          newTxHash,
+                          readingLedger,
+                          now: Date.now(),
+                        }
+                      )
+                      if (!replaced.turn) {
+                        return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+                      }
+                      activeTurn = replaced.held
+                      currentSendCount = replaced.sendCount
+                    },
+                  }),
               })
-              if (resent.ok || resent.stage === 'failed') {
+              if (sent.ok || sent.stage === 'failed') {
                 const postReading = await readRules(ask, opCtx.account)
-                const afterResend = await ctx.runMutation(
+                const afterSend = await ctx.runMutation(
                   internal.passkeyBackupStore.reconcileBackupRemoval,
                   {
                     opId: args.opId,
                     verifierContractId,
                     expectedWasmHash,
                     reading: postReading,
-                    actualFeeStroops: resent.feeStroops,
+                    actualFeeStroops: sent.feeStroops,
                     now: Date.now(),
                   }
                 )
                 if (
-                  afterResend.state === 'awaiting_tab_cut_read' &&
+                  afterSend.state === 'awaiting_tab_cut_read' &&
                   tabContractId
                 ) {
                   const tabRead = await readTabNextKeyIdAfterLedger(server, {
                     tabContractId,
                     passphrase,
                     account: opCtx.account,
-                    afterLedger: afterResend.afterLedger,
+                    afterLedger: afterSend.afterLedger,
                   })
                   if (tabRead) {
                     const reopened = await ctx.runMutation(
@@ -1945,18 +2045,18 @@ export const followUpBackupOp = internalAction({
                   return { state: 'awaiting_tab_cut_read' }
                 }
                 if (
-                  afterResend.state === 'more_rules_remain' &&
-                  afterResend.nextExpiryLedger !== undefined
+                  afterSend.state === 'more_rules_remain' &&
+                  afterSend.nextExpiryLedger !== undefined
                 ) {
                   await cancelNext()
                   if (
-                    !afterResend.scheduledExpiryLook &&
+                    !afterSend.scheduledExpiryLook &&
                     attempt < FOLLOW_UP_MAX_ATTEMPTS &&
                     postReading.state === 'complete'
                   ) {
                     const waitLedgers = Math.max(
                       1,
-                      afterResend.nextExpiryLedger - postReading.ledger + 1
+                      afterSend.nextExpiryLedger - postReading.ledger + 1
                     )
                     await ctx.scheduler.runAfter(
                       waitLedgers * 5_000,
@@ -1964,58 +2064,508 @@ export const followUpBackupOp = internalAction({
                       { opId: args.opId, attempt: attempt + 1 }
                     )
                   }
-                  return { state: afterResend.state }
+                  return { state: afterSend.state }
                 }
                 if (
-                  afterResend.state !== 'waiting_signature_expiry' &&
-                  afterResend.state !== 'waiting_rule_expiry' &&
-                  afterResend.state !== 'waiting_practice_grants' &&
-                  afterResend.state !== 'incomplete'
+                  afterSend.state !== 'waiting_signature_expiry' &&
+                  afterSend.state !== 'waiting_rule_expiry' &&
+                  afterSend.state !== 'waiting_practice_grants' &&
+                  afterSend.state !== 'incomplete'
                 ) {
                   await cancelNext()
                 }
-                return { state: afterResend.state }
+                return { state: afterSend.state }
+              }
+              if (!sent.ok && sent.stage === 'pending' && !sent.queued) {
+                keepTurnAfterReturn = true
               }
             }
           }
         }
+        return { state: 'queued_waiting' }
       }
-      return { state: 'waiting_signature_expiry' }
-    }
 
-    if (
-      rec.state === 'more_rules_remain' &&
-      rec.nextExpiryLedger !== undefined
-    ) {
-      await cancelNext()
-      if (!rec.scheduledExpiryLook && attempt < FOLLOW_UP_MAX_ATTEMPTS) {
-        const waitLedgers = Math.max(
-          1,
-          rec.nextExpiryLedger - reading.ledger + 1
+      const txHashes =
+        op.txHashes && op.txHashes.length > 0
+          ? op.txHashes
+          : op.txHash
+            ? [op.txHash]
+            : []
+      const probed =
+        op.status !== 'landed' && txHashes.length > 0
+          ? await probeBackupTxHashes(server, {
+              txHashes,
+              preparedLedger: op.preparedLedger,
+              signatureExpirationLedger: op.signatureExpirationLedger,
+            })
+          : {
+              observedFeeStroops: null,
+              observedFeeTxHashes: [],
+              provenAbsentTxHashes: [],
+              anyLanded: false,
+            }
+
+      if (op.kind === 'backup_add') {
+        const rec = await ctx.runMutation(
+          internal.passkeyBackupStore.reconcileBackupAdd,
+          {
+            opId: args.opId,
+            verifierContractId,
+            expectedWasmHash,
+            reading,
+            ...(probed.observedFeeStroops !== null
+              ? { actualFeeStroops: probed.observedFeeStroops }
+              : {}),
+            observedFeeTxHashes: probed.observedFeeTxHashes,
+            provenAbsentTxHashes: probed.provenAbsentTxHashes,
+            now,
+          }
         )
+        if (rec.state === 'waiting_signature_expiry') {
+          const latestHash = op.txHash
+          if (
+            !probed.anyLanded &&
+            probed.observedFeeStroops === null &&
+            op.signedEntryB64 &&
+            latestHash &&
+            sponsorEnabled() &&
+            !sponsorSendingStopped() &&
+            (!guard || guard.intakeState === 'open') &&
+            reading.ledger < op.signatureExpirationLedger
+          ) {
+            const latestGot = await server
+              .getTransaction(latestHash)
+              .catch(() => null)
+            if (latestGot && latestGot.status === 'NOT_FOUND') {
+              const resendInMs = op.updatedAt + FOLLOW_UP_RESEND_AFTER_MS - now
+              if (resendInMs > 0) {
+                await cancelNext()
+                if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+                  await ctx.scheduler.runAfter(
+                    resendInMs,
+                    internal.passkeyBackup.followUpBackupOp,
+                    { opId: args.opId, attempt: attempt + 1 }
+                  )
+                }
+                return { state: 'waiting_ledger' }
+              }
+              const spec = buildSpecForOp({
+                op,
+                verifierContractId,
+                enrollmentCandidate: opCtx.enrollmentCandidate,
+              })
+              if (spec && process.env.SPONSOR_SECRET?.trim()) {
+                const signCfg = loadBackupSigningConfig()
+                let currentSendCount = op.sendCount ?? txHashes.length
+                const resendOnce = (
+                  expectedPreviousTxHash: string,
+                  readingLedger: number
+                ) =>
+                  resendSignedBackupCall(signCfg.deps, {
+                    spec,
+                    signedEntryB64: op.signedEntryB64!,
+                    maxTime: freshBackupEnvelopeMaxTime({
+                      kind: 'backup_add',
+                      signatureExpirationLedger: op.signatureExpirationLedger,
+                      readingLedger,
+                      nowMs: Date.now(),
+                    }),
+                    maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                    onBeforeResend: async ({ newTxHash }) => {
+                      const replaced = await ctx.runMutation(
+                        internal.passkeyBackupStore.replaceBackupOpTxHash,
+                        {
+                          opId: args.opId,
+                          expectedPreviousTxHash,
+                          expectedSendCount: currentSendCount,
+                          newTxHash,
+                          readingLedger,
+                          now: Date.now(),
+                        }
+                      )
+                      if (!replaced.turn) {
+                        return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+                      }
+                      activeTurn = replaced.held
+                      currentSendCount = replaced.sendCount
+                    },
+                  })
+                const resent = await sendInBackupSponsorLine({
+                  opId: String(args.opId),
+                  priority: 'normal',
+                  firstSend: () => resendOnce(latestHash, reading.ledger),
+                  canRetry: async () => {
+                    if (sponsorSendingStopped() || !sponsorEnabled()) {
+                      return { ok: false as const }
+                    }
+                    const currentLedger = (await server.getLatestLedger())
+                      .sequence
+                    return currentLedger < op.signatureExpirationLedger
+                      ? { ok: true as const, readingLedger: currentLedger }
+                      : { ok: false as const }
+                  },
+                  resendSameApproval: (previousTxHash, readingLedger) =>
+                    resendOnce(previousTxHash, readingLedger),
+                })
+                if (resent.ok || resent.stage === 'failed') {
+                  const postReading = await readRules(ask, opCtx.account)
+                  const afterResend = await ctx.runMutation(
+                    internal.passkeyBackupStore.reconcileBackupAdd,
+                    {
+                      opId: args.opId,
+                      verifierContractId,
+                      expectedWasmHash,
+                      reading: postReading,
+                      actualFeeStroops: resent.feeStroops,
+                      now: Date.now(),
+                    }
+                  )
+                  if (
+                    afterResend.state !== 'waiting_signature_expiry' &&
+                    afterResend.state !== 'incomplete'
+                  ) {
+                    await cancelNext()
+                  }
+                  return { state: afterResend.state }
+                }
+                if (
+                  !resent.ok &&
+                  resent.stage === 'pending' &&
+                  !resent.queued
+                ) {
+                  keepTurnAfterReturn = true
+                }
+              }
+            }
+          }
+          return { state: 'waiting_signature_expiry' }
+        }
+        if (rec.state !== 'incomplete') {
+          await cancelNext()
+        }
+        return { state: rec.state }
+      }
+
+      if (op.kind !== 'backup_remove' && op.kind !== 'backup_expire') {
+        await cancelNext()
+        return { state: 'noop' }
+      }
+
+      const rec = await ctx.runMutation(
+        internal.passkeyBackupStore.reconcileBackupRemoval,
+        {
+          opId: args.opId,
+          verifierContractId,
+          expectedWasmHash,
+          reading,
+          ...(probed.observedFeeStroops !== null
+            ? { actualFeeStroops: probed.observedFeeStroops }
+            : {}),
+          observedFeeTxHashes: probed.observedFeeTxHashes,
+          provenAbsentTxHashes: probed.provenAbsentTxHashes,
+          now,
+        }
+      )
+
+      if (rec.state === 'awaiting_tab_cut_read' && tabContractId) {
+        const tabRead = await readTabNextKeyIdAfterLedger(server, {
+          tabContractId,
+          passphrase,
+          account: opCtx.account,
+          afterLedger: rec.afterLedger,
+        })
+        if (tabRead) {
+          const reopened = await ctx.runMutation(
+            internal.passkeyBackupStore.reconcileBackupRemoval,
+            {
+              opId: args.opId,
+              verifierContractId,
+              expectedWasmHash,
+              reading,
+              tabNextKeyId: tabRead,
+              now: Date.now(),
+            }
+          )
+          if (reopened.state === 'completed_and_reopened') {
+            await cancelNext()
+          }
+          return { state: reopened.state }
+        }
+        // Need a strictly later ledger than `reading.ledger`: reschedule quickly.
+        await cancelNext()
+        if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+          await ctx.scheduler.runAfter(
+            FOLLOW_UP_TAB_NEXT_LEDGER_MS,
+            internal.passkeyBackup.followUpBackupOp,
+            { opId: args.opId, attempt: attempt + 1 }
+          )
+        }
+        return { state: 'awaiting_tab_cut_read' }
+      }
+
+      if (rec.state === 'waiting_signature_expiry') {
+        // A superseded old op is only read and booked, never sent again; set the
+        // next look straight at its expiry ledger so a queued take-over op is
+        // not delayed behind five-minute backoff.
+        if (isSuperseded) {
+          const waitLedgers = Math.max(
+            1,
+            op.signatureExpirationLedger - reading.ledger + 1
+          )
+          const delayMs = Math.max(5_000, Math.min(30_000, waitLedgers * 5_000))
+          await cancelNext()
+          if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+            await ctx.scheduler.runAfter(
+              delayMs,
+              internal.passkeyBackup.followUpBackupOp,
+              { opId: args.opId, attempt: attempt + 1 }
+            )
+          }
+          return { state: 'waiting_signature_expiry' }
+        }
+        // Claimed removal not yet landed before signature expiry: if the latest
+        // envelope is NOT_FOUND and sending is not globally stopped, resend the
+        // exact same signed approval with a fresh sponsor sequence number (works
+        // even when SPONSOR_ENABLED is off) after confirming survivor usability.
+        const latestHash = op.txHash
+        if (
+          !probed.anyLanded &&
+          probed.observedFeeStroops === null &&
+          op.signedEntryB64 &&
+          latestHash &&
+          !sponsorSendingStopped() &&
+          reading.ledger < op.signatureExpirationLedger
+        ) {
+          const latestGot = await server
+            .getTransaction(latestHash)
+            .catch(() => null)
+          if (latestGot && latestGot.status === 'NOT_FOUND') {
+            // The action or another look may have sent it a moment ago: look
+            // again when its ledger can have closed, before sending it twice.
+            const resendInMs = op.updatedAt + FOLLOW_UP_RESEND_AFTER_MS - now
+            if (resendInMs > 0) {
+              await cancelNext()
+              if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+                await ctx.scheduler.runAfter(
+                  resendInMs,
+                  internal.passkeyBackup.followUpBackupOp,
+                  { opId: args.opId, attempt: attempt + 1 }
+                )
+              }
+              return { state: 'waiting_ledger' }
+            }
+            const spec = buildSpecForOp({
+              op,
+              verifierContractId,
+              enrollmentCandidate: opCtx.enrollmentCandidate,
+            })
+            const approver = opCtx.knownSigners.find(
+              (s) => s.credentialId === op.approverCredentialId
+            )
+            if (spec && approver && process.env.SPONSOR_SECRET?.trim()) {
+              const usable = await isSurvivorUsableForLedger(server, {
+                account: opCtx.account,
+                reading,
+                expectedWasmHash: opCtx.wasmHash || expectedWasmHash,
+                verifierContractId,
+                approverCredentialId: approver.credentialId,
+                approverPublicKeyRaw: approver.publicKeyRaw,
+                approverRuleId: op.approverRuleId,
+                requiredLivePastLedger: op.signatureExpirationLedger,
+              })
+              if (usable.usable) {
+                const signCfg = loadBackupSigningConfig({
+                  allowRecoveryWhileDisabled: true,
+                })
+                let currentSendCount = op.sendCount ?? txHashes.length
+                const resendOnce = (
+                  expectedPreviousTxHash: string,
+                  readingLedger: number
+                ) =>
+                  resendSignedBackupCall(signCfg.deps, {
+                    spec,
+                    signedEntryB64: op.signedEntryB64!,
+                    maxTime: freshBackupEnvelopeMaxTime({
+                      kind: op.kind,
+                      signatureExpirationLedger: op.signatureExpirationLedger,
+                      targetValidUntil: op.targetValidUntil,
+                      readingLedger,
+                      nowMs: Date.now(),
+                    }),
+                    maxFeeCapStroops: BigInt(op.maxFeeStroops),
+                    onBeforeResend: async ({ newTxHash }) => {
+                      const replaced = await ctx.runMutation(
+                        internal.passkeyBackupStore.replaceBackupOpTxHash,
+                        {
+                          opId: args.opId,
+                          expectedPreviousTxHash,
+                          expectedSendCount: currentSendCount,
+                          newTxHash,
+                          readingLedger,
+                          now: Date.now(),
+                        }
+                      )
+                      if (!replaced.turn) {
+                        return { sendNow: false, code: 'BACKUP_WAITING_TURN' }
+                      }
+                      activeTurn = replaced.held
+                      currentSendCount = replaced.sendCount
+                    },
+                  })
+                const resent = await sendInBackupSponsorLine({
+                  opId: String(args.opId),
+                  priority: 'recovery',
+                  firstSend: () => resendOnce(latestHash, reading.ledger),
+                  canRetry: async () => {
+                    if (sponsorSendingStopped()) return { ok: false as const }
+                    const currentLedger = (await server.getLatestLedger())
+                      .sequence
+                    return currentLedger < op.signatureExpirationLedger
+                      ? { ok: true as const, readingLedger: currentLedger }
+                      : { ok: false as const }
+                  },
+                  resendSameApproval: (previousTxHash, readingLedger) =>
+                    resendOnce(previousTxHash, readingLedger),
+                })
+                if (resent.ok || resent.stage === 'failed') {
+                  const postReading = await readRules(ask, opCtx.account)
+                  const afterResend = await ctx.runMutation(
+                    internal.passkeyBackupStore.reconcileBackupRemoval,
+                    {
+                      opId: args.opId,
+                      verifierContractId,
+                      expectedWasmHash,
+                      reading: postReading,
+                      actualFeeStroops: resent.feeStroops,
+                      now: Date.now(),
+                    }
+                  )
+                  if (
+                    afterResend.state === 'awaiting_tab_cut_read' &&
+                    tabContractId
+                  ) {
+                    const tabRead = await readTabNextKeyIdAfterLedger(server, {
+                      tabContractId,
+                      passphrase,
+                      account: opCtx.account,
+                      afterLedger: afterResend.afterLedger,
+                    })
+                    if (tabRead) {
+                      const reopened = await ctx.runMutation(
+                        internal.passkeyBackupStore.reconcileBackupRemoval,
+                        {
+                          opId: args.opId,
+                          verifierContractId,
+                          expectedWasmHash,
+                          reading: postReading,
+                          tabNextKeyId: tabRead,
+                          now: Date.now(),
+                        }
+                      )
+                      if (reopened.state === 'completed_and_reopened') {
+                        await cancelNext()
+                      }
+                      return { state: reopened.state }
+                    }
+                    await cancelNext()
+                    if (attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+                      await ctx.scheduler.runAfter(
+                        FOLLOW_UP_TAB_NEXT_LEDGER_MS,
+                        internal.passkeyBackup.followUpBackupOp,
+                        { opId: args.opId, attempt: attempt + 1 }
+                      )
+                    }
+                    return { state: 'awaiting_tab_cut_read' }
+                  }
+                  if (
+                    afterResend.state === 'more_rules_remain' &&
+                    afterResend.nextExpiryLedger !== undefined
+                  ) {
+                    await cancelNext()
+                    if (
+                      !afterResend.scheduledExpiryLook &&
+                      attempt < FOLLOW_UP_MAX_ATTEMPTS &&
+                      postReading.state === 'complete'
+                    ) {
+                      const waitLedgers = Math.max(
+                        1,
+                        afterResend.nextExpiryLedger - postReading.ledger + 1
+                      )
+                      await ctx.scheduler.runAfter(
+                        waitLedgers * 5_000,
+                        internal.passkeyBackup.followUpBackupOp,
+                        { opId: args.opId, attempt: attempt + 1 }
+                      )
+                    }
+                    return { state: afterResend.state }
+                  }
+                  if (
+                    afterResend.state !== 'waiting_signature_expiry' &&
+                    afterResend.state !== 'waiting_rule_expiry' &&
+                    afterResend.state !== 'waiting_practice_grants' &&
+                    afterResend.state !== 'incomplete'
+                  ) {
+                    await cancelNext()
+                  }
+                  return { state: afterResend.state }
+                }
+                if (
+                  !resent.ok &&
+                  resent.stage === 'pending' &&
+                  !resent.queued
+                ) {
+                  keepTurnAfterReturn = true
+                }
+              }
+            }
+          }
+        }
+        return { state: 'waiting_signature_expiry' }
+      }
+
+      if (
+        rec.state === 'more_rules_remain' &&
+        rec.nextExpiryLedger !== undefined
+      ) {
+        await cancelNext()
+        if (!rec.scheduledExpiryLook && attempt < FOLLOW_UP_MAX_ATTEMPTS) {
+          const waitLedgers = Math.max(
+            1,
+            rec.nextExpiryLedger - reading.ledger + 1
+          )
+          await ctx.scheduler.runAfter(
+            waitLedgers * 5_000,
+            internal.passkeyBackup.followUpBackupOp,
+            { opId: args.opId, attempt: attempt + 1 }
+          )
+        }
+        return { state: rec.state }
+      }
+
+      if (rec.state === 'not_landed_drift') {
         await ctx.scheduler.runAfter(
-          waitLedgers * 5_000,
-          internal.passkeyBackup.followUpBackupOp,
-          { opId: args.opId, attempt: attempt + 1 }
+          0,
+          internal.passkeyBackup.reconcileDriftAction,
+          { userId: op.userId }
         )
+      }
+      if (
+        rec.state !== 'waiting_rule_expiry' &&
+        rec.state !== 'waiting_practice_grants' &&
+        rec.state !== 'incomplete'
+      ) {
+        await cancelNext()
       }
       return { state: rec.state }
+    } finally {
+      if (activeTurn !== undefined && !keepTurnAfterReturn) {
+        await ctx
+          .runMutation(internal.sendTurns.leave, {
+            ref: turnRef,
+            turn: activeTurn,
+          })
+          .catch(() => undefined)
+      }
     }
-
-    if (rec.state === 'not_landed_drift') {
-      await ctx.scheduler.runAfter(
-        0,
-        internal.passkeyBackup.reconcileDriftAction,
-        { userId: op.userId }
-      )
-    }
-    if (
-      rec.state !== 'waiting_rule_expiry' &&
-      rec.state !== 'waiting_practice_grants' &&
-      rec.state !== 'incomplete'
-    ) {
-      await cancelNext()
-    }
-    return { state: rec.state }
   },
 })

@@ -598,11 +598,20 @@ export async function submitSignedBackupCall(
     maxTime: number
     /** Optional tighter cap (e.g. a pre-reserved 0.05 XLM cap while sponsor switch is off). */
     maxFeeCapStroops?: bigint
+    /**
+     * Runs after signed simulation and cap checks, strictly before reading the
+     * fresh sponsor sequence number, so the claim and sponsor turn happen
+     * before building the final outer envelope.
+     */
+    onClaimTurn?: (prepared: {
+      maxFeeStroops: string
+      simFeeStroops: string
+    }) => Promise<{ sendNow?: boolean; code?: string } | void>
     onBeforeSend?: (prepared: {
       txHash: string
       maxFeeStroops: string
       simFeeStroops: string
-    }) => Promise<{ sendNow?: boolean } | void>
+    }) => Promise<{ sendNow?: boolean; code?: string } | void>
   }
 ): Promise<SubmitSignedBackupResult> {
   const server = resolveActionServer(deps)
@@ -694,6 +703,39 @@ export async function submitSignedBackupCall(
   const bufferedData = new SorobanDataBuilder(simData)
     .setResourceFee(bufferedResourceFee)
     .build()
+  const plannedMaxFee = inclusionFee + bufferedResourceFee
+
+  // Step 2b: Claim the operation / sponsor turn strictly before reading the
+  // fresh sponsor sequence number so another send cannot stale it.
+  if (input.onClaimTurn) {
+    try {
+      const claimResult = await input.onClaimTurn({
+        maxFeeStroops: plannedMaxFee.toString(),
+        simFeeStroops: totalSimFee.toString(),
+      })
+      if (claimResult && claimResult.sendNow === false) {
+        return {
+          ok: false,
+          stage: 'pending',
+          code: claimResult.code ?? 'BACKUP_WAITING_TURN',
+          queued: true,
+          feeStroops: '0',
+        }
+      }
+    } catch (err) {
+      const code =
+        typeof (err as { data?: { code?: unknown } })?.data?.code === 'string'
+          ? String((err as { data: { code: string } }).data.code)
+          : 'BACKUP_CLAIM_FAILED'
+      return {
+        ok: false,
+        stage: 'claim',
+        code,
+        detail: err instanceof Error ? err.message : String(err),
+        feeStroops: '0',
+      }
+    }
+  }
 
   const freshSource = await server.getAccount(deps.sponsor.publicKey())
   const finalTx = new TransactionBuilder(freshSource, {
@@ -709,7 +751,8 @@ export async function submitSignedBackupCall(
   const submittedMaxFee = BigInt(finalTx.fee)
   const txHash = Buffer.from(finalTx.hash()).toString('hex')
 
-  // Step 3: Commit the claim mutation only after signed simulation fits cap.
+  // Step 3: Commit the submission / txHash mutation only after signed
+  // simulation fits cap and the sponsor turn is held.
   if (input.onBeforeSend) {
     try {
       const hookResult = await input.onBeforeSend({
@@ -721,7 +764,7 @@ export async function submitSignedBackupCall(
         return {
           ok: false,
           stage: 'pending',
-          code: 'BACKUP_QUEUED_AFTER_TAKEOVER',
+          code: hookResult.code ?? 'BACKUP_QUEUED_AFTER_TAKEOVER',
           queued: true,
           feeStroops: '0',
         }
@@ -871,7 +914,7 @@ export async function resendSignedBackupCall(
     onBeforeResend: (prepared: {
       newTxHash: string
       maxFeeStroops: string
-    }) => Promise<void>
+    }) => Promise<{ sendNow?: boolean; code?: string } | void>
   }
 ): Promise<SubmitSignedBackupResult> {
   return submitSignedBackupCall(deps, {
@@ -1023,6 +1066,58 @@ function errorCodeOf(err: unknown): string | null {
  *    - Claims the per-account single-flight lock and add-pool budget;
  *    - Extends rent to 90 days ahead (`payBackupRent`) and records the outcome.
  */
+/** Max wall-clock time a rent payment polls for a free sponsor turn before deferring. */
+export const BACKUP_RENT_TURN_WAIT_MS = 60_000
+/** Delay between free-turn checks for a rent payment. */
+export const BACKUP_RENT_TURN_POLL_MS = 5_000
+
+/**
+ * Retries a rent free-turn claim every few seconds for up to one minute when
+ * the sponsor line is busy (`BACKUP_RENT_LINE_BUSY`), then returns
+ * `{ claimed: false }` ("later") without holding a claim or failing the row.
+ */
+export async function claimBackupRentWhenLineFree<T>(opts: {
+  tryClaim: () => Promise<T>
+  canContinue?: () => boolean
+  maxWaitMs?: number
+  pollMs?: number
+  sleep?: (ms: number) => Promise<void>
+  now?: () => number
+}): Promise<
+  | { claimed: true; value: T }
+  | { claimed: false; code: 'BACKUP_RENT_LINE_BUSY' }
+> {
+  const maxWaitMs = opts.maxWaitMs ?? BACKUP_RENT_TURN_WAIT_MS
+  const pollMs = opts.pollMs ?? BACKUP_RENT_TURN_POLL_MS
+  const sleep =
+    opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
+  const now = opts.now ?? (() => Date.now())
+  const startedAt = now()
+
+  while (true) {
+    if (opts.canContinue && !opts.canContinue()) {
+      return { claimed: false, code: 'BACKUP_RENT_LINE_BUSY' }
+    }
+    try {
+      const value = await opts.tryClaim()
+      return { claimed: true, value }
+    } catch (err) {
+      if (errorCodeOf(err) !== 'BACKUP_RENT_LINE_BUSY') {
+        throw err
+      }
+      if (opts.canContinue && !opts.canContinue()) {
+        return { claimed: false, code: 'BACKUP_RENT_LINE_BUSY' }
+      }
+      const elapsed = now() - startedAt
+      if (elapsed >= maxWaitMs) {
+        return { claimed: false, code: 'BACKUP_RENT_LINE_BUSY' }
+      }
+      const waitMs = Math.min(pollMs, maxWaitMs - elapsed)
+      if (waitMs > 0) await sleep(waitMs)
+    }
+  }
+}
+
 export async function runDailyBackupRentRenewal<UserId>(deps: {
   now: number
   limit?: number
@@ -1040,6 +1135,7 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
   readLives: (keys: readonly string[]) => Promise<RentLivesReading>
   claim: (args: { userId: UserId; now: number }) => Promise<unknown>
   pay: (args: {
+    userId?: UserId
     keys: readonly string[]
     extendTo: number
     maxFeeStroops: bigint
@@ -1137,6 +1233,10 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
       claimed = true
     } catch (err) {
       const code = errorCodeOf(err)
+      if (code === 'BACKUP_RENT_LINE_BUSY') {
+        summary.skippedInProgress += 1
+        return 'stop'
+      }
       if (code === 'BACKUP_RENT_IN_PROGRESS') {
         summary.skippedInProgress += 1
         return 'next'
@@ -1166,6 +1266,7 @@ export async function runDailyBackupRentRenewal<UserId>(deps: {
     }
 
     const paid = await deps.pay({
+      userId: item.userId,
       keys: keysRes.keys,
       extendTo: BACKUP_RENT_EXTEND_TO_LEDGERS,
       maxFeeStroops: BACKUP_RENT_MAX_FEE_STROOPS,

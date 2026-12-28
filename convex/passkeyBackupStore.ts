@@ -45,6 +45,13 @@ import {
 } from './_generated/server'
 import { endSavedTip } from './lib/chain/savedTip'
 import { sponsorEnabled, sponsorSendingStopped } from './lib/sponsor/policy'
+import {
+  askTurn,
+  backupAsk,
+  leaveTurn,
+  rentAsk,
+  takeFreeTurn,
+} from './lib/sponsor/turns'
 import { failGrant } from './practiceStore'
 import {
   accountGeneration,
@@ -136,20 +143,6 @@ function startOfNextUtcDay(now: number): number {
 }
 
 /**
- * Single settlement hook invoked in every mutation that records a backup add,
- * recovery removal/expiry, or rent payment as landed, failed on-chain,
- * expired (`not_landed`), queued without sending, or cancelled before send.
- * A shared sponsor sending line ends the operation's turn here so the next
- * waiting transaction starts immediately.
- */
-async function releaseBackupSponsorTurn(
-  _ctx: MutationCtx,
-  _opKey: string
-): Promise<void> {
-  // No-op until the shared sponsor sending line takes over `waitForBackupSponsorTurn`.
-}
-
-/**
  * Enforces the global sending stop (`SPONSOR_SEND_STOP`) and `SPONSOR_ENABLED`.
  * Reading, booking, and reopening past signature expiry never call this guard.
  */
@@ -228,7 +221,7 @@ async function assertUnderTwoPasskeysLimit(
     if (
       op._id === opts?.excludeOpId ||
       op.kind !== 'backup_add' ||
-      op.status !== 'submitted'
+      (op.status !== 'submitted' && op.status !== 'queued')
     ) {
       continue
     }
@@ -643,6 +636,16 @@ async function assertCanPrepareOp(
       continue
     }
     if (existing.status === 'queued') {
+      if (
+        opts?.allowWhileSubmittedStray &&
+        !existing.waitingForOpId &&
+        (existing.kind === 'backup_remove' ||
+          existing.kind === 'backup_expire') &&
+        (existing.sendCount ?? 0) === 0 &&
+        !existing.txHash
+      ) {
+        continue
+      }
       backupError(
         'BACKUP_OP_IN_PROGRESS',
         'Another passkey change is already in progress on this account.'
@@ -1309,7 +1312,8 @@ export const claimBackupAddSubmit = internalMutation({
     userId: v.id('users'),
     sessionId: v.id('authSessions'),
     signedEntryB64: v.string(),
-    txHash: v.string(),
+    /** Optional when the action reads the sponsor sequence number after taking the turn. */
+    txHash: v.optional(v.string()),
     verifierContractId: v.string(),
     expectedWasmHash: v.string(),
     reading: rulesReadingValidator,
@@ -1466,6 +1470,27 @@ export const claimBackupAddSubmit = internalMutation({
       verifierContractId: args.verifierContractId,
       approverSignerKeyHex: approverKeyHex,
     })
+    const turn = await askTurn(ctx, backupAsk(op))
+    if (!turn.turn || !args.txHash) {
+      await ctx.db.patch(op._id, {
+        status: 'queued',
+        day: today,
+        signedEntryB64: args.signedEntryB64,
+        txHash: undefined,
+        txHashes: [],
+        sendCount: 0,
+        feeState: 'open',
+        updatedAt: args.now,
+      })
+      await ctx.scheduler.runAfter(
+        BACKUP_FOLLOW_UP_DELAY_MS,
+        internal.passkeyBackup.followUpBackupOp,
+        { opId: op._id }
+      )
+      return turn.turn
+        ? { txHash: '', queued: false as const, held: turn.held }
+        : { txHash: '', queued: true as const }
+    }
     await ctx.db.patch(op._id, {
       status: 'submitted',
       day: today,
@@ -1481,7 +1506,7 @@ export const claimBackupAddSubmit = internalMutation({
       internal.passkeyBackup.followUpBackupOp,
       { opId: op._id }
     )
-    return { txHash: args.txHash }
+    return { txHash: args.txHash, queued: false as const, held: turn.held }
   },
 })
 
@@ -1504,7 +1529,11 @@ export const reconcileBackupAdd = internalMutation({
   },
   handler: async (ctx, args) => {
     const op = await ctx.db.get(args.opId)
-    if (!op || op.kind !== 'backup_add' || op.status !== 'submitted') {
+    if (
+      !op ||
+      op.kind !== 'backup_add' ||
+      (op.status !== 'submitted' && op.status !== 'queued')
+    ) {
       return { state: 'noop' as const }
     }
     const reading = args.reading as RulesReading
@@ -1578,23 +1607,31 @@ export const reconcileBackupAdd = internalMutation({
         stage: 'completed',
         updatedAt: args.now,
       })
+      const neverSent =
+        op.status === 'queued' &&
+        (op.sendCount ?? 0) === 0 &&
+        (!op.txHashes || op.txHashes.length === 0) &&
+        !op.txHash
       // If actual fee is absent on a landed tx, book maxFeeStroops rather than
       // 0 so the pool never under-counts what the network took.
-      const fee =
-        parsePositiveStroops(args.actualFeeStroops ?? op.actualFeeStroops) ??
-        BigInt(op.maxFeeStroops)
-      await addBackupPoolSpend(ctx, 'add', op.day, fee)
+      const fee = neverSent
+        ? BigInt(0)
+        : (parsePositiveStroops(args.actualFeeStroops ?? op.actualFeeStroops) ??
+          BigInt(op.maxFeeStroops))
+      if (fee > BigInt(0)) {
+        await addBackupPoolSpend(ctx, 'add', op.day, fee)
+      }
       await ctx.db.patch(op._id, {
         status: 'landed',
         open: undefined,
         signedEntryB64: undefined,
         landedLedger: reading.ledger,
         targetRuleId: foundRule.id,
-        actualFeeStroops: fee.toString(),
-        feeState: 'paid',
+        ...(fee > BigInt(0) ? { actualFeeStroops: fee.toString() } : {}),
+        feeState: fee > BigInt(0) ? 'paid' : 'absent',
         updatedAt: args.now,
       })
-      await releaseBackupSponsorTurn(ctx, String(op._id))
+      await leaveTurn(ctx, backupAsk(op).ref)
       // Mark 90-day rent-ahead as `unpaid` with a living backup key until the
       // post-add ExtendFootprintTTL + liveUntilLedgerSeq read proves all 5
       // entries are extended.
@@ -1644,16 +1681,24 @@ export const reconcileBackupAdd = internalMutation({
           actualFeeStroops: observedFee.toString(),
           updatedAt: args.now,
         })
-        await releaseBackupSponsorTurn(ctx, String(op._id))
+        await leaveTurn(ctx, backupAsk(op).ref)
       }
       return { state: 'waiting_signature_expiry' as const }
     }
-    const { allProvenAbsent, charged } = computeNotLandedFeeCharge({
-      op,
-      observedFee,
-      provenAbsentTxHashes: args.provenAbsentTxHashes,
-      observedFeeTxHashes: args.observedFeeTxHashes,
-    })
+    const neverSent =
+      op.status === 'queued' &&
+      (op.sendCount ?? 0) === 0 &&
+      (!op.txHashes || op.txHashes.length === 0) &&
+      !op.txHash &&
+      observedFee === null
+    const { allProvenAbsent, charged } = neverSent
+      ? { allProvenAbsent: true, charged: BigInt(0) }
+      : computeNotLandedFeeCharge({
+          op,
+          observedFee,
+          provenAbsentTxHashes: args.provenAbsentTxHashes,
+          observedFeeTxHashes: args.observedFeeTxHashes,
+        })
     if (allProvenAbsent) {
       await ctx.db.patch(op._id, {
         status: 'not_landed',
@@ -1673,7 +1718,7 @@ export const reconcileBackupAdd = internalMutation({
         updatedAt: args.now,
       })
     }
-    await releaseBackupSponsorTurn(ctx, String(op._id))
+    await leaveTurn(ctx, backupAsk(op).ref)
     return { state: 'not_landed' as const }
   },
 })
@@ -2149,7 +2194,8 @@ export const claimBackupRemovalSubmit = internalMutation({
     userId: v.id('users'),
     sessionId: v.id('authSessions'),
     signedEntryB64: v.string(),
-    txHash: v.string(),
+    /** Optional when the action reads the sponsor sequence number after taking the turn. */
+    txHash: v.optional(v.string()),
     verifierContractId: v.string(),
     expectedWasmHash: v.string(),
     reading: rulesReadingValidator,
@@ -2257,11 +2303,19 @@ export const claimBackupRemovalSubmit = internalMutation({
       isTakeover &&
       other.status === 'submitted' &&
       (other.kind === 'backup_remove' || other.kind === 'backup_expire')
+    const unsentQueuedStrayPredecessor = (other: Doc<'passkeyBackupOps'>) =>
+      isTakeover &&
+      other.status === 'queued' &&
+      !other.waitingForOpId &&
+      (other.kind === 'backup_remove' || other.kind === 'backup_expire') &&
+      (other.sendCount ?? 0) === 0 &&
+      !other.txHash
     if (
       parentOps.some(
         (other) =>
           other._id !== op._id &&
-          (other.status === 'queued' ||
+          ((other.status === 'queued' &&
+            !unsentQueuedStrayPredecessor(other)) ||
             (other.isRaisedReserve === true &&
               !allowedTakeoverPredecessor(other)))
       )
@@ -2271,6 +2325,9 @@ export const claimBackupRemovalSubmit = internalMutation({
         'Another passkey change is already in progress on this account.'
       )
     }
+    const supersededUnsentQueued = parentOps.filter(
+      (other) => other._id !== op._id && unsentQueuedStrayPredecessor(other)
+    )
     const openSubmitted =
       parentOps.find(
         (other) => other._id !== op._id && other.status === 'submitted'
@@ -2471,16 +2528,21 @@ export const claimBackupRemovalSubmit = internalMutation({
       if (submittedFee > BACKUP_RECOVERY_MAX_FEE_STROOPS) {
         backupError('BACKUP_FEE_OVER_CAP', BACKUP_RECOVERY_FEE_OVER_CAP_MESSAGE)
       }
-      // On a take-over, unclaimed reserves from the superseded list return to
-      // their original day in this same write; if that day is today, they
-      // count as available room for the new list immediately.
-      const oldUnclaimedToday =
+      // On a take-over, unclaimed reserves from the superseded list (and any
+      // unsent queued stray op that has never been sent) return to their
+      // original day in this same write; if that day is today, they count as
+      // available room for the new list immediately.
+      const oldUnclaimedGuardToday =
         isTakeover && existingGuard.recoveryReservedDay === today
           ? (existingGuard.recoveryRuleReserves ?? []).reduce(
               (sum, e) => sum + BigInt(e.reserveStroops),
               BigInt(0)
             )
           : BigInt(0)
+      const oldUnsentQueuedToday = supersededUnsentQueued
+        .filter((o) => o.day === today && o.feeState === 'open')
+        .reduce((sum, o) => sum + BigInt(o.maxFeeStroops), BigInt(0))
+      const oldUnclaimedToday = oldUnclaimedGuardToday + oldUnsentQueuedToday
       const availableRecovery = await availableBackupPoolStroops(
         ctx,
         'recovery',
@@ -2593,8 +2655,32 @@ export const claimBackupRemovalSubmit = internalMutation({
       : (existingGuard?.recoveryListSeq ?? 1)
     const queuedAfterTakeover = Boolean(isTakeover && openSubmitted)
 
-    // 1. Mark op submitted (or `queued` when a take-over waits for an open old
-    //    change to be booked) and store signedEntryB64 + list sequence number.
+    // Cancel any unsent queued stray op superseded by this lost take-over and
+    // free its place in the sponsor line immediately.
+    for (const oldQueued of supersededUnsentQueued) {
+      await ctx.db.patch(oldQueued._id, {
+        status: 'not_landed',
+        open: undefined,
+        signedEntryB64: undefined,
+        waitingForOpId: undefined,
+        isRaisedReserve: undefined,
+        feeState: 'absent',
+        updatedAt: args.now,
+      })
+      await leaveTurn(ctx, backupAsk(oldQueued).ref)
+    }
+
+    // Ask the sponsor's sending line as the last decision step (skip while
+    // waiting behind an open superseded change that must settle first).
+    const turn =
+      queuedAfterTakeover && openSubmitted
+        ? null
+        : await askTurn(ctx, backupAsk(op))
+    const submitNow = Boolean(turn?.turn && args.txHash)
+
+    // 1. Mark op submitted (or `queued` when waiting behind an open old change,
+    //    waiting in the sponsor line, or reading sponsor sequence after claim)
+    //    and store signedEntryB64 + list sequence number.
     if (queuedAfterTakeover && openSubmitted) {
       await ctx.db.patch(op._id, {
         status: 'queued',
@@ -2606,6 +2692,24 @@ export const claimBackupRemovalSubmit = internalMutation({
         waitingForOpId: openSubmitted._id,
         isRaisedReserve: undefined,
         raisedFromReserveDay: undefined,
+        signedEntryB64: args.signedEntryB64,
+        txHash: undefined,
+        txHashes: [],
+        sendCount: 0,
+        feeState: 'open',
+        updatedAt: args.now,
+      })
+    } else if (!submitNow) {
+      await ctx.db.patch(op._id, {
+        status: 'queued',
+        day: finalOpDay,
+        maxFeeStroops: finalMaxFeeStroops.toString(),
+        reservedFromRecovery: finalReservedFromRecovery ? true : undefined,
+        isFirstInRecovery: isNewList ? true : undefined,
+        recoveryListSeq: nextListSeq,
+        waitingForOpId: undefined,
+        isRaisedReserve: finalIsRaisedReserve ? true : undefined,
+        raisedFromReserveDay: finalRaisedFromReserveDay,
         signedEntryB64: args.signedEntryB64,
         txHash: undefined,
         txHashes: [],
@@ -2625,8 +2729,8 @@ export const claimBackupRemovalSubmit = internalMutation({
         isRaisedReserve: finalIsRaisedReserve ? true : undefined,
         raisedFromReserveDay: finalRaisedFromReserveDay,
         signedEntryB64: args.signedEntryB64,
-        txHash: args.txHash,
-        txHashes: [args.txHash],
+        txHash: args.txHash!,
+        txHashes: [args.txHash!],
         sendCount: 1,
         feeState: 'open',
         updatedAt: args.now,
@@ -2780,7 +2884,7 @@ export const claimBackupRemovalSubmit = internalMutation({
     //    behind an open superseded op, aim the look right at the old
     //    approval's expiry ledger instead of waiting up to five minutes.
     if (queuedAfterTakeover && openSubmitted) {
-      await releaseBackupSponsorTurn(ctx, String(op._id))
+      await leaveTurn(ctx, backupAsk(op).ref)
       const waitLedgers = Math.max(
         1,
         openSubmitted.signatureExpirationLedger - planned.complete.ledger + 1
@@ -2804,9 +2908,11 @@ export const claimBackupRemovalSubmit = internalMutation({
       )
     }
 
+    const queued = queuedAfterTakeover || !turn?.turn
     return {
-      txHash: queuedAfterTakeover ? '' : args.txHash,
-      queued: queuedAfterTakeover,
+      txHash: submitNow ? args.txHash! : '',
+      queued,
+      ...(turn?.turn ? { held: turn.held } : {}),
       ...(queuedAfterTakeover && openSubmitted
         ? { waitingForOpId: openSubmitted._id }
         : {}),
@@ -2817,11 +2923,157 @@ export const claimBackupRemovalSubmit = internalMutation({
   },
 })
 
+async function validateQueuedOpReadyForTurn(
+  ctx: QueryCtx,
+  opId: Id<'passkeyBackupOps'>,
+  readingLedger: number,
+  opts: { allowAdd: boolean }
+): Promise<Doc<'passkeyBackupOps'>> {
+  const op = await ctx.db.get(opId)
+  const validKind = opts.allowAdd
+    ? op?.kind === 'backup_add' ||
+      op?.kind === 'backup_remove' ||
+      op?.kind === 'backup_expire'
+    : op?.kind === 'backup_remove' || op?.kind === 'backup_expire'
+  if (!op || !op.open || op.status !== 'queued' || !validKind) {
+    backupError(
+      'BACKUP_BAD_STATE',
+      opts.allowAdd
+        ? 'Queued backup operation not found.'
+        : 'Queued removal operation not found.'
+    )
+  }
+  assertSponsorAllowedForSend({
+    allowWhileDisabled: op.kind !== 'backup_add',
+  })
+  const guard = await ctx.db
+    .query('passkeyAccountGuards')
+    .withIndex('by_parent', (q) => q.eq('parentId', op.parentId))
+    .unique()
+  if (op.kind === 'backup_add') {
+    if (guard && guard.intakeState !== 'open') {
+      backupError(
+        'BACKUP_DRIFT_ACTIVE',
+        'Finish recovery before adding a backup passkey.'
+      )
+    }
+  } else if (
+    !guard ||
+    (op.recoveryListSeq !== undefined &&
+      guard.recoveryListSeq !== undefined &&
+      op.recoveryListSeq !== guard.recoveryListSeq)
+  ) {
+    backupError(
+      'BACKUP_RECOVERY_SUPERSEDED',
+      'That recovery list was replaced.'
+    )
+  }
+  if (readingLedger >= op.signatureExpirationLedger) {
+    backupError(
+      'BACKUP_OP_EXPIRED',
+      'Signed authorization entry has expired; cannot submit.'
+    )
+  }
+  const openOps = await ctx.db
+    .query('passkeyBackupOps')
+    .withIndex('by_parent_open', (q) =>
+      q.eq('parentId', op.parentId).eq('open', true)
+    )
+    .collect()
+  if (
+    openOps.some(
+      (other) => other._id !== op._id && other.status === 'submitted'
+    )
+  ) {
+    backupError(
+      'BACKUP_OP_IN_PROGRESS',
+      'Previous change is still open on this account.'
+    )
+  }
+  return op
+}
+
 /**
- * Transitions a `queued` take-over op to `submitted` once the superseded old
- * op has been booked. Runs in the write right before sending the outer
- * envelope and enforces `SPONSOR_SEND_STOP`, list sequence currency, single
- * active sending, and `< signatureExpirationLedger`.
+ * Claims a sponsor turn for a `queued` backup/recovery operation before reading
+ * the sponsor sequence number so `getAccount` runs strictly after the turn is
+ * held. Returns `{ turn: false }` without mutating the operation when another
+ * send holds the sponsor line.
+ */
+export const claimQueuedBackupOpTurn = internalMutation({
+  args: {
+    opId: v.id('passkeyBackupOps'),
+    readingLedger: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const op = await validateQueuedOpReadyForTurn(
+      ctx,
+      args.opId,
+      args.readingLedger,
+      { allowAdd: true }
+    )
+    const turn = await askTurn(ctx, backupAsk(op))
+    if (!turn.turn) {
+      return { turn: false as const }
+    }
+    return { turn: true as const, held: turn.held }
+  },
+})
+
+async function commitQueuedOpSubmitted(
+  ctx: MutationCtx,
+  args: {
+    opId: Id<'passkeyBackupOps'>
+    txHash: string
+    readingLedger: number
+    now: number
+  },
+  opts: { allowAdd: boolean }
+) {
+  const op = await validateQueuedOpReadyForTurn(
+    ctx,
+    args.opId,
+    args.readingLedger,
+    opts
+  )
+  const turn = await askTurn(ctx, backupAsk(op))
+  if (!turn.turn) {
+    return { turn: false as const, opId: op._id, txHash: '' }
+  }
+  await ctx.db.patch(op._id, {
+    status: 'submitted',
+    waitingForOpId: undefined,
+    txHash: args.txHash,
+    txHashes: [args.txHash],
+    sendCount: 1,
+    updatedAt: args.now,
+  })
+  return {
+    turn: true as const,
+    held: turn.held,
+    opId: op._id,
+    txHash: args.txHash,
+  }
+}
+
+/**
+ * Transitions a `queued` backup add or recovery op to `submitted` once it
+ * holds the sponsor's sending turn. Returns `{ turn: false }` without changing
+ * the operation if another send holds the sponsor line.
+ */
+export const markQueuedBackupOpSubmitted = internalMutation({
+  args: {
+    opId: v.id('passkeyBackupOps'),
+    txHash: v.string(),
+    readingLedger: v.number(),
+    now: v.number(),
+  },
+  handler: (ctx, args) =>
+    commitQueuedOpSubmitted(ctx, args, { allowAdd: true }),
+})
+
+/**
+ * Transitions a `queued` removal/expiry op to `submitted` once any superseded
+ * prior op is booked and the sponsor's sending turn is held.
  */
 export const markQueuedBackupRemovalSubmitted = internalMutation({
   args: {
@@ -2830,64 +3082,8 @@ export const markQueuedBackupRemovalSubmitted = internalMutation({
     readingLedger: v.number(),
     now: v.number(),
   },
-  handler: async (ctx, args) => {
-    assertSponsorAllowedForSend({ allowWhileDisabled: true })
-    const op = await ctx.db.get(args.opId)
-    if (
-      !op ||
-      !op.open ||
-      op.status !== 'queued' ||
-      (op.kind !== 'backup_remove' && op.kind !== 'backup_expire')
-    ) {
-      backupError('BACKUP_BAD_STATE', 'Queued removal operation not found.')
-    }
-    const guard = await ctx.db
-      .query('passkeyAccountGuards')
-      .withIndex('by_parent', (q) => q.eq('parentId', op.parentId))
-      .unique()
-    if (
-      !guard ||
-      (op.recoveryListSeq !== undefined &&
-        guard.recoveryListSeq !== undefined &&
-        op.recoveryListSeq !== guard.recoveryListSeq)
-    ) {
-      backupError(
-        'BACKUP_RECOVERY_SUPERSEDED',
-        'That recovery list was replaced.'
-      )
-    }
-    if (args.readingLedger >= op.signatureExpirationLedger) {
-      backupError(
-        'BACKUP_OP_EXPIRED',
-        'Signed authorization entry has expired; cannot submit.'
-      )
-    }
-    const openOps = await ctx.db
-      .query('passkeyBackupOps')
-      .withIndex('by_parent_open', (q) =>
-        q.eq('parentId', op.parentId).eq('open', true)
-      )
-      .collect()
-    if (
-      openOps.some(
-        (other) => other._id !== op._id && other.status === 'submitted'
-      )
-    ) {
-      backupError(
-        'BACKUP_OP_IN_PROGRESS',
-        'Previous change is still open on this account.'
-      )
-    }
-    await ctx.db.patch(op._id, {
-      status: 'submitted',
-      waitingForOpId: undefined,
-      txHash: args.txHash,
-      txHashes: [args.txHash],
-      sendCount: 1,
-      updatedAt: args.now,
-    })
-    return { opId: op._id, txHash: args.txHash }
-  },
+  handler: (ctx, args) =>
+    commitQueuedOpSubmitted(ctx, args, { allowAdd: false }),
 })
 
 /**
@@ -2902,11 +3098,16 @@ export const markQueuedBackupRemovalSubmitted = internalMutation({
  * - Always enforces `SPONSOR_SEND_STOP`.
  * - Adds are never resent while `SPONSOR_ENABLED` is off; claimed removals
  *   may finish resending while `SPONSOR_ENABLED` is off.
+ * - Asks the sponsor's sending line as its last step: without a turn, leaves
+ *   the operation untouched (`txHash` and `sendCount` unchanged) and returns
+ *   `{ turn: false }`.
  */
 export const replaceBackupOpTxHash = internalMutation({
   args: {
     opId: v.id('passkeyBackupOps'),
     expectedPreviousTxHash: v.string(),
+    /** Optional send-count guard so two concurrent resends cannot both claim the same hash. */
+    expectedSendCount: v.optional(v.number()),
     newTxHash: v.string(),
     readingLedger: v.number(),
     now: v.number(),
@@ -2962,10 +3163,29 @@ export const replaceBackupOpTxHash = internalMutation({
         : op.txHash
           ? [op.txHash]
           : []
+    const currentSendCount = op.sendCount ?? existingHashes.length
+    if (
+      args.expectedSendCount !== undefined &&
+      currentSendCount !== args.expectedSendCount
+    ) {
+      backupError(
+        'BACKUP_BAD_STATE',
+        'Backup operation was already resent by another run.'
+      )
+    }
+    const turn = await askTurn(ctx, backupAsk(op))
+    if (!turn.turn) {
+      return {
+        turn: false as const,
+        opId: op._id,
+        txHash: op.txHash,
+        sendCount: currentSendCount,
+      }
+    }
     const nextHashes = existingHashes.includes(args.newTxHash)
       ? existingHashes
       : [...existingHashes, args.newTxHash]
-    const nextSendCount = (op.sendCount ?? existingHashes.length) + 1
+    const nextSendCount = currentSendCount + 1
     await ctx.db.patch(op._id, {
       txHash: args.newTxHash,
       txHashes: nextHashes,
@@ -2976,6 +3196,8 @@ export const replaceBackupOpTxHash = internalMutation({
       await incrementBackupOpAlert(ctx, 'retry_over_3', args.now)
     }
     return {
+      turn: true as const,
+      held: turn.held,
       opId: op._id,
       txHash: args.newTxHash,
       sendCount: nextSendCount,
@@ -3110,7 +3332,7 @@ export const reconcileBackupRemoval = internalMutation({
               actualFeeStroops: observedFee.toString(),
               updatedAt: args.now,
             })
-            await releaseBackupSponsorTurn(ctx, String(op._id))
+            await leaveTurn(ctx, backupAsk(op).ref)
           }
           return {
             state: 'waiting_signature_expiry' as const,
@@ -3144,7 +3366,7 @@ export const reconcileBackupRemoval = internalMutation({
             updatedAt: args.now,
           })
         }
-        await releaseBackupSponsorTurn(ctx, String(op._id))
+        await leaveTurn(ctx, backupAsk(op).ref)
         await wakeQueued()
         return { state: 'superseded_not_landed' as const }
       }
@@ -3162,7 +3384,7 @@ export const reconcileBackupRemoval = internalMutation({
         feeState: 'paid',
         updatedAt: args.now,
       })
-      await releaseBackupSponsorTurn(ctx, String(op._id))
+      await leaveTurn(ctx, backupAsk(op).ref)
       const approverRuleRow = await ctx.db
         .query('passkeySignerRules')
         .withIndex('by_credential', (q) =>
@@ -3203,7 +3425,7 @@ export const reconcileBackupRemoval = internalMutation({
             actualFeeStroops: observedFee.toString(),
             updatedAt: args.now,
           })
-          await releaseBackupSponsorTurn(ctx, String(op._id))
+          await leaveTurn(ctx, backupAsk(op).ref)
         }
         return {
           state: 'waiting_signature_expiry' as const,
@@ -3247,7 +3469,7 @@ export const reconcileBackupRemoval = internalMutation({
           updatedAt: args.now,
         })
       }
-      await releaseBackupSponsorTurn(ctx, String(op._id))
+      await leaveTurn(ctx, backupAsk(op).ref)
       if (guard.landedRemovalsInRecovery === 0) {
         // Zero landed removals in this recovery -> lift quarantine created by
         // this op, release all pre-reserved recovery caps, and re-classify
@@ -3491,7 +3713,7 @@ export const reconcileBackupRemoval = internalMutation({
         feeState: fee > BigInt(0) ? 'paid' : 'absent',
         updatedAt: args.now,
       })
-      await releaseBackupSponsorTurn(ctx, String(op._id))
+      await leaveTurn(ctx, backupAsk(op).ref)
 
       // On-chain `__check_auth` just proved the signing passkey works: promote
       // an `added_unproven` survivor to `proven_usable` atomically.
@@ -4273,6 +4495,7 @@ export const claimBackupRentPayment = internalMutation({
         pendingOpDay: undefined,
         pendingMaxFeeStroops: undefined,
       })
+      await leaveTurn(ctx, rentAsk(parent._id, args.userId).ref)
     }
 
     const commit = resolveBackupRentCap({
@@ -4288,6 +4511,14 @@ export const claimBackupRentPayment = internalMutation({
       commit
     )
     await checkBackupPoolBudget(ctx, 'add', day, commit)
+
+    const gotTurn = await takeFreeTurn(ctx, rentAsk(parent._id, args.userId))
+    if (!gotTurn) {
+      backupError(
+        'BACKUP_RENT_LINE_BUSY',
+        'The sponsor sending line is busy; rent payment will try again later.'
+      )
+    }
 
     if (existing) {
       await ctx.db.patch(existing._id, {
@@ -4320,6 +4551,30 @@ export const claimBackupRentPayment = internalMutation({
       updatedAt: args.now,
     })
     return { rentId, account, day, maxFeeStroops: commit.toString() }
+  },
+})
+
+/** Takes a free sponsor turn for an additional transaction of a claimed rent payment. */
+export const takeFreeBackupRentTurn = internalMutation({
+  args: { userId: v.id('users') },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    if (sponsorSendingStopped() || !sponsorEnabled()) return false
+    const parent = await originalCredential(ctx, args.userId)
+    if (!parent || !parent.account || parent.account.stage !== 'deployed') {
+      return false
+    }
+    return takeFreeTurn(ctx, rentAsk(parent._id, args.userId))
+  },
+})
+
+/** Releases this account's sponsor rent turn after a transaction finishes or aborts. */
+export const releaseBackupRentTurn = internalMutation({
+  args: { userId: v.id('users') },
+  handler: async (ctx, args) => {
+    const parent = await originalCredential(ctx, args.userId)
+    if (!parent) return
+    await leaveTurn(ctx, rentAsk(parent._id, args.userId).ref)
   },
 })
 
@@ -4406,7 +4661,7 @@ export const recordBackupRentResult = internalMutation({
           nextRetryAt,
           updatedAt: args.now,
         })
-        await releaseBackupSponsorTurn(ctx, `rent:${String(args.userId)}`)
+        await leaveTurn(ctx, rentAsk(parent._id, args.userId).ref)
         return {
           status: 'unpaid' as const,
           failureCount: nextFailureCount,
@@ -4431,7 +4686,7 @@ export const recordBackupRentResult = internalMutation({
         nextRetryAt: undefined,
         updatedAt: args.now,
       })
-      await releaseBackupSponsorTurn(ctx, `rent:${String(args.userId)}`)
+      await leaveTurn(ctx, rentAsk(parent._id, args.userId).ref)
       return {
         status: 'paid' as const,
         minLiveUntilLedger: args.minLiveUntilLedger,
@@ -4485,7 +4740,7 @@ export const recordBackupRentResult = internalMutation({
       updatedAt: args.now,
     })
     if (args.claimed !== false) {
-      await releaseBackupSponsorTurn(ctx, `rent:${String(args.userId)}`)
+      await leaveTurn(ctx, rentAsk(parent._id, args.userId).ref)
     }
     return {
       status: 'unpaid' as const,
@@ -4894,7 +5149,7 @@ export const cancelPreparedBackupOp = internalMutation({
       feeState: 'absent',
       updatedAt: args.now,
     })
-    await releaseBackupSponsorTurn(ctx, String(op._id))
+    await leaveTurn(ctx, backupAsk(op).ref)
     return { cancelled: true as const }
   },
 })

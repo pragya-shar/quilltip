@@ -327,6 +327,7 @@ async function runFootprintTx(
     extendTo: number
     capStroops: bigint
     opId?: string
+    acquireTurn?: () => Promise<boolean>
     waitForTurn?: (
       opId: string,
       priority: BackupSponsorPriority
@@ -393,7 +394,19 @@ async function runFootprintTx(
 
   // Take a turn in the sponsor line before reading the fresh sequence number
   // so another sponsor transaction landing during the wait cannot stale it.
-  if (spec.opId) {
+  if (spec.acquireTurn) {
+    const gotTurn = await spec.acquireTurn()
+    if (!gotTurn) {
+      return {
+        ok: false,
+        stage: 'send',
+        code: 'BACKUP_RENT_LINE_BUSY',
+        detail:
+          'The sponsor sending line is busy; rent payment will try again later.',
+        feeStroops: BigInt(0),
+      }
+    }
+  } else if (spec.opId) {
     await (spec.waitForTurn ?? waitForBackupSponsorTurn)(spec.opId, 'normal')
   }
 
@@ -565,6 +578,10 @@ export async function payBackupRent(
     autoRestore?: boolean
     /** Key for the sponsor sending line (`rent:<userId>`). */
     opId?: string
+    /** Acquires a fresh free sponsor turn right before each additional transaction (`restore`, `extend2`). */
+    onBeforeExtraTx?: () => Promise<boolean>
+    /** Releases the current free sponsor turn right after a transaction finishes without remaining pending. */
+    onAfterTx?: () => Promise<void>
     waitForTurn?: (
       opId: string,
       priority: BackupSponsorPriority
@@ -592,6 +609,9 @@ export async function payBackupRent(
     opId: input.opId,
     waitForTurn: input.waitForTurn,
   })
+  if (extend1.ok || extend1.stage !== 'pending') {
+    await input.onAfterTx?.()
+  }
   if (!extend1.ok) {
     return {
       ok: false,
@@ -657,8 +677,15 @@ export async function payBackupRent(
       extendTo,
       capStroops: remCap1,
       opId: input.opId,
+      acquireTurn: input.onBeforeExtraTx,
       waitForTurn: input.waitForTurn,
     })
+    if (
+      restore.ok ||
+      (restore.stage !== 'pending' && restore.code !== 'BACKUP_RENT_LINE_BUSY')
+    ) {
+      await input.onAfterTx?.()
+    }
     const spentAfterRestore = extend1.feeStroops + restore.feeStroops
     if (!restore.ok) {
       return {
@@ -681,8 +708,15 @@ export async function payBackupRent(
       extendTo,
       capStroops: remCap2,
       opId: input.opId,
+      acquireTurn: input.onBeforeExtraTx,
       waitForTurn: input.waitForTurn,
     })
+    if (
+      extend2.ok ||
+      (extend2.stage !== 'pending' && extend2.code !== 'BACKUP_RENT_LINE_BUSY')
+    ) {
+      await input.onAfterTx?.()
+    }
     const totalSpent = spentAfterRestore + extend2.feeStroops
     if (!extend2.ok) {
       return {
