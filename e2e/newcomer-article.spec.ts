@@ -2806,7 +2806,7 @@ async function openSaved(
     path = ARTICLE_PATH,
     /** What this browser kept: a saved tip, or one whose save was asked for
      * and not answered yet (`saving`). */
-    record = false as boolean | 'saving',
+    record = false as boolean | 'saving' | Record<string, unknown>,
     more = '',
   } = {}
 ) {
@@ -2831,7 +2831,11 @@ async function openSaved(
             about: { amount: '$1', writer: SAVED.writer, title: SAVED.title },
             ...(record === 'saving'
               ? { saving: true }
-              : { saved: { endsAt: Date.now() + 6 * DAY, path: SAVED.path } }),
+              : typeof record === 'object'
+                ? record
+                : {
+                    saved: { endsAt: Date.now() + 6 * DAY, path: SAVED.path },
+                  }),
           }
         : null,
     }
@@ -3557,6 +3561,91 @@ test('the page goes away after the passkey, before the tip is saved: the next on
   await expect(offer).toHaveCount(0)
   await expect(bar(page)).not.toContainText('The tip was not sent.')
   await page.screenshot({ path: info.outputPath('saved-after-all.png') })
+})
+
+/** What has the keyboard's focus now: the page, or a control by its words. */
+const focusOn = (page: Page) =>
+  page.evaluate(() => {
+    const at = document.activeElement as HTMLElement | null
+    return !at || at === document.body
+      ? 'the page'
+      : at.innerText.replace(/\s+/g, ' ').trim() || at.tagName
+  })
+
+/** The button of the bar that shows a first tip on its way. */
+const taken = (page: Page) =>
+  bar(page).locator('[data-focus-slot] button').filter({ visible: true })
+
+for (const [name, kept, words] of [
+  ['saved', { saving: true }, 'Checking $1 Your first tip'],
+  [
+    'checked',
+    { held: { requestId: 'press', until: Date.now() + 600_000 } },
+    'Sending $1 Your first tip is still on its way.',
+  ],
+] as const)
+  test(`the page reloaded while its first tip is being ${name}: the focus stays on the page, and no button of the bar takes it`, async ({
+    page,
+    browserName,
+  }, info) => {
+    // The server has not said what became of the tip.
+    await page.route('**/fixture/api/query', (route) =>
+      route.fulfill({
+        json: { status: 'success', value: { status: 'held', lifeMs: 0 } },
+      })
+    )
+    await page.addInitScript(() => {
+      const took: string[] = []
+      Object.assign(window, { took })
+      document.addEventListener('focusin', ({ target }) =>
+        took.push((target as HTMLElement).innerText || 'a control')
+      )
+    })
+    await openSaved(page, runOf(info), {
+      record: kept,
+      more: '&firstTip=fixture&firstTipMode=save',
+    })
+    await expect(taken(page)).toHaveText(words, { useInnerText: true })
+    // Once a focus that the bar moves by itself would have come.
+    await page.waitForTimeout(500)
+    expect(await focusOn(page)).toBe('the page')
+    expect(
+      await page.evaluate(() => (window as unknown as { took: string[] }).took)
+    ).toEqual([])
+    await page.screenshot({ path: info.outputPath('reloaded.png') })
+    // The first Tab starts at the top of the page, not in the bar.
+    await page.keyboard.press(tabTo(browserName))
+    expect(await focusOn(page)).not.toBe('the page')
+    await expect(bar(page).locator(':focus')).toHaveCount(0)
+  })
+
+for (const how of ['a tap', 'the keyboard'] as const)
+  test(`the sheet closes over a press by ${how}: the focus is on the tip in the bar, and stays there when it is saved`, async ({
+    page,
+  }, info) => {
+    const press = (button: Locator) =>
+      how === 'a tap' ? button.tap() : button.press('Enter')
+    await cold(page, runOf(info), '&gift=save&saveMs=2500')
+    await press(tip(page))
+    await press(start(page).getByRole('button', { name: SAVE }))
+    await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+    await answer(page, 'make')
+    await expect(start(page)).toBeHidden()
+    await expect(taken(page)).toContainText('Saving your tip')
+    await expect(taken(page)).toBeFocused()
+    await expect(savedButton(page)).toBeVisible()
+    await expect(savedButton(page)).toBeFocused()
+  })
+
+test('a press by the keyboard in the bar itself, with no sheet: the focus stays on the tip while it is on its way', async ({
+  page,
+}, info) => {
+  await cold(page, runOf(info), '&giftMs=600000')
+  await tip(page).press('Enter')
+  await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+  await answer(page, 'make')
+  await expect(taken(page)).toContainText('Sending')
+  await expect(taken(page)).toBeFocused()
 })
 
 for (const [font, wide] of FONTS)

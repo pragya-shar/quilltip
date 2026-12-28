@@ -1,7 +1,7 @@
 'use client'
 
 import './firstTipNote.css'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { TipControl } from '@/system/components/TipControl'
 import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import { firstTipNotSentElsewhere, firstTipTitle } from '@/shell/firstTipWords'
@@ -39,7 +39,9 @@ type Props = {
  * first-tip sheet, so the bar away from an article never loads it):
  * - `opening`: in the control's place, "Sending $1" over the wait's words,
  *   while the account opens and while the ready tip waits for this bar's
- *   balance. The sheet closed over the press: focus comes here.
+ *   balance. It takes no focus by itself: the bar's focus slot brings it here
+ *   from the pressed button, or from the sheet that closed over the press. A
+ *   reloaded page had neither.
  * - `note`: the store ended the tip unsent. The account and its practice
  *   money are there, the tip is not: said once, and shown above the usual
  *   button until the next tap or another line.
@@ -53,16 +55,6 @@ export default function FirstTipView({
   onSaid,
 }: Props) {
   const { id: articleId, writer } = article
-  const box = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (part !== 'opening') return
-    const id = setTimeout(() => {
-      const active = document.activeElement
-      if (active && active !== document.body) return
-      box.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    }, 0)
-    return () => clearTimeout(id)
-  }, [part])
 
   // The note: from the store's end, until the bar's next tip or another
   // line, then not again for the same end. Any article's bar says it: on
@@ -153,7 +145,7 @@ export default function FirstTipView({
       ? { cents: 0, display: '' }
       : newcomer.amount
   return (
-    <div ref={box} style={{ display: 'contents' }}>
+    <div style={{ display: 'contents' }}>
       <TipControl
         state={{
           phase: 'other',
