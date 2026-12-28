@@ -1276,17 +1276,26 @@ export function TipBar({
     (tip.unavailable === 'no-balance' || tip.blocked === 'balance')
   ) {
     shortDrawn = true
+    const practice = balance?.practice
+    // The server's word goes before the page's mark: money that came, or is
+    // coming, is not asked for again.
+    const gift = !FIRST_TIP
+      ? null
+      : newcomer?.giftUnasked && !practice?.started
+        ? practice?.grantWaiting
+          ? 'on-way'
+          : 'unasked'
+        : newcomer?.giftOnWay
+          ? 'on-way'
+          : null
+    // The first tip offered again is a tip button: it takes no press for a
+    // moment when it comes by itself.
+    tipDrawn = !!ways && gift === 'unasked'
     held = ways?.funds({
       need,
       amount: need ? short(need).display : undefined,
       addMoney: live?.addMoney,
-      gift:
-        FIRST_TIP && newcomer?.giftUnasked
-          ? 'unasked'
-          : FIRST_TIP && newcomer?.giftOnWay
-            ? 'on-way'
-            : null,
-      practice: balance?.practice,
+      gift,
       onGift: (opener) =>
         signInWith('tip', article.href, opener, () => ways?.openAddMoney(need)),
     })

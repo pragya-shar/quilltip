@@ -318,6 +318,65 @@ describe('the tip bar with the first tip on', () => {
     }
   )
 
+  it.each(['its practice money is on its way', 'its first tip was opening'])(
+    'the first tip offered again by itself, where the bar said that %s: a tap within a second starts nothing, one after it starts one',
+    async (stood) => {
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      const says = async (grantWaiting: boolean) => {
+        render({
+          live: {
+            ...live(controller({ signedOut: null, unavailable: 'no-balance' })),
+            balance: {
+              status: 'none',
+              limits: null,
+              practice: { started: false, grantWaiting },
+            } as never,
+          },
+        })
+        await flush()
+      }
+      const slot = () => host.querySelector('[data-when="held"]')!
+      const wasOpening = stood === 'its first tip was opening'
+      const offered = () => {
+        document.documentElement.setAttribute('data-gift-unasked', '')
+        window.dispatchEvent(new Event('qt:gift-on-way'))
+      }
+      act(wasOpening ? () => firstTipWriter.set(opening) : offered)
+      try {
+        await says(!wasOpening)
+        expect(slot().textContent).not.toContain('Tip $1')
+        act(() => vi.advanceTimersByTime(5000))
+        // The page stopped waiting, and offers the tip again.
+        if (wasOpening)
+          act(() => {
+            firstTipWriter.set({ phase: 'idle' })
+            offered()
+          })
+        await says(false)
+        expect(slot().textContent?.trim()).toBe('Tip $1')
+        const tap = async () => {
+          act(() => slot().querySelector<HTMLElement>('button')!.click())
+          await flush()
+        }
+        let at = 0
+        for (const ms of [0, 120, 300, 600, 999]) {
+          act(() => vi.advanceTimersByTime(ms - at))
+          at = ms
+          await tap()
+          expect({ ms, opened: opened.calls }).toEqual({ ms, opened: 0 })
+        }
+        act(() => vi.advanceTimersByTime(1))
+        await tap()
+        expect(opened.calls).toBe(1)
+      } finally {
+        act(() => {
+          document.documentElement.removeAttribute('data-gift-unasked')
+          window.dispatchEvent(new Event('qt:gift-on-way'))
+        })
+      }
+    }
+  )
+
   it('practice money on its way after a reload: no "Add money" until the wait ends', async () => {
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
     const { GIFT_ON_WAY_ATTR, GIFT_ON_WAY_EVENT } =
@@ -1211,6 +1270,8 @@ describe('the tip bar with the first tip on', () => {
       try {
         render({ passage: null, live: signedIn })
         await flush()
+        // It came by itself: it takes no press for a moment.
+        await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
         const button = host.querySelector<HTMLElement>(
           '[data-when="held"] button'
         )
