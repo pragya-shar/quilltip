@@ -573,6 +573,60 @@ describe('true words on every view', () => {
   )
 
   it.each([
+    ['account-failed', 'not open'],
+    ['account-fee', 'not open'],
+    ['account-failed', 'open since'],
+  ] as const)(
+    'the account did not open (%s, %s), also after Try again: once the bar offers the tip again, its press is a new start, never the old answer',
+    async (reason, now) => {
+      const asked: string[] = []
+      answer.grantGift = async (): Promise<GiftResult> => {
+        asked.push('gift')
+        return { ok: false, reason }
+      }
+      answer.retryAccount = async () => {
+        asked.push('account')
+        return true
+      }
+      const el = await show(100)
+      const flow = pageFlow(services)
+      const tap = async (label: string) => {
+        const button = [...el.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === label
+        )
+        await act(async () => button!.click())
+        await settle()
+      }
+      await act(async () => flow.create())
+      await settle()
+      await tap('Try again')
+      expect(buttons(el)).toEqual(['Keep reading'])
+      expect(asked).toEqual(['gift', 'account', 'gift'])
+      await act(async () => flow.dismiss())
+      // The server's word: this reader may start again.
+      const reader = { user: 'reader-1', credentialId: 'cred-1' }
+      const unopened = now === 'not open' ? { unopened: true as const } : {}
+      act(() => firstTipWriter.startAgain({ ...reader, ...unopened }, 'gift'))
+      expect(firstTipWriter.unaskedCredential()).toMatchObject(reader)
+      await act(async () => flow.open(intentOf(100), { signedIn: true }))
+      await settle()
+      expect({ notice: notice(el), primary: buttons(el)[0] }).toEqual({
+        notice: `${unopened.unopened ? '' : 'Your account is ready. '}Quilltip gives you $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.`,
+        primary: 'Get $5 and tip $1',
+      })
+      expect(asked).toHaveLength(3)
+      // Its press asks for a closed account first, and has a Try again of its
+      // own.
+      await tap('Get $5 and tip $1')
+      expect(asked.slice(3)).toEqual(
+        unopened.unopened ? ['account', 'gift'] : ['gift']
+      )
+      expect(buttons(el)).toEqual(['Try again', 'Keep reading'])
+      act(() => firstTipWriter.startAgain(null, 'gift'))
+    }
+  )
+
+  it.each([
     'the passkey is made',
     'Try again for the money',
     'Try again for the account',
@@ -749,6 +803,33 @@ describe('true words on every view', () => {
     expect(buttons(el)).toContain('Get $5 and tip $1')
     expect(text(el)).not.toContain('passkey')
   })
+
+  for (const [cents, rest] of [
+    [
+      100,
+      'This $1 comes out of it, and the rest is ready to tip from this phone.',
+    ],
+    [500, 'This tip uses all of it.'],
+  ] as const)
+    it(`a signed-in reader whose account did not open, ${cents} cents: it is never called ready`, async () => {
+      const { firstTipWriter } = await import('@/shell/firstTip')
+      const asked = vi
+        .spyOn(firstTipWriter, 'unaskedCredential')
+        .mockReturnValue({
+          credentialId: 'cred-a',
+          user: 'user-a',
+          afterSaved: true,
+        })
+      try {
+        const el = await show(cents, { signedIn: true })
+        expect(notice(el)).toBe(
+          `Quilltip gives you $5 of practice money. ${rest}`
+        )
+        expect(text(el)).not.toContain('account is ready')
+      } finally {
+        asked.mockRestore()
+      }
+    })
 
   it('a signed-in start before its offer answers: no passkey words, and nothing to press', async () => {
     answer.prepare = () => new Promise<Prepared>(() => {})
@@ -1841,5 +1922,70 @@ describe('the writer the sheet was opened for', () => {
     await act(async () => pageFlow(services).create())
     await settle()
     expect((asked[0] as { payTo?: unknown }).payTo).toBeNull()
+  })
+})
+
+describe('the focus when a press on the start ends without a passkey', () => {
+  /** The start in an open dialog, its button in focus and pressed. */
+  async function pressed(ends: () => void) {
+    const el = await show(100)
+    const dialog = document.createElement('dialog')
+    dialog.innerHTML =
+      '<h2 data-modal-title tabindex="-1">Tip this line</h2><button>Close</button>'
+    document.body.append(dialog)
+    dialog.append(el)
+    dialog.showModal()
+    const primary = el.querySelector<HTMLElement>(
+      '.qt-newcomer__actions button'
+    )!
+    primary.focus()
+    expect(document.activeElement).toBe(primary)
+    ends()
+    await act(async () => primary.click())
+    await settle()
+    return primary
+  }
+
+  it('the window was closed: the button stays, and keeps it', async () => {
+    const primary = await pressed(() =>
+      createPasskey.mockRejectedValueOnce(new NewcomerError('cancelled'))
+    )
+    expect(document.activeElement).toBe(primary)
+  })
+
+  // The button is gone: on words in the sheet, and never on another button:
+  // the key that was pressed may still be down.
+  it.each<[string, () => void, string]>([
+    [
+      'the account did not open',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('network-full'))
+      },
+      words.accountFailedTitle,
+    ],
+    [
+      'another tab has the first tip',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('second-tab'))
+      },
+      'Tip this line',
+    ],
+    [
+      'practice money ran out while the start stood open',
+      () => {
+        createPasskey.mockRejectedValueOnce(new NewcomerError('expired'))
+        answer.prepare = async () => ({
+          create: 'c',
+          mode: 'none',
+          gift: money(500),
+          perTip: money(500),
+        })
+      },
+      'Tip this line',
+    ],
+  ])('%s: it goes to a title in the sheet', async (_name, ends, at) => {
+    const primary = await pressed(ends)
+    expect(primary.isConnected).toBe(false)
+    expect(document.activeElement?.textContent).toBe(at)
   })
 })

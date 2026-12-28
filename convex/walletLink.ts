@@ -51,7 +51,7 @@ import {
 } from './lib/walletVerification'
 import { hasPasskeyAccount, passkeyAccountOf } from './lib/passkey/accountOf'
 import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
-import { RETRY_LOST_MS } from './passkeyAccountStore'
+import { retryToCome } from './passkeyAccountStore'
 
 export const CHALLENGES_PER_USER = 10
 export const CHALLENGE_WINDOW_MS = 10 * 60 * 1000
@@ -85,8 +85,8 @@ export type VerifyChallengeFailure =
  * already be on its way or have landed at that exact contract address.
  * Check inside each mutation, including proofs issued before the gift.
  * A gift closed with an unknown outcome may have landed (`countsAsGiven`).
- * A retry that never started (`RETRY_LOST_MS`) defers no link: that wait has
- * no end of its own.
+ * A retry that never started defers no link (`retryToCome`): that wait has no
+ * end of its own.
  */
 async function firstGiftOpening(
   ctx: QueryCtx,
@@ -94,8 +94,7 @@ async function firstGiftOpening(
   network: string
 ): Promise<boolean> {
   const account = await passkeyAccountOf(ctx, userId, network)
-  if (account?.retrySince === undefined) return false
-  if (Date.now() - account.retrySince > RETRY_LOST_MS) return false
+  if (!account || !(await retryToCome(ctx, account, Date.now()))) return false
 
   const grants = ctx.db
     .query('practiceGrants')

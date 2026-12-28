@@ -571,6 +571,61 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
       }
     )
 
+    describe('its account not open yet: the next start asks for the account first', () => {
+      const asksFirst = (store: Awaited<ReturnType<typeof page>>) =>
+        store.firstTipWriter.unaskedCredential()?.afterSaved === true
+
+      it('known when the page stopped waiting: here, and after a reload', async () => {
+        const before = await page()
+        before.firstTipWriter.set(opening())
+        await signIn(before, 'reader-1')
+        before.firstTipWriter.accountOpened('run-1', 'reader-1', 'cred-1')
+        before.firstTipWriter.grantAsked('run-1', ...ASKED)
+        vi.advanceTimersByTime(3 * 60_000)
+        before.firstTipWriter.accountOpened(
+          'run-1',
+          'reader-1',
+          undefined,
+          true
+        )
+        before.firstTipWriter.set({
+          phase: 'refused',
+          id: 'run-1',
+          articleId: 'a1',
+          again: true,
+        })
+        const here = asksFirst(before)
+        const after = await page('reader-1')
+        expect({
+          here,
+          reloaded: asksFirst(after),
+          passkey: after.firstTipWriter.unaskedCredential()?.credentialId,
+        }).toEqual({ here: true, reloaded: true, passkey: 'cred-1' })
+      })
+
+      it.each([
+        ['on the page that stopped waiting', false],
+        ['after a reload', true],
+      ])(
+        'told by the server %s, for as long as it says so',
+        async (_, load) => {
+          let store = await stoppedWaiting()
+          if (load) store = await page('reader-1')
+          const before = asksFirst(store)
+          const word = { user: 'reader-1', credentialId: 'cred-1' }
+          store.firstTipWriter.startAgain({ ...word, unopened: true }, 'gift')
+          const told = asksFirst(store)
+          // It opened since, and its gift never came.
+          store.firstTipWriter.startAgain(word, 'gift')
+          expect({ before, told, open: asksFirst(store) }).toEqual({
+            before: false,
+            told: true,
+            open: false,
+          })
+        }
+      )
+    })
+
     it('a reload offers it too, and does not say a second time that it was not sent', async () => {
       await stoppedWaiting()
       vi.advanceTimersByTime(60_000)

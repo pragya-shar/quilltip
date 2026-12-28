@@ -3073,6 +3073,51 @@ test('after a drop, while the server takes another first tip: the bar offers it 
   await expect(offer).toHaveCount(0)
 })
 
+test('an account that did not open: the bar offers the first tip signed in, and its press asks for the account before the gift', async ({
+  page,
+}, info) => {
+  await openSaved(page, runOf(info), { more: '&firstTip=fixture' })
+  const word = (now: boolean) =>
+    page.evaluate(
+      (now) =>
+        (
+          window as unknown as { __firstTipAgain: (now: boolean) => void }
+        ).__firstTipAgain(now),
+      now
+    )
+  const asked = () => page.evaluate(() => window.__firstTip!.asked)
+  const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+  await expect(offer).toHaveCount(0)
+  await word(true)
+  await expect(offer).toBeVisible()
+  // The account opened meanwhile, or the gift is on its way.
+  await word(false)
+  await expect(offer).toHaveCount(0)
+  await word(true)
+  await expect(offer).toBeVisible()
+  await page.screenshot({ path: info.outputPath('unopened.png') })
+  // It came by itself: its first second takes no press.
+  await page.waitForTimeout(1_100)
+  await offer.click()
+  // Not called ready: it did not open.
+  await expect(start(page)).toContainText(
+    'Quilltip gives you $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.'
+  )
+  await expect(start(page)).not.toContainText('account is ready')
+  await atRest(start(page))
+  await page.screenshot({ path: info.outputPath('unopened-start.png') })
+  expect(await asked()).toEqual([])
+  await start(page)
+    .getByRole('button', { name: 'Get $5 and tip $1', exact: true })
+    .click()
+  await expect(start(page)).toBeHidden()
+  await expect.poll(asked).toEqual(['account', 'gift'])
+  await expect(bar(page)).toContainText(/opening|adding/i)
+  await expect(page.locator('body')).not.toContainText('Sent $1')
+  await page.screenshot({ path: info.outputPath('unopened-under-way.png') })
+  expect((await page.evaluate(() => window.__firstTip!)).creates).toBe(0)
+})
+
 test('a browser that keeps nothing: the saved tip is on the bar once the server says so', async ({
   page,
 }, info) => {

@@ -31,6 +31,10 @@ export type Refusal =
 const CONNECTION_LIMIT =
   'This connection has used up its practice money for new readers today. Your passkey is saved. Tip over another connection, such as mobile data'
 
+/** An account that may not have opened is never called ready. */
+const gives = (opened: boolean) =>
+  opened ? 'Your account is ready. Quilltip gives you ' : 'Quilltip gives you '
+
 export const words = {
   to: (writer: string) => `to ${writer}`,
 
@@ -59,24 +63,20 @@ export const words = {
   // Signed in already, practice money never started: no passkey, and a
   // notice true for someone who has an account.
   getGift: (gift: string, tip: string) => `Get ${gift} and tip ${tip}`,
-  noticeReady: (gift: string, tip: string) =>
+  noticeReady: (gift: string, tip: string, opened = true) =>
     [
-      'Your account is ready. Quilltip gives you ',
+      gives(opened),
       `${gift} of practice money`,
       `. This ${tip} comes out of it, and the rest is ready to tip from this phone.`,
     ] as const,
-  noticeReadyAll: (gift: string) =>
+  noticeReadyAll: (gift: string, opened = true) =>
     [
-      'Your account is ready. Quilltip gives you ',
+      gives(opened),
       `${gift} of practice money`,
       '. This tip uses all of it.',
     ] as const,
-  noticeReadyOver: (gift: string) =>
-    [
-      'Your account is ready. Quilltip gives you ',
-      `${gift} of practice money`,
-      '.',
-    ] as const,
+  noticeReadyOver: (gift: string, opened = true) =>
+    [gives(opened), `${gift} of practice money`, '.'] as const,
   // Try again after an unknown outcome, when it signs in first.
   signInAndTip: (tip: string) => `Sign in and tip ${tip}`,
   overLimit: (limit: string) => `A first tip can be up to ${limit}.`,

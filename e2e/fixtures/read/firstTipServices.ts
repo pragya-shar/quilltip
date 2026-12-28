@@ -19,7 +19,8 @@ import { hearSavedTip } from '../../../shell/savedTip'
 //
 // Counted for the tests: `window.__firstTip.prepares` (challenges asked
 // for), `creates` (passkeys asked for) and `disposes` (challenges given
-// back unused). `window.__firstTipNow()` reads the first tip the bar
+// back unused); `asked`: what the server was asked for after the press, in
+// order (`account`: a closed account again; `gift`). `window.__firstTipNow()` reads the first tip the bar
 // carries (shell/firstTip.ts): its phase and the line it sends.
 //
 // `&firstTipMode=save`: the network costs too much for a first gift, so the
@@ -32,7 +33,12 @@ import { hearSavedTip } from '../../../shell/savedTip'
 
 declare global {
   interface Window {
-    __firstTip?: { prepares: number; creates: number; disposes: number }
+    __firstTip?: {
+      prepares: number
+      creates: number
+      disposes: number
+      asked: string[]
+    }
     __firstTipNow?: () => ReturnType<typeof firstTip.get>
     __hearSavedTip?: typeof hearSavedTip
   }
@@ -55,7 +61,13 @@ function fromWebAuthn(error: unknown): NewcomerError {
 }
 
 if (params.get('firstTip') === 'fixture') {
-  const counts = (window.__firstTip = { prepares: 0, creates: 0, disposes: 0 })
+  const asked: string[] = []
+  const counts = (window.__firstTip = {
+    prepares: 0,
+    creates: 0,
+    disposes: 0,
+    asked,
+  })
   window.__firstTipNow = () => firstTip.get()
   const gift = { cents: 500, display: '$5.00', short: '$5' }
   const offer =
@@ -138,7 +150,15 @@ if (params.get('firstTip') === 'fixture') {
       publicKey: 'fixture-device-key',
       extractable: false,
     }),
-    grantGift: () => new Promise(() => {}),
+    async retryAccount() {
+      asked.push('account')
+      await wait(300)
+      return true
+    },
+    grantGift: () => {
+      asked.push('gift')
+      return new Promise(() => {})
+    },
     registerGiftKey: async () => ({ ok: false, reason: 'network' }),
     giftKey: async () => ({ held: false }),
     account: () => null,
