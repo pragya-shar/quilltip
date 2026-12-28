@@ -234,7 +234,8 @@ export const mine = query({
       moves: await moneyMovesOf(
         ctx,
         me,
-        Object.keys(row?.collectedBaseUnits ?? {})
+        Object.keys(row?.collectedBaseUnits ?? {}),
+        walletCents > 0
       ),
       ...(byToken ? { byToken } : {}),
     }
