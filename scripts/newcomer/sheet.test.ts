@@ -573,6 +573,60 @@ describe('true words on every view', () => {
   )
 
   it.each([
+    ['account-failed', 'not open'],
+    ['account-fee', 'not open'],
+    ['account-failed', 'open since'],
+  ] as const)(
+    'the account did not open (%s, %s), also after Try again: once the bar offers the tip again, its press is a new start, never the old answer',
+    async (reason, now) => {
+      const asked: string[] = []
+      answer.grantGift = async (): Promise<GiftResult> => {
+        asked.push('gift')
+        return { ok: false, reason }
+      }
+      answer.retryAccount = async () => {
+        asked.push('account')
+        return true
+      }
+      const el = await show(100)
+      const flow = pageFlow(services)
+      const tap = async (label: string) => {
+        const button = [...el.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === label
+        )
+        await act(async () => button!.click())
+        await settle()
+      }
+      await act(async () => flow.create())
+      await settle()
+      await tap('Try again')
+      expect(buttons(el)).toEqual(['Keep reading'])
+      expect(asked).toEqual(['gift', 'account', 'gift'])
+      await act(async () => flow.dismiss())
+      // The server's word: this reader may start again.
+      const reader = { user: 'reader-1', credentialId: 'cred-1' }
+      const unopened = now === 'not open' ? { unopened: true as const } : {}
+      act(() => firstTipWriter.startAgain({ ...reader, ...unopened }, 'gift'))
+      expect(firstTipWriter.unaskedCredential()).toMatchObject(reader)
+      await act(async () => flow.open(intentOf(100), { signedIn: true }))
+      await settle()
+      expect({ notice: notice(el), primary: buttons(el)[0] }).toEqual({
+        notice: `${unopened.unopened ? '' : 'Your account is ready. '}Quilltip gives you $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.`,
+        primary: 'Get $5 and tip $1',
+      })
+      expect(asked).toHaveLength(3)
+      // Its press asks for a closed account first, and has a Try again of its
+      // own.
+      await tap('Get $5 and tip $1')
+      expect(asked.slice(3)).toEqual(
+        unopened.unopened ? ['account', 'gift'] : ['gift']
+      )
+      expect(buttons(el)).toEqual(['Try again', 'Keep reading'])
+      act(() => firstTipWriter.startAgain(null, 'gift'))
+    }
+  )
+
+  it.each([
     'the passkey is made',
     'Try again for the money',
     'Try again for the account',

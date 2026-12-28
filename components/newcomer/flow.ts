@@ -70,6 +70,8 @@ const FOR_NOW: ReadonlySet<Refusal> = new Set([
   'run-out',
   'had-today',
   'empty',
+  'account-failed',
+  'account-fee',
 ])
 /** The notes the bar says in its own place: no passkey was made, and the
  * press beside them is the one way on. */
@@ -1106,7 +1108,7 @@ export function createFlow(deps: Deps) {
     accountUnknown = false
     accountExpired = false
     saving = null
-    cheaper = false
+    accountRetried = cheaper = false
     lock.release()
     lock.drop?.()
   }
@@ -2082,9 +2084,9 @@ export function createFlow(deps: Deps) {
           set({ name: 'refused', reason: 'sign-in-again', why: 'back' })
       }
       // Refused for that moment only (this connection's limit, the day's
-      // money), and the bar offers the tip to its signed-in reader again: a
-      // new press, never the old answer. That answer was the server's, so
-      // nothing of the old run can still land.
+      // money, an account that did not open), and the bar offers the tip to
+      // its signed-in reader again: a new press, never the old answer. That
+      // answer was the server's, so nothing of the old run can still land.
       if (
         options.signedIn &&
         view.name === 'refused' &&
