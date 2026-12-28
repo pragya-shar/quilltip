@@ -10,15 +10,20 @@
     flex-direction: column;
     gap: var(--qt-space-8);
   }
+  /* The name stands beside the picture, and under it where the row has no room
+   * for a name (large text on a phone). */
   .qt-you__head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--qt-space-4);
+    gap: var(--qt-space-2) var(--qt-space-4);
     padding-inline: var(--qt-space-1);
   }
   .qt-you__who {
     display: flex;
+    flex: 1 1 10rem;
     flex-direction: column;
+    align-items: flex-start;
     gap: var(--qt-space-1);
     min-width: 0;
   }

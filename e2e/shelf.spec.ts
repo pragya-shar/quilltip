@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { expectWholeLetters } from './helpers/letterTails'
 import { pastTheEdge } from './helpers/systemAudit'
-import { setInAWideFont, unreadableWords } from './helpers/wideFont'
+import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // The Shelf (`/shelf`) on its fixture server: the real components, rendered
 // on the server and hydrated in the real shell. The account (auth, tips,
@@ -128,6 +128,66 @@ test.describe('with script', () => {
         expect(await pastTheEdge(page), at).toEqual([])
         await link.scrollIntoViewIfNeeded()
         await page.screenshot({ path: info.outputPath(`empty-${width}.png`) })
+      }
+    })
+
+  for (const [font, wideFont] of FONTS)
+    test(`in large text and ${font}, every button of a signed-in shelf stays on the page and says all its words`, async ({
+      page,
+    }) => {
+      for (const [query, words] of [
+        ['kept=more', 'Show more kept lines'],
+        ['kept=more', 'All in Balance'],
+        ['tips=unavailable&kept=unavailable', 'Try again'],
+      ] as const) {
+        await page.goto(`/shelf?auth=signed-in&${query}`)
+        const button = page.locator('.qt-button', { hasText: words }).first()
+        await expect(button).toBeVisible()
+        if (wideFont) await setInAWideFont(page)
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '200%'
+        })
+        for (const width of [320, 390]) {
+          await page.setViewportSize({ width, height: 844 })
+          const at = `${words} at ${width}`
+          expect(await pastTheEdge(page), at).toEqual([])
+          expect(await unreadableWords(button), at).toEqual([])
+        }
+      }
+    })
+
+  for (const [font, wideFont] of FONTS)
+    test(`in large text and ${font}, who wrote a kept line and where a reader is read in whole words; at the usual size Read more is beside them`, async ({
+      page,
+    }) => {
+      await seed(page, [PLACE])
+      await page.goto('/shelf?auth=signed-in')
+      if (wideFont) await setInAWideFont(page)
+      const rows = [kept(page), reading(page)].map((section) => {
+        const foot = section.locator('.qt-shelf__foot').first()
+        return {
+          facts: foot.locator('.qt-shelf__meta'),
+          more: foot.getByRole('link', { name: /^Read more/ }),
+        }
+      })
+      const show = async (scale: number, width: number) => {
+        await page.evaluate((scale) => {
+          document.documentElement.style.fontSize = `${scale}%`
+        }, scale)
+        await page.setViewportSize({ width, height: 844 })
+      }
+      for (const width of [320, 390]) {
+        await show(100, width)
+        for (const { facts, more } of rows) {
+          const { y, height } = (await facts.boundingBox())!
+          const link = (await more.boundingBox())!
+          const at = `at ${width}`
+          expect(link.y, at).toBeLessThan(y + height)
+          expect(link.y + link.height, at).toBeGreaterThan(y)
+        }
+        await show(200, width)
+        for (const { facts } of rows)
+          expect(await unreadableWords(facts), `at ${width}`).toEqual([])
       }
     })
 

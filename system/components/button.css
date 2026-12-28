@@ -1,21 +1,29 @@
 @layer base, components, surfaces;
 
 @layer components {
+  /* As wide as its words, and never wider than its place. Where the words do
+   * not fit (large text on a phone, a wide font), the room at their sides
+   * gives way first, then they take a second row: never cut, never past the
+   * page's edge. At the usual text size it is a pill on one row; its corners
+   * stay clear of the words on several. */
   .qt-button {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
     gap: var(--qt-space-2);
+    max-width: 100%;
     min-height: var(--qt-control-h);
-    padding-inline: var(--qt-space-5);
+    padding: var(--qt-space-1)
+      clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-5));
     border: 1px solid transparent;
-    border-radius: var(--qt-radius-pill);
+    border-radius: 28px;
     font-size: var(--qt-text-ui-l);
     line-height: 1.2;
     font-weight: var(--qt-weight-ui-strong);
     text-align: center;
-    white-space: nowrap;
+    text-wrap: balance;
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
@@ -27,7 +35,7 @@
   }
   .qt-button[data-size='l'] {
     min-height: var(--qt-control-h-l);
-    padding-inline: var(--qt-space-6);
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-6));
   }
   .qt-button[data-block] {
     display: flex;
@@ -35,10 +43,8 @@
   }
   .qt-button__label {
     min-width: 0;
-    /* Cut at its end only: some systems' letters reach below the line. */
-    overflow: hidden;
-    overflow: clip visible;
-    text-overflow: ellipsis;
+    /* A name longer than the row breaks inside itself. */
+    overflow-wrap: break-word;
   }
 
   .qt-button[data-variant='primary'] {
@@ -55,7 +61,7 @@
   }
   .qt-button[data-variant='quiet'] {
     min-height: var(--qt-hit);
-    padding-inline: var(--qt-space-3);
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-3));
     color: var(--qt-ink);
   }
   .qt-button[data-variant='danger'] {
@@ -64,19 +70,10 @@
     color: var(--qt-danger);
   }
 
-  /* A button that fills its row never cuts its words: in large text, on a
-   * narrow phone or in a wide font they take a second row. Its side padding
-   * shows only when the words need the room, so it is narrow at every size.
-   * Its corners stay clear of the words on several rows; one row at the
-   * usual text size is a pill as ever. */
+  /* A button that fills its row: its side padding shows only when the words
+   * need the room, so it is narrow at every size. */
   .qt-button[data-block] {
     padding: var(--qt-space-1);
-    border-radius: 28px;
-    white-space: normal;
-    text-wrap: balance;
-  }
-  .qt-button[data-block] > .qt-button__label {
-    overflow: visible;
   }
   /* The busy mark takes an icon's room and no more, and stays round. */
   .qt-button[data-block] > .qt-spinner {

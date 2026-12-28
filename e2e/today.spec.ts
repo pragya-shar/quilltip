@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { expectWholeLetters } from './helpers/letterTails'
-import { setInAWideFont } from './helpers/wideFont'
+import { pastTheEdge } from './helpers/systemAudit'
+import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // Today (`/`) on its fixture server: the real components, rendered on the
 // server and hydrated, in the real application shell. The session and
@@ -291,6 +292,36 @@ test.describe('first visit, signed out', () => {
     await expect(page).toHaveURL(new RegExp(`${href}$`))
   })
 })
+
+for (const [font, wideFont] of FONTS)
+  test(`in large text and ${font}, Search, the account and every button stay on the page and say all their words`, async ({
+    page,
+  }) => {
+    for (const [query, words] of [
+      ['auth=signed-in&latest=some&draft=some', 'Read more'],
+      ['data=empty', 'Write the first article'],
+    ] as const) {
+      await seed(page, { token: query.startsWith('auth') })
+      await page.goto(`/?${query}`)
+      await hydrated(page)
+      if (wideFont) await setInAWideFont(page)
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%'
+      })
+      const button = page.locator('.qt-button', { hasText: words }).first()
+      await expect(button).toBeVisible()
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        const at = `${query} at ${width}`
+        expect(await pastTheEdge(page), at).toEqual([])
+        expect(
+          await unreadableWords(page.locator('.qt-today__top')),
+          at
+        ).toEqual([])
+        expect(await unreadableWords(button), at).toEqual([])
+      }
+    }
+  })
 
 test('More to read shows each first sentence in two lines at most', async ({
   page,
