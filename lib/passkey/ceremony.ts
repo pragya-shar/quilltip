@@ -367,6 +367,38 @@ export function createCeremony(
     } else deps.lost?.clear()
   }
 
+  /**
+   * Creating only, in memory for the life of this page: when the device saved
+   * a passkey and the server answered `PASSKEY_FAILED` (no account was made,
+   * challenge marked retryable), keeping the attestation lets the next press
+   * reuse that exact passkey instead of creating a second one on the device.
+   */
+  let retryAnswer: Answer | null = null
+  let endRetry: (() => void) | null = null
+
+  function clearRetry() {
+    retryAnswer = null
+    endRetry?.()
+    endRetry = null
+  }
+
+  const retryUsable = () =>
+    retryAnswer !== null &&
+    earliestEndOf(retryAnswer.p) - now() > RESEND_MARGIN_MS
+
+  function keepRetry(a: Answer) {
+    clearRetry()
+    endWait?.()
+    endWait = null
+    retryAnswer = a
+    const due = earliestEndOf(a.p) - RESEND_MARGIN_MS
+    endRetry = atTime(due, now, () => {
+      if (retryAnswer !== a) return
+      clearRetry()
+      if (!pageHidden()) fetchAhead()
+    })
+  }
+
   /** Ends the device's step of the run under way; null with none open. */
   let endDevice: (() => void) | null = null
   /** Ends the current press's prompt-seen timer on teardown. */
@@ -455,6 +487,10 @@ export function createCeremony(
     // After a lost answer nothing is fetched: the next tap sends that answer
     // once more, or the screen signs in with that passkey.
     if (lost) return Promise.resolve(lostPrepared ?? NO_CHALLENGE)
+    if (kind === 'register' && retryAnswer) {
+      if (retryUsable()) return Promise.resolve(retryAnswer.p)
+      clearRetry()
+    }
     if (fresh(held)) return Promise.resolve(held)
     if (fetching) return fetching
     const started = now()
@@ -525,6 +561,7 @@ export function createCeremony(
         (): PasskeyResult => {
           if (kind === 'register') {
             keepLost(null)
+            clearRetry()
             // Signed in now: no challenge is fetched or renewed after it.
             made = true
           }
@@ -543,6 +580,7 @@ export function createCeremony(
               // (lib/auth/accountMove.ts): the account exists, nothing is
               // lost, and nothing goes on here.
               keepLost(null)
+              clearRetry()
               throw error
             }
           }
@@ -550,6 +588,7 @@ export function createCeremony(
           if (kind === 'register' && a.credentialId) {
             // The first send reached the server: the account may exist.
             if (again && code === 'CHALLENGE_USED') {
+              clearRetry()
               keepLost({
                 credentialId: a.credentialId,
                 answerExpiresAt: latestEndOf(a.p),
@@ -559,6 +598,7 @@ export function createCeremony(
               return lostResult(a.credentialId)
             }
             if (outcomeUnknown(error)) {
+              clearRetry()
               keepLost({
                 credentialId: a.credentialId,
                 answerExpiresAt: latestEndOf(a.p),
@@ -571,6 +611,17 @@ export function createCeremony(
             }
             // A refusal of this answer: no account was made with it.
             keepLost(null)
+            // On a transient server failure (`PASSKEY_FAILED`), keep the
+            // passkey attestation in memory while its challenge still lasts
+            // so the next press reuses this passkey instead of making another.
+            if (
+              code === 'PASSKEY_FAILED' &&
+              earliestEndOf(a.p) - now() > RESEND_MARGIN_MS
+            ) {
+              keepRetry(a)
+            } else {
+              clearRetry()
+            }
           }
           if (outcomeUnknown(error)) {
             // Never "cancelled" after the send. Creating or adding: the
@@ -591,7 +642,7 @@ export function createCeremony(
         running = false
         // Adding: the controller decides what comes after a sent answer.
         // A moved page is loading afresh and needs no new challenge.
-        if (!lost && !moved && kind !== 'add') fetchAhead()
+        if (!lost && !retryUsable() && !moved && kind !== 'add') fetchAhead()
       })
   }
 
@@ -624,10 +675,29 @@ export function createCeremony(
     // Signed in here: no new passkey (a lost answer's resend, above, makes
     // none). The server refuses the account with the same code.
     if (kind === 'register' && deps.signedIn?.() === true) {
+      clearRetry()
       return Promise.resolve({
         ok: false,
         failure: { kind: 'refused', code: ALREADY_SIGNED_IN },
       })
+    }
+    // Transient server failure (`PASSKEY_FAILED`) after this page already made
+    // a passkey: resend that exact passkey attestation while its challenge
+    // lasts instead of opening the system sheet to make a second passkey.
+    if (kind === 'register' && retryAnswer) {
+      const a = retryAnswer
+      if (earliestEndOf(a.p) - now() > RESEND_MARGIN_MS) {
+        if (options?.stopped?.() === true) {
+          return Promise.resolve({
+            ok: false,
+            failure: { kind: 'stopped' },
+            ...(a.credentialId ? { credentialId: a.credentialId } : {}),
+          })
+        }
+        clearRetry()
+        return send(a, false)
+      }
+      clearRetry()
     }
     // The library checks again before any prompt, and only for a function:
     // where it says no (WebKit on Linux, whose PublicKeyCredential is an
@@ -724,6 +794,7 @@ export function createCeremony(
     endWait = null
     endSeen?.()
     endSeen = null
+    clearRetry()
   }
 
   return {
@@ -786,7 +857,8 @@ export function createCeremony(
     hasFresh: () =>
       !disposed &&
       !retiredHere() &&
-      (usable(held) || (kind === 'register' && lost !== null)),
+      (usable(held) ||
+        (kind === 'register' && (lost !== null || retryUsable()))),
   }
 }
 
