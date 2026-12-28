@@ -1,5 +1,4 @@
 import { cache } from 'react'
-import { unstable_cache } from 'next/cache'
 import { headers } from 'next/headers'
 import type { FunctionArgs } from 'convex/server'
 import { api } from '@/convex/_generated/api'
@@ -9,6 +8,7 @@ import {
   parseArticleRoute,
   type ArticleRoute,
 } from '@/lib/seo/articleRoute'
+import { cachedFor } from '@/lib/seo/keptAnswers'
 import { publicQuery, ReadTimeout } from '@/lib/seo/publicQuery'
 import {
   READ_DEADLINE_HEADER,
@@ -73,33 +73,6 @@ async function withinLimit<T>(read: Promise<T>, limitMs: number): Promise<T> {
  */
 const PUBLISHED_ARTICLE_REVALIDATE_SECONDS = 60
 
-/**
- * Caches `read` for at most `seconds`. `unstable_cache` alone serves an expired
- * entry while it refreshes in the background, and keeps that entry when the
- * refresh throws (as it does once an article is unpublished). Each entry
- * records when it was read, and an older one is replaced by a direct read, so
- * no copy is ever more than `seconds` old.
- */
-function cachedFor<Args extends unknown[], Result>(
-  read: (...args: Args) => Promise<Result>,
-  key: string,
-  seconds: number
-) {
-  const cached = unstable_cache(
-    async (...args: Args) => ({
-      value: await read(...args),
-      readAt: Date.now(),
-    }),
-    [key],
-    { revalidate: seconds }
-  )
-  return async (...args: Args): Promise<Result> => {
-    const entry = await cached(...args)
-    if (Date.now() - entry.readAt <= seconds * 1000) return entry.value
-    return read(...args)
-  }
-}
-
 async function fetchPublishedArticle(
   username: string,
   slug: string,
@@ -116,8 +89,8 @@ async function fetchPublishedArticle(
 
 /** Keyed by the article's version too, so a changed article is read again. */
 const fetchPublishedArticleCached = cachedFor(
-  (username: string, slug: string, _version: string) =>
-    fetchPublishedArticle(username, slug, PUBLIC_READ_TIMEOUT_MS),
+  (limitMs, username: string, slug: string, _version: string) =>
+    fetchPublishedArticle(username, slug, limitMs),
   'published-article-v3',
   PUBLISHED_ARTICLE_REVALIDATE_SECONDS
 )
@@ -164,7 +137,12 @@ export const getPublishedArticle = cache(
       // directly: a hidden article never comes back from the cache.
       return await (route.kind === 'found' && route.version
         ? withinLimit(
-            fetchPublishedArticleCached(username, slug, route.version),
+            fetchPublishedArticleCached(
+              PUBLIC_READ_TIMEOUT_MS,
+              username,
+              slug,
+              route.version
+            ),
             limitMs
           )
         : fetchPublishedArticle(username, slug, limitMs))
@@ -268,8 +246,8 @@ export async function movedPublicPath(
  * undefined and load on the client as before.
  */
 const fetchReadingRoomCached = cachedFor(
-  async (args: FunctionArgs<typeof api.articles.listArticles>) =>
-    publicQuery(PUBLIC_READ_TIMEOUT_MS, api.articles.listArticles, args),
+  (limitMs, args: FunctionArgs<typeof api.articles.listArticles>) =>
+    publicQuery(limitMs, api.articles.listArticles, args),
   'reading-room-list-v2',
   PUBLISHED_ARTICLE_REVALIDATE_SECONDS
 )
@@ -279,7 +257,7 @@ export const getReadingRoomList = cache(
     if (args.search || args.bookmarkIds) return undefined
     try {
       return await withinLimit(
-        fetchReadingRoomCached(args),
+        fetchReadingRoomCached(PUBLIC_READ_TIMEOUT_MS, args),
         await pageReadLimit()
       )
     } catch (error) {
@@ -290,7 +268,7 @@ export const getReadingRoomList = cache(
 )
 
 const fetchLibraryOpenCached = cachedFor(
-  () => publicQuery(PUBLIC_READ_TIMEOUT_MS, api.articleCredits.libraryOpen, {}),
+  (limitMs) => publicQuery(limitMs, api.articleCredits.libraryOpen, {}),
   'library-open-v1',
   PUBLISHED_ARTICLE_REVALIDATE_SECONDS
 )
@@ -302,7 +280,10 @@ const fetchLibraryOpenCached = cachedFor(
  */
 export const getLibraryOpen = cache(async () => {
   try {
-    return await withinLimit(fetchLibraryOpenCached(), await pageReadLimit())
+    return await withinLimit(
+      fetchLibraryOpenCached(PUBLIC_READ_TIMEOUT_MS),
+      await pageReadLimit()
+    )
   } catch (error) {
     console.error('Server library check failed', error)
     return undefined

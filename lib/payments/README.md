@@ -45,7 +45,9 @@ a screen can say "as of 4 minutes ago"; null until read).
 "≈ $0.00": `available` is `null`, `price` is `null`, `exact` holds the token
 amount, `amounts` is empty and `noAmountReason` is `'price'` (a control's
 `blocked` is `'price'`). Show `exact` with "Dollar amounts are not available
-right now, so tipping is paused." Tip-time figures (`pending`, `limits`) are unaffected. The price per
+right now, so tipping is paused." With a price too old for a tip the server
+sends no `limits`: the balance still reads, `amounts` is empty and the reason
+is `'price'` too. Tip-time figures (`pending`, `limits`) are unaffected. The price per
 token is floored to four decimals ($0.12735 reads "$0.1273").
 
 If the reader spent from the balance outside the app, spendable can be

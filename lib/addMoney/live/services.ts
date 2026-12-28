@@ -33,6 +33,7 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { atTime } from '@/lib/scheduling/atTime'
+import { useSeenMinute } from '@/lib/scheduling/useSeenMinute'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import {
   FeeOverMaximum,
@@ -630,6 +631,12 @@ function useDevice(
   const signature = `${address}|${(serverKeys ?? [])
     .map((k) => `${k.keyId}:${k.publicKey}:${k.revoked}:${k.validUntilLedger}`)
     .join(',')}|${ledger?.sequence ?? 'none'}`
+  // Read again each minute too, by this page's own clock while it is seen,
+  // and once when it is seen again: storage a browser refused once may
+  // answer again, a sent key may have run out of time, and an older key
+  // whose stop failed is tried again. It is not part of the signature, so
+  // the last state stands until the new one is read.
+  const minute = useSeenMinute()
   useEffect(() => {
     if (!address || !serverKeys) return
     let alive = true
@@ -662,7 +669,7 @@ function useDevice(
     return () => {
       alive = false
     }
-  }, [signature]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [signature, minute]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!state || state.key !== signature)
     return { kind: null, keyId: null, here: state?.here ?? [] }
   return state
