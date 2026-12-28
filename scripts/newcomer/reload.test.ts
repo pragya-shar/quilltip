@@ -587,6 +587,24 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
       })
     })
 
+    it('tried again, and stopped past the window of the first press: nothing is offered', async () => {
+      const store = await stoppedWaiting()
+      vi.advanceTimersByTime(6 * 60_000)
+      store.firstTipWriter.set(opening('run-2'))
+      store.firstTipWriter.accountOpened('run-2', 'reader-1', 'cred-1')
+      vi.advanceTimersByTime(2 * 60_000)
+      store.firstTipWriter.set({
+        phase: 'refused',
+        id: 'run-2',
+        articleId: 'a1',
+        again: true,
+      })
+      expect({ tip: unasked(), record: record() }).toEqual({
+        tip: false,
+        record: null,
+      })
+    })
+
     it('another reader is offered nothing, on this page and after a reload', async () => {
       await stoppedWaiting()
       const { paymentsStore } = await import('@/lib/payments/store')
