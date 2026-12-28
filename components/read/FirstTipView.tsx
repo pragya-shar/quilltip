@@ -7,6 +7,7 @@ import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import { firstTipNotSentElsewhere, firstTipTitle } from '@/shell/firstTipWords'
 import { firstTip } from '@/shell/firstTip'
 import { savedWords } from '@/shell/savedTipWords'
+import { followTwin } from './followTwin'
 import { KeepReading } from './KeepReading'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
@@ -20,6 +21,10 @@ export const FIRST_TIP_NOT_CHARGED =
 export const FIRST_TIP_KEY_NOT_SENT = 'Nothing was sent. Tap to tip again.'
 /** The same ends, said on another article's bar: the tip named. */
 export { firstTipNotSentElsewhere }
+
+/** How long the bar has to draw the saved tip's button, and the focus to come
+ * to it, before the bar says it. */
+const SAY_AFTER_MS = 600
 
 type Props = {
   /** Where the bar draws it: in the control's place while the account opens,
@@ -39,7 +44,10 @@ type Props = {
  * first-tip sheet, so the bar away from an article never loads it):
  * - `opening`: in the control's place, "Sending $1" over the wait's words,
  *   while the account opens and while the ready tip waits for this bar's
- *   balance. The sheet closed over the press: focus comes here.
+ *   balance. It takes no focus by itself: the bar's focus slot brings it here
+ *   from the pressed button, or from the sheet that closed over the press, and
+ *   it stays when the page turns signed in (followTwin). A reloaded page had
+ *   neither.
  * - `note`: the store ended the tip unsent. The account and its practice
  *   money are there, the tip is not: said once, and shown above the usual
  *   button until the next tap or another line.
@@ -54,15 +62,10 @@ export default function FirstTipView({
 }: Props) {
   const { id: articleId, writer } = article
   const box = useRef<HTMLDivElement>(null)
+  const drawn = newcomer.phase === 'opening' || newcomer.phase === 'ready'
   useEffect(() => {
-    if (part !== 'opening') return
-    const id = setTimeout(() => {
-      const active = document.activeElement
-      if (active && active !== document.body) return
-      box.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    }, 0)
-    return () => clearTimeout(id)
-  }, [part])
+    if (part === 'opening' && box.current) return followTwin(box.current)
+  }, [part, drawn])
 
   // The note: from the store's end, until the bar's next tip or another
   // line, then not again for the same end. Any article's bar says it: on
@@ -114,13 +117,28 @@ export default function FirstTipView({
     // `onSaid` sets the bar's sentence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [part, endId, phase, lineAt, current])
-  // The server has the tip saved after all: what the note said goes from the
-  // bar's sentence too, which a screen reader can still reach.
-  const savedAfterAll = part === 'note' && !!seen && store.phase === 'saved'
+  // The tip is saved. With the focus in the bar, the new button is read. With
+  // the reader elsewhere (a reloaded page asked, or the server had it after
+  // the note) it is said once, in the place of what the note said.
+  const before = useRef(store.phase)
   useEffect(() => {
-    if (savedAfterAll) onSaid('')
+    const was = before.current
+    before.current = store.phase
+    if (part !== 'note' || store.phase !== 'saved') return
+    if (was !== 'opening' && was !== 'refused') return
+    onSaid('')
+    const words = store.articleId === articleId ? 'bar' : 'barElsewhere'
+    const late = setTimeout(() => {
+      if (!document.activeElement?.closest('.qt-read__dock'))
+        onSaid(savedWords[words])
+    }, SAY_AFTER_MS)
+    return () => {
+      clearTimeout(late)
+      onSaid('')
+    }
+    // `onSaid` sets the bar's sentence.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedAfterAll])
+  }, [store.phase])
 
   if (part === 'note') {
     if (!current || current.over) return null
