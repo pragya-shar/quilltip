@@ -2799,7 +2799,7 @@ const RECORD = 'qt:first-tip:started'
  * not saved (`none`), or signed first. Null: no answer comes. */
 type Released = 'none' | 'signed' | null
 /** What the bar says then. */
-const NOT_SAVED = 'The tip was not sent. You were not charged.'
+const NOT_SAVED = 'The tip is not saved. You were not charged.'
 
 /** The page, signed in with nothing to tip with, and every call it makes
  * about a saved tip, answered by `drop`: it dropped the tip, it sent it

@@ -143,6 +143,12 @@ const NOTES: Note[] = [
     ways: 'an end',
   },
   {
+    when: 'a first tip here was to be saved, and is not',
+    query: '&firstTipEnd=unsaved',
+    says: 'The tip is not saved. You were not charged.',
+    ways: 'an end',
+  },
+  {
     when: 'an earlier tip did not complete',
     query: '&recent=pending',
     reach: (page) => earlierTipEnds(page, 'failed'),

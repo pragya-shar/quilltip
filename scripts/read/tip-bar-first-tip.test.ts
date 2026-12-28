@@ -1977,6 +1977,26 @@ describe('the unsent note says only what is known', () => {
     })
   })
 
+  it('a save that did not come: not saved, here and on another article', async () => {
+    const end = { unconfirmed: true, unsaved: true }
+    const here = await drawNote({ ...end, articleId: 'a1' })
+    act(() => root.unmount())
+    root = createRoot(host)
+    const elsewhere = await drawNote({
+      ...end,
+      id: 'y',
+      articleId: 'a2',
+      about: { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' },
+    })
+    const note = 'The tip is not saved. You were not charged.'
+    const named =
+      'Your first tip of $1 to Mara Ito for “Field Notes” is not saved. You were not charged.'
+    expect([here, elsewhere]).toEqual([
+      { text: note, said: [note] },
+      { text: named, said: [named] },
+    ])
+  })
+
   it('on another article: the first tip named, with what is known', async () => {
     const about = {
       amount: '$1',
