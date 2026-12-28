@@ -104,10 +104,11 @@ crons.interval(
 
 // Payments v2: index contract events (section 6.5). Does nothing until the
 // contract IDs and INDEXER_START_LEDGER are set; runs under the indexer lease.
+// The look starts it each minute. This one starts it if the look has not.
 crons.interval(
   'poll chain events',
-  { minutes: 1 },
-  internal.chain.indexer.pollEvents,
+  { minutes: 10 },
+  internal.chain.indexer.pollIfMissed,
   {}
 )
 
@@ -128,12 +129,13 @@ crons.interval(
 )
 
 // (looked) Payments v2: settle due tab vouchers (section 3.8) under the settler
-// lease. The fallback for the run an acceptance schedules. Does nothing unless
-// SETTLEMENT_ENABLED=true and TAB_CONTRACT_ID is set.
+// lease. The fallback for the run an acceptance schedules; it starts that run
+// only when something waits. Does nothing unless SETTLEMENT_ENABLED=true and
+// TAB_CONTRACT_ID is set.
 crons.interval(
   'settle due tab vouchers',
   { minutes: SETTLE_IDLE_MINUTES },
-  internal.tabSettler.settleDue,
+  internal.tabSettler.settleFallback,
   {}
 )
 

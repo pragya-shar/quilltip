@@ -65,10 +65,10 @@ function quietNetwork() {
  * month for all deployments together, about 1,370 an hour. Settlement and the
  * automatic collectible are off here.
  */
-const MAX_CALLS = 430
+const MAX_CALLS = 370
 
 describe('a quiet hour', () => {
-  it('costs few calls, and the look starts nothing', async () => {
+  it('costs few calls, and the look starts the poll and nothing else', async () => {
     vi.stubGlobal('fetch', quietNetwork())
     vi.spyOn(console, 'log').mockImplementation(() => undefined)
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -83,13 +83,15 @@ describe('a quiet hour', () => {
       }
     }
     expect(total.calls).toBeLessThanOrEqual(MAX_CALLS)
-    // One call a minute each, and three for the poll: its action, the start
-    // that takes the lease and the position, and the page that gives it back.
-    expect(jobs['start due jobs']!.by).toEqual({ 'idleLook:look': 60 })
-    expect(jobs['poll chain events']!.by).toEqual({
+    // One call a minute, and two for the poll it begins: its action, and the
+    // page that gives the lease back.
+    expect(jobs['start due jobs']!.by).toEqual({
+      'idleLook:look': 60,
       'chain/indexer:pollEvents': 60,
-      'chain/indexer:beginRun': 60,
       'chain/indexer:ingestPage': 60,
+    })
+    expect(jobs['poll chain events']!.by).toEqual({
+      'chain/indexer:pollIfMissed': 6,
     })
     const lease = await t.run(({ db }) =>
       db

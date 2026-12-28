@@ -72,6 +72,10 @@ describe('payments v2 crons without configuration', () => {
     expect(await t.action(internal.tabSettler.settleDue, {})).toMatchObject({
       status: 'disabled',
     })
+    expect(await t.action(internal.tabSettler.settleFallback, {})).toEqual({
+      status: 'disabled',
+      reason: 'SETTLEMENT_ENABLED is not true',
+    })
     expect(await t.action(internal.nftAutoMint.run, {})).toMatchObject({
       status: 'disabled',
     })

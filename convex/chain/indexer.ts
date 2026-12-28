@@ -2,7 +2,8 @@
  * Payments v2 event indexer (docs/architecture/v2/06-app-integration.md,
  * section 6.5; 07-security-and-recovery.md, section 7.4).
  *
- * `pollEvents` runs every minute under the `indexer` lease. It reads
+ * `pollEvents` runs every minute under the `indexer` lease, which the minute's
+ * look (`convex/idleLook.ts`) takes for it (`beginPoll`). It reads
  * `getEvents` for this deployment's Core, Tab and NFT contracts from the
  * stored cursor (or `INDEXER_START_LEDGER`), stores each event once and
  * dispatches it, and saves the cursor in the same mutation as each page, so a
@@ -18,7 +19,7 @@
  * bounds (`followContracts`). No fault of it reaches the run's own result.
  */
 import { getAuthUserId } from '../lib/liveSession'
-import { ConvexError, v } from 'convex/values'
+import { ConvexError, v, type Infer } from 'convex/values'
 import { internal } from '../_generated/api'
 import type { Doc } from '../_generated/dataModel'
 import {
@@ -27,6 +28,7 @@ import {
   internalQuery,
   query,
   type ActionCtx,
+  type MutationCtx,
   type QueryCtx,
 } from '../_generated/server'
 import { readChainEnv, type ChainEnv } from '../lib/chain/env'
@@ -151,26 +153,109 @@ export function trimEvent(event: RawRpcEvent): RawRpcEvent {
   }
 }
 
-/** Starts a run: takes the lease and reads the stored position, in one call. */
+/** Takes the lease and reads the stored position, in one transaction. */
+async function begin(
+  ctx: MutationCtx,
+  holder: string
+): Promise<
+  { leased: false } | { leased: true; cursor: Doc<'chainCursor'> | null }
+> {
+  const chain = readChainEnv()
+  const cursor = await mainCursorOf(ctx, chain.network)
+  const leased = await acquireLease(ctx, {
+    name: 'indexer',
+    holder,
+    ttlMs: INDEXER_LEASE_TTL_MS,
+    now: Date.now(),
+    network: chain.network,
+    chainEpoch: chain.chainEpoch,
+  })
+  return leased ? { leased, cursor } : { leased }
+}
+
+/** Starts a run that nobody began for it, in one call. */
 export const beginRun = internalMutation({
   args: { holder: v.string() },
-  handler: async (
-    ctx,
-    args
-  ): Promise<
-    { leased: false } | { leased: true; cursor: Doc<'chainCursor'> | null }
-  > => {
-    const chain = readChainEnv()
-    const leased = await acquireLease(ctx, {
-      name: 'indexer',
-      holder: args.holder,
-      ttlMs: INDEXER_LEASE_TTL_MS,
-      now: Date.now(),
-      network: chain.network,
-      chainEpoch: chain.chainEpoch,
+  handler: (ctx, args) => begin(ctx, args.holder),
+})
+
+/** What this deployment reads, or null while the indexer is not set up. */
+function indexerSetup() {
+  const chain = readChainEnv()
+  const startLedger = indexerStartLedger()
+  const { coreContractId } = chain
+  if (!coreContractId || !startLedger) return null
+  const contractIds = Object.values(rolesOf(chain)) as string[]
+  return { chain, coreContractId, contractIds, startLedger }
+}
+
+/** A run that has the lease since `at`, with the position as it was then. */
+const begunRun = v.object({
+  holder: v.string(),
+  at: v.number(),
+  position: v.union(
+    v.null(),
+    v.object({
+      chainEpoch: v.string(),
+      status: v.string(),
+      lastLedger: v.number(),
+      cursor: v.optional(v.string()),
+      startLedger: v.optional(v.number()),
     })
-    if (!leased) return { leased: false }
-    return { leased: true, cursor: await mainCursorOf(ctx, chain.network) }
+  ),
+})
+export type BegunRun = Infer<typeof begunRun>
+
+/**
+ * A run that starts later than this after it was begun begins again: its
+ * lease has run all that time, and the position can have moved.
+ */
+export const BEGUN_MAX_AGE_MS = 5_000
+
+/**
+ * Begins a run inside the caller's own transaction, so the run needs no call
+ * for that. Null when there is nothing to start: the indexer is not set up,
+ * or a run is under way.
+ */
+export async function beginPoll(ctx: MutationCtx): Promise<BegunRun | null> {
+  if (!indexerSetup()) return null
+  const holder = crypto.randomUUID()
+  const begun = await begin(ctx, holder)
+  if (!begun.leased) return null
+  const { cursor } = begun
+  return {
+    holder,
+    at: Date.now(),
+    position: cursor && {
+      chainEpoch: cursor.chainEpoch,
+      status: cursor.status,
+      lastLedger: cursor.lastLedger,
+      cursor: cursor.cursor,
+      startLedger: cursor.startLedger,
+    },
+  }
+}
+
+/** No run for this long means that the look does not start them. */
+export const POLL_MISSED_MS = 5 * 60_000
+
+/**
+ * Cron, every ten minutes: starts the poll when the minute's look has not.
+ * One read and no more while the look does its work.
+ */
+export const pollIfMissed = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<boolean> => {
+    const setup = indexerSetup()
+    if (!setup) return false
+    const last = (await mainCursorOf(ctx, setup.chain.network))?.lastRunAt
+    if (last !== undefined && Date.now() - last < POLL_MISSED_MS) return false
+    const begun = await beginPoll(ctx)
+    if (!begun) return false
+    await ctx.scheduler.runAfter(0, internal.chain.indexer.pollEvents, {
+      begun,
+    })
+    return true
   },
 })
 
@@ -683,30 +768,36 @@ async function followContract(
 }
 
 /**
- * Cron (every minute). `pageLimit` and `maxPages` exist for tests and stay
- * at the spec values in production.
+ * One run. The minute's look starts it each minute with a run it began
+ * (`begun`); whoever needs the network's answer at once starts it without.
+ * `pageLimit` and `maxPages` exist for tests and stay at the spec values in
+ * production.
  */
 export const pollEvents = internalAction({
   args: {
+    begun: v.optional(begunRun),
     pageLimit: v.optional(v.number()),
     maxPages: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<PollResult> => {
-    const chain = readChainEnv()
-    const roles = rolesOf(chain)
-    const contractIds = Object.values(roles) as string[]
-    const startLedger = indexerStartLedger()
-    if (contractIds.length === 0 || !chain.coreContractId || !startLedger) {
-      return { status: 'skipped', reason: 'not_configured' }
+    const setup = indexerSetup()
+    if (!setup) return { status: 'skipped', reason: 'not_configured' }
+    const { chain, coreContractId, contractIds, startLedger } = setup
+    const holder = args.begun?.holder ?? crypto.randomUUID()
+    let cursor: BegunRun['position']
+    let started: number
+    if (args.begun && Date.now() - args.begun.at <= BEGUN_MAX_AGE_MS) {
+      cursor = args.begun.position
+      started = args.begun.at
+    } else {
+      const begun = await ctx.runMutation(internal.chain.indexer.beginRun, {
+        holder,
+      })
+      if (!begun.leased) return { status: 'skipped', reason: 'lease_held' }
+      cursor = begun.cursor
+      started = Date.now()
     }
-    const holder = crypto.randomUUID()
-    const begun = await ctx.runMutation(internal.chain.indexer.beginRun, {
-      holder,
-    })
-    if (!begun.leased) return { status: 'skipped', reason: 'lease_held' }
-    const { cursor } = begun
 
-    const started = Date.now()
     const rpc = createBackendRpcClient()
     /** Set once the network itself is checked: no reset, and RPC answers. */
     let network: GetHealthResult | null = null
@@ -731,7 +822,7 @@ export const pollEvents = internalAction({
         return { status: 'stopped', reason: 'reset_detected' }
       }
       try {
-        await readView(rpc, chain, chain.coreContractId, 'fee_bps')
+        await readView(rpc, chain, coreContractId, 'fee_bps')
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         if (!(error instanceof RpcError) && isMissingContractError(message)) {

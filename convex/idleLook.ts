@@ -6,6 +6,9 @@
  * own first question in one mutation and starts the jobs that have work, so
  * work waits at most a minute and a quiet minute costs one call for all jobs.
  *
+ * The event poll has work each minute. The look begins its run, so the run
+ * needs no call of its own for that.
+ *
  * Each job also keeps a slow schedule of its own (convex/crons.ts). It finds
  * what no first question can see, and if this look ever fails, work is late but
  * not lost. Each job still checks its own switches, lease and rows: the look
@@ -18,11 +21,8 @@
  * production check can tell when it stopped or cannot ask one of the jobs.
  */
 import { internal } from './_generated/api'
-import {
-  internalMutation,
-  type MutationCtx,
-  type QueryCtx,
-} from './_generated/server'
+import { internalMutation, type MutationCtx } from './_generated/server'
+import { beginPoll, type BegunRun } from './chain/indexer'
 import { recheckCandidates } from './chain/submissions'
 import { settlementWaits } from './lib/chain/settlementStore'
 import { markLook } from './lib/lookMark'
@@ -38,11 +38,23 @@ const RECONCILE_AFTER_MS = 30_000
 
 type Job = {
   name: string
-  isDue: (ctx: QueryCtx, now: number) => Promise<boolean>
-  start: (ctx: MutationCtx) => Promise<unknown>
+  /** Whether it has work. The poll answers with the run that is begun. */
+  isDue: (ctx: MutationCtx, now: number) => Promise<boolean | BegunRun>
+  start: (ctx: MutationCtx, begun?: BegunRun) => Promise<unknown>
 }
 
 const JOBS: readonly Job[] = [
+  {
+    // Reads the network's events, each minute.
+    name: 'poll chain events',
+    isDue: async (ctx) => (await beginPoll(ctx)) ?? false,
+    start: (ctx, begun) =>
+      ctx.scheduler.runAfter(
+        0,
+        internal.chain.indexer.pollEvents,
+        begun ? { begun } : {}
+      ),
+  },
   {
     // Settles what the run of an acceptance left, and carries on with an open
     // settlement or a withdrawal.
@@ -118,9 +130,9 @@ export const look = internalMutation({
     const started: string[] = []
     const unasked: string[] = []
     for (const job of JOBS) {
-      let isDue = true
+      let due: boolean | BegunRun = true
       try {
-        isDue = await job.isDue(ctx, now)
+        due = await job.isDue(ctx, now)
       } catch (error) {
         unasked.push(job.name)
         console.warn(
@@ -128,8 +140,8 @@ export const look = internalMutation({
           error instanceof Error ? error.message : String(error)
         )
       }
-      if (!isDue) continue
-      await job.start(ctx)
+      if (!due) continue
+      await job.start(ctx, due === true ? undefined : due)
       started.push(job.name)
     }
     // The mark only watches: without it the jobs still start, and the health
