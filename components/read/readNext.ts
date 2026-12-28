@@ -1,6 +1,7 @@
-import { fetchQuery } from 'convex/nextjs'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { cachedFor } from '@/lib/seo/keptAnswers'
+import { publicQuery } from '@/lib/seo/publicQuery'
 import { READ_LIMIT_MS, withinReadLimit } from '@/shell/public/boundedRead'
 import type { ReadNextItem } from './readModel'
 
@@ -16,6 +17,17 @@ export function readNextBudget(elapsedMs: number): number {
 }
 
 /**
+ * The list serves every visitor of an article for a minute. An article hidden
+ * in that minute may still be named; its link then says it is not there.
+ */
+const readList = cachedFor(
+  (limitMs, articleId: Id<'articles'>) =>
+    publicQuery(limitMs, api.articles.getReadNextArticles, { articleId }),
+  'read-next-v1',
+  60
+)
+
+/**
  * Read next, on the server, so the links are in the first response. It has
  * a short limit of its own; a late or failed read leaves the list
  * out, and the article is never held for it.
@@ -27,9 +39,7 @@ export async function readNextFor(
   if (limitMs <= 0) return []
   try {
     const items = await withinReadLimit(
-      fetchQuery(api.articles.getReadNextArticles, {
-        articleId: articleId as Id<'articles'>,
-      }),
+      readList(limitMs, articleId as Id<'articles'>),
       limitMs
     )
     return items.map((item) => ({
