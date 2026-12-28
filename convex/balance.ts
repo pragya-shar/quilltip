@@ -111,6 +111,8 @@ async function practiceStatus(
     giftCents?: number
     /** Set by `session` only. */
     first?: string
+    /** Set by `session` only: the reader's passkey account did not open. */
+    opening?: 'soon' | 'trying' | 'ended'
   } & RefillOffer
 > {
   const now = Date.now()

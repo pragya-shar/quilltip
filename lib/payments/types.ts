@@ -283,6 +283,14 @@ export type BalanceView = {
     /** Only beside `first`: the account did not open. The start asks for it
      * before the gift. */
     unopened?: true
+    /** The reader's passkey account did not open, with or without a gift sent
+     * to it. Absent: it is open, its first try goes on, or there is none.
+     * - `soon`: tried again by itself within minutes.
+     * - `trying`: those tries failed, and its gift was sent: tried again each
+     *   hour, for about a day.
+     * - `ended`: not tried again by itself. Only the reader can ask
+     *   (`passkeyAccountStore.retryMyAccount`). */
+    opening?: 'soon' | 'trying' | 'ended'
   } | null
   limits: {
     perTip: Money
