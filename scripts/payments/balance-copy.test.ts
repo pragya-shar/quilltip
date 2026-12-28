@@ -221,3 +221,44 @@ describe('row wording', () => {
       }
   })
 })
+
+describe('a tip sent on a text that Quilltip put up itself', () => {
+  const states: Partial<ActivityEntry>[] = [
+    { state: 'accepted' },
+    { state: 'accepted', at: NOW - 24 * 60 * 60_000 },
+    { state: 'on-chain', paidCents: 50, paidNetCents: 48.75 },
+    { state: 'not-paid', notPaidReason: 'shortfall' },
+    { state: 'not-paid', notPaidReason: 'shortfall', paidCents: 10 },
+    { state: 'not-paid', notPaidReason: 'expired', paidCents: 10 },
+    { state: 'not-paid', notPaidReason: 'expired' },
+  ]
+  const rows = (over: Partial<ActivityEntry> = {}) =>
+    states.map((of) => copyOf({ role: 'reader', ...of, ...over }))
+  const details = (of: ReturnType<typeof rows>) => of.map((row) => row.detail)
+
+  it.each([
+    { kind: 'library', author: 'Joseph Conrad' },
+    { kind: 'sample' },
+  ] as const)('$kind: every opened row says Quilltip is paid', (credit) => {
+    const credited = rows({ credit })
+    expect(details(credited).slice(0, 3)).toEqual([
+      'It is on its way to Quilltip.',
+      'It is taking longer than usual to reach Quilltip.',
+      'It reached Quilltip.',
+    ])
+    expect(JSON.stringify(credited)).not.toMatch(/writer|Conrad/)
+    // Nothing else differs.
+    expect(credited.slice(3)).toEqual(rows().slice(3))
+    expect(credited.map((row) => row.label)).toEqual(
+      rows().map((row) => row.label)
+    )
+  })
+
+  it('with no credit the writer is paid, as before', () => {
+    expect(details(rows()).slice(0, 3)).toEqual([
+      'It is on its way to the writer.',
+      'It is taking longer than usual to reach the writer.',
+      "Added to the writer's earnings.",
+    ])
+  })
+})

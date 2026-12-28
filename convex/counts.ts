@@ -22,6 +22,7 @@ import {
   type TipSource,
 } from './lib/counts/sync'
 import { getAuthUserId } from '@convex-dev/auth/server'
+import { writtenBy } from './lib/articleCredit'
 import {
   MIN_CONTRIBUTORS,
   publicArticleOf,
@@ -402,7 +403,11 @@ export const mySharedLines = query({
           opened.set(key, {
             article,
             text: readShareable(article.content),
-            writerName: author?.name ?? article.authorName ?? username,
+            writerName: await writtenBy(
+              ctx,
+              article._id,
+              author?.name ?? article.authorName ?? username
+            ),
             href: `/${username}/${article.slug}`,
           })
         }

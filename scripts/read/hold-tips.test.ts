@@ -64,3 +64,23 @@ it('with no note that left, a tap on a link is followed at once', () => {
   click('terms')
   expect(followed).toEqual(['terms'])
 })
+
+it('a tap made in that moment is not followed when the page handles it later', () => {
+  const late = (made: number) => {
+    const event = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      detail: 1,
+    })
+    Object.defineProperty(event, 'timeStamp', { value: made })
+    document.getElementById('terms')!.dispatchEvent(event)
+  }
+  vi.advanceTimersByTime(50)
+  const from = performance.now()
+  hold()
+  vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS + 700)
+  late(from + 100)
+  expect(followed).toEqual([])
+  late(from + SELF_CLOSE_HOLD_MS)
+  expect(followed).toEqual(['terms'])
+})

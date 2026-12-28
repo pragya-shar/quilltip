@@ -220,7 +220,7 @@ export async function renderShareCard(
             color: colors.byline,
           }}
         >
-          Quilltip
+          {content.wordmark}
         </div>
       )}
     </div>,

@@ -37,6 +37,18 @@ describe('reading places belong to the browser', () => {
 })
 
 describe('sign-out clears the reading places', () => {
+  it('and what this tab keeps of each visit', async () => {
+    const { VISITS_KEY, noteVisit, visit } = await import('@/hooks/read/visit')
+    const { cleanups } = await import('@/shell/signOut/read')
+    history.replaceState({ __NA: true }, '')
+    noteVisit({ landed: 1, reader: 'text' })
+    expect(sessionStorage.getItem(VISITS_KEY)).toContain('text')
+    const cleanup = cleanups.find((c) => c.name === 'reading places')!
+    await cleanup.run({ unfinished: [] })
+    expect(sessionStorage.getItem(VISITS_KEY)).toBeNull()
+    expect(visit()?.reader).toBeUndefined()
+  })
+
   it('runs through the shell sign-out registry', async () => {
     const { cleanups } = await import('@/shell/signOut/read')
     markOpened('a1')

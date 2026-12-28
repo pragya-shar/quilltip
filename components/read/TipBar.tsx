@@ -17,7 +17,7 @@ import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
 import { watchFocusSlot } from '@/system/focusSlot'
-import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
+import { SELF_CLOSE_HOLD_MS, pressedAt } from '@/system/pressGuard'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn } from '@/shell/openSignIn'
@@ -48,6 +48,8 @@ import type { LiveTipValue } from './LiveTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { TESTNET_SENTENCE } from './testnet'
+import { WhoWrote } from './WhoWrote'
+import { ByWriter } from './ByWriter'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = lazyPart(() =>
@@ -1066,8 +1068,10 @@ export function TipBar({
         ?.focus({ preventScroll: true })
     )
   }
+  // Who takes the tip is on the button where it is not who wrote the text.
+  const target = passage && !article.credit ? 'passage' : 'article'
   const label =
-    passage && cold !== 'on'
+    target === 'passage' && cold !== 'on'
       ? 'Tip this line'
       : `Tip ${article.writer.firstName}`
   const toAccount = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -1337,7 +1341,7 @@ export function TipBar({
         onAddMoney={() => ways?.openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
-        target={passage ? 'passage' : 'article'}
+        target={target}
         // A pause names no amount: no tip is for sale while it lasts.
         unavailable={
           !showDisabledTip ? words : stopped ? null : 'Tipping is paused'
@@ -1432,7 +1436,7 @@ export function TipBar({
       const dock = event.currentTarget.closest<HTMLElement>('.qt-read__dock')
       const until = Math.max(from.current, +(dock?.dataset.tipsFrom ?? 0))
       return (
-        performance.now() < until &&
+        pressedAt(event) < until &&
         !!(event.target as Element).closest('.qt-tip__button, [data-tips]')
       )
     }
@@ -1793,6 +1797,8 @@ export function TipBar({
     return () => clearTimeout(timer)
   }, [listed])
   const earlier = stood ? earlierNow : 0
+  const named =
+    !away && (!notTippable || walletTip) && tip.unavailable !== 'own-article'
 
   return (
     // The shell's dock: it reports its height, so toasts sit above the
@@ -1802,6 +1808,7 @@ export function TipBar({
       data-cold={cold}
       data-rests={cold === 'on' || (cold && !tokenHeld) ? '' : undefined}
       data-open={cold && !resting ? '' : undefined}
+      data-credit={article.credit ? '' : undefined}
     >
       {cold ? (
         // The bar at rest (read.css shows it only then, and never over a
@@ -1898,12 +1905,7 @@ export function TipBar({
         <div className="qt-read__note">
           {cold ? (
             <p className="qt-read__who" data-said={firstRow ? '' : undefined}>
-              {firstRow || (
-                <>
-                  <bdi>{article.writer.name}</bdi> wrote this{' '}
-                  {passage ? 'line' : 'article'}.
-                </>
-              )}
+              {firstRow || <WhoWrote article={article} line={!!passage} />}
             </p>
           ) : null}
           {signedOut ? null : (
@@ -1925,6 +1927,12 @@ export function TipBar({
                 </button>
               ) : balanceShown ? (
                 <BalanceCaption.Part available={available} />
+              ) : null}
+              {/* Who wrote it, for a reader who can tip here: a line opened
+                  from a link can be far from the byline. A tip still being
+                  checked has the row to itself. */}
+              {named && !(earlier > 0 || balanceOffered) ? (
+                <ByWriter article={article} />
               ) : null}
             </div>
           )}

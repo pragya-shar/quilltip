@@ -34,10 +34,10 @@ import {
 import { announceWalletTipSent, onWalletTipSent } from '@/lib/walletTip/sent'
 import type { WalletTipReceiptView } from '@/lib/walletTip/services'
 import {
-  ACTION,
-  ACTION_LINE,
+  ACTION_FROM,
   QUIET,
   WORDS,
+  action,
   wayAfter,
 } from '@/lib/walletTip/words'
 import { labelAmount } from '@/system/money/tip'
@@ -60,9 +60,8 @@ export const WALLET_HOLD_MS = 20_000
 export type WalletHold = { line: ChosenLine | null } | null
 
 /**
- * "Tip $1 from wallet" ("Tip line $1 from wallet" with a line chosen), under
- * the balance tip: one press, one approval in
- * the reader's own wallet, and no account. The button says where the tip is
+ * "Tip Deniz $1 from wallet", under the balance tip: one press, one approval
+ * in the reader's own wallet, and no account. The button says where the tip is
  * from the press to its end, and the line holds its ink meanwhile; a tip
  * that did not go says why above it, with one way on. Once the server has
  * verified the payment, the bar's receipt says it arrived (`onSent`).
@@ -233,9 +232,7 @@ export function WalletTipAction({
         leave: WORDS.keepReading,
       }[way!]
     : phase === 'idle'
-      ? passage
-        ? ACTION_LINE
-        : ACTION
+      ? action(article.writer.firstName || article.writer.name)
       : !mine && open?.articleId !== article.id
         ? WORDS.elsewhere
         : phase === 'approve'
@@ -245,8 +242,11 @@ export function WalletTipAction({
             : phase === 'waiting'
               ? WORDS.waiting
               : WORDS.opening
+  const offered = phase === 'idle' && !failure
   const amount =
-    phase === 'sending' && words === WORDS.sending ? AMOUNT.display : null
+    offered || (phase === 'sending' && words === WORDS.sending)
+      ? AMOUNT.display
+      : null
 
   // The bar holds the line from the press; with the network, not for long.
   const [held, setHeld] = useState(true)
@@ -356,6 +356,7 @@ export function WalletTipAction({
           <TipButtonFace
             words={words}
             amount={amount}
+            after={offered ? ACTION_FROM : null}
             mark={busy ? sending ? undefined : <Spinner /> : null}
           />
         )}

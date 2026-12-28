@@ -145,11 +145,17 @@ const settled = async (page: Page) => {
   )
   // WebKit ends an animation by its running clock, while everything still
   // stands where the last frame drew it. When the next frame is late, a sheet
-  // is measured far from its place: so one more frame.
+  // is measured far from its place: so one more frame. An observer's first
+  // answer comes with a frame that was drawn. `requestAnimationFrame` is only
+  // a timer where a case holds the page's clock.
   await page.evaluate(
     () =>
       new Promise<void>((done) => {
-        requestAnimationFrame(() => setTimeout(done, 0))
+        const frame = new IntersectionObserver(() => {
+          frame.disconnect()
+          done()
+        })
+        frame.observe(document.documentElement)
       })
   )
 }
@@ -6454,6 +6460,97 @@ test.describe('receipts and money sheets', () => {
     await expect(receipt.getByRole('link', { name: /Add/ })).toHaveCount(0)
   })
 
+  test('a second press on a sheet that closed does nothing when a busy page handles it after the hold', async ({
+    page,
+    browserName,
+  }) => {
+    // Every click, when it was made and when the page came to it, and
+    // whether the page under the sheet got it.
+    await page.addInitScript(() => {
+      type Click = { made: number; handled: number; under: boolean }
+      const clicks: Click[] = []
+      Object.assign(window, { __clicks: clicks })
+      addEventListener(
+        'click',
+        (event) =>
+          clicks.push({
+            made: event.timeStamp,
+            handled: performance.now(),
+            under: false,
+          }),
+        true
+      )
+      document.addEventListener('click', () => (clicks.at(-1)!.under = true), {
+        capture: true,
+      })
+    })
+    /** The receipt's Close, then the same place again after `wait` ms, with
+     * the page busy for `busy` ms from the moment the receipt closes. */
+    const twice = async (busy: number, wait: number) => {
+      await page.goto('/pocket?scenario=ready&role=both&withdraw=ready')
+      await press(page.getByRole('button', { name: /Wen Hsu/ }).first())
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      await expect(receipt).toBeVisible()
+      await receipt.evaluate((el) =>
+        Promise.all(
+          (el.querySelector('.qt-modal__panel')?.getAnimations() ?? []).map(
+            (animation) => animation.finished.catch(() => undefined)
+          )
+        )
+      )
+      const box = (await receipt
+        .getByRole('button', { name: /^Close/ })
+        .boundingBox())!
+      const at = () => {
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+        // Playwright's tap in WebKit is made only when the page comes to it.
+        return hasTouch() && browserName === 'chromium'
+          ? page.touchscreen.tap(x, y)
+          : page.mouse.click(x, y)
+      }
+      await page.evaluate((busy) => {
+        const w = window as unknown as { __clicks: object[]; __closed: number }
+        w.__clicks.length = 0
+        new MutationObserver((_, own) => {
+          if (document.querySelector('dialog[open]:not([data-closing])')) return
+          own.disconnect()
+          w.__closed = performance.now()
+          if (busy)
+            setTimeout(() => {
+              while (performance.now() < w.__closed + busy);
+            }, 20)
+        }).observe(document.documentElement, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+        })
+      }, busy)
+      await at()
+      await page.waitForTimeout(wait)
+      await at()
+      return page.evaluate(() => {
+        const w = window as unknown as {
+          __clicks: { made: number; handled: number; under: boolean }[]
+          __closed: number
+        }
+        return { closed: w.__closed, ...w.__clicks.at(-1)! }
+      })
+    }
+
+    // A machine so slow that the press comes after the hold is asked again.
+    let second = await twice(PRESS_HOLD_MS + 300, 60)
+    for (let go = 0; go < 4; go++) {
+      if (second.made < second.closed + PRESS_HOLD_MS - 50) break
+      second = await twice(PRESS_HOLD_MS + 300, 60)
+    }
+    expect(second.made).toBeLessThan(second.closed + PRESS_HOLD_MS)
+    expect(second.handled).toBeGreaterThan(second.closed + PRESS_HOLD_MS)
+    expect(second.under).toBe(false)
+
+    // On a page that is not busy, a press made after the hold works.
+    expect((await twice(0, PRESS_HOLD_MS + 100)).under).toBe(true)
+  })
+
   test('a double press that closes a sheet never presses the page under it; a press 500 ms later works', async ({
     page,
   }) => {
@@ -8895,26 +8992,27 @@ test.describe('review cases', () => {
   test('a person with no money in or out besides tips, and an older server, see no such list', async ({
     page,
   }) => {
-    await page.goto('/pocket?scenario=ready')
-    await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
-    await expect(
-      page.getByRole('heading', { name: 'Money in and out' })
-    ).toHaveCount(0)
+    for (const moves of ['', '&moves=none']) {
+      await page.goto(`/pocket?scenario=ready${moves}`)
+      await expect(page.locator('[data-role="writer"] > li')).not.toHaveCount(0)
+      await expect(
+        page.getByRole('heading', { name: 'Money in and out' })
+      ).toHaveCount(0)
+      await expect(page.getByText(/not listed here/)).toHaveCount(0)
+    }
   })
 
-  const NOT_LISTED =
-    'Money you add from your wallet, or withdraw from your balance, is not listed here yet.'
-  // A balance with money, and one withdrawn to zero, which has no row.
+  const UNLISTED = 'Some money that came into your balance is not listed here.'
   for (const [address, title] of [
-    ['scenario=ready&moves=few', 1],
-    ['scenario=ready&moves=none', 0],
-    ['scenario=none&role=reader&moves=none', 0],
+    ['scenario=ready&moves=unlisted', 1],
+    ['scenario=ready&moves=only-unlisted', 0],
+    ['scenario=none&role=reader&moves=only-unlisted', 0],
   ] as const)
-    test(`own money that no record lists yet is said in one plain line, whole at 320 and 200% text (${address})`, async ({
+    test(`money that came in and has no record is said in one plain line, whole at 320 and 200% text (${address})`, async ({
       page,
     }) => {
       await page.goto(`/pocket?${address}`)
-      const line = page.getByText(NOT_LISTED, { exact: true })
+      const line = page.getByText(UNLISTED, { exact: true })
       await expect(line).toHaveCount(1)
       await expect(
         page.getByRole('heading', { name: 'Money in and out' })
@@ -8966,19 +9064,34 @@ test.describe('review cases', () => {
       }
     })
 
-  test('a passkey account, which no wallet can fund, reads no line about money from a wallet', async ({
+  test('a balance filled from a wallet and withdrawn to zero shows both moves, each with its record', async ({
     page,
   }) => {
     for (const address of [
-      'scenario=practice&role=reader&passkey&moves=none',
-      'scenario=practice&role=reader&passkey&moves=few',
-      'scenario=ready&passkey=loading&moves=none',
+      'scenario=ready&moves=own',
+      'scenario=none&role=reader&moves=own',
     ]) {
       await page.goto(`/pocket?${address}`)
-      await drawn(page)
+      const list = page.locator('section.qt-pocket__list', {
+        has: page.getByRole('heading', { name: 'Money in and out' }),
+      })
+      await expect(list.locator('li')).toHaveCount(2)
+      const [out, into] = [0, 1].map((n) => list.locator('li').nth(n))
+      await expect(out!).toContainText('Balance withdrawn')
+      await expect(out!).toContainText('99.9999993 XLM to your wallet')
+      await expect(out!).toContainText('1 h ago')
+      await expect(into!).toContainText('Money added')
+      await expect(into!).toContainText('100 XLM from your wallet')
+      // Never stated in dollars: no figure is made up.
+      await expect(list.locator('.qt-money__digits')).toHaveCount(0)
       await expect(
-        page.getByRole('heading', { name: 'Activity' })
-      ).toBeVisible()
+        list.getByRole('link', {
+          name: 'Public record of money added, 100 XLM',
+        })
+      ).toHaveAttribute(
+        'href',
+        `https://stellar.expert/explorer/testnet/tx/${'1'.padStart(64, '0')}`
+      )
       await expect(page.getByText(/not listed here/)).toHaveCount(0)
     }
   })
@@ -9032,6 +9145,77 @@ test.describe('review cases', () => {
       }
     }
   })
+
+  test('a tip on a library text says who is paid apart from who wrote it', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/pocket?scenario=ready&credit=library&thanks=said&supporter=12'
+    )
+    const sent = page.locator('[data-role="reader"]')
+    await expect(sent).toContainText('Quilltip thanked you')
+    await expect(sent).not.toContainText('Conrad')
+    // The tip that arrived: it has a public record.
+    for (const each of await sent.getByRole('button').all()) {
+      await press(each)
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      await expect(receipt).toBeVisible()
+      if ((await receipt.getByText('Public record').count()) > 0) break
+      await page.keyboard.press('Escape')
+      await expect(receipt).toBeHidden()
+    }
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toContainText(
+      /to Quilltip for (a line|the article) by Joseph Conrad/
+    )
+    await expect(receipt).toContainText('Quilltip thanked you.')
+    await expect(receipt).toContainText('It reached Quilltip.')
+    await expect(receipt).toContainText(
+      'This text is in the public domain. Tips go to Quilltip, not to the author.'
+    )
+    // Its amount and its record stay; no share of it is a writer's.
+    await expect(receipt.getByText('Exact amount')).toBeVisible()
+    await expect(receipt.getByRole('link', { name: 'View' })).toHaveAttribute(
+      'href',
+      /stellar\.expert\/explorer\/testnet\/tx\//
+    )
+    await expect(receipt).not.toContainText(/writer|supporter/i)
+  })
+
+  for (const text of [16, 32])
+    test(`a library text by a long name fits a 320 wide receipt (text ${text}px)`, async ({
+      page,
+    }) => {
+      test.skip(wide(), 'phone widths')
+      await page.setViewportSize({ width: 320, height: 568 })
+      const author =
+        'Wolfgangalexandrovichius Maximilianopolis-Featherstonehaugh the Younger'
+      await page.goto(
+        `/pocket?scenario=ready&credit=library&author=${encodeURIComponent(author)}`
+      )
+      await page.evaluate((px) => {
+        document.documentElement.style.fontSize = `${px}px`
+      }, text)
+      await press(page.getByRole('button', { name: 'Quilltip' }).last())
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      const label = receipt.getByText(author)
+      await expect(label).toBeVisible()
+      expect(await pastTheEdge(page)).toEqual([])
+      expect(
+        await receipt.evaluate((sheet) =>
+          [...sheet.querySelectorAll('p, bdi, dt, dd')]
+            .filter((el) => {
+              const style = getComputedStyle(el)
+              return (
+                style.overflow !== 'visible' &&
+                (el.scrollWidth > el.clientWidth + 1 ||
+                  el.scrollHeight > el.clientHeight + 1)
+              )
+            })
+            .map((el) => el.textContent)
+        )
+      ).toEqual([])
+    })
 
   test('money of a kind or in an asset this page does not know is not called something else', async ({
     page,

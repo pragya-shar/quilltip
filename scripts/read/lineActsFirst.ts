@@ -32,17 +32,23 @@ export const passageActionsStub = () => ({
   }),
 })
 
+/** Loads the part and waits for it: a line is then drawn with Keep and
+ * Share here, on a fast machine and on a slow one. */
+export async function lineActsLoaded() {
+  const { LineActsPart } = await import('@/components/read/lineActsPart')
+  LineActsPart.preload()
+  // A busy machine takes more than waitFor's own second for the first load.
+  await vi.waitFor(() => expect(LineActsPart.status()).toBe('ready'), {
+    timeout: 8_000,
+  })
+}
+
 /** Stubs Keep's mutations and loads the part once, before the file's tests
  * draw a line. The part's file is imported only by the load, so the stub
- * is in place before anything reads it. */
+ * is in place before anything reads it. A file that reads its modules anew
+ * for a case (`vi.resetModules`) has a new part each time, and waits for
+ * that one with `lineActsLoaded`. */
 export function lineActsFirst() {
   vi.doMock('@/hooks/passages/usePassageActions', passageActionsStub)
-  beforeAll(async () => {
-    const { LineActsPart } = await import('@/components/read/lineActsPart')
-    LineActsPart.preload()
-    // A busy machine takes more than waitFor's own second for the first load.
-    await vi.waitFor(() => expect(LineActsPart.status()).toBe('ready'), {
-      timeout: 8_000,
-    })
-  })
+  beforeAll(lineActsLoaded)
 }

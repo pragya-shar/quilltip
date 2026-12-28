@@ -6,6 +6,7 @@ import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { IconButton } from '@/system/components/IconButton'
 import { SearchIcon, TodayIcon, YouIcon } from '@/system/icons'
+import { LibraryRow } from './LibraryRow'
 import { MoreToday } from './MoreToday'
 import { OfflineNote } from './OfflineNote'
 import { ResumeRows } from './ResumeRows'
@@ -119,6 +120,7 @@ export function TodayView({
             </TextLink>
           </div>
         ) : null}
+        {result?.library ? <LibraryRow /> : null}
         {/* Every state of Today names tipping (the line under the wordmark),
           so every state says once that tips have no cash value. */}
         <TestnetNote className="qt-today__testnet" />

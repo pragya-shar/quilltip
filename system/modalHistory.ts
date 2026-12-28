@@ -12,6 +12,9 @@
 export const MODAL_DEPTH = 'qtModal'
 export const MODAL_CLOSED = 'qtModalClosed'
 
+/** On an article's entry: which visit to it this is (hooks/read/visit.ts). */
+export const VISIT_FIELD = 'qtVisit'
+
 /** A history entry's state as fields (none for a state that is not an
  * object). */
 export const historyFields = (state: unknown): Record<string, unknown> =>

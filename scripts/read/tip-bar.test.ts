@@ -315,6 +315,24 @@ describe('rule 1: one press, one tip, for what the button shows', () => {
     expect(forArticle.tip).not.toHaveBeenCalled()
   })
 
+  it('on a line of a text Quilltip put up itself, names who is paid', () => {
+    const article = {
+      ...(ARTICLE as object),
+      credit: { by: 'Joseph Conrad', library: true },
+      writer: { name: 'Quilltip', firstName: 'Quilltip', username: 'julian' },
+    } as never
+    const forLine = controller({ target: lineTarget(LINE) })
+    render({ article, passage: LINE })
+    expect(button().textContent).toBe('Tip Quilltip $1')
+    render({ live: live(forLine) })
+    expect(button().textContent).toBe('Tip Quilltip $1')
+    expect(host.textContent).toContain('By Joseph Conrad')
+    expect(host.textContent).not.toContain('Tip this line')
+    // It is still a tip for that line.
+    press()
+    expect(forLine.tip).toHaveBeenCalledTimes(1)
+  })
+
   it('a controller for the previous line never sends for the new one', () => {
     const other = { ...LINE, startOffset: 20, endOffset: 30 }
     const forOld = controller({ target: lineTarget(LINE) })

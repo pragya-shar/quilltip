@@ -7,14 +7,18 @@
  * is `sheets/ShareLine.tsx`.
  */
 
+import { LIBRARY_NAME } from '@/lib/library/credit'
+import type { IslandArticle } from './readModel'
+
 export const SHARE_SHEET = 'read-share'
 
 export type ShareLineProps = {
   articleId: string
   /** The chosen line: the offsets the tip's prepare sends. */
   passage: { startOffset: number; endOffset: number; text: string }
-  /** The writer's full name. */
+  /** The full name of who wrote it. */
   writerName: string
+  credit?: IslandArticle['credit']
   articleTitle: string
   /** The article's own address with the line's anchor
    * (`/{user}/{slug}#s-{p}-{k}`): shared when no code can be made. */
@@ -25,10 +29,22 @@ export const SHARE_LINE_TITLE = 'Share this line'
 
 export const SHARE_LINE_NOTE = 'The link opens the article at this line.'
 
-/** What `navigator.share` sends with a line's address. No title field:
- * some apps print it twice. */
-export function shareLineText(line: string, writerName: string): string {
-  return `“${line}” ${writerName} on Quilltip`
+/**
+ * What `navigator.share` sends with a line's address. No title field: some
+ * apps print it twice. Where Quilltip put the text up itself (`credit`), its
+ * author is not on Quilltip, and the words do not say so.
+ */
+export function shareLineText(
+  line: string,
+  writerName: string,
+  credit?: IslandArticle['credit']
+): string {
+  const where = credit
+    ? credit.library
+      ? `, ${LIBRARY_NAME}`
+      : ''
+    : ' on Quilltip'
+  return `“${line}” ${writerName}${where}`
 }
 
 /** How long a press waits for a line's code before it shares the

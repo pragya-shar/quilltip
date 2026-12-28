@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { modalClosed, modalDepth } from '@/system/modalHistory'
+import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
+import {
+  MODAL_DEPTH,
+  VISIT_FIELD,
+  modalClosed,
+  modalDepth,
+} from '@/system/modalHistory'
 import { createModalHistory } from '@/system/modalHistorySteps'
 
 type Item = { href: string; state: unknown }
@@ -77,6 +83,16 @@ function modal(b: ReturnType<typeof browser>, log: string[], name: string) {
 }
 
 describe('a modal is one history entry', () => {
+  it('of the same visit to an article, and of nothing else on the page', () => {
+    const b = browser()
+    const visit = { [VISIT_FIELD]: 'v1', [LANDED_FIELD]: 100 }
+    b.here().state = { __NA: true, tree: 'x', ...visit }
+    modal(b, [], 'sheet')
+    expect(b.here().state).toEqual({ ...visit, [MODAL_DEPTH]: 1 })
+    modal(b, [], 'sheet over it')
+    expect(b.here().state).toEqual({ ...visit, [MODAL_DEPTH]: 2 })
+  })
+
   it('Back closes the sheet and stays on the page', () => {
     const b = browser()
     const log: string[] = []

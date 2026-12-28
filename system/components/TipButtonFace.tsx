@@ -4,16 +4,19 @@ import { Icon } from './Icon'
 
 /**
  * What a tip button draws: its mark (the pen, which writes while the tip is
- * on its way), the words and the amount. The first word ("Tip") stays whole
- * while the rest of them (the writer's name) shorten: money.css.
+ * on its way), the words, the amount and any words `after` it. The first word
+ * ("Tip"), the amount and what follows it stay whole while the rest (the
+ * writer's name) shortens: money.css.
  */
 export function TipButtonFace({
   words,
   amount,
+  after,
   mark = <Icon icon={TipIcon} size={20} />,
 }: {
   words: string
   amount?: string | null
+  after?: string | null
   mark?: ReactNode
 }) {
   const first = words.split(' ', 1)[0]!
@@ -31,7 +34,11 @@ export function TipButtonFace({
             </span>
           ) : null}
         </span>{' '}
-        {amount ? <span className="qt-tip__amount">{amount}</span> : null}
+        {amount ? (
+          <span className="qt-tip__amount">
+            {after ? `${amount} ${after}` : amount}
+          </span>
+        ) : null}
       </span>
     </>
   )

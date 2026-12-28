@@ -931,12 +931,19 @@ Events applied before the table existed get their rows once, by hand:
 4. A last dry run of each kind answers `rows: 0` on every page.
 
 It can run beside the indexer and more than once. `practice` counts deposits
-that were gifts, `notApplied` events the indexer still has to apply (it writes
-their rows itself), `noAccount` events of an address nobody here uses, and
+that were gifts, `noAccount` events of an address nobody here uses, and
 `noToken` events of a contract without a token setting. `fromLedger` is the
-oldest ledger of the page with such an event. Two things have no row: a ledger
-the indexer missed, and a deposit that a reconciliation found in the balance
-without its event.
+oldest ledger of the page with an event of this chain epoch.
+
+`notApplied` counts events whose `handled` is not `done`. The backfill writes
+nothing for them. The indexer writes the row of a `pending` or `error` event
+itself, once it applies the event. It never applies an `orphan`: an event of an
+address that belonged to no single account here when the indexer read it. Such
+a deposit gets no row, also if a person links the address later.
+
+So three things have no row: a ledger the indexer missed, a deposit that a
+reconciliation found in the balance without its event, and a deposit the
+indexer read before the person linked its address here.
 
 After it, `chain/backfill:moneyMovesCheck '{}'` counts the accounts whose rows
 explain their balance: what the person added, less what they took out, less
@@ -946,7 +953,7 @@ It only reads. Follow `continueCursor` until `isDone`.
 | Count           | Meaning                                                                                           |
 | --------------- | ------------------------------------------------------------------------------------------------- |
 | `equal`         | The rows explain the balance                                                                      |
-| `higher`        | Money came in without a row, such as a deposit the indexer missed                                 |
+| `higher`        | Money came in without a row, such as one of the three things above                                |
 | `lower`         | Money went out without a row: a withdrawal, or a tip this site never accepted                     |
 | `notComparable` | The balance waits for a reconciliation or a payment's event, or its contract has no token setting |
 

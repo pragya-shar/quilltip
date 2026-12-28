@@ -229,6 +229,7 @@ function todayOpening(at: number, exclude: unknown) {
       ...card(article),
       first: firstSentence(openingOf(article.content)!.paragraphs[0]!),
     })),
+    library: true,
   }
 }
 
@@ -331,6 +332,9 @@ export function answerFixtureQuery(
               }
             : null,
       }
+    // The Quilltip Library is open here: its credits are written.
+    case 'articleCredits:libraryOpen':
+      return { value: true }
     case 'today:opening':
       return {
         value: todayOpening(Number(args.at) || BASE_TIME, args.exclude),
@@ -344,7 +348,14 @@ export function answerFixtureQuery(
         .split(/\s+/)
         .filter(Boolean)
       if (words.length === 0)
-        return { value: { writers: [], articles: [], incomplete: false } }
+        return {
+          value: {
+            writers: [],
+            articles: [],
+            library: null,
+            incomplete: false,
+          },
+        }
       const has = (text: string) =>
         words.every((word) => text.toLowerCase().includes(word))
       return {
@@ -369,6 +380,7 @@ export function answerFixtureQuery(
               writer: { name: FIXTURE_AUTHOR.name, username: FIXTURE_WRITER },
               readMinutes: article.readTime,
             })),
+          library: [],
           incomplete: false,
         },
       }

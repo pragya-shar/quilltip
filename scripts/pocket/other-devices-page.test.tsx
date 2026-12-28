@@ -304,6 +304,40 @@ describe('one press', () => {
   })
 })
 
+/** A tap whose finger went up at `made`, on a page that was busy until
+ * `handled`. `stamp` is the time the browser gives the click: its own, or on
+ * an iPhone the time the page handled it. */
+const lateTap = (made: number, handled: number, stamp = made) =>
+  act(async () => {
+    clock = handled
+    const send = (event: Event, timeStamp: number) => {
+      Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+      button()!.dispatchEvent(event)
+    }
+    send(new Event('pointerup', { bubbles: true }), made)
+    send(new MouseEvent('click', { bubbles: true, detail: 1 }), stamp)
+  })
+
+describe('a press that a busy page handles late', () => {
+  for (const [browser, stamped] of [
+    ['a click with the time of the tap', false],
+    ['a click with the time it was handled', true],
+  ] as const)
+    it(`counts from the tap: ${browser}`, async () => {
+      const { stop, asked } = account()
+      clock = 5_000
+      await show(withOthers(others(3)), stop)
+      const free = 5_000 + SELF_CLOSE_HOLD_MS
+      const late = free + 400
+      await lateTap(free - 1, late, stamped ? late : undefined)
+      expect(asked).toHaveLength(0)
+      expect(button()!.textContent).toBe(PRESS)
+      // One made after the hold goes through, however late.
+      await lateTap(late + 1, late + 900, stamped ? late + 900 : undefined)
+      expect(asked).toHaveLength(1)
+    })
+})
+
 describe('whose devices they are', () => {
   it('another sign-in starts anew: no line, no key and no answer of the last one', async () => {
     const first = account()

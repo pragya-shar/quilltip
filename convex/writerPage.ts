@@ -1,8 +1,10 @@
 import { v } from 'convex/values'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { query } from './_generated/server'
+import { creditBy } from '../lib/library/credit'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
+import { creditOf } from './lib/articleCredit'
 import { smallPhoto } from './lib/photoCopy'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { fallbackOpeningOf, firstSentence, openingOf } from './lib/todayOpening'
@@ -20,6 +22,8 @@ const rowValidator = v.object({
   first: v.string(),
   readMinutes: v.number(),
   publishedAt: v.number(),
+  /** Who wrote it, where Quilltip put the text up itself. */
+  by: v.optional(v.string()),
   /** The fields that change on an edit, for the tip bar's live check. */
   updatedAt: v.number(),
   contentVersion: v.optional(v.number()),
@@ -51,6 +55,10 @@ export const page = query({
         /** Set for a test account: the page opens from its link, and asks
          * search engines to leave it out. */
         unlisted: v.optional(v.literal(true)),
+        /** Set for an account Quilltip made: no person writes here. It is
+         * known by its articles, whose credits say that Quilltip put them
+         * up. */
+        sample: v.optional(v.literal(true)),
       }),
       articles: v.array(rowValidator),
       /** More published articles exist past `limit`. */
@@ -88,6 +96,7 @@ export const page = query({
       const opening =
         openingOf(article.content) ?? fallbackOpeningOf(article.content)
       const lead = opening?.paragraphs[0]
+      const credit = await creditOf(ctx, article._id)
       rows.push({
         articleId: article._id,
         slug: article.slug,
@@ -97,6 +106,7 @@ export const page = query({
         readMinutes:
           article.readTime ?? estimateArticleReadingMinutes(article.content),
         publishedAt: article.publishedAt,
+        ...(credit ? { by: creditBy(credit) } : {}),
         updatedAt: article.updatedAt,
         ...(article.contentVersion !== undefined
           ? { contentVersion: article.contentVersion }
@@ -114,6 +124,7 @@ export const page = query({
         avatarSmall: await smallPhoto(ctx, user),
         payTo: verifiedStellarAddress(user),
         ...(user.isTestAccount ? { unlisted: true as const } : {}),
+        ...(rows.some((row) => row.by) ? { sample: true as const } : {}),
       },
       articles: rows.slice(0, limit),
       more: docs.length > limit,

@@ -4,7 +4,9 @@
 // balance, the bar shows no balance, also when a wallet can tip it, and also
 // when the money layer says so after the page has loaded. The caption is a
 // part the bar loads once the reader is signed in, so each look waits for
-// its code first: a caption missing is not drawn, not on its way.
+// its code first: a caption missing is not drawn, not on its way. The bar's
+// other late parts are a chosen line's Keep and Share, here before the bar
+// is drawn, and the wallet's own tip, which draws nothing in this file.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +17,9 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/WalletTipAction', () => ({
+  WalletTipAction: () => null,
+}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
@@ -36,7 +41,9 @@ import {
   PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '@/lib/payments/pricePause'
-import { noKeep } from './lineActsFirst'
+import { lineActsFirst, lineActsLoaded, noKeep } from './lineActsFirst'
+
+lineActsFirst()
 
 const ARTICLE = {
   id: 'k17a8bcd9efgh0jkmnpqrstvwxyz12345',
@@ -61,9 +68,10 @@ const FIRST = {
 async function tipBar(walletTip: boolean) {
   vi.resetModules()
   vi.stubEnv('NEXT_PUBLIC_WALLET_TIP', walletTip ? 'on' : '')
+  await lineActsLoaded()
   return (await import('@/components/read/TipBar')).TipBar
 }
-const props = (article: object, live: unknown = null) =>
+const props = (article: object, live: unknown = null, more: object = {}) =>
   ({
     article,
     firstPaint: FIRST,
@@ -72,6 +80,7 @@ const props = (article: object, live: unknown = null) =>
     keep: noKeep,
     onLockChange: () => {},
     onSent: () => {},
+    ...more,
   }) as never
 
 /** The caption's code, loaded by the bar once the reader is signed in:
@@ -84,7 +93,12 @@ async function captionLoaded() {
 const drawnBars: (() => void)[] = []
 /** The signed-in reader's bar as the browser draws it, with the caption's
  * code here. */
-async function bar(article: object, walletTip: boolean) {
+async function bar(
+  article: object,
+  walletTip: boolean,
+  said: unknown = null,
+  more: object = {}
+) {
   const TipBar = await tipBar(walletTip)
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -96,7 +110,7 @@ async function bar(article: object, walletTip: boolean) {
     act(() => root.unmount())
     host.remove()
   })
-  act(() => root.render(createElement(TipBar, props(article))))
+  act(() => root.render(createElement(TipBar, props(article, said, more))))
   await captionLoaded()
   return host
 }
@@ -189,6 +203,68 @@ describe("the balance in a signed-in reader's bar", () => {
       act(() => root.unmount())
       host.remove()
     }
+  })
+})
+
+describe("who wrote it, in a signed-in reader's bar", () => {
+  const LINE = {
+    text: 'The ledger was green.',
+    startOffset: 0,
+    endOffset: 21,
+    anchor: 's-0-0',
+  }
+  const who = (host: HTMLElement) =>
+    host.querySelector('.qt-read__note-line > .qt-read__by')?.textContent ??
+    null
+  const button = (host: HTMLElement) =>
+    host.querySelector('.qt-read__control .qt-tip__button')?.textContent
+
+  it('is said beside the balance, for the article and for a chosen line', async () => {
+    const whole = await bar(ARTICLE, false)
+    expect(who(whole)).toBe('By Tomás Reyes')
+    expect(caption(whole)).not.toBeNull()
+    const line = await bar(ARTICLE, false, live(null), { passage: LINE })
+    expect(who(line)).toBe('By Tomás Reyes')
+    expect(button(line)).toContain('Tip this line')
+  })
+
+  it('is said where only a wallet can tip', async () => {
+    expect(
+      who(
+        await bar({ ...ARTICLE, tippable: false, walletTippable: true }, true)
+      )
+    ).toBe('By Tomás Reyes')
+  })
+
+  it.each([
+    ['takes no tip', { ...ARTICLE, tippable: false }, null, {}],
+    ["is the reader's own", ARTICLE, live('own-article'), {}],
+    ['the bar is away from', ARTICLE, live(null), { away: true }],
+  ])('is not said on an article that %s', async (_, article, said, more) => {
+    expect(who(await bar(article, false, said, more))).toBeNull()
+  })
+
+  it('names the author of a text its account did not write, and the button who is paid', async () => {
+    const paid = {
+      ...ARTICLE,
+      writer: { name: 'Quilltip', firstName: 'Quilltip', username: 'quilltip' },
+    }
+    const library = await bar(
+      { ...paid, credit: { by: 'Joseph Conrad', library: true } },
+      false,
+      live(null),
+      { passage: LINE }
+    )
+    expect(who(library)).toBe('By Joseph Conrad')
+    expect(button(library)).toContain('Tip Quilltip')
+    const sample = await bar(
+      { ...paid, credit: { by: 'Quilltip sample', library: false } },
+      false,
+      live(null),
+      { passage: LINE }
+    )
+    expect(who(sample)).toBe('Quilltip sample')
+    expect(button(sample)).toContain('Tip Quilltip')
   })
 })
 

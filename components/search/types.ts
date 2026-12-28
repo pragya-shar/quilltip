@@ -1,8 +1,13 @@
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 
-/** What one search finds: up to three writers, then articles. */
-export type SearchFound = FunctionReturnType<typeof api.search.find>
+type Found = FunctionReturnType<typeof api.search.find>
+/** What one search finds: up to three writers, then articles, then texts of
+ * the Quilltip Library: null while it is not open, and an older backend
+ * leaves it out. */
+export type SearchFound = Omit<Found, 'library'> &
+  Partial<Pick<Found, 'library'>>
+export type SearchLibraryText = NonNullable<Found['library']>[number]
 export type SearchWriter = SearchFound['writers'][number]
 export type SearchArticle = SearchFound['articles'][number]
 

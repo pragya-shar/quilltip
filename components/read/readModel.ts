@@ -1,4 +1,6 @@
 import type { Id } from '@/convex/_generated/dataModel'
+import type { ArticleCredit } from '@/convex/lib/articleCredit'
+import { creditBy, LIBRARY_PAYEE } from '@/lib/library/credit'
 import { firstName } from '@/system/money/tip'
 import {
   deploymentSources,
@@ -18,6 +20,12 @@ export type ReadArticle = {
   title: string
   /** `/{username}/{slug}`: the canonical article URL. */
   href: string
+  /**
+   * Who wrote it, where Quilltip put the text up itself; null for every
+   * article its own account wrote. `writer` is then Quilltip: who takes the
+   * tips, and never who to name as the author (writtenBy.ts gives the name).
+   */
+  credit: { by: string; from: ArticleCredit } | null
   writer: {
     /** The writer's account id, as the public article read gives it: what
      * Follow names them by. Null when the read gave none. */
@@ -70,11 +78,14 @@ export type IslandArticle = Pick<
     ReadArticle['writer'],
     'id' | 'name' | 'firstName' | 'username' | 'payTo'
   >
+  /** Who wrote it, where that is not `writer`; `library` for a text of the
+   * Quilltip Library. Unset for every other article. */
+  credit?: { by: string; library: boolean }
 }
 
 export function islandArticle(article: ReadArticle): IslandArticle {
-  const { id, slug, title, href, tippable, walletTippable, version, writer } =
-    article
+  const { id, slug, title, href, tippable, walletTippable, version } = article
+  const { writer, credit } = article
   return {
     id,
     slug,
@@ -90,6 +101,9 @@ export function islandArticle(article: ReadArticle): IslandArticle {
       username: writer.username,
       payTo: writer.payTo,
     },
+    ...(credit
+      ? { credit: { by: credit.by, library: credit.from.kind === 'library' } }
+      : {}),
   }
 }
 
@@ -120,6 +134,8 @@ type PublishedArticle = {
     avatarSmall?: string | null
     stellarAddress?: string | null
   }
+  /** Set where Quilltip put the text up itself. */
+  credit?: ArticleCredit
 }
 
 /** "Nov 26", with the year when it is not `now`'s year. UTC, so the server
@@ -153,23 +169,29 @@ export function toReadArticle(
   sources: ReadingSources = deploymentSources()
 ): ReadArticle {
   const username = article.author.username
-  const name = article.author.name?.trim() || username
+  const { credit } = article
+  const name = credit ? LIBRARY_PAYEE : article.author.name?.trim() || username
   return {
     id: article._id as Id<'articles'>,
     slug: article.slug,
     title: article.title,
     href: `/${username}/${article.slug}`,
+    credit: credit ? { by: creditBy(credit), from: credit } : null,
     writer: {
-      id: (article.author.id as Id<'users'> | null | undefined) ?? null,
+      // Nobody to follow: Quilltip holds the account of a credited text.
+      id: credit
+        ? null
+        : ((article.author.id as Id<'users'> | null | undefined) ?? null),
       name,
       firstName: firstName(name) || name,
       username,
       href: `/${username}`,
       // Under the image rule: this deployment's storage or the site's own
       // image paths; anything else shows initials.
-      avatar:
-        safeImageSrc(article.author.avatarSmall, sources) ??
-        safeImageSrc(article.author.avatar, sources),
+      avatar: credit
+        ? null
+        : (safeImageSrc(article.author.avatarSmall, sources) ??
+          safeImageSrc(article.author.avatar, sources)),
       payTo: article.author.stellarAddress ?? null,
     },
     readTime:

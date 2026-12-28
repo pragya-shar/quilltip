@@ -1,7 +1,9 @@
 import { v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
+import { LIBRARY_TEXTS } from '../lib/library/texts'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
+import { creditOf, libraryIsOpen } from './lib/articleCredit'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { getReadingRoomIndexState, token } from './lib/readingRoomIndex'
 import { loadTestAccountIds, withoutWriters } from './lib/testAccounts'
@@ -11,6 +13,8 @@ import { firstSentence, openingOf } from './lib/todayOpening'
 export const SEARCH_LIMIT = 20
 /** The most writers one search returns. */
 export const WRITER_LIMIT = 3
+/** The most texts of the Quilltip Library one search returns. */
+export const LIBRARY_LIMIT = 3
 /** The most writer rows one search reads from each writer index. */
 export const WRITER_SCAN = 24
 /** The longest query text, in characters (the page sends no more). */
@@ -33,6 +37,12 @@ const articleValidator = v.object({
 const writerValidator = v.object({
   name: v.string(),
   username: v.string(),
+  href: v.string(),
+})
+
+const libraryValidator = v.object({
+  title: v.string(),
+  author: v.string(),
   href: v.string(),
 })
 
@@ -66,23 +76,31 @@ function folded(text: string): string {
  * full-text index over title, excerpt, body and tags (`search_listing`;
  * the last word matches as a prefix), at most SEARCH_LIMIT rows, plus one
  * writer read per row. A refused read (a query the index cannot take)
- * finds nothing. Articles of `hidden` writers take none of the places.
+ * finds nothing. Articles of `hidden` writers take none of the places, nor,
+ * while the Library is `open`, does a text Quilltip put up itself: its account
+ * did not write it, whether that account is hidden or not. The read then goes
+ * on past it, one row at a time.
  */
 async function articlesFor(
   ctx: QueryCtx,
   q: string,
-  hidden: ReadonlySet<Id<'users'>>
+  hidden: ReadonlySet<Id<'users'>>,
+  open: boolean
 ) {
-  let rows: Doc<'articles'>[]
+  const rows: Doc<'articles'>[] = []
   try {
-    rows = await withoutWriters(
+    const matching = withoutWriters(
       ctx.db
         .query('articles')
         .withSearchIndex('search_listing', (s) =>
           s.search('searchContent', q).eq('published', true)
         ),
       hidden
-    ).take(SEARCH_LIMIT)
+    )
+    for await (const article of matching) {
+      if (open && (await creditOf(ctx, article._id))) continue
+      if (rows.push(article) === SEARCH_LIMIT) break
+    }
   } catch {
     return []
   }
@@ -266,6 +284,32 @@ async function writersFor(
   })
 }
 
+const libraryWords = (text: string) =>
+  folded(text)
+    .replace(/æ/g, 'ae')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+const LIBRARY_INDEX = LIBRARY_TEXTS.map(({ title, author, handle, slug }) => ({
+  words: libraryWords(`${title} ${author}`),
+  text: { title, author, href: `/${handle}/${slug}` },
+}))
+
+/**
+ * Texts of the Quilltip Library whose title and author hold every word of
+ * the query, each from the start of a word. From the list alone: it reads
+ * nothing, so the caller asks first whether the Library is open. `articlesFor`
+ * leaves these texts out.
+ */
+function libraryFor(q: string) {
+  const terms = libraryWords(q)
+  if (terms.length === 0) return []
+  return LIBRARY_INDEX.filter(({ words }) =>
+    terms.every((term) => words.some((word) => word.startsWith(term)))
+  )
+    .slice(0, LIBRARY_LIMIT)
+    .map(({ text }) => text)
+}
+
 /**
  * One search over writers and articles, for the search page and for
  * results as a person types (`searchQueryOf` shapes the query; an empty
@@ -279,20 +323,27 @@ export const find = query({
   returns: v.object({
     writers: v.array(writerValidator),
     articles: v.array(articleValidator),
+    /** Apart from the articles: nobody on Quilltip wrote these. Null while
+     * the Library is not open: the page then names none. */
+    library: v.union(v.array(libraryValidator), v.null()),
     incomplete: v.boolean(),
   }),
   handler: async (ctx, args) => {
     const q = searchQueryOf(args.q)
-    if (!q) return { writers: [], articles: [], incomplete: false }
+    if (!q)
+      return { writers: [], articles: [], library: null, incomplete: false }
     const indexed = (await getReadingRoomIndexState(ctx))?.complete === true
     const hidden = await loadTestAccountIds(ctx)
+    const open = await libraryIsOpen(ctx)
     return {
       writers: await writersFor(ctx, q, indexed, hidden),
       articles: await articlesFor(
         ctx,
         q.replace(/(^|\s)[@＠]+/g, '$1'),
-        hidden
+        hidden,
+        open
       ),
+      library: open ? libraryFor(q) : null,
       incomplete: !indexed,
     }
   },

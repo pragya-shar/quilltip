@@ -150,7 +150,10 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //   ?live-tip   one tip in the server's list that `moveLiveTip()` moves
 //               between arrived and sent while the page is open
 //   ?moves=     money in and out besides tips (./moves): `few` (practice
-//               money and two withdrawals), `many` (as long and as many as
+//               money and two withdrawals), `own` (a wallet's balance filled
+//               and withdrawn to zero), `unlisted` (money came in that no
+//               record lists), `only-unlisted` (the same with no rows),
+//               `many` (as long and as many as
 //               the server lists, with older ones left out), `newer` (a
 //               newer server: a kind and an asset this page has no words
 //               for), `none` (a server that lists them, for a person who has
@@ -252,7 +255,29 @@ const base = cents
   ? oneTip(scenario(name, NOW, role), cents)
   : scenario(name, NOW, role)
 // `?writer=`: as the server names a tip's writer (convex/activity.ts).
-const writerName = params.get('writer') ?? 'Wen Hsu'
+// `?credit=library` (with `&author=`) or `sample`: the tips sent are on texts
+// that Quilltip put up itself, as the server lists those: Quilltip is paid.
+const creditKind = params.get('credit')
+const writerName = creditKind ? 'Quilltip' : (params.get('writer') ?? 'Wen Hsu')
+if (creditKind)
+  base.reader = {
+    ...base.reader,
+    items: base.reader.items.map((item) =>
+      item.status === 'sending'
+        ? item
+        : {
+            ...item,
+            counterparty: { name: writerName, username: null },
+            credit:
+              creditKind === 'library'
+                ? {
+                    kind: 'library' as const,
+                    author: params.get('author') ?? 'Joseph Conrad',
+                  }
+                : { kind: 'sample' as const },
+          }
+    ),
+  }
 if (params.has('writer'))
   base.reader = {
     ...base.reader,

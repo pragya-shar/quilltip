@@ -288,3 +288,23 @@ export const getReadingRoomList = cache(
     }
   }
 )
+
+const fetchLibraryOpenCached = cachedFor(
+  () => publicQuery(PUBLIC_READ_TIMEOUT_MS, api.articleCredits.libraryOpen, {}),
+  'library-open-v1',
+  PUBLISHED_ARTICLE_REVALIDATE_SECONDS
+)
+
+/**
+ * Whether the Quilltip Library is open, or undefined when that could not be
+ * read (also from a backend that does not know it yet). Only `true` may name
+ * its texts or lead to them.
+ */
+export const getLibraryOpen = cache(async () => {
+  try {
+    return await withinLimit(fetchLibraryOpenCached(), await pageReadLimit())
+  } catch (error) {
+    console.error('Server library check failed', error)
+    return undefined
+  }
+})
