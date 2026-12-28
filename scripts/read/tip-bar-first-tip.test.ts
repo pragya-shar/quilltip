@@ -426,6 +426,7 @@ describe('the tip bar with the first tip on', () => {
     ['soon', 'Your practice money is on its way.'],
     ['trying', 'What the server says of it.'],
     ['ended', 'What the server says of it.'],
+    ['waits', 'What the server says of it.'],
     [undefined, 'Your practice money is on its way.'],
   ] as const)(
     'practice money on its way after a reload, and the server says of its account: %s',
