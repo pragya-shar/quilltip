@@ -223,7 +223,8 @@ describe('suites from e2e/suites/', () => {
       ['newcomer', 'newcomer'],
       ['newcomer-article', 'newcomer'],
       ['pocket-chromium', 'pocket-chromium'],
-      ['pocket-webkit', 'pocket-webkit'],
+      ['pocket-webkit-phone', 'pocket-webkit-phone'],
+      ['pocket-webkit-wide', 'pocket-webkit-wide'],
       ['add-money', 'add-money'],
       ['read', 'read'],
       ['signin', 'account'],
@@ -369,7 +370,7 @@ describe('the Write spec in three shards', () => {
   })
 })
 
-describe('the Pocket suite in two shards', () => {
+describe('the Pocket suite in three shards', () => {
   const pocketSuites = SURFACE_SUITES.filter(
     (suite) => suite.config === 'e2e/fixtures/pocket/playwright.config.ts'
   )
@@ -379,7 +380,8 @@ describe('the Pocket suite in two shards', () => {
   it('names every project of the config exactly once', () => {
     expect(pocketSuites.map((suite) => suite.name)).toEqual([
       'pocket-chromium',
-      'pocket-webkit',
+      'pocket-webkit-phone',
+      'pocket-webkit-wide',
     ])
     const named = pocketSuites.flatMap(projectsOf).sort()
     expect(named).toEqual(POCKET_PROJECTS.map((p) => p.name).sort())

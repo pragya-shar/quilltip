@@ -105,14 +105,23 @@ export const SHARDS: readonly Shard[] = [
   // Chromium and WebKit. A package adds its file; a suite gets a shard of
   // its own only when it is too long to share this shard's time.
   { shard: 'surfaces', suites: SURFACES_GROUP, browsers: 'chromium webkit' },
-  // The Pocket's suite, about 26 minutes in one job on CI, runs as two, by
-  // engine (e2e/suites/pocket.ts).
+  // The Pocket's suite, over an hour in one job on CI, runs as three: Chromium,
+  // then WebKit's phone and its wider widths (e2e/suites/pocket.ts).
   {
     shard: 'pocket-chromium',
     suites: 'pocket-chromium',
     browsers: 'chromium',
   },
-  { shard: 'pocket-webkit', suites: 'pocket-webkit', browsers: 'webkit' },
+  {
+    shard: 'pocket-webkit-phone',
+    suites: 'pocket-webkit-phone',
+    browsers: 'webkit',
+  },
+  {
+    shard: 'pocket-webkit-wide',
+    suites: 'pocket-webkit-wide',
+    browsers: 'webkit',
+  },
   // The article view: about seven minutes on CI, more than half of what
   // the surfaces shard's 15 held.
   { shard: 'read', suites: 'read', browsers: 'chromium webkit' },
