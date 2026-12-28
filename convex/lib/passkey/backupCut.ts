@@ -235,22 +235,32 @@ export async function assertPracticeBackupAllowed(
 }
 
 /**
- * True when any practice grant for `userId` is still open — including
- * reserved-not-yet-signed (`pending` without `txHash`) and `sent` not yet
- * indexed. Recovery must wait until this returns `false`
- * before reading `Tab.next_key_id` at a strictly later ledger.
+ * True when any practice grant for `userId` is still open:
+ * - Any `pending` grant blocks until it lands or fails.
+ * - A `sent` grant blocks only if it has not been indexed AND does not have a
+ *   confirmed `ledger` strictly earlier than `tabReadLedger` (reading Tab at a
+ *   strictly later ledger than the grant's ledger already reflects its key).
  */
 export async function hasOpenOrReservedPracticeGrant(
   ctx: QueryCtx,
-  userId: Id<'users'>
+  userId: Id<'users'>,
+  tabReadLedger?: number
 ): Promise<boolean> {
   const grants = await ctx.db
     .query('practiceGrants')
     .withIndex('by_user', (q) => q.eq('userId', userId))
     .collect()
-  return grants.some(
-    (g) =>
-      g.status === 'pending' ||
-      (g.status === 'sent' && g.indexedAt === undefined)
-  )
+  return grants.some((g) => {
+    if (g.status === 'pending') return true
+    if (g.status !== 'sent') return false
+    if (g.indexedAt !== undefined) return false
+    if (
+      g.ledger !== undefined &&
+      tabReadLedger !== undefined &&
+      tabReadLedger > g.ledger
+    ) {
+      return false
+    }
+    return true
+  })
 }

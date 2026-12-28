@@ -549,10 +549,26 @@ export function classifyRules(
 }
 
 /**
- * F's and A's proven end condition for completing recovery & reopening intake:
+ * Distinct 65-byte P-256 public keys across healthy active rules (lowercase
+ * 130-hex strings). Two rules sharing the same 65-byte public key — even under
+ * different credential IDs — count as one key, never two.
+ */
+export function distinctHealthyPublicKeys(
+  classification: RulesClassification
+): Set<string> {
+  const pubs = new Set<string>()
+  for (const h of classification.healthy) {
+    const pub = h.signerKeyHex.slice(0, 130).toLowerCase()
+    if (pub.length === 130) pubs.add(pub)
+  }
+  return pubs
+}
+
+/**
+ * End condition for completing a single-survivor recovery & reopening intake:
  * - Complete reading (`found === Count`, all signers/policies present),
- * - Contract wasm matches pinned `W_HASH`,
- * - `NextId` did not move since the expected snapshot,
+ * - Contract wasm matches the account's expected code hash,
+ * - `NextId` did not move since the expected snapshot (when provided),
  * - Zero active unknown/untrusted rules,
  * - Exactly one healthy active rule, belonging to `survivorCredentialId`
  *   (every other rule in `reading.rules` is already ended with `validUntil < ledger`).
@@ -570,4 +586,86 @@ export function onlySurvivorRemains(
   if (classification.unknownActive.length !== 0) return false
   if (classification.healthy.length !== 1) return false
   return classification.healthy[0]!.credentialId === survivorCredentialId
+}
+
+/**
+ * End condition for any recovery with a fixed target rule list:
+ * - Complete reading whose wasm matches the account's own code hash,
+ * - Zero unknown active rules remain,
+ * - Every rule id in `targetRuleIds` is gone or already ended
+ *   (`validUntil !== null && validUntil < reading.ledger`),
+ * - At least one known healthy active rule remains (including
+ *   `approverCredentialId` when provided), leaving untouched known keys active.
+ */
+export function recoveryTargetsCleared(
+  reading: RulesReading,
+  classification: RulesClassification | null,
+  opts: {
+    targetRuleIds: readonly number[]
+    approverCredentialId?: string
+    expectedNextId?: number
+  }
+): boolean {
+  if (reading.state !== 'complete' || !classification) return false
+  if (!classification.wasmMatches) return false
+  if (
+    opts.expectedNextId !== undefined &&
+    reading.next !== opts.expectedNextId
+  ) {
+    return false
+  }
+  if (classification.unknownActive.length !== 0) return false
+  if (classification.healthy.length === 0) return false
+  if (
+    opts.approverCredentialId !== undefined &&
+    !classification.healthy.some(
+      (h) => h.credentialId === opts.approverCredentialId
+    )
+  ) {
+    return false
+  }
+  const activeIds = new Set(
+    reading.rules
+      .filter((r) => r.validUntil === null || r.validUntil >= reading.ledger)
+      .map((r) => r.id)
+  )
+  for (const id of opts.targetRuleIds) {
+    if (activeIds.has(id)) return false
+  }
+  return true
+}
+
+/**
+ * Strict condition for reporting that only the staying passkey can move money:
+ * complete reading in the same answer, matching wasm hash, at least one active
+ * rule, and EVERY rule that has not ended (`validUntil === null || validUntil
+ * >= reading.ledger`) has zero policies and exactly one signer which is
+ * `External` with our verifier contract and the staying 65-byte public key.
+ */
+export function onlyStayingKeyCanAct(
+  reading: RulesReading,
+  opts: {
+    expectedWasmHash: string
+    verifierContractId: string
+    stayingPublicKeyRaw: string
+  }
+): boolean {
+  if (reading.state !== 'complete') return false
+  if (reading.wasm.toLowerCase() !== opts.expectedWasmHash.toLowerCase()) {
+    return false
+  }
+  const wanted = opts.stayingPublicKeyRaw.toLowerCase().slice(0, 130)
+  if (!/^[0-9a-f]{130}$/.test(wanted)) return false
+  const active = reading.rules.filter(
+    (r) => r.validUntil === null || r.validUntil >= reading.ledger
+  )
+  if (active.length === 0) return false
+  return active.every(
+    (r) =>
+      r.policies.length === 0 &&
+      r.signers.length === 1 &&
+      r.signers[0]?.kind === 'External' &&
+      r.signers[0].verifier === opts.verifierContractId &&
+      r.signers[0].keyHex.slice(0, 130).toLowerCase() === wanted
+  )
 }

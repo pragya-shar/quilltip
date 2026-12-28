@@ -37,6 +37,7 @@ import {
   type Account,
   type Transaction,
 } from '@stellar/stellar-sdk'
+import { sponsorSendingStopped } from '../sponsor/policy'
 import {
   BACKUP_SIGNED_FEE_MARGIN_DEN,
   BACKUP_SIGNED_FEE_MARGIN_NUM,
@@ -398,7 +399,32 @@ async function runFootprintTx(
 
   const submittedMaxFee = BigInt(finalTx.fee)
   const txHash = Buffer.from(finalTx.hash()).toString('hex')
-  const sent = await server.sendTransaction(finalTx)
+  if (sponsorSendingStopped()) {
+    return {
+      ok: false,
+      stage: 'send',
+      code: 'SPONSOR_SENDING_STOPPED',
+      detail: 'All sponsored sending is stopped.',
+      txHash,
+      feeStroops: BigInt(0),
+    }
+  }
+  let sent: Awaited<ReturnType<BackupRentServer['sendTransaction']>>
+  try {
+    sent = await server.sendTransaction(finalTx)
+  } catch (err) {
+    // Once sendTransaction has been invoked, the envelope may have reached
+    // the network; treat a transport/read error as pending so the ceiling
+    // stays booked until the next run verifies entry end dates.
+    return {
+      ok: false,
+      stage: 'pending',
+      code: 'RENT_PENDING',
+      detail: err instanceof Error ? err.message : String(err),
+      txHash,
+      feeStroops: submittedMaxFee,
+    }
+  }
   if (sent.status === 'ERROR') {
     return {
       ok: false,
@@ -433,7 +459,19 @@ async function runFootprintTx(
   const pollMs = deps.pollMs ?? 1_000
   const deadline = Date.now() + (deps.confirmTimeoutMs ?? 45_000)
   while (true) {
-    const got = await server.getTransaction(txHash)
+    let got: Awaited<ReturnType<BackupRentServer['getTransaction']>>
+    try {
+      got = await server.getTransaction(txHash)
+    } catch (err) {
+      return {
+        ok: false,
+        stage: 'pending',
+        code: 'RENT_PENDING',
+        detail: err instanceof Error ? err.message : String(err),
+        txHash,
+        feeStroops: submittedMaxFee,
+      }
+    }
     if (got.status === 'SUCCESS') {
       const fee = readFeeCharged(got, submittedMaxFee)
       return { ok: true, txHash, ledger: got.ledger, feeStroops: fee }
@@ -548,7 +586,19 @@ export async function payBackupRent(
   }
 
   // Step 2: ALWAYS re-read every entry's liveUntilLedgerSeq after SUCCESS.
-  const read1 = await readRentLives(server, input.keys)
+  let read1: RentLivesReading
+  try {
+    read1 = await readRentLives(server, input.keys)
+  } catch (err) {
+    return {
+      ok: false,
+      stage: 'pending',
+      code: 'RENT_PENDING',
+      detail: err instanceof Error ? err.message : String(err),
+      txHash: extend1.txHash,
+      feeStroops: extend1.feeStroops.toString(),
+    }
+  }
   const verify1 = verifyRentExtended(read1, extend1.ledger, extendTo)
   if (verify1.ok) {
     return {
@@ -590,7 +640,7 @@ export async function payBackupRent(
     if (!restore.ok) {
       return {
         ok: false,
-        stage: 'restore_failed',
+        stage: restore.stage === 'pending' ? 'pending' : 'restore_failed',
         code: restore.code,
         detail: restore.detail,
         txHash: extend1.txHash,
@@ -612,7 +662,10 @@ export async function payBackupRent(
     if (!extend2.ok) {
       return {
         ok: false,
-        stage: 'extend_after_restore_failed',
+        stage:
+          extend2.stage === 'pending'
+            ? 'pending'
+            : 'extend_after_restore_failed',
         code: extend2.code,
         detail: extend2.detail,
         txHash: extend2.txHash ?? extend1.txHash,
@@ -620,7 +673,20 @@ export async function payBackupRent(
         feeStroops: totalSpent.toString(),
       }
     }
-    const read2 = await readRentLives(server, input.keys)
+    let read2: RentLivesReading
+    try {
+      read2 = await readRentLives(server, input.keys)
+    } catch (err) {
+      return {
+        ok: false,
+        stage: 'pending',
+        code: 'RENT_PENDING',
+        detail: err instanceof Error ? err.message : String(err),
+        txHash: extend2.txHash,
+        restoreTxHash: restore.txHash,
+        feeStroops: totalSpent.toString(),
+      }
+    }
     const verify2 = verifyRentExtended(read2, extend2.ledger, extendTo)
     if (!verify2.ok) {
       return {

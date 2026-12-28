@@ -29,7 +29,9 @@ import {
   contractIdFor,
   commitStroops,
   sponsorConfig,
+  sponsorEnabled,
   sponsorSecret,
+  sponsorSendingStopped,
   type BalanceCallSpec,
 } from '../../convex/lib/sponsor/policy'
 import deploy from './fixtures/sponsor-deploy.json'
@@ -827,6 +829,30 @@ describe('configuration', () => {
         })
       )
     ).toBe('SPONSOR_DISABLED')
+  })
+
+  it('stops every sponsored call when SPONSOR_SEND_STOP=true even while SPONSOR_ENABLED=true', () => {
+    expect(sponsorSendingStopped(env)).toBe(false)
+    expect(sponsorEnabled(env)).toBe(true)
+    expect(sponsorSendingStopped({ ...env, SPONSOR_SEND_STOP: 'false' })).toBe(
+      false
+    )
+    expect(sponsorSendingStopped({ ...env, SPONSOR_SEND_STOP: 'true' })).toBe(
+      true
+    )
+    expect(sponsorEnabled({ ...env, SPONSOR_SEND_STOP: 'true' })).toBe(false)
+    expect(
+      code(() => sponsorConfig({ ...env, SPONSOR_SEND_STOP: 'true' }))
+    ).toBe('SPONSOR_SENDING_STOPPED')
+    expect(
+      code(() =>
+        sponsorConfig({
+          ...env,
+          SPONSOR_SEND_STOP: 'true',
+          SPONSOR_ACCOUNT_VERIFIER: undefined,
+        })
+      )
+    ).toBe('SPONSOR_SENDING_STOPPED')
   })
 
   it('refuses a missing or malformed secret without echoing it', () => {
