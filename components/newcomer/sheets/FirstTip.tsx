@@ -894,15 +894,9 @@ export function FirstTip({
       // from the sheet's props before the flow's open has run.
       const asGift =
         flow.signedInStart() || (signedIn && view.name === 'preparing')
-      // No challenge yet (offline, a limit, or another failure), or a
-      // signed-in start whose offer was dropped (aged) and is asked for
-      // again: the primary asks again, and sends nothing.
-      const offlineFirst =
-        (note === 'offline' ||
-          note === 'not-started' ||
-          Boolean(note?.startsWith('busy-')) ||
-          (asGift && view.name === 'start')) &&
-        !flow.prepared()
+      // No answer from the server (offline, a limit, or another failure):
+      // the primary asks again, and sends nothing.
+      const offlineFirst = flow.asksAgain()
       // Busy once pressed: from the press while the sheet prepares (it
       // acts when the answer comes), and while the system's sheet is up.
       // Before the press the primary takes it, and shows that it did.

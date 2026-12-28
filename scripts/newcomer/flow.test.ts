@@ -193,6 +193,124 @@ describe('the start sheet', () => {
   })
 })
 
+describe('an offer that ages while the sheet stands open', () => {
+  const offer = (create: unknown, mode: Prepared['mode'] = 'grant') =>
+    ({ create, mode, gift, perTip }) as Prepared
+  /** An open start whose offer has aged; `answer` ends the new question. */
+  const aged = async (signedIn: boolean, first: unknown = 'one') => {
+    let answer!: { with: (p: Prepared) => void; fail: () => void }
+    const prepare = vi
+      .fn()
+      .mockResolvedValueOnce(offer(first))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Prepared>((done, no) => {
+            answer = {
+              with: done,
+              fail: () => no(new NewcomerError('network')),
+            }
+          })
+      )
+      .mockResolvedValue(offer('three'))
+    const s = setup({ prepare, dispose: vi.fn() })
+    s.flow.open(intent, { signedIn })
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    s.timers.find((t) => t.ms === PREPARED_MAX_MS)!.run()
+    expect(prepare).toHaveBeenCalledTimes(2)
+    return { ...s, answer }
+  }
+
+  it('signed in: a press during the new question sends the tip, once', async () => {
+    const s = await aged(true)
+    expect(s.flow.asksAgain()).toBe(false)
+    s.flow.create()
+    await tick()
+    await tick()
+    expect(s.calls).toEqual(['grantGift'])
+    s.answer.with(offer('two'))
+    await tick()
+    s.flow.create()
+    await tick()
+    expect(s.calls).toEqual(['grantGift'])
+  })
+
+  it('signed in: the new offer takes the place of the old one, which is given back unless it goes on', async () => {
+    const s = await aged(true)
+    s.answer.with({ ...offer('two'), gift: { ...gift, cents: 300 } })
+    await tick()
+    expect(s.flow.offer()?.gift.cents).toBe(300)
+    expect(s.services.dispose).toHaveBeenCalledExactlyOnceWith('one')
+    const same = await aged(true, 'two')
+    same.answer.with(offer('two'))
+    await tick()
+    expect(same.services.dispose).not.toHaveBeenCalled()
+  })
+
+  it('signed in: with no answer the old offer is gone, and the button asks again', async () => {
+    const s = await aged(true)
+    s.answer.fail()
+    await tick()
+    expect(s.flow.asksAgain()).toBe(true)
+    s.flow.create()
+    await tick()
+    expect(s.calls).toEqual([])
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    expect(s.flow.asksAgain()).toBe(false)
+  })
+
+  it('signed in, the sheet closed: the old offer goes, and the next opening asks for one', async () => {
+    const s = setup({ dispose: vi.fn() })
+    s.flow.open(intent, { signedIn: true })
+    await tick()
+    s.flow.dismiss()
+    s.timers.find((t) => t.ms === PREPARED_MAX_MS)!.run()
+    expect(s.services.dispose).toHaveBeenCalledExactlyOnceWith('challenge')
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+    s.flow.open(intent, { signedIn: true })
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([true, false])(
+    'practice money has run out meanwhile (signed in: %s): the sheet says so, with no button that does nothing',
+    async (signedIn) => {
+      const s = await aged(signedIn)
+      s.answer.with(offer(null, 'none'))
+      await tick()
+      expect(s.flow.get()).toEqual({ name: 'no-gift', why: 'practice' })
+    }
+  )
+
+  it('signed out: a press during the new question is held, and opens the passkey prompt once, with the new challenge', async () => {
+    const s = await aged(false)
+    s.flow.create()
+    expect(s.flow.get()).toEqual({ name: 'preparing', held: true })
+    s.flow.create()
+    expect(s.services.createPasskey).not.toHaveBeenCalled()
+    s.answer.with(offer('two'))
+    await tick()
+    expect(s.services.createPasskey).toHaveBeenCalledExactlyOnceWith(
+      'two',
+      expect.any(Function)
+    )
+  })
+
+  it('signed out: with no answer the next press is held too, never lost', async () => {
+    const s = await aged(false)
+    s.answer.fail()
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    expect(s.flow.asksAgain()).toBe(false)
+    s.flow.create()
+    expect(s.flow.get()).toEqual({ name: 'preparing', held: true })
+    await tick()
+    expect(s.services.createPasskey).toHaveBeenCalledExactlyOnceWith(
+      'three',
+      expect.any(Function)
+    )
+  })
+})
+
 describe('a line chosen before the press', () => {
   it('makes the plain offer reads only: no challenge until a press opens the sheet', async () => {
     const s = setup({ warm: vi.fn() })

@@ -994,6 +994,29 @@ test.describe('when it stops', () => {
     expect(await prompts(page)).toEqual([])
   })
 
+  test('signed in, the sheet open for four minutes: a press while the offer is read again sends the tip', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await page.clock.install()
+    await open(page, '?scenario=gift-not-started&giftMs=300&offerMs=1500')
+    await pressTip(page)
+    const primary = sheet(page).getByRole('button', {
+      name: 'Get $5 and tip $1',
+    })
+    await expect(primary).toBeVisible()
+    await primary.focus()
+    await page.clock.fastForward('04:01')
+    // The offer is being read again: the button stands, with its focus.
+    await expect(primary).toBeFocused()
+    await primary.press('Enter')
+    await expect(sheet(page)).toBeHidden({ timeout: 1_000 })
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+    expect(await prompts(page)).toEqual([])
+  })
+
   test('a session stored before the page reads it: the press makes no passkey and says so, and the tip goes on signed in', async ({
     page,
     context,

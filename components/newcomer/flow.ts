@@ -729,23 +729,32 @@ export function createFlow(deps: Deps) {
   const aged = () => now() - preparedAt > PREPARED_MAX_MS
   /** Asked for before it ages past what the server keeps. The start is
    * drawn again when the answer comes, or fails, so its primary always
-   * says what a press does now (a signed-in start has no offer between). */
+   * says what a press does now. */
   const refreshLater = () => {
     stopRefresh?.()
     stopRefresh = after(PREPARED_MAX_MS, () => {
       stopRefresh = null
       if (passkey || view.name === 'prompting') return
-      disposePrepared()
+      // A signed-in start has no challenge that ages: its offer stays until
+      // the new one is here, so a press meanwhile sends.
+      const stays = signedInStart && !closed
+      if (!stays) disposePrepared()
       // With no sheet open it is not asked for again on its own: the next
       // line, or the sheet, asks.
       if (armed || closed) {
         unready()
         return
       }
-      const redraw = () => {
-        if (view.name === 'start') set({ ...view })
-      }
-      void prepare().then(redraw, redraw)
+      void prepare(stays).then(
+        () => {
+          if (view.name === 'start') showStart(view.note)
+        },
+        () => {
+          // Nothing says that the old offer still holds.
+          disposePrepared()
+          if (view.name === 'start') set({ ...view })
+        }
+      )
     })
   }
   /** `arm`, for whoever wants it. */
@@ -780,8 +789,9 @@ export function createFlow(deps: Deps) {
     }, unready)
     await Promise.allSettled([nextChallenge(), placed])
   }
-  const prepare = (): Promise<void> => {
-    if (prepared) return Promise.resolve()
+  /** `anew`: also with an offer here, which stays until the answer comes. */
+  const prepare = (anew = false): Promise<void> => {
+    if (prepared && !anew) return Promise.resolve()
     preparing ??= services
       .prepare((offer) => {
         if (ended) return
@@ -795,6 +805,9 @@ export function createFlow(deps: Deps) {
           services.dispose?.(answer.create)
           return
         }
+        // The one before, unless this answer goes on with it.
+        if (prepared && prepared.create !== answer.create)
+          services.dispose?.(prepared.create)
         prepared = answer
         preparedAt = now()
         refreshLater()
@@ -839,6 +852,16 @@ export function createFlow(deps: Deps) {
     underOtherTab = passkey || signedInStart ? view : null
     set({ name: 'other-tab' })
   }
+
+  /** A start with no answer from the server: its button says "Try again",
+   * and a press asks again and sends nothing. */
+  const asksAgain = () =>
+    view.name === 'start' &&
+    !prepared &&
+    (signedInStart ||
+      view.note === 'offline' ||
+      view.note === 'not-started' ||
+      Boolean(view.note?.startsWith('busy-')))
 
   /** The start sheet, or what stands in for it before the press. */
   const showStart = (note: StartNote | null) => {
@@ -1869,6 +1892,7 @@ export function createFlow(deps: Deps) {
 
     /** Whether this start asks for the gift of a signed-in reader. */
     signedInStart: () => signedInStart,
+    asksAgain,
     /** Whether "Try again" would try nothing: an expired or twice
      * unanswered registration, and no sign-in in the services. */
     retryEnded: () =>
@@ -2211,8 +2235,12 @@ export function createFlow(deps: Deps) {
       const old = Boolean(prepared) && !signedInStart && aged()
       if (old) disposePrepared()
       if (!prepared) {
+        // The one before aged, and the button still names the passkey: this
+        // press is held for the answer, as while the sheet prepares.
+        const held = !old && !asksAgain()
+        if (held) holdPress(now(), ui.shown?.() ?? null)
         // Offline at open: this press asks again; no prompt without it.
-        set({ name: 'preparing' })
+        set({ name: 'preparing', ...(held ? { held } : {}) })
         prepare().then(
           // This tap's permission went on the new challenge: one more tap.
           () => preparedFor(old ? 'tap-again' : null),

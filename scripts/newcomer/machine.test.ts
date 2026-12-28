@@ -2048,6 +2048,7 @@ describe('the prepared challenge at the press', () => {
     // The page slept: the clock moved, its timers did not run.
     vi.setSystemTime(Date.now() + PREPARED_MAX_MS + 1)
     r.flow.create()
+    expect(r.flow.get()).toEqual({ name: 'preparing' })
     await flush()
     expect(r.services.createPasskey).not.toHaveBeenCalled()
     expect(r.services.prepare).toHaveBeenCalledTimes(2)
