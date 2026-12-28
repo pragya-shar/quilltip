@@ -5,6 +5,7 @@ import { makeFunctionReference } from 'convex/server'
 import { describe, expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { creditOf } from '../../convex/lib/articleCredit'
+import { slugifyArticleTitle } from '../../convex/lib/articleSlug'
 import {
   LIBRARY_TEXTS,
   SAMPLE_PIECES,
@@ -67,6 +68,15 @@ async function site(without?: string) {
   const rows = () => t.run((ctx) => ctx.db.query('articleCredits').collect())
   return { t, ids, set, rows }
 }
+
+// An article gets its address from its title. An address written by hand here
+// matched nothing on the site, and the Library's link to it was dead.
+test.each(LIBRARY_TEXTS)(
+  '$author, $title: at the address its title gives',
+  ({ title, slug }) => {
+    expect(slug).toBe(slugifyArticleTitle(title))
+  }
+)
 
 test('the list: 26 texts and 16 pieces, each at an address of its own', () => {
   expect(LIBRARY_TEXTS).toHaveLength(26)

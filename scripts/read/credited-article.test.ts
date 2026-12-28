@@ -151,16 +151,16 @@ describe('where a text was printed first', () => {
     ).toEqual([
       'the-mowing-of-a-field',
       'the-snow-walkers',
-      'on-running-after-ones-hat',
-      'a-piece-of-chalk-chesterton',
+      'on-running-after-one-s-hat',
+      'a-piece-of-chalk',
       'landfalls-and-departures',
       'the-way-to-wealth',
       'on-being-idle',
       'the-rhythm-of-life',
       'what-children-read',
       'an-apology-for-idlers',
-      'walking-tours-stevenson',
-      'aes-triplex',
+      'walking-tours',
+      's-triplex',
     ])
   })
   it.each(LIBRARY_TEXTS)('$author, $title', (text) => {
