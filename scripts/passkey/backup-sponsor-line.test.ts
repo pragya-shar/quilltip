@@ -111,8 +111,10 @@ const BASE_LEDGER = 1_010
 const net = vi.hoisted(() => ({
   reading: null as RulesReading | null,
   readError: null as Error | null,
+  ledgerError: null as Error | null,
   postSendReading: null as RulesReading | null,
   sendCalls: 0,
+  sendStatus: 'PENDING' as 'PENDING' | 'TRY_AGAIN_LATER',
   sentHashes: [] as string[],
   sentEnvelopes: new Map<string, string>(),
   txStatus: 'SUCCESS' as 'SUCCESS' | 'NOT_FOUND' | 'FAILED',
@@ -123,6 +125,7 @@ const net = vi.hoisted(() => ({
   onGetTransaction: null as (() => Promise<void>) | null,
   onBeforeGetAccount: null as (() => Promise<void>) | null,
   onAfterSimulate: null as (() => Promise<void>) | null,
+  onReadRules: null as (() => Promise<void>) | null,
   rpcEvents: [] as string[],
   survivorUsable: true,
 }))
@@ -130,6 +133,7 @@ const net = vi.hoisted(() => ({
 vi.mock('../../convex/lib/passkey/rules', async (original) => ({
   ...(await original<typeof import('../../convex/lib/passkey/rules')>()),
   readRules: async () => {
+    if (net.onReadRules) await net.onReadRules()
     if (net.readError) throw net.readError
     return net.reading!
   },
@@ -235,6 +239,53 @@ function makeAccountEntryXdr(seq: number, balance = '900000000'): string {
   return entry.toXDR('base64')
 }
 
+function makeLatestLedgerResult(sequence: number) {
+  const z32 = Buffer.alloc(32)
+  const header = new xdr.LedgerHeader({
+    ledgerVersion: 22,
+    previousLedgerHash: z32,
+    scpValue: new xdr.StellarValue({
+      txSetHash: z32,
+      closeTime: xdr.Uint64.fromString('0'),
+      upgrades: [],
+      ext: xdr.StellarValueExt.stellarValueBasic(),
+    }),
+    txSetResultHash: z32,
+    bucketListHash: z32,
+    ledgerSeq: sequence,
+    totalCoins: xdr.Int64.fromString('0'),
+    feePool: xdr.Int64.fromString('0'),
+    inflationSeq: 0,
+    idPool: xdr.Uint64.fromString('0'),
+    baseFee: 100,
+    baseReserve: 5_000_000,
+    maxTxSetSize: 100,
+    skipList: [z32, z32, z32, z32],
+    ext: xdr.LedgerHeaderExt.v0(),
+  })
+  const meta = xdr.LedgerCloseMeta.v0(
+    new xdr.LedgerCloseMetaV0({
+      ledgerHeader: new xdr.LedgerHeaderHistoryEntry({
+        hash: z32,
+        header,
+        ext: xdr.LedgerHeaderHistoryEntryExt.v0(),
+      }),
+      txSet: new xdr.TransactionSet({ previousLedgerHash: z32, txs: [] }),
+      txProcessing: [],
+      upgradesProcessing: [],
+      scpInfo: [],
+    })
+  )
+  return {
+    id: z32.toString('hex'),
+    protocolVersion: 22,
+    sequence,
+    closeTime: '0',
+    headerXdr: header.toXDR('base64'),
+    metadataXdr: meta.toXDR('base64'),
+  }
+}
+
 function installRpcFetchStub() {
   vi.stubGlobal(
     'fetch',
@@ -248,10 +299,11 @@ function installRpcFetchStub() {
       }
       net.rpcEvents.push(body.method)
       if (body.method === 'getLatestLedger') {
+        if (net.ledgerError) throw net.ledgerError
         return Response.json({
           jsonrpc: '2.0',
           id: body.id,
-          result: { sequence: BASE_LEDGER },
+          result: makeLatestLedgerResult(BASE_LEDGER),
         })
       }
       if (body.method === 'getLedgerEntries') {
@@ -291,16 +343,21 @@ function installRpcFetchStub() {
         const txB64 = String(body.params?.transaction ?? '')
         const parsed = TransactionBuilder.fromXDR(txB64, PASSPHRASE)
         const txHash = Buffer.from(parsed.hash()).toString('hex')
-        net.sentHashes.push(txHash)
-        net.sentEnvelopes.set(txHash, txB64)
-        if (net.incrementSeqOnSend) net.sponsorSeq += 1
+        const status = net.sendStatus
+        if (status === 'PENDING') {
+          net.sentHashes.push(txHash)
+          net.sentEnvelopes.set(txHash, txB64)
+          if (net.incrementSeqOnSend) net.sponsorSeq += 1
+        }
         if (net.onSendTransaction) await net.onSendTransaction()
-        if (net.postSendReading) net.reading = net.postSendReading
+        if (status === 'PENDING' && net.postSendReading) {
+          net.reading = net.postSendReading
+        }
         return Response.json({
           jsonrpc: '2.0',
           id: body.id,
           result: {
-            status: 'PENDING',
+            status,
             hash: txHash,
             latestLedger: BASE_LEDGER,
             latestLedgerCloseTime: '0',
@@ -665,8 +722,10 @@ async function prepareAddOp(
 beforeEach(() => {
   net.reading = null
   net.readError = null
+  net.ledgerError = null
   net.postSendReading = null
   net.sendCalls = 0
+  net.sendStatus = 'PENDING'
   net.sentHashes = []
   net.sentEnvelopes.clear()
   net.txStatus = 'SUCCESS'
@@ -677,6 +736,7 @@ beforeEach(() => {
   net.onGetTransaction = null
   net.onBeforeGetAccount = null
   net.onAfterSimulate = null
+  net.onReadRules = null
   net.rpcEvents = []
   net.survivorUsable = true
 
@@ -2815,5 +2875,503 @@ describe('backup passkeys and rent in the sponsor sending line', () => {
         resendSameApproval: down,
       })
     ).toEqual(refused)
+  })
+
+  it.each([
+    ['add', 'refused_all'],
+    ['add', 'refused_ledger_down'],
+    ['add', 'refused_stopped'],
+    ['add', 'refused_then_taken'],
+    ['remove', 'refused_all'],
+    ['remove', 'refused_ledger_down'],
+    ['remove', 'refused_stopped'],
+    ['remove', 'refused_then_taken'],
+  ] as const)(
+    'live %s answers pending (never stage:send) when sendTransaction refuses (%s), frees its turn, and follow-up lands it',
+    async (kind, mode) => {
+      const r0 = healthyRule(0, KEY_1, 'Phone')
+      const r1 = healthyRule(1, KEY_2, 'Laptop')
+      const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+      let t!: ReturnType<typeof convexTest>
+      let opId!: Id<'passkeyBackupOps'>
+      let live!: () => Promise<{
+        ok: boolean
+        stage?: string
+        code?: string
+        txHash?: string
+      }>
+      let afterRead!: RulesReading
+
+      if (kind === 'remove') {
+        const seeded = await seedTwoKeyAccount()
+        t = seeded.t
+        net.reading = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+        afterRead = completeReading(BASE_LEDGER + 1, 3, [r0, r1])
+        const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+          userId: seeded.userId,
+          sessionId: seeded.k1Session,
+          recoveryId: `rec-refused-${mode}`,
+          kind: 'backup_remove',
+          targetRuleId: 2,
+          reason: { kind: 'stray' },
+          reading: net.reading,
+          approverRuleId: 0,
+          approverKeyHex: KEY_1,
+        })
+        opId = prep.opId
+        live = () =>
+          t.action(internal.passkeyBackup.submitSignedBackupRemoval, {
+            opId,
+            userId: seeded.userId,
+            sessionId: seeded.k1Session,
+            kind: 'backup_remove',
+            account: ACCOUNT,
+            targetRuleId: 2,
+            signedEntryB64,
+            maxTime: prep.maxTime,
+            now: NOW,
+          })
+      } else {
+        const seeded = await seedSingleKeyAccount()
+        t = seeded.t
+        net.reading = completeReading(BASE_LEDGER, 1, [r0])
+        afterRead = completeReading(BASE_LEDGER + 1, 2, [r0, r1])
+        const { prep, signedEntryB64 } = await prepareAddOp(t, {
+          userId: seeded.userId,
+          sessionId: seeded.k1Session,
+          reading: net.reading,
+        })
+        opId = prep.opId
+        live = () =>
+          t.action(internal.passkeyBackup.submitSignedBackupAdd, {
+            opId,
+            userId: seeded.userId,
+            sessionId: seeded.k1Session,
+            account: ACCOUNT,
+            name: 'Laptop',
+            signerKeyHex: KEY_2,
+            signedEntryB64,
+            maxTime: prep.maxTime,
+            now: NOW,
+          })
+      }
+
+      net.sendStatus = 'TRY_AGAIN_LATER'
+      net.onSendTransaction = async () => {
+        if (mode === 'refused_then_taken' && net.sendCalls === 1) {
+          net.sendStatus = 'PENDING'
+          net.txStatus = 'SUCCESS'
+          net.postSendReading = afterRead
+        } else if (mode === 'refused_ledger_down') {
+          net.ledgerError = new Error('ledger unavailable')
+        } else if (mode === 'refused_stopped') {
+          vi.stubEnv('SPONSOR_SEND_STOP', 'true')
+        }
+      }
+
+      let done = false
+      let firstRes:
+        | { ok: boolean; stage?: string; code?: string; txHash?: string }
+        | undefined
+      const p = live().then((res) => {
+        firstRes = res
+        done = true
+      })
+      for (let i = 0; i < 60 && !done; i++) {
+        await vi.advanceTimersByTimeAsync(250)
+      }
+      await p
+
+      // Turn is released in every branch (nothing was accepted or it already landed).
+      expect(await t.run((ctx) => ctx.db.query('sendTurns').collect())).toEqual(
+        []
+      )
+
+      if (mode === 'refused_then_taken') {
+        expect(firstRes?.ok).toBe(true)
+        expect(net.sendCalls).toBe(2)
+        expect((await t.run((ctx) => ctx.db.get(opId)))?.status).toBe('landed')
+        expect(net.rpcEvents).toContain('getLatestLedger')
+        return
+      }
+
+      expect(firstRes).toMatchObject({
+        ok: false,
+        stage: 'pending',
+        code: 'BACKUP_TX_PENDING',
+      })
+      const rowMid = await t.run((ctx) => ctx.db.get(opId))
+      expect(rowMid?.status).toBe('submitted')
+      expect(rowMid?.open).toBe(true)
+      if (mode === 'refused_all') {
+        expect(net.sendCalls).toBe(4)
+        expect(net.rpcEvents).toContain('getLatestLedger')
+      } else {
+        expect(net.sendCalls).toBe(1)
+      }
+
+      // Second press while open gives the same pending answer.
+      const secondRes = await live()
+      expect(secondRes).toMatchObject({
+        ok: false,
+        stage: 'pending',
+        code: 'BACKUP_TX_PENDING',
+      })
+
+      // Once node accepts / stop lifts, follow-up sends and lands the operation.
+      net.sendStatus = 'PENDING'
+      net.ledgerError = null
+      net.onSendTransaction = null
+      vi.stubEnv('SPONSOR_SEND_STOP', '')
+      net.txStatus = 'SUCCESS'
+      net.postSendReading = afterRead
+      const landed = await t.action(internal.passkeyBackup.followUpBackupOp, {
+        opId,
+        now: Date.now() + 90_000,
+      })
+      expect(
+        landed.state === 'landed' || landed.state === 'awaiting_tab_cut_read'
+      ).toBe(true)
+      expect((await t.run((ctx) => ctx.db.get(opId)))?.status).toBe('landed')
+      expect(await t.run((ctx) => ctx.db.query('sendTurns').collect())).toEqual(
+        []
+      )
+    }
+  )
+
+  it.each([
+    ['add', 'queued'],
+    ['add', 'submitted'],
+    ['add', 'landed'],
+    ['remove', 'queued'],
+    ['remove', 'submitted'],
+    ['remove', 'landed'],
+  ] as const)(
+    'second passkey tap with fresh signature bytes for the same prepared %s returns the row state while %s',
+    async (kind, state) => {
+      const r0 = healthyRule(0, KEY_1, 'Phone')
+      const r1 = healthyRule(1, KEY_2, 'Laptop')
+      const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+      let t!: ReturnType<typeof convexTest>
+      let opId!: Id<'passkeyBackupOps'>
+      let firstSigned = ''
+      let secondSigned = ''
+      let press!: (signed: string) => Promise<{
+        ok: boolean
+        stage?: string
+        code?: string
+        txHash?: string
+      }>
+      let afterRead!: RulesReading
+
+      if (kind === 'remove') {
+        const seeded = await seedTwoKeyAccount()
+        t = seeded.t
+        net.reading = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+        afterRead = completeReading(BASE_LEDGER + 1, 3, [r0, r1])
+        const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+          userId: seeded.userId,
+          sessionId: seeded.k1Session,
+          recoveryId: `rec-second-tap-${state}`,
+          kind: 'backup_remove',
+          targetRuleId: 2,
+          reason: { kind: 'stray' },
+          reading: net.reading,
+          approverRuleId: 0,
+          approverKeyHex: KEY_1,
+        })
+        opId = prep.opId
+        firstSigned = signedEntryB64
+        secondSigned = buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 0,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_1,
+          sigBytes: new Uint8Array(64).fill(9),
+        })
+        press = (signed) =>
+          t.action(internal.passkeyBackup.submitSignedBackupRemoval, {
+            opId,
+            userId: seeded.userId,
+            sessionId: seeded.k1Session,
+            kind: 'backup_remove',
+            account: ACCOUNT,
+            targetRuleId: 2,
+            signedEntryB64: signed,
+            maxTime: prep.maxTime,
+            now: NOW,
+          })
+      } else {
+        const seeded = await seedSingleKeyAccount()
+        t = seeded.t
+        net.reading = completeReading(BASE_LEDGER, 1, [r0])
+        afterRead = completeReading(BASE_LEDGER + 1, 2, [r0, r1])
+        const { prep, signedEntryB64 } = await prepareAddOp(t, {
+          userId: seeded.userId,
+          sessionId: seeded.k1Session,
+          reading: net.reading,
+        })
+        opId = prep.opId
+        firstSigned = signedEntryB64
+        secondSigned = buildSignedAuthEntryForTest({
+          preparedEntryB64: prep.preparedEntryB64,
+          ruleId: 0,
+          verifierContractId: VERIFIER,
+          signerKeyHex: KEY_1,
+          sigBytes: new Uint8Array(64).fill(9),
+        })
+        press = (signed) =>
+          t.action(internal.passkeyBackup.submitSignedBackupAdd, {
+            opId,
+            userId: seeded.userId,
+            sessionId: seeded.k1Session,
+            account: ACCOUNT,
+            name: 'Laptop',
+            signerKeyHex: KEY_2,
+            signedEntryB64: signed,
+            maxTime: prep.maxTime,
+            now: NOW,
+          })
+      }
+
+      expect(firstSigned).not.toBe(secondSigned)
+      net.txStatus = 'SUCCESS'
+      net.postSendReading = afterRead
+
+      let secondRes:
+        | { ok: boolean; stage?: string; code?: string; txHash?: string }
+        | undefined
+      let seenState = ''
+
+      if (state === 'landed') {
+        const firstRes = await press(firstSigned)
+        expect(firstRes.ok).toBe(true)
+        seenState = (await t.run((ctx) => ctx.db.get(opId)))!.status
+        secondRes = await press(secondSigned)
+      } else {
+        const hook = async () => {
+          const row = await t.run((ctx) => ctx.db.get(opId))
+          if (row?.status === state && !seenState) {
+            seenState = row.status
+            secondRes = await press(secondSigned)
+          }
+        }
+        if (state === 'queued') {
+          net.onBeforeGetAccount = hook
+        } else {
+          net.onSendTransaction = hook
+        }
+        const firstRes = await press(firstSigned)
+        expect(firstRes.ok).toBe(true)
+      }
+
+      expect(seenState).toBe(state)
+      expect(net.sendCalls).toBe(1)
+      if (state === 'queued') {
+        expect(secondRes).toMatchObject({
+          ok: false,
+          stage: 'pending',
+          queued: true,
+          code: 'BACKUP_WAITING_TURN',
+        })
+      } else if (state === 'submitted') {
+        expect(secondRes).toMatchObject({
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_TX_PENDING',
+        })
+        expect(secondRes?.txHash).toBeTruthy()
+      } else {
+        expect(secondRes?.ok).toBe(true)
+        expect(secondRes?.txHash).toBeTruthy()
+      }
+    }
+  )
+
+  it('existingApprovalResult refuses another user, another session, wrong call, wrong expiry, or unsigned entry, and falls back after unread rules or unhealthy survivor', async () => {
+    const r0 = healthyRule(0, KEY_1, 'Phone')
+    const r1 = healthyRule(1, KEY_2, 'Laptop')
+    const s2 = healthyRule(2, KEY_STRAY, 'Stray')
+    const { t, userId, k1Session, k2Session } = await seedTwoKeyAccount()
+    const otherUserId = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'other',
+        name: 'Other',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    )
+    net.reading = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+    net.postSendReading = completeReading(BASE_LEDGER + 1, 3, [r0, r1])
+    const { prep, signedEntryB64 } = await prepareRemovalOp(t, {
+      userId,
+      sessionId: k1Session,
+      recoveryId: 'rec-ownership',
+      kind: 'backup_remove',
+      targetRuleId: 2,
+      reason: { kind: 'stray' },
+      reading: net.reading,
+      approverRuleId: 0,
+      approverKeyHex: KEY_1,
+    })
+
+    const landed = await t.action(
+      internal.passkeyBackup.submitSignedBackupRemoval,
+      {
+        opId: prep.opId,
+        userId,
+        sessionId: k1Session,
+        kind: 'backup_remove',
+        account: ACCOUNT,
+        targetRuleId: 2,
+        signedEntryB64,
+        maxTime: prep.maxTime,
+        now: NOW,
+      }
+    )
+    expect(landed.ok).toBe(true)
+
+    // Another user or another session never gets the landed txHash or ok:true.
+    const wrongUser = await t.action(
+      internal.passkeyBackup.submitSignedBackupRemoval,
+      {
+        opId: prep.opId,
+        userId: otherUserId,
+        sessionId: k1Session,
+        kind: 'backup_remove',
+        account: ACCOUNT,
+        targetRuleId: 2,
+        signedEntryB64,
+        maxTime: prep.maxTime,
+        now: NOW,
+      }
+    )
+    expect(wrongUser.ok).toBe(false)
+    expect(wrongUser.txHash).toBeUndefined()
+
+    const wrongSession = await t.action(
+      internal.passkeyBackup.submitSignedBackupRemoval,
+      {
+        opId: prep.opId,
+        userId,
+        sessionId: k2Session,
+        kind: 'backup_remove',
+        account: ACCOUNT,
+        targetRuleId: 2,
+        signedEntryB64,
+        maxTime: prep.maxTime,
+        now: NOW,
+      }
+    )
+    expect(wrongSession.ok).toBe(false)
+    expect(wrongSession.txHash).toBeUndefined()
+
+    // Wrong call, wrong expiry, or unsigned prepared entry never gets ok:true.
+    const wrongCall = buildSignedAuthEntry({
+      preparedEntryB64: buildPreparedBackupEntry(
+        { kind: 'backup_remove', account: ACCOUNT, targetRuleId: 99 },
+        {
+          nonce: BigInt(77),
+          signatureExpirationLedger: prep.signatureExpirationLedger,
+        }
+      ),
+      ruleId: 0,
+      signerKeyHex: KEY_1,
+    })
+    const wrongExpiry = buildSignedAuthEntryForTest({
+      preparedEntryB64: prep.preparedEntryB64,
+      ruleId: 0,
+      verifierContractId: VERIFIER,
+      signerKeyHex: KEY_1,
+      signatureExpirationLedger: prep.signatureExpirationLedger + 1,
+    })
+    for (const badEntry of [wrongCall, wrongExpiry, prep.preparedEntryB64]) {
+      const res = await t.action(
+        internal.passkeyBackup.submitSignedBackupRemoval,
+        {
+          opId: prep.opId,
+          userId,
+          sessionId: k1Session,
+          kind: 'backup_remove',
+          account: ACCOUNT,
+          targetRuleId: 2,
+          signedEntryB64: badEntry,
+          maxTime: prep.maxTime,
+          now: NOW,
+        }
+      )
+      expect(res.ok).toBe(false)
+    }
+
+    // Concurrent second press on removal whose rules read fails or survivor
+    // check turns unhealthy AFTER first press claimed while press 2 was already
+    // past the entry check still returns the row's real state instead of
+    // RULES_INCOMPLETE_OR_ARCHIVED / APPROVER_RULE_UNHEALTHY.
+    for (const fault of ['readError', 'unhealthy'] as const) {
+      net.sendCalls = 0
+      net.readError = null
+      net.onReadRules = null
+      net.survivorUsable = true
+      const seeded2 = await seedTwoKeyAccount()
+      const read2 = completeReading(BASE_LEDGER, 3, [r0, r1, s2])
+      net.reading = read2
+      const p2 = await prepareRemovalOp(seeded2.t, {
+        userId: seeded2.userId,
+        sessionId: seeded2.k1Session,
+        recoveryId: `rec-fallback-${fault}`,
+        kind: 'backup_remove',
+        targetRuleId: 2,
+        reason: { kind: 'stray' },
+        reading: read2,
+        approverRuleId: 0,
+        approverKeyHex: KEY_1,
+      })
+      await occupySponsorLine(seeded2.t, `busy-${fault}`)
+      // Press 2 enters while op is still `prepared` (passes entry check).
+      // Right inside readRules, press 1 claims the op into `queued`, then
+      // press 2 either throws in readRules or sees survivorUsable = false.
+      net.onReadRules = async () => {
+        net.onReadRules = null
+        await seeded2.t.mutation(
+          internal.passkeyBackupStore.claimBackupRemovalSubmit,
+          {
+            opId: p2.prep.opId,
+            userId: seeded2.userId,
+            sessionId: seeded2.k1Session,
+            signedEntryB64: p2.signedEntryB64,
+            verifierContractId: VERIFIER,
+            expectedWasmHash: WASM_HASH,
+            reading: read2,
+            submittedMaxFeeStroops: '45000',
+            sponsorBalanceStroops: '900000000',
+            now: NOW,
+          }
+        )
+        if (fault === 'readError') {
+          throw new Error('rules down mid-flight')
+        }
+        net.survivorUsable = false
+      }
+      const second = await seeded2.t.action(
+        internal.passkeyBackup.submitSignedBackupRemoval,
+        {
+          opId: p2.prep.opId,
+          userId: seeded2.userId,
+          sessionId: seeded2.k1Session,
+          kind: 'backup_remove',
+          account: ACCOUNT,
+          targetRuleId: 2,
+          signedEntryB64: p2.signedEntryB64,
+          maxTime: p2.prep.maxTime,
+          now: NOW,
+        }
+      )
+      expect(second).toMatchObject({
+        ok: false,
+        stage: 'pending',
+        queued: true,
+        code: 'BACKUP_WAITING_TURN',
+      })
+    }
   })
 })

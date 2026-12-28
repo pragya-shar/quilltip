@@ -226,7 +226,7 @@ async function waitForFreeRentExtraTurn(
   return res.claimed
 }
 
-function sameSignedApprovalForLanded(
+function sameSignedApproval(
   op: {
     preparedEntryB64: string
     preparedNonce: string
@@ -270,9 +270,10 @@ function sameSignedApprovalForLanded(
 }
 
 /**
- * Answers a duplicate press on an already-claimed (`queued`, `submitted`, or
- * `landed`) backup operation with the row's current state rather than
- * reporting `BACKUP_BAD_STATE`.
+ * Answers a duplicate press (including a second passkey tap producing a fresh
+ * signature for the same prepared call, address, nonce, and expiry) on an
+ * already-claimed (`queued`, `submitted`, or `landed`) backup operation with
+ * the row's current state rather than reporting `BACKUP_BAD_STATE`.
  */
 function existingApprovalResult(
   op: {
@@ -307,7 +308,10 @@ function existingApprovalResult(
   ) {
     return null
   }
-  if (op.status === 'queued' && op.signedEntryB64 === args.signedEntryB64) {
+  if (!sameSignedApproval(op, args.signedEntryB64)) {
+    return null
+  }
+  if (op.status === 'queued') {
     return {
       ok: false,
       stage: 'pending',
@@ -318,7 +322,7 @@ function existingApprovalResult(
       feeStroops: '0',
     }
   }
-  if (op.status === 'submitted' && op.signedEntryB64 === args.signedEntryB64) {
+  if (op.status === 'submitted') {
     return {
       ok: false,
       stage: 'pending',
@@ -327,10 +331,7 @@ function existingApprovalResult(
       feeStroops: '0',
     }
   }
-  if (
-    op.status === 'landed' &&
-    sameSignedApprovalForLanded(op, args.signedEntryB64)
-  ) {
+  if (op.status === 'landed') {
     return {
       ok: true,
       txHash: op.txHash ?? '',
@@ -1169,11 +1170,16 @@ export const submitSignedBackupAdd = internalAction({
               now: Date.now(),
             }
           )
-        } catch {
+        } catch (err) {
           // Confirmed/failed send already has its network answer; follow-up
           // reconciles and books it if the immediate post-send read fails.
+          console.warn('[passkeyBackup] POST_SEND_RECONCILE_DEFERRED', {
+            kind: 'backup_add',
+            opId: args.opId,
+            detail: err instanceof Error ? err.message : String(err),
+          })
         }
-      } else if (result.stage === 'cap') {
+      } else if (result.stage === 'cap' && currentSendCount === 0) {
         await ctx.runMutation(
           internal.passkeyBackupStore.recordBackupFeeRefusal,
           {
@@ -1203,6 +1209,23 @@ export const submitSignedBackupAdd = internalAction({
         if (existing) return existing
       } else if (result.stage === 'pending' && !result.queued) {
         keepTurnAfterReturn = true
+      }
+      if (
+        !result.ok &&
+        currentSendCount > 0 &&
+        result.stage !== 'failed' &&
+        result.stage !== 'pending'
+      ) {
+        // Committed: follow-up continues with the operation even when this send
+        // attempt was refused, stopped before retry, or hit a retry cap.
+        return {
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_TX_PENDING',
+          detail: result.code,
+          ...(result.txHash ? { txHash: result.txHash } : {}),
+          feeStroops: result.feeStroops,
+        }
       }
       return result
     } catch (err) {
@@ -1566,11 +1589,16 @@ export const submitSignedBackupRemoval = internalAction({
               )
             }
           }
-        } catch {
+        } catch (err) {
           // Confirmed/failed send already has its network answer; follow-up
           // reconciles and books it if the immediate post-send read fails.
+          console.warn('[passkeyBackup] POST_SEND_RECONCILE_DEFERRED', {
+            kind: args.kind,
+            opId: args.opId,
+            detail: err instanceof Error ? err.message : String(err),
+          })
         }
-      } else if (result.stage === 'cap') {
+      } else if (result.stage === 'cap' && currentSendCount === 0) {
         await ctx.runMutation(
           internal.passkeyBackupStore.recordBackupFeeRefusal,
           {
@@ -1600,6 +1628,23 @@ export const submitSignedBackupRemoval = internalAction({
         if (existing) return existing
       } else if (result.stage === 'pending' && !result.queued) {
         keepTurnAfterReturn = true
+      }
+      if (
+        !result.ok &&
+        currentSendCount > 0 &&
+        result.stage !== 'failed' &&
+        result.stage !== 'pending'
+      ) {
+        // Committed: follow-up continues with the operation even when this send
+        // attempt was refused, stopped before retry, or hit a retry cap.
+        return {
+          ok: false,
+          stage: 'pending',
+          code: 'BACKUP_TX_PENDING',
+          detail: result.code,
+          ...(result.txHash ? { txHash: result.txHash } : {}),
+          feeStroops: result.feeStroops,
+        }
       }
       return result
     } catch (err) {
