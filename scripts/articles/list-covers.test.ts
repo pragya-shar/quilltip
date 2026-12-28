@@ -73,14 +73,6 @@ const coverOf = (
   id: Id<'articles'>
 ) => rows.find((row) => row._id === id)?.coverImage
 
-test('listArticles sends no cover from another host (#633)', async () => {
-  const { t, own, other } = await setup()
-  const result = await t.query(api.articles.listArticles, {})
-  expect(coverOf(result.articles, own)).toBe(ownCover)
-  expect(coverOf(result.articles, other)).toBeUndefined()
-  expect(JSON.stringify(result)).not.toContain('someone-else-456')
-})
-
 test('the reading room page sends no cover from another host (#633)', async () => {
   const { t, own, other } = await setup()
   const rows = await t.query(api.articles.loadReadingRoomSearchPage, {

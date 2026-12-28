@@ -4,7 +4,7 @@ import { query, type QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
-import { libraryIsOpen } from './lib/articleCredit'
+import { isLibraryText, libraryIsOpen } from './lib/articleCredit'
 import { articleTipPayee } from './lib/articleTips'
 import { readChainEnv } from './lib/chain/env'
 import {
@@ -86,6 +86,9 @@ export const openingResultValidator = v.object({
   more: v.array(moreValidator),
   /** The Quilltip Library is open: Today may lead to it. */
   library: v.boolean(),
+  /** Of the articles in `exclude`, those Today leads nobody back to. Absent
+   * when there is none. */
+  notOffered: v.optional(v.array(v.string())),
 })
 
 type Candidate = {
@@ -224,7 +227,10 @@ async function candidates(
  * CANDIDATE_PAGES (at most 200 articles), until a candidate not excluded
  * qualifies.
  *
- * Test accounts' articles are never on Today, for any reader.
+ * Test accounts' articles are never on Today, for any reader. The browser
+ * keeps the reader's own places ("Your place"), so the answer names those of
+ * `exclude` that stand under such an account (`notOffered`), a Library text
+ * aside. They are found among `places`, so of one account the 20 newest.
  */
 export const opening = query({
   args: {
@@ -413,7 +419,21 @@ export const opening = query({
       }
     }
 
-    return { window, opening, more, library: await libraryIsOpen(ctx) }
+    // From the small rows read above: no row more, but a credit for each one.
+    const opened = places.filter(({ articleId }) => skip.has(articleId))
+    const inLibrary = await Promise.all(
+      opened.map(({ articleId }) => isLibraryText(ctx, articleId))
+    )
+    const notOffered: string[] = opened
+      .filter((_, i) => !inLibrary[i])
+      .map(({ articleId }) => articleId)
+    return {
+      window,
+      opening,
+      more,
+      library: await libraryIsOpen(ctx),
+      ...(notOffered.length > 0 ? { notOffered } : {}),
+    }
   },
 })
 
@@ -481,7 +501,8 @@ export const FOLLOWED_CANDIDATES = 6
  * the article document; the desk row only ranks, so a stale row can hide an
  * article but never shows a draft or a wrong title. Between two articles of
  * one writer with an equal publication time, the desk index decides which is
- * the newest. Null when signed out or when there is none. Only the caller's
+ * the newest. A test account's articles are passed over, but not the texts of
+ * the Library. Null when signed out or when there is none. Only the caller's
  * own follows; the public `opening` read and Today's order do not change.
  */
 export const followedNew = query({
@@ -510,6 +531,8 @@ export const followedNew = query({
       .withIndex('by_reader_created', (q) => q.eq('readerId', readerId))
       .order('desc')
       .take(FOLLOWED_SCAN)
+    if (follows.length === 0) return null
+    const hidden = await loadTestAccountIds(ctx)
     type Candidate = {
       articleId: Id<'articles'>
       publishedAt: number
@@ -529,6 +552,11 @@ export const followedNew = query({
       for (const [index, row] of rows.entries()) {
         if (row.publishedAt === null) continue
         const { articleId, publishedAt } = row
+        if (
+          hidden.has(follow.writerId) &&
+          !(await isLibraryText(ctx, articleId))
+        )
+          continue
         const candidate = { articleId, publishedAt, newest: index === 0 }
         if (!skip.has(articleId)) {
           ranked.push(candidate)

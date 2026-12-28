@@ -2133,3 +2133,303 @@ test.describe('session ends by itself and password reset return', () => {
     )
   })
 })
+
+test.describe('blocked or full browser storage', () => {
+  const SIGN_IN_STORAGE_NOTE =
+    'This browser cannot save your sign-in. Allowing site data for Quilltip, or another browser, may fix this.'
+
+  type StorageMode =
+    | 'reads-fail'
+    | 'write-security'
+    | 'write-quota'
+    | 'large-write'
+
+  function onLocalhost(path: string): string {
+    const base = new URL(test.info().project.use.baseURL ?? 'http://127.0.0.1')
+    base.hostname = 'localhost'
+    return new URL(path, base).toString()
+  }
+
+  async function installStorageAndCredentialGuards(
+    context: BrowserContext,
+    initial: StorageMode
+  ) {
+    await context.addInitScript((mode: StorageMode) => {
+      const w = window as unknown as {
+        __storageMode: StorageMode | 'open'
+        __credPrompts: string[]
+      }
+      w.__storageMode = mode
+      w.__credPrompts = []
+
+      // Count WebAuthn prompts on the prototype so WebKit wrapper GC cannot
+      // lose the counter, and delete any own methods that could shadow it.
+      if (navigator.credentials) {
+        const proto = Object.getPrototypeOf(navigator.credentials) as Record<
+          string,
+          unknown
+        >
+        for (const method of ['get', 'create'] as const) {
+          const own = Object.getOwnPropertyDescriptor(
+            navigator.credentials,
+            method
+          )
+          const base =
+            (own?.value as
+              | ((opts?: unknown) => Promise<unknown>)
+              | undefined) ??
+            (proto[method] as
+              | ((opts?: unknown) => Promise<unknown>)
+              | undefined)
+          if (typeof base === 'function') {
+            if (own?.configurable)
+              delete (
+                navigator.credentials as unknown as Record<string, unknown>
+              )[method]
+            proto[method] = function (this: unknown, opts?: unknown) {
+              w.__credPrompts.push(method)
+              return base.call(this, opts)
+            }
+          }
+        }
+      }
+
+      const realLocal = window.localStorage
+      const origSet = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (this === realLocal) {
+          if (w.__storageMode === 'write-security')
+            throw new DOMException(
+              'The operation is insecure.',
+              'SecurityError'
+            )
+          if (w.__storageMode === 'write-quota')
+            throw new DOMException(
+              'The quota has been exceeded.',
+              'QuotaExceededError'
+            )
+          if (w.__storageMode === 'large-write' && String(value).length > 1024)
+            throw new DOMException(
+              'The quota has been exceeded.',
+              'QuotaExceededError'
+            )
+        }
+        return origSet.call(this, key, value)
+      }
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          if (w.__storageMode === 'reads-fail')
+            throw new DOMException(
+              'The operation is insecure.',
+              'SecurityError'
+            )
+          return realLocal
+        },
+      })
+    }, initial)
+  }
+
+  test('public routes (/terms and a published article) load cleanly when browser storage is completely blocked', async ({
+    browser,
+  }) => {
+    const author = await newAccount()
+    const articlePath = await publishArticle(author)
+    const context = await browser.newContext()
+    try {
+      await context.addInitScript(() => {
+        const blocked = () => {
+          throw new DOMException('The operation is insecure.', 'SecurityError')
+        }
+        Object.defineProperty(window, 'localStorage', {
+          configurable: true,
+          get: blocked,
+        })
+        Object.defineProperty(window, 'sessionStorage', {
+          configurable: true,
+          get: blocked,
+        })
+      })
+      const pageErrors: string[] = []
+      for (const check of [
+        async (p: Page) => {
+          await p.goto('/terms')
+          await expect(
+            p.getByRole('heading', { level: 1, name: 'Terms of Service' })
+          ).toBeVisible({ timeout: 15_000 })
+          await expect(p.getByText("This page couldn't load")).toHaveCount(0)
+        },
+        async (p: Page) => {
+          await p.goto(articlePath)
+          await expect(
+            p.getByRole('heading', { level: 1, name: 'A quiet chapter' })
+          ).toBeVisible({ timeout: 15_000 })
+          await expect(
+            p
+              .getByRole('region', { name: 'Article text' })
+              .getByText('First sentence of the chapter.')
+          ).toBeVisible()
+          await expect(p.getByText("This page couldn't load")).toHaveCount(0)
+        },
+      ]) {
+        const p = await context.newPage()
+        p.on('pageerror', (error) => pageErrors.push(error.message))
+        await check(p)
+        await p.close()
+      }
+      expect(pageErrors).toEqual([])
+    } finally {
+      await context.close()
+    }
+  })
+
+  for (const mode of [
+    'reads-fail',
+    'write-security',
+    'write-quota',
+    'large-write',
+  ] as const) {
+    test(`sign-in, sign-up, and email code refuse on ${mode} with 0 backend calls and 0 device prompts, then recover once storage works`, async ({
+      browser,
+    }) => {
+      const context = await browser.newContext()
+      try {
+        await installStorageAndCredentialGuards(context, mode)
+        const page = await context.newPage()
+        const wire = await watchWire(page)
+        const httpActions: string[] = []
+        page.on('request', (req) => {
+          if (
+            req.url().includes('/api/action') ||
+            req.url().includes('/api/mutation')
+          )
+            httpActions.push(req.url())
+        })
+        const credPrompts = () =>
+          page.evaluate(
+            () =>
+              (window as unknown as { __credPrompts: string[] }).__credPrompts
+          )
+
+        // 1. Sign-in (/signin): password + passkey (when supported in browser).
+        await page.goto(onLocalhost('/signin?returnTo=%2Fterms'))
+        const email = page.getByLabel('Email', { exact: true })
+        const password = page.getByLabel('Password', { exact: true })
+        await expect(email).toBeVisible({ timeout: 15_000 })
+        await email.fill(X.email)
+        await password.fill(X.password)
+        const logBeforeSignIn = wire.log.length
+        const httpBeforeSignIn = httpActions.length
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+        await expect(page.getByText(SIGN_IN_STORAGE_NOTE)).toBeVisible()
+        await expect(email).toHaveValue(X.email)
+        await expect(password).toHaveValue(X.password)
+        expect(
+          wire.log
+            .slice(logBeforeSignIn)
+            .filter((entry) => entry.startsWith('action auth:'))
+        ).toEqual([])
+        expect(httpActions.slice(httpBeforeSignIn)).toEqual([])
+        expect(await credPrompts()).toEqual([])
+
+        const passkeyBtn = page.getByRole('button', {
+          name: 'Sign in with a passkey',
+        })
+        if ((await passkeyBtn.count()) > 0) {
+          await expect(passkeyBtn).not.toHaveAttribute('aria-busy', 'true', {
+            timeout: 15_000,
+          })
+          const logBeforePasskey = wire.log.length
+          const httpBeforePasskey = httpActions.length
+          await passkeyBtn.click()
+          await expect(page.getByText(SIGN_IN_STORAGE_NOTE)).toBeVisible()
+          expect(
+            wire.log
+              .slice(logBeforePasskey)
+              .filter((entry) => entry.startsWith('action auth:'))
+          ).toEqual([])
+          expect(httpActions.slice(httpBeforePasskey)).toEqual([])
+          expect(await credPrompts()).toEqual([])
+        }
+
+        // 2. Sign-up (/signin?mode=create): password create.
+        await page.goto(onLocalhost('/signin?mode=create&returnTo=%2Fterms'))
+        const upEmail = page.getByLabel('Email', { exact: true })
+        const upPassword = page.getByLabel('Password', { exact: true })
+        await expect(upEmail).toBeVisible({ timeout: 15_000 })
+        const candidateEmail = `blocked-${randomBytes(4).toString('hex')}@example.test`
+        await upEmail.fill(candidateEmail)
+        await upPassword.fill('Synthetic-pass-123')
+        const logBeforeSignUp = wire.log.length
+        const httpBeforeSignUp = httpActions.length
+        await page
+          .getByRole('button', { name: 'Create account', exact: true })
+          .click()
+        await expect(page.getByText(SIGN_IN_STORAGE_NOTE)).toBeVisible()
+        await expect(upEmail).toHaveValue(candidateEmail)
+        await expect(upPassword).toHaveValue('Synthetic-pass-123')
+        expect(
+          wire.log
+            .slice(logBeforeSignUp)
+            .filter((entry) => entry.startsWith('action auth:'))
+        ).toEqual([])
+        expect(httpActions.slice(httpBeforeSignUp)).toEqual([])
+        expect(await credPrompts()).toEqual([])
+
+        // 3. Email code (/signin/reset): request code & verify code.
+        await page.goto(onLocalhost('/signin/reset'))
+        const resetEmail = page.getByLabel('Email', { exact: true })
+        await expect(resetEmail).toBeVisible({ timeout: 15_000 })
+        await resetEmail.fill(X.email)
+        const logBeforeResetReq = wire.log.length
+        await page.getByRole('button', { name: 'Send a code' }).click()
+        await expect(page.getByText(SIGN_IN_STORAGE_NOTE)).toBeVisible()
+        await expect(resetEmail).toHaveValue(X.email)
+        expect(
+          wire.log
+            .slice(logBeforeResetReq)
+            .filter((entry) => entry.startsWith('action auth:'))
+        ).toEqual([])
+
+        await page.getByRole('button', { name: 'Enter it' }).click()
+        const codeInput = page.getByLabel('Code from the email')
+        const newPassInput = page.getByLabel('New password')
+        await codeInput.fill('12345678')
+        await newPassInput.fill('Synthetic-reset-99')
+        const logBeforeResetVerify = wire.log.length
+        await page.getByRole('button', { name: 'Change password' }).click()
+        await expect(page.getByText(SIGN_IN_STORAGE_NOTE)).toBeVisible()
+        await expect(codeInput).toHaveValue('12345678')
+        await expect(newPassInput).toHaveValue('Synthetic-reset-99')
+        expect(
+          wire.log
+            .slice(logBeforeResetVerify)
+            .filter((entry) => entry.startsWith('action auth:'))
+        ).toEqual([])
+        expect(await credPrompts()).toEqual([])
+
+        // 4. Unlock storage in-place and confirm the next press signs in
+        // without reloading (all four modes, including reads-fail).
+        await page.goto(onLocalhost('/signin?returnTo=%2Fterms'))
+        await expect(page.getByLabel('Email', { exact: true })).toBeVisible({
+          timeout: 15_000,
+        })
+        await page.getByLabel('Email', { exact: true }).fill(X.email)
+        await page.getByLabel('Password', { exact: true }).fill(X.password)
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+        await expect(page.getByText(SIGN_IN_STORAGE_NOTE)).toBeVisible()
+        await page.evaluate(() => {
+          ;(window as unknown as { __storageMode: string }).__storageMode =
+            'open'
+        })
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+        await page.waitForURL((url) => url.pathname === '/terms', {
+          timeout: 20_000,
+        })
+        await page.close()
+      } finally {
+        await context.close()
+      }
+    })
+  }
+})

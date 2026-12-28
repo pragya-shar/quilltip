@@ -2,6 +2,7 @@
 export type LibraryText = {
   /** The account it stands under, which takes its tips and did not write it. */
   handle: string
+  /** The address the article got from its title when it was written. */
   slug: string
   /** The article's title, which can be shorter than the text's own. */
   title: string
@@ -101,7 +102,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
   },
   {
     handle: 'nakamura_camila',
-    slug: 'on-running-after-ones-hat',
+    slug: 'on-running-after-one-s-hat',
     title: "On Running After One's Hat",
     author: 'G. K. Chesterton',
     work: "On Running after One's Hat",
@@ -114,7 +115,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
   },
   {
     handle: 'joys',
-    slug: 'a-piece-of-chalk-chesterton',
+    slug: 'a-piece-of-chalk',
     title: 'A Piece of Chalk',
     author: 'G. K. Chesterton',
     work: 'A Piece of Chalk',
@@ -139,7 +140,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
   },
   {
     handle: 'julian',
-    slug: 'friendship-emerson',
+    slug: 'friendship',
     title: 'Friendship',
     author: 'Ralph Waldo Emerson',
     work: 'Friendship',
@@ -199,7 +200,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
   },
   {
     handle: 'nakamura_camila',
-    slug: 'on-a-piece-of-chalk-huxley',
+    slug: 'on-a-piece-of-chalk',
     title: 'On a Piece of Chalk',
     author: 'Thomas Henry Huxley',
     work: 'On a Piece of Chalk',
@@ -296,7 +297,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
   },
   {
     handle: 'gabrielc',
-    slug: 'walking-tours-stevenson',
+    slug: 'walking-tours',
     title: 'Walking Tours',
     author: 'Robert Louis Stevenson',
     work: 'Walking Tours',
@@ -309,7 +310,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
   },
   {
     handle: 'gabrielc',
-    slug: 'aes-triplex',
+    slug: 's-triplex',
     title: 'Æs Triplex',
     author: 'Robert Louis Stevenson',
     work: 'Æs Triplex',
@@ -322,7 +323,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
   },
   {
     handle: 'gabrielc',
-    slug: 'walking-thoreau',
+    slug: 'walking',
     title: 'Walking',
     author: 'Henry David Thoreau',
     work: 'Walking',
@@ -368,8 +369,8 @@ export const SAMPLE_PIECES: readonly { handle: string; slug: string }[] = [
   { handle: 'mara_quinn', slug: 'found-items-night-of-the-snow' },
   { handle: 'tobias_reed', slug: 'leave-it-overnight' },
   { handle: 'tobias_reed', slug: 'holding-the-wall' },
-  { handle: 'tobias_reed', slug: 'five-oclock' },
-  { handle: 'ana_prado', slug: 'the-nine-oclock-reading' },
+  { handle: 'tobias_reed', slug: 'five-o-clock' },
+  { handle: 'ana_prado', slug: 'the-nine-o-clock-reading' },
   { handle: 'ana_prado', slug: 'moderate-oven' },
   { handle: 'ana_prado', slug: 'the-last-tram-in-the-alfama' },
   { handle: 'wen_hsu', slug: 'the-winter-shelf' },

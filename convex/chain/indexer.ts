@@ -54,6 +54,7 @@ import {
   stopCursor,
   type ContractRoles,
 } from '../lib/chain/indexerStore'
+import { markLedger } from '../lib/chain/ledgerMark'
 import { bytesToHex, sha256 } from '../lib/chain/ids'
 import { extraBalanceContracts, namedExtraContract } from '../lib/chain/tokens'
 import { chunksByTransaction } from '../lib/chain/chunks'
@@ -900,9 +901,11 @@ export const replayFrom = internalMutation({
     }
     if (cursor && cursor.chainEpoch === chain.chainEpoch) {
       await ctx.db.patch(cursor._id, { cursor: undefined, ...replay })
+      await markLedger(ctx, { ...cursor, ...replay })
     } else {
       if (cursor) await ctx.db.delete(cursor._id)
       await ctx.db.insert('chainCursor', fresh)
+      await markLedger(ctx, fresh)
     }
     return { fromLedger: args.fromLedger }
   },

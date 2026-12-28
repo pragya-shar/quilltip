@@ -1,4 +1,4 @@
-// listArticles search uses Convex FTS on articles.searchContent. That is tokenized per Convex
+// Search (convex/search.ts) uses Convex FTS on articles.searchContent. That is tokenized per Convex
 // text search (Tantivy), not JavaScript substring matching. Multi-word queries require all
 // terms to match somewhere in the indexed string (AND semantics).
 import type { Doc, Id } from '../_generated/dataModel'

@@ -5,6 +5,7 @@ import { makeFunctionReference } from 'convex/server'
 import { describe, expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { creditOf } from '../../convex/lib/articleCredit'
+import { slugifyArticleTitle } from '../../convex/lib/articleSlug'
 import {
   LIBRARY_TEXTS,
   SAMPLE_PIECES,
@@ -21,6 +22,7 @@ const setCredits = makeFunctionReference<
     changed: number
     applied: boolean
     permanentCopies: number
+    pendingCopies: number
   }
 >('articleCredits:setCredits')
 const ALL = [...LIBRARY_TEXTS, ...SAMPLE_PIECES]
@@ -67,6 +69,15 @@ async function site(without?: string) {
   return { t, ids, set, rows }
 }
 
+// An article gets its address from its title. An address written by hand here
+// matched nothing on the site, and the Library's link to it was dead.
+test.each(LIBRARY_TEXTS)(
+  '$author, $title: at the address its title gives',
+  ({ title, slug }) => {
+    expect(slug).toBe(slugifyArticleTitle(title))
+  }
+)
+
 test('the list: 26 texts and 16 pieces, each at an address of its own', () => {
   expect(LIBRARY_TEXTS).toHaveLength(26)
   expect(SAMPLE_PIECES).toHaveLength(16)
@@ -100,6 +111,7 @@ test('a dry run says what it would write, and writes nothing', async () => {
     changed: 42,
     applied: false,
     permanentCopies: 0,
+    pendingCopies: 0,
   })
   expect(await rows()).toEqual([])
 })
@@ -113,6 +125,7 @@ test('writes one credit for each, once, and takes them off again', async () => {
     changed: 42,
     applied: true,
     permanentCopies: 0,
+    pendingCopies: 0,
   })
   expect(await rows()).toHaveLength(42)
   const credit = (slug: string) =>
@@ -138,6 +151,7 @@ test('writes one credit for each, once, and takes them off again', async () => {
     changed: 42,
     applied: false,
     permanentCopies: 0,
+    pendingCopies: 0,
   })
   expect(await rows()).toHaveLength(42)
   await set({ remove: true, apply: true })
@@ -190,6 +204,58 @@ describe('one text with a permanent copy', () => {
     const { set, rows, copy } = await copied()
     await set({ apply: true })
     await copy()
+    await set({ remove: true, apply: true })
+    expect(await rows()).toEqual([])
+  })
+})
+
+// The upload runs on its own and may send at any moment until it has ended.
+describe('one text whose permanent copy is on its way', () => {
+  const onItsWay = async () => {
+    const all = await site()
+    const upload = (state: { arweaveStatus: string; arweaveTxId?: string }) =>
+      all.t.run((ctx) => ctx.db.patch(all.ids['the-apple'] as never, state))
+    await upload({ arweaveStatus: 'pending' })
+    return { ...all, upload }
+  }
+
+  test('has a number of its own in a dry run', async () => {
+    const { set } = await onItsWay()
+    expect(await set({})).toMatchObject({
+      matched: 42,
+      permanentCopies: 0,
+      pendingCopies: 1,
+    })
+  })
+
+  test('stops the whole list until the upload has failed', async () => {
+    const { set, rows, upload } = await onItsWay()
+    await expect(set({ apply: true })).rejects.toThrow(/1 of them .*on its way/)
+    expect(await rows()).toEqual([])
+    await upload({ arweaveStatus: 'failed' })
+    expect(await set({ apply: true })).toMatchObject({
+      changed: 42,
+      pendingCopies: 0,
+    })
+    expect(await rows()).toHaveLength(42)
+  })
+
+  test('stops it for good when the upload lands', async () => {
+    const { set, rows, upload } = await onItsWay()
+    await upload({ arweaveStatus: 'uploaded', arweaveTxId: 'a-copy' })
+    await expect(set({ apply: true })).rejects.toThrow(/1 of them/)
+    expect(await set({})).toMatchObject({
+      permanentCopies: 1,
+      pendingCopies: 0,
+    })
+    expect(await rows()).toEqual([])
+  })
+
+  test('does not stop the credits from coming off', async () => {
+    const { set, rows, upload } = await onItsWay()
+    await upload({ arweaveStatus: 'failed' })
+    await set({ apply: true })
+    await upload({ arweaveStatus: 'pending' })
     await set({ remove: true, apply: true })
     expect(await rows()).toEqual([])
   })

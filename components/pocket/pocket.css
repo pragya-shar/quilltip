@@ -366,6 +366,10 @@
     margin-block: calc((1.5rem - var(--qt-hit)) / 2);
     /* Its padding and border, so its words end where the amount does. */
     margin-inline: calc(-1px - var(--qt-space-3));
+    /* It hangs over its cell, so the cell is not its limit. */
+    max-width: none;
+    /* The margin above counts on this padding, also in large text. */
+    padding-inline: var(--qt-space-3);
     font-size: var(--qt-text-ui-s);
   }
   .qt-pocket__thank[aria-disabled='true'] {

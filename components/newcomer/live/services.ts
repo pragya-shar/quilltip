@@ -494,6 +494,8 @@ export function liveServices(): NewcomerServices {
       if (failure.code === 'CHALLENGE_EXPIRED')
         throw new NewcomerError('expired')
       if (failure.code === PAGE_RETIRED) throw new NewcomerError('page-retired')
+      if (failure.code === 'STORAGE_UNAVAILABLE')
+        throw new NewcomerError('storage')
     }
     throw new NewcomerError(
       failure.kind === 'offline' ? 'network' : 'failed',
@@ -708,6 +710,8 @@ export function liveServices(): NewcomerServices {
           throw new NewcomerError('page-retired')
         if (failure.code === ALREADY_SIGNED_IN)
           throw new NewcomerError('signed-in')
+        if (failure.code === 'STORAGE_UNAVAILABLE')
+          throw new NewcomerError('storage')
         const cause = BUSY[failure.code]
         if (cause) throw new NewcomerError('busy', failure, { busy: cause })
         if (failure.code === 'ACCOUNTS_PAUSED')

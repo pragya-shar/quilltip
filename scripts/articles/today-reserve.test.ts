@@ -29,7 +29,11 @@ function storage(items: Record<string, string>): Storage {
  * Runs the shell's pre-paint script, then Today's, as the page does, and
  * returns what Today reserved and whether the shell marked a session.
  */
-function runScripts(items: Record<string, string>, cookie = '') {
+function runScripts(
+  items: Record<string, string>,
+  cookie = '',
+  notOffered?: string[]
+) {
   const attrs = new Map<string, string>()
   const root = {
     dataset: {} as Record<string, string>,
@@ -39,10 +43,11 @@ function runScripts(items: Record<string, string>, cookie = '') {
   const document = { documentElement: root, cookie }
   const store = storage(items)
   new Function('localStorage', 'document', PRE_PAINT_SCRIPT)(store, document)
-  new Function('localStorage', 'document', reserveScript(READING_PLACE_KEY))(
-    store,
-    document
-  )
+  new Function(
+    'localStorage',
+    'document',
+    reserveScript(READING_PLACE_KEY, notOffered)
+  )(store, document)
   return {
     sessionHeld: attrs.get('data-session') === 'held',
     reserved: {
@@ -244,6 +249,26 @@ describe('the pre-paint script reserves what the rows island will show', () => {
     expect(results.some((r) => r.place)).toBe(true)
     expect(results.some((r) => r.own)).toBe(true)
     expect(results.some((r) => !r.place && !r.own)).toBe(true)
+  })
+})
+
+describe('an article Today leads nobody to takes no space and no row', () => {
+  const older = place({ articleId: 'k57older0000000001', updatedAt: 1 })
+  const both = JSON.stringify([place(), older])
+
+  test.each([
+    ['nothing left out', [], place().articleId],
+    ['the newest left out: the next one', [place().articleId], older.articleId],
+    ['another article left out', ['k57other0000000001'], place().articleId],
+    ['part of an id', [place().articleId.slice(1)], place().articleId],
+    ['both left out', [place().articleId, older.articleId], null],
+  ])('%s', (_, notOffered, shown) => {
+    expect(currentPlace(parsePlaces(both), notOffered)?.articleId ?? null).toBe(
+      shown
+    )
+    expect(
+      runScripts({ [READING_PLACE_KEY]: both }, '', notOffered).reserved
+    ).toEqual({ place: shown !== null, own: false })
   })
 })
 

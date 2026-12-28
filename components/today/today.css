@@ -13,15 +13,18 @@
   .qt-today__head {
     padding-inline: var(--qt-space-1);
   }
+  /* In large text on a phone the wordmark leaves no room for the tools: they
+   * take the next row. */
   .qt-today__top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--qt-space-2);
+    gap: 0 var(--qt-space-2);
   }
   .qt-today__tools {
     display: flex;
     align-items: center;
+    margin-inline-start: auto;
   }
   :root:not([data-session='held']) .qt-today__you {
     display: none;
@@ -44,6 +47,9 @@
   @media (min-width: 1024px) {
     .qt-today__wordmark {
       display: none;
+    }
+    .qt-today__tools {
+      margin-inline-start: 0;
     }
   }
 

@@ -397,16 +397,27 @@ test.describe('passkey account', () => {
     await page.waitForURL(/\/terms$/, { timeout: 20_000 })
     const account = await userIdOn(page)
     expect(account).toBeTruthy()
+    // The page loads itself again when its session has ended. A read that this
+    // load interrupts answers null, and the poll asks the new page.
+    const read = <T>(ask: () => Promise<T>) =>
+      ask().catch((error) => {
+        if (!/Execution context was destroyed/.test(String(error))) throw error
+        return null
+      })
     const presence = () =>
-      page.evaluate(
-        (key) => [
-          localStorage.getItem(key) !== null,
-          localStorage.getItem(
-            key.replace('__convexAuthJWT_', '__convexAuthRefreshToken_')
-          ) !== null,
-        ],
-        tokenKeyHere()
+      read(() =>
+        page.evaluate(
+          (key) => [
+            localStorage.getItem(key) !== null,
+            localStorage.getItem(
+              key.replace('__convexAuthJWT_', '__convexAuthRefreshToken_')
+            ) !== null,
+          ],
+          tokenKeyHere()
+        )
       )
+    const sameLoad = () =>
+      read(() => page.evaluate(() => '__sameLoad' in window))
     await expect.poll(presence).toEqual([true, true])
 
     const other = await browser.newContext()
@@ -448,6 +459,9 @@ test.describe('passkey account', () => {
           refusals++
         await route.continue()
       })
+      await page.evaluate(() => {
+        Object.assign(window, { __sameLoad: true })
+      })
       await client.action(api.auth.signOut, {})
       await expect(
         client.query(api.confirm.sessionIsFresh, {})
@@ -457,6 +471,9 @@ test.describe('passkey account', () => {
       // refresh mid-lock.
       await expect.poll(() => refusals).toBe(1)
       await expect(siblingOut).toBeVisible()
+      // Its own load must be in before the next address is opened.
+      await expect.poll(sameLoad, { timeout: 15_000 }).toBe(false)
+      await page.waitForLoadState()
       await expect.poll(presence).toEqual([false, false])
       await page.goto(onLocalhost('/you'))
       const signedOut = page.getByText('Sign in to see your account.')

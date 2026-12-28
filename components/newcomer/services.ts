@@ -212,6 +212,8 @@ export type NewcomerFailure =
   /** After the prompt: this reader's flow was let go (a sign-out) before
    * its answer was sent. Nothing was sent; nobody is told. */
   | 'stopped'
+  /** Site storage could not save a session before sending the sign-in. */
+  | 'storage'
   | 'failed' // anything else
 
 /** Which limit made `busy`: this network's accounts, this network's

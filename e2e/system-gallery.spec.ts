@@ -7,6 +7,7 @@ import {
   auditTextContrast,
   horizontalOverflow,
 } from './helpers/systemAudit'
+import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
 // The design system gallery (e2e/fixtures/system), in every project of its
 // config: 390 with touch, 768 with touch, 1440, in Chromium and WebKit.
@@ -141,6 +142,43 @@ test('no horizontal page scroll at 360, 375 and 390', async ({
     }
   }
 })
+
+for (const [font, wideFont] of FONTS)
+  test(`in ${font} a button is never wider than its place, and its words stay whole inside it`, async ({
+    page,
+  }) => {
+    await page.goto('/')
+    if (wideFont) await setInAWideFont(page)
+    // Every kind of button in a place too narrow for its words on one row.
+    await page.evaluate(() => {
+      const places = document.createElement('div')
+      places.id = 'places'
+      for (const display of ['block', 'flex', 'inline-flex', 'grid'])
+        for (const variant of ['primary', 'secondary', 'quiet', 'danger'])
+          for (const size of ['m', 'l'])
+            places.insertAdjacentHTML(
+              'beforeend',
+              `<div style="display: ${display}; width: 9rem"><button class="qt-button" data-variant="${variant}" data-size="${size}"><span class="qt-button__label">Show more kept lines</span></button></div>`
+            )
+      document.body.append(places)
+    })
+    const places = page.locator('#places')
+    for (const scale of [100, 200]) {
+      const wider = await places.evaluate((el, scale) => {
+        document.documentElement.style.fontSize = `${scale}%`
+        return [...el.children]
+          .map((place) => [place, place.firstElementChild!] as const)
+          .filter(
+            ([place, button]) =>
+              button.getBoundingClientRect().right >
+              place.getBoundingClientRect().right + 0.5
+          )
+          .map(([place]) => place.outerHTML)
+      }, scale)
+      expect(wider, `at ${scale}%`).toEqual([])
+      expect(await unreadableWords(places), `at ${scale}%`).toEqual([])
+    }
+  })
 
 test('focus follows the page order and is always visible', async ({ page }) => {
   await open(page)

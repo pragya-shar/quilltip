@@ -586,7 +586,11 @@ attributed.
   can drop enough of it to bring simulated LCP under 2 s. What can change is
   when it runs (the separate pull request). `convex/_generated/api.js` pulls
   Convex's schema helpers into the browser (about 1.7 KB); generated code is
-  left as it is.
+  left as it is. Later, `patches/convex@1.48.0.patch` took Convex's validators
+  out of every page (about 2 KB on most routes): `convex/dist/esm` has its own
+  `package.json`, which does not repeat the package's `"sideEffects": false`,
+  and the bundler reads the nearest one. After an upgrade of `convex`, make the
+  patch again; `bun run perf:first-load` fails with its name when it is missing.
 - **Splitting the global stylesheet.** `experimental.cssChunking: 'graph'`
   produced the same stylesheets for these routes (one global sheet from
   `app/globals.css`). Rule coverage shows 74 to 83 percent of it used at
