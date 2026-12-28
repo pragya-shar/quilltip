@@ -210,7 +210,7 @@ test('a sheet that goes away, or Back, ends the open prompt, and a late answer s
   await page.evaluate(() => window.__passkeys.hold())
   await tap(page, 'Create the backup passkey')
   await tap(page, 'Back')
-  expect(await asked(page)).toEqual(['create', 'create ended'])
+  await expect.poll(() => asked(page)).toEqual(['create', 'create ended'])
   await page.evaluate(() => window.__passkeys.release())
   await page.waitForTimeout(200)
   await expect(heading(page, 'Use it once')).toHaveCount(0)
@@ -221,7 +221,10 @@ test('a sheet that goes away, or Back, ends the open prompt, and a late answer s
   await tap(page, 'Create the backup passkey')
   await sheet(page).getByRole('button', { name: 'Close' }).tap()
   await expect(sheet(page)).toHaveCount(0)
-  expect((await asked(page)).slice(2)).toEqual(['create', 'create ended'])
+  // Its body goes away a moment after the sheet does.
+  await expect
+    .poll(async () => (await asked(page)).slice(2))
+    .toEqual(['create', 'create ended'])
 })
 
 test('a removal begun on another tab takes the place of what stands here', async ({
