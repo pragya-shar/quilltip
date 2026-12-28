@@ -859,7 +859,7 @@ it.each([
     node.get = 'success'
     node.send = 'pending'
     // The next press, and one that was on its way all this time.
-    const gift = (await first(as)).value as { txHash: string }
+    const gift = (await first(as)).value as { txHash: string; amount: string }
     expect(await offered()).toBeNull()
     expect((await first(as)).value).toMatchObject({ txHash: gift.txHash })
     // The same, had that press used another key.
@@ -871,7 +871,8 @@ it.each([
     )
     expect(other.code).toBe('PRACTICE_ALREADY_STARTED')
     expect((await statuses()).filter((s) => s !== 'failed')).toEqual(['sent'])
-    expect(await given(t)).toHaveLength(1)
+    // What the failed one had taken was given back.
+    expect(await given(t)).toEqual([gift.amount])
   }
 )
 
