@@ -5,6 +5,10 @@ import { useSyncExternalStore } from 'react'
 import { useVisibleQuery as useQuery } from '@/lib/convex/useQueryState'
 import { api } from '@/lib/convex/api'
 import {
+  passkeySummary,
+  type PasskeySummary,
+} from '@/lib/profile/passkeySummary'
+import {
   pendingProfile,
   withPending,
   type ProfileFields,
@@ -22,6 +26,8 @@ export type ProfileView =
       /** The account's address is, or is becoming, its passkey account;
        * null when the backend does not say (one older than the field). */
       passkeyAccount: boolean | null
+      /** The account's passkeys in short; null: nothing to show. */
+      passkeys: PasskeySummary | null
     }
 
 /** The signed-in person's own profile (`users.getCurrentUser`). */
@@ -49,5 +55,6 @@ export function useProfile(): ProfileView {
     profile: withPending(saved, edits),
     passkeyAccount:
       typeof user.passkeyAccount === 'boolean' ? user.passkeyAccount : null,
+    passkeys: passkeySummary('passkeyBackup' in user && user.passkeyBackup),
   }
 }
