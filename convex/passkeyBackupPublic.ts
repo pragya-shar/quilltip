@@ -60,7 +60,7 @@ export const myPasskeys = query({
     const parent = await originalCredential(ctx, identity.userId)
     if (!parent || parent.account?.stage !== 'deployed') return null
 
-    const [session, binding, guard, rules, openOps] = await Promise.all([
+    const [session, binding, guard, rules, openOps, anyOp] = await Promise.all([
       ctx.db.get(identity.sessionId),
       ctx.db
         .query('passkeySessionBindings')
@@ -77,6 +77,10 @@ export const myPasskeys = query({
           q.eq('parentId', parent._id).eq('open', true)
         )
         .take(16),
+      ctx.db
+        .query('passkeyBackupOps')
+        .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+        .first(),
     ])
     if (
       !session ||
@@ -140,6 +144,7 @@ export const myPasskeys = query({
         hasUnproven,
         closed: closed !== null,
         hasOpenOp: inFlightOp !== null,
+        hadBackup: guard !== null || anyOp !== null,
       })
     ) {
       return null

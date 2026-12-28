@@ -3232,4 +3232,162 @@ describe('Step 1 public backup passkey API & orders', () => {
       }
     }
   })
+
+  it('keeps myPasskeys and inspectAccount readable when a removal or add ends after PASSKEY_BACKUP turns off, while still blocking new adds', async () => {
+    const readingOneKey = completeReading(2_100, 2, [healthyRule(0, KEY_1)])
+
+    // 1. After a lost-key removal lands and reopens to 1 key with switch off:
+    //    passkeyAccountGuards row exists -> myPasskeys, inspectAccount, and
+    //    getCurrentUser stay readable, while startAddBackup is still refused.
+    {
+      vi.stubEnv('PASSKEY_BACKUP', '')
+      const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+      await t.run(async (ctx) => {
+        await ctx.db.insert('passkeySignerRules', {
+          parentId,
+          credentialId: CRED_1,
+          publicKeyRaw: PUB_1,
+          ruleId: 0,
+          lifecycle: 'listed',
+          label: 'primary',
+          createdAt: NOW,
+          updatedAt: NOW,
+        })
+        await ctx.db.insert('passkeySignerRules', {
+          parentId,
+          credentialId: CRED_2,
+          publicKeyRaw: PUB_2,
+          ruleId: 1,
+          lifecycle: 'retired',
+          label: 'backup',
+          retiredAt: NOW,
+          createdAt: NOW - 10_000,
+          updatedAt: NOW,
+        })
+        await ctx.db.insert('passkeyAccountGuards', {
+          parentId,
+          userId,
+          account: ACCOUNT,
+          intakeState: 'open',
+          landedRemovalsInRecovery: 0,
+          minKeyId: 1,
+          cutAt: NOW,
+          updatedAt: NOW,
+        })
+      })
+      const asUser = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      const list = await asUser.query(api.passkeyBackupPublic.myPasskeys, {})
+      expect(list).not.toBeNull()
+      expect(list?.addEnabled).toBe(false)
+      expect(list?.passkeys).toHaveLength(1)
+      expect(list?.now).toBeNull()
+
+      const me = await asUser.query(api.users.getCurrentUser, {})
+      expect(me?.passkeyBackup).toEqual({ addEnabled: false, state: 'one' })
+
+      const act = makeActionCtx(t)
+      const id = { userId, sessionId }
+      const deps = makeDeps({ now: NOW, reading: readingOneKey })
+      const insp = await runInspectAccount(act, id, deps)
+      expect(insp).toEqual({
+        ok: true,
+        reconciled: false,
+        onlyStayKeyVerified: true,
+        hasUnknownActive: false,
+        canRemoveAdded: false,
+        canTakeOverStray: false,
+        answer: null,
+      })
+
+      const addAttempt = await runStartAddBackup(act, id, ORIGIN, deps)
+      expect(addAttempt).toEqual({
+        ok: false,
+        answer: {
+          kind: 'retry_later',
+          context: 'add',
+          lostStillWorks: false,
+        },
+      })
+    }
+
+    // 2. After an outside stray removal finishes and reopens to 1 key with switch off:
+    //    myPasskeys and inspectAccount stay readable.
+    {
+      vi.stubEnv('PASSKEY_BACKUP', '')
+      const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+      await t.run(async (ctx) => {
+        await ctx.db.insert('passkeyAccountGuards', {
+          parentId,
+          userId,
+          account: ACCOUNT,
+          intakeState: 'open',
+          landedRemovalsInRecovery: 0,
+          updatedAt: NOW,
+        })
+      })
+      const asUser = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      const list = await asUser.query(api.passkeyBackupPublic.myPasskeys, {})
+      expect(list?.addEnabled).toBe(false)
+      expect(list?.passkeys).toHaveLength(1)
+
+      const act = makeActionCtx(t)
+      const insp = await runInspectAccount(
+        act,
+        { userId, sessionId },
+        makeDeps({ now: NOW, reading: readingOneKey })
+      )
+      expect(insp.ok).toBe(true)
+      if (insp.ok) expect(insp.onlyStayKeyVerified).toBe(true)
+    }
+
+    // 3. After an add op ends (not_landed) with the switch turned off and no guard row:
+    //    passkeyBackupOps history keeps myPasskeys and inspectAccount readable while
+    //    the sheet is open, startAddBackup stays refused, and getCurrentUser omits passkeyBackup.
+    {
+      vi.stubEnv('PASSKEY_BACKUP', '')
+      const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+      await t.run(async (ctx) => {
+        await ctx.db.insert('passkeyBackupOps', {
+          parentId,
+          userId,
+          account: ACCOUNT,
+          kind: 'backup_add',
+          pool: 'add',
+          day: '2026-12-28',
+          approverCredentialId: CRED_1,
+          approverRuleId: 0,
+          approverSessionId: sessionId,
+          preparedEntryB64: 'AAAA',
+          preparedNonce: '1',
+          signatureExpirationLedger: 2_060,
+          maxTime: Math.floor(NOW / 1000) + 300,
+          preparedLedger: 2_000,
+          preparedNextId: 1,
+          preparedCount: 1,
+          maxFeeStroops: '100000',
+          feeState: 'absent',
+          status: 'not_landed',
+          createdAt: NOW - 60_000,
+          updatedAt: NOW,
+        })
+      })
+      const asUser = t.withIdentity({ subject: `${userId}|${sessionId}` })
+      const list = await asUser.query(api.passkeyBackupPublic.myPasskeys, {})
+      expect(list?.addEnabled).toBe(false)
+      expect(list?.passkeys).toHaveLength(1)
+      expect(list?.now).toBeNull()
+
+      const me = await asUser.query(api.users.getCurrentUser, {})
+      expect(me && 'passkeyBackup' in me).toBe(false)
+
+      const act = makeActionCtx(t)
+      const id = { userId, sessionId }
+      const deps = makeDeps({ now: NOW, reading: readingOneKey })
+      const insp = await runInspectAccount(act, id, deps)
+      expect(insp.ok).toBe(true)
+
+      const addAttempt = await runStartAddBackup(act, id, ORIGIN, deps)
+      expect(addAttempt.ok).toBe(false)
+    }
+  })
 })

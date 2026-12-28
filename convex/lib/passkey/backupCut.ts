@@ -330,8 +330,9 @@ export function backupAddEnabledFor(
 /**
  * Single eligibility gate for every public backup endpoint and `/you` view:
  * true ONLY when backup adds are open for this account OR the account already
- * has backup state (2+ active keys, an unproven key, closed intake, or an
- * active backup/recovery operation).
+ * has backup state (2+ active keys, an unproven key, closed intake, an active
+ * backup/recovery operation), or had it: the end of a removal, and of an add
+ * that did not go through, is read from the list after it.
  */
 export function backupSurfaceOpen(input: {
   addEnabled: boolean
@@ -339,13 +340,16 @@ export function backupSurfaceOpen(input: {
   hasUnproven: boolean
   closed: boolean
   hasOpenOp?: boolean
+  /** A backup operation or a closed intake is on record. */
+  hadBackup?: boolean
 }): boolean {
   return (
     input.addEnabled ||
     input.activeKeyCount >= 2 ||
     input.hasUnproven ||
     input.closed ||
-    input.hasOpenOp === true
+    input.hasOpenOp === true ||
+    input.hadBackup === true
   )
 }
 
@@ -410,9 +414,10 @@ export async function backupClosedStatus(
  *
  * `passkeyBackup` is returned ONLY when `PASSKEY_BACKUP` is enabled OR the
  * passkey account has more than one active passkey (including an unproven
- * backup) OR intake is closed (`closed_recovery` / `closed_drift`). Returns
- * `undefined` for every normal single-passkey open account while the switch is
- * off so switch-off responses stay byte-for-byte unchanged.
+ * backup) OR has a guard record (closed or previously recovered/reconciled).
+ * Returns `undefined` for every normal single-passkey account that has never
+ * used backup passkeys while the switch is off, so switch-off responses stay
+ * byte-for-byte unchanged.
  */
 export async function passkeyUserSummary(
   ctx: QueryCtx,
@@ -459,6 +464,7 @@ export async function passkeyUserSummary(
       activeKeyCount: distinctPubs.size,
       hasUnproven,
       closed: closed !== null,
+      hadBackup: guard !== null,
     })
   ) {
     return { passkeyAccount }
