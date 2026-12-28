@@ -2557,11 +2557,7 @@ describe('backup passkey & recovery safeguards', () => {
     ).toEqual({ state: 'drift_reopened', minKeyId: 5, endedRuleIds: [] })
   })
 
-  it.each([
-    'prepared and left',
-    'sent, not landed, other recovery id',
-    'sent, not landed, same recovery id',
-  ])(
+  it.each(['prepared and left', 'sent, not landed, same recovery id'])(
     'finishes a stranded closed_recovery via reconcileDrift when the last unknown rule expires on its own (%s)',
     async (how) => {
       const fixed = {
@@ -2628,12 +2624,29 @@ describe('backup passkey & recovery safeguards', () => {
       ).toMatchObject({ state: 'more_rules_remain' })
 
       const sent = how.startsWith('sent')
+      // Continuation strictly refuses a mismatched recoveryId.
+      await expect(
+        t.mutation(internal.passkeyBackupStore.prepareBackupRemoval, {
+          userId,
+          sessionId: k2,
+          recoveryId: 'rec-strand-2',
+          kind: 'backup_remove',
+          targetRuleId: 2,
+          reason: { kind: 'lost', lostCredentialId: CRED_1 },
+          ...fixed,
+          nonce: '7202',
+          reading: completeReading(1_030, 3, [R1, EX]),
+          ...EST_REM,
+          now: NOW + 30_000,
+        })
+      ).rejects.toThrow(/BACKUP_RECOVERY_SUPERSEDED/)
+
       const two = await t.mutation(
         internal.passkeyBackupStore.prepareBackupRemoval,
         {
           userId,
           sessionId: k2,
-          recoveryId: how.includes('same') ? 'rec-strand-1' : 'rec-strand-2',
+          recoveryId: 'rec-strand-1',
           kind: 'backup_remove',
           targetRuleId: 2,
           reason: { kind: 'lost', lostCredentialId: CRED_1 },

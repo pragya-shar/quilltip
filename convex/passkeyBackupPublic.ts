@@ -230,7 +230,6 @@ export const previewRemoval = action({
 
 export const prepareRemoval = action({
   args: {
-    recoveryId: v.optional(v.string()),
     reason: publicRemovalReasonValidator,
   },
   handler: async (ctx, args) => {

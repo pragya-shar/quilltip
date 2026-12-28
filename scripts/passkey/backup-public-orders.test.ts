@@ -2627,4 +2627,167 @@ describe('Step 1 public backup passkey API & orders', () => {
     )
     expect(contPrep.ok).toBe(true)
   })
+
+  it('derives recoveryId strictly server-side on continuation and rate-limits previewRemoval/prepareRemoval with a separate wider continuation bucket', async () => {
+    const { t, userId, parentId, sessionId } = await seedPrimaryAccount()
+    const act = makeActionCtx(t)
+    const id = { userId, sessionId }
+    const state = {
+      now: NOW,
+      reading: completeReading(1_000, 3, [
+        healthyRule(0, KEY_1),
+        healthyRule(1, KEY_2),
+        policyRule(2, KEY_2),
+      ]),
+    }
+    let rpcReads = 0
+    const deps = makeDeps(state, {
+      readAccountRules: async () => {
+        rpcReads++
+        return {
+          reading: state.reading,
+          verifierContractId: VERIFIER,
+          expectedWasmHash: WASM_HASH,
+          sponsorBalanceStroops: '900000000',
+        }
+      },
+    })
+
+    const rule2Id = await t.run(async (ctx) => {
+      await ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_1,
+        publicKeyRaw: PUB_1,
+        ruleId: 0,
+        lifecycle: 'listed',
+        label: 'primary',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+      return ctx.db.insert('passkeySignerRules', {
+        parentId,
+        credentialId: CRED_2,
+        publicKeyRaw: PUB_2,
+        ruleId: 1,
+        lifecycle: 'proven_usable',
+        label: 'backup',
+        provenAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    })
+
+    // 1. Exhaust fresh previewRemoval (12/10 min) and fresh prepareRemoval (12/10 min) ->
+    // 13th call refuses BEFORE RPC with retry_later (lostStillWorks: true for lost).
+    for (let i = 0; i < 12; i++) {
+      const p = await runPreviewRemoval(
+        act,
+        id,
+        { kind: 'lost', passkeyId: String(rule2Id) },
+        deps
+      )
+      expect(p.ok).toBe(true)
+    }
+    const readsBefore13Preview = rpcReads
+    const preview13 = await runPreviewRemoval(
+      act,
+      id,
+      { kind: 'lost', passkeyId: String(rule2Id) },
+      deps
+    )
+    expect(preview13).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'lost', lostStillWorks: true },
+    })
+    expect(rpcReads).toBe(readsBefore13Preview)
+
+    for (let i = 0; i < 12; i++) {
+      const p = await runPrepareRemoval(
+        act,
+        id,
+        { reason: { kind: 'lost', passkeyId: String(rule2Id) } },
+        deps
+      )
+      expect(p.ok).toBe(true)
+    }
+    const readsBefore13Prepare = rpcReads
+    const prepare13 = await runPrepareRemoval(
+      act,
+      id,
+      { reason: { kind: 'lost', passkeyId: String(rule2Id) } },
+      deps
+    )
+    expect(prepare13).toEqual({
+      ok: false,
+      answer: { kind: 'retry_later', context: 'lost', lostStillWorks: true },
+    })
+    expect(rpcReads).toBe(readsBefore13Prepare)
+
+    // 2. Now move into an active continuation (step 1 of 2 landed, guard.closedByRecoveryId = 'rec-active').
+    // Even though BOTH fresh buckets are exhausted, continuation uses its own wider (60/10 min) bucket!
+    await t.run(async (ctx) => {
+      for (const op of await ctx.db.query('passkeyBackupOps').collect()) {
+        await ctx.db.patch(op._id, { status: 'cancelled', open: undefined })
+      }
+      await ctx.db.patch(rule2Id, {
+        lifecycle: 'quarantined',
+        quarantinedAt: NOW,
+      })
+      await ctx.db.insert('passkeyAccountGuards', {
+        parentId,
+        userId,
+        account: ACCOUNT,
+        intakeState: 'closed_recovery',
+        closedAt: NOW,
+        closedByRecoveryId: 'rec-active',
+        landedRemovalsInRecovery: 1,
+        recoveryTargetRuleIds: [1, 2],
+        recoveryReason: { kind: 'lost', lostCredentialId: CRED_2 },
+        recoveryApproverCredentialId: CRED_1,
+        recoveryRuleReserves: [{ ruleId: 2, reserveStroops: '10000000' }],
+        updatedAt: NOW,
+      })
+    })
+    state.reading = completeReading(1_010, 3, [
+      healthyRule(0, KEY_1),
+      policyRule(2, KEY_2),
+    ])
+
+    const contPrev = await runPreviewRemoval(
+      act,
+      id,
+      { kind: 'continue' },
+      deps
+    )
+    expect(contPrev.ok).toBe(true)
+    const contPrep = await runPrepareRemoval(
+      act,
+      id,
+      { reason: { kind: 'continue' } },
+      deps
+    )
+    expect(contPrep.ok).toBe(true)
+    if (contPrep.ok) {
+      expect(contPrep.recoveryId).toBe('rec-active')
+    }
+
+    // 3. Direct store defense-in-depth: prepareBackupRemoval refuses a mismatched recoveryId on continuation.
+    await expect(
+      t.mutation(internal.passkeyBackupStore.prepareBackupRemoval, {
+        userId,
+        sessionId,
+        recoveryId: 'rec-wrong-stale-tab',
+        kind: 'backup_remove',
+        targetRuleId: 2,
+        reason: { kind: 'lost', lostCredentialId: CRED_2 },
+        verifierContractId: VERIFIER,
+        expectedWasmHash: WASM_HASH,
+        nonce: '9999',
+        reading: state.reading,
+        estimatedFeeStroops: '358476',
+        sponsorBalanceStroops: '900000000',
+        now: NOW + 1_000,
+      })
+    ).rejects.toThrow(/BACKUP_RECOVERY_SUPERSEDED/)
+  })
 })

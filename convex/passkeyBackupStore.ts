@@ -1950,6 +1950,15 @@ export const prepareBackupRemoval = internalMutation({
           'Continue recovery with the same reason that started it.'
         )
       }
+      if (
+        guard.closedByRecoveryId !== undefined &&
+        args.recoveryId !== guard.closedByRecoveryId
+      ) {
+        backupError(
+          'BACKUP_RECOVERY_SUPERSEDED',
+          'This removal step belongs to another recovery.'
+        )
+      }
     }
 
     const reservedEntry = isContinuation

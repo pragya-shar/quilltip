@@ -61,6 +61,10 @@ async function deriveEnrollmentUserHandle(challenge: string): Promise<string> {
 }
 
 const INSPECT_PER_MIN = 12
+const PREVIEW_PER_10_MIN = 12
+const PREVIEW_CONT_PER_10_MIN = 60
+const PREPARE_PER_10_MIN = 12
+const PREPARE_CONT_PER_10_MIN = 60
 const ADD_START_PER_10_MIN = 6
 const ADD_START_PER_DAY = 20
 const PROVE_PER_10_MIN = 4
@@ -1350,6 +1354,42 @@ export async function runPreviewRemoval(
       }),
     }
   }
+  const isContinuation = Boolean(
+    caller.guard?.intakeState === 'closed_recovery' &&
+    caller.guard.landedRemovalsInRecovery > 0 &&
+    !(
+      caller.guard.recoveryReason?.kind === 'stray' &&
+      resolved.reason.kind === 'lost'
+    )
+  )
+  const previewAllowed = await ctx.runMutation(
+    internal.passkeyBackupStore.consumeBackupPublicLimit,
+    {
+      key: `${isContinuation ? 'backup-preview-cont' : 'backup-preview'}:${caller.userId}`,
+      max: isContinuation ? PREVIEW_CONT_PER_10_MIN : PREVIEW_PER_10_MIN,
+      windowMs: TEN_MINUTES_MS,
+      now,
+    }
+  )
+  if (!previewAllowed) {
+    return {
+      ok: false,
+      answer:
+        caller.closed !== null
+          ? {
+              kind: 'unfinished_removal',
+              variant: 'chain_unreadable',
+              costReason: false,
+              cause: caller.closed.cause,
+              mode: caller.closed.mode,
+            }
+          : {
+              kind: 'retry_later',
+              context: resolved.context,
+              lostStillWorks: resolved.context === 'lost',
+            },
+    }
+  }
 
   let chainRead: ChainReadResult
   try {
@@ -1457,7 +1497,6 @@ export async function runPrepareRemoval(
   ctx: ActionCtx,
   identity: { userId: Id<'users'>; sessionId: Id<'authSessions'> } | null,
   input: {
-    recoveryId?: string
     reason: PublicRemovalReasonInput
   },
   deps: BackupPublicChainDeps
@@ -1503,6 +1542,42 @@ export async function runPrepareRemoval(
       answer: groupBackupCode(resolved.code, {
         context: input.reason.kind === 'continue' ? 'stray' : input.reason.kind,
       }),
+    }
+  }
+  const isContinuation = Boolean(
+    caller.guard?.intakeState === 'closed_recovery' &&
+    caller.guard.landedRemovalsInRecovery > 0 &&
+    !(
+      caller.guard.recoveryReason?.kind === 'stray' &&
+      resolved.reason.kind === 'lost'
+    )
+  )
+  const prepareAllowed = await ctx.runMutation(
+    internal.passkeyBackupStore.consumeBackupPublicLimit,
+    {
+      key: `${isContinuation ? 'backup-prepare-cont' : 'backup-prepare'}:${caller.userId}`,
+      max: isContinuation ? PREPARE_CONT_PER_10_MIN : PREPARE_PER_10_MIN,
+      windowMs: TEN_MINUTES_MS,
+      now,
+    }
+  )
+  if (!prepareAllowed) {
+    return {
+      ok: false,
+      answer:
+        caller.closed !== null
+          ? {
+              kind: 'unfinished_removal',
+              variant: 'chain_unreadable',
+              costReason: false,
+              cause: caller.closed.cause,
+              mode: caller.closed.mode,
+            }
+          : {
+              kind: 'retry_later',
+              context: resolved.context,
+              lostStillWorks: resolved.context === 'lost',
+            },
     }
   }
 
@@ -1588,7 +1663,9 @@ export async function runPrepareRemoval(
       }
     }
 
-    const recoveryId = input.recoveryId ?? plan.recoveryId
+    // Always derive recoveryId server-side from plan.recoveryId (never from
+    // client input) so continuation ops strictly match guard.closedByRecoveryId.
+    const recoveryId = plan.recoveryId
     const prepared = await ctx.runMutation(
       internal.passkeyBackupStore.prepareBackupRemoval,
       {
