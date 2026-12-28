@@ -683,7 +683,9 @@ test.describe('when it stops', () => {
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?account=fail-once&openMs=300')
+    // Long enough that the sheet is gone before the failure opens it again:
+    // `sheetUntilGone` ends only on a sheet that went away.
+    await open(page, '?account=fail-once&openMs=1500')
     await pressTip(page)
     await expect(
       sheet(page).getByRole('button', { name: 'Create a passkey and tip $1' })
