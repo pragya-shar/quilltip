@@ -1,6 +1,7 @@
 import type { BalanceView } from '@/lib/pocket/types'
 
-export const TIPPING_STOPPED = 'Tipping is stopped'
+/** The state of the account, wherever it is named. */
+export const TIPPING_STOPPED = 'Tipping is on hold'
 
 /** The figure's label then: where the money is, not that it can be tipped. */
 export const STOPPED_LABEL = 'In your balance'

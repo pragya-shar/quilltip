@@ -10191,7 +10191,7 @@ test.describe('while a passkey of the account is being removed', () => {
     page.getByRole('dialog', { name: 'Passkeys' })
   const notice = (page: Page) =>
     page
-      .getByRole('region', { name: 'Tipping is stopped' })
+      .getByRole('region', { name: 'Tipping is on hold' })
       .filter({ visible: true })
   const url = (scenario: string, state: string) =>
     `/pocket?scenario=${scenario}&role=reader&passkey&passkeys=${state}`
