@@ -26,6 +26,7 @@ import { OtherDevices } from './OtherDevices'
 import { QuietAdd } from './QuietAdd'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import { SavedTipSection } from './SavedTipSection'
+import { STOPPED_LABEL } from './stoppedWords'
 import {
   BALANCE_END_WITHDRAWAL_LABEL,
   BALANCE_WITHDRAW_LABEL,
@@ -129,6 +130,10 @@ export function SpendableSection({
   )
   if (firstTip.phase === 'saved' && !balance.available?.cents)
     return <SavedTipSection saved={firstTip} />
+  // A passkey is being removed: nothing here can be tipped or added now, and
+  // `TippingStopped` says so above. The figure says only where the money is.
+  const stopped = !!balance.backupClosed
+  if (quiet && stopped) return null
   if (quiet)
     return <QuietAdd balance={balance} passkey={passkey} lead={addedLine} />
   // How this account can add money (`addMoneyWay`): a passkey account,
@@ -194,7 +199,11 @@ export function SpendableSection({
       ? balance.practiceLeft
       : null
   // Practice money does not come back: the label then says where it is.
-  const figureLabel = closing ? closingLabel(balance) : 'Ready to tip'
+  const figureLabel = closing
+    ? closingLabel(balance)
+    : stopped
+      ? STOPPED_LABEL
+      : 'Ready to tip'
   const figure = tokenFigure ? (
     <span className="qt-money qt-pocket__token-balance" data-size="m">
       <span
@@ -242,7 +251,11 @@ export function SpendableSection({
       {practiceIn ? (
         <p className="qt-pocket__fine">
           Includes {practiceIn.display} of practice money.{' '}
-          {closing ? 'It stays in your balance.' : 'It can only be tipped.'}
+          {closing
+            ? 'It stays in your balance.'
+            : stopped
+              ? null
+              : 'It can only be tipped.'}
         </p>
       ) : null}
       {converted ? (
@@ -296,7 +309,12 @@ export function SpendableSection({
           ) : null}
         </div>
       ) : null}
-      {practiceOnly ? (
+      {stopped ? (
+        <p className="qt-pocket__fine">
+          {practiceOnly ? 'Practice money from Quilltip. ' : null}
+          {TESTNET_NOTE_SHORT}
+        </p>
+      ) : practiceOnly ? (
         <div className="qt-pocket__practice">
           {practiceToTip ? (
             <p className="qt-pocket__fine">
@@ -398,10 +416,12 @@ export function SpendableSection({
         </Button>
       ) : null}
       {/* Quick tips are off while a balance is being withdrawn. */}
-      {status === 'ready' && !practiceOnly && !closing ? (
+      {status === 'ready' && !practiceOnly && !closing && !stopped ? (
         <QuickTipsSection />
       ) : null}
-      {practiceToTip && passkey ? <OtherDevices balance={balance} /> : null}
+      {practiceToTip && passkey && !stopped ? (
+        <OtherDevices balance={balance} />
+      ) : null}
     </section>
   )
 }
