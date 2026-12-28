@@ -35,10 +35,10 @@ const AFTER: Partial<Record<OpenAgainPhase, string>> = {
 /** What the balance says of it. With no word of the server about the account,
  * practice money that was sent is on its way as usual. */
 export function openingLine(
-  practice: Pick<
-    NonNullable<BalanceView['practice']>,
-    'opening' | 'started'
-  > | null,
+  practice:
+    | Pick<NonNullable<BalanceView['practice']>, 'opening' | 'started'>
+    | null
+    | undefined,
   phase: OpenAgainPhase
 ): string {
   const sent = practice?.started === true

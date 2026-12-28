@@ -33,22 +33,18 @@ vi.mock('@/shell/balance', () => ({
     status: 'ready',
   }),
 }))
-const backend = vi.hoisted(() => ({
-  balance: {} as object,
-  /** What the server says of the account's kind: one that did not open is not
-   * a passkey account yet. */
-  passkeyAccount: true,
-}))
+// As the server says it: a passkey account counts from its opening on.
+const account = vi.hoisted(() => ({ open: true }))
 vi.mock('@/hooks/profile/useProfile', () => {
-  const profileOf = (passkeyAccount: boolean) => ({
+  const profile = (passkeyAccount: boolean) => ({
     status: 'ready',
     saved: { username: 'reader' },
     passkeyAccount,
   })
-  const open = profileOf(true)
-  const notOpen = profileOf(false)
-  return { useProfile: () => (backend.passkeyAccount ? open : notOpen) }
+  const [open, unopened] = [profile(true), profile(false)]
+  return { useProfile: () => (account.open ? open : unopened) }
 })
+const backend = vi.hoisted(() => ({ balance: {} as object }))
 vi.mock('convex/react', async () => {
   const { answeredBy } = await import('../write/query-answers')
   const useQuery = () => undefined
@@ -112,6 +108,7 @@ import { LiveTip, type LiveTipValue } from '@/components/read/LiveTip'
 import { firstTipKit } from '@/components/read/firstTipKit'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import { paymentsStore } from '@/lib/payments/store'
+import type { BalanceView } from '@/lib/payments/types'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { hearSavedTip } from '@/shell/savedTip'
 import { noKeep } from './lineActsFirst'
@@ -149,9 +146,10 @@ const NO_GIFT = {
   grantsOn: true,
   grantWaiting: false,
 }
-const balance = (practice: object) => ({
+type Practice = Partial<NonNullable<BalanceView['practice']>>
+const balance = (practice: Practice) => ({
   status: 'none',
-  holds: null,
+  holds: practice.started ? 'practice' : null,
   available: { cents: 0, display: '$0.00' },
   limits: null,
   deviceReady: false,
@@ -188,13 +186,9 @@ function Island({ word }: { word: number }) {
 }
 let words = 0
 /** The balance as the server gives it now. */
-const says = (
-  practice: Record<string, unknown>,
-  passkeyAccount = !practice.opening
-) =>
+const says = (practice: Practice) =>
   act(async () => {
     backend.balance = balance(practice)
-    backend.passkeyAccount = passkeyAccount
     root.render(createElement(Island, { word: ++words }))
     for (let i = 0; i < 4; i++) {
       await vi.dynamicImportSettled()
@@ -228,8 +222,15 @@ afterEach(async () => {
 })
 
 describe('an account that did not open', () => {
+  beforeEach(() => {
+    account.open = false
+  })
+  afterEach(() => {
+    account.open = true
+  })
+
   it('the bar offers the tip, and its start asks for the account first', async () => {
-    const did = {
+    const did: Practice = {
       ...NO_GIFT,
       first: 'pass-1',
       unopened: true,
@@ -242,40 +243,56 @@ describe('an account that did not open', () => {
       user: READER,
       afterSaved: true,
     })
-    // Tried again: no first tip while it opens, and no wallet to add from.
+    // Tried again: the word is off while it opens.
     await says({ ...NO_GIFT, opening: 'soon' })
-    expect(control()).toBe(
-      'Your account is not open yet. Quilltip is trying again.'
-    )
+    expect(control()).not.toMatch(/tip \$1/i)
     expect(passkey()).toBeNull()
-    // Tried and stopped, where no first tip can start.
-    await says({ ...NO_GIFT, opening: 'ended' })
-    expect(control()).toBe(
-      'Your account did not open. Try again in your Pocket.'
-    )
     // Open, and its gift did not come: only the gift is asked for.
+    account.open = true
     await says({ ...NO_GIFT, first: 'pass-1' })
     expect(control()).toBe('Tip $1')
     expect(passkey()).toEqual({ credentialId: 'pass-1', user: READER })
   })
 
   it('it opens while the word stays: the start no longer asks for it', async () => {
-    await says({
-      ...NO_GIFT,
-      first: 'pass-1',
-      unopened: true,
-      opening: 'ended',
-    })
+    await says({ ...NO_GIFT, first: 'pass-1', unopened: true })
     expect(passkey()).toHaveProperty('afterSaved', true)
+    account.open = true
     await says({ ...NO_GIFT, first: 'pass-1' })
     expect(control()).toBe('Tip $1')
     expect(passkey()).toEqual({ credentialId: 'pass-1', user: READER })
   })
 })
 
-describe('a reader with a wallet and no passkey account', () => {
-  it('the bar leads to adding money', async () => {
-    await says(NO_GIFT, false)
+describe('an account that did not open: money cannot be added to it', () => {
+  beforeEach(() => {
+    account.open = false
+  })
+  afterEach(() => {
+    account.open = true
+  })
+
+  /** A gift was sent to it, and waits for it to open. */
+  const GIFT = { started: true, grantWaiting: true }
+  const TRYING = 'Your account is not open yet. Quilltip is trying again.'
+  const ENDED = 'Your account did not open. Try again in your Pocket.'
+  it.each<[string, Practice, string]>([
+    ['tried again soon, no gift', { opening: 'soon' }, TRYING],
+    [
+      'tried again soon, a gift sent',
+      { ...GIFT, opening: 'soon' },
+      'Your practice money is on its way.',
+    ],
+    ['tried each hour', { ...GIFT, opening: 'trying' }, TRYING],
+    ['given up, a gift sent', { ...GIFT, opening: 'ended' }, ENDED],
+    ['given up, and no gift now', { opening: 'ended' }, ENDED],
+  ])('%s: the bar says what is so', async (_, practice, words) => {
+    await says({ ...NO_GIFT, ...practice })
+    expect(control()).toBe(words)
+  })
+
+  it('a reader with a wallet and no passkey account keeps the way to add money', async () => {
+    await says(NO_GIFT)
     expect(control()).toBe('Add money to tip $1')
   })
 })

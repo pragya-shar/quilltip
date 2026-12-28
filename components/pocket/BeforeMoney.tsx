@@ -29,7 +29,7 @@ export function BeforeMoney({
   // Its start asks for the account by itself: no press beside it.
   const firstTipStill = useFirstTipStill(balance)
   const ask = (usePocketSource().useAskOpening ?? noAsk)()
-  const practice = balance.practice ?? null
+  const { practice } = balance
   const { phase, press } = useOpenAgain(practice?.opening, ask)
   const line = firstTipStill
     ? FIRST_TIP_STILL
