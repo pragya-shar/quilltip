@@ -154,6 +154,10 @@ export async function sendBalanceTip(
       },
       sign: deps.sign,
       commit: deps.commit,
+      // A first tip's request that its gift ask named before this press.
+      ...(entry.freshUntil !== undefined
+        ? { tooOld: () => Date.now() >= entry.freshUntil! }
+        : {}),
       newRequestId: () => {
         if (first) {
           first = false

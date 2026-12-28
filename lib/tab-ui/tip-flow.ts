@@ -4,7 +4,9 @@
  *
  * 1. `tabs.prepareTip` with a new `requestId`.
  * 2. `signTabTip`: no wallet prompt. On `retry_prepare`, prepare once more
- *    with a new `requestId`. On `stop`, do not sign.
+ *    with a new `requestId`. On `stop`, do not sign. A first id that was
+ *    named to the server before this press (`tooOld`) may bring a prepare
+ *    that has ended or is about to: it is replaced the same way, unsigned.
  * 3. `tabs.submitTip`. A lost response (a network error) resubmits the same
  *    `submit` argument, never a new signature. Once signed, a new
  *    voucher requires another press.
@@ -73,6 +75,9 @@ export type TabTipDeps = {
   sign(prepared: PreparedTabTip): Promise<SignTabTipResult>
   commit(accepted: SubmittedTabTip): Promise<void>
   newRequestId(): string
+  /** Only when the first request id was named to the server before this
+   * press: whether a prepare made for it then may be too old to submit. */
+  tooOld?(): boolean
   onStep?(step: TabTipStep): void
   sleep?(ms: number): Promise<void>
 }
@@ -184,6 +189,18 @@ export async function runTabTip(
       },
       sleep
     )
+    // Nothing is signed under this id yet, so replacing it closes the old
+    // prepare and makes the new one in one step on the server.
+    if (
+      deps.tooOld &&
+      !replacesRequestId &&
+      (isOutcome(prepared)
+        ? prepared.kind === 'refused' && prepared.code === 'TAB_PREPARE_EXPIRED'
+        : prepared.existing && deps.tooOld())
+    ) {
+      replacesRequestId = requestId
+      continue
+    }
     if (isOutcome(prepared)) return prepared
 
     const close = () =>

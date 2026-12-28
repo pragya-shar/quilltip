@@ -121,6 +121,7 @@ import { LiveTip, type LiveTipValue } from '@/components/read/LiveTip'
 import { firstTipKit } from '@/components/read/firstTipKit'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import { paymentsStore } from '@/lib/payments/store'
+import { leftTips } from '@/lib/payments/leftTips'
 import { FIRST_TIP_NOT_SENT } from '@/components/read/FirstTipView'
 import { firstTip, firstTipWriter, READY_WAIT_MS } from '@/shell/firstTip'
 import { noKeep } from './lineActsFirst'
@@ -265,6 +266,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   firstTipWriter.set({ phase: 'idle' })
+  leftTips.clear()
   paymentsStore.set({ pending: {} })
   paymentsStore.setSession(null)
   vi.restoreAllMocks()
@@ -394,6 +396,45 @@ describe('a first tip whose row the server made with the gift', () => {
     await wait(READY_WAIT_MS)
     expect(backend.sends).toEqual([])
     expect(text()).toContain(FIRST_TIP_NOT_SENT)
+  })
+
+  it('the page stopped waiting for it, here or in another tab: the button is free, and takes the press', async () => {
+    await write({ phase: 'idle' })
+    await read(open('this-press', 90_000))
+    expect(button()?.getAttribute('aria-disabled')).toBe('true')
+    const session = `${ME._id}|s1`
+    const request = {
+      requestId: 'this-press',
+      articleId: ARTICLE_ID as never,
+      amountCents: 100,
+      highlight: LINE,
+      madeAt: { steady: 0, wall: Date.now() },
+    }
+    await act(async () => leftTips.leave(session, request))
+    await draw()
+    expect(text()).not.toContain('Checking your earlier tip for this.')
+    expect(button()?.getAttribute('aria-disabled')).not.toBe('true')
+    // Another tab took it: from here on this page only sees its row.
+    const list = localStorage.getItem('qt:first-tip:left')!
+    localStorage.removeItem('qt:first-tip:left')
+    await act(async () =>
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'qt:first-tip:left' })
+      )
+    )
+    await draw()
+    expect(button()?.getAttribute('aria-disabled')).toBe('true')
+    localStorage.setItem('qt:first-tip:left', list)
+    await act(async () =>
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'qt:first-tip:left' })
+      )
+    )
+    await draw()
+    expect(button()?.getAttribute('aria-disabled')).not.toBe('true')
+    // Any other open tip for this line still holds it.
+    await read(open('this-press', 90_000), open('an-older-tip', 90_000))
+    expect(button()?.getAttribute('aria-disabled')).toBe('true')
   })
 
   it('in another tab, and after a reload: the row holds the button until its time is over, then a press may go', async () => {

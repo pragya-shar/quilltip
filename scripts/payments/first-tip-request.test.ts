@@ -8,6 +8,7 @@ import {
   FIRST_TIP_FOR_MS,
   firstPrepares,
   firstTipFor,
+  freshForMs,
   sameFirstTip,
 } from '../../lib/payments/firstTipRequest'
 import type { FirstTipRequest, TipTarget } from '../../lib/payments/types'
@@ -66,45 +67,73 @@ describe('a send is the first tip only when it is the same tip', () => {
   })
 })
 
-describe('a send uses the request only while its prepare lasts, by both clocks', () => {
+describe("a send takes the ask's prepare only while it lasts, by both clocks, and its request always", () => {
   const target = { kind: 'article', articleId: ARTICLE } as const
   /** `steady` and `wall` ms after the request was made. */
   const after = (steady: number, wall = steady) => ({
     steady: 1_000 + steady,
     wall: 50_000 + wall,
   })
-  it('the same tip, inside the time from when the request was made: the request', () => {
-    expect(firstTipFor(request(), target, 100, after(0))).toEqual(request())
-    expect(
-      firstTipFor(request(), target, 100, after(FIRST_TIP_FOR_MS - 1))
-    ).toEqual(request())
+  const asked = request({ prepared: prepared() })
+  const read = (at: ReturnType<typeof after>, first = asked) => ({
+    sends: firstTipFor(first, target, 100, at),
+    fresh: freshForMs(first, at),
   })
 
-  it('later than that: a new request, so a prepare past its 5 minutes is not sent from here', () => {
+  it('the same tip, inside the time from when the request was made: the request with its prepare', () => {
+    expect(read(after(0))).toEqual({ sends: asked, fresh: FIRST_TIP_FOR_MS })
+    expect(read(after(FIRST_TIP_FOR_MS - 1))).toEqual({
+      sends: asked,
+      fresh: 1,
+    })
+  })
+
+  it('later than that: the same request, without a prepare that may be past its 5 minutes', () => {
     expect(FIRST_TIP_FOR_MS).toBeLessThan(5 * 60_000)
-    expect(
-      firstTipFor(request(), target, 100, after(FIRST_TIP_FOR_MS))
-    ).toBeNull()
+    expect(read(after(FIRST_TIP_FOR_MS))).toEqual({
+      sends: request(),
+      fresh: 0,
+    })
+    expect(read(after(60 * 60_000))).toEqual({ sends: request(), fresh: 0 })
   })
 
   it('a device that slept: the steady clock stood still, the wall clock moved on, and the wall clock decides', () => {
-    expect(
-      firstTipFor(request(), target, 100, after(2_000, 6 * 60_000))
-    ).toBeNull()
+    expect(read(after(2_000, 6 * 60_000))).toEqual({
+      sends: request(),
+      fresh: 0,
+    })
   })
 
   it('a wall clock set back: the steady clock decides', () => {
-    expect(
-      firstTipFor(request(), target, 100, after(FIRST_TIP_FOR_MS, -60_000))
-    ).toBeNull()
-    expect(firstTipFor(request(), target, 100, after(2_000, -60_000))).toEqual(
-      request()
-    )
+    expect(read(after(FIRST_TIP_FOR_MS, -60_000))).toEqual({
+      sends: request(),
+      fresh: 0,
+    })
+    expect(read(after(2_000, -60_000))).toEqual({
+      sends: asked,
+      fresh: FIRST_TIP_FOR_MS - 2_000,
+    })
   })
 
-  it("a steady clock before the request (another page's), or another tip: a new request", () => {
-    expect(firstTipFor(request(), target, 100, after(-1, 0))).toBeNull()
-    expect(firstTipFor(request(), target, 200, after(0))).toBeNull()
+  it("a steady clock before the request (another page's): no prepare from the ask", () => {
+    expect(read(after(-1, 0))).toEqual({ sends: request(), fresh: 0 })
+  })
+
+  it('a request from before a reload has no steady clock: the wall clock alone, and one set back says nothing', () => {
+    const before = request({
+      madeAt: { steady: null, wall: 50_000 },
+      prepared: prepared(),
+    })
+    expect(read(after(-900, 10_000), before)).toEqual({
+      sends: before,
+      fresh: FIRST_TIP_FOR_MS - 10_000,
+    })
+    expect(read(after(5_000, -1), before).fresh).toBe(0)
+  })
+
+  it('another tip: never the request, at any age', () => {
+    expect(firstTipFor(asked, target, 200, after(0))).toBeNull()
+    expect(firstTipFor(asked, target, 200, after(FIRST_TIP_FOR_MS))).toBeNull()
   })
 })
 

@@ -204,6 +204,113 @@ describe('runTabTip', () => {
     )
   })
 
+  describe('a first request id the server was given before this press', () => {
+    /** The server prepared `req-1` before the press. */
+    async function preparedBefore(old: boolean) {
+      const rig = await setup()
+      const { deps, server } = rig
+      const before = server.prepare({
+        keyId: 0,
+        writer: WRITER_G,
+        amount: BigInt(1_000_000),
+      })
+      const prepare = deps.prepareTip
+      const asked: (string | undefined)[][] = []
+      deps.prepareTip = async (args) => {
+        asked.push([args.requestId, args.replacesRequestId])
+        return args.requestId === 'req-1'
+          ? server.prepareAgain(before.prepareId)
+          : prepare(args)
+      }
+      const signed: string[] = []
+      const sign = deps.sign
+      deps.sign = (prepared) => {
+        signed.push(prepared.prepareId)
+        return sign(prepared)
+      }
+      const tooOld = vi.fn(() => old)
+      return { ...rig, before, asked, signed, tooOld }
+    }
+
+    it('its prepare still lasts: that one is signed, and no other is made', async () => {
+      const { deps, before, asked, signed, tooOld } =
+        await preparedBefore(false)
+      expect(await runTabTip({ ...deps, tooOld }, input)).toMatchObject({
+        kind: 'accepted',
+      })
+      expect({ asked, signed }).toEqual({
+        asked: [['req-1', undefined]],
+        signed: [before.prepareId],
+      })
+    })
+
+    it('its prepare may be too old: replaced before anything is signed, and one tip is sent', async () => {
+      const { deps, before, asked, signed, tooOld, server } =
+        await preparedBefore(true)
+      expect(await runTabTip({ ...deps, tooOld }, input)).toMatchObject({
+        kind: 'accepted',
+      })
+      expect(asked).toEqual([
+        ['req-1', undefined],
+        ['req-2', 'req-1'],
+      ])
+      expect(signed).toHaveLength(1)
+      expect(signed).not.toContain(before.prepareId)
+      expect(server.pairs.get(`0|${WRITER_G}`)?.seq).toBe(1)
+    })
+
+    it('its prepare ended on the server: replaced once, and a second end is the answer', async () => {
+      const { deps, tooOld } = await preparedBefore(false)
+      const asked: (string | undefined)[][] = []
+      const sign = vi.fn(deps.sign)
+      const prepareTip: TabTipDeps['prepareTip'] = async (args) => {
+        asked.push([args.requestId, args.replacesRequestId])
+        throw refusal('TAB_PREPARE_EXPIRED')
+      }
+      expect(
+        await runTabTip({ ...deps, sign, prepareTip, tooOld }, input)
+      ).toMatchObject({ kind: 'refused', code: 'TAB_PREPARE_EXPIRED' })
+      expect(asked).toEqual([
+        ['req-1', undefined],
+        ['req-2', 'req-1'],
+      ])
+      expect(sign).not.toHaveBeenCalled()
+    })
+
+    it('one made by this press is signed, however long ago the id was given', async () => {
+      const { deps, requests } = await setup()
+      expect(
+        await runTabTip({ ...deps, tooOld: () => true }, input)
+      ).toMatchObject({ kind: 'accepted' })
+      expect(requests).toEqual(['req-1'])
+    })
+
+    it('a press with an id of its own replaces nothing', async () => {
+      const { deps, asked, before, signed } = await preparedBefore(true)
+      expect(await runTabTip(deps, input)).toMatchObject({ kind: 'accepted' })
+      expect(asked).toEqual([['req-1', undefined]])
+      expect(signed).toEqual([before.prepareId])
+      deps.prepareTip = async () => {
+        throw refusal('TAB_PREPARE_EXPIRED')
+      }
+      expect(await runTabTip(deps, input)).toMatchObject({
+        kind: 'refused',
+        code: 'TAB_PREPARE_EXPIRED',
+      })
+    })
+
+    it('any other refusal of it is the answer: another open tip is never replaced', async () => {
+      const { deps } = await preparedBefore(true)
+      const prepareTip = vi.fn(async () => {
+        throw refusal('TAB_TIP_PENDING')
+      })
+      expect(
+        await runTabTip({ ...deps, prepareTip, tooOld: () => true }, input)
+      ).toMatchObject({ kind: 'refused', code: 'TAB_TIP_PENDING' })
+      expect(prepareTip).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('retries an unreachable prepare with the same requestId, then gives up', async () => {
     const { deps } = await setup()
     const seen: string[] = []
