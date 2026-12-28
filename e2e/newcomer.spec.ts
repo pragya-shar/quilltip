@@ -683,7 +683,9 @@ test.describe('when it stops', () => {
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?account=fail-once&openMs=300')
+    // Long enough that the sheet is gone before the failure opens it again:
+    // `sheetUntilGone` ends only on a sheet that went away.
+    await open(page, '?account=fail-once&openMs=1500')
     await pressTip(page)
     await expect(
       sheet(page).getByRole('button', { name: 'Create a passkey and tip $1' })
@@ -974,7 +976,9 @@ test.describe('when it stops', () => {
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?scenario=gift-not-started&giftMs=300')
+    // A passkey's challenge would take its time: this start needs none, so
+    // the button works from the moment it shows.
+    await open(page, '?scenario=gift-not-started&giftMs=300&prepareMs=1500')
     await pressTip(page)
     const primary = sheet(page).getByRole('button', {
       name: 'Get $5 and tip $1',
@@ -986,6 +990,29 @@ test.describe('when it stops', () => {
     )
     await primary.tap()
     await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('signed in, the sheet open for four minutes: a press while the offer is read again sends the tip', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await page.clock.install()
+    await open(page, '?scenario=gift-not-started&giftMs=300&offerMs=1500')
+    await pressTip(page)
+    const primary = sheet(page).getByRole('button', {
+      name: 'Get $5 and tip $1',
+    })
+    await expect(primary).toBeVisible()
+    await primary.focus()
+    await page.clock.fastForward('04:01')
+    // The offer is being read again: the button stands, with its focus.
+    await expect(primary).toBeFocused()
+    await primary.press('Enter')
+    await expect(sheet(page)).toBeHidden({ timeout: 1_000 })
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
     expect(await prompts(page)).toEqual([])
   })

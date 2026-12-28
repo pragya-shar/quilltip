@@ -244,7 +244,10 @@ export interface NewcomerServices extends PracticeKeyServices {
   prepare(
     /** Told what the offer is as soon as it is read, before the
      * registration's challenge, so the sheet can say it. */
-    onOffer?: (offer: Offer) => void
+    onOffer?: (offer: Offer) => void,
+    /** A reader signed in here makes no passkey: the offer alone, with no
+     * registration asked for. */
+    signedIn?: boolean
   ): Promise<Prepared>
   /** Whether a first tip with a passkey is available, as it changes (a
    * live query). Optional: without it, the answer from `prepare` holds. */

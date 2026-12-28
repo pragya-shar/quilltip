@@ -15,6 +15,7 @@ import {
   installNewcomerServices,
   type GiftResult,
   type NewcomerServices,
+  type Offer,
   type Prepared,
 } from '@/components/newcomer/services'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
@@ -48,7 +49,7 @@ const intentOf = (cents: number) =>
 /** One services object for the file (the sheet loads its services once);
  * each test sets what it answers. */
 const answer = {
-  prepare: async (): Promise<Prepared> => ({
+  prepare: async (_onOffer?: (offer: Offer) => void): Promise<Prepared> => ({
     create: 'c',
     mode: 'grant',
     gift: money(500),
@@ -71,7 +72,7 @@ const createPasskey = vi.fn(async () => ({ passkey: 'pk' }))
 const signInWithPasskey = vi.fn((passkey: unknown) => answer.signIn(passkey))
 const services: NewcomerServices = {
   support: () => answer.support(),
-  prepare: () => answer.prepare(),
+  prepare: (onOffer) => answer.prepare(onOffer),
   // XLM's price at the press, USD.
   notePress: async () => 0.12,
   createPasskey,
@@ -756,6 +757,31 @@ describe('true words on every view', () => {
     expect(buttons(el).filter((b) => /tip \$1/.test(b ?? ''))).toEqual([])
   })
 
+  it('a signed-in start that knows its gift and still prepares: no button until a press on it sends', async () => {
+    const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    answer.grantGift = grants
+    let ready!: (answer: Prepared) => void
+    answer.prepare = (onOffer) => {
+      onOffer?.({ mode: 'grant', gift: money(500), perTip: money(500) })
+      return new Promise<Prepared>((resolve) => (ready = resolve))
+    }
+    const el = await show(100, { signedIn: true })
+    const primary = () =>
+      [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Get $5 and tip $1'
+      )
+    // The gift is said, and its place is held: nothing here to press yet.
+    expect(notice(el)).toContain('Quilltip gives you $5')
+    expect(el.querySelector('.qt-skeleton')).not.toBeNull()
+    expect(primary()).toBeUndefined()
+    await act(async () => ready(await defaults.prepare()))
+    await settle()
+    expect(el.querySelector('.qt-skeleton')).toBeNull()
+    await act(async () => primary()!.click())
+    await settle()
+    expect(grants).toHaveBeenCalledTimes(1)
+  })
+
   it('a signed-in start waiting for its offer says it is busy', async () => {
     answer.prepare = () => new Promise<Prepared>(() => {})
     const el = await show(100, { signedIn: true })
@@ -801,13 +827,25 @@ describe('true words on every view', () => {
       )
       expect(retry, buttons(el).join(' | ')).toBeDefined()
       expect(retry!.disabled).toBe(false)
-      // Its press asks again and sends nothing; the offer then names the
-      // gift once more.
-      answer.prepare = defaults.prepare
+      // Its press asks again and sends nothing. The button stays, busy, with
+      // the focus; the offer then names the gift once more.
+      let arrives!: () => void
+      const wait = new Promise<void>((done) => (arrives = done))
+      answer.prepare = async () => {
+        await wait
+        return defaults.prepare()
+      }
+      retry!.focus()
       await act(async () => retry!.click())
+      expect(retry!.getAttribute('aria-busy')).toBe('true')
+      expect(retry!.textContent?.trim()).toBe('Try again')
+      expect(document.activeElement).toBe(retry)
+      await act(async () => arrives())
       await settle()
       expect(grants).not.toHaveBeenCalled()
-      expect(buttons(el)).toContain('Get $5 and tip $1')
+      expect(retry!.textContent?.trim()).toBe('Get $5 and tip $1')
+      expect(retry!.getAttribute('aria-busy')).toBeNull()
+      expect(document.activeElement).toBe(retry)
     } finally {
       vi.useRealTimers()
     }

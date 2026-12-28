@@ -432,7 +432,18 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      # On this image the install takes one to three minutes, and now and then
+      # it stands still until the job's time limit. So the first try is stopped
+      # after six minutes, and a second one follows. That one decides.
       - name: Install dependencies
+        id: packages
+        continue-on-error: true
+        timeout-minutes: 6
+        run: bun install --frozen-lockfile
+
+      - name: Install dependencies again
+        if: steps.packages.outcome != 'success'
+        timeout-minutes: 6
         run: bun install --frozen-lockfile
 
       - name: Install ${{ matrix.engine }}
@@ -817,8 +828,9 @@ jobs:
   # 2026 the job passed 98 of 100 times when an arm64 runner ran it, but about
   # one arm64 job in six was cancelled with no step run, and on 22 December
   # one in three, for want of a runner. The Intel image gives a runner within
-  # minutes and runs the same cases. It is slower, and 60 of 68 first attempts passed
-  # there: its backend can run functions past their 1 s limit.
+  # minutes and runs the same cases. It is slower (60 of 68 first attempts passed
+  # there at the default 1 s function limit), so this job raises the local
+  # backend limit to 10 s while the Linux job keeps 1 s.
   e2e-auth-webkit:
     name: Playwright (local auth, WebKit passkeys)
     runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-26-intel' }}
@@ -836,7 +848,16 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      # Two tries of six minutes, as in the font job above.
       - name: Install dependencies
+        id: packages
+        continue-on-error: true
+        timeout-minutes: 6
+        run: bun install --frozen-lockfile
+
+      - name: Install dependencies again
+        if: steps.packages.outcome != 'success'
+        timeout-minutes: 6
         run: bun install --frozen-lockfile
 
       - name: Install WebKit
@@ -849,6 +870,10 @@ jobs:
           # This step builds the app first (scripts/auth-e2e/run.ts); its type
           # check needs more heap than Node's default on this runner, as above.
           NODE_OPTIONS: '--max-old-space-size=4096'
+          # The local backend stops a function after one second; this slower Mac
+          # can need longer. The Linux job keeps the normal second, as the live
+          # site has.
+          DATABASE_UDF_USER_TIMEOUT_SECONDS: '10'
           AUTH_E2E_SECRETS_FILE: ${{ runner.temp }}/auth-e2e-secrets.json
           AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
           AUTH_E2E_BACKEND_LOG: ${{ runner.temp }}/auth-e2e-backend.log

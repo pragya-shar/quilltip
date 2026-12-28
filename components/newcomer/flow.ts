@@ -1,6 +1,7 @@
 import type { SignInIntent } from '@/lib/auth/intent'
 import { isMoved } from '@/lib/auth/moved'
 import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
+import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import {
   SLOW_AFTER_MS,
@@ -22,6 +23,7 @@ import {
   type SaveResult,
 } from './services'
 import type { HeldFirstTip } from './live/heldTip'
+import { watchSleep } from './asleep'
 import { giftMark } from './giftMark'
 import { FLOW_LIMIT_MS, HELD_PRESS_MS } from './flowLimit'
 import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
@@ -98,8 +100,9 @@ type Renewal = {
 
 export type View =
   /** The sheet opened; what the tap needs is on its way. `held`: the
-   * primary was pressed meanwhile, and that press acts when it arrives. */
-  | { name: 'preparing'; held?: true }
+   * primary was pressed meanwhile, and that press acts when it arrives.
+   * `again`: a signed-in reader pressed "Try again", which stays, busy. */
+  | { name: 'preparing'; held?: true; again?: true }
   | { name: 'start'; note: StartNote | null }
   | { name: 'unsupported'; why: Exclude<PasskeySupport, 'yes'> }
   /** No first tip with a passkey now, known before the press: the other
@@ -729,23 +732,32 @@ export function createFlow(deps: Deps) {
   const aged = () => now() - preparedAt > PREPARED_MAX_MS
   /** Asked for before it ages past what the server keeps. The start is
    * drawn again when the answer comes, or fails, so its primary always
-   * says what a press does now (a signed-in start has no offer between). */
+   * says what a press does now. */
   const refreshLater = () => {
     stopRefresh?.()
     stopRefresh = after(PREPARED_MAX_MS, () => {
       stopRefresh = null
       if (passkey || view.name === 'prompting') return
-      disposePrepared()
+      // A signed-in start has no challenge that ages: its offer stays until
+      // the new one is here, so a press meanwhile sends.
+      const stays = signedInStart && !closed
+      if (!stays) disposePrepared()
       // With no sheet open it is not asked for again on its own: the next
       // line, or the sheet, asks.
       if (armed || closed) {
         unready()
         return
       }
-      const redraw = () => {
-        if (view.name === 'start') set({ ...view })
-      }
-      void prepare().then(redraw, redraw)
+      void prepare(stays).then(
+        () => {
+          if (view.name === 'start') showStart(view.note)
+        },
+        () => {
+          // Nothing says that the old offer still holds.
+          disposePrepared()
+          if (view.name === 'start') set({ ...view })
+        }
+      )
     })
   }
   /** `arm`, for whoever wants it. */
@@ -780,21 +792,25 @@ export function createFlow(deps: Deps) {
     }, unready)
     await Promise.allSettled([nextChallenge(), placed])
   }
-  const prepare = (): Promise<void> => {
-    if (prepared) return Promise.resolve()
+  /** `anew`: also with an offer here, which stays until the answer comes. */
+  const prepare = (anew = false): Promise<void> => {
+    if (prepared && !anew) return Promise.resolve()
     preparing ??= services
       .prepare((offer) => {
         if (ended) return
         early = offer
         // Said with the sheet, not once the challenge is here too.
         if (view.name === 'preparing') set({ ...view })
-      })
+      }, signedInStart)
       .then((answer) => {
         // Arrived after its reader signed out: given back at once.
         if (ended) {
           services.dispose?.(answer.create)
           return
         }
+        // The one before, unless this answer goes on with it.
+        if (prepared && prepared.create !== answer.create)
+          services.dispose?.(prepared.create)
         prepared = answer
         preparedAt = now()
         refreshLater()
@@ -839,6 +855,16 @@ export function createFlow(deps: Deps) {
     underOtherTab = passkey || signedInStart ? view : null
     set({ name: 'other-tab' })
   }
+
+  /** A start with no answer from the server: its button says "Try again",
+   * and a press asks again and sends nothing. */
+  const asksAgain = () =>
+    view.name === 'start' &&
+    !prepared &&
+    (signedInStart ||
+      view.note === 'offline' ||
+      view.note === 'not-started' ||
+      Boolean(view.note?.startsWith('busy-')))
 
   /** The start sheet, or what stands in for it before the press. */
   const showStart = (note: StartNote | null) => {
@@ -1436,6 +1462,20 @@ export function createFlow(deps: Deps) {
      * or may still, so the reader's next press of it goes under the same
      * request. Set once an ask has left. */
     let leaveAsk = () => {}
+    /** Until when the gift is asked for. */
+    const limit = startedAt + GRANT_ASK_LIMIT_MS
+    let until = limit
+    // The phone may sleep through the wait. What was asked is then lost while
+    // the money may be here, so on waking the same is asked at once, and the
+    // wait has half a minute more: that answer brings the prepared tip. Only
+    // for a press still young enough for that tip (by the clock that runs on
+    // in a sleep), and only before the end is said.
+    let pressedAt = startedAt
+    let onWaking = () => {}
+    const sleep = watchSleep({ now, after }, () => onWaking())
+    ended.signal.addEventListener('abort', sleep.close)
+    const askOnWaking = () =>
+      sleep.woke() && now() - pressedAt < FIRST_TIP_FOR_MS
     const follow = (
       held: { requestId: string; endsAt: number },
       accepted: boolean
@@ -1478,6 +1518,7 @@ export function createFlow(deps: Deps) {
         ...choice,
         madeAt: { steady: performance.now(), wall: Date.now() },
       }
+      pressedAt = Math.min(startedAt, firstRequest.madeAt.wall)
       // The bar knows its own tip by it before the ask leaves: the server
       // may list the tip before it answers.
       askedAs = { id: tipId(), requestId: firstRequest.requestId }
@@ -1496,6 +1537,8 @@ export function createFlow(deps: Deps) {
        * at once. */
       let beside = false
       let besides = 0
+      /** The ask that is out is a waking's. */
+      let wakingAsk = false
       const askGift = (): Promise<GiftResult> => {
         if (decided) return Promise.resolve(decided)
         /** The request left, and the server has not answered it. */
@@ -1545,8 +1588,8 @@ export function createFlow(deps: Deps) {
         // then a moment longer: its gift may be landing, with the tip
         // prepared in the answer. Then it counts as no answer, and the wait
         // ends with Try again. The server answers that same grant whenever
-        // it is asked again.
-        const left = Math.max(0, startedAt + GRANT_ASK_LIMIT_MS - now())
+        // it is asked again. (The half minute of a waking is that moment.)
+        const left = Math.max(0, until - now())
         const over = new AbortController()
         return Promise.race([
           asked,
@@ -1554,7 +1597,7 @@ export function createFlow(deps: Deps) {
           new Promise<GiftResult>((resolve) => {
             const none = () => resolve({ ok: 'pending' })
             let stop = after(left + 1, () => {
-              if (!withServer) return none()
+              if (!withServer || until > limit) return none()
               answered = none
               stop = after(GRANT_LAST_ANSWER_MS, none)
             })
@@ -1568,16 +1611,26 @@ export function createFlow(deps: Deps) {
               stopBeside = after(GIFT_ANSWER_MS * 2 ** besides, () => {
                 // Not sent yet, or answered that it must wait: no answer
                 // is missing. Past the limit the press has its end.
-                if (!withServer || now() - startedAt > GRANT_ASK_LIMIT_MS)
-                  return
+                if (!withServer || now() > limit) return
                 besides += 1
                 beside = true
                 none()
               })
             })
+            onWaking = () => {
+              // Not sent yet: it leaves by itself once there is a connection.
+              // The ask of the last waking has its time first, so no two of
+              // them are out at once.
+              const waits = wakingAsk && now() - askedAt < GRANT_LAST_ANSWER_MS
+              if (!withServer || waits || !askOnWaking()) return
+              besides += 1
+              beside = true
+              none()
+            }
             over.signal.addEventListener('abort', () => {
               stop()
               stopBeside()
+              onWaking = () => {}
             })
           }),
         ]).finally(() => over.abort())
@@ -1627,8 +1680,19 @@ export function createFlow(deps: Deps) {
       // Each ask marks what the watch sees as it leaves: a change after
       // that, even during the ask, brings the next ask forward.
       let askedAt = now()
-      watch?.mark()
-      let gift = await askGift()
+      const ask = () => {
+        const waking = askOnWaking()
+        sleep.done()
+        askedAt = now()
+        if (waking) {
+          const more = askedAt + GRANT_LAST_ANSWER_MS
+          until = Math.max(until, Math.min(more, pressedAt + FIRST_TIP_FOR_MS))
+        }
+        wakingAsk = waking || askedAt > limit
+        watch?.mark()
+        return askGift()
+      }
+      let gift = await ask()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
       let unanswered = false
@@ -1637,15 +1701,17 @@ export function createFlow(deps: Deps) {
         // Asked long enough: the bar never sent this tip, so "not sent" is
         // true; Try again asks once more for the same grant, with the same
         // key (the services' deviceKey reuses the key it was sent with).
-        if (now() - startedAt > GRANT_ASK_LIMIT_MS) {
+        const again = askOnWaking()
+        if (now() > until && !again) {
           unanswered = true
           break
         }
-        const wait = beside
-          ? 0
-          : now() - startedAt < FLOW_LIMIT_MS
-            ? PENDING_RETRY_MS
-            : PENDING_SLOW_RETRY_MS
+        const wait =
+          beside || again
+            ? 0
+            : now() - startedAt < FLOW_LIMIT_MS || until > limit
+              ? PENDING_RETRY_MS
+              : PENDING_SLOW_RETRY_MS
         beside = false
         // Asked again at the next tick, or as soon as the reader's money
         // state changes on the server (the grant may answer then), but not
@@ -1666,6 +1732,9 @@ export function createFlow(deps: Deps) {
           runEnded = go
           if (wait === 0) return go()
           stopTick = after(wait, go)
+          onWaking = () => {
+            if (askOnWaking()) go()
+          }
           void definite.then(go)
           void watch?.changed(done.signal).then(() => {
             const left = askedAt + CHANGE_FLOOR_MS - now()
@@ -1677,10 +1746,9 @@ export function createFlow(deps: Deps) {
         // Another reader signed in meanwhile (another tab): this run's
         // grant is never asked under their session.
         if (readerGone()) return
-        askedAt = now()
-        watch?.mark()
-        gift = await askGift()
+        gift = await ask()
       }
+      sleep.close()
       if (id !== runId) return
       const held = await holding
       if (id !== runId) return
@@ -1869,6 +1937,7 @@ export function createFlow(deps: Deps) {
 
     /** Whether this start asks for the gift of a signed-in reader. */
     signedInStart: () => signedInStart,
+    asksAgain,
     /** Whether "Try again" would try nothing: an expired or twice
      * unanswered registration, and no sign-in in the services. */
     retryEnded: () =>
@@ -2211,8 +2280,17 @@ export function createFlow(deps: Deps) {
       const old = Boolean(prepared) && !signedInStart && aged()
       if (old) disposePrepared()
       if (!prepared) {
+        // The one before aged, and the button still names the passkey: this
+        // press is held for the answer, as while the sheet prepares.
+        const held = !old && !asksAgain()
+        const again = signedInStart
+        if (held) holdPress(now(), ui.shown?.() ?? null)
         // Offline at open: this press asks again; no prompt without it.
-        set({ name: 'preparing' })
+        set({
+          name: 'preparing',
+          ...(held ? { held } : {}),
+          ...(again ? { again } : {}),
+        })
         prepare().then(
           // This tap's permission went on the new challenge: one more tap.
           () => preparedFor(old ? 'tap-again' : null),
