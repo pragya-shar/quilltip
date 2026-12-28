@@ -27,6 +27,7 @@ vi.mock('@/lib/seo/publicContent', () => ({
   getPublishedArticle: async () => read.article,
   movedPublicPath: async () => null,
   proxyAnsweredMissing: async () => false,
+  getLibraryTexts: async () => null,
 }))
 vi.mock('@/lib/share/readShare', () => ({
   readShare: async () => ({
@@ -85,6 +86,7 @@ const page = (credit?: ArticleCredit) =>
       article: toReadArticle(articleWith(credit), Date.UTC(2026, 11, 27)),
       bodyHtml: '<p>Text.</p>',
       readNext: [],
+      libraryNext: null,
     })
   )
 /** What a reader sees or hears, in reading order. */

@@ -8,6 +8,7 @@ import {
   parseArticleRoute,
   type ArticleRoute,
 } from '@/lib/seo/articleRoute'
+import { LIBRARY_TEXTS, pathOf } from '@/lib/library/texts'
 import { cachedFor } from '@/lib/seo/keptAnswers'
 import { publicQuery, ReadTimeout } from '@/lib/seo/publicQuery'
 import {
@@ -267,23 +268,27 @@ export const getReadingRoomList = cache(
   }
 )
 
-const fetchLibraryOpenCached = cachedFor(
-  (limitMs) => publicQuery(limitMs, api.articleCredits.libraryOpen, {}),
-  'library-open-v1',
+const fetchLibraryTextsCached = cachedFor(
+  (limitMs) => publicQuery(limitMs, api.articleCredits.libraryTexts, {}),
+  'library-texts-v1',
   PUBLISHED_ARTICLE_REVALIDATE_SECONDS
 )
 
 /**
- * Whether the Quilltip Library is open, or undefined when that could not be
- * read (also from a backend that does not know it yet). Only `true` may name
- * its texts or lead to them.
+ * The texts of the Quilltip Library that can be opened, in the order of its
+ * list: one that was taken down is named for a minute at most. Null while the
+ * Library is not open or has none; undefined when that could not be read (also
+ * from a backend that does not know it yet). Only a list may name its texts or
+ * lead to them.
  */
-export const getLibraryOpen = cache(async () => {
+export const getLibraryTexts = cache(async () => {
   try {
-    return await withinLimit(
-      fetchLibraryOpenCached(PUBLIC_READ_TIMEOUT_MS),
+    const paths = await withinLimit(
+      fetchLibraryTextsCached(PUBLIC_READ_TIMEOUT_MS),
       await pageReadLimit()
     )
+    const texts = LIBRARY_TEXTS.filter((text) => paths?.includes(pathOf(text)))
+    return texts.length > 0 ? texts : null
   } catch (error) {
     console.error('Server library check failed', error)
     return undefined

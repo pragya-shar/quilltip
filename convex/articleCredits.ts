@@ -2,17 +2,36 @@ import { ConvexError, v } from 'convex/values'
 import {
   LIBRARY_TEXTS,
   SAMPLE_PIECES,
+  pathOf,
   sourceNameOf,
 } from '../lib/library/texts'
 import type { Doc } from './_generated/dataModel'
 import { internalMutation, query, type MutationCtx } from './_generated/server'
-import { libraryIsOpen, type ArticleCredit } from './lib/articleCredit'
+import {
+  libraryIsOpen,
+  textsToOpen,
+  type ArticleCredit,
+} from './lib/articleCredit'
 
-/** Whether the Quilltip Library is open, for its own page and the sitemap. */
+/** Whether the Quilltip Library is open. The site asks `libraryTexts`; this
+ * one stays for the release before it. */
 export const libraryOpen = query({
   args: {},
   returns: v.boolean(),
   handler: (ctx) => libraryIsOpen(ctx),
+})
+
+/**
+ * The addresses of the Library's texts that can be opened now, for its own
+ * page, Read next and the sitemap. Null while the Library is not open.
+ */
+export const libraryTexts = query({
+  args: {},
+  returns: v.union(v.array(v.string()), v.null()),
+  handler: async (ctx) =>
+    (await libraryIsOpen(ctx))
+      ? (await textsToOpen(ctx, LIBRARY_TEXTS)).map(pathOf)
+      : null,
 })
 
 const CREDITS: { handle: string; slug: string; credit: ArticleCredit }[] = [

@@ -38,12 +38,14 @@ import LibraryPage, {
   generateMetadata,
 } from '../../app/(app)/(public)/library/page'
 import sitemap from '../../app/sitemap'
+import { libraryNextFor } from '../../components/read/readNext'
 import { readSearch } from '../../components/search/data'
 import { SearchResults } from '../../components/search/SearchResults'
 import { readToday } from '../../components/today/data'
 import { TodayView } from '../../components/today/TodayView'
-import { internal } from '../../convex/_generated/api'
-import type { Id } from '../../convex/_generated/dataModel'
+import { api, internal } from '../../convex/_generated/api'
+import type { Doc, Id } from '../../convex/_generated/dataModel'
+import { creditOf, textsToOpen } from '../../convex/lib/articleCredit'
 import schema from '../../convex/schema'
 import { LIBRARY_TEXTS, SAMPLE_PIECES } from '../../lib/library/texts'
 
@@ -235,6 +237,130 @@ test.each([false, true])(
     await expectClosed()
   }
 )
+
+const at = (index: number) => LIBRARY_TEXTS.at(index % LIBRARY_TEXTS.length)!
+/** Where Read next leads from this text, as its page asks. */
+async function nextAfter(text: (typeof LIBRARY_TEXTS)[number]) {
+  const article = await t.query(api.articles.getArticleBySlug, {
+    username: text.handle,
+    slug: text.slug,
+  })
+  return (await libraryNextFor(article!))?.slug
+}
+const articleOf = (text: { slug: string }) =>
+  t.run(async (ctx) => {
+    const found = await ctx.db
+      .query('articles')
+      .withIndex('by_slug', (q) => q.eq('slug', text.slug))
+      .first()
+    return found!
+  })
+
+test.each([
+  [
+    'we take it down',
+    async (article: Doc<'articles'>) => {
+      const { applied } = await t.mutation(
+        internal.articles.hideReviewedArticles,
+        {
+          articles: [
+            {
+              id: article._id,
+              expectedTitle: article.title,
+              expectedUpdatedAt: article.updatedAt,
+            },
+          ],
+          dryRun: false,
+        }
+      )
+      expect(applied).toBe(true)
+    },
+  ],
+  [
+    'its article is deleted',
+    (article: Doc<'articles'>) => t.run((ctx) => ctx.db.delete(article._id)),
+  ],
+])('no list names a text once %s', async (_how, takeDown) => {
+  await credits()
+  await mark()
+  await expectOpen()
+  const index = LIBRARY_TEXTS.indexOf(TEXT)
+  const before = at(index - 1 + LIBRARY_TEXTS.length)
+  expect(await nextAfter(before)).toBe(TEXT.slug)
+
+  const article = await articleOf(TEXT)
+  await takeDown(article)
+  const html = await page()
+  expect(html).not.toContain(textHref)
+  expect(count(html, 'Read more: ')).toBe(LIBRARY_TEXTS.length - 1)
+  expect(html).toContain(`${LIBRARY_TEXTS.length - 1} texts in the public`)
+  expect(await nextAfter(before)).toBe(at(index + 1).slug)
+  const found = await search('royal exchange')
+  expect(found).not.toContain(textHref)
+  expect(found).toContain('href="/a_person/my-own-exchange"')
+  // The rest of the Library stays open.
+  expect(await today()).toContain('href="/library"')
+  expect(await listed()).toContain('/library')
+  // Its credit stays: a receipt of a tip still says who wrote the text.
+  expect(await t.run((ctx) => creditOf(ctx, article._id))).toMatchObject({
+    author: TEXT.author,
+  })
+})
+
+test('a text that is published again is back in every list', async () => {
+  await credits()
+  const { _id } = await articleOf(TEXT)
+  await t.run((ctx) => ctx.db.patch(_id, { published: false }))
+  expect(await page()).not.toContain(textHref)
+  await t.run((ctx) => ctx.db.patch(_id, { published: true }))
+  await expectOpen()
+})
+
+test('with every text taken down there is no Library page', async () => {
+  await credits()
+  await t.run(async (ctx) => {
+    for (const { _id } of await ctx.db.query('articles').collect())
+      await ctx.db.patch(_id, { published: false })
+  })
+  expect(await page()).toBe('not found')
+  expect(await listed()).not.toContain('/library')
+  expect(await search('royal exchange')).not.toContain(textHref)
+})
+
+test('a text without a credit is named by none of them', async () => {
+  await credits()
+  const { _id } = await articleOf(TEXT)
+  await t.run(async (ctx) => {
+    const row = await ctx.db
+      .query('articleCredits')
+      .withIndex('by_article', (q) => q.eq('articleId', _id))
+      .unique()
+    await ctx.db.delete(row!._id)
+  })
+  expect(await page()).not.toContain(textHref)
+  expect(count(await page(), 'Read more: ')).toBe(LIBRARY_TEXTS.length - 1)
+})
+
+test('the list costs one small row for each text, and no article', async () => {
+  await credits()
+  const open = await t.run(async (ctx) => {
+    for (const article of await ctx.db.query('articles').collect())
+      await ctx.db.insert('readingRoomArticles', {
+        articleId: article._id,
+        authorId: article.authorId,
+        authorUsername: article.authorUsername!,
+        title: article.title,
+        grams: '',
+        createdAt: 1,
+      })
+    const get = () => {
+      throw new Error('read an article')
+    }
+    const db = { query: ctx.db.query.bind(ctx.db), get } as never
+    return textsToOpen({ db }, LIBRARY_TEXTS)
+  })
+  expect(open).toEqual(LIBRARY_TEXTS)
+})
 
 test('a read that failed is not a yes', async () => {
   await credits()

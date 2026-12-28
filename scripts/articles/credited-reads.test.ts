@@ -8,6 +8,7 @@ import type { Id } from '../../convex/_generated/dataModel'
 import type { ArticleCredit } from '../../convex/lib/articleCredit'
 import schema from '../../convex/schema'
 import { SHARE_CODE_SECRET_ENV } from '../../convex/shares'
+import { LIBRARY_TEXTS, sourceNameOf } from '../../lib/library/texts'
 import { testReader } from '../chain/fixtures/liveCaller'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -106,6 +107,36 @@ beforeEach(async () => {
 })
 afterEach(() => vi.unstubAllEnvs())
 
+/** Puts up and credits the whole Library, each text at its address. */
+const wholeLibrary = () =>
+  world.t.run(async (ctx) => {
+    for (const text of LIBRARY_TEXTS) {
+      const articleId = await ctx.db.insert('articles', {
+        slug: text.slug,
+        title: text.title,
+        content,
+        published: true,
+        publishedAt: 1,
+        authorId: world.accounts.quilltip,
+        authorUsername: 'nakamura_camila',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      const { author, work, book, year, shortened, sourceUrl } = text
+      await ctx.db.insert('articleCredits', {
+        kind: 'library',
+        author,
+        work,
+        book,
+        year,
+        shortened,
+        sourceName: sourceNameOf(sourceUrl),
+        sourceUrl,
+        articleId,
+      })
+    }
+  })
+
 const paginationOpts = { numItems: 10, cursor: null }
 const share = (slug: string) =>
   world.signedIn.mutation(api.shares.create, {
@@ -186,12 +217,14 @@ test.each([
   ['conrad chalk', []],
   ['…', []],
 ])('a search for %j offers the Library texts %j', async (q, titles) => {
+  await wholeLibrary()
   const { library: found } = await world.t.query(api.search.find, { q })
   expect(found!.map(({ title }) => title)).toEqual(titles)
   for (const { href } of found!) expect(href).toMatch(/^\/[a-z_]+\/[a-z-]+$/)
 })
 
 test('a search offers three Library texts at most, and none for no query', async () => {
+  await wholeLibrary()
   const found = async (q: string) =>
     (await world.t.query(api.search.find, { q })).library
   expect(await found('the')).toHaveLength(3)

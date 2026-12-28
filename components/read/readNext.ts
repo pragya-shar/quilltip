@@ -1,9 +1,12 @@
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { nextLibraryText } from '@/lib/library/nextText'
+import type { LibraryText } from '@/lib/library/texts'
 import { cachedFor } from '@/lib/seo/keptAnswers'
+import { getLibraryTexts } from '@/lib/seo/publicContent'
 import { publicQuery } from '@/lib/seo/publicQuery'
 import { READ_LIMIT_MS, withinReadLimit } from '@/shell/public/boundedRead'
-import type { ReadNextItem } from './readModel'
+import type { PublishedArticle, ReadNextItem } from './readModel'
 
 /** Read next is below the article: it never holds the page for long. */
 export const READ_NEXT_LIMIT_MS = 400
@@ -50,5 +53,25 @@ export async function readNextFor(
     }))
   } catch {
     return []
+  }
+}
+
+/**
+ * Under a text of the Quilltip Library, the next one of its list that can be
+ * opened. Any other article asks nothing. A late or failed answer names no
+ * text, as `readNextFor` does.
+ */
+export async function libraryNextFor(
+  article: Pick<PublishedArticle, 'credit' | 'slug' | 'author'>,
+  limitMs: number = READ_NEXT_LIMIT_MS
+): Promise<LibraryText | null> {
+  if (article.credit?.kind !== 'library' || limitMs <= 0) return null
+  try {
+    const open = await withinReadLimit(getLibraryTexts(), limitMs)
+    return open
+      ? nextLibraryText(article.author.username, article.slug, open)
+      : null
+  } catch {
+    return null
   }
 }
