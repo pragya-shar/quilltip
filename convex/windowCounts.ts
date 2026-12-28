@@ -18,10 +18,16 @@
  * `windowCounts:tabHistory` counts retained rows separately from daily traffic.
  * `windowCounts:passkeyRows` says if any user has more than one passkey row.
  * `windowCounts:funding` and `windowCounts:tips` count what makes the health
- * answer's `needsAttention` true.
+ * answer's `needsAttention` true; `windowCounts:read` also carries `backup`
+ * (the `PASSKEY_BACKUP` switch state with count only, plus unanswered backup
+ * passkey alerts and fresh fee refusals).
  */
 import { fundingCounts } from './lib/sponsor/fundingQueue'
 import { tipAlerts } from './lib/chain/tipAlerts'
+import {
+  BACKUP_ALERT_MAX_READS,
+  backupAlertSummary,
+} from './lib/passkey/backupAlerts'
 import { ConvexError, v } from 'convex/values'
 import { internalQuery, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
@@ -88,7 +94,8 @@ const SINGLE_ROWS = 4
 export const MAX_READS =
   (STAGES.length + CALL_STATUSES.length + GRANT_STATUSES.length) * (LIMIT + 1) +
   SCHEDULED_READ_MAX +
-  SINGLE_ROWS
+  SINGLE_ROWS +
+  BACKUP_ALERT_MAX_READS
 
 type Count = { count: number; capped: boolean }
 const counted = (rows: unknown[]): Count => ({
@@ -266,6 +273,8 @@ export const read = internalQuery({
       scheduled[key] = (scheduled[key] ?? 0) + 1
     }
 
+    const backup = await backupAlertSummary(ctx, now)
+
     return {
       day,
       at: now,
@@ -283,6 +292,7 @@ export const read = internalQuery({
         givenStroops: practiceDay?.givenStroops ?? '0',
         readiness: await readiness(ctx, 'practice'),
       },
+      backup,
       scheduled: {
         open: scheduled,
         read: jobs.length,

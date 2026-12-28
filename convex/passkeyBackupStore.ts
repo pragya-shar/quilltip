@@ -5302,6 +5302,78 @@ export const backupFeeRefusals = internalQuery({
 })
 
 /**
+ * Operator acknowledgement watermark for backup passkey alerts and fee
+ * refusals. Takes `seenAt` from `windowCounts:read`'s `at` timestamp and
+ * acknowledges only up to that time so any alert arriving between reading and
+ * acknowledging stays open. Refuses non-finite, negative, or future times and
+ * never moves `ackedAt` backwards.
+ */
+export const acknowledgeBackupAlerts = internalMutation({
+  args: {
+    seenAt: v.number(),
+    note: v.optional(v.string()),
+  },
+  returns: v.object({
+    acknowledged: v.boolean(),
+    ackedAt: v.number(),
+    ackDay: v.string(),
+  }),
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    if (!Number.isFinite(args.seenAt) || args.seenAt < 0) {
+      backupError(
+        'BACKUP_ACK_INVALID',
+        'seenAt must be a non-negative finite timestamp.'
+      )
+    }
+    if (args.seenAt > now) {
+      backupError(
+        'BACKUP_ACK_IN_FUTURE',
+        'Cannot acknowledge backup alerts with a timestamp in the future.'
+      )
+    }
+    const trimmedNote = args.note?.trim()
+    const note =
+      trimmedNote && trimmedNote.length > 0
+        ? trimmedNote.slice(0, 200)
+        : undefined
+    const existing = await ctx.db
+      .query('passkeyBackupAlertAcks')
+      .withIndex('by_key', (q) => q.eq('key', 'backup'))
+      .unique()
+    if (existing && args.seenAt <= existing.ackedAt) {
+      return {
+        acknowledged: false,
+        ackedAt: existing.ackedAt,
+        ackDay: existing.ackDay,
+      }
+    }
+    const ackDay = utcDay(args.seenAt)
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        ackedAt: args.seenAt,
+        ackDay,
+        ...(note !== undefined ? { note } : {}),
+        updatedAt: now,
+      })
+    } else {
+      await ctx.db.insert('passkeyBackupAlertAcks', {
+        key: 'backup',
+        ackedAt: args.seenAt,
+        ackDay,
+        ...(note !== undefined ? { note } : {}),
+        updatedAt: now,
+      })
+    }
+    return {
+      acknowledged: true,
+      ackedAt: args.seenAt,
+      ackDay,
+    }
+  },
+})
+
+/**
  * Cancels a scheduled follow-up job only while it is still `pending`. Reading
  * `_scheduled_functions` and cancelling in one mutation prevents a slow
  * (> 15 s) follow-up from cancelling an already-running or completed next

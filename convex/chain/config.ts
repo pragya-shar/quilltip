@@ -8,6 +8,7 @@
  */
 import { needsAttention } from '../lib/sponsor/fundingQueue'
 import { tipsNeedAttention } from '../lib/chain/tipAlerts'
+import { backupNeedsAttention } from '../lib/passkey/backupAlerts'
 import { lookedUntil } from '../lib/lookMark'
 import { ConvexError, v } from 'convex/values'
 import {
@@ -48,9 +49,9 @@ import {
 const VIEW_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
 
 /** One alarm is enough, and an unknown never hides it or reads as "none". */
-function eitherSignal(a: boolean | null, b: boolean | null): boolean | null {
-  if (a || b) return true
-  return a === null || b === null ? null : false
+function anySignal(...signals: Array<boolean | null>): boolean | null {
+  if (signals.some((s) => s === true)) return true
+  return signals.some((s) => s === null) ? null : false
 }
 
 export const getChainConfig = query({
@@ -81,13 +82,14 @@ export const getChainConfig = query({
       // Keys and settlement ready (`tabReadiness.ts`). One boolean: which
       // check failed is for operators only (`chain/tabReadiness`).
       tabReady: evaluateTabReadiness(process.env, cached).ready,
-      // Do not subscribe ordinary readers to changes in the work queue, nor
-      // to the look's marks.
+      // Do not subscribe ordinary readers to changes in the work queue,
+      // backup alert tables, or the look's marks.
       ...(health
         ? {
-            needsAttention: eitherSignal(
+            needsAttention: anySignal(
               await needsAttention(ctx),
-              await tipsNeedAttention(ctx)
+              await tipsNeedAttention(ctx),
+              await backupNeedsAttention(ctx)
             ),
             lookedUntil: await lookedUntil(ctx),
           }
