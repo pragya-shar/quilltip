@@ -108,7 +108,7 @@ import { savedOffer } from './lib/savedOffer'
 import { savedGiftHasRoom, waitingTips } from './lib/savedShare'
 import { SIGN_IN_AGAIN } from './lib/signInAgain'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import { DEPLOY_LEASE_MS, RETRY_LOST_MS } from './passkeyAccountStore'
+import { DEPLOY_LEASE_MS, retryToCome } from './passkeyAccountStore'
 import { offerFor, started } from './practiceOffer'
 import { openAlerts, utcDay } from './practiceStore'
 import { signerReadinessRows } from './sponsorStore'
@@ -945,7 +945,7 @@ export const step = internalMutation({
       return { do: 'look', why: 'account' }
     if (account.stage === 'pending' && quiet <= DEPLOY_LEASE_MS)
       return { do: 'look', why: 'account' }
-    if (account.willRetry && quiet <= RETRY_LOST_MS)
+    if (await retryToCome(ctx, account, now))
       return { do: 'wait', why: 'account' }
     return { do: 'deploy', credential: credential._id, reader, devicePublicKey }
   },

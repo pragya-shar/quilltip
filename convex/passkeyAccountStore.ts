@@ -24,14 +24,18 @@ import {
   internalQuery,
   mutation,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import { noteFeeRefused } from './lib/feeWait'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { accountAddress } from './lib/passkey/account'
-import { originalCredential } from './lib/passkey/accountOf'
+import {
+  originalCredential,
+  type PasskeyAccount,
+} from './lib/passkey/accountOf'
 import { LAND_MARGIN_MS, NOT_LANDED, canPass } from './lib/passkey/deploy'
-import { askTurn, leaveTurn } from './lib/sponsor/turns'
+import { askTurn, leaveTurn, waitsForTurn } from './lib/sponsor/turns'
 
 /** Most automatic attempts before the account waits for a manual retry. */
 export const MAX_DEPLOY_ATTEMPTS = 5
@@ -90,6 +94,20 @@ const RETRY_MS = [5_000, 30_000, 2 * 60_000, 10 * 60_000]
  * retry that ran would have changed the row, so this one is lost.
  */
 export const RETRY_LOST_MS = Math.max(...RETRY_MS) + 10 * 60_000
+/**
+ * Whether a failed account is still tried again by itself. Not when that
+ * retry was lost (`RETRY_LOST_MS`): only the person can start the next one.
+ * One that waits in the sponsor's line is still to come, however long it is.
+ */
+export async function retryToCome(
+  ctx: QueryCtx,
+  account: PasskeyAccount,
+  now: number
+): Promise<boolean> {
+  if (account.retrySince === undefined) return false
+  if (now - account.retrySince <= RETRY_LOST_MS) return true
+  return waitsForTurn(ctx, account.contractId)
+}
 /**
  * When an attempt run inside a reader's request (`claimDeploy` with
  * `inline`) is checked: past every bound of that request, so a run still

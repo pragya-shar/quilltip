@@ -417,6 +417,7 @@ import { api, internal } from '../../convex/_generated/api'
 import { accountAddress } from '../../convex/lib/passkey/account'
 import { practiceConfig } from '../../convex/lib/practiceConfig'
 import { NOT_QUEUED_PAUSE_MS } from '../../convex/lib/sponsor/turns'
+import { RETRY_LOST_MS } from '../../convex/passkeyAccountStore'
 import { gateFor } from '../../lib/passkey/routeGate'
 import deployFixture from './fixtures/sponsor-deploy.json'
 import { loadAll, loadOnce } from './loadOnce'
@@ -4172,6 +4173,96 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
       await run(30_000, 100)
       expect(await started).toEqual({ retried: true, said: 'ALLOWED' })
       await oneOfEach(w, r)
+    })
+
+    it('a new try that was lost: the word comes back, and one press opens the account', async () => {
+      const { w, r: before } = await shut()
+      await checked(w, LOW)
+      const r = await signedIn(w, before)
+      const { word, ask } = tabs(w, r)
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const asked = async () => {
+        const said = ask()
+        await run(5_000, 100)
+        return said
+      }
+      net.lose = () => true
+      expect(
+        await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      ).toBe(true)
+      await run(1_000, 100)
+      expect(net.lost).toBe(1)
+      net.lose = null
+      expect(await word()).toBeUndefined()
+      expect(await asked()).toBe('PRACTICE_ACCOUNT_WAITING')
+      // No earlier than the last moment that try could still have run.
+      await run(RETRY_LOST_MS - 60_000, 1_000)
+      await checked(w, LOW)
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'failed',
+        attempts: 5,
+        retrying: true,
+      })
+      expect(await word()).toBeUndefined()
+      expect(await asked()).toBe('PRACTICE_ACCOUNT_WAITING')
+      await run(60_000, 1_000)
+      expect(await word()).toBe(passkeyOf(1))
+      // A page that still waits for that try hears its end.
+      expect(await asked()).toBe('PRACTICE_ACCOUNT_FAILED')
+      expect(net.deploySends).toEqual([])
+      // The start signs in with the passkey first.
+      const started = startOf(w, await signedIn(w, r))()
+      await run(300, 50)
+      expect(await word()).toBeUndefined()
+      await run(30_000, 100)
+      expect(await started).toEqual({ retried: true, said: 'ALLOWED' })
+      expect(net.deploySends).toHaveLength(1)
+      await oneOfEach(w, r)
+    })
+
+    it('a new try that waits in line, however long, is not lost', async () => {
+      const { w, r: before } = await shut()
+      await checked(w, LOW)
+      const r = await signedIn(w, before)
+      const { word, ask } = tabs(w, r)
+      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const other = await reader(w, 2)
+      await w.t.run((ctx) =>
+        ctx.db.insert('sendTurns', {
+          account: 'sponsor',
+          ref: other.contractId,
+          run: { kind: 'deploy', rowId: other.rowId },
+          rank: 1,
+          askedAt: Date.now(),
+          heldAt: Date.now(),
+        })
+      )
+      await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
+      await run(1_000, 100)
+      const early = Date.now() - RETRY_LOST_MS - 60_000
+      await w.t.run(async (ctx) => {
+        const { account } = (await ctx.db.get(r.rowId))!
+        await ctx.db.patch(r.rowId, {
+          account: { ...account!, updatedAt: early },
+        })
+      })
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'failed',
+        retrying: true,
+        updatedAt: early,
+      })
+      expect(await word()).toBeUndefined()
+      const said = ask()
+      await run(1_000, 100)
+      expect(await said).toBe('PRACTICE_ACCOUNT_WAITING')
+      expect(net.deploySends).toEqual([])
+      // Its turn comes: opened once.
+      await run(60_000, 100)
+      expect(await accountOf(w, r)).toMatchObject({
+        stage: 'deployed',
+        attempts: 6,
+      })
+      expect(net.contracts.get(r.contractId)).toBeDefined()
     })
 
     it('an address that holds something else: no word, and no gift after a new try', async () => {

@@ -145,6 +145,7 @@ import {
   passkeySessionCredential,
 } from './lib/passkey/sessionCredential'
 import { keyConsentEnded } from './lib/passkey/stopOthers'
+import { retryToCome } from './passkeyAccountStore'
 
 /**
  * Whether a passkey that controls the reader's account was last used at most
@@ -1179,11 +1180,11 @@ export const reserve = internalMutation({
           'Stellar testnet fees are higher than Quilltip can pay right now, so your account did not open.'
         )
       }
-      // A failure with an automatic retry to come is not the end yet.
-      if (passkey!.stage === 'failed' && passkey!.willRetry) {
-        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
-      }
       if (passkey!.stage === 'failed') {
+        // A failure with an automatic retry to come is not the end yet.
+        if (await retryToCome(ctx, passkey!, args.now)) {
+          practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
+        }
         practiceError(
           'PRACTICE_ACCOUNT_FAILED',
           'Your account did not open. Try again.'

@@ -158,7 +158,9 @@ guarantee a gift. Never ask a reader to repeat an uncertain payment.
 to a reader who may start their first tip again:
 
 - their account belongs to a passkey and never had a balance. It is open, or it
-  did not open and no automatic retry is to come;
+  did not open and no automatic retry is to come. One that has not started 20
+  minutes after the failure before it is lost, and not to come, unless it waits
+  in the sponsor's line (`passkeyAccountStore.retryToCome`);
 - no gift ever reached it, and none is on its way;
 - a first gift would be given now (`practiceOffer.firstTipAgain`).
 
@@ -243,7 +245,7 @@ Two answers, two meanings:
   is to come: the retries meet the same fee. A waiting send closes with the
   same code and gives its amount back. The sheet names the fee as the reason
   and offers one Try again, which asks for the deploy once more.
-- Any other failed deploy with an automatic retry still to come (`willRetry`; the
+- Any other failed deploy with an automatic retry still to come (`retryToCome`; the
   retries come after 5 s, 30 s, 2 min and 10 min) is not the end: a new
   request gets `PRACTICE_ACCOUNT_WAITING` and holds nothing, and a waiting
   send keeps waiting. The retries can take longer than the send's 9 minutes:

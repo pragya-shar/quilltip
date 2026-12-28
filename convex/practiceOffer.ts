@@ -56,6 +56,7 @@ import { currentTotal, dayFees, dayRow } from './lib/practiceTotals'
 import { savedOffer } from './lib/savedOffer'
 import { sponsorEnabled } from './lib/sponsor/policy'
 import { feesKeptForSaved, moneyKeptForSaved } from './lib/savedShare'
+import { retryToCome } from './passkeyAccountStore'
 import { isRegistrationOpen } from './passkeys'
 import { openAlerts, utcDay } from './practiceStore'
 import { signerReadinessRows } from './sponsorStore'
@@ -186,15 +187,15 @@ export async function offerFor(
 }
 
 /** The address of a passkey account that did not open, once its deploy is not
- * tried any more. Null for one that is still being tried: it may open. */
+ * tried any more. Null for one that is still tried (`retryToCome`): it may
+ * open. */
 async function notOpened(
   ctx: QueryCtx,
-  o: { userId: Id<'users'>; passphrase: string }
+  o: { userId: Id<'users'>; passphrase: string; now: number }
 ): Promise<string | null> {
   const account = await passkeyAccountOf(ctx, o.userId, o.passphrase)
-  return account?.stage === 'failed' && !account.willRetry
-    ? account.contractId
-    : null
+  if (account?.stage !== 'failed') return null
+  return (await retryToCome(ctx, account, o.now)) ? null : account.contractId
 }
 
 /**
