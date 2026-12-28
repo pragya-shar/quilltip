@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import './dockReceipt.css'
+import { useBalance } from '@/hooks/read/payments'
 import { Icon } from '@/system/components/Icon'
 import { focusDestination } from '@/system/inputModality'
 import { DoneIcon, ForwardIcon } from '@/system/icons'
@@ -70,6 +71,17 @@ export function DockReceipt({
   const { article, line } = receipt
   const { writer } = article
   const amount = labelAmount(receipt.amount)
+
+  // The first tip out of Quilltip's gift also says where the money came
+  // from: only while the server's own figures add up to the gift.
+  const { available, onlyTip } = useBalance()
+  const gift =
+    receipt.payer === 'balance' &&
+    onlyTip?.requestId === receipt.requestId &&
+    left === available?.display &&
+    available.cents + receipt.amount.cents === onlyTip.gift.cents
+      ? onlyTip.gift.display
+      : null
 
   // On screen, once per tip: the title takes focus, so it is read, unless
   // the reader is somewhere else by now.
@@ -193,7 +205,9 @@ export function DockReceipt({
           </>
         )}
         <span className="qt-receipt__small">
-          {left ? `${left} left. ` : null}
+          {left
+            ? `${left} left${gift ? ` of ${gift} from Quilltip` : ''}. `
+            : null}
           <span data-testnet="">{TESTNET_RECEIPT}</span>
         </span>
       </p>

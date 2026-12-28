@@ -1227,6 +1227,60 @@ ledger at which it can be lost.
 
 What is still unsettled after the deadline ends `UNPAID`.
 
+## When the look stopped
+
+`idleLook:look` runs every minute and starts the timed jobs that have work. It
+leaves a mark in the table `lookMarks`, about every five minutes. `GET
+/api/health` answers `jobsLook: false` when that mark is more than 20 minutes
+old, when one job could not be asked for more than 20 minutes, or when there is
+no mark. The hourly production check then fails. The jobs also start on their
+own every 10 or 30 minutes, so until this is repaired their work is late.
+
+1. Open `lookMarks` on the Convex dashboard. It has one row, with nothing in
+   it about a person.
+
+   | The row                             | Means                                                                                                                                           |
+   | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `lookedAt` is over ten minutes old  | The look does not run to its end, or it runs and cannot write this row                                                                          |
+   | `failing` names a job, with `since` | The look runs, but this job's first question has failed from then on. The look starts the job each minute meanwhile, which costs function calls |
+   | No row                              | No look has ended since the release that added the table                                                                                        |
+
+2. Read the log of `idleLook:look`. A job that cannot be asked is a line that
+   begins `The look for "<job>" failed`. A row that cannot be written is a line
+   that begins `The look could not leave its mark`; the jobs start all the same.
+   Without any entry in the last minutes, check on the dashboard that the
+   schedule "start due jobs" is listed and that the deployment is not paused.
+3. After the repair the row moves within five minutes. The next hourly check
+   that passes closes its issue.
+
+## Several accounts opened at once
+
+The network takes one transaction at a time from an account. So the deploys of
+new passkey accounts, which the sponsor pays, go one after the other, and so do
+the gifts of practice money from the treasury. Each paying account has its own
+line in the table `sendTurns`: the next send starts in the write that records
+how the one before ended. A turn is over after 20 seconds in any case. With one
+account opened in each ledger of 5 seconds, 10 people at once are all ready in
+under a minute.
+
+A row leaves the table when its send is over. An empty table is the normal
+state, and one row whose `heldAt` is older than 20 seconds is harmless: the next
+person who comes removes it.
+
+| Log line                                           | Means                                                                                      |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `SEND_TURN_OVER`, `kind: 'deploy'`, `again: false` | A deploy had no result within its 20 seconds. It can still land. Its own checks go on      |
+| `SEND_TURN_OVER`, `kind: 'gift'`, `again: false`   | The same for a gift. The reconciler closes it or records it                                |
+| `SEND_TURN_OVER`, `again: true`                    | The run of that turn was lost before it claimed anything. It gets one more turn at the end |
+
+A few of these lines while the network is slow need nothing. Many in a row mean
+that no transaction of that account gets into a ledger: check the account's
+balance and whether another program signs with its key.
+
+Other sends of the sponsor (balance calls, the registration of an article) take
+no turn. A deploy that the node refuses for one of them is sent again after 2.5
+seconds, at most 8 times.
+
 ## Tips that need a person
 
 `GET /api/health` answers `needsAttention: true` while an accepted tip is at

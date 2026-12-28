@@ -55,7 +55,9 @@ import {
   clocksNow,
   firstPrepares,
   firstTipFor,
+  freshForMs,
 } from '@/lib/payments/firstTipRequest'
+import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
@@ -832,10 +834,11 @@ export function PaymentsEngine() {
       cents: Cents,
       meta: TipMeta,
       requestId: string,
-      pressPriceUsd?: number
+      pressPriceUsd?: number,
+      freshUntil?: number
     ) => void
   >(
-    (target, cents, meta, requestId, pressPriceUsd) => {
+    (target, cents, meta, requestId, pressPriceUsd, freshUntil) => {
       // Never for a pair the session token does not name now. Its callers
       // (a controller's tip() and a taken tap) check this first; this is
       // the net under them, so the outbox never holds an entry made under
@@ -874,6 +877,7 @@ export function PaymentsEngine() {
             }
           : {}),
         ...(payTo ? { payTo } : {}),
+        ...(freshUntil !== undefined ? { freshUntil } : {}),
         createdAt: Date.now(),
         meta: shown,
         // Saved before anything is sent, so every send of it carries it.
@@ -883,6 +887,8 @@ export function PaymentsEngine() {
         setJob(requestId, { status: 'failed', code: 'NOT_SENT' })
         return
       }
+      // Kept in the outbox from here, under this request.
+      leftTips.take(requestId)
       setJob(requestId, { status: 'sending' })
       queue.enqueue(entry)
     },
@@ -1090,15 +1096,23 @@ export function PaymentsEngine() {
   const remoteTips =
     recovered?.userId === userId ? recovered?.outcomes : undefined
   const recentAccepted = session?.recentRequestIds
+  // A tip this browser asked for and never signed is no tip on its way: the
+  // next press sends it (lib/payments/leftTips.ts).
+  const left = useSyncExternalStore(
+    leftTips.subscribe,
+    leftTips.version,
+    () => 0
+  )
   const pending = useMemo(
     () =>
       pendingByArticle(
         entries,
         recentAccepted ?? [],
         (id) => ENDED.has(jobs[id]?.status ?? ''),
-        remoteTips
+        remoteTips?.filter(({ requestId }) => !leftTips.has(pair, requestId))
       ),
-    [entries, recentAccepted, jobs, remoteTips]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entries, recentAccepted, jobs, remoteTips, pair, left]
   )
   const pendingKey = JSON.stringify(pending)
   useEffect(() => {
@@ -1508,11 +1522,15 @@ export function PaymentsEngine() {
           return
         }
         // A first tip sends under its gift ask's request id, with that
-        // ask's prepare, only if it is that same tip and the prepare still
-        // lasts: otherwise a new id, prepared as any tip.
-        const first = options?.first
-          ? firstTipFor(options.first, reg.target, cents, clocksNow())
-          : null
+        // ask's prepare, only if it is that same tip: otherwise a new id,
+        // prepared as any tip. An ask this browser gave up on may have
+        // prepared this same tip too: its press goes under that id, so the
+        // server never holds a second one, nor refuses this one for it.
+        const clocks = clocksNow()
+        const first =
+          (options?.first &&
+            firstTipFor(options.first, reg.target, cents, clocks)) ??
+          leftTips.find(pair, leftChoiceOf(reg.target, cents))
         const requestId = first?.requestId ?? crypto.randomUUID()
         // Decided and recorded synchronously: a second tap is ignored.
         const decision = tapOnce(
@@ -1531,7 +1549,8 @@ export function PaymentsEngine() {
             cents,
             reg.meta,
             requestId,
-            options?.pressPriceUsd
+            options?.pressPriceUsd,
+            first ? clocks.wall + freshForMs(first, clocks) : undefined
           )
       }
       out[id] = {
@@ -1627,19 +1646,30 @@ export function PaymentsEngine() {
         continue
       }
       const b = balanceRef.current
+      // A tip this browser asked for before keeps that request (`tip`).
+      const clocks = clocksNow()
+      const left = leftTips.find(pair, leftChoiceOf(tap.target, cents))
+      const requestId = left?.requestId ?? tap.requestId
       const decision = tapOnce(
         phases.current,
         id,
         cents,
         { online: b.online, available: b.available, unavailable: null },
-        tap.requestId
+        requestId
       )
       setTipState((all) => ({
         ...all,
         [id]: { phase: decision.phase, chosen: all[id]?.chosen ?? null },
       }))
       if (decision.send)
-        sendRef.current(tap.target, cents, tap.meta, tap.requestId)
+        sendRef.current(
+          tap.target,
+          cents,
+          tap.meta,
+          requestId,
+          undefined,
+          left ? clocks.wall + freshForMs(left, clocks) : undefined
+        )
     }
   }, [controllers, live]) // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -21,6 +21,7 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { creditOnTip } from '@/lib/payments/credit'
+import { leftTips } from '@/lib/payments/leftTips'
 import { targetKey } from '@/lib/payments/target'
 import { paymentsStore } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
@@ -289,6 +290,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // From then on it is a request this page used. Any other open tip for this
   // choice still holds.
   const firstTip = useFirstTip(article.id)
+  useSyncExternalStore(leftTips.subscribe, leftTips.version, () => 0)
   const firstRequest =
     firstTip.phase === 'ready'
       ? firstTip.first?.requestId
@@ -301,8 +303,12 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     idle: tip.state.phase === 'idle',
     session,
     own: usedByThisPage,
+    // One this browser asked for and stopped waiting for: the next press of
+    // this tip goes under it (lib/payments/leftTips.ts).
     shown: (id) =>
-      (id === firstRequest && !usedByThisPage(id)) || sentByThisPage(id),
+      (id === firstRequest && !usedByThisPage(id)) ||
+      sentByThisPage(id) ||
+      leftTips.has(session, id),
   })
   const onHeldEndRead = holdTrack.endRead
   const held = heldShown(

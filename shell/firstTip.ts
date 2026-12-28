@@ -7,7 +7,9 @@ import {
   type FirstTipState,
 } from './firstTipState'
 import { figureHold } from './figureHold'
+import { leftTips, type LeftChoice } from '@/lib/payments/leftTips'
 import { paymentsStore } from '@/lib/payments/store'
+import type { FirstTipRequest } from '@/lib/payments/types'
 import { showToast } from '@/system/toast'
 import { firstTipEndNotice } from './firstTipWords'
 import { savedWords } from './savedTipWords'
@@ -175,6 +177,9 @@ type Started = {
   user: string | null
   /** When the grant was first sent; absent while it was not. */
   askedAt?: number
+  /** The request that grant named the tip by, when it was made, and the
+   * session that asked: the server may prepare the tip for it. */
+  asked?: { requestId: string; at: number; session: string }
   /** The passkey that made the account, once it opened: a signed-in start
    * from a reloaded page signs in with this passkey only. */
   credentialId?: string
@@ -192,6 +197,9 @@ type Started = {
    * reloaded page shows it at once, until the server's word of it comes
    * (shell/savedTip.ts). */
   saved?: { endsAt: number; path: string | null; elsewhere?: true }
+  /** The page stopped waiting and said so: a reloaded page says nothing more
+   * of it, and offers the tip again. */
+  again?: true
 }
 
 const localStore = (): Storage | null => {
@@ -221,10 +229,23 @@ function readStarted(): Started | null {
       ...(typeof parsed.askedAt === 'number'
         ? { askedAt: parsed.askedAt }
         : {}),
+      ...(parsed.asked &&
+      typeof parsed.asked.requestId === 'string' &&
+      typeof parsed.asked.at === 'number' &&
+      typeof parsed.asked.session === 'string'
+        ? {
+            asked: {
+              requestId: parsed.asked.requestId,
+              at: parsed.asked.at,
+              session: parsed.asked.session,
+            },
+          }
+        : {}),
       ...(typeof parsed.credentialId === 'string'
         ? { credentialId: parsed.credentialId }
         : {}),
       ...(parsed.unopened ? { unopened: true as const } : {}),
+      ...(parsed.again ? { again: true as const } : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
       ...(parsed.amount && typeof parsed.amount.cents === 'number'
         ? { amount: parsed.amount }
@@ -328,6 +349,10 @@ function noteStarted(next: FirstTipState) {
     })
     return
   }
+  if (next.phase === 'refused' && next.again) {
+    noteAgain(next.id)
+    return
+  }
   if (next.phase !== 'opening') {
     forgetStarted()
     return
@@ -390,6 +415,8 @@ function noteHeld(
   id: string,
   held: { requestId: string; endsAt: number } | null
 ) {
+  // Quilltip's to send now: no control sends under it.
+  if (held) leftTips.take(held.requestId)
   const started = readStarted()
   if (!started || started.id !== id) return
   const kept = stillReaders(started)
@@ -404,12 +431,46 @@ function noteHeld(
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
- * for the reader signed in now. */
-function noteGrantAsked(id: string) {
+ * for the reader signed in now, and the server may prepare the tip. */
+function noteGrantAsked(id: string, request: FirstTipRequest) {
   const started = readStarted()
   if (!started || started.id !== id) return
   const kept = stillReaders(started)
-  if (kept) writeStarted({ ...kept, askedAt: kept.askedAt ?? Date.now() })
+  if (!kept) return
+  const session = sessionOf(kept.user)
+  writeStarted({
+    ...kept,
+    askedAt: kept.askedAt ?? Date.now(),
+    ...(session
+      ? {
+          asked: {
+            requestId: request.requestId,
+            at: request.madeAt.wall,
+            session,
+          },
+        }
+      : {}),
+  })
+}
+
+/** This reader's session as the page's store names it, or null when they
+ * are not the one signed in here. */
+function sessionOf(user: string | null): string | null {
+  paymentsStore.readSession()
+  return user !== null && reader() === user ? paymentsStore.get().session : null
+}
+
+/** A reloaded page never signed what the grant's ask prepared: the next
+ * press of the same tip goes under that request. */
+function leaveAsked({ asked, articleId, amount, passage }: Started) {
+  if (!asked || !amount) return
+  leftTips.leave(asked.session, {
+    requestId: asked.requestId,
+    articleId,
+    amountCents: amount.cents,
+    highlight: passage ?? null,
+    madeAt: { steady: null, wall: asked.at },
+  })
 }
 
 let giftTimer: ReturnType<typeof setTimeout> | null = null
@@ -487,10 +548,17 @@ firstTipState.subscribe(() => {
 // A press that ended: the reader may start again, if the server says so.
 firstTipState.subscribe(offerAgain)
 
-/** The hold and the record end (sign-out, another reader). */
-export function endGiftWait() {
+/** The hold and the record end. */
+function endWait() {
   forgetStarted()
   giftOnWay(false)
+}
+
+/** The same at a sign-out, or for another reader: nothing the last one asked
+ * for stays. */
+export function endGiftWait() {
+  endWait()
+  leftTips.clear()
 }
 
 // Another reader on this page (a sign-out, a sign-in): the hold and the
@@ -675,6 +743,9 @@ async function restoreStarted() {
     reader() !== now
   )
     return
+  if (!started.held) leaveAsked(started)
+  // Its end was said before the reload: only the way on is left.
+  if (started.again && now) return offerUnasked(started, now)
   // Quilltip holds this press's signed tip: what the server says of it
   // comes first.
   if (started.held && now) return restoreHeld(started, started.held, now)
@@ -704,23 +775,43 @@ function sayNotSent(started: Started, now: string | null) {
   // Signed in, and no grant was sent: nothing can land, and the account may
   // still take its first grant (the server's window, from the press). The
   // bar's press starts it here, signed in: the grant, then the tip.
-  else if (now && started.askedAt === undefined) {
-    unaskedFrom = {
-      at: started.at,
-      user: now,
-      ...(started.credentialId ? { credentialId: started.credentialId } : {}),
-      ...(started.unopened ? { unopened: true } : {}),
-    }
-    giftOnWay(
-      true,
-      started.at + GIFT_WAIT_MS - Date.now(),
-      now,
-      started.id,
-      GIFT_UNASKED_ATTR
-    )
-  }
+  else if (now && started.askedAt === undefined) offerUnasked(started, now)
   // Signed out: the end is said once.
   else forgetStarted(started.id)
+}
+
+/** The bar offers the first tip of this press again, signed in, until the
+ * server's window from the press ends. */
+function offerUnasked(started: Started, user: string) {
+  unaskedFrom = {
+    at: started.at,
+    user,
+    ...(started.credentialId ? { credentialId: started.credentialId } : {}),
+    ...(started.unopened ? { unopened: true } : {}),
+  }
+  giftOnWay(
+    true,
+    started.at + GIFT_WAIT_MS - Date.now(),
+    user,
+    started.id,
+    GIFT_UNASKED_ATTR
+  )
+}
+
+/** The page stopped waiting: nothing was sent, and its account or its gift
+ * may still come. The bar offers the tip again, here and after a reload, for
+ * the same reader. */
+function noteAgain(id: string) {
+  const started = readStarted()
+  const kept = started?.id === id ? stillReaders(started) : null
+  if (!kept?.user || Date.now() - kept.at >= GIFT_WAIT_MS) {
+    forgetStarted()
+    return
+  }
+  // Its hold, if any, was let go, and what it asked for is kept by itself
+  // (JSON drops an undefined field).
+  writeStarted({ ...kept, held: undefined, asked: undefined, again: true })
+  offerUnasked(kept, kept.user)
 }
 
 /** How often a reloaded page reads its held first tip while it waits. */
@@ -1024,7 +1115,7 @@ export const firstTip = {
     // Another tip (from a wallet): the saved one is as it was.
     if (firstTipSaved()) return
     // A tip went: the money is here, and a reload says nothing more.
-    if (giftTimer || readStarted()) endGiftWait()
+    if (giftTimer || readStarted()) endWait()
     const state = firstTipState.get()
     if (state.phase !== 'refused' || !state.notSent) return
     if (!firstTip.endIsForReader()) return
@@ -1071,6 +1162,7 @@ export const firstTipWriter = {
     held: { requestId: string; endsAt: number },
     accepted: boolean
   ) {
+    leftTips.take(held.requestId)
     const current = firstTipState.get()
     if (current.phase !== 'opening' || current.id !== id) return
     if (untakenTimer) clearTimeout(untakenTimer)
@@ -1139,10 +1231,25 @@ export const firstTipWriter = {
   heldTip(id: string, held: { requestId: string; endsAt: number } | null) {
     noteHeld(id, held)
   },
-  /** The run's grant was sent (its first ask): a reload from now holds
-   * "Add money" while the practice money may land. */
-  grantAsked(id: string) {
-    noteGrantAsked(id)
+  /** The run's grant was sent (its first ask), with the tip's request: a
+   * reload from now holds "Add money" while the practice money may land.
+   *
+   * Returns what the run calls when it is over and its tip is not signed:
+   * whichever control sends the same tip next, the bar with the run's own
+   * ready tip first, sends it under this request. Nothing is kept once
+   * another session is signed in here, or none. */
+  grantAsked(id: string, user: string | null, request: FirstTipRequest) {
+    noteGrantAsked(id, request)
+    const session = sessionOf(user)
+    return () => {
+      if (sessionOf(user) === session) leftTips.leave(session, request)
+    }
+  },
+  /** The request a run of this reader left for this same tip: the new run
+   * goes on under it, so the server never holds two. It stays left until the
+   * tip is sent: a run that ends early loses nothing. */
+  leftAsk(user: string | null, choice: LeftChoice): FirstTipRequest | null {
+    return leftTips.find(sessionOf(user), choice)
   },
   /** The run's account signed in here (its own passkey step or sign-in):
    * the record is its reader's, with the passkey that made it. `unopened`:

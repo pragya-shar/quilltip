@@ -36,6 +36,7 @@ import {
   type AccountCode,
 } from './lib/passkey/account'
 import { stoppable } from './lib/sponsor/run'
+import { NOT_QUEUED_PAUSE_MS } from './lib/sponsor/turns'
 import {
   lookAtDeploy,
   runAccountDeploy,
@@ -44,6 +45,7 @@ import {
   type DeployOutcome,
   LAND_MARGIN_MS,
   NOT_LANDED,
+  NOT_QUEUED,
 } from './lib/passkey/deploy'
 
 class ConfigError extends Error {
@@ -54,6 +56,9 @@ class ConfigError extends Error {
 const PAGE = 200
 /** Pages searched for one ledger before giving up (a ledger holds fewer). */
 const MAX_PAGES = 10
+/** Sends of one attempt while the node does not queue them, about as long as
+ * it keeps the transaction that is in the way. */
+const MAX_SENDS = 8
 
 function accountCode(passphrase: string): AccountCode {
   const wasmHash = process.env.SPONSOR_ACCOUNT_WASM_HASH?.trim().toLowerCase()
@@ -313,16 +318,24 @@ export async function deployAccount(
       allowHttp: chain.rpcUrl.startsWith('http://'),
       ...(opts.ask ? { timeout: opts.ask.readTimeoutMs } : {}),
     })
-    outcome = await runAccountDeploy(
-      chainFor(
-        ctx,
-        opts.ask ? stoppable(server, opts.ask.stop) : server,
-        chain.passphrase,
-        (payload) => sponsorAccountDeploy(ctx, payload, opts.ask)
-      ),
-      target,
-      code
+    const deployChain = chainFor(
+      ctx,
+      opts.ask ? stoppable(server, opts.ask.stop) : server,
+      chain.passphrase,
+      (payload) => sponsorAccountDeploy(ctx, payload, opts.ask)
     )
+    for (let sends = 1; ; sends++) {
+      outcome = await runAccountDeploy(deployChain, target, code)
+      // Not queued: another transaction of the sponsor's is in the way until
+      // the next ledger, one that takes no turn (`lib/sponsor/turns.ts`).
+      const again =
+        outcome.kind === 'failed' &&
+        outcome.error === NOT_QUEUED &&
+        sends < MAX_SENDS &&
+        !(opts.ask && Date.now() + NOT_QUEUED_PAUSE_MS >= opts.ask.signBy)
+      if (!again) break
+      await new Promise((resolve) => setTimeout(resolve, NOT_QUEUED_PAUSE_MS))
+    }
   } catch (error) {
     // A setting no retry can fix stops; anything else (the network, the
     // node) is tried again, under the attempt ceiling.

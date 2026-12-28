@@ -1,5 +1,12 @@
 import { backendDeployment } from '../deploy/previewBackend'
 
+/**
+ * How long the backend may go without a look at all of its timed jobs. The
+ * look runs each minute and is marked about every five
+ * (convex/lib/lookMark.ts), so this is three marks late.
+ */
+export const LOOK_SILENT_MS = 20 * 60_000
+
 export type BackendStatus = 'ok' | 'unreachable' | 'unconfigured'
 
 export type HealthReport = {
@@ -16,6 +23,13 @@ export type HealthReport = {
    */
   tabReady: boolean | null
   needsAttention: boolean | null
+  /**
+   * The backend looks each minute which timed jobs have work. False when the
+   * look stopped, or cannot ask one of the jobs, for `LOOK_SILENT_MS`, and
+   * before the first look; null when unknown, also from a backend that does
+   * not say. It does not change `status`.
+   */
+  jobsLook: boolean | null
   checkedAt: string
 }
 
@@ -56,13 +70,24 @@ export async function checkBackend(
   }
 }
 
-// Fetch both signals once. Missing or unreadable fields stay unknown.
+/**
+ * The backend answers with a time and no more: its answer is kept until the
+ * mark changes, so only a clock outside it sees that the marks stopped.
+ */
+function looksNow(lookedUntil: unknown, now: number): boolean | null {
+  if (lookedUntil === null) return false
+  return typeof lookedUntil === 'number'
+    ? now - lookedUntil <= LOOK_SILENT_MS
+    : null
+}
+
+// Fetch all signals once. Missing or unreadable fields stay unknown.
 export async function checkChainHealth(
   convexUrl: string | undefined,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 2_000
 ) {
-  const unknown = { tabReady: null, needsAttention: null }
+  const unknown = { tabReady: null, needsAttention: null, jobsLook: null }
   if (!convexUrl) return unknown
   try {
     const response = await fetchImpl(new URL('/api/query', convexUrl), {
@@ -79,7 +104,11 @@ export async function checkChainHealth(
     if (!response.ok) return unknown
     const body = (await response.json()) as {
       status?: string
-      value?: { tabReady?: unknown; needsAttention?: unknown }
+      value?: {
+        tabReady?: unknown
+        needsAttention?: unknown
+        lookedUntil?: unknown
+      }
     }
     if (body.status !== 'success') return unknown
     const signal = (value: unknown) =>
@@ -87,6 +116,7 @@ export async function checkChainHealth(
     return {
       tabReady: signal(body.value?.tabReady),
       needsAttention: signal(body.value?.needsAttention),
+      jobsLook: looksNow(body.value?.lookedUntil, Date.now()),
     }
   } catch {
     return unknown
@@ -100,6 +130,7 @@ export function buildHealthReport(input: {
   convexUrl?: string
   needsAttention?: boolean | null
   tabReady?: boolean | null
+  jobsLook?: boolean | null
   now?: Date
 }): HealthReport {
   return {
@@ -111,6 +142,7 @@ export function buildHealthReport(input: {
     backendDeployment: backendDeployment(input.convexUrl),
     tabReady: input.tabReady ?? null,
     needsAttention: input.needsAttention ?? null,
+    jobsLook: input.jobsLook ?? null,
     checkedAt: (input.now ?? new Date()).toISOString(),
   }
 }

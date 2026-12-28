@@ -15,7 +15,10 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  * - `data`: ready (default), empty, unreachable, long (an unbreakable
  *   word everywhere), worst (the worst realistic text: a web address, a
  *   200-character title, right-to-left, marks, markup, emoji, one letter),
- *   sentence (an opening whose first sentence runs past 60 words).
+ *   sentence (an opening whose first sentence runs past 60 words), one (an
+ *   article of three short lines, and no other).
+ * - `library`: open (default), closed, or unsaid (an older backend, which
+ *   does not say).
  * - `auth`: signed-out (default), signed-in, loading (never answers).
  * - `draft`: none (default) or some: the signed-in person's latest draft.
  * - `latest`: none (default), some, long (a long name and title) or error:
@@ -43,7 +46,15 @@ import type { TodayData, TodayResult } from '../../../components/today/types'
  *   visit could.
  */
 export type FixtureState = {
-  data: 'ready' | 'empty' | 'unreachable' | 'long' | 'worst' | 'sentence'
+  data:
+    | 'ready'
+    | 'empty'
+    | 'unreachable'
+    | 'long'
+    | 'worst'
+    | 'sentence'
+    | 'one'
+  library: 'open' | 'closed' | 'unsaid'
   auth: 'signed-out' | 'signed-in' | 'loading'
   delay: number
   title: 'long' | null
@@ -58,15 +69,18 @@ export function stateFrom(search: string): FixtureState {
   const params = new URLSearchParams(search)
   const data = params.get('data')
   const auth = params.get('auth')
+  const library = params.get('library')
   return {
     data:
       data === 'empty' ||
       data === 'unreachable' ||
       data === 'long' ||
       data === 'worst' ||
-      data === 'sentence'
+      data === 'sentence' ||
+      data === 'one'
         ? data
         : 'ready',
+    library: library === 'closed' || library === 'unsaid' ? library : 'open',
     auth: auth === 'signed-in' || auth === 'loading' ? auth : 'signed-out',
     delay: Number(params.get('delay') ?? 300) || 0,
     title: params.get('title') === 'long' ? 'long' : null,
@@ -325,6 +339,21 @@ function sentenceResult(result: TodayResult): TodayResult {
   }
 }
 
+/** The one article there is: three short lines, shown whole. */
+const oneResult = (result: TodayResult): TodayResult => ({
+  ...result,
+  opening: {
+    ...result.opening!,
+    title: 'Hello',
+    paragraphs: ['What is this? Is it any good?', 'I think so.', 'Ama'],
+    continues: false,
+    minutesLeft: 0,
+    peek: '',
+    shorter: [],
+  },
+  more: [],
+})
+
 /** Three lines at 390 and 360 in the display face, four at 320. */
 export const LONG_TITLE =
   'The lamp on Orchard Street and the evening it went dark'
@@ -333,8 +362,12 @@ export function todayData(state: FixtureState): TodayData {
   if (state.data === 'unreachable') return { status: 'unreachable' }
   const answer = answerFixtureQuery('today:opening', { at: FIXTURE_NOW })!
     .value as TodayResult
-  const ready =
-    state.leave.length > 0 ? { ...answer, notOffered: state.leave } : answer
+  const ready = {
+    ...answer,
+    ...(state.leave.length > 0 ? { notOffered: state.leave } : {}),
+    library: state.library === 'open',
+  }
+  if (state.library === 'unsaid') Reflect.deleteProperty(ready, 'library')
   const result =
     state.data === 'empty'
       ? { ...ready, opening: null, more: [] }
@@ -344,7 +377,9 @@ export function todayData(state: FixtureState): TodayData {
           ? worstResult(ready)
           : state.data === 'sentence'
             ? sentenceResult(ready)
-            : ready
+            : state.data === 'one'
+              ? oneResult(ready)
+              : ready
   // A long title goes on whatever opening the text gives.
   if (state.title === 'long' && result.opening)
     return {

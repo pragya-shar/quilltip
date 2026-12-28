@@ -156,7 +156,7 @@ export default function FirstTipBody({
   // Signed in from another tab while this sheet waits (that tab made the
   // account): nothing is left to do here. The sheet closes, and the line
   // stays chosen for this tab's own next press.
-  const auth = useBalanceReading().auth
+  const { auth, available } = useBalanceReading()
   // Only a sheet opened by a signed-out press waits for one; a sheet
   // opened for a signed-in reader's refusal is already that reader's.
   // (From the props, known at render: the flow learns them in an effect.)
@@ -289,13 +289,20 @@ export default function FirstTipBody({
     </button>
   )
 
+  /** "Not open yet" ends once there is money beside this sheet: the account
+   * opened after the page stopped waiting for it. */
+  const reasonNow = (reason: Refusal): Refusal =>
+    reason === 'not-open' && available && available.cents > 0
+      ? 'unanswered'
+      : reason
+
   /** A refusal's title: the account is called ready only where it is. */
   const refusedTitle = (reason: Refusal) =>
     reason === 'account-failed' || reason === 'account-fee'
       ? words.accountFailedTitle
-      : reason === 'not-open'
+      : reasonNow(reason) === 'not-open'
         ? words.notOpenTitle
-        : reason === 'unanswered' || reason === 'network'
+        : reasonNow(reason) === 'unanswered' || reason === 'network'
           ? words.notSentTitle
           : words.readyTitle
 
@@ -308,7 +315,7 @@ export default function FirstTipBody({
         : words.signInAgainWhy[refusal.why]
       : refusal.reason === 'connection-limit' && refusal.resetAt
         ? words.refused[refusal.reason] + words.connectionReset(refusal.resetAt)
-        : words.refused[refusal.reason]
+        : words.refused[reasonNow(refusal.reason)]
 
   // Opened for a press's refusal: nothing is drawn until the flow has it
   // (its effect), never the start for a moment.

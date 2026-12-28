@@ -9,6 +9,7 @@ import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { firstTipTitle } from '@/components/newcomer/title'
 import { words } from '@/components/newcomer/words'
 import { sheetStack } from '@/shell/sheetStack'
+import { BalanceSourceContext, type BalanceReading } from '@/shell/balance'
 import {
   NewcomerError,
   installNewcomerServices,
@@ -115,7 +116,11 @@ const settle = () =>
     for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
   })
 
-async function show(cents: number, extra: Record<string, unknown> = {}) {
+async function show(
+  cents: number,
+  extra: Record<string, unknown> = {},
+  balance?: () => BalanceReading
+) {
   resetPageFlow()
   // A reader signed in on this page, as after the passkey's own sign-in
   // (a test that signs someone in itself keeps its own).
@@ -126,20 +131,30 @@ async function show(cents: number, extra: Record<string, unknown> = {}) {
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)
-  await act(async () =>
-    root!.render(
-      h(
-        Suspense,
-        { fallback: null },
-        h(FirstTip, {
-          props: { intent: intentOf(cents), ...extra },
-          close: vi.fn(),
-        })
+  const sheet = h(
+    Suspense,
+    { fallback: null },
+    h(FirstTip, {
+      props: { intent: intentOf(cents), ...extra },
+      close: vi.fn(),
+    })
+  )
+  const redraw = () =>
+    act(async () =>
+      root!.render(
+        balance
+          ? h(
+              BalanceSourceContext.Provider,
+              // A new source each time: every reader reads again.
+              { value: () => balance() },
+              sheet
+            )
+          : sheet
       )
     )
-  )
+  await redraw()
   await settle()
-  return el
+  return Object.assign(el, { redraw })
 }
 const text = (el: Element) => el.textContent ?? ''
 const buttons = (el: Element) =>
@@ -489,6 +504,32 @@ describe('true words on every view', () => {
       }).toEqual({ title, notice: sentence, buttons: [...ways] })
     }
   )
+
+  it('the account opens after its sheet said "not open yet": the sheet stops saying so once the money is there, and the way on stays', async () => {
+    let reading: BalanceReading = {
+      auth: 'signed-in',
+      available: money(0),
+      status: 'ready',
+    }
+    const el = await show(100, {}, () => reading)
+    await act(async () =>
+      pageFlow(services).refusedHere(intentOf(100), 'not-open')
+    )
+    await settle()
+    const said = () => ({
+      title: el.querySelector('.qt-newcomer__title')?.textContent,
+      notice: notice(el),
+      buttons: buttons(el),
+    })
+    expect(said().title).toBe('Your account is not open yet')
+    reading = { ...reading, available: money(500) }
+    await el.redraw()
+    expect(said()).toEqual({
+      title: 'Your tip was not sent',
+      notice: 'There was no answer in time, so the tip was not sent.',
+      buttons: ['Try again: tip $1', 'Not now'],
+    })
+  })
 
   it.each([false, true])(
     'asks for the gift again only if the account retry was scheduled (%s)',

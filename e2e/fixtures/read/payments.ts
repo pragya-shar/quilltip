@@ -91,6 +91,13 @@ let base = fakePayments(
 
 type Sent = { requestId: string; cents: number; target: TipTarget }
 
+/** `exact=1`: a new reader's balance as the server counts it: only money from
+ * Quilltip, in exact cents. After one tip it names that tip (`onlyTip`). */
+const exact = params.get('exact') === '1'
+const figure = (cents: number) => (exact ? money(cents) : convertedMoney(cents))
+/** The requests the fixture's server took from this page. */
+const taken: string[] = []
+
 let state = {
   cents: 100,
   // Short of the $1 default when blocked on the balance. Nothing: all of the
@@ -377,6 +384,7 @@ async function tip(target: TipTarget, first?: FirstTipRequest) {
                   amount,
                 },
     })
+  taken.push(requestId)
   set({
     available: state.available - entry.cents,
     phase: { phase: 'sent', requestId, amount },
@@ -565,8 +573,15 @@ function balanceView(s: typeof state): BalanceView {
   return {
     ...base.balance,
     ...deviceOf(),
-    available: scenario === 'no-price' ? null : convertedMoney(s.available),
+    available: scenario === 'no-price' ? null : figure(s.available),
     ...practiceOf(convertedMoney(s.available)),
+    ...(exact && {
+      holds: 'practice' as const,
+      practiceLeft: money(s.available),
+      ...(taken.length === 1 && {
+        onlyTip: { requestId: taken[0]!, gift: money(GIFT_CENTS) },
+      }),
+    }),
     price: scenario === 'no-price' ? null : base.balance.price,
     noAmountReason:
       scenario === 'no-price'
@@ -679,7 +694,7 @@ export function useFakeBalanceReading(): BalanceReading {
     return { auth: 'signed-in', available: null, status: 'unavailable' }
   return {
     auth: 'signed-in',
-    available: convertedMoney(s.available),
+    available: figure(s.available),
     status: 'ready',
   }
 }

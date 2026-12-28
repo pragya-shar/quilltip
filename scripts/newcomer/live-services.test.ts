@@ -530,6 +530,38 @@ describe('the grant, when its answer is late', () => {
       return { c, answered: () => answer }
     }
 
+    it.each([
+      ['PRACTICE_PENDING', 1],
+      ['PRACTICE_ACCOUNT_WAITING', 1],
+      ['PRACTICE_BUDGET', 0],
+      [null, 0],
+    ])(
+      'the server answers %s: the run is told that it waits %d time(s)',
+      async (code, told) => {
+        const m = await load()
+        const c = convexWith({
+          grantFirst: async () => {
+            throw code ? refusal(code) : new Error('fetch failed')
+          },
+        })
+        m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+        vi.useFakeTimers()
+        const order: string[] = []
+        void m
+          .liveServices()
+          .grantGift({
+            extractable: false,
+            devicePublicKey: KEY,
+            sent: () => order.push('sent'),
+            waiting: () => order.push('waiting'),
+          })
+          .catch(() => {})
+        await vi.advanceTimersByTimeAsync(0)
+        expect(order).toEqual(['sent', ...Array(told).fill('waiting')])
+        await vi.advanceTimersByTimeAsync(60_000)
+      }
+    )
+
     it('granted and indexed: the answer is yes at once, with no second ask', async () => {
       const { c, answered } = await waiting()
       // The account opens a moment before its grant shows.

@@ -107,6 +107,10 @@ export type FirstTipState =
        * ended while the account was still opening (whether it opened is
        * not known), or by tipping going off before the tip was taken. */
       unconfirmed?: true
+      /** The page stopped waiting for the account or its gift, and the sheet
+       * says so: the bar offers the tip again, signed in
+       * (`GIFT_UNASKED_ATTR`). */
+      again?: true
       /** A saved tip that ended: why, in one sentence. */
       why?: string
       about?: FirstTipAbout

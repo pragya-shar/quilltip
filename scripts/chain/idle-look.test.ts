@@ -5,10 +5,12 @@
 import { convexTest } from 'convex-test'
 import { defineSchema } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { internal } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
+import { LOOK_MARK_MS } from '../../convex/lib/lookMark'
 import { INDEX_WAIT_MS } from '../../convex/practiceStore'
 import schema from '../../convex/schema'
 import { CORE, TOKEN } from './fixtures'
+import { tablesRead } from './fixtures/tablesRead'
 import { TAB } from './tab-kit'
 import { LIST, USDC_TAB, XLM_SAC } from './two-contract-kit'
 
@@ -264,6 +266,171 @@ describe("the minute's look", () => {
     expect(await look(t)).toEqual([])
     vi.setSystemTime(T0 + 2 * MIN)
     expect(await look(t)).toEqual(['sweep wallet tips'])
+  })
+})
+
+describe('the mark of the look', () => {
+  const marks = (t: T) => t.run(({ db }) => db.query('lookMarks').collect())
+  const scheduled = (t: T) =>
+    t.run(async ({ db }) =>
+      (await db.system.query('_scheduled_functions').collect()).map(
+        ({ name }) => name
+      )
+    )
+  const health = async (t: T) =>
+    (await t.query(api.chain.config.getChainConfig, { health: true }))
+      .lookedUntil
+  /** Looks each minute, `minutes` times, and the times that were marked. */
+  async function minutes(t: T, n: number) {
+    const marked = new Set<number>()
+    for (let i = 0; i < n; i++) {
+      vi.setSystemTime(Date.now() + MIN)
+      await look(t)
+      marked.add((await marks(t))[0]!.lookedAt)
+    }
+    return [...marked].map((at) => (at - T0) / MIN)
+  }
+
+  it('is one row, written at the first look and then every five minutes', async () => {
+    const t = world()
+    expect(await health(t)).toBeNull()
+    await look(t)
+    expect(await marks(t)).toMatchObject([{ lookedAt: T0, failing: [] }])
+    expect(await health(t)).toBe(T0)
+    expect(await minutes(t, 60)).toEqual([
+      ...Array.from({ length: 13 }, (_, n) => (n * LOOK_MARK_MS) / MIN),
+    ])
+    expect(await marks(t)).toHaveLength(1)
+  })
+
+  type Host = {
+    syscall: (op: string, args: string) => string
+    asyncSyscall: (op: string, args: string) => Promise<string>
+  }
+  /** `run` while the backend refuses every call that `refuses` names. */
+  async function broken<R>(
+    refuses: (op: string, args: string) => boolean,
+    run: () => Promise<R>
+  ): Promise<R> {
+    const host = globalThis as unknown as { Convex: Host }
+    const real = host.Convex
+    host.Convex = new Proxy(real, {
+      get(target, name) {
+        const value = Reflect.get(target, name) as unknown
+        if (name !== 'syscall' && name !== 'asyncSyscall') return value
+        return (op: string, args: string) => {
+          if (refuses(op, args)) throw new Error('refused')
+          return (value as (o: string, a: string) => unknown)(op, args)
+        }
+      },
+    })
+    try {
+      return await run()
+    } finally {
+      host.Convex = real
+    }
+  }
+
+  it('stays where it was when a look fails as a whole', async () => {
+    const t = world()
+    await look(t)
+    await insert(t, 'practiceGrants', { status: 'pending', updatedAt: 0 })
+    vi.setSystemTime(T0 + 10 * MIN)
+    await expect(
+      broken(
+        (op) => op === '1.0/schedule',
+        () => look(t)
+      )
+    ).rejects.toThrow('refused')
+    expect(await health(t)).toBe(T0)
+    // The next look that ends marks at once.
+    vi.setSystemTime(T0 + 11 * MIN)
+    await look(t)
+    expect(await health(t)).toBe(T0 + 11 * MIN)
+  })
+
+  it.each([
+    ['the first mark', 0, '1.0/insert'],
+    ['a later mark', 1, '1.0/shallowMerge'],
+    ['the read of the mark', 1, '1.0/queryStream'],
+  ])('starts the jobs also when %s is refused', async (_, looks, refused) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const t = world()
+    for (let i = 0; i < looks; i++) await look(t)
+    const before = await marks(t)
+    await insert(t, 'practiceGrants', { status: 'pending', updatedAt: 0 })
+    vi.setSystemTime(T0 + 10 * MIN)
+    let refusals = 0
+    const started = await broken(
+      (op, args) => {
+        if (op !== refused || !args.includes('lookMarks')) return false
+        refusals++
+        return true
+      },
+      () => look(t)
+    )
+    expect(refusals).toBe(1)
+    expect(started).toEqual(['reconcile practice grants'])
+    expect(await scheduled(t)).toEqual(['practice:reconcile'])
+    expect(await marks(t)).toEqual(before)
+    expect(warn).toHaveBeenCalledOnce()
+    // The same work a minute later, with the mark allowed.
+    vi.setSystemTime(T0 + 11 * MIN)
+    expect(await look(t)).toEqual(started)
+    expect(await health(t)).toBe(T0 + 11 * MIN)
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('names a job it cannot ask, from the first failure until it answers', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const t = world()
+    /** Looks each minute, but cannot read these tables. */
+    const without = (tables: string[], n: number) =>
+      broken(
+        (op, args) =>
+          op === '1.0/queryStream' &&
+          tables.some((table) => args.includes(`"${table}`)),
+        () => minutes(t, n)
+      )
+    await look(t)
+    await without(['practiceGrants'], 1)
+    const since = T0 + MIN
+    const grants = { job: 'reconcile practice grants', since }
+    expect(await marks(t)).toMatchObject([
+      { lookedAt: since, failing: [grants] },
+    ])
+    // The marks go on, and the health answer stays at the failure.
+    expect(await without(['practiceGrants'], 24)).toEqual([1, 6, 11, 16, 21])
+    expect(await marks(t)).toMatchObject([
+      { lookedAt: T0 + 21 * MIN, failing: [grants] },
+    ])
+    expect(await health(t)).toBe(since)
+    // One more that fails is named at once and has its own time.
+    await without(['practiceGrants', 'highlightTips'], 1)
+    const credits = { job: 'sync v2 tip earnings', since: T0 + 26 * MIN }
+    expect((await marks(t))[0]!.failing).toEqual([credits, grants])
+    expect(await health(t)).toBe(since)
+    // The older one answers: the other one's time stands.
+    await without(['highlightTips'], 1)
+    expect((await marks(t))[0]!.failing).toEqual([credits])
+    expect(await health(t)).toBe(credits.since)
+    await minutes(t, 1)
+    expect((await marks(t))[0]!.failing).toEqual([])
+    expect(await health(t)).toBe(T0 + 28 * MIN)
+  })
+
+  it('leaves the answer that pages keep open as it is', async () => {
+    const t = world()
+    const page = () => t.query(api.chain.config.getChainConfig, {})
+    await look(t)
+    const before = await page()
+    expect(before).not.toHaveProperty('lookedUntil')
+    // It reads no mark, so no mark can ask it again.
+    expect(await tablesRead(page)).toEqual(['chainConfig'])
+    await minutes(t, 10)
+    expect(await page()).toEqual(before)
+    // The health answer does read it.
+    expect(await tablesRead(() => health(t))).toContain('lookMarks')
   })
 })
 

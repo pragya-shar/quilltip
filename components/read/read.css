@@ -338,6 +338,11 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
+  .qt-read__next-by {
+    color: var(--qt-ink-3);
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+  }
   .qt-read__next-link {
     justify-self: end;
     display: inline-flex;
@@ -1089,15 +1094,22 @@
         :has([data-wallet-tip-action]:not([data-quiet]))
       )
       > .qt-read__top:has(.qt-read__who:not([data-said])):not(
-        :has(.qt-read__acts)
+        :has(:is(.qt-read__acts, .qt-read__payee))
       ),
-    .qt-read__who:not([data-said]) {
+    .qt-read__who:not([data-said], :has(> .qt-read__payee)),
+    .qt-read__wrote {
       display: none;
     }
     .qt-read__dock[data-cold='on'] :is(.qt-read__who, .qt-tip__note) {
       min-height: 0;
       font-size: 20px;
       line-height: 1.25;
+    }
+    /* Who is paid, where that is not the author, stays: two rows beside Keep
+     * and Share, in the height those have. */
+    .qt-read__dock[data-cold] .qt-read__who:has(> .qt-read__payee) {
+      font-size: clamp(min(12px, 7vw), 5vw, 18px);
+      line-height: 1.2;
     }
     .qt-read__dock[data-cold] > .qt-read__cold-act,
     .qt-read__wallet-tip .qt-tip__button[data-quiet],
@@ -1108,6 +1120,20 @@
       > .qt-read__wallet:empty {
       grid-column: 1 / -1;
       justify-self: start;
+    }
+  }
+  /* A phone at 200% page zoom has no room for them side by side: Keep and
+   * Share take the next row, also in the height the bar is placed by. */
+  @container qt-read-dock (max-width: 200px) {
+    .qt-read__top:has(.qt-read__payee) {
+      flex-wrap: wrap;
+      > .qt-read__note {
+        flex-basis: 100%;
+      }
+    }
+    .qt-read__dock[data-measure]
+      > .qt-read__top:has(.qt-read__payee):not(:has(.qt-read__acts)) {
+      padding-block-end: var(--qt-hit);
     }
   }
 
@@ -1365,6 +1391,17 @@
         )
         > .qt-read__wallet:empty {
         grid-row: 2;
+      }
+    }
+    /* In larger text there, who is paid stays and the author's name is the
+     * header's to say, so the bar is no taller for it. */
+    @container qt-read-dock (max-width: 35rem) {
+      .qt-read__wrote {
+        display: none;
+      }
+      .qt-read__dock[data-cold] .qt-read__who:has(> .qt-read__payee) {
+        font-size: 18px;
+        line-height: 1.2;
       }
     }
     .qt-read__wallet:has([data-quiet]) .qt-tip__note {

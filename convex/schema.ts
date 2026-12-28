@@ -10,6 +10,7 @@ import { countsTables } from './schema/counts'
 import { firstTipTables } from './schema/firstTips'
 import { savedTipTables } from './schema/savedTips'
 import { ledgerMarkTables } from './schema/ledgerMarks'
+import { lookMarkTables } from './schema/lookMarks'
 import { loopTables } from './schema/loop'
 import { moneyMovesTables } from './schema/moneyMoves'
 import { nftAutoMintTables } from './schema/nftAutoMints'
@@ -17,6 +18,7 @@ import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
 import { passkeyBackupTables } from './schema/passkeyBackup'
 import { practiceTables } from './schema/practice'
+import { sendTurnTables } from './schema/sendTurns'
 import { sponsorTables } from './schema/sponsor'
 import { withdrawalTables } from './schema/tabWithdrawals'
 import { tokensTables } from './schema/tokens'
@@ -949,8 +951,10 @@ export default defineSchema({
   ...confirmationTables,
   ...countsTables,
   ...ledgerMarkTables,
+  ...lookMarkTables,
   ...loopTables,
   ...moneyMovesTables,
+  ...sendTurnTables,
   ...sponsorTables,
   ...practiceTables,
   ...firstTipTables,

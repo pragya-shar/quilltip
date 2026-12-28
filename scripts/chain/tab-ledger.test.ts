@@ -460,6 +460,93 @@ describe("the first tip's prepare from its grant", () => {
     )
     expect(accepted.status).toBe('ACCEPTED')
   })
+
+  describe("the gift's own prepare comes after the page stopped waiting for it", () => {
+    const REQUEST = 'first-tip-late'
+    async function late() {
+      vi.useFakeTimers({ now: T0, toFake: ['Date'] })
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      const gift = () =>
+        as(t, s.readerId).mutation(internal.practiceStore.prepareFirstTip, {
+          requestId: REQUEST,
+          articleId: s.articleId,
+          amountCents: 10,
+          userId: s.readerId,
+          keyId: 0,
+        })
+      /** The page's press, under the request it left; `replaces` when that
+       * prepare may be too old. */
+      const press = (requestId = REQUEST, replaces?: string) =>
+        as(t, s.readerId).mutation(api.tabs.prepareTip, {
+          requestId,
+          ...(replaces ? { replacesRequestId: replaces } : {}),
+          articleId: s.articleId,
+          amountCents: 10,
+          keyId: 0,
+        })
+      const rows = () =>
+        t.run(async (ctx) =>
+          (await ctx.db.query('tips').collect()).map((row) => row.status)
+        )
+      return { t, s, gift, press, rows }
+    }
+
+    it('before the press: the press gets that prepare, and one tip is accepted', async () => {
+      const { t, s, gift, press, rows } = await late()
+      const made = await gift()
+      const pressed = await press()
+      expect(pressed).toMatchObject({
+        prepareId: made.prepareId,
+        existing: true,
+      })
+      await submit(t, s, pressed)
+      expect(await receiptStatuses(t)).toHaveLength(1)
+      expect(await rows()).toHaveLength(1)
+    })
+
+    it('after the press prepared it, or after its tip was accepted: the same row, and nothing more is made', async () => {
+      const { t, s, gift, press, rows } = await late()
+      const pressed = await press()
+      expect((await gift()).prepareId).toBe(pressed.prepareId)
+      await submit(t, s, pressed)
+      expect(await gift()).toMatchObject({
+        prepareId: pressed.prepareId,
+        existing: true,
+      })
+      expect(await receiptStatuses(t)).toHaveLength(1)
+      expect(await rows()).toHaveLength(1)
+    })
+
+    it('the press replaced it as too old: it can never be sent, and a gift that asks for it again makes nothing', async () => {
+      const { t, s, gift, press, rows } = await late()
+      const old = await gift()
+      vi.setSystemTime(Date.now() + 4.5 * 60_000)
+      const fresh = await press('first-tip-again', REQUEST)
+      expect(fresh.existing).toBe(false)
+      expect(await errorCode(submit(t, s, old))).toBe('TAB_PREPARE_NOT_FOUND')
+      expect(await errorCode(gift())).toBe('TAB_PREPARE_EXPIRED')
+      await submit(t, s, fresh)
+      expect(await errorCode(gift())).toBe('TAB_PREPARE_EXPIRED')
+      expect(await errorCode(submit(t, s, old))).toBe('TAB_PREPARE_NOT_FOUND')
+      expect(await receiptStatuses(t)).toHaveLength(1)
+      expect(await rows()).toHaveLength(2)
+    })
+
+    it('long after its time: the press replaces it all the same, once', async () => {
+      const { t, s, gift, press } = await late()
+      const old = await gift()
+      vi.setSystemTime(Date.now() + 10 * 60_000)
+      const fresh = await press('first-tip-again', REQUEST)
+      expect(await errorCode(press('first-tip-third', REQUEST))).toBe(
+        'TAB_TIP_PENDING'
+      )
+      expect(await errorCode(submit(t, s, old))).toBe('TAB_PREPARE_NOT_FOUND')
+      await submit(t, s, fresh)
+      expect(await receiptStatuses(t)).toHaveLength(1)
+    })
+  })
+
   it.each([true, false])(
     'preserves a committed receipt only if acceptance preceded retirement (%s)',
     async (acceptedFirst) => {

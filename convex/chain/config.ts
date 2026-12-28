@@ -8,6 +8,7 @@
  */
 import { needsAttention } from '../lib/sponsor/fundingQueue'
 import { tipsNeedAttention } from '../lib/chain/tipAlerts'
+import { lookedUntil } from '../lib/lookMark'
 import { ConvexError, v } from 'convex/values'
 import {
   Account,
@@ -80,13 +81,15 @@ export const getChainConfig = query({
       // Keys and settlement ready (`tabReadiness.ts`). One boolean: which
       // check failed is for operators only (`chain/tabReadiness`).
       tabReady: evaluateTabReadiness(process.env, cached).ready,
-      // Do not subscribe ordinary readers to changes in the work queue.
+      // Do not subscribe ordinary readers to changes in the work queue, nor
+      // to the look's marks.
       ...(health
         ? {
             needsAttention: eitherSignal(
               await needsAttention(ctx),
               await tipsNeedAttention(ctx)
             ),
+            lookedUntil: await lookedUntil(ctx),
           }
         : {}),
     }

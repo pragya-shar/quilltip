@@ -30,6 +30,7 @@ import {
 } from '../../lib/payments/views'
 import { centsToStroops } from '../../convex/lib/chain/tabLedger'
 import { centsFromBaseUnits } from '../../convex/lib/moneyViews'
+import { dockAddMoney } from '../../lib/pocket/addMoneyWay'
 
 const NOW = Date.UTC(2026, 10, 27, 18, 0, 0)
 const PRICE = 0.3475
@@ -164,6 +165,47 @@ describe('practice grant information', () => {
       })
     }
   )
+  // The first practice money goes to the account's address, which may open
+  // after it: until then the balance reads as none, with no address.
+  it('practice money sent to an account that is not open yet is on its way, never spent', () => {
+    const sent = { started: true, grantsOn: true, grantWaiting: false }
+    const seen = (over: Parameters<typeof session>[0]) => {
+      const balance = balanceViewOf({
+        ...input,
+        session: session({ practice: sent, ...over }),
+      })
+      return {
+        waiting: balance.practice?.grantWaiting,
+        bar: dockAddMoney(balance, true),
+      }
+    }
+    const before = { status: 'none' as const, tokens: [], availableCents: 0 }
+    expect({
+      notOpen: seen({ ...before, accountAddress: null, wallet: null }),
+      // The account is open, and its balance was closed once the gift was
+      // spent and the reader's own money withdrawn: not on its way.
+      closed: seen(before),
+      // No practice money was sent.
+      notSent: seen({
+        ...before,
+        accountAddress: null,
+        wallet: null,
+        practice: { ...sent, started: false },
+      }).waiting,
+    }).toEqual({
+      notOpen: {
+        waiting: true,
+        bar: { line: 'Your practice money is on its way.' },
+      },
+      closed: {
+        waiting: false,
+        bar: {
+          line: 'Your practice money is spent. Adding your own money comes later.',
+        },
+      },
+      notSent: false,
+    })
+  })
   // The key the server would raise, and the key this browser holds. Id 0 is
   // an account's first key.
   it.each([

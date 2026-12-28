@@ -10,6 +10,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
 })
+/** Each commit React makes, seen before the next one: what a browser may
+ * paint, also between two that follow each other in one `act`. */
+const commits = vi.hoisted(() => {
+  const watch = { on: null as (() => void) | null }
+  Object.assign(globalThis, {
+    __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+      isDisabled: false,
+      supportsFiber: true,
+      inject: () => 1,
+      onCommitFiberRoot: () => watch.on?.(),
+      onPostCommitFiberRoot() {},
+      onCommitFiberUnmount() {},
+    },
+  })
+  return watch
+})
 const router = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
@@ -270,6 +286,112 @@ describe('the tip bar with the first tip on', () => {
       })
     }
   })
+
+  it.each([
+    [
+      'the practice money is on its way',
+      { started: false, grantWaiting: true },
+      'Your practice money is on its way.',
+    ],
+    [
+      'the practice money came',
+      { started: true, grantWaiting: false },
+      'Your practice money is spent. Adding your own money comes later.',
+    ],
+    [
+      'no practice money yet',
+      { started: false, grantWaiting: false },
+      'Tip $1',
+    ],
+  ])(
+    'a first tip offered again gives way to what the server says: %s',
+    async (_, practice, words) => {
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      act(() => {
+        document.documentElement.setAttribute('data-gift-unasked', '')
+        window.dispatchEvent(new Event('qt:gift-on-way'))
+      })
+      try {
+        render({
+          live: {
+            ...live(controller({ signedOut: null, unavailable: 'no-balance' })),
+            balance: { status: 'ready', limits: null, practice } as never,
+            addMoney: {
+              line: 'Your practice money is spent. Adding your own money comes later.',
+            },
+          },
+        })
+        await flush()
+        expect(
+          (host.querySelector('[data-when="held"]')?.textContent ?? '').trim()
+        ).toBe(words)
+      } finally {
+        act(() => {
+          document.documentElement.removeAttribute('data-gift-unasked')
+          window.dispatchEvent(new Event('qt:gift-on-way'))
+        })
+      }
+    }
+  )
+
+  it.each(['its practice money is on its way', 'its first tip was opening'])(
+    'the first tip offered again by itself, where the bar said that %s: a tap within a second starts nothing, one after it starts one',
+    async (stood) => {
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      const says = async (grantWaiting: boolean) => {
+        render({
+          live: {
+            ...live(controller({ signedOut: null, unavailable: 'no-balance' })),
+            balance: {
+              status: 'none',
+              limits: null,
+              practice: { started: false, grantWaiting },
+            } as never,
+          },
+        })
+        await flush()
+      }
+      const slot = () => host.querySelector('[data-when="held"]')!
+      const wasOpening = stood === 'its first tip was opening'
+      const offered = () => {
+        document.documentElement.setAttribute('data-gift-unasked', '')
+        window.dispatchEvent(new Event('qt:gift-on-way'))
+      }
+      act(wasOpening ? () => firstTipWriter.set(opening) : offered)
+      try {
+        await says(!wasOpening)
+        expect(slot().textContent).not.toContain('Tip $1')
+        act(() => vi.advanceTimersByTime(5000))
+        // The page stopped waiting, and offers the tip again.
+        if (wasOpening)
+          act(() => {
+            firstTipWriter.set({ phase: 'idle' })
+            offered()
+          })
+        await says(false)
+        expect(slot().textContent?.trim()).toBe('Tip $1')
+        const tap = async () => {
+          act(() => slot().querySelector<HTMLElement>('button')!.click())
+          await flush()
+        }
+        let at = 0
+        for (const ms of [0, 120, 300, 600, 999]) {
+          act(() => vi.advanceTimersByTime(ms - at))
+          at = ms
+          await tap()
+          expect({ ms, opened: opened.calls }).toEqual({ ms, opened: 0 })
+        }
+        act(() => vi.advanceTimersByTime(1))
+        await tap()
+        expect(opened.calls).toBe(1)
+      } finally {
+        act(() => {
+          document.documentElement.removeAttribute('data-gift-unasked')
+          window.dispatchEvent(new Event('qt:gift-on-way'))
+        })
+      }
+    }
+  )
 
   it('practice money on its way after a reload: no "Add money" until the wait ends', async () => {
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
@@ -1164,6 +1286,8 @@ describe('the tip bar with the first tip on', () => {
       try {
         render({ passage: null, live: signedIn })
         await flush()
+        // It came by itself: it takes no press for a moment.
+        await act(async () => void (await vi.advanceTimersByTimeAsync(1000)))
         const button = host.querySelector<HTMLElement>(
           '[data-when="held"] button'
         )
@@ -1270,6 +1394,56 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     expect(signedIn.tip).toHaveBeenCalledTimes(1)
     expect(firstTip.get().phase).toBe('handed')
+    paymentsStore.setSession(null)
+  })
+
+  it('handed over, the bar keeps "Sending" and its words in every draw, and a press in between sends nothing more', async () => {
+    render()
+    await pressSignedOut()
+    const detail = 'Your practice money is ready'
+    await act(async () => firstTipWriter.set({ ...opening, detail }))
+    await flush()
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({
+      signedOut: null,
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: LINE,
+      } as never,
+    })
+    render({ live: live(signedIn) })
+    await flush()
+    const button = () =>
+      host.querySelector<HTMLElement>('[data-when="held"] .qt-tip__button')!
+    const drawn = new Set<string>()
+    commits.on = () =>
+      drawn.add(
+        `${button().textContent}, ${button().getAttribute('aria-disabled') ? 'waits' : 'takes a press'}`
+      )
+    await act(async () =>
+      firstTipWriter.set({
+        ...opening,
+        detail,
+        phase: 'ready',
+        priceUsd: 0.12,
+        account: 'user-new',
+      })
+    )
+    await flush()
+    // The tip is on its way, and the controller has not said so yet.
+    expect(firstTip.get().phase).toBe('handed')
+    expect(signedIn.tip).toHaveBeenCalledTimes(1)
+    act(() => button().click())
+    await flush()
+    const state = { phase: 'sending', requestId: 'r1', amount: money(100) }
+    render({ live: live({ ...signedIn, state: state as never }) })
+    await flush()
+    commits.on = null
+    expect([...drawn]).toEqual([`Sending $1${detail}, waits`])
+    expect(signedIn.tip).toHaveBeenCalledTimes(1)
     paymentsStore.setSession(null)
   })
 

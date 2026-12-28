@@ -224,6 +224,8 @@ function funds({
         variant="primary"
         icon={TipIcon}
         block
+        // A tip button too (TipBar's `waits`).
+        data-tips=""
         onClick={(event) => onGift(event.currentTarget)}
       >
         {amount ? `Tip ${amount}` : 'Tip'}
