@@ -4,7 +4,10 @@
  * device. Security retirement (closing the old connection, refusing session
  * writes, and swapping to a retired client) always runs immediately.
  */
-type HoldReload = (proceed: () => void) => boolean
+type HoldReload = (
+  proceed: () => void,
+  options?: { anotherAccount?: boolean }
+) => boolean
 
 let holder: HoldReload | null = null
 
@@ -15,6 +18,9 @@ export function registerReloadHold(fn: HoldReload): () => void {
   }
 }
 
-export function deferReload(proceed: () => void): boolean {
-  return Boolean(holder && holder(proceed))
+export function deferReload(
+  proceed: () => void,
+  options?: { anotherAccount?: boolean }
+): boolean {
+  return Boolean(holder && holder(proceed, options))
 }
