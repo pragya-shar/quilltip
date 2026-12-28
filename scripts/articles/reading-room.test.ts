@@ -112,7 +112,7 @@ test('the three reads of the old Reading Room take the arguments of an open tab,
   expect(read).toEqual(expect.arrayContaining(['articles', 'users']))
   const paged = await tablesRead(() =>
     t.query(api.articles.listSitemapEntries, {
-      paginationOpts: { cursor: null, numItems: 10 },
+      paginationOpts: { cursor: null, numItems: 100 },
     })
   )
   expect(paged).toContain('articles')

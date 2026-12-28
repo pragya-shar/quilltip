@@ -493,8 +493,17 @@ export const getArticleBySlug = query({
 // Test accounts' articles are left out, and with them the accounts' writer
 // pages, which the sitemap takes from these rows. A page can then be short or
 // empty; the caller reads on until `isDone`.
+//
+// Each page loads its articles in full, so any other page size is refused
+// before it reads: Convex keeps an answer for each different question, and
+// every size would be a new one.
 export const listSitemapEntries = query({
-  args: { paginationOpts: paginationOptsValidator },
+  args: {
+    paginationOpts: v.object({
+      numItems: v.literal(100),
+      cursor: v.union(v.string(), v.null()),
+    }),
+  },
   returns: v.object({
     page: v.array(
       v.object({
@@ -511,10 +520,7 @@ export const listSitemapEntries = query({
       .query('articles')
       .withIndex('by_published_date', (q) => q.eq('published', true))
       .order('desc')
-      .paginate({
-        ...paginationOpts,
-        numItems: Math.min(paginationOpts.numItems, 100),
-      })
+      .paginate(paginationOpts)
 
     // Current usernames come from users, not the copy stored on each article.
     const usernames = new Map<Id<'users'>, string | null>()

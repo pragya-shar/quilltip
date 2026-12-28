@@ -238,7 +238,7 @@ test('cards and writer names asked for by article ID leave test accounts out', a
 
 test('the sitemap holds no test article on any page, and its pages reach the end', async () => {
   const t = newTest()
-  await shelves(t, { tests: 7 })
+  await shelves(t, { tests: 205 })
   const slugs: string[] = []
   let cursor: string | null = null
   let pages = 0
@@ -248,7 +248,7 @@ test('the sitemap holds no test article on any page, and its pages reach the end
       isDone: boolean
       continueCursor: string
     } = await t.query(api.articles.listSitemapEntries, {
-      paginationOpts: { numItems: 3, cursor },
+      paginationOpts: { numItems: 100, cursor },
     })
     slugs.push(...result.page.map((row) => row.slug))
     pages++
