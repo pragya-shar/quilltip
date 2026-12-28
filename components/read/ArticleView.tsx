@@ -11,6 +11,7 @@ import { ArticleIsland } from './ArticleIsland'
 import { Byline } from './Byline'
 import { ColdFine } from './ColdFine'
 import { CreditByline } from './CreditByline'
+import { FirstPrint } from './FirstPrint'
 import { tipFirstPaint } from './tipFirstPaint'
 import type { PublicTerms } from '@/lib/payments/views'
 import { SHARE_CHANGED_NOTICE, type SharedLanding } from '@/lib/share/landing'
@@ -140,6 +141,7 @@ export function ArticleView({
               />
             ) : null}
           </div>
+          <FirstPrint credit={article.credit} />
           <ArticleEnd article={article} />
         </article>
         {shared ? null : <div id={READ_PASSAGE_TIPS_ID} />}

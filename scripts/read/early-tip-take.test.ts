@@ -28,13 +28,17 @@ const reading = vi.hoisted(() => ({
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar, type SentTip } from '@/components/read/TipBar'
-import { noKeep } from './lineActsFirst'
+import { lineActsFirst, noKeep } from './lineActsFirst'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { TipController } from '@/hooks/read/payments'
 import { paymentsStore } from '@/lib/payments/store'
 import { formatMoney } from '@/lib/payments/money'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { heldWays } from '@/components/read/heldWays'
+
+// A chosen line's Keep and Share load after the page: here before any
+// test draws a line.
+lineActsFirst()
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {

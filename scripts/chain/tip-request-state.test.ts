@@ -146,7 +146,7 @@ describe('checkTipRequests', () => {
         author: 'Joseph Conrad',
         work: 'Landfalls and Departures',
         book: 'The Mirror of the Sea',
-        year: 1906,
+        year: 1905,
         shortened: true,
         sourceName: 'Wikisource',
         sourceUrl: 'https://example.test/source',

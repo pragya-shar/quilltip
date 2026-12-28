@@ -152,7 +152,7 @@ describe('nftMetadataResponse', () => {
       author: 'Joseph Conrad',
       work: 'Landfalls and Departures',
       book: 'The Mirror of the Sea',
-      year: 1906,
+      year: 1905,
       shortened: true,
       sourceName: 'Project Gutenberg',
       sourceUrl: 'https://www.gutenberg.org/ebooks/1058',

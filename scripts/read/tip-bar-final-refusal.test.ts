@@ -37,7 +37,7 @@ import {
   SENT_IN_PLACE_MS,
   TipBar,
 } from '@/components/read/TipBar'
-import { noKeep } from './lineActsFirst'
+import { lineActsFirst, noKeep } from './lineActsFirst'
 import { paymentsStore } from '@/lib/payments/store'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -54,6 +54,10 @@ import { tipStops } from '@/components/read/tipStops'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { sentWords } from '@/components/read/sentWords'
 import { heldWays } from '@/components/read/heldWays'
+
+// A chosen line's Keep and Share load after the page: here before any
+// test draws a line.
+lineActsFirst()
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {

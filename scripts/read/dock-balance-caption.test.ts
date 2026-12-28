@@ -4,7 +4,9 @@
 // balance, the bar shows no balance, also when a wallet can tip it, and also
 // when the money layer says so after the page has loaded. The caption is a
 // part the bar loads once the reader is signed in, so each look waits for
-// its code first: a caption missing is not drawn, not on its way.
+// its code first: a caption missing is not drawn, not on its way. The bar's
+// other late parts are a chosen line's Keep and Share, here before the bar
+// is drawn, and the wallet's own tip, which draws nothing in this file.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +17,9 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/WalletTipAction', () => ({
+  WalletTipAction: () => null,
+}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
@@ -36,7 +41,9 @@ import {
   PRICE_PAUSE_FIGURE,
   PRICE_PAUSE_WORDS,
 } from '@/lib/payments/pricePause'
-import { noKeep } from './lineActsFirst'
+import { lineActsFirst, lineActsLoaded, noKeep } from './lineActsFirst'
+
+lineActsFirst()
 
 const ARTICLE = {
   id: 'k17a8bcd9efgh0jkmnpqrstvwxyz12345',
@@ -61,6 +68,7 @@ const FIRST = {
 async function tipBar(walletTip: boolean) {
   vi.resetModules()
   vi.stubEnv('NEXT_PUBLIC_WALLET_TIP', walletTip ? 'on' : '')
+  await lineActsLoaded()
   return (await import('@/components/read/TipBar')).TipBar
 }
 const props = (article: object, live: unknown = null, more: object = {}) =>

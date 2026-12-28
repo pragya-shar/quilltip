@@ -8,8 +8,13 @@ export type LibraryText = {
   author: string
   work: string
   book: string
-  /** When it was first published. */
+  /** When it was first published, in any form: often a magazine, years
+   * before `book`. */
   year: number
+  /** That first print, where `book` came out in a later year. The article's
+   * own last line gives the book's year, so the page says this one under it
+   * (components/read/FirstPrint.tsx). */
+  firstPrint?: string
   /** Quilltip left parts of the text out. */
   shortened: boolean
   sourceUrl: string
@@ -18,8 +23,10 @@ export type LibraryText = {
 /**
  * The Quilltip Library, by author. The credits of the articles are written
  * from this list (convex/articleCredits.ts), and the Library page shows it.
- * Author, year, book and address are from the source each text was taken
- * from.
+ * Author, book and address are from the source each text was taken from. The
+ * year is not: a source gives the year of its book, and most of these texts
+ * were in print before it. `firstPrint`, or a line above the year, names that
+ * print; a year with neither is the book's.
  */
 export const LIBRARY_TEXTS: readonly LibraryText[] = [
   {
@@ -29,6 +36,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Joseph Addison',
     work: 'The Spectator, No. 69 (The Royal Exchange)',
     book: 'The Spectator, Volume 1',
+    // The Spectator, 19 May 1711.
     year: 1711,
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/9334',
@@ -52,7 +60,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Hilaire Belloc',
     work: 'The Mowing of a Field',
     book: 'Hills and the Sea',
-    year: 1906,
+    year: 1905,
+    firstPrint: 'The Independent Review, August 1905, as “On Making Hay”',
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/13367',
   },
@@ -74,7 +83,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'John Burroughs',
     work: 'The Snow-Walkers',
     book: 'Winter Sunshine',
-    year: 1875,
+    year: 1866,
+    firstPrint: 'The Atlantic Monthly, March 1866',
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/4279',
   },
@@ -96,7 +106,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'G. K. Chesterton',
     work: "On Running after One's Hat",
     book: 'All Things Considered',
-    year: 1908,
+    year: 1906,
+    firstPrint: 'The Illustrated London News, 7 July 1906',
     shortened: false,
     sourceUrl:
       "https://en.wikisource.org/wiki/All_Things_Considered/On_Running_after_One's_Hat",
@@ -108,7 +119,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'G. K. Chesterton',
     work: 'A Piece of Chalk',
     book: 'Tremendous Trifles',
-    year: 1909,
+    year: 1905,
+    firstPrint: 'The Daily News, 1905',
     shortened: false,
     sourceUrl:
       'https://en.wikisource.org/wiki/Tremendous_Trifles/A_Piece_of_Chalk',
@@ -120,7 +132,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Joseph Conrad',
     work: 'Landfalls and Departures',
     book: 'The Mirror of the Sea',
-    year: 1906,
+    year: 1905,
+    firstPrint: 'The Pall Mall Magazine, January 1905',
     shortened: true,
     sourceUrl: 'https://en.wikisource.org/wiki/The_Mirror_of_the_Sea/Chapter_I',
   },
@@ -154,7 +167,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Benjamin Franklin',
     work: 'The Way to Wealth',
     book: "Way to Wealth, or, Poor Richard's Maxims Improved",
-    year: 1758,
+    year: 1757,
+    firstPrint: 'Poor Richard’s almanac for 1758, on sale in October 1757',
     shortened: true,
     sourceUrl:
       "https://en.wikisource.org/wiki/Way_to_wealth,_or,_Poor_Richard's_maxims_improved/Way_to_Wealth,_or,_Poor_Richard's_Maxims_Improved",
@@ -166,6 +180,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'William Hazlitt',
     work: 'On Going a Journey',
     book: 'Table-Talk',
+    // The New Monthly Magazine, January 1822.
     year: 1822,
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/3020',
@@ -177,6 +192,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Thomas Henry Huxley',
     work: 'A Liberal Education; and Where to Find It',
     book: 'Lay Sermons, Addresses and Reviews',
+    // Macmillan's Magazine, March 1868.
     year: 1868,
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/16729',
@@ -188,6 +204,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Thomas Henry Huxley',
     work: 'On a Piece of Chalk',
     book: 'Lay Sermons, Addresses and Reviews',
+    // Macmillan's Magazine, September 1868.
     year: 1868,
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/16729',
@@ -210,7 +227,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Jerome K. Jerome',
     work: 'On Being Idle',
     book: 'Idle Thoughts of an Idle Fellow',
-    year: 1886,
+    year: 1885,
+    firstPrint: 'Home Chimes, 31 January 1885',
     shortened: true,
     sourceUrl:
       'https://en.wikisource.org/wiki/Idle_Thoughts_of_an_Idle_Fellow/On_being_idle',
@@ -222,6 +240,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Charles Lamb',
     work: 'A Chapter on Ears',
     book: 'Essays of Elia',
+    // The London Magazine, March 1821.
     year: 1821,
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/10343',
@@ -233,6 +252,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Charles Lamb',
     work: 'A Dissertation upon Roast Pig',
     book: 'Essays of Elia',
+    // The London Magazine, September 1822.
     year: 1822,
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/10343',
@@ -244,7 +264,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Alice Meynell',
     work: 'The Rhythm of Life',
     book: 'The Rhythm of Life, and Other Essays',
-    year: 1893,
+    year: 1889,
+    firstPrint: 'The Scots Observer, 16 March 1889',
     shortened: false,
     sourceUrl: 'https://www.gutenberg.org/ebooks/1276',
   },
@@ -255,7 +276,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Agnes Repplier',
     work: 'What Children Read',
     book: 'Books and Men',
-    year: 1888,
+    year: 1887,
+    firstPrint: 'The Atlantic Monthly, January 1887',
     shortened: true,
     sourceUrl: 'https://www.gutenberg.org/ebooks/75456',
   },
@@ -266,7 +288,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Robert Louis Stevenson',
     work: 'An Apology for Idlers',
     book: 'Virginibus Puerisque and Other Papers',
-    year: 1881,
+    year: 1877,
+    firstPrint: 'The Cornhill Magazine, July 1877',
     shortened: true,
     sourceUrl:
       'https://en.wikisource.org/wiki/Virginibus_Puerisque_and_Other_Papers/An_Apology_for_Idlers',
@@ -278,7 +301,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Robert Louis Stevenson',
     work: 'Walking Tours',
     book: 'Virginibus Puerisque and Other Papers',
-    year: 1881,
+    year: 1876,
+    firstPrint: 'The Cornhill Magazine, June 1876',
     shortened: true,
     sourceUrl:
       'https://en.wikisource.org/wiki/Virginibus_Puerisque_and_Other_Papers/Walking_Tours',
@@ -290,7 +314,8 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Robert Louis Stevenson',
     work: 'Æs Triplex',
     book: 'Virginibus Puerisque and Other Papers',
-    year: 1881,
+    year: 1878,
+    firstPrint: 'The Cornhill Magazine, April 1878',
     shortened: true,
     sourceUrl:
       'https://en.wikisource.org/wiki/Virginibus_Puerisque_and_Other_Papers/Æs_Triplex',
@@ -302,6 +327,7 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Henry David Thoreau',
     work: 'Walking',
     book: 'Excursions',
+    // The Atlantic Monthly, June 1862.
     year: 1862,
     shortened: true,
     sourceUrl:
@@ -314,11 +340,20 @@ export const LIBRARY_TEXTS: readonly LibraryText[] = [
     author: 'Mark Twain',
     work: 'How to Tell a Story',
     book: 'How to Tell a Story and Other Essays',
+    // The Youth's Companion, 3 October 1895.
     year: 1895,
     shortened: true,
     sourceUrl: 'https://en.wikisource.org/wiki/How_to_Tell_a_Story',
   },
 ]
+
+/** The first print of a credited text, where its book came out later. */
+export const firstPrintOf = (
+  credit: Pick<LibraryText, 'author' | 'work'>
+): string | undefined =>
+  LIBRARY_TEXTS.find(
+    ({ author, work }) => author === credit.author && work === credit.work
+  )?.firstPrint
 
 /** The site a text was taken from, by its address. */
 export const sourceNameOf = (sourceUrl: string): string =>
