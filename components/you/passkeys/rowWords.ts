@@ -2,14 +2,15 @@ import type { PasskeyBackupSummary } from '@/lib/passkey/backupAnswers'
 
 /** With two passkeys, in place of the only-passkey sentence. */
 export const EITHER_PASSKEY =
-  'Either of your passkeys opens your balance. If you lose both, the balance cannot be recovered.'
+  'Either of your passkeys opens your balance on Stellar testnet. If you lose both, the balance cannot be recovered.'
 /** The backup is on the account and was not used to sign in yet: no promise
  * rests on it. */
 export const UNTESTED_BACKUP =
   'Test your backup passkey before you count on it.'
 /** While a removal is open. Another passkey may act on Stellar testnet, so
  * nothing here says the person's own is the only one. */
-const STILL_OPEN = 'Another passkey may still be able to move your balance.'
+const STILL_OPEN =
+  'Another passkey may still be able to move your balance on Stellar testnet.'
 
 const closed = (s: PasskeyBackupSummary) =>
   s.state === 'closed_removal' || s.state === 'closed_outside'

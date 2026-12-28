@@ -13,7 +13,11 @@ import {
   rowLine,
 } from '../../components/you/passkeys/rowWords'
 import { screenOf } from '../../components/you/passkeys/screens'
-import { ANSWERS, ONLY_YOURS } from '../../components/you/passkeys/words'
+import {
+  ANSWERS,
+  ONLY_YOURS,
+  UNFINISHED,
+} from '../../components/you/passkeys/words'
 import {
   groupBackupCode,
   KNOWN_BACKUP_CODES,
@@ -161,6 +165,37 @@ describe('the sentences', () => {
     ])
   })
 
+  test('where money is first named, so is Stellar testnet', () => {
+    const first = (text: string) =>
+      text
+        .split(/(?<=[.])\s/)
+        .find((sentence) => /money|balance|cost|fee|fund/i.test(sentence))
+    const added = sheet(one)
+    added.go('create')
+    const screens = [
+      sheet(one),
+      sheet({ ...one, addEnabled: false }),
+      sheet(two),
+      added,
+      ...ALL.map(afterRemoving),
+      ...UNFINISHED_ALL.map((now) => sheet({ ...one, now })),
+    ].map((s) => s.screen.lines.join(' '))
+    const sentences = [
+      ...screens,
+      ...(['two', 'closed_removal', 'closed_outside'] as const).map(
+        (state) =>
+          passkeysSentence({ addEnabled: true, state, closedMode: 'act' })!
+      ),
+    ]
+      .map(first)
+      .filter((sentence) => sentence !== undefined)
+    expect(sentences.length).toBeGreaterThan(20)
+    for (const sentence of sentences)
+      expect(sentence).toContain('Stellar testnet')
+    // It stands alone where the answer gives cost as the reason.
+    expect(UNFINISHED.cost).toContain('Stellar testnet')
+  })
+
   test('an answer this page does not know says that, not that nothing changed', () => {
     const s = afterRemoving(null)
     expect(s.text).toContain(ANSWERS.unclear)
@@ -245,13 +280,13 @@ describe('an unfinished removal', () => {
     const line = (over: Partial<(typeof UNFINISHED_ALL)[number]>) =>
       sheet({ ...one, now: { ...UNFINISHED_ALL[0]!, ...over } }).screen.lines
     expect(line({ variant: 'only_stay_key' })).toEqual([
-      'This is not finished. Only your passkey can move money from this account now. Quilltip sends nothing from it until this is finished. Try again later.',
+      'This is not finished. Only your passkey can move money from this account on Stellar testnet now. Quilltip sends nothing from it until this is finished. Try again later.',
     ])
     expect(line({ variant: 'other_rule_active' })).toEqual([
-      'This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip. Try again later.',
+      'This is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip. Try again later.',
     ])
     expect(line({ variant: 'other_rule_active', costReason: true })).toEqual([
-      'This is not finished. A passkey you asked to remove can still move money from this account, outside Quilltip. The next step costs more on the network today than Quilltip pays. Try again later.',
+      'This is not finished. A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip. The next step costs more on Stellar testnet today than Quilltip pays. Try again later.',
     ])
     expect(line({ variant: 'chain_unreadable' })).toEqual([
       'This is not finished. We could not check this account. A passkey you asked to remove may still work. Try again later.',
@@ -505,7 +540,7 @@ describe('the lines that lead there', () => {
       for (const closedMode of ['act', 'wait'] as const) {
         const s = summary({ state, closedMode })
         expect(passkeysSentence(s)).toContain(
-          'Another passkey may still be able to move your balance.'
+          'Another passkey may still be able to move your balance on Stellar testnet.'
         )
         expect(rowLine(s)).not.toMatch(/\d passkey/)
       }

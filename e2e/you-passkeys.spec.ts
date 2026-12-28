@@ -51,7 +51,8 @@ const tapAfterWait = (page: Page, name: string) =>
 const heading = (page: Page, name: string) =>
   sheet(page).getByRole('heading', { name, exact: true, level: 3 })
 
-const ONLY = 'Only your passkey can move money from this account now.'
+const ONLY =
+  'Only your passkey can move money from this account on Stellar testnet now.'
 const NEVER = /safe|ready to tip|only key|\bsponsor|\brule\b/i
 
 test('You shows no passkeys row, and reads no passkeys, until the server says there is something to do', async ({
@@ -76,7 +77,7 @@ test('You shows no passkeys row, and reads no passkeys, until the server says th
 test('a backup is added in three presses, then tested', async ({ page }) => {
   await openSheet(page, 'one')
   await expect(sheet(page)).toContainText(
-    'If you lose your only passkey, your balance cannot be recovered. A backup passkey still opens it.'
+    'If you lose your only passkey, your balance on Stellar testnet cannot be recovered. A backup passkey still opens it.'
   )
   await tap(page, 'Add a backup passkey')
   await expect(sheet(page)).toContainText('Your device asks you three times')
@@ -109,7 +110,7 @@ test('a backup is added in three presses, then tested', async ({ page }) => {
   await expect(sheet(page)).toHaveCount(0)
   await expect(row(page)).toContainText('2 passkeys')
   await expect(money(page)).toContainText(
-    'Either of your passkeys opens your balance.'
+    'Either of your passkeys opens your balance on Stellar testnet.'
   )
 })
 
@@ -121,7 +122,9 @@ test('a backup that waits for its test is tested from the first screen', async (
   await expect(note(page)).toHaveText('Your backup passkey opens this account.')
   await expect(button(page, 'Test the backup passkey')).toHaveCount(0)
   await expect(sheet(page).locator('.qt-passkeys__message')).toBeFocused()
-  await expect(sheet(page)).toContainText('Either one opens your balance.')
+  await expect(sheet(page)).toContainText(
+    'Either one opens your balance on Stellar testnet.'
+  )
   await expect(sheet(page)).not.toContainText('Not tested yet')
   expect(await asked(page)).toEqual(['test'])
 })
@@ -145,7 +148,7 @@ test('a lost passkey is removed step by step, over a close and a reload of the s
   await expect(heading(page, 'Waiting for Stellar testnet')).toBeVisible()
   // The account is closed from here on, and nothing says otherwise.
   await expect(money(page)).toHaveText(
-    /Another passkey may still be able to move your balance\./
+    /Another passkey may still be able to move your balance on Stellar testnet\./
   )
 
   await land(page)
@@ -273,7 +276,7 @@ test('a removal begun on another tab takes the place of what stands here', async
 const STATES = [
   ['one', 'A backup passkey still opens it.', 'Add a backup passkey'],
   ['off', 'A backup passkey cannot be added right now.', null],
-  ['two', 'Either one opens your balance.', null],
+  ['two', 'Either one opens your balance on Stellar testnet.', null],
   [
     'unproven',
     'Sign in with your backup passkey once, so you know it opens this account.',
@@ -282,25 +285,25 @@ const STATES = [
   ['waiting', 'Your approval is in.', null],
   [
     'step',
-    'A passkey you asked to remove can still move money from this account, outside Quilltip.',
+    'A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip.',
     'Approve step 2 of 3',
   ],
   [
     'act',
-    'A passkey you asked to remove can still move money from this account, outside Quilltip.',
+    'A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip.',
     'Continue the removal',
   ],
   ['act-own', ONLY, 'Check again'],
   ['act-unread', 'We could not check this account.', 'Check again'],
   [
     'act-cost',
-    'The next step costs more on the network today than Quilltip pays.',
+    'The next step costs more on Stellar testnet today than Quilltip pays.',
     'Continue the removal',
   ],
   ['wait', 'Quilltip finishes this by itself.', null],
   [
     'outside',
-    'Another passkey can still move money from this account, outside Quilltip.',
+    'Another passkey can still move money from this account on Stellar testnet, outside Quilltip.',
     'Check again',
   ],
   ['outside-wait', 'Quilltip finishes this by itself.', null],
@@ -317,7 +320,7 @@ test('each state says what it is, and has a press only where there is something 
     await expect(main, state).toHaveText(press ? [press] : [])
     if (!/^(one|off|two|unproven|waiting)$/.test(state))
       await expect(money(page), state).toContainText(
-        'Another passkey may still be able to move your balance.'
+        'Another passkey may still be able to move your balance on Stellar testnet.'
       )
   }
 })

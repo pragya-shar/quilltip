@@ -10256,7 +10256,7 @@ test.describe('while a passkey of the account is being removed', () => {
         notice(page).getByRole('button', { name: 'Finish removing it' })
       )
       await expect(passkeysSheet(page)).toContainText(
-        'A passkey you asked to remove can still move money from this account, outside Quilltip.'
+        'A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip.'
       )
       await page.evaluate(() =>
         window.__passkeys.set({
@@ -10264,7 +10264,7 @@ test.describe('while a passkey of the account is being removed', () => {
         })
       )
       await expect(passkeysSheet(page)).toContainText(
-        'Only your passkey can move money from this account now.'
+        'Only your passkey can move money from this account on Stellar testnet now.'
       )
       await page.keyboard.press('Escape')
       await expect(passkeysSheet(page)).toHaveCount(0)

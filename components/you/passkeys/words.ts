@@ -5,8 +5,10 @@ import type { BackupAnswer } from '@/lib/passkey/backupAnswers'
  * unfinished removal, and the next step of one, are built from the parts of
  * `UNFINISHED`.
  *
- * Two rules hold for each of them. None says money is safe. "Only your
- * passkey can move money" is said only from an answer that proved it.
+ * Three rules hold for each of them. None says money is safe. "Only your
+ * passkey can move money" is said only from an answer that proved it. The
+ * first sentence of a screen that is about money or its cost names Stellar
+ * testnet.
  */
 export const ANSWERS = {
   waiting:
@@ -29,7 +31,7 @@ export type AnswerWords = keyof typeof ANSWERS
 
 /** Proven in the answer that says it, never remembered. */
 export const ONLY_YOURS =
-  'Only your passkey can move money from this account now.'
+  'Only your passkey can move money from this account on Stellar testnet now.'
 
 type Unfinished = Extract<BackupAnswer, { kind: 'unfinished_removal' }>
 
@@ -37,16 +39,16 @@ export const UNFINISHED = {
   only_stay_key: `${ONLY_YOURS} Quilltip sends nothing from it until this is finished.`,
   other_rule_active: {
     removal:
-      'A passkey you asked to remove can still move money from this account, outside Quilltip.',
+      'A passkey you asked to remove can still move money from this account on Stellar testnet, outside Quilltip.',
     outside:
-      'Another passkey can still move money from this account, outside Quilltip.',
+      'Another passkey can still move money from this account on Stellar testnet, outside Quilltip.',
   },
   chain_unreadable: {
     removal:
       'We could not check this account. A passkey you asked to remove may still work.',
     outside: 'We could not check this account. Another passkey may still work.',
   },
-  cost: 'The next step costs more on the network today than Quilltip pays.',
+  cost: 'The next step costs more on Stellar testnet today than Quilltip pays.',
   later: 'Try again later.',
   byItself: 'Quilltip finishes this by itself.',
 } as const
@@ -80,7 +82,7 @@ export const BEFORE_ADDING = {
   elsewhere:
     'For another device, sign in there with this passkey and add the backup there.',
   control:
-    'Either passkey can sign in, tip and remove the other one on its own. Someone with a lost, unlocked device can still move money or lock this account before you remove its passkey.',
+    'Either passkey can sign in, tip and remove the other one on its own. Someone with a lost, unlocked device can still move money on Stellar testnet or lock this account before you remove its passkey.',
   asks: 'Your device asks you three times: to create the passkey, to use it once, and to approve it.',
 } as const
 
@@ -89,7 +91,7 @@ export const BEFORE_REMOVING = {
   effect:
     'The lost passkey is signed out everywhere, and tipping stops until it is removed.',
   limit:
-    'Until every step is done, someone with that unlocked device can still move money outside Quilltip.',
+    'Until every step is done, someone with that unlocked device can still move money on Stellar testnet, outside Quilltip.',
   once: 'You approve this once, with the passkey you signed in with.',
   /** The exact line for a removal of more than one step. */
   inOneGo: (n: number) =>
@@ -103,9 +105,9 @@ export const BEFORE_REMOVING = {
 } as const
 
 export const HOME = {
-  one: 'If you lose your only passkey, your balance cannot be recovered.',
+  one: 'If you lose your only passkey, your balance on Stellar testnet cannot be recovered.',
   addOn: 'A backup passkey still opens it.',
-  two: 'Either one opens your balance. If you lose both, the balance cannot be recovered.',
+  two: 'Either one opens your balance on Stellar testnet. If you lose both, the balance cannot be recovered.',
   addOff: 'A backup passkey cannot be added right now.',
   here: 'The passkey you signed in with',
   other: 'Your other passkey',
