@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import type { NewKeyLog } from './fixtures/newKey'
-import { ARTICLE_PATH, TITLE } from './fixtures/read/article'
+import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // The article's own tip bar, built with the first-tip path on
@@ -592,6 +592,91 @@ test('the tip button that stood from the first paint takes a press at once when 
   await expect(dock(page)).toContainText('Sent', { timeout: 10_000 })
   expect(await accepted(page)).toBe(1)
 })
+
+// A line is chosen by a tap on it, and the button under the text then tips that
+// line. Until the bar has the line, it cancels every press in it.
+/** A point on `words` in the text, brought well above the bar. */
+const pointOn = (page: Page, words: string) =>
+  page.evaluate((words) => {
+    const text = document.createTreeWalker(
+      document.getElementById('read-body')!,
+      NodeFilter.SHOW_TEXT
+    )
+    while (text.nextNode()) {
+      const node = text.currentNode as Text
+      const from = node.data.indexOf(words)
+      if (from < 0) continue
+      const range = document.createRange()
+      range.setStart(node, from)
+      range.setEnd(node, from + words.length)
+      scrollBy({
+        top: range.getClientRects()[0]!.top - 200,
+        behavior: 'instant',
+      })
+      const { left, top, height } = range.getClientRects()[0]!
+      return { x: left + 12, y: top + height / 2 }
+    }
+    throw new Error(`not in the text: ${words}`)
+  }, words)
+/** The tips the server took: the line of each, and its amount. */
+async function tipped(page: Page) {
+  const response = await page.request.get(`/api/tips?run=${run}`)
+  const { accepted } = (await response.json()) as {
+    accepted: { cents: number; target: { passage?: { text: string } } }[]
+  }
+  return accepted.map(({ cents, target }) => [target.passage?.text, cents])
+}
+
+test('the bar names a tapped line before the page takes another task', async ({
+  page,
+}) => {
+  await open(page, '')
+  await expect(dockButton(page, 'Tip Tomás $1')).toBeVisible()
+  const at = await pointOn(page, LINES.gate)
+  const names = await page.evaluate(async ({ x, y }) => {
+    const line = document.elementFromPoint(x, y)!
+    const how = { clientX: x, clientY: y, bubbles: true, cancelable: true }
+    const press = { ...how, pointerId: 1, isPrimary: true }
+    line.dispatchEvent(new PointerEvent('pointerdown', press))
+    line.dispatchEvent(new PointerEvent('pointerup', press))
+    line.dispatchEvent(new MouseEvent('click', { ...how, detail: 1 }))
+    // Microtasks only: no timer, no frame, so no press can come in here.
+    for (let i = 0; i < 100; i++) await Promise.resolve()
+    return [
+      ...document.querySelectorAll<HTMLElement>('.qt-read__dock button'),
+    ].flatMap((button) =>
+      button.checkVisibility()
+        ? [button.innerText.replace(/\s+/g, ' ').trim()]
+        : []
+    )
+  }, at)
+  expect(names).toContain('Tip this line $1')
+  expect(names).not.toContain('Tip Tomás $1')
+})
+
+for (const chosen of ['no line', 'another line'] as const)
+  for (const after of [0, 15, 30])
+    test(`${chosen} chosen: a line is tapped, and ${after} ms later the button: one tip, for that line`, async ({
+      page,
+    }) => {
+      await open(page, '')
+      const before = chosen === 'no line' ? 'Tip Tomás $1' : 'Tip this line $1'
+      if (chosen === 'another line') {
+        const other = await pointOn(page, 'My money moves faster')
+        await page.touchscreen.tap(other.x, other.y)
+      }
+      // Where the button is before the tap that chooses the line.
+      const button = await middle(dockButton(page, before))
+      await page.waitForTimeout(400)
+      const at = await pointOn(page, LINES.gate)
+      void page.touchscreen.tap(at.x, at.y)
+      if (after) await new Promise((next) => setTimeout(next, after))
+      await page.touchscreen.tap(button.x, button.y)
+      await expect(dock(page)).toContainText('Sent', { timeout: 10_000 })
+      await page.waitForTimeout(600)
+      expect(await tipped(page)).toEqual([[LINES.gate, 100]])
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    })
 
 for (const [font, wideFont] of FONTS)
   for (const [width, height, scale, what] of [

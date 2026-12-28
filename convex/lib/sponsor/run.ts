@@ -94,7 +94,7 @@ function untilStopped<T>(p: Promise<T>, stop?: AbortSignal): Promise<T | null> {
 }
 
 /** Waits `ms`, or less when `stop` is aborted meanwhile. */
-function pause(ms: number, stop?: AbortSignal): Promise<void> {
+export function pause(ms: number, stop?: AbortSignal): Promise<void> {
   return untilStopped(new Promise<void>((r) => setTimeout(r, ms)), stop).then(
     () => {}
   )

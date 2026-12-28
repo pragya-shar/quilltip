@@ -163,6 +163,9 @@ export type LiveTipValue = {
   setUp?: ReturnType<typeof setUpOf>
 }
 
+/** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey). */
+const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+
 const PAUSE = {
   before: PRICE_PAUSE_WORDS,
   atPress: PRICE_PAUSE_AT_PRESS,
@@ -469,6 +472,19 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     tippedLines,
   ])
   useEffect(() => () => onLive(null), [onLive])
+  // An open account whose first gift never came: the bar offers the first tip
+  // again, for as long as the server says so.
+  const reader = session?.split('|')[0]
+  const first = FIRST_TIP ? balance.practice?.first : undefined
+  useEffect(() => {
+    if (!reader || !first) return
+    const say = (from: { user: string; credentialId: string } | null) =>
+      void import('@/shell/firstTip').then(({ firstTipWriter }) =>
+        firstTipWriter.startAgain(from, 'gift')
+      )
+    say({ user: reader, credentialId: first })
+    return () => say(null)
+  }, [reader, first])
   return (
     <>
       <LiveBoundary retry onError={recentUnread}>

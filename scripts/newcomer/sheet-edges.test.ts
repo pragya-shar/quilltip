@@ -64,10 +64,10 @@ const services: NewcomerServices = {
 }
 const defaults = { ...answer }
 
-let FirstTip: (typeof import('@/components/newcomer/sheets/FirstTip'))['default']
+let FirstTip: (typeof import('@/components/newcomer/sheets/FirstTipBody'))['default']
 beforeAll(async () => {
   installNewcomerServices(services)
-  FirstTip = (await import('@/components/newcomer/sheets/FirstTip')).default
+  FirstTip = (await import('@/components/newcomer/sheets/FirstTipBody')).default
 })
 let root: Root | null = null
 afterEach(async () => {

@@ -238,6 +238,19 @@ describe('practice grant information', () => {
       expect(view.practice).not.toHaveProperty('giftCents')
     }
   )
+  it('passes on that the first tip may start again, and with which passkey', () => {
+    const practice = { started: false, grantsOn: true, grantWaiting: false }
+    const none = (first?: string) =>
+      balanceViewOf({
+        ...input,
+        session: session({
+          status: 'none',
+          practice: { ...practice, ...(first ? { first } : {}) },
+        }),
+      }).practice
+    expect(none('pass-1')?.first).toBe('pass-1')
+    expect(none()).not.toHaveProperty('first')
+  })
   it('offers none with no live key here, on a balance being withdrawn, or with no offer', () => {
     const offered = {
       started: true,

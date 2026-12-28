@@ -95,6 +95,11 @@ export const NOT_LANDED = 'DEPLOY_NOT_LANDED'
  * the deploy's: the same attempt sends it again (`passkeyDeploy.deploy`). */
 export const NOT_QUEUED = 'DEPLOY_NOT_QUEUED'
 
+/** A contract at our address that the sponsor's records do not explain. */
+export const NOT_OUR_CREATION = 'NOT_OUR_CREATION'
+/** Our own stored creation, not matching this passkey and the settings. */
+export const OUR_CREATION_DIFFERS = 'OUR_CREATION_DIFFERS'
+
 /**
  * Error codes that a retry cannot fix. Everything else is tried again later,
  * among them `SPONSOR_PENDING` (sent, not yet confirmed: the next attempt
@@ -107,12 +112,12 @@ const PERMANENT = new Set([
   'SPONSOR_DEPLOY_REFUSED',
   'PASSKEY_CONFIG_INVALID',
   'NETWORK_NOT_ALLOWED',
+  NOT_OUR_CREATION,
+  OUR_CREATION_DIFFERS,
 ])
 
-/** A contract at our address that the sponsor's records do not explain. */
-export const NOT_OUR_CREATION = 'NOT_OUR_CREATION'
-/** Our own stored creation, not matching this passkey and the settings. */
-export const OUR_CREATION_DIFFERS = 'OUR_CREATION_DIFFERS'
+/** Whether a later attempt can do better than one that failed for `code`. */
+export const canPass = (code = '') => !PERMANENT.has(code)
 
 function codeOf(error: unknown): string {
   const data = (error as { data?: unknown })?.data
@@ -194,7 +199,7 @@ export async function runAccountDeploy(
     return {
       kind: 'failed',
       error: code_,
-      retry: !PERMANENT.has(code_),
+      retry: canPass(code_),
     }
   }
 }
