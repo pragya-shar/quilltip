@@ -20,6 +20,8 @@ export type OpenAgain = () => Promise<boolean>
 export type OpenAgainPhase =
   | 'idle'
   | 'asking'
+  /** An attempt started: said until the account is open, or this one ended. */
+  | 'started'
   | 'refused'
   /** Signed out, or no connection: it may have been heard. */
   | 'no-answer'
@@ -28,12 +30,14 @@ export const OPEN_AGAIN_LABEL = 'Try again'
 export const OPEN_AGAIN_BUSY = 'Trying again'
 
 const AFTER: Partial<Record<OpenAgainPhase, string>> = {
-  refused: ' Try again later.',
+  // For good or for now: the server does not say which.
+  refused: ' Quilltip cannot try again now.',
   'no-answer': ' No answer came. Check your connection and try again.',
 }
 
 /** What the balance says of it. With no word of the server about the account,
- * practice money that was sent is on its way as usual. */
+ * practice money that was sent is on its way as usual. After a press of the
+ * reader's the account is tried at that moment, not in an hour. */
 export function openingLine(
   practice:
     | Pick<NonNullable<BalanceView['practice']>, 'opening' | 'started'>
@@ -42,7 +46,13 @@ export function openingLine(
   phase: OpenAgainPhase
 ): string {
   const sent = practice?.started === true
-  switch (practice?.opening) {
+  const opening = practice?.opening
+  if (
+    (opening === 'soon' || opening === 'trying') &&
+    (phase === 'asking' || phase === 'started')
+  )
+    return ACCOUNT_TRYING
+  switch (opening) {
     case 'ended':
       return `${
         sent
@@ -60,36 +70,41 @@ export function openingLine(
   }
 }
 
-/** The press and its answer. What it said holds until the server's word
- * changes: an answer that comes after that says nothing. */
+/** The press and its answer. What it said holds while the attempt it started
+ * goes on (`soon`, `trying`), and ends with it: an answer that comes after
+ * that says nothing. */
 export function useOpenAgain(
   opening: Opening,
   ask: OpenAgain | null
 ): { phase: OpenAgainPhase; press: (() => void) | null } {
-  // One of these for each word of the server; an answer is for its own.
-  const [word, setWord] = useState<Word>({ opening, phase: 'idle', id: {} })
-  if (word.opening !== opening) setWord({ opening, phase: 'idle', id: {} })
-  const phase = word.opening === opening ? word.phase : 'idle'
-  // The word whose ask is out: two presses in one frame send one.
+  // One round from each `ended` to the next; an answer is for its own.
+  const [round, setRound] = useState<Round>({ opening, phase: 'idle', id: {} })
+  if (round.opening !== opening)
+    setRound(
+      round.opening && (opening === 'soon' || opening === 'trying')
+        ? { ...round, opening }
+        : { opening, phase: 'idle', id: {} }
+    )
+  // The round whose ask is out: two presses in one frame send one.
   const asked = useRef<object | null>(null)
+  const { phase, id } = round
   if (!ask || opening !== 'ended' || phase === 'refused')
     return { phase, press: null }
-  const { id } = word
   const press = () => {
     if (asked.current === id) return
     asked.current = id
     const say = (next: OpenAgainPhase) =>
-      setWord((now) => (now.id === id ? { ...now, phase: next } : now))
+      setRound((now) => (now.id === id ? { ...now, phase: next } : now))
     const answered = (next: OpenAgainPhase) => {
       if (asked.current === id) asked.current = null
       say(next)
     }
     say('asking')
     ask().then(
-      (tried) => answered(tried ? 'idle' : 'refused'),
+      (tried) => answered(tried ? 'started' : 'refused'),
       () => answered('no-answer')
     )
   }
   return { phase, press }
 }
-type Word = { opening: Opening; phase: OpenAgainPhase; id: object }
+type Round = { opening: Opening; phase: OpenAgainPhase; id: object }

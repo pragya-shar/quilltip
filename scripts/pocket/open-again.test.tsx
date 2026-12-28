@@ -95,9 +95,35 @@ describe('the press', () => {
     draw('ended', ask)
     act(() => now.press!())
     await answer(() => calls[0]!.yes(true))
-    expect(now).toMatchObject({ phase: 'idle' })
+    // The server's word never moved: the press is there again.
     act(() => now.press!())
     expect(calls).toHaveLength(2)
+  })
+
+  it('an attempt that starts is known until it ends, whichever comes first, its answer or the new word', async () => {
+    for (const wordFirst of [true, false]) {
+      const { ask, calls } = heldAsk()
+      draw(undefined, ask)
+      draw('ended', ask)
+      act(() => now.press!())
+      if (wordFirst) draw('soon', ask)
+      await answer(() => calls[0]!.yes(true))
+      if (!wordFirst) draw('soon', ask)
+      expect(now).toEqual({ phase: 'started', press: null })
+      draw('trying', ask)
+      expect(now).toEqual({ phase: 'started', press: null })
+      draw('ended', ask)
+      expect(now.phase).toBe('idle')
+      expect(now.press).not.toBeNull()
+    }
+  })
+
+  it('with no press of this page the server’s word stands alone', () => {
+    const { ask } = heldAsk()
+    for (const opening of ['ended', 'soon', 'trying'] as const) {
+      draw(opening, ask)
+      expect(now.phase, opening).toBe('idle')
+    }
   })
 
   it('no attempt: no press until the word changes', async () => {

@@ -80,14 +80,36 @@ describe('not tried again by itself', () => {
   it('after a press that starts no attempt, or has no answer', () => {
     const sent = view({ started: true, opening: 'ended' }).practice
     expect(openingLine(sent, 'refused')).toBe(
-      'Your account did not open, so you cannot use your practice money yet. Try again later.'
+      'Your account did not open, so you cannot use your practice money yet. Quilltip cannot try again now.'
     )
     const none = view({ opening: 'ended' }).practice
     expect(openingLine(none, 'refused')).toBe(
-      'Your account did not open. Try again later.'
+      'Your account did not open. Quilltip cannot try again now.'
     )
     expect(openingLine(none, 'no-answer')).toBe(
       'Your account did not open. No answer came. Check your connection and try again.'
+    )
+  })
+})
+
+describe('after a press that started an attempt', () => {
+  it('it is tried at that moment, whatever the server says of the next one', () => {
+    for (const opening of ['soon', 'trying'] as const)
+      for (const started of [true, false])
+        for (const phase of ['asking', 'started'] as const)
+          expect(
+            openingLine(view({ started, opening }).practice, phase),
+            `${opening} ${started} ${phase}`
+          ).toBe(TRYING)
+  })
+  it('an attempt that ended, and an account that opened, say what is so then', () => {
+    expect(
+      openingLine(view({ started: true, opening: 'ended' }).practice, 'started')
+    ).toBe(
+      'Your account did not open, so you cannot use your practice money yet.'
+    )
+    expect(openingLine(view({ started: true }).practice, 'started')).toBe(
+      ON_ITS_WAY
     )
   })
 })

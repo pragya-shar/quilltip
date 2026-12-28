@@ -867,8 +867,12 @@ test.describe('every money scenario', () => {
     await page.evaluate(() =>
       (window as unknown as { answerOpening(): void }).answerOpening()
     )
-    // An attempt starts: the money is on its way again.
-    await expect(said).toHaveText('Your practice money is on its way.')
+    // An attempt starts, and is said until the account is open or it ended,
+    // also where the server's next one would be in an hour.
+    const trying = 'Your account is not open yet. Quilltip is trying again.'
+    await expect(said).toHaveText(trying)
+    await accountSays(page, { account: 'trying' })
+    await expect(said).toHaveText(trying)
     await expect(tryAgain(root)).toHaveCount(0)
     await expect(said).toBeFocused()
     // The line stays the same element, so focus stays on it as it changes.
@@ -905,7 +909,9 @@ test.describe('every money scenario', () => {
       const root = page.locator('.qt-pocket:visible')
       const said = toTip(root).getByRole('status')
       await enterTryAgain(page, root)
-      await expect(said, query).toHaveText(`${words} Try again later.`)
+      await expect(said, query).toHaveText(
+        `${words} Quilltip cannot try again now.`
+      )
       await expect(tryAgain(root), query).toHaveCount(0)
       await expect(said, query).toBeFocused()
       // No answer: it may be pressed again.
