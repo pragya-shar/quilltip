@@ -43,7 +43,7 @@ Live for account management, signer and address changes. First registration, reg
 
 - `passkeys` — beginRegistration, beginSignIn, beginAddPasskey, lostPasskeyOutcome, registrationIsOpen, addPasskey, myPasskey
 - `passkeyAccountStore` — retryMyAccount
-- `passkeyBackupPublic` — myPasskeys, inspectAccount, startAddBackup, submitAddCandidate, completeAddProofAndPrepare, submitAdd, previewRemoval, prepareRemoval, submitRemoval, cancelPrepared, cancelAddEnrollment, beginProveBackup, completeProveBackup, beginConfirmSession, completeConfirmSession
+- `passkeyBackupPublic` — myPasskeys, inspectAccount, startAddBackup, submitAddCandidate, completeAddProofAndPrepare, submitAdd, previewRemoval, prepareRemoval, submitRemoval, cancelPrepared, cancelAddEnrollment, beginProveBackup, completeProveBackup
 - `walletLink` — createWalletChallenge, verifyWalletChallenge, getMyWalletLink
 
 ### Pocket and earnings

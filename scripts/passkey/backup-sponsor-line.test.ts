@@ -749,6 +749,7 @@ beforeEach(() => {
   vi.stubEnv('STELLAR_RPC_URL', 'http://127.0.0.1:9/')
   vi.stubEnv('SPONSOR_ACCOUNT_VERIFIER', VERIFIER)
   vi.stubEnv('SPONSOR_ACCOUNT_WASM_HASH', WASM_HASH)
+  vi.stubEnv('PASSKEY_BACKUP', 'true')
   vi.stubEnv('SPONSOR_ENABLED', 'true')
   vi.stubEnv('SPONSOR_SEND_STOP', '')
   vi.stubEnv('SPONSOR_SECRET', SPONSOR.secret())

@@ -11,6 +11,7 @@
  * zero behavior change.
  */
 import { ConvexError } from 'convex/values'
+import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { QueryCtx } from '../../_generated/server'
 import type {
@@ -275,13 +276,77 @@ export async function hasOpenOrReservedPracticeGrant(
 
 const BACKUP_OPEN_OP_SCAN_LIMIT = 16
 
+export type PasskeyBackupSwitch =
+  | { state: 'off' }
+  | { state: 'all' }
+  | { state: 'listed'; accounts: ReadonlySet<string>; count: number }
+  | { state: 'unreadable' }
+
 /**
- * Whether adding a backup passkey is enabled in this deployment
- * (`PASSKEY_BACKUP=true`). Removing a passkey and finishing an unfinished
- * recovery remain open even when this switch is absent.
+ * Single source of truth for `PASSKEY_BACKUP`:
+ * - Absent or blank -> `{ state: 'off' }`
+ * - Exact `'true'` (after trim) -> `{ state: 'all' }`
+ * - Comma-separated Stellar contract addresses (`C…`, CRC-16 checksummed via
+ *   `StrKey.isValidContract`, spaces around commas allowed) -> `{ state: 'listed' }`
+ * - Anything else (including any typo, empty token, or mixed value) ->
+ *   `{ state: 'unreadable' }`, which closes the switch for everybody.
  */
-export function backupAddEnabled(): boolean {
-  return process.env.PASSKEY_BACKUP?.trim().toLowerCase() === 'true'
+export function parsePasskeyBackupSetting(
+  env: Record<string, string | undefined> = process.env
+): PasskeyBackupSwitch {
+  const raw = env.PASSKEY_BACKUP?.trim() ?? ''
+  if (raw === '') return { state: 'off' }
+  if (raw === 'true') return { state: 'all' }
+  const parts = raw.split(',')
+  const accounts = new Set<string>()
+  for (const part of parts) {
+    const addr = part.trim()
+    if (!addr || !StrKey.isValidContract(addr)) {
+      return { state: 'unreadable' }
+    }
+    accounts.add(addr)
+  }
+  if (accounts.size === 0) return { state: 'unreadable' }
+  return { state: 'listed', accounts, count: accounts.size }
+}
+
+/**
+ * Whether adding a backup passkey is enabled for `account` (`C…` contract
+ * address). Removing a passkey and finishing an unfinished recovery remain
+ * open on accounts that already have backup state even when this is false.
+ */
+export function backupAddEnabledFor(
+  account: string | null | undefined,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  const parsed = parsePasskeyBackupSetting(env)
+  if (parsed.state === 'all') return true
+  if (parsed.state === 'listed') {
+    return typeof account === 'string' && parsed.accounts.has(account)
+  }
+  return false
+}
+
+/**
+ * Single eligibility gate for every public backup endpoint and `/you` view:
+ * true ONLY when backup adds are open for this account OR the account already
+ * has backup state (2+ active keys, an unproven key, closed intake, or an
+ * active backup/recovery operation).
+ */
+export function backupSurfaceOpen(input: {
+  addEnabled: boolean
+  activeKeyCount: number
+  hasUnproven: boolean
+  closed: boolean
+  hasOpenOp?: boolean
+}): boolean {
+  return (
+    input.addEnabled ||
+    input.activeKeyCount >= 2 ||
+    input.hasUnproven ||
+    input.closed ||
+    input.hasOpenOp === true
+  )
 }
 
 /**
@@ -366,7 +431,7 @@ export async function passkeyUserSummary(
     return { passkeyAccount }
   }
 
-  const addEnabled = backupAddEnabled()
+  const addEnabled = backupAddEnabledFor(parent.account.contractId)
   const [guard, rules] = await Promise.all([
     accountGuardByUser(ctx, user._id),
     ctx.db
@@ -388,7 +453,14 @@ export async function passkeyUserSummary(
     distinctPubs.add(parent.publicKeyRaw.toLowerCase().slice(0, 130))
   }
 
-  if (!addEnabled && !closed && !hasUnproven && distinctPubs.size < 2) {
+  if (
+    !backupSurfaceOpen({
+      addEnabled,
+      activeKeyCount: distinctPubs.size,
+      hasUnproven,
+      closed: closed !== null,
+    })
+  ) {
     return { passkeyAccount }
   }
   if (closed) {

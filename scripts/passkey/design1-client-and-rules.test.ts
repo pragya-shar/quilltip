@@ -116,6 +116,9 @@ function fakeCredentials(credentialId: string) {
       get: vi.fn(async (opts?: CredentialRequestOptions) => {
         const ch = opts?.publicKey?.challenge as Uint8Array
         lastChallenge = new Uint8Array(ch)
+        const authData = new Uint8Array(37).fill(1)
+        authData[32] = 0x05 // UP | UV
+        const challengeB64Url = Buffer.from(lastChallenge).toString('base64url')
         return {
           type: 'public-key',
           id: credentialId,
@@ -124,9 +127,14 @@ function fakeCredentials(credentialId: string) {
             rawId.byteOffset + rawId.byteLength
           ),
           response: {
-            authenticatorData: new Uint8Array(37).fill(1).buffer,
-            clientDataJSON: new TextEncoder().encode('{"type":"webauthn.get"}')
-              .buffer,
+            authenticatorData: authData.buffer,
+            clientDataJSON: new TextEncoder().encode(
+              JSON.stringify({
+                type: 'webauthn.get',
+                challenge: challengeB64Url,
+                origin: 'http://localhost:3000',
+              })
+            ).buffer,
             signature: derSignature().buffer,
           },
         } as unknown as Credential

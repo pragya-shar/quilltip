@@ -50,8 +50,6 @@ const typed = {
   'passkeyBackupPublic/cancelAddEnrollment': true,
   'passkeyBackupPublic/beginProveBackup': true,
   'passkeyBackupPublic/completeProveBackup': true,
-  'passkeyBackupPublic/beginConfirmSession': true,
-  'passkeyBackupPublic/completeConfirmSession': true,
   'walletLink/createWalletChallenge': true,
   'walletLink/verifyWalletChallenge': true,
   'walletLink/getMyWalletLink': true,

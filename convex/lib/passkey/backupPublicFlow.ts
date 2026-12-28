@@ -15,6 +15,7 @@ import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import { ConvexError } from 'convex/values'
 import {
   groupBackupCode,
+  waitingAnswerFor,
   type BackupActionContext,
   type BackupAnswer,
   type BackupClosedState,
@@ -48,7 +49,6 @@ import {
 
 const enc = new TextEncoder()
 const PROVE_KEY_LABEL = 'quilltip passkey backup prove v1\n'
-const CONFIRM_KEY_LABEL = 'quilltip passkey session confirm v1\n'
 const ENROLLMENT_HANDLE_LABEL = 'quilltip passkey backup userHandle v1\n'
 const NEUTRAL_ON_CHAIN_RULE_NAME = 'backup'
 
@@ -61,10 +61,13 @@ async function deriveEnrollmentUserHandle(challenge: string): Promise<string> {
 }
 
 const INSPECT_PER_MIN = 12
+const PREVIEW_PER_10_MIN = 12
+const PREVIEW_CONT_PER_10_MIN = 60
+const PREPARE_PER_10_MIN = 12
+const PREPARE_CONT_PER_10_MIN = 60
 const ADD_START_PER_10_MIN = 6
 const ADD_START_PER_DAY = 20
 const PROVE_PER_10_MIN = 4
-const CONFIRM_PER_10_MIN = 6
 const ONE_MINUTE_MS = 60_000
 const TEN_MINUTES_MS = 10 * 60_000
 const ONE_DAY_MS = 24 * 60 * 60_000
@@ -156,10 +159,6 @@ export type BackupPublicChainDeps = {
   }): Promise<SubmitBackupActionResult>
   reconcileDrift(userId: Id<'users'>): Promise<{ state: string }>
   scheduleRentRenewal(userId: Id<'users'>): Promise<void>
-  recordConfirmation(input: {
-    userId: Id<'users'>
-    sessionId: Id<'authSessions'>
-  }): Promise<void>
   logDetail(line: {
     source: string
     code: string
@@ -190,9 +189,6 @@ export function defaultChainDeps(ctx: ActionCtx): BackupPublicChainDeps {
         internal.passkeyBackup.renewAccountBackupRentIfDue,
         { userId }
       )
-    },
-    recordConfirmation: async (input) => {
-      await ctx.runMutation(internal.confirm.recordConfirmation, input)
     },
     logDetail: async (line) => {
       await ctx.scheduler.runAfter(0, internal.sponsorStore.logDetail, line)
@@ -280,8 +276,7 @@ type CallerContextOk = {
   network: string
   wasmHash: string
   addEnabled: boolean
-  freshSession: boolean
-  latestConfirmationAt: number | null
+  surfaceOpen: boolean
   approver: {
     credentialId: string
     publicKey: string
@@ -313,6 +308,7 @@ type CallerContextOk = {
     credentialId: string
     publicKeyRaw: string
   }>
+  quarantinedPublicKeys: string[]
   excludeCredentialIds: string[]
   guard: {
     intakeState: 'open' | 'closed_recovery' | 'closed_drift'
@@ -327,6 +323,10 @@ type CallerContextOk = {
   } | null
   closed: BackupClosedState | null
   hasInFlightOp: boolean
+  inFlightOp: {
+    kind: 'backup_add' | 'backup_remove' | 'backup_expire' | 'backup_rent'
+    recoveryId?: string
+  } | null
   canTakeOverStray: boolean
 }
 
@@ -583,6 +583,7 @@ export async function runInspectAccount(
       reconciled: boolean
       onlyStayKeyVerified: boolean
       hasUnknownActive: boolean
+      canRemoveAdded: boolean
       canTakeOverStray: boolean
       answer: BackupAnswer | null
     }
@@ -592,6 +593,9 @@ export async function runInspectAccount(
   const caller = await loadCaller(ctx, identity, now)
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
+  }
+  if (!caller.surfaceOpen) {
+    return { ok: false, answer: groupBackupCode('BACKUP_OFF') }
   }
   const allowed = await ctx.runMutation(
     internal.passkeyBackupStore.consumeBackupPublicLimit,
@@ -652,6 +656,7 @@ export async function runInspectAccount(
   const onlyStayKeyVerified = variant === 'only_stay_key'
 
   let hasUnknownActive = false
+  let healthyPubs = new Set<string>()
   if (chainRead && chainRead.reading.state === 'complete') {
     const cls = classifyRules(chainRead.reading, {
       expectedWasmHash: expectedWasm,
@@ -662,6 +667,9 @@ export async function runInspectAccount(
       })),
     })
     hasUnknownActive = cls.unknownActive.length > 0
+    healthyPubs = new Set(
+      cls.healthy.map((h) => h.signerKeyHex.slice(0, 130).toLowerCase())
+    )
   }
 
   // Quietly trigger background 90-day rent renewal when healthy with a backup.
@@ -679,6 +687,7 @@ export async function runInspectAccount(
       reconciled,
       onlyStayKeyVerified: false,
       hasUnknownActive,
+      canRemoveAdded: false,
       canTakeOverStray: freshCaller.canTakeOverStray,
       answer: { kind: 'cannot_here', reason: 'too_many_rules' },
     }
@@ -689,6 +698,7 @@ export async function runInspectAccount(
       reconciled: true,
       onlyStayKeyVerified,
       hasUnknownActive,
+      canRemoveAdded: false,
       canTakeOverStray: false,
       answer: { kind: 'done', action: 'remove', onlyStayKeyVerified },
     }
@@ -699,16 +709,66 @@ export async function runInspectAccount(
       reconciled,
       onlyStayKeyVerified,
       hasUnknownActive,
+      canRemoveAdded: false,
       canTakeOverStray: freshCaller.canTakeOverStray,
-      answer: { kind: 'waiting' },
+      answer: waitingAnswerFor({
+        inFlightOp: freshCaller.inFlightOp,
+        guard: freshCaller.guard,
+      }),
     }
   }
   if (freshCaller.closed) {
+    let canRemoveAdded = false
+    if (
+      freshCaller.closed.cause === 'outside' &&
+      chainRead?.reading.state === 'complete' &&
+      hasUnknownActive
+    ) {
+      try {
+        const strayPlan = await ctx.runQuery(
+          internal.passkeyBackupStore.planRemovalPreview,
+          {
+            userId: freshCaller.userId,
+            sessionId: freshCaller.sessionId,
+            reason: { kind: 'stray' },
+            verifierContractId: chainRead.verifierContractId,
+            expectedWasmHash: chainRead.expectedWasmHash,
+            reading: chainRead.reading,
+            now: deps.now(),
+          }
+        )
+        const protectedPubs = new Set<string>(
+          [
+            ...freshCaller.passkeys.map((p) =>
+              p.publicKeyRaw.slice(0, 130).toLowerCase()
+            ),
+            ...freshCaller.quarantinedPublicKeys,
+          ].filter((pub) => pub.length === 130 && !healthyPubs.has(pub))
+        )
+        const targetSet = new Set(strayPlan.orderedTargetRuleIds)
+        const touchesProtectedKnownKey =
+          protectedPubs.size > 0 &&
+          chainRead.reading.rules.some(
+            (r) =>
+              targetSet.has(r.id) &&
+              r.signers.some(
+                (s) =>
+                  s.kind === 'External' &&
+                  protectedPubs.has(s.keyHex.slice(0, 130).toLowerCase())
+              )
+          )
+        canRemoveAdded =
+          strayPlan.orderedTargetRuleIds.length > 0 && !touchesProtectedKnownKey
+      } catch {
+        canRemoveAdded = false
+      }
+    }
     return {
       ok: true,
       reconciled,
       onlyStayKeyVerified,
       hasUnknownActive,
+      canRemoveAdded,
       canTakeOverStray: freshCaller.canTakeOverStray,
       answer:
         freshCaller.closed.mode === 'wait' &&
@@ -728,6 +788,7 @@ export async function runInspectAccount(
     reconciled,
     onlyStayKeyVerified,
     hasUnknownActive,
+    canRemoveAdded: false,
     canTakeOverStray: false,
     answer: null,
   }
@@ -775,16 +836,6 @@ export async function runStartAddBackup(
     return {
       ok: false,
       answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
-    }
-  }
-  // Stale sign-in (> 10 min) gets its own distinct fresh_required answer,
-  // never conflated with SESSION_RETIRED. Checked at add start only.
-  if (!caller.freshSession) {
-    return {
-      ok: false,
-      answer: groupBackupCode('BACKUP_FRESH_SIGN_IN_REQUIRED', {
-        context: 'add',
-      }),
     }
   }
   if (caller.closed !== null) {
@@ -959,6 +1010,12 @@ export async function runSubmitAddCandidate(
       answer: groupBackupCode(caller.code, { context: 'add' }),
     }
   }
+  if (!caller.addEnabled) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
   const enrollment = await ctx.runQuery(
     internal.passkeyBackupStore.readEnrollmentForSession,
     {
@@ -1064,6 +1121,12 @@ export async function runCompleteAddProofAndPrepare(
     return {
       ok: false,
       answer: groupBackupCode(caller.code, { context: 'add' }),
+    }
+  }
+  if (!caller.addEnabled) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
     }
   }
   const enrollment = await ctx.runQuery(
@@ -1222,6 +1285,12 @@ export async function runSubmitAdd(
       answer: groupBackupCode(caller.code, { context: 'add' }),
     }
   }
+  if (!caller.addEnabled) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
   const op = await ctx.runQuery(internal.passkeyBackupStore.readOpForSession, {
     opId: input.opId,
     userId: caller.userId,
@@ -1311,6 +1380,14 @@ export async function runPreviewRemoval(
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
   }
+  if (!caller.surfaceOpen) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', {
+        context: reasonInput.kind === 'continue' ? 'stray' : reasonInput.kind,
+      }),
+    }
+  }
   const resolved = resolveRemovalReason(caller, reasonInput)
   if (!resolved.ok) {
     return {
@@ -1318,6 +1395,42 @@ export async function runPreviewRemoval(
       answer: groupBackupCode(resolved.code, {
         context: reasonInput.kind === 'continue' ? 'stray' : reasonInput.kind,
       }),
+    }
+  }
+  const isContinuation = Boolean(
+    caller.guard?.intakeState === 'closed_recovery' &&
+    caller.guard.landedRemovalsInRecovery > 0 &&
+    !(
+      caller.guard.recoveryReason?.kind === 'stray' &&
+      resolved.reason.kind === 'lost'
+    )
+  )
+  const previewAllowed = await ctx.runMutation(
+    internal.passkeyBackupStore.consumeBackupPublicLimit,
+    {
+      key: `${isContinuation ? 'backup-preview-cont' : 'backup-preview'}:${caller.userId}`,
+      max: isContinuation ? PREVIEW_CONT_PER_10_MIN : PREVIEW_PER_10_MIN,
+      windowMs: TEN_MINUTES_MS,
+      now,
+    }
+  )
+  if (!previewAllowed) {
+    return {
+      ok: false,
+      answer:
+        caller.closed !== null
+          ? {
+              kind: 'unfinished_removal',
+              variant: 'chain_unreadable',
+              costReason: false,
+              cause: caller.closed.cause,
+              mode: caller.closed.mode,
+            }
+          : {
+              kind: 'retry_later',
+              context: resolved.context,
+              lostStillWorks: resolved.context === 'lost',
+            },
     }
   }
 
@@ -1427,7 +1540,6 @@ export async function runPrepareRemoval(
   ctx: ActionCtx,
   identity: { userId: Id<'users'>; sessionId: Id<'authSessions'> } | null,
   input: {
-    recoveryId?: string
     reason: PublicRemovalReasonInput
   },
   deps: BackupPublicChainDeps
@@ -1458,6 +1570,14 @@ export async function runPrepareRemoval(
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
   }
+  if (!caller.surfaceOpen) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', {
+        context: input.reason.kind === 'continue' ? 'stray' : input.reason.kind,
+      }),
+    }
+  }
   const resolved = resolveRemovalReason(caller, input.reason)
   if (!resolved.ok) {
     return {
@@ -1465,6 +1585,42 @@ export async function runPrepareRemoval(
       answer: groupBackupCode(resolved.code, {
         context: input.reason.kind === 'continue' ? 'stray' : input.reason.kind,
       }),
+    }
+  }
+  const isContinuation = Boolean(
+    caller.guard?.intakeState === 'closed_recovery' &&
+    caller.guard.landedRemovalsInRecovery > 0 &&
+    !(
+      caller.guard.recoveryReason?.kind === 'stray' &&
+      resolved.reason.kind === 'lost'
+    )
+  )
+  const prepareAllowed = await ctx.runMutation(
+    internal.passkeyBackupStore.consumeBackupPublicLimit,
+    {
+      key: `${isContinuation ? 'backup-prepare-cont' : 'backup-prepare'}:${caller.userId}`,
+      max: isContinuation ? PREPARE_CONT_PER_10_MIN : PREPARE_PER_10_MIN,
+      windowMs: TEN_MINUTES_MS,
+      now,
+    }
+  )
+  if (!prepareAllowed) {
+    return {
+      ok: false,
+      answer:
+        caller.closed !== null
+          ? {
+              kind: 'unfinished_removal',
+              variant: 'chain_unreadable',
+              costReason: false,
+              cause: caller.closed.cause,
+              mode: caller.closed.mode,
+            }
+          : {
+              kind: 'retry_later',
+              context: resolved.context,
+              lostStillWorks: resolved.context === 'lost',
+            },
     }
   }
 
@@ -1550,7 +1706,9 @@ export async function runPrepareRemoval(
       }
     }
 
-    const recoveryId = input.recoveryId ?? plan.recoveryId
+    // Always derive recoveryId server-side from plan.recoveryId (never from
+    // client input) so continuation ops strictly match guard.closedByRecoveryId.
+    const recoveryId = plan.recoveryId
     const prepared = await ctx.runMutation(
       internal.passkeyBackupStore.prepareBackupRemoval,
       {
@@ -1631,6 +1789,9 @@ export async function runSubmitRemoval(
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
   }
+  if (!caller.surfaceOpen) {
+    return { ok: false, answer: groupBackupCode('BACKUP_OFF') }
+  }
   const op = await ctx.runQuery(internal.passkeyBackupStore.readOpForSession, {
     opId: input.opId,
     userId: caller.userId,
@@ -1671,7 +1832,10 @@ export async function runSubmitRemoval(
         return {
           ok: true,
           txHash: res.txHash,
-          answer: { kind: 'waiting' },
+          answer: waitingAnswerFor({
+            inFlightOp: { kind: op.kind, recoveryId: op.recoveryId },
+            guard: null,
+          }),
         }
       }
       if (afterCaller.closed === null) {
@@ -1696,7 +1860,10 @@ export async function runSubmitRemoval(
           answer: { kind: 'done', action: 'remove', onlyStayKeyVerified },
         }
       }
-      if (afterCaller.closed.mode === 'wait') {
+      if (
+        afterCaller.closed.mode === 'wait' &&
+        afterCaller.closed.cause === 'removal'
+      ) {
         return {
           ok: true,
           txHash: res.txHash,
@@ -1725,10 +1892,37 @@ export async function runSubmitRemoval(
     }
 
     if (res.stage === 'pending') {
+      const afterCaller = await loadCaller(ctx, identity, deps.now())
+      let answer: Extract<BackupAnswer, { kind: 'waiting' }>
+      if (!afterCaller.ok) {
+        answer = waitingAnswerFor({
+          inFlightOp: { kind: op.kind, recoveryId: op.recoveryId },
+          guard: null,
+        })
+      } else if (afterCaller.closed === null) {
+        answer = { kind: 'waiting' }
+      } else if (afterCaller.inFlightOp) {
+        answer = waitingAnswerFor({
+          inFlightOp: afterCaller.inFlightOp,
+          guard: afterCaller.guard,
+        })
+      } else if (
+        afterCaller.closed.mode === 'wait' &&
+        afterCaller.closed.cause === 'removal'
+      ) {
+        answer = { kind: 'waiting' }
+      } else {
+        const landed = afterCaller.guard?.landedRemovalsInRecovery ?? 0
+        const tomorrow = afterCaller.guard?.recoveryDeferredRuleIds?.length ?? 0
+        const total = afterCaller.guard?.recoveryTargetRuleIds?.length ?? 0
+        const step = Math.max(1, landed)
+        const today = Math.max(step + 1, total - tomorrow)
+        answer = { kind: 'waiting', left: { step, today, tomorrow } }
+      }
       return {
         ok: true,
         ...(res.txHash ? { txHash: res.txHash } : {}),
-        answer: { kind: 'waiting' },
+        answer,
       }
     }
 
@@ -1812,6 +2006,19 @@ export async function runBeginProveBackup(
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
   }
+  if (!caller.surfaceOpen) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
+  const target = caller.unprovenTarget
+  if (!target) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_BAD_STATE', { context: 'add' }),
+    }
+  }
   const allowed = await ctx.runMutation(
     internal.passkeyBackupStore.consumeBackupPublicLimit,
     {
@@ -1825,13 +2032,6 @@ export async function runBeginProveBackup(
     return {
       ok: false,
       answer: groupBackupCode('BACKUP_RATE_LIMITED', { context: 'add' }),
-    }
-  }
-  const target = caller.unprovenTarget
-  if (!target) {
-    return {
-      ok: false,
-      answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },
     }
   }
   try {
@@ -1880,11 +2080,17 @@ export async function runCompleteProveBackup(
   if (!caller.ok) {
     return { ok: false, answer: groupBackupCode(caller.code) }
   }
+  if (!caller.surfaceOpen) {
+    return {
+      ok: false,
+      answer: groupBackupCode('BACKUP_OFF', { context: 'add' }),
+    }
+  }
   const target = caller.unprovenTarget
   if (!target) {
     return {
-      ok: true,
-      answer: { kind: 'done', action: 'add', onlyStayKeyVerified: false },
+      ok: false,
+      answer: groupBackupCode('BACKUP_BAD_STATE', { context: 'add' }),
     }
   }
   try {
@@ -1964,291 +2170,6 @@ export async function runCompleteProveBackup(
       answer: await mapFailure(
         deps,
         'passkeyBackupPublic.completeProveBackup',
-        error,
-        { context: 'add' }
-      ),
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 5. In-place session confirmation for passkey accounts (`fresh_required`)
-// ---------------------------------------------------------------------------
-
-type ConfirmPayload = {
-  v: 1
-  p: 'sessionConfirm'
-  u: string
-  s: string
-  c: string
-  o: string
-  r: string
-  i: number
-  e: number
-  n: string
-}
-
-async function confirmMacKey(
-  env: Record<string, string | undefined>
-): Promise<CryptoKey> {
-  const secret = env.JWT_PRIVATE_KEY
-  if (!secret) throw new PasskeyConfigError('JWT_PRIVATE_KEY is not set.')
-  const raw = await crypto.subtle.digest(
-    'SHA-256',
-    enc.encode(CONFIRM_KEY_LABEL + secret)
-  )
-  return crypto.subtle.importKey(
-    'raw',
-    raw,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign', 'verify']
-  )
-}
-
-export async function issueConfirmToken(
-  env: Record<string, string | undefined>,
-  input: {
-    userId: string
-    sessionId: string
-    credentialId: string
-    origin: string
-    rpId: string
-    now: number
-  }
-): Promise<{ token: string; challenge: string; expiresAt: number }> {
-  const nonce = new Uint8Array(16)
-  crypto.getRandomValues(nonce)
-  const payload: ConfirmPayload = {
-    v: 1,
-    p: 'sessionConfirm',
-    u: input.userId,
-    s: input.sessionId,
-    c: input.credentialId,
-    o: input.origin,
-    r: input.rpId,
-    i: input.now,
-    e: input.now + CHALLENGE_TTL_MS,
-    n: isoBase64URL.fromBuffer(nonce),
-  }
-  const body = isoBase64URL.fromUTF8String(JSON.stringify(payload))
-  const mac = await crypto.subtle.sign(
-    'HMAC',
-    await confirmMacKey(env),
-    enc.encode(body)
-  )
-  const token = `${body}.${isoBase64URL.fromBuffer(new Uint8Array(mac))}`
-  return {
-    token,
-    challenge: await proveChallengeOf(token),
-    expiresAt: payload.e,
-  }
-}
-
-export async function openConfirmToken(
-  env: Record<string, string | undefined>,
-  token: string,
-  expected: {
-    userId: string
-    sessionId: string
-    credentialId: string
-    now: number
-  }
-): Promise<{
-  origin: string
-  rpId: string
-  challenge: string
-  issuedAt: number
-  expiresAt: number
-}> {
-  const fail = () =>
-    new PasskeyRefusal('BACKUP_PROOF_INVALID', 'Confirm challenge is invalid.')
-  const parts = token.split('.')
-  if (
-    parts.length !== 2 ||
-    !isoBase64URL.isBase64URL(parts[0]!) ||
-    !isoBase64URL.isBase64URL(parts[1]!) ||
-    token.length > 2600
-  ) {
-    throw fail()
-  }
-  const [body, mac] = parts as [string, string]
-  const ok = await crypto.subtle.verify(
-    'HMAC',
-    await confirmMacKey(env),
-    isoBase64URL.toBuffer(mac),
-    enc.encode(body)
-  )
-  if (!ok) throw fail()
-  let payload: ConfirmPayload
-  try {
-    payload = JSON.parse(isoBase64URL.toUTF8String(body)) as ConfirmPayload
-  } catch {
-    throw fail()
-  }
-  if (
-    payload.v !== 1 ||
-    payload.p !== 'sessionConfirm' ||
-    payload.u !== expected.userId ||
-    payload.s !== expected.sessionId ||
-    payload.c !== expected.credentialId ||
-    typeof payload.o !== 'string' ||
-    typeof payload.r !== 'string' ||
-    !Number.isFinite(payload.i) ||
-    !Number.isFinite(payload.e)
-  ) {
-    throw fail()
-  }
-  if (expected.now >= payload.e) {
-    throw new PasskeyRefusal('BACKUP_OP_EXPIRED', 'Confirm challenge expired.')
-  }
-  return {
-    origin: payload.o,
-    rpId: payload.r,
-    challenge: await proveChallengeOf(token),
-    issuedAt: payload.i,
-    expiresAt: payload.e,
-  }
-}
-
-export async function runBeginConfirmSession(
-  ctx: ActionCtx,
-  identity: { userId: Id<'users'>; sessionId: Id<'authSessions'> } | null,
-  origin: string,
-  deps: BackupPublicChainDeps
-): Promise<
-  | {
-      ok: true
-      token: string
-      challenge: string
-      rpId: string
-      credentialId: string
-      timeout: number
-      expiresAt: number
-    }
-  | { ok: false; answer: BackupAnswer | null }
-> {
-  const now = deps.now()
-  const caller = await loadCaller(ctx, identity, now)
-  if (!caller.ok) {
-    return {
-      ok: false,
-      answer: groupBackupCode(caller.code, { context: 'add' }),
-    }
-  }
-  const allowed = await ctx.runMutation(
-    internal.passkeyBackupStore.consumeBackupPublicLimit,
-    {
-      key: `backup-confirm:${caller.userId}`,
-      max: CONFIRM_PER_10_MIN,
-      windowMs: TEN_MINUTES_MS,
-      now,
-    }
-  )
-  if (!allowed) {
-    return {
-      ok: false,
-      answer: groupBackupCode('BACKUP_RATE_LIMITED', { context: 'add' }),
-    }
-  }
-  try {
-    const cfg = passkeyConfig(deps.env())
-    if (!originAllowed(cfg, origin)) {
-      return { ok: false, answer: groupBackupCode('BACKUP_INVALID_ACCOUNT') }
-    }
-    const rpId = rpIdFor(cfg, origin)
-    const issued = await issueConfirmToken(deps.env(), {
-      userId: String(caller.userId),
-      sessionId: String(caller.sessionId),
-      credentialId: caller.approver.credentialId,
-      origin,
-      rpId,
-      now,
-    })
-    return {
-      ok: true,
-      token: issued.token,
-      challenge: issued.challenge,
-      rpId,
-      credentialId: caller.approver.credentialId,
-      timeout: WEBAUTHN_TIMEOUT_MS,
-      expiresAt: issued.expiresAt,
-    }
-  } catch (error) {
-    return {
-      ok: false,
-      answer: await mapFailure(
-        deps,
-        'passkeyBackupPublic.beginConfirmSession',
-        error,
-        { context: 'add' }
-      ),
-    }
-  }
-}
-
-export async function runCompleteConfirmSession(
-  ctx: ActionCtx,
-  identity: { userId: Id<'users'>; sessionId: Id<'authSessions'> } | null,
-  input: { token: string; responseJson: string },
-  deps: BackupPublicChainDeps
-): Promise<
-  { ok: true; fresh: true } | { ok: false; answer: BackupAnswer | null }
-> {
-  const now = deps.now()
-  const caller = await loadCaller(ctx, identity, now)
-  if (!caller.ok) {
-    return {
-      ok: false,
-      answer: groupBackupCode(caller.code, { context: 'add' }),
-    }
-  }
-  try {
-    const opened = await openConfirmToken(deps.env(), input.token, {
-      userId: String(caller.userId),
-      sessionId: String(caller.sessionId),
-      credentialId: caller.approver.credentialId,
-      now,
-    })
-    // Single-use: once a confirmation at or after `issuedAt` has been recorded
-    // on this session, this token cannot be replayed.
-    if (
-      caller.latestConfirmationAt !== null &&
-      opened.issuedAt <= caller.latestConfirmationAt
-    ) {
-      return {
-        ok: false,
-        answer: groupBackupCode('BACKUP_PROOF_INVALID', { context: 'add' }),
-      }
-    }
-    const response = parseResponse<AuthenticationResponseJSON>(
-      input.responseJson
-    )
-    await checkAssertion(
-      response,
-      {
-        challenge: opened.challenge,
-        origin: opened.origin,
-        rpId: opened.rpId,
-      },
-      {
-        credentialId: caller.approver.credentialId,
-        publicKey: caller.approver.publicKey,
-        counter: caller.approver.counter,
-        userHandle: caller.approver.userHandle,
-      }
-    )
-    await deps.recordConfirmation({
-      userId: caller.userId,
-      sessionId: caller.sessionId,
-    })
-    return { ok: true, fresh: true }
-  } catch (error) {
-    return {
-      ok: false,
-      answer: await mapFailure(
-        deps,
-        'passkeyBackupPublic.completeConfirmSession',
         error,
         { context: 'add' }
       ),
