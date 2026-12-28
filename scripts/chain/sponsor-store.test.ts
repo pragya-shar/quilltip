@@ -822,6 +822,27 @@ describe('the public answer for the newcomer sheet', () => {
       now: later,
     })
     expect(await says('sponsor', true)).toEqual(['above_ceiling'])
+    // Practice money: a gift that is still under way is no sent gift.
+    const gift = await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: reader,
+        reader: PASSKEY,
+        kind: 'session',
+        amount: '50000000',
+        cents: 500,
+        expectedEvent: 'session_granted',
+        day: new Date(later).toISOString().slice(0, 10),
+        status: 'pending',
+        createdAt: later,
+        updatedAt: later,
+      })
+    )
+    expect(await says('practice', true)).toEqual([
+      'above_ceiling',
+      'no_confirmed_grant_yet',
+    ])
+    await t.run((ctx) => ctx.db.patch(gift, { status: 'sent' }))
+    expect(await says('practice', true)).toEqual(['above_ceiling'])
   })
 
   it('gives the lease to a caller only for the record it read', async () => {
