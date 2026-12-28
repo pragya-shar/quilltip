@@ -219,7 +219,7 @@ describe('checked funding against the local Tab and indexer', () => {
           updatedAt: Date.now(),
         })
       )
-      const asReader = t.withIdentity({ subject: `${user}|s` })
+      const asReader = testReader(t, user)
       const wallet = await h.balance(address)
       const held = await h.balance(tabId)
       const client = view(reader)
