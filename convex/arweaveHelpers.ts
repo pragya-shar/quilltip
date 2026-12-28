@@ -1,4 +1,5 @@
 import { v } from 'convex/values'
+import { creditOf } from './lib/articleCredit'
 import { nonEditUpdatedAt } from './lib/write/deskRow'
 import { internalMutation, internalQuery } from './_generated/server'
 import { internal } from './_generated/api'
@@ -34,6 +35,8 @@ export const getArticleForUpload = internalQuery({
     return {
       article,
       authorUsername: author?.username || 'unknown',
+      /** Who wrote it is not the account, which the copy would name. */
+      credited: (await creditOf(ctx, article._id)) !== null,
     }
   },
 })

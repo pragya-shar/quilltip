@@ -179,6 +179,24 @@ test('the Arweave body is the canonical bytes and hashes to contentHash', async 
   })
 })
 
+test('a credit written after publishing stops the scheduled upload', async () => {
+  vi.stubEnv('ARWEAVE_ENABLED', 'true')
+  vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')
+  const { t, author, id } = await setup()
+  await publishDraft(author, id, { permanentCopy: true })
+  await t.run((ctx) =>
+    ctx.db.insert('articleCredits', { kind: 'sample', articleId: id })
+  )
+  vi.runOnlyPendingTimers()
+  await t.finishInProgressScheduledFunctions()
+
+  expect(uploads).toHaveLength(0)
+  const row = await t.run((ctx) => ctx.db.get(id))
+  expect(row?.published).toBe(true)
+  expect(row?.arweaveStatus).toBe('failed')
+  expect(row?.arweaveTxId).toBeUndefined()
+})
+
 test('an article published before keeps its stored hash and is not re-uploaded', async () => {
   vi.stubEnv('ARWEAVE_ENABLED', 'true')
   vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')

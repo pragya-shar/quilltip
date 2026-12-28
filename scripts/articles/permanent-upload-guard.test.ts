@@ -606,3 +606,41 @@ test('with storage on, write.publish with permanentCopy true schedules one uploa
   // The scheduled upload never ran.
   expect(uploads).toEqual([])
 })
+
+// A copy names the account as the author, and cannot be changed. A credit says
+// that somebody else wrote the text.
+const CREDITS = [
+  ['a sample', { kind: 'sample' as const }],
+  [
+    'a Library text',
+    {
+      kind: 'library' as const,
+      author: 'Some Writer',
+      work: 'Guarded words',
+      book: 'A Book',
+      year: 1901,
+      shortened: false,
+      sourceName: 'Project Gutenberg',
+      sourceUrl: 'https://www.gutenberg.org/ebooks/1',
+    },
+  ],
+] as const
+
+test.each(CREDITS)(
+  'with storage on, publishing %s with permanentCopy true publishes it and schedules no upload',
+  async (_, credit) => {
+    const { t, author, scheduledArweaveJobs, statuses } = await setup()
+    const { id } = await author.mutation(api.write.saveDraft, {
+      title: 'Guarded words',
+      content,
+    })
+    await t.run((ctx) =>
+      ctx.db.insert('articleCredits', { ...credit, articleId: id })
+    )
+    await publishDraft(author, id, { permanentCopy: true })
+
+    expect((await t.run((ctx) => ctx.db.get(id)))?.published).toBe(true)
+    expect(await scheduledArweaveJobs()).toEqual([])
+    expect(await statuses()).toEqual([null])
+  }
+)

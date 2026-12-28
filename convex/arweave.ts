@@ -38,7 +38,16 @@ export const uploadArticleToArweave = internalAction({
       return
     }
 
-    const { article, authorUsername } = data
+    const { article, authorUsername, credited } = data
+
+    // Publish checked this too; the credit may have been written since.
+    if (credited) {
+      await ctx.runMutation(internal.arweaveHelpers.recordArweaveFailure, {
+        articleId: args.articleId,
+        error: 'Article was not written by its account',
+      })
+      return
+    }
 
     // Publish stored the content anchor. The body must reproduce it exactly.
     if (
