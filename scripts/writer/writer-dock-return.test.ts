@@ -19,6 +19,7 @@ import {
   saveIntent,
   tipIntent,
 } from '@/lib/auth/intent'
+import { intentTokenKey } from '@/lib/auth/intentStore'
 
 type Code = typeof import('@/components/writer/dockCode')
 /** The store of the dock under test: each case has its own modules. */
@@ -26,6 +27,7 @@ let paymentsStore: (typeof import('@/lib/payments/store'))['paymentsStore']
 
 const world = vi.hoisted(() => {
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
+  process.env.NEXT_PUBLIC_CONVEX_URL = 'http://127.0.0.1:4610'
   const listeners = new Set<() => void>()
   const state = {
     auth: 'signed-out' as 'signed-out' | 'signed-in',
@@ -289,7 +291,16 @@ const tipButton = () =>
   [...host.querySelectorAll('button')].find((b) =>
     /^Tip /.test(b.textContent ?? '')
   )
+/** Whose session this browser holds (`user|session`), as its token says. */
+const holds = (session: string | null) =>
+  session
+    ? localStorage.setItem(
+        intentTokenKey()!,
+        `h.${btoa(JSON.stringify({ sub: session }))}.s`
+      )
+    : localStorage.removeItem(intentTokenKey()!)
 const signIn = async (session: string, own: boolean | 'asked' = false) => {
+  holds(session)
   await act(async () => {
     paymentsStore.setSession(session)
     world.set({ auth: 'signed-in', own: own === 'asked' ? undefined : own })
@@ -300,7 +311,7 @@ const money1 = { cents: 100, display: '$1.00', short: '$1' }
 /** What the press leaves, as the sheet keeps it, followed by its sign-in. */
 const pressed = (
   over: Partial<Parameters<typeof tipIntent>[0]> = {},
-  { signedIn = true, at = Date.now() } = {}
+  { signedIn = true, at = Date.now(), by = 'reader-a|s1' } = {}
 ) => {
   saveIntent(
     tipIntent({
@@ -313,7 +324,9 @@ const pressed = (
     }),
     at
   )
-  if (signedIn) markIntentSignedIn(at)
+  if (!signedIn) return
+  holds(by)
+  markIntentSignedIn(at)
 }
 /** The press on this page, the sheet it opens, and the sign-in there: what
  * the sheet was given is kept, as the sheet keeps it. */
@@ -321,6 +334,7 @@ const throughSignIn = async (session = 'reader-a|s1') => {
   await act(async () => link()!.click())
   await vi.waitFor(() => expect(world.signIn).toHaveLength(1))
   expect(saveIntent(world.signIn.pop())).toBe(true)
+  holds(session)
   markIntentSignedIn()
   await act(async () => {
     paymentsStore.setSession(session)
@@ -356,6 +370,7 @@ beforeEach(async () => {
   vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
   window.history.replaceState(null, '', '/noor')
   sessionStorage.clear()
+  localStorage.clear()
   Object.assign(world, { sent: [], signIn: [], sheets: [], pushed: [] })
   world.setAmounts = []
   world.signInSheet = true
@@ -582,7 +597,7 @@ describe('back on the writer page after a sign-in', () => {
   it('on the writer’s own page: no bar and nothing kept', async () => {
     await show()
     await settle()
-    pressed()
+    pressed({}, { by: 'user-noor|s1' })
     await signIn('user-noor|s1', true)
     expect(host.textContent).toBe('')
     expect(readIntent()).toBeNull()
@@ -959,6 +974,148 @@ describe('the dock’s wait for its own code', () => {
     act(() => root.unmount())
     expect(vi.getTimerCount()).toBe(0)
     root = createRoot(host)
+  })
+})
+
+/** Another tab changes who is signed in: this page hears of the token, and
+ * then its own money layer reads it. */
+const otherTab = async (session: string | null) => {
+  holds(session)
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent('storage', { key: intentTokenKey() }))
+    paymentsStore.setSession(session)
+    world.set({ auth: session ? 'signed-in' : 'signed-out', chosen: null })
+  })
+}
+
+// The reader who signed in for the tip is not the one who is here when the
+// dock's code comes: nothing of that tip is theirs.
+describe('another account before the tip is offered again', () => {
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  const amount = () => tipButton()?.textContent
+  /** The dock's code, held until `come`. */
+  const held = async () => {
+    const whole = await real()
+    let come = () => {}
+    const late = new Promise<Code>((done) => (come = () => done(whole)))
+    code = () => late
+    return () => act(async () => come())
+  }
+
+  beforeEach(() => void vi.useFakeTimers())
+
+  it('in another tab, while the code is on its way', async () => {
+    const come = await held()
+    await show()
+    await pass(3_100)
+    await throughSignIn('reader-a|s1')
+    await otherTab('reader-b|s9')
+    await pass(100)
+    expect(readIntent()).toBeNull()
+    expect(amount()).toBeUndefined()
+    await come()
+    await pass(100)
+    expect(said()).toEqual([OTHER])
+    expect(amount()).toBe('Tip Noor $5')
+    expect(world.setAmounts).toEqual([])
+    quiet()
+  })
+
+  it('in another tab, and the code never comes: still no tip button', async () => {
+    code = never
+    await show()
+    await pass(3_100)
+    await throughSignIn('reader-a|s1')
+    await otherTab('reader-b|s9')
+    await pass(30_000)
+    expect(amount()).toBeUndefined()
+    expect(host.textContent).toContain('Open the article to tip')
+    expect(world.setAmounts).toEqual([])
+    quiet()
+  })
+
+  it('before this page was loaded', async () => {
+    vi.useRealTimers()
+    pressed({}, { by: 'reader-a|s1' })
+    holds('reader-b|s9')
+    paymentsStore.setSession('reader-b|s9')
+    world.set({ auth: 'signed-in' })
+    await show()
+    await settle()
+    expect(said()).toEqual([OTHER])
+    expect(amount()).toBe('Tip Noor $5')
+    expect(world.setAmounts).toEqual([])
+    expect(readIntent()).toBeNull()
+    quiet()
+  })
+
+  it('and this page is loaded again after that: a plain bar', async () => {
+    code = never
+    await show()
+    await pass(3_100)
+    await throughSignIn('reader-a|s1')
+    await otherTab('reader-b|s9')
+    act(() => root.unmount())
+    root = createRoot(host)
+    vi.useRealTimers()
+    code = real
+    vi.resetModules()
+    ;({ paymentsStore } = await import('@/lib/payments/store'))
+    paymentsStore.setSession('reader-b|s9')
+    await show()
+    await settle()
+    expect(said()).toEqual([])
+    expect(amount()).toBe('Tip Noor $5')
+    expect(world.setAmounts).toEqual([])
+    quiet()
+  })
+
+  it('signed out in between, and the same reader is back: nothing is said', async () => {
+    const come = await held()
+    await show()
+    await pass(3_100)
+    await throughSignIn('reader-a|s1')
+    await otherTab(null)
+    await pass(100)
+    expect(link()?.textContent).toMatch(/^Tip Noor/)
+    await otherTab('reader-a|s2')
+    await come()
+    await pass(100)
+    expect(said()).toEqual([])
+    expect(world.setAmounts).toEqual([])
+    expect(amount()).toBe('Tip Noor $5')
+    quiet()
+  })
+
+  it('on another writer’s page: nothing is said there', async () => {
+    const come = await held()
+    const draw = await show()
+    await pass(3_100)
+    await throughSignIn('reader-a|s1')
+    await otherTab('reader-b|s9')
+    window.history.replaceState(null, '', '/ama')
+    await draw({ userId: 'user-ama' as never, article: NEWER })
+    await pass(100)
+    expect(amount()).toBe('Tip Noor $5')
+    await come()
+    await pass(100)
+    expect(said()).toEqual([])
+    expect(world.setAmounts).toEqual([])
+    quiet()
+  })
+
+  it('with no article to tip: nothing is said', async () => {
+    vi.useRealTimers()
+    const { NoDock } = await import('@/components/writer/NoDock')
+    pressed({}, { by: 'reader-a|s1' })
+    holds('reader-b|s9')
+    paymentsStore.setSession('reader-b|s9')
+    world.set({ auth: 'signed-in' })
+    await act(async () => root.render(h(NoDock, PROPS)))
+    await settle()
+    expect(host.textContent).toBe('')
+    expect(readIntent()).toBeNull()
+    quiet()
   })
 })
 

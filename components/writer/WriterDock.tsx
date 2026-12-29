@@ -11,7 +11,7 @@ import type { IslandArticle } from '@/components/read/readModel'
 import type { TipFirstPaint } from '@/components/read/tipFirstPaint'
 import type { UseFirstTipBar } from '@/components/read/firstTipKit'
 import type { KeptOffer, Offer } from './KeptOffer'
-import { tipWaits } from './pressedTip'
+import { tipWaitsFor } from './pressedTip'
 import { useOwnPage } from './useOwnPage'
 
 /** The dock's testnet line, the short form, always shown on this page. */
@@ -86,12 +86,23 @@ export function WriterDock({
   // again: no tip button then, because it would not know the amount that was
   // pressed. The way on is the article, until that code comes.
   const signedIn = useBalanceReading().auth === 'signed-in'
-  const waits = useSyncExternalStore(never, tipWaits, () => false)
-  const unknown = signedIn && !Kept && waits
+  const waits = useSyncExternalStore(never, tipWaitsFor, () => null)
+  // Remembered for this writer's page: another tab that signs in as somebody
+  // else drops the tip, and that is said here.
+  const [last, setLast] = useState<{ writer: string; account: string }>()
+  if (waits && (last?.account !== waits || last.writer !== userId))
+    setLast({ writer: userId, account: waits })
+  const waited = last?.writer === userId ? last.account : null
+  const unknown = signedIn && !Kept && !!waited
   return (
     <>
       {Kept ? (
-        <Kept userId={userId} articleId={article.id} onOffer={setOffer} />
+        <Kept
+          userId={userId}
+          articleId={article.id}
+          waited={waited}
+          onOffer={setOffer}
+        />
       ) : null}
       {drawn && unknown ? (
         <Dock className="qt-read__dock">

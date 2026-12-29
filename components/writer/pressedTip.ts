@@ -14,21 +14,22 @@ export function anyPressed(): boolean {
 }
 
 /**
- * A tip pressed on this page waits to be offered again, to the reader who
- * signed in for it. Only a look: `KeptOffer` takes it, and checks it in full.
+ * The account a tip pressed on this page waits for: the one that signed in
+ * for it. Null when none waits. Only a look: `KeptOffer` takes the tip, and
+ * checks it in full.
  */
-export function tipWaits(): boolean {
+export function tipWaitsFor(): string | null {
   try {
-    const { savedAt, signedIn, intent } = JSON.parse(
+    const { savedAt, signedIn, account, intent } = JSON.parse(
       sessionStorage.getItem(PRESSED)!
     )
-    return (
-      signedIn === true &&
+    return signedIn === true &&
       intent.kind === 'tip' &&
       intent.path === window.location.pathname &&
       Date.now() - savedAt <= KEPT_MS
-    )
+      ? account || null
+      : null
   } catch {
-    return false
+    return null
   }
 }

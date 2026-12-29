@@ -13,7 +13,7 @@ import { Dock } from '@/shell/Dock'
 
 /** The article is another one now, or none: said, and nothing is kept. */
 export const OFFER_GONE = 'The article you wanted to tip is no longer here.'
-/** Another reader signed in since: the offer was not theirs. */
+/** Another reader is signed in: the offer was not theirs. */
 export const OFFER_OTHER =
   'Another account is signed in now. Check the amount before you tip.'
 
@@ -48,12 +48,16 @@ const inDock = (words: string) => (
 export function KeptOffer({
   userId,
   articleId,
+  waited = null,
   onOffer,
 }: {
   /** The writer whose page this is. */
   userId: string
   /** The article the dock tips now; null when it has none. */
   articleId: string | null
+  /** The account a tip waited for on this page. When another one is here by
+   * the time it is taken, there is nothing to take (lib/auth/intent). */
+  waited?: string | null
   onOffer: (offer: Offer | null) => void
 }) {
   const phase = useAuthPhase()
@@ -71,10 +75,10 @@ export function KeptOffer({
   // Before the paint, as below.
   useLayoutEffect(() => {
     if (phase !== 'signed-in') return
-    const tip = takeIntent('tip', window.location.pathname)
-    if (!tip || tip.passage) return
     // The token is written before the page says "signed in".
     paymentsStore.readSession()
+    const tip = takeIntent('tip', window.location.pathname)
+    if (!tip || tip.passage) return
     setKept({
       writer: userId,
       articleId: tip.articleId,
@@ -86,7 +90,9 @@ export function KeptOffer({
   const here = kept?.writer === userId && session ? kept : null
   const same = here?.by === session
   const words = !here
-    ? null
+    ? waited && session && waited !== readerOf(session)
+      ? OFFER_OTHER
+      : null
     : !same
       ? // The same reader, signed in again, chose nothing in this session.
         readerOf(here.by) === readerOf(session)
@@ -104,7 +110,8 @@ export function KeptOffer({
         : {
             cents,
             said: words && <span role="status">{words} </span>,
-            gone: inDock(words ?? OFFER_GONE),
+            // With no article to tip there is no amount to check.
+            gone: words === OFFER_OTHER ? null : inDock(words ?? OFFER_GONE),
           }
     )
   }, [cents, words, onOffer])
