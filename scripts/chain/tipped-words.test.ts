@@ -667,10 +667,10 @@ describe('where the words stand now', () => {
     const s = await seed(t)
     const where = (receiptId: string) =>
       as(t, s.authorId).query(api.activity.wordsNow, { receiptId })
-    /** An edit, as the editor writes one. */
-    const write = (content: unknown, over: object = {}) =>
+    /** Another text, as publishing writes one: a public text is locked. */
+    const write = (content: unknown, at = Date.now()) =>
       t.run((ctx) =>
-        ctx.db.patch(s.articleId, { content, updatedAt: Date.now(), ...over })
+        ctx.db.patch(s.articleId, { content, updatedAt: at, publishedAt: at })
       )
     return { t, s, where, write }
   }
@@ -723,7 +723,8 @@ describe('where the words stand now', () => {
       at: 'gone',
       href: '/renamed/on-writing-well',
     })
-    await write(doc(TEXT), { published: false })
+    await write(doc(TEXT))
+    await t.run((ctx) => ctx.db.patch(s.articleId, { published: false }))
     expect(await where(receiptId)).toEqual({ at: 'unpublished' })
     await t.run((ctx) => ctx.db.delete(s.articleId))
     expect(await where(receiptId)).toEqual({ at: 'unpublished' })
@@ -762,17 +763,57 @@ describe('where the words stand now', () => {
     expect(lines.map((l) => [l.words, l.again, l.tips[0]!.start])).toEqual(
       tips.map((x) => ['Row on.', true, x.startOffset])
     )
-    // A tip at the very moment of an edit is not taken for one after it.
-    await write(content, { updatedAt: Date.now() - 1_000 })
+    // A tip in the first moments of a text is not taken for one after it.
+    await write(content, Date.now() - 1_000)
     for (const { receiptId } of tips)
       expect(await where(receiptId)).toMatchObject({ at: 'twice' })
-    await write(content, { updatedAt: Date.now() - MINUTE })
+    await write(content, Date.now() - MINUTE)
+    for (const { receiptId } of tips)
+      expect(await where(receiptId)).toMatchObject({ at: 'here' })
+    // A collectible or a permanent copy is no other text.
+    vi.advanceTimersByTime(MINUTE)
+    await t.run((ctx) =>
+      ctx.db.patch(s.articleId, {
+        hasNft: true,
+        arweaveStatus: 'verified',
+        updatedAt: Date.now(),
+      })
+    )
     for (const { receiptId } of tips)
       expect(await where(receiptId)).toMatchObject({ at: 'here' })
     // After an edit before them nobody can say which was which.
     await write(doc('New. Row on. Rest.', 'Row on. Rest.'))
     for (const { receiptId } of tips)
       expect(await where(receiptId)).toMatchObject({ at: 'twice' })
+  })
+
+  it('counts from the publishing of its own article, not of one with the same text', async () => {
+    const { t, s, where, write } = await world()
+    const content = doc('Row on. Rest.', 'Row on. Rest.')
+    await write(content)
+    vi.advanceTimersByTime(MINUTE)
+    // The same text again, public only now: a new edition is an article too.
+    await t.run((ctx) =>
+      ctx.db.patch(s.otherArticleId, {
+        content,
+        updatedAt: Date.now(),
+        publishedAt: Date.now(),
+      })
+    )
+    const { startOffset, endOffset } = rangeOfSentences(
+      readShareable(content)!.sentences,
+      2,
+      2
+    )!
+    const highlight = { text: 'Row on.', startOffset, endOffset }
+    const first = await tip(t, s, { highlight })
+    const second = await tip(t, s, { highlight, articleId: s.otherArticleId })
+    expect(await where(first.receiptId)).toMatchObject({ at: 'here' })
+    expect(
+      await as(t, s.otherAuthorId).query(api.activity.wordsNow, {
+        receiptId: second.receiptId,
+      })
+    ).toMatchObject({ at: 'twice' })
   })
 
   it('a tip on the whole article, an odd id, and a text too large to search', async () => {

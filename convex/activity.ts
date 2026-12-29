@@ -685,13 +685,14 @@ const wordsNowValidator = v.union(
 export type WordsNowAnswer = Infer<typeof wordsNowValidator>
 
 /**
- * Every change to an article's text moves its `updatedAt` forward, so a tip
- * begun after it was given on the text of now. Not a tip begun this soon
- * after: a change and a tip written at the same moment keep no order. (The
- * receipt's own `contentHash` is the registered text, which can be older
- * than the one the reader saw.)
+ * A published text is locked (`isArticleLocked`), so the text of now is the
+ * one of `publishedAt`, and a tip begun after it was given on this text. Not
+ * a tip begun this soon after: the two written at the same moment keep no
+ * order. `updatedAt` cannot say it: a collectible or the permanent copy moves
+ * it too. (The receipt's own `contentHash` is the registered text, which can
+ * be older than the one the reader saw.)
  */
-const EDIT_SETTLES_MS = 10_000
+const PUBLISH_SETTLES_MS = 10_000
 
 /**
  * Where the words of one tip stand now, for the writer who received it. Read
@@ -736,7 +737,9 @@ export const wordsNow = query({
       startOffset: row.startOffset,
       endOffset: row.endOffset,
       passageId: counted?.passageId ?? null,
-      sameVersion: article.updatedAt < row.createdAt - EDIT_SETTLES_MS,
+      sameVersion:
+        article.publishedAt !== undefined &&
+        article.publishedAt < row.createdAt - PUBLISH_SETTLES_MS,
     })
     if (place.at !== 'here') return { at: place.at, href }
     const { startOffset, endOffset } = place
