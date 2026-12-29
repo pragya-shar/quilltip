@@ -487,11 +487,26 @@ export function TipBar({
   // A tip just accepted, said in the place it was pressed until its receipt
   // has covered the bar.
   const [accepted, setAccepted] = useState<SentReceipt | null>(null)
-  // A signed-out reader's tip is the default amount: $1.
+  // A signed-out reader's tip is the default amount: $1. The server's stands
+  // until the money layer's engine has said what it is, or that there is none.
   const coldAmount =
-    offer?.amount || (tip.ready ? null : firstPaint.offer?.amount) || null
+    offer?.amount ||
+    (tip.ready && tip.unavailable !== 'absent'
+      ? null
+      : firstPaint.offer?.amount) ||
+    null
   /** That amount as the button states it; none, and it states none. */
   const shownCold = coldAmount && short(coldAmount)
+  // Until when a tap was not made on that amount: it came, or changed, by
+  // itself. The sheet states it then, before a passkey is asked for.
+  const coldCents = coldAmount?.cents
+  const coldStood = useRef(coldCents)
+  const coldFrom = useRef(0)
+  useLayoutEffect(() => {
+    if (coldStood.current !== coldCents)
+      coldFrom.current = performance.now() + SELF_CLOSE_HOLD_MS
+    coldStood.current = coldCents
+  }, [coldCents])
 
   // While a tip is taken, held, queued, sending or checked by the money
   // layer (its answer is late; the check ends as sent, found or refused),
@@ -847,7 +862,9 @@ export function TipBar({
      * through the key step; `unasked` answers if its code does not load. */
     here?: Money,
     /** For a reader who has an account: sign-in, with this tip kept. */
-    hasAccount = false
+    hasAccount = false,
+    /** When the button was pressed (`pressedAt`). */
+    at = Infinity
   ) => {
     // What the press is for, as the sign-in contract's builders take it.
     const asked = {
@@ -865,8 +882,9 @@ export function TipBar({
     // with nothing awaited first.
     if (
       firstTip &&
-      // Only with its amount and what it agrees to on screen.
+      // Only with its amount and what it agrees to on screen, at the tap.
       shownCold &&
+      at >= coldFrom.current &&
       // A press from a sheet over the bar does not have them in view.
       opener &&
       cold === 'on' &&
@@ -1111,7 +1129,16 @@ export function TipBar({
         // With a script: the sheet, or the sign-in page with the intent
         // kept. Without one, the link itself goes to the sign-in page.
         event.preventDefault()
-        signInWith('tip', event.currentTarget.href, event.currentTarget)
+        const { currentTarget: link, nativeEvent } = event
+        signInWith(
+          'tip',
+          link.href,
+          link,
+          null,
+          undefined,
+          false,
+          pressedAt(nativeEvent)
+        )
       }}
     >
       <TipButtonFace words={label} amount={shownCold?.display} />

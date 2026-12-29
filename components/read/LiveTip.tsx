@@ -24,7 +24,7 @@ import { creditOnTip } from '@/lib/payments/credit'
 import { leftTips } from '@/lib/payments/leftTips'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
-import { paymentsStore } from '@/lib/payments/store'
+import { paymentsStore, requestEngine } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
 import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
@@ -204,6 +204,9 @@ const WORDS: LiveTipValue['words'] = {
 export type LiveTipProps = {
   article: IslandArticle
   passage: ChosenLine | null
+  /** The page came with no price for its tip button: signed out, the engine
+   * is asked for one now, not when a line is chosen. */
+  unpriced?: boolean
   /** Each new reading, and null when this unmounts. */
   onLive: (live: LiveTipValue | null) => void
 }
@@ -223,7 +226,12 @@ const short = (amount: Money): Money => ({
  * from the server's first paint until it reports.
  * The same profile read gates the writer's passage totals.
  */
-export function LiveTip({ article, passage, onLive }: LiveTipProps) {
+export function LiveTip({
+  article,
+  passage,
+  unpriced = false,
+  onLive,
+}: LiveTipProps) {
   const balance = useBalance()
   const profile = useProfile()
   const passkey = profile.status === 'ready' ? profile.passkeyAccount : null
@@ -291,6 +299,11 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     targetId
   )
   const { tip } = earlier
+  const wantsPrice =
+    unpriced && article.tippable !== false && tip.unavailable === 'signed-out'
+  useEffect(() => {
+    if (wantsPrice) requestEngine()
+  }, [wantsPrice])
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
   // The reader's tips on this article: an optional read. Not known (not

@@ -28,6 +28,14 @@ import { SavedTipBar } from './SavedTipBar'
 import { prepareReadSignIn } from './signInPress'
 import { api } from '@/convex/_generated/api'
 import { convexHttp } from '@/components/newcomer/live/passkeyHttp'
+import { money } from '@/lib/payments/money'
+import type { Money } from '@/lib/payments/types'
+import {
+  defaultChoice,
+  publicChoices,
+  type PublicTerms,
+} from '@/lib/payments/views'
+import { NO_PRICE_YET } from './noPriceWords'
 
 /**
  * The tip bar's half of a first tip once a press opened the sheet: loaded
@@ -369,6 +377,10 @@ export function heldKey() {
  * gives a network a small number of them, and most readers of an article
  * never press. A press that is not ready (that first challenge, or the next
  * one after a closed passkey, is on its way) waits for it.
+ *
+ * A press on a button that stated no price (`asked.ceiling` null) waits the
+ * same way for the price, asked for now. No passkey is asked for with it: the
+ * reader has not seen the amount, so the sheet states it first.
  */
 export function pressReady(
   ready: Ready,
@@ -379,7 +391,7 @@ export function pressReady(
 ): boolean {
   if (asked.unasked) return false
   const { tip, toSignIn } = prepareReadSignIn(asked)
-  if (!tip) return false
+  if (!tip && asked.kind !== 'tip') return false
   warmServer(true)
   if (underWay) {
     const at = Date.now()
@@ -390,36 +402,38 @@ export function pressReady(
     if (underWay.stop && !same) underWay.stop(true)
     // A double tap, or a held Enter: the same press. No sheet comes over
     // the passkey, unless nobody answers it (`Flow.pressNow`).
-    else underWay.ready.current?.press(tip, { done: () => {} })
+    else if (tip) underWay.ready.current?.press(tip, { done: () => {} })
     return true
   }
   const mine: Ready = { current: ready.current }
   /** The press made ready for this tap only, let go once it has ended. */
   let own: ArmedFirstTip | null = null
   let release = () => {}
-  const done = (end: PressEnd) => {
+  const over = (asking: Asking) => {
     if (underWay?.ready === mine) underWay = null
     release()
-    // Made: held until the hand-off says the tip is opening, so the line
-    // keeps the ink of this press.
-    setAsking(
+    setAsking(asking)
+    if (typeof asking == 'object') wordsInView()
+    // Nothing else keeps it ready: this browser's one place goes back, and
+    // the challenge stays. Once the flow has its press back (it ends first).
+    void Promise.resolve().then(() => own?.disarm())
+  }
+  const done = (end: PressEnd) =>
+    over(
+      // Made: held until the hand-off says the tip is opening, so the line
+      // keeps the ink of this press.
       end === 'made'
         ? end
         : end
           ? { line: passage, words: pressNotes[end] ?? words.createFailed }
           : false
     )
-    if (end && end !== 'made') wordsInView()
-    // Nothing else keeps it ready: this browser's one place goes back, and
-    // the challenge stays. Once the flow has its press back (it ends first).
-    void Promise.resolve().then(() => own?.disarm())
-  }
   const details = {
     articleTitle: asked.article.title,
     payTo: asked.article.writer.payTo,
     ...(passage?.anchor ? { anchor: passage.anchor } : {}),
   }
-  const press = () => !!mine.current?.press(tip, { ...details, done })
+  const press = () => !!tip && !!mine.current?.press(tip, { ...details, done })
   const now = press()
   const entry = {
     bar: ready,
@@ -432,76 +446,118 @@ export function pressReady(
   pressedOn(passage)
   release = hold()
   setAsking(now || 'waiting')
-  if (!now)
-    void challengeAtPress(
-      (stop) =>
-        (entry.stop = (say) => {
-          said = say
-          stop()
-        })
-    ).then((here) => {
+  if (now) return true
+  const onStop = (stop: () => void) =>
+    (entry.stop = (say) => {
+      said = say
+      stop()
+    })
+  /** The wait is over with no passkey asked for: the sheet takes the press,
+   * for this tip (null: no price came). */
+  const answer = (here: Waited, tip: SignInIntent | null) => {
+    if (here.stopped) {
+      // Stopped by a later press or Escape: said as a closed passkey is,
+      // for its line. Its bar gone with its page: nothing to say.
+      done(said ? 'cancelled' : null)
+      return
+    }
+    // Signed in meanwhile (another tab), and the page has read it: the bar
+    // is that reader's now, and its button is theirs to press.
+    const theirs =
+      paymentsStore.get().auth === 'signed-in' && !firstTipUnderWay()
+    if (!tip && !here.left && !theirs) {
+      over({ line: passage, words: NO_PRICE_YET })
+      return
+    }
+    done(null)
+    // Another page by now: the press was for what is no longer here.
+    if (here.left) return
+    if (theirs) showToast({ title: words.signedIn })
+    else if (!openFirstTip(tip, details)) toSignIn()
+  }
+  if (tip)
+    void challengeAtPress(onStop).then((here) => {
       entry.stop = null
       mine.current = own = here.armed
-      if (here.stopped) {
-        // Stopped by a later press or Escape: said as a closed passkey is,
-        // for its line. Its bar gone with its page: nothing to say.
-        done(said ? 'cancelled' : null)
-        return
-      }
-      if (here.inTap && press()) {
-        setAsking(true)
-        return
-      }
-      done(null)
-      // Another page by now: the press was for what is no longer here.
-      if (here.left) return
-      // Signed in meanwhile (another tab), and the page has read it: the bar
-      // is that reader's now, and its button is theirs to press.
-      if (paymentsStore.get().auth === 'signed-in' && !firstTipUnderWay())
-        showToast({ title: words.signedIn })
-      else if (!openFirstTip(tip, details)) toSignIn()
+      if (here.inTap && press()) setAsking(true)
+      else answer(here, tip)
+    })
+  else
+    void waitAtPress(priceNow(), onStop).then((here) => {
+      entry.stop = null
+      const ceiling = here.came
+      answer(here, ceiling && prepareReadSignIn({ ...asked, ceiling }).tip)
     })
   return true
+}
+
+/** The amount a tip button states before any choice, asked for now; null
+ * when there is no price, or none that fits a tip. */
+async function priceNow(): Promise<Money | null> {
+  const terms = await convexHttp(
+    process.env.NEXT_PUBLIC_CONVEX_URL ?? '',
+    'query',
+    api.balance.publicTipTerms,
+    {},
+    null,
+    fetch,
+    { timeoutMs: HELD_PRESS_MS }
+  )
+  const cents = defaultChoice(publicChoices(terms as PublicTerms))
+  return cents === null ? null : money(cents)
 }
 
 /** How often a press that waits looks at which page is shown. */
 export const PAGE_LOOK_MS = 100
 
-/**
- * A press waits for its challenge, as long as the browser still counts the
- * tap (a passkey is asked for only inside one). `inTap`: it came in time;
- * else the sheet says the rest, and its own tap goes on. `left`: the page is
- * another one by now; the wait ends as it changes. `stopped`: a later press,
- * or Escape, ended the wait (`onStop` is given that end), or the page was
- * put away: brought back, it asks for no passkey by itself.
- */
-async function challengeAtPress(onStop: (stop: () => void) => void): Promise<{
-  armed: ArmedFirstTip | null
-  inTap: boolean
-  left: boolean
-  stopped: boolean
-}> {
+/** How a press's wait ended. `left`: the page is another one by now; the
+ * wait ends as it changes. `stopped`: a later press, or Escape, ended the
+ * wait (`onStop` is given that end), or the page was put away: brought back,
+ * it does nothing by itself. */
+type Waited = { left: boolean; stopped: boolean }
+
+/** A press waits for `what`, up to HELD_PRESS_MS. `came`: what it waited
+ * for; null when it did not come, or the wait ended before it. */
+async function waitAtPress<T>(
+  what: Promise<T>,
+  onStop: (stop: () => void) => void
+): Promise<Waited & { came: T | null }> {
   const page = location.pathname
-  let mine: ArmedFirstTip | null = null
-  let over = false
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let look: ReturnType<typeof setTimeout> | undefined
   let stay = () => {}
-  const late = new Promise<false>((end) => {
-    timer = setTimeout(end, HELD_PRESS_MS, false)
+  const late = new Promise<null>((end) => {
+    timer = setTimeout(end, HELD_PRESS_MS, null)
     const stop = () => {
       stopped = true
-      end(false)
+      end(null)
     }
     onStop(stop)
     stay = pageLoad.subscribe(stop)
     const looks = () => {
-      if (location.pathname !== page) end(false)
+      if (location.pathname !== page) end(null)
       else look = setTimeout(looks, PAGE_LOOK_MS)
     }
     look = setTimeout(looks, PAGE_LOOK_MS)
   })
+  const came = await Promise.race([what, late]).catch(() => null)
+  stay()
+  clearTimeout(timer)
+  clearTimeout(look)
+  return { came, stopped, left: location.pathname !== page }
+}
+
+/**
+ * A press waits for its challenge, as long as the browser still counts the
+ * tap (a passkey is asked for only inside one). `inTap`: it came in time;
+ * else the sheet says the rest, and its own tap goes on.
+ */
+async function challengeAtPress(
+  onStop: (stop: () => void) => void
+): Promise<Waited & { armed: ArmedFirstTip | null; inTap: boolean }> {
+  let mine: ArmedFirstTip | null = null
+  let over = false
   const here = armFirstTip().then(async (armed) => {
     // The sheet has this press already.
     if (over) return (armed?.disarm(), false)
@@ -509,12 +565,8 @@ async function challengeAtPress(onStop: (stop: () => void) => void): Promise<{
     await armed?.ready
     return true
   })
-  const inTime = await Promise.race([here, late]).catch(() => false)
-  stay()
-  clearTimeout(timer)
-  clearTimeout(look)
+  const { came, left, stopped } = await waitAtPress(here, onStop)
   over = true
-  const left = location.pathname !== page
   return {
     armed: mine,
     left,
@@ -522,7 +574,7 @@ async function challengeAtPress(onStop: (stop: () => void) => void): Promise<{
     inTap:
       !stopped &&
       !left &&
-      inTime &&
+      !!came &&
       paymentsStore.get().auth !== 'signed-in' &&
       (navigator.userActivation?.isActive ?? true),
   }

@@ -175,7 +175,9 @@ export function shellController(
       if (!absent && !signedOut && !failed) pressEarly(id, ONE.cents)
     },
     reset: () => {},
-    ready: absent || signedOut || failed,
+    // Signed out, the engine has said nothing of the price yet, or cannot:
+    // a host keeps the price it has.
+    ready: absent || (failed && !signedOut),
     warming: !absent && state.auth === 'signed-in' && !failed,
     queued: id in state.queuedTaps,
     missed: id in state.missedTaps,
