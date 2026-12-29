@@ -310,7 +310,11 @@ import {
   practiceConfig,
 } from '../../convex/lib/practiceConfig'
 import { tokensFor } from '../../convex/lib/practiceTokens'
-import { centsToStroops, prepareTabTip } from '../../convex/lib/chain/tabLedger'
+import {
+  applyPairSettlement,
+  centsToStroops,
+  prepareTabTip,
+} from '../../convex/lib/chain/tabLedger'
 import {
   DEPLOY_LEASE_MS,
   RETRY_LOST_MS,
@@ -1358,6 +1362,63 @@ describe('sending', () => {
     expect(net.deployTries).toBe(0)
     expect((await rowOf(w, s.requestId)).tries).toBe(0)
   })
+
+  for (const line of [true, false])
+    it(`the writer of a saved tip on ${line ? 'a line' : 'an article'}, once paid, is not told who sent it`, async () => {
+      const { w, r } = await highWorld()
+      const s = await saved(w, r, line ? { highlight: HIGHLIGHT } : {})
+      await w.t.run((ctx) => ctx.db.patch(r.id, { name: 'Grace Hopper' }))
+      await feesLow(w)
+      await pass(w)
+      expect((await mine(w, r))?.state).toBe('sent')
+      const writer = testReader(w.t, w.writerId)
+      const page = { paginationOpts: { numItems: 10, cursor: null } }
+      const received = async () =>
+        line
+          ? [
+              await writer.query(api.highlightTips.getByAuthor, {}),
+              (await writer.query(api.highlightTips.listMyReceived, page)).page,
+            ]
+          : [
+              await writer.query(api.tips.getUserReceivedTips, {}),
+              (await writer.query(api.tips.listMyReceivedTips, page)).page,
+            ]
+      // Accepted, and not paid yet: not a received tip.
+      expect(await received()).toEqual([[], []])
+      await w.t.run(async (ctx) => {
+        const pair = (await ctx.db.query('tabVouchers').first())!
+        const paid = BigInt(s.amount)
+        await applyPairSettlement(ctx, {
+          voucherId: pair._id,
+          paidAfter: paid,
+          cumulative: paid,
+          now: Date.now(),
+        })
+      })
+      vi.advanceTimersByTime(61 * MINUTE)
+      const rows = await all(w)
+      const answer = await received()
+      for (const list of answer)
+        expect(list).toMatchObject([
+          {
+            status: 'SETTLED',
+            channel: 'tab',
+            amountCents: 100,
+            fromSelf: false,
+          },
+        ])
+      const told = JSON.stringify(answer)
+      for (const word of [
+        r.id,
+        r.address,
+        'Grace Hopper',
+        'newcomer',
+        s.requestId,
+        s.receipt.clientRef,
+        rows.receipts[0]!._id,
+      ])
+        expect(told).not.toContain(word)
+    })
 
   it('when the fee comes down: the account, the gift, then the tip, once each', async () => {
     const { w, r } = await highWorld()

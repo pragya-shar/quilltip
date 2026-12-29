@@ -306,10 +306,10 @@ const DIALOG_STATES = [
     ready: 'A note with the tip',
   },
   {
-    name: 'receipt, failed tip received with an amount to review',
+    name: 'receipt, tip received with an amount to review',
     query: 'link=verified&tips=1',
     open: receipt('Notes on slow reading'),
-    ready: 'The transaction was not found on Stellar testnet.',
+    ready: 'USD amount needs review',
   },
   {
     name: 'receipt, pending passage tip',
