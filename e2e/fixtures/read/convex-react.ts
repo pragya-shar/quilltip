@@ -264,6 +264,63 @@ const wordsNowOf = (receiptId: string): WordsPlaceView => {
   }
 }
 
+// `heat=`: the writer's passages by what was paid for them
+// (`highlightTips.getOwnArticlePassageStats`), with `acct=writer`: two by
+// default, `partial` (more tips than one read counts), `rolling` (the month's
+// are gone with the next hour), `loading`, or `unavailable` (the read fails).
+const heat = params.get('heat')
+const heatHour = Math.floor(Date.now() / 3_600_000)
+const firstPassage = {
+  highlightId: 'reader-passage',
+  text: 'green cloth',
+  startOffset: 59,
+  endOffset: 70,
+  tipCount: 2,
+  totalAmountCents: 250,
+}
+const secondPassage = {
+  highlightId: 'other-passage',
+  text: 'A peso for the bus.',
+  startOffset: 202,
+  endOffset: 222,
+  tipCount: 1,
+  totalAmountCents: 75,
+}
+const emptyHeat = {
+  complete: true,
+  totalTips: 0,
+  uniqueTippers: 0,
+  totalAmountCents: 0,
+  topHighlights: [],
+}
+const monthHeat = {
+  complete: true,
+  totalTips: 2,
+  uniqueTippers: 1,
+  totalAmountCents: 250,
+  topHighlights: [firstPassage],
+}
+const allHeat = {
+  complete: heat !== 'partial',
+  totalTips: heat === 'partial' ? 2_000 : 3,
+  uniqueTippers: heat === 'partial' ? 1_681 : 2,
+  totalAmountCents: heat === 'partial' ? 138_325 : 325,
+  topHighlights: [
+    heat === 'partial'
+      ? {
+          ...firstPassage,
+          text: 'She never added the columns. When I asked her why, she said the totals were not the point, and went back to writing in her small upright hand. Five to Señora Ruiz, for the medicine. One to a singer on the 14 bus. Ten to the school, for the roof that leaked onto the third row of desks.',
+          tipCount: 1_124,
+          totalAmountCents: 80_000,
+        }
+      : firstPassage,
+    secondPassage,
+  ],
+}
+/** The time ranges asked for since the page loaded, each once. */
+const ranksAsked: string[] = []
+Object.assign(window, { ranksAsked })
+
 // `follow=`: what the reader's follow of the writer answers. `on`: already
 // following. `own`: the reader is the writer. `unread`: the read fails.
 // `silent`: the read never answers. `refused`: every change fails, with no
@@ -465,6 +522,18 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
     }
     case 'activity:wordsNow':
       return wordsNowOf((args as { receiptId: string }).receiptId)
+    case 'highlightTips:getOwnArticlePassageStats': {
+      if (!signedIn || acct !== 'writer' || live === 'gone') return null
+      const { window, asOfHour } = args as { window: string; asOfHour: number }
+      if (!ranksAsked.includes(window)) ranksAsked.push(window)
+      if (heat === 'loading') return undefined
+      if (heat === 'unavailable') throw new Error('Passage tips unavailable')
+      if (heat === 'rolling' && window !== 'all')
+        return asOfHour <= heatHour ? monthHeat : emptyHeat
+      if (window === '7d') return emptyHeat
+      if (window === '30d') return monthHeat
+      return allHeat
+    }
     // The reader's own kept lines: the id, offsets and text only.
     case 'highlights:getMyKeptLines':
       if (kept === 'throw')
