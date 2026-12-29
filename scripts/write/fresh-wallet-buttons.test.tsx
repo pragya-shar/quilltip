@@ -257,9 +257,9 @@ describe('the wallet picker', () => {
   let connects: string[] = []
   let closed = 0
 
-  /** The picker, opened by a press at `opened`, whose list comes `wait`
-   * later. Returns the time the rows were drawn. */
-  async function listed(opened: number, wait: number, options: WalletOption[]) {
+  /** The picker with a wallet kit of its own. Returns what answers the
+   * kit's list. */
+  async function picker() {
     let answer: (list: WalletOption[]) => void = () => {}
     const kit = {
       listWallets: () =>
@@ -271,8 +271,6 @@ describe('the wallet picker', () => {
       },
       disconnect: async () => {},
     }
-    pressBefore(opened)
-    clock = opened + 20
     await act(() =>
       root.render(
         createElement(WalletPickerSheet, {
@@ -281,13 +279,35 @@ describe('the wallet picker', () => {
         })
       )
     )
+    return (list: WalletOption[]) => act(async () => answer(list))
+  }
+
+  /** The picker, opened by a press at `opened`, whose list comes `wait`
+   * later. Returns the time the rows were drawn. */
+  async function listed(opened: number, wait: number, options: WalletOption[]) {
+    pressBefore(opened)
+    clock = opened + 20
+    const answer = await picker()
     frame(opened + 20)
     clock = opened + wait
-    await act(async () => answer(options))
+    await answer(options)
     frame(opened + wait)
     return opened + wait
   }
-  const row = () => host.querySelector('button.qt-row')!
+
+  /** The open picker's list is read again and comes changed at `at`, with
+   * no press. */
+  async function listedAgain(at: number, options: WalletOption[]) {
+    clock = at
+    const answer = await picker()
+    await answer(options)
+    frame(at)
+    return at
+  }
+  const row = (name?: string) =>
+    [...host.querySelectorAll('button.qt-row')].find(
+      (b) => !name || b.querySelector('.qt-row__title')?.textContent === name
+    )!
 
   beforeEach(() => {
     connects = []
@@ -318,6 +338,50 @@ describe('the wallet picker', () => {
     press(second, drawn + SETTLE_MS - 1)
     expect(connects).toEqual([])
     press(second, drawn + SETTLE_MS)
+    expect(connects).toEqual(['two'])
+  })
+
+  it('holds only the row of a wallet found later, not a row already read', async () => {
+    const first = await listed(150_000, 3_000, [wallet('one', 'installed')])
+    const drawn = await listedAgain(first + 5_000, [
+      wallet('one', 'installed'),
+      wallet('late', 'web'),
+    ])
+    press(row('late'), drawn)
+    press(row('late'), drawn + SETTLE_MS - 1)
+    expect(connects).toEqual([])
+    press(row('one'), drawn + SETTLE_MS - 1)
+    expect(connects).toEqual(['one'])
+  })
+
+  it('takes a press on the row of a wallet found later once its own hold is over', async () => {
+    const first = await listed(160_000, 3_000, [wallet('one', 'installed')])
+    const drawn = await listedAgain(first + 5_000, [
+      wallet('one', 'installed'),
+      wallet('late', 'web'),
+    ])
+    press(row('late'), drawn + SETTLE_MS)
+    expect(connects).toEqual(['late'])
+  })
+
+  it('holds a row again when a wallet found later moves it to another place', async () => {
+    const first = await listed(170_000, 3_000, [
+      wallet('one', 'installed'),
+      wallet('two', 'web'),
+    ])
+    // An installed wallet stands before a web wallet: `two` moves down, and
+    // `late` comes where `two` was.
+    const drawn = await listedAgain(first + 5_000, [
+      wallet('one', 'installed'),
+      wallet('two', 'web'),
+      wallet('late', 'installed'),
+    ])
+    expect(
+      [...host.querySelectorAll('.qt-row__title')].map((t) => t.textContent)
+    ).toEqual(['one', 'late', 'two'])
+    press(row('two'), drawn + SETTLE_MS - 1)
+    expect(connects).toEqual([])
+    press(row('two'), drawn + SETTLE_MS)
     expect(connects).toEqual(['two'])
   })
 

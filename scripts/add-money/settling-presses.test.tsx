@@ -5,7 +5,7 @@
  * time it asks for as it opens, and no change of its content ends that hold
  * early.
  */
-import { act, createElement } from 'react'
+import { act, createElement, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -306,4 +306,35 @@ describe('a sheet at rest that the server can change', () => {
       expect(pressed).toBe(2)
     }
   )
+})
+
+/** Clicks the sheet's button from a layout effect of the sheet's parent: in
+ * the commit that puts the sheet in the page, after the sheet's own layout
+ * effects and before any effect that runs later. No press can be earlier. */
+function ClickAtOnce({ at, children }: { at: number; children: ReactNode }) {
+  useLayoutEffect(() => {
+    click(at)
+  }, [at])
+  return children
+}
+
+describe('the first frame of a sheet', () => {
+  it('holds a click made as the sheet is put in the page, before any later effect', async () => {
+    pressBefore(900_000)
+    clock = 900_020
+    await act(() =>
+      root.render(
+        createElement(
+          ClickAtOnce,
+          { at: 900_020 },
+          createElement(Sheet, { step: 'review' })
+        )
+      )
+    )
+    expect(pressed).toBe(0)
+    click(900_020 + SETTLE_MS - 1)
+    expect(pressed).toBe(0)
+    click(900_020 + SETTLE_MS)
+    expect(pressed).toBe(1)
+  })
 })
