@@ -65,8 +65,12 @@ const settle = (to: number, gross: number, writer = WRITER) =>
   })
 
 /** Each of two writers has a tip that arrived at the wallet they hold. */
-async function world() {
-  const t = convexTest(schema, modules)
+async function world(bytesRead?: number) {
+  const t = convexTest({
+    schema,
+    modules,
+    ...(bytesRead ? { transactionLimits: { bytesRead } } : {}),
+  })
   const s = await seed(t)
   await tip(t, s, { cents: 100 })
   await tip(t, s, { cents: 10, articleId: s.otherArticleId })
@@ -324,20 +328,82 @@ it.each([
   }
 )
 
-it('gives no count once it has read too much', async () => {
-  const { t } = await world()
+it('stops inside a long table, once it has read too much', async () => {
+  // Reading it to its end would pass the backend's own limit, here 10 MiB.
+  const { t } = await world(10 * 1024 * 1024)
   await t.run(async (ctx) => {
     const { _id, _creationTime, ...pair } = (await ctx.db
       .query('tabVouchers')
       .first())!
     void [_id, _creationTime]
-    for (let i = 0; i < 64; i++)
+    for (let i = 0; i < 48; i++)
       await ctx.db.insert('tabVouchers', {
         ...pair,
         keyId: 100 + i,
-        signature: 'a'.repeat(200_000),
+        signature: 'a'.repeat(300_000),
       })
   })
+  await expect(count(t)).rejects.toThrow('Incomplete wallet count. No count.')
+})
+
+const LONG = 'a'.repeat(750_000)
+type Table = 'authorEarnings' | 'tabVouchers' | 'tabClaims' | 'chainEvents'
+/** More rows of a table that the count reads, 750 KB each. */
+const addLong = (
+  t: T,
+  userId: Id<'users'>,
+  table: Table,
+  rows: number,
+  from = 0
+) =>
+  t.run(async (ctx) => {
+    for (let i = from; i < from + rows; i++) {
+      if (table === 'tabClaims')
+        await ctx.db.insert(table, { ...claim(userId, i), txHash: LONG })
+      else if (table === 'chainEvents')
+        await ctx.db.insert(table, { ...event(i), txHash: LONG })
+      else {
+        const { _id, _creationTime, ...row } = (await ctx.db
+          .query(table)
+          .first())!
+        void [_id, _creationTime]
+        await ctx.db.insert(
+          table,
+          (table === 'authorEarnings'
+            ? { ...row, monthlyEarnings: LONG }
+            : { ...row, keyId: 100 + i, signature: LONG }) as never
+        )
+      }
+    }
+  })
+const TABLES = [
+  'authorEarnings',
+  'tabVouchers',
+  'tabClaims',
+  'chainEvents',
+] as const
+
+it.each(TABLES)(
+  'gives no count once a few long rows of %s are too much, and answers one row before',
+  async (table) => {
+    const { t, s } = await world()
+    // 6.75 MB, then 7.5 MB: 7 MiB is between them. Fewer than 32 rows in all.
+    await addLong(t, s.authorId, table, 9)
+    const under = await count(t)
+    const own = table === 'chainEvents' ? 9 : 0
+    expect(under.accounts + under.pairs + under.payouts + own).toBe(13)
+    await addLong(t, s.authorId, table, 1, 9)
+    await expect(count(t)).rejects.toThrow('Incomplete wallet count. No count.')
+  }
+)
+
+it.each(
+  TABLES.slice(0, -1).map((table, i) => [table, TABLES[i + 1]!] as const)
+)('too much in %s stops the count before it reads %s', async (table, next) => {
+  // Reading on would pass the backend's own limit, set here at 8 MiB.
+  const { t, s } = await world(8 * 1024 * 1024)
+  await addLong(t, s.authorId, table, 10)
+  await addLong(t, s.authorId, next, 2, 20)
   await expect(count(t)).rejects.toThrow('Incomplete wallet count. No count.')
 })
 

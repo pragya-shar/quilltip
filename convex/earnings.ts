@@ -365,7 +365,7 @@ export const MOVED_PAIR_LIMIT = 500
  *   None of the numbers above can tell whose they were.
  *
  * All epochs, contracts and tokens, in one snapshot. It throws, with no
- * count, when a table has more rows than its limit or at 7 MiB read: a part
+ * count, when a table has more rows than its limit or past 7 MiB read: a part
  * of an answer would look like the whole one.
  */
 export const movedWalletsCount = internalQuery({
@@ -384,12 +384,15 @@ export const movedWalletsCount = internalQuery({
       payoutsWithoutRecord: 0,
     }
     const incomplete = () => new Error('Incomplete wallet count. No count.')
+    /** After each table too: its last rows can be fewer than 32, and long. */
+    const budget = async () => {
+      const { bytesRead } = await ctx.meta.getTransactionMetrics()
+      if (bytesRead.used > 7 * 1024 * 1024) throw incomplete()
+    }
     let read = 0
     const within = async (rows: number, limit: number) => {
       if (rows > limit) throw incomplete()
-      if (++read % 32 !== 0) return
-      const { bytesRead } = await ctx.meta.getTransactionMetrics()
-      if (bytesRead.used > 7 * 1024 * 1024) throw incomplete()
+      if (++read % 32 === 0) await budget()
     }
     const key = (...parts: string[]) => JSON.stringify(parts)
 
@@ -403,6 +406,7 @@ export const movedWalletsCount = internalQuery({
       )
         counts.accountsCollectedAboveSettled++
     }
+    await budget()
 
     /** By wallet, in one token of one epoch, and by account: what arrived
      * there for it, and what it was paid from there. */
@@ -424,6 +428,7 @@ export const movedWalletsCount = internalQuery({
       add(arrived, wallet, pair.authorId, earned)
       held.add(key(chainEpoch, pair.tabContractId, writerAddress))
     }
+    await budget()
     counts.wallets = arrived.size
     for (const { size } of arrived.values())
       if (size > 1) counts.walletsOfTwoAccounts++
@@ -439,6 +444,7 @@ export const movedWalletsCount = internalQuery({
       if ([...of.keys()].some((account) => account !== payout.userId))
         counts.payoutsWithAnotherAccount++
     }
+    await budget()
     for (const [wallet, of] of paid)
       for (const [account, amount] of of)
         if (amount > (arrived.get(wallet)!.get(account) ?? ZERO))
@@ -458,6 +464,7 @@ export const movedWalletsCount = internalQuery({
       if (event.handled === 'orphan') counts.payoutsOfNoAccount++
       else counts.payoutsWithoutRecord++
     }
+    await budget()
     return counts
   },
 })
