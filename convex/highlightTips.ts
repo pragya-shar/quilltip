@@ -1,9 +1,11 @@
 import { historyTips } from './lib/moneyViews'
 import { getTipArticleSummary } from './lib/tipArticleSummary'
 import { internalQuery, query } from './_generated/server'
-import { paginationOptsValidator } from 'convex/server'
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from 'convex/server'
 import type { Doc } from './_generated/dataModel'
-import { enrichWithUser } from './lib/enrich'
 import { roundCents } from './lib/authorEarnings'
 import {
   AGGREGATE_LIMIT,
@@ -16,6 +18,8 @@ import {
   isSettledTabTip,
   ownTipFields,
   paidToExpectedAuthor,
+  receivedHighlightTipValidator,
+  receivedTipFields,
   sumBaseUnitsByToken,
   tipperKey,
 } from './lib/tipReads'
@@ -142,6 +146,7 @@ export const listMySent = query({
  */
 export const getByAuthor = query({
   args: {},
+  returns: v.array(receivedHighlightTipValidator),
   handler: async (ctx) => {
     const authorId = await getAuthUserId(ctx)
     if (!authorId) return []
@@ -157,8 +162,9 @@ export const getByAuthor = query({
       .slice(0, LIST_LIMIT)
     return await Promise.all(
       (await historyTips(ctx, tips, 'received')).map(async (tip) => ({
-        ...tip,
-        contractVersion: contractVersionOf(tip),
+        _id: tip._id,
+        ...receivedTipFields(tip, authorId),
+        highlightText: tip.highlightText,
         sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
       }))
     )
@@ -168,6 +174,7 @@ export const getByAuthor = query({
 /** Paginated highlight tips received by the caller (paid rows only). */
 export const listMyReceived = query({
   args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(receivedHighlightTipValidator),
   handler: async (ctx, args) => {
     const authorId = await getAuthUserId(ctx)
     if (!authorId) return { page: [], isDone: true, continueCursor: '' }
@@ -190,10 +197,9 @@ export const listMyReceived = query({
           'received'
         )
       ).map(async (tip) => ({
-        ...ownTipFields(tip),
-        highlightId: tip.highlightId,
+        _id: tip._id,
+        ...receivedTipFields(tip, authorId),
         highlightText: tip.highlightText,
-        tipper: await enrichWithUser(ctx, tip.tipperId),
         sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
       }))
     )

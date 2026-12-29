@@ -9,7 +9,14 @@ export type TipActivitySources = {
   sentPassages: FunctionReturnType<typeof api.highlightTips.getByTipper>
   receivedPassages: FunctionReturnType<typeof api.highlightTips.getByAuthor>
 }
-type SourceRow = TipActivitySources[keyof TipActivitySources][number]
+type SentRow = (
+  | TipActivitySources['sentArticles']
+  | TipActivitySources['sentPassages']
+)[number]
+type ReceivedRow = (
+  | TipActivitySources['receivedArticles']
+  | TipActivitySources['receivedPassages']
+)[number]
 
 type ActivityBase = {
   key: string
@@ -42,7 +49,6 @@ export type TipActivityItem = ActivityBase &
         kind: 'passage'
         id: Id<'highlightTips'>
         highlightText: string
-        highlightId: string
       }
   )
 
@@ -60,63 +66,78 @@ export function isUnacceptedTabTip(
   )
 }
 
+/**
+ * What only the reader's own row says. A writer is not told who tipped, and
+ * gets no transaction, which can name the paying account: nothing of the kind
+ * is read from a received row, also when an older answer still carries it.
+ */
+function sideOf(
+  row:
+    | { direction: 'sent'; tip: SentRow }
+    | { direction: 'received'; tip: ReceivedRow }
+): Pick<ActivityBase, 'counterpart' | 'failureReason' | 'stellarTxId'> {
+  if (row.direction === 'received')
+    return { counterpart: row.tip.fromSelf ? 'yourself' : 'A reader' }
+  const { tip } = row
+  return {
+    counterpart:
+      tip.tipperId === tip.authorId
+        ? 'yourself'
+        : tip.authorName || 'Unknown writer',
+    failureReason: tip.failureReason,
+    stellarTxId: tip.stellarTxId,
+  }
+}
+
 /** The rows of the tip history, newest first, without unaccepted tab tips. */
 export function normalizeTipActivity(
   input: TipActivitySources
 ): TipActivityItem[] {
   const rows: TipActivityItem[] = []
-  for (const [direction, articles, passages] of [
-    ['sent', input.sentArticles, input.sentPassages],
-    ['received', input.receivedArticles, input.receivedPassages],
-  ] as const) {
-    const tips: SourceRow[] = [...articles, ...passages]
-    for (const tip of tips) {
-      const source = tip.sourceArticle
-      const base: ActivityBase = {
-        key: `${'highlightText' in tip ? 'highlightTips' : 'tips'}:${tip._id}:${direction}`,
-        direction,
-        status: tip.status,
-        createdAt: tip.createdAt,
-        amountCents: tip.amountCents,
-        counterpart:
-          tip.tipperId === tip.authorId
-            ? 'yourself'
-            : (direction === 'sent' ? tip.authorName : tip.tipperName) ||
-              (direction === 'received' && 'tipper' in tip
-                ? tip.tipper?.name || tip.tipper?.username
-                : undefined) ||
-              (direction === 'sent' ? 'Unknown writer' : 'Unknown reader'),
-        articleTitle: source?.title || tip.articleTitle,
-        articleHref: source
-          ? articleHref({ username: source.authorUsername, slug: source.slug })
-          : null,
-        message: tip.message,
-        failureReason: tip.failureReason,
-        stellarTxId: tip.stellarTxId,
-        stellarNetwork: tip.stellarNetwork,
-        stellarAmountXlm: tip.stellarAmountXlm,
-        grossBaseUnits: tip.grossBaseUnits,
-        amountUsdSuspicious:
-          'amountUsdSuspicious' in tip ? tip.amountUsdSuspicious : undefined,
-        contractVersion: tip.contractVersion === 'v2' ? 'v2' : 'v1',
-        channel: tip.channel,
-        mismatchReason:
-          'mismatchReason' in tip && typeof tip.mismatchReason === 'string'
-            ? tip.mismatchReason
-            : undefined,
-      }
-      rows.push(
-        'highlightText' in tip
-          ? {
-              ...base,
-              kind: 'passage',
-              id: tip._id,
-              highlightText: tip.highlightText,
-              highlightId: tip.highlightId,
-            }
-          : { ...base, kind: 'article', id: tip._id }
-      )
+  for (const row of [
+    ...[...input.sentArticles, ...input.sentPassages].map(
+      (tip) => ({ direction: 'sent', tip }) as const
+    ),
+    ...[...input.receivedArticles, ...input.receivedPassages].map(
+      (tip) => ({ direction: 'received', tip }) as const
+    ),
+  ]) {
+    const { direction, tip } = row
+    const source = tip.sourceArticle
+    const base: ActivityBase = {
+      key: `${'highlightText' in tip ? 'highlightTips' : 'tips'}:${tip._id}:${direction}`,
+      direction,
+      status: tip.status,
+      createdAt: tip.createdAt,
+      amountCents: tip.amountCents,
+      ...sideOf(row),
+      articleTitle: source?.title || tip.articleTitle,
+      articleHref: source
+        ? articleHref({ username: source.authorUsername, slug: source.slug })
+        : null,
+      message: tip.message,
+      stellarNetwork: tip.stellarNetwork,
+      stellarAmountXlm: tip.stellarAmountXlm,
+      grossBaseUnits: tip.grossBaseUnits,
+      amountUsdSuspicious:
+        'amountUsdSuspicious' in tip ? tip.amountUsdSuspicious : undefined,
+      contractVersion: tip.contractVersion === 'v2' ? 'v2' : 'v1',
+      channel: tip.channel,
+      mismatchReason:
+        'mismatchReason' in tip && typeof tip.mismatchReason === 'string'
+          ? tip.mismatchReason
+          : undefined,
     }
+    rows.push(
+      'highlightText' in tip
+        ? {
+            ...base,
+            kind: 'passage',
+            id: tip._id,
+            highlightText: tip.highlightText,
+          }
+        : { ...base, kind: 'article', id: tip._id }
+    )
   }
   return rows
     .filter((row) => !isUnacceptedTabTip(row))

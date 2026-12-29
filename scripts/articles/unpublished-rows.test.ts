@@ -150,7 +150,9 @@ test('sent and received history uses only the public article summary and retains
       expect(JSON.stringify(rows)).not.toContain(value)
     }
   }
-  for (const rows of await legacy()) expect(rows[0]).toMatchObject(history)
+  const [sent, received] = await legacy()
+  expect(sent[0]).toMatchObject(history)
+  expect(received[0]).toMatchObject({ articleTitle: history.articleTitle })
 })
 
 test('saved passage and all four collectible reads remove current metadata for every caller', async () => {

@@ -30,6 +30,7 @@
  * - **Bounds.** Array queries read at most `LIST_LIMIT` rows; aggregates read
  *   at most `AGGREGATE_LIMIT` rows and report `complete: false` beyond that.
  */
+import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { DatabaseReader } from '../_generated/server'
 import { currentChainEpoch } from './chain/env'
@@ -211,8 +212,9 @@ export function tipperKey(row: {
 }
 
 /**
- * The fields the tipper or the author of a tip may see about their own tip:
- * the public fields plus the verification outcome.
+ * The fields the tipper of a tip may see about their own tip: the public
+ * fields plus the verification outcome. Never for the writer who received it
+ * (`receivedTipFields`).
  */
 export function ownTipFields(tip: TipRow) {
   return {
@@ -222,6 +224,80 @@ export function ownTipFields(tip: TipRow) {
     onChainAuthorAddress: tip.onChainAuthorAddress ?? null,
     verifiedAt: tip.verifiedAt,
     updatedAt: tip.updatedAt,
+  }
+}
+
+const receivedFields = {
+  articleId: v.id('articles'),
+  /** The caller. */
+  authorId: v.id('users'),
+  articleTitle: v.string(),
+  contractVersion: v.union(v.literal('v1'), v.literal('v2')),
+  channel: v.optional(
+    v.union(v.literal('direct'), v.literal('batch'), v.literal('tab'))
+  ),
+  status: v.string(),
+  mismatchReason: v.optional(v.literal('author')),
+  amountCents: v.number(),
+  amountUsdSuspicious: v.optional(v.boolean()),
+  stellarNetwork: v.optional(v.string()),
+  stellarAmountXlm: v.optional(v.string()),
+  grossBaseUnits: v.optional(v.string()),
+  message: v.optional(v.string()),
+  createdAt: v.number(),
+  /** The caller tipped their own article. */
+  fromSelf: v.boolean(),
+  sourceArticle: v.union(
+    v.null(),
+    v.object({
+      title: v.string(),
+      slug: v.string(),
+      authorUsername: v.string(),
+    })
+  ),
+}
+
+/** A received tip on an article, as its writer gets it. */
+export const receivedTipValidator = v.object({
+  _id: v.id('tips'),
+  ...receivedFields,
+})
+
+/** A received tip on a line, as its writer gets it. */
+export const receivedHighlightTipValidator = v.object({
+  _id: v.id('highlightTips'),
+  ...receivedFields,
+  highlightText: v.string(),
+})
+
+/**
+ * All that a writer gets of a tip they received. A tip shows no reader
+ * identity (`convex/activity.ts`): no account, name, picture, address or
+ * request of the reader, and not the transaction, which can name the paying
+ * account. Each field is named here, never spread from the row, and the
+ * queries' `returns` refuse any other.
+ */
+export function receivedTipFields(tip: TipRow, writerId: Id<'users'>) {
+  return {
+    articleId: tip.articleId,
+    authorId: tip.authorId,
+    articleTitle: tip.articleTitle,
+    contractVersion: contractVersionOf(tip),
+    channel: tip.channel,
+    status: tip.status,
+    // The one reason with words of its own on the page. The others name the
+    // payment field that differed.
+    mismatchReason:
+      tip.mismatchReason === 'author' ? ('author' as const) : undefined,
+    amountCents: tip.amountCents,
+    amountUsdSuspicious:
+      'amountUsdSuspicious' in tip ? tip.amountUsdSuspicious : undefined,
+    stellarNetwork: tip.stellarNetwork,
+    stellarAmountXlm: tip.stellarAmountXlm,
+    grossBaseUnits: tip.grossBaseUnits,
+    message: tip.message,
+    createdAt: tip.createdAt,
+    fromSelf: tip.tipperId === writerId,
   }
 }
 

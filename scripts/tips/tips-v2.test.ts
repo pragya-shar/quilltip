@@ -1744,7 +1744,11 @@ it.each(['article', 'passage'])(
       onChainAuthorAddress: OTHER_AUTHOR,
     }
     expect(sent).toMatchObject([receipt])
-    expect(received).toMatchObject([receipt])
+    // The writer gets the outcome, and no address.
+    expect(received).toMatchObject([
+      { status: 'MISMATCH', mismatchReason: 'author' },
+    ])
+    expect(received[0]).not.toHaveProperty('onChainAuthorAddress')
     const gross = line ? '20000000' : '40000000'
     const net = line ? '19500000' : '39000000'
     const summary = await writer.query(api.tips.getMyEarningsSummary, {})
