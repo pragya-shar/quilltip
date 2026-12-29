@@ -51,11 +51,22 @@ export function refuseTestBrowser() {
   try {
     window.localStorage.setItem(TEST_KEY, '1')
   } catch {
-    // Storage blocked: no choice or identifier can be stored either.
+    // The mark finds no room: then no permission may stay behind either.
+    clearConsent()
   }
   clearAnalyticsId()
   disableVitalsForPageLoad()
   window.dispatchEvent(new CustomEvent(CONSENT_EVENT))
+}
+
+/** Takes a stored choice away. A full storage refuses a new value, but never
+ * a removal; without a choice nothing is counted. */
+function clearConsent() {
+  try {
+    window.localStorage.removeItem(CONSENT_KEY)
+  } catch {
+    // Storage blocked: no choice can be read from it either.
+  }
 }
 
 /** Removes any stored analytics identifier from this browser. */
@@ -88,7 +99,8 @@ export function readConsent(): AnalyticsConsent | null {
 
 /**
  * Saves the visitor's analytics choice in localStorage and notifies the
- * current window. Returns false when browser storage blocks saving.
+ * current window. Returns false when browser storage blocks saving; a refusal
+ * that cannot be saved still takes an earlier permission away.
  */
 export function writeConsent(value: AnalyticsConsent): boolean {
   const effective: AnalyticsConsent =
@@ -97,11 +109,12 @@ export function writeConsent(value: AnalyticsConsent): boolean {
   let saved = false
   try {
     window.localStorage.setItem(CONSENT_KEY, effective)
-    if (effective === 'denied') window.localStorage.removeItem(ID_KEY)
     saved = true
   } catch {
     // Storage blocked: nothing can be saved or sent.
+    if (effective === 'denied') clearConsent()
   }
+  if (effective === 'denied') clearAnalyticsId()
   window.dispatchEvent(new CustomEvent(CONSENT_EVENT, { detail: effective }))
   return saved
 }

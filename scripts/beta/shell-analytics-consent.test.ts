@@ -7,7 +7,7 @@
  */
 import { act, createElement, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -1528,6 +1528,62 @@ test('a test account is no reader, also when its mark cannot be kept', async () 
     typeof isReaderAccount
   >[0]
   expect(await isReaderAccount(client, 'ada_1')).toBe(false)
+})
+
+/** A browser that keeps what it holds and takes nothing new. */
+function fullStorage() {
+  const held = window.localStorage
+  const own = Object.getOwnPropertyDescriptor(window, 'localStorage')
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      get length() {
+        return held.length
+      },
+      key: (n: number) => held.key(n),
+      getItem: (key: string) => held.getItem(key),
+      removeItem: (key: string) => held.removeItem(key),
+      setItem: () => {
+        throw new DOMException('Full', 'QuotaExceededError')
+      },
+    },
+  })
+  onTestFinished(() => {
+    if (own) Object.defineProperty(window, 'localStorage', own)
+    else Reflect.deleteProperty(window, 'localStorage')
+  })
+}
+
+test('turning analytics off holds also when the refusal itself cannot be saved', async () => {
+  window.localStorage.setItem(CONSENT, 'granted')
+  await renderShellConsent()
+  await settle()
+  const before = sent.length
+  expect(before).toBeGreaterThan(0)
+  fullStorage()
+  const { readConsent, writeConsent } =
+    await import('../../lib/analytics/consent')
+  writeConsent('denied')
+  expect(readConsent()).not.toBe('granted')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  const { track } = await import('../../lib/analytics/track')
+  track('$pageview')
+  expect(sent).toHaveLength(before)
+})
+
+test('a test account takes the permission away when its mark cannot be kept', async () => {
+  readAccount.mockImplementation(async () => ({ ...ADA, isTestAccount: true }))
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
+  window.localStorage.setItem(CONSENT, 'granted')
+  window.localStorage.setItem(ID, '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80')
+  fullStorage()
+  await renderShellConsent()
+  await settle()
+  const { readConsent } = await import('../../lib/analytics/consent')
+  expect(readConsent()).not.toBe('granted')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  expect(sent).toEqual([])
 })
 
 test('the privacy page follows a choice made in another tab, and says off for a test browser', async () => {
