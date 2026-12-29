@@ -9,6 +9,7 @@ import {
   type EarlierEnd,
 } from '../../lib/payments/earlierEnds'
 import type { OutboxEntry } from '../../lib/payments/outbox'
+import type { JobStatus } from '../../lib/payments/tip-machine'
 
 const PAIR = 'reader|session'
 const entry = (requestId: string, articleId = 'article'): OutboxEntry => ({
@@ -48,7 +49,7 @@ describe('what a report means for a tip of an earlier load', () => {
         { status: 'failed' as const, code: null },
         { status: 'checking' as const },
         { status: 'sending' as const },
-      ].map(earlierOutcome)
+      ].map((job) => earlierOutcome(job as JobStatus))
     ).toEqual([
       'sent',
       'not-sent',

@@ -50,7 +50,9 @@
  *    prepare, before a signature is noted, before a voucher is saved and
  *    before every submit. A page that was put away and came back, or whose
  *    tip another page took over, stops there and says nothing of an end:
- *    the page that asks the server does (lib/payments/leftovers.ts).
+ *    the page that asks the server does (lib/payments/leftovers.ts). A call
+ *    under way when the page was put away is not sent again by the page's
+ *    connection either (lib/payments/sentOnce.ts).
  * 7. **A prepare given up on leaves nothing behind.** Its tip ended as not
  *    sent, but the page's connection sends the call again once it is back,
  *    and the server then prepares a tip nobody signs, which would refuse
@@ -72,6 +74,7 @@ import {
   type Outbox,
   type OutboxEntry,
 } from './outbox'
+import { NOT_THIS_LOAD } from './sentOnce'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
 
@@ -203,11 +206,8 @@ export function createSendQueue(
   /** Thrown when the tip is not this page load's to send any more (rule 6):
    * the call is not made. Its code is no confirmed refusal, so a tip whose
    * voucher may have left stays not known. */
-  const NOT_THIS_LOAD = Object.assign(new Error('not this page load'), {
-    data: {
-      code: 'NOT_THIS_LOAD',
-      message: 'This page no longer sends this tip.',
-    },
+  const notThisLoad = Object.assign(new Error('not this page load'), {
+    data: NOT_THIS_LOAD,
   })
   /** Thrown, shaped as a refusal, when a call went unanswered for
    * NO_ANSWER_MS: the flow stops at once and sends nothing new. */
@@ -280,7 +280,7 @@ export function createSendQueue(
       call: (...args: A) => Promise<R>
     ) =>
       guard((...args: A) =>
-        ours(current) ? call(...args) : Promise.reject<R>(NOT_THIS_LOAD)
+        ours(current) ? call(...args) : Promise.reject<R>(notThisLoad)
       )
     const submitTip = guardOurs(deps.convex.submitTip)
     // A call with no answer after NO_ANSWER_MS is given up: the tip is not
@@ -406,7 +406,7 @@ export function createSendQueue(
         noteSignBase: (base) =>
           ours(current) && deps.outbox.update(current, { signBase: base }),
         renameRequest: (from, to) => {
-          if (!ours(from)) throw NOT_THIS_LOAD
+          if (!ours(from)) throw notThisLoad
           // The old voucher belongs to the old request: never resent
           // under the new one.
           const before = [...new Set([...past, from])].filter(

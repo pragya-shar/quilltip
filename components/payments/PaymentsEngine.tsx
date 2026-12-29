@@ -46,6 +46,7 @@ import {
 } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { createLeftovers, type Leftovers } from '@/lib/payments/leftovers'
+import { sentOnce } from '@/lib/payments/sentOnce'
 import { earlierEnds, earlierOutcome } from '@/lib/payments/earlierEnds'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { paymentsStore } from '@/lib/payments/store'
@@ -631,8 +632,8 @@ export function PaymentsEngine() {
         prepareTip: (args) => {
           const made = kept.firstPrepared.take(args)
           if (made) return Promise.resolve(made)
-          return kept.live
-            .mutations!.prepareTip({
+          return sentOnce('tabs:prepareTip', args.requestId, () =>
+            kept.live.mutations!.prepareTip({
               ...args,
               expectedReader: {
                 userId: binding.userId as Id<'users'>,
@@ -640,7 +641,7 @@ export function PaymentsEngine() {
               },
               articleId: args.articleId as Id<'articles'>,
             })
-            .then((p) => ({ ...p, prepareId: p.prepareId as string }))
+          ).then((p) => ({ ...p, prepareId: p.prepareId as string }))
         },
         releasePrepare: (args) =>
           kept.live.mutations!.releasePrepare({
@@ -648,12 +649,12 @@ export function PaymentsEngine() {
             prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
           }),
         submitTip: (args) =>
-          kept.live
-            .mutations!.submitTip({
+          sentOnce('tabs:submitTip', args.prepareId, () =>
+            kept.live.mutations!.submitTip({
               ...args,
               prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
             })
-            .then((a) => ({ ...a, receiptId: a.receiptId as string })),
+          ).then((a) => ({ ...a, receiptId: a.receiptId as string })),
       },
       newRequestId: () => crypto.randomUUID(),
       report,
