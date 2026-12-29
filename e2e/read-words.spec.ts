@@ -334,9 +334,10 @@ test('with no tip there is no button, a failed newest tip still has one, and a f
   await open(page, `${WRITER}&words=failed`)
   await expect(button).toHaveCount(1)
   await open(page, `${WRITER}&words=unavailable`)
+  // A read that fails is asked again after one and after three seconds.
   await expect(
     page.getByText('The words readers tipped cannot be shown now.')
-  ).toBeVisible()
+  ).toBeVisible({ timeout: 15_000 })
   await expect(section(page)).toHaveCount(0)
 })
 
