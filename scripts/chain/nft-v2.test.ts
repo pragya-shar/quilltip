@@ -1889,6 +1889,39 @@ describe('v1 rows', () => {
       await t.query(api.nfts.getNFTsByOwner, { ownerId: s.authorId })
     ).toHaveLength(0)
   })
+
+  it('tell nothing of an unrelated reader whose id is left in the currentOwner cache', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const row = await indexMint(t)
+    // The address is the collector's. The cache names somebody else.
+    await t.run(({ db }) =>
+      db.patch(row._id, {
+        ownerAddress: COLLECTOR,
+        currentOwner: s.nowalletId,
+      })
+    )
+    const collector = as(t, s.collectorId)
+    const minted = { userId: s.authorId }
+    const held = { ownerId: s.collectorId }
+    const told = [
+      await t.query(api.nfts.getNFTByArticle, { articleId: s.articleId }),
+      await t.query(api.nfts.getUserMintedNFTs, minted),
+      await t.query(api.nfts.getUserMintedNFTsPaginated, minted),
+      await collector.query(api.nfts.getNFTsByOwner, held),
+      await collector.query(api.nfts.getNFTsByOwnerPaginated, held),
+    ].map((answer) => JSON.stringify(answer))
+    for (const answer of told) {
+      expect(answer).toContain(row._id)
+      expect(answer).toContain(COLLECTOR)
+      for (const secret of [s.nowalletId, 'nowallet'])
+        expect(answer).not.toContain(secret)
+    }
+    // The row is not in that reader's own list either.
+    expect(
+      await as(t, s.nowalletId).query(api.nfts.getNFTsByOwner, {})
+    ).toEqual([])
+  })
 })
 
 describe('nftEvents', () => {
