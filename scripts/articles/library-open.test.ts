@@ -125,10 +125,13 @@ const mark = () =>
   })
 
 const count = (html: string, part: string) => html.split(part).length - 1
+/** What the search page shows. A result can lead to one sentence of its
+ * article (`#w-…`); here only the article counts. */
 async function search(q: string) {
   const data = await readSearch(q)
   if (data.status !== 'ready') throw new Error(data.status)
-  return renderToStaticMarkup(createElement(SearchResults, data))
+  const html = renderToStaticMarkup(createElement(SearchResults, data))
+  return html.replace(/#w-[0-9a-z-]+"/g, '"')
 }
 const today = async () =>
   renderToStaticMarkup(
