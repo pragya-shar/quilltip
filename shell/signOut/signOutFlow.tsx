@@ -7,8 +7,14 @@
  * (loadSignOutFlow.ts). Who is signing out, the packages' warnings, and the
  * sign-out itself (`signOutHere`, with every package's cleanups).
  */
+import { useLayoutEffect, useRef } from 'react'
 import { Button } from '@/system/components/Button'
 import { Dialog } from '@/system/components/Dialog'
+import {
+  SELF_CLOSE_HOLD_MS,
+  isPointerClick,
+  pressedAt,
+} from '@/system/pressGuard'
 import { WARNING_LIMIT_MS, signOutWarnings } from './index'
 import { signOutEverywhere, type SignOutOutcome } from './session'
 import type { SignOutWarning } from './types'
@@ -64,6 +70,37 @@ export function leaveHere(
 }
 
 /**
+ * A button that takes no pointer's press for a second after it comes.
+ *
+ * "Sign out anyway" acts on the press, and the question comes when the checks
+ * have answered, not when the person chose: two checks of up to
+ * `WARNING_LIMIT_MS` each after the press on "Sign out", and this code's load
+ * on first use. A second tap, or one made because nothing seemed to happen,
+ * would answer a question nobody has read. A key's press and an assistive
+ * one are taken at once, and so is every press on "Stay" and on Close.
+ */
+function useHeldAsItComes<T extends HTMLElement>() {
+  const ref = useRef<T>(null)
+  useLayoutEffect(() => {
+    const until = performance.now() + SELF_CLOSE_HOLD_MS
+    const swallow = (event: MouseEvent) => {
+      // The press's own time: a busy page can handle it after the hold.
+      const at = pressedAt(event)
+      const { target, detail } = event
+      if (at >= until || !(target instanceof Node)) return
+      if (!ref.current?.contains(target)) return
+      const pointerType = (event as Partial<PointerEvent>).pointerType
+      if (!isPointerClick({ target, detail, pointerType }, at)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    window.addEventListener('click', swallow, true)
+    return () => window.removeEventListener('click', swallow, true)
+  }, [])
+  return ref
+}
+
+/**
  * "Sign out?" with what sign-out would strand, once each sentence, and
  * "Sign out anyway" or "Stay".
  */
@@ -78,6 +115,7 @@ export function SignOutDialog({
   onLeave: () => void
   onStay: () => void
 }) {
+  const anyway = useHeldAsItComes<HTMLButtonElement & HTMLAnchorElement>()
   return (
     <Dialog
       open
@@ -87,7 +125,12 @@ export function SignOutDialog({
       description={said.join(' ')}
       actions={
         <>
-          <Button variant="danger" loading={leaving} onClick={onLeave}>
+          <Button
+            ref={anyway}
+            variant="danger"
+            loading={leaving}
+            onClick={onLeave}
+          >
             Sign out anyway
           </Button>
           <Button variant="secondary" onClick={onStay}>
