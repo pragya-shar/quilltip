@@ -361,10 +361,14 @@ export function PaymentsEngine() {
   // Before any watcher publishes (their effects run after this layout
   // effect): the store holds this pair's figures, nobody else's. Claimed
   // whenever the store is unclaimed (another tab's sign-in cleared it) and
-  // whenever the answer changes, so A, then B, then A again recovers.
+  // whenever the answer changes, so A, then B, then A again recovers. Only
+  // once the shell says "signed in": saying it clears the store, and the
+  // answer can be drawn together with it, so a claim made before is lost
+  // and nothing would make it again. Nor for a reader who just signed out.
+  const signedIn = useStoreValue((s) => s.auth === 'signed-in')
   useLayoutEffect(() => {
-    if (pair && owner !== pair) paymentsActions.claim(pair)
-  }, [pair, owner])
+    if (signedIn && pair && owner !== pair) paymentsActions.claim(pair)
+  }, [signedIn, pair, owner])
   const entries = useMemo(
     () =>
       userId && pair

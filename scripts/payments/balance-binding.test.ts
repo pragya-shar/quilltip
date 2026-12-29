@@ -179,6 +179,7 @@ afterEach(async () => {
   fake.noSession = false
   fake.low = null
   answers.auth.isAuthenticated = true
+  answers.auth.isLoading = false
   document.body.innerHTML = ''
 })
 
@@ -245,6 +246,72 @@ describe('the real shell and engine', () => {
     expect(fake.sends).toEqual([
       { requestId: expect.any(String), userId: 'user-a' },
     ])
+  })
+
+  /** Signed out, with the engine here: a visitor's tip button needs it. */
+  async function readySignedOut() {
+    answers.auth.isAuthenticated = false
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => root!.render(h(PaymentsShell)))
+    paymentsActions.register('control', { target, meta })
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().tips.control).toBeDefined()
+    )
+    expect(paymentsStore.get().auth).toBe('signed-out')
+  }
+  /** The store is `pair`'s, with their balance and a button that sends. */
+  const holds = (pair: string) =>
+    vi.waitFor(() => {
+      expect(paymentsStore.get().owner).toBe(pair)
+      expect(figure()).toBe('≈ $2.54')
+      expect(paymentsStore.get().tips.control?.ready).toBe(true)
+      expect(paymentsStore.get().tips.control?.unavailable).toBeNull()
+    })
+
+  it('hold a new sign-in whose balance came with it', async () => {
+    await readySignedOut()
+    // Another part of the page asked for the balance as the token was
+    // written, so the server's yes to the token and that answer are drawn
+    // together.
+    writeToken(A)
+    answers.auth.isAuthenticated = true
+    await act(async () => root!.render(h(PaymentsShell)))
+    await holds(A)
+  })
+
+  it('hold a new sign-in whose balance came before it', async () => {
+    await readySignedOut()
+    writeToken(A)
+    answers.auth.isAuthenticated = true
+    answers.auth.isLoading = true
+    await act(async () => root!.render(h(PaymentsShell)))
+    expect(paymentsStore.get().auth).toBe('loading')
+    expect(paymentsStore.get().owner).toBeNull()
+    answers.auth.isLoading = false
+    await act(async () => root!.render(h(PaymentsShell)))
+    await holds(A)
+  })
+
+  it('hold nothing of A’s after a sign-out, though A’s answer is still here', async () => {
+    const held = await readyA()
+    // The shell says it first; the engine is drawn with A's answer.
+    await act(async () => paymentsStore.setAuth('signed-out'))
+    expect(paymentsStore.get().owner).toBeNull()
+    expect(paymentsStore.get().balance).toBeNull()
+    await act(async () => held.tip())
+    await pause(300)
+    expect(fake.sends).toHaveLength(0)
+  })
+
+  it('hold B once A’s sign-out and B’s sign-in are drawn together', async () => {
+    const held = await readyA()
+    writeToken(B)
+    await serverAnswersFor(B)
+    await holds(B)
+    // A's button, still in somebody's hand, sends nothing for B.
+    await act(async () => held.tip())
+    await pause(300)
+    expect(fake.sends).toHaveLength(0)
   })
 
   it('show A’s new session once the engine answers for it', async () => {
