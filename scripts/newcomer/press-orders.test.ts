@@ -1162,6 +1162,25 @@ describe('the writer the page shows goes with the press', () => {
     })
   })
 
+  it('with the page the press was made on, when it is not the article', () => {
+    const bar = {
+      openFirstTip: vi.fn(() => true),
+      tipFromPracticeHere: vi.fn(),
+    }
+    openPress(
+      bar,
+      payeeIntent,
+      null,
+      { title: 'The ledger', payTo: null, from: '/tomas' },
+      () => {},
+      undefined
+    )
+    expect(bar.openFirstTip).toHaveBeenCalledWith(
+      payeeIntent,
+      expect.objectContaining({ from: '/tomas' })
+    )
+  })
+
   it('to a ready press', () => {
     const press = vi.fn((_tip: unknown, _options: unknown) => true)
     const pressed = pressReady(

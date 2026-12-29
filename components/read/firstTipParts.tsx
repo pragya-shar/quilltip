@@ -626,6 +626,7 @@ export function openPress(
         anchor: passage?.anchor ?? null,
         articleTitle: article.title,
         payTo: article.payTo,
+        ...(article.from ? { from: article.from } : {}),
         ...(signedIn ? { signedIn: true } : {}),
       })
 }

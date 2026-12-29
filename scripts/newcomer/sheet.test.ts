@@ -1668,13 +1668,19 @@ const elsewhere = {
   amount: money(1000),
   writer: 'Mara Ito',
 }
-async function pressAgain(fields: Parameters<typeof tipIntent>[0]) {
+async function pressAgain(
+  fields: Parameters<typeof tipIntent>[0],
+  more: Record<string, unknown> = {}
+) {
   await act(async () =>
     root!.render(
       h(
         Suspense,
         { fallback: null },
-        h(FirstTip, { props: { intent: tipIntent(fields)! }, close: vi.fn() })
+        h(FirstTip, {
+          props: { intent: tipIntent(fields)!, ...more },
+          close: vi.fn(),
+        })
       )
     )
   )
@@ -1976,6 +1982,105 @@ describe('recovery: the system passkey sheet closed while the account is known',
     }
     const same = { view: 'account-elsewhere', ...before }
     expect(seen).toEqual([same, same])
+  })
+})
+
+describe('an ordinary sign-in from this sheet', () => {
+  const HERE = window.location.href
+  afterEach(() => window.history.replaceState(null, '', HERE))
+  const whole = (over: Partial<Parameters<typeof tipIntent>[0]> = {}) =>
+    tipIntent({
+      path: '/tomas/ledger',
+      articleId: 'a1',
+      passage: null,
+      amount: money(100),
+      writer: 'Tomás Reyes',
+      ...over,
+    })!
+  /** The sheet for a press made on `at`; what its sign-in is given, for
+   * the words on the button pressed. */
+  async function signsIn(
+    label: string,
+    at: string,
+    props: Record<string, unknown>
+  ) {
+    window.history.replaceState(null, '', at)
+    const opened = vi.spyOn(sheetStack, 'open')
+    const el = await show(100, props, () => ({
+      auth: 'signed-out',
+      available: null,
+      status: 'unavailable',
+    }))
+    await settle()
+    const button = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === label
+    )
+    expect(button, el.textContent ?? '').toBeDefined()
+    await act(async () => button!.click())
+    const call = opened.mock.calls.find(([id]) => id === 'sign-in')
+    opened.mockRestore()
+    return call?.[1] as { intent: ReturnType<typeof whole>; mode: string }
+  }
+
+  it.each([
+    ['sign-in', words.haveAccount],
+    ['create', words.wallet],
+  ])(
+    'pressed on the writer page: %s comes back there, for the whole article and the amount pressed',
+    async (mode, label) => {
+      expect(
+        await signsIn(label, '/tomas', { intent: whole(), from: '/tomas' })
+      ).toEqual({ mode, intent: whole({ path: '/tomas' }) })
+    }
+  )
+
+  it('the sheet is told the page the press was made on', async () => {
+    const { openFirstTip } = await import('@/shell/firstTipBar')
+    const enabled = vi.spyOn(firstTip, 'enabled').mockReturnValue(true)
+    const opened = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
+    expect(openFirstTip(whole(), { from: '/tomas' })).toBe(true)
+    expect(opened.mock.calls[0]).toEqual([
+      FIRST_TIP_SHEET,
+      expect.objectContaining({ intent: whole(), from: '/tomas' }),
+    ])
+    opened.mockRestore()
+    enabled.mockRestore()
+  })
+
+  it('another article’s first tip, seen from this writer page: it keeps its own page', async () => {
+    window.history.replaceState(null, '', '/mara')
+    answer.openAccount = () =>
+      Promise.reject(new NewcomerError('accounts-paused'))
+    const el = await show(100, { intent: whole() })
+    await act(async () => pageFlow(services).create())
+    await settle()
+    await pressAgain(elsewhere, { from: '/mara' })
+    const opened = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
+    const wallet = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === words.useWallet
+    )
+    expect(wallet, text(el)).toBeDefined()
+    await act(async () => wallet!.click())
+    const call = opened.mock.calls.find(([id]) => id === 'sign-in')
+    opened.mockRestore()
+    expect((call?.[1] as { intent: unknown }).intent).toEqual(whole())
+  })
+
+  it('pressed on the article: it comes back to the article, with its line', async () => {
+    expect(await signsIn(words.haveAccount, '/tomas/ledger', {})).toEqual({
+      mode: 'sign-in',
+      intent: intentOf(100),
+    })
+  })
+
+  it('a page that is not the one shown now, or a chosen line, is never written in', async () => {
+    const intent = whole()
+    expect(
+      await signsIn(words.haveAccount, '/ama', { intent, from: '/tomas' })
+    ).toEqual({ mode: 'sign-in', intent })
+    expect(
+      await signsIn(words.haveAccount, '/tomas', { from: '/tomas' })
+    ).toEqual({ mode: 'sign-in', intent: intentOf(100) })
   })
 })
 

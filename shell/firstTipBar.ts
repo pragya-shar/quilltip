@@ -27,6 +27,9 @@ type FirstTipOptions = {
   /** The writer's payee as the page shows it: a first tip held ahead is
    * signed only for it. */
   payTo?: string | null
+  /** The page the press was made on, when it is not the article's (the
+   * writer page): an ordinary sign-in from the sheet comes back there. */
+  from?: string
 }
 
 type TakeStart = (
@@ -88,6 +91,7 @@ export function openFirstTip(
     ...(options.anchor ? { anchor: options.anchor } : {}),
     ...(options.articleTitle ? { articleTitle: options.articleTitle } : {}),
     ...(options.payTo ? { payTo: options.payTo } : {}),
+    ...(options.from ? { from: options.from } : {}),
   })
 }
 

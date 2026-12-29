@@ -7,32 +7,45 @@ import { ReaderIsland } from '@/components/read/ReaderIsland'
 import type { IslandArticle } from '@/components/read/readModel'
 import type { TipFirstPaint } from '@/components/read/tipFirstPaint'
 import type { UseFirstTipBar } from '@/components/read/firstTipKit'
+import type { KeptOffer, Offer } from './KeptOffer'
 import { useOwnPage } from './useOwnPage'
 
 /** The dock's testnet line, the short form, always shown on this page. */
 const TESTNET_SHORT = 'Stellar testnet. No cash value.'
 
+/** How long the dock waits for its code. Then it draws the bar without the
+ * first tip, so a load that never ends leaves no page without one. */
+export const KIT_WAIT_MS = 3_000
+
 type Kit = { useBar: UseFirstTipBar }
 
 /**
- * A newcomer's first tip on this page, as on the article: the same sheet,
- * for the article this dock names. The kit is loaded after the page, so
- * the page's first load carries none of it; the sheet's code loads with
- * the press (or the kit's own preload), as on the article. Undefined while
- * it loads; null with the path off, or when it did not load.
+ * The dock's code (./dockCode), loaded after the page, so the page's first
+ * load carries none of it. `kit`: a newcomer's first tip on this page, as on
+ * the article: the same sheet, for the article this dock names. Undefined
+ * while it loads; null with the path off, or when it did not load in time.
+ * The first answer stands, so the bar is drawn once. `Kept` takes back the
+ * offer a sign-in left, also when it comes late: no bar is drawn again.
  */
-function useFirstTipKit(): Kit | null | undefined {
+function useDockCode() {
   const [kit, setKit] = useState<Kit | null | undefined>(
     process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey' ? undefined : null
   )
+  const [Kept, setKept] = useState<typeof KeptOffer>()
   useEffect(() => {
-    if (process.env.NEXT_PUBLIC_FIRST_TIP !== 'passkey') return
-    import('@/components/read/firstTipKit').then(
-      (module) => setKit(() => module.firstTipKit as Kit),
-      () => setKit(null)
+    const answer = (next: Kit | null) =>
+      setKit((now) => (now === undefined ? next : now))
+    const limit = setTimeout(answer, KIT_WAIT_MS, null)
+    import('./dockCode').then(
+      (code) => {
+        answer(code.firstTipKit ?? null)
+        setKept(() => code.KeptOffer)
+      },
+      () => answer(null)
     )
+    return () => clearTimeout(limit)
   }, [])
-  return kit
+  return { kit, Kept }
 }
 
 /**
@@ -56,34 +69,45 @@ export function WriterDock({
   /** The article is the writer's newest published one. */
   newest: boolean
 }) {
-  const kit = useFirstTipKit()
+  const { kit, Kept } = useDockCode()
+  const [offer, setOffer] = useState<Offer | null>(null)
   // Drawn once the first tip's kit is known: the bar's hooks are the kit's,
   // so a bar drawn before it would be drawn again, and a press made on it
   // in between would be lost.
-  if (useOwnPage(userId) !== false || kit === undefined) return null
+  const drawn = useOwnPage(userId) === false && kit !== undefined
   return (
-    // One island per article: a press held for one writer's article is
-    // never sent for another's, whatever the router keeps mounted.
-    <ReaderIsland
-      key={article.id}
-      article={article}
-      tip={tip}
-      lines={false}
-      newcomerKit={kit}
-      note={
-        <>
-          Goes to{' '}
-          <AppLink
-            href={article.href}
-            className="qt-link"
-            data-variant="inline"
-          >
-            <bdi>{article.title}</bdi>
-          </AppLink>
-          {newest ? `, ${firstName}’s newest article.` : '.'}{' '}
-          <span className="qt-read__dock-testnet">{TESTNET_SHORT}</span>
-        </>
-      }
-    />
+    <>
+      {Kept ? (
+        <Kept userId={userId} articleId={article.id} onOffer={setOffer} />
+      ) : null}
+      {drawn ? (
+        // One island per article: a press held for one writer's article is
+        // never sent for another's, whatever the router keeps mounted.
+        <ReaderIsland
+          key={article.id}
+          article={article}
+          tip={tip}
+          lines={false}
+          newcomerKit={kit}
+          ceiling={offer?.cents}
+          goneNote={offer?.gone}
+          note={
+            <>
+              {offer?.said}
+              Goes to{' '}
+              <AppLink
+                href={article.href}
+                className="qt-link"
+                data-variant="inline"
+              >
+                <bdi>{article.title}</bdi>
+              </AppLink>
+              {newest ? `, ${firstName}’s newest article.` : '.'}{' '}
+              <span className="qt-read__dock-testnet">{TESTNET_SHORT}</span>
+            </>
+          }
+        />
+      ) : null}
+    </>
   )
 }

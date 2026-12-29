@@ -501,6 +501,9 @@ export function TipBar({
   // With a line chosen, the kit asks for the first tip's offer early.
   const newcomer = useNewcomer(signedOut, !!passage)
   const newcomerHeld = FIRST_TIP && !!newcomer?.held
+  // The writer page draws its bar without the kit when that did not load:
+  // the steps that need it are on the article.
+  const keyStepAt = FIRST_TIP && !newcomer ? article.href : undefined
   // A tip from the reader's wallet is under way, for this line: the line and
   // the balance tip wait for it.
   const [walletHeld, setWalletHeld] = useState<WalletHold>(null)
@@ -1397,6 +1400,7 @@ export function TipBar({
       way: deviceWay,
       addMoney: live?.addMoney,
       cannot: keyHold === 'no',
+      at: keyStepAt,
       waiting: waitingKey,
       setUp: live?.setUp?.words,
       onPress: (opener) => deviceEnd(madeAt.current, opener),
@@ -1429,6 +1433,7 @@ export function TipBar({
       amount: need ? short(need).display : undefined,
       addMoney: live?.addMoney,
       gift,
+      at: practice?.started ? undefined : keyStepAt,
       onGift: (opener) =>
         signInWith('tip', article.href, opener, () => ways?.openAddMoney(need)),
     })
