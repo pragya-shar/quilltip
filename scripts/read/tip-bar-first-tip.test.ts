@@ -536,7 +536,7 @@ describe('the tip bar with the first tip on', () => {
       })
       await wait()
       expect(host.querySelectorAll('input')).toHaveLength(0)
-      expect(link().textContent).toBe('Tip Tomás $1')
+      expect(link().textContent).toBe('Tip this line $1')
       act(() => link().click())
       expect(ready.press.mock.calls[0]![0].amount.cents).toBe(100)
     })
@@ -552,7 +552,7 @@ describe('the tip bar with the first tip on', () => {
       const words = 'No account was made. Nothing was sent.'
       expect(who()).toBe(words)
       expect(host.querySelector('.qt-read__said')!.textContent).toBe(words)
-      expect(link().textContent).toBe('Tip Tomás $1')
+      expect(link().textContent).toBe('Tip this line $1')
       expect(link().hasAttribute('aria-busy')).toBe(false)
       expect(opened.calls).toBe(0)
       // Those words are that line's.
@@ -591,7 +591,7 @@ describe('the tip bar with the first tip on', () => {
         ),
       })
       await wait()
-      expect(link().textContent!.trim()).toBe('Tip Tomás')
+      expect(link().textContent!.trim()).toBe('Tip this line')
       act(() => link().click())
       await flush()
       expect(ready.press).not.toHaveBeenCalled()
@@ -621,7 +621,11 @@ describe('the tip bar with the first tip on', () => {
         'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
       )
       expect(note.querySelector('a')!.getAttribute('href')).toBe('/terms')
-      expect(link().getAttribute('aria-describedby')).toBe(note.id)
+      // Heard with it: who wrote the line, then what the press agrees to.
+      const who = host.querySelector('.qt-read__who')!
+      expect(link().getAttribute('aria-describedby')).toBe(
+        `${who.id} ${note.id}`
+      )
       const account = host.querySelector('.qt-read__cold-act')!
       expect(account.textContent).toBe('I have an account')
       expect(account.getAttribute('href')).toContain(
