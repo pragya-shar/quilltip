@@ -12,7 +12,6 @@ import {
   AFTER_PRESS_MS,
   SETTLE_MS,
   useSettlingPresses,
-  watchPointer,
 } from '@/hooks/addMoney/useSettlingPresses'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 ;(
@@ -95,8 +94,6 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   pressed = 0
-  // As the sheet before it does, whose press opened this one.
-  watchPointer()
 })
 
 afterEach(() => {
