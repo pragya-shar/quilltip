@@ -8,8 +8,11 @@
  *
  * One entry per `tabReceipts` row (invariant M1 in `lib/moneyViews.ts`).
  */
-import { paginationOptsValidator } from 'convex/server'
-import { v } from 'convex/values'
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from 'convex/server'
+import { v, type Infer } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { textVersion, wordsAnchor } from '../lib/passages/textVersion'
@@ -395,20 +398,63 @@ export const mineOnArticle = query({
   },
 })
 
-/** One tip a writer received, with the words it was given for. */
-export type TippedWordsEntry = ActivityEntry & {
+/**
+ * One tip a writer received, with the words it was given for: every field
+ * the writer gets, and no other. The ones that name a reader's side in
+ * `ActivityEntry` can hold only what is written here.
+ */
+const tippedWordsValidator = v.object({
+  id: v.id('tabReceipts'),
+  requestId: v.null(),
+  role: v.literal('writer'),
+  counterparty: v.object({ name: v.literal('A reader'), username: v.null() }),
+  article: v.object({
+    id: v.id('articles'),
+    title: v.string(),
+    slug: v.string(),
+    authorUsername: v.null(),
+  }),
+  passage: v.union(v.string(), v.null()),
+  passageWhole: v.optional(v.string()),
+  amountCents: v.number(),
+  netCents: v.number(),
+  paidCents: v.number(),
+  paidNetCents: v.number(),
+  feeCents: v.number(),
+  unpaidCents: v.number(),
+  unpaidNetCents: v.number(),
+  state: v.union(
+    v.literal('accepted'),
+    v.literal('on-chain'),
+    v.literal('not-paid')
+  ),
+  notPaidReason: v.union(
+    v.literal('shortfall'),
+    v.literal('expired'),
+    v.literal('rejected'),
+    v.literal('reset'),
+    v.null()
+  ),
+  at: v.number(),
+  txHash: v.null(),
+  baseUnits: v.object({
+    token: v.union(v.literal('XLM'), v.literal('USDC'), v.null()),
+    gross: v.string(),
+    net: v.string(),
+  }),
   /** Names the tipped sentences, the same for every tip on them; null for a
    * tip on the whole article. */
-  line: string | null
+  line: v.union(v.string(), v.null()),
   /** Where the words began in the text of then, to keep an article's order;
    * null for a tip on the whole article. */
-  start: number | null
+  start: v.union(v.number(), v.null()),
   /** Whether the paid part has been paid out to the writer since. Null: it
    * cannot be told for this tip. */
-  out: boolean | null
+  out: v.union(v.boolean(), v.null()),
   /** The writer's exact share of the part paid on chain, in base units. */
-  paidNetUnits: string
-}
+  paidNetUnits: v.string(),
+})
+export type TippedWordsEntry = Infer<typeof tippedWordsValidator>
 
 /** At most this many payouts of one address are read to find its newest in
  * one token. */
@@ -465,6 +511,7 @@ export const tippedWords = query({
     articleId: v.union(v.id('articles'), v.null()),
     paginationOpts: paginationOptsValidator,
   },
+  returns: paginationResultValidator(tippedWordsValidator),
   handler: async (ctx, args) => {
     const page: TippedWordsEntry[] = []
     const me = await caller(ctx)
@@ -568,8 +615,34 @@ export const tippedWords = query({
             q.eq('source', 'highlightTips').eq('rowId', words._id)
           )
           .first())
+      // Field by field: one added to the shared entry later stays out.
       page.push({
-        ...entry,
+        id: receipt._id,
+        requestId: null,
+        role: 'writer',
+        counterparty: { name: 'A reader', username: null },
+        article: {
+          id: receipt.articleId,
+          title: entry.article.title,
+          slug: entry.article.slug,
+          authorUsername: null,
+        },
+        passage: entry.passage,
+        ...(entry.passageWhole === undefined
+          ? {}
+          : { passageWhole: entry.passageWhole }),
+        amountCents: entry.amountCents,
+        netCents: entry.netCents,
+        paidCents: entry.paidCents,
+        paidNetCents: entry.paidNetCents,
+        feeCents: entry.feeCents,
+        unpaidCents: entry.unpaidCents,
+        unpaidNetCents: entry.unpaidNetCents,
+        state: entry.state,
+        notPaidReason: entry.notPaidReason,
+        at: entry.at,
+        txHash: null,
+        baseUnits: entry.baseUnits,
         line: words
           ? (counted?.passageId ?? `highlight:${words.highlightId}`)
           : null,
@@ -586,13 +659,24 @@ export const tippedWords = query({
 })
 
 /** Where the words of one tip stand in the article now. */
-export type WordsNowAnswer =
+const wordsNowValidator = v.union(
   /** `href` opens the article at the words. */
-  | { at: 'here'; href: string }
+  v.object({ at: v.literal('here'), href: v.string() }),
   /** `href` opens the article at its top. `whole`: the tip was on the whole
    * article. `unknown`: the text is too large to look for words in. */
-  | { at: 'twice' | 'changed' | 'gone' | 'whole' | 'unknown'; href: string }
-  | { at: 'unpublished' }
+  v.object({
+    at: v.union(
+      v.literal('twice'),
+      v.literal('changed'),
+      v.literal('gone'),
+      v.literal('whole'),
+      v.literal('unknown')
+    ),
+    href: v.string(),
+  }),
+  v.object({ at: v.literal('unpublished') })
+)
+export type WordsNowAnswer = Infer<typeof wordsNowValidator>
 
 /**
  * Every change to an article's text moves its `updatedAt` forward, so a tip
@@ -611,6 +695,7 @@ const EDIT_SETTLES_MS = 10_000
  */
 export const wordsNow = query({
   args: { receiptId: v.string() },
+  returns: v.union(wordsNowValidator, v.null()),
   handler: async (ctx, args): Promise<WordsNowAnswer | null> => {
     const me = await caller(ctx)
     const id = ctx.db.normalizeId('tabReceipts', args.receiptId)

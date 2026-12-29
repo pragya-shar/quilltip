@@ -495,6 +495,117 @@ describe('the writer’s tips by their words', () => {
     ).toBeNull()
   })
 
+  it('of all that is stored about a tip and its reader, gives only the fields named here', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    // A name that is no other word of the answer.
+    await t.run((ctx) => ctx.db.patch(s.authorId, { name: 'Wanda Writer' }))
+    const { receiptId } = await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    vi.advanceTimersByTime(1_000)
+    const whole = await tip(t, s, { cents: 25 })
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 50, highlight: PART })
+    await ingest(t, settle(12_500_000, 12_500_000))
+    await ingest(t, ev.claimed(WRITER, netOf(big(12_500_000))))
+
+    // Every text a row can hold and does not is set to a mark, so a field
+    // that is empty here, or added later, is looked for too.
+    const tables = [
+      'users',
+      'tabAccounts',
+      'tabVouchers',
+      'tabReceipts',
+      'tips',
+      'highlightTips',
+      'tipCountEntries',
+    ] as const
+    const texts = await t.run(async ({ db }) => {
+      const found: { field: string; text: string }[] = []
+      const collect = (field: string, value: unknown) => {
+        if (typeof value === 'string' && value.length > 3)
+          found.push({ field, text: value })
+        else if (value && typeof value === 'object')
+          for (const [key, inner] of Object.entries(value))
+            collect(Array.isArray(value) ? field : `${field}.${key}`, inner)
+      }
+      for (const table of tables) {
+        const fields = schema.tables[table].validator.fields as Record<
+          string,
+          { kind: string }
+        >
+        for (const row of await db.query(table).collect()) {
+          if (table === 'users' && row._id !== s.readerId) continue
+          const marks = Object.fromEntries(
+            Object.entries(fields)
+              .filter(([key, { kind }]) => kind === 'string' && !(key in row))
+              .map(([key]) => [key, `mark-${table}-${key}`])
+          )
+          await db.patch(row._id, marks as never)
+          collect(table, await db.get(row._id))
+        }
+      }
+      return found
+    })
+    expect(texts.length).toBeGreaterThan(100)
+
+    const answer = [
+      await all(t, s),
+      await as(t, s.authorId).query(api.activity.wordsNow, { receiptId }),
+      await as(t, s.authorId).query(api.activity.wordsNow, {
+        receiptId: whole.receiptId,
+      }),
+    ]
+    expect(answer[0]).toHaveLength(3)
+    // Each text of the answer by itself: a short one is no part of a longer.
+    const given = new Set<string>()
+    const walk = (value: unknown) => {
+      if (typeof value === 'string') given.add(value)
+      else if (value && typeof value === 'object')
+        Object.values(value).forEach(walk)
+    }
+    walk(answer)
+    const joined = [...given].join('\n')
+    const out = texts.filter(({ text }) =>
+      text.startsWith('mark-') || text.length > 20
+        ? joined.includes(text)
+        : given.has(text)
+    )
+    // The tip as the writer's own receipt has it: which one, its article, its
+    // words and its amount. No row of the reader's is in this list.
+    const named = new Set([
+      'highlightTips.articleId',
+      'highlightTips.articleSlug',
+      'highlightTips.articleTitle',
+      'highlightTips.grossBaseUnits',
+      'highlightTips.highlightText',
+      'highlightTips.netBaseUnits',
+      'highlightTips.tabReceiptId',
+      'tabReceipts._id',
+      'tabReceipts.amount',
+      'tabReceipts.articleId',
+      'tipCountEntries.articleId',
+      'tipCountEntries.passageId',
+      'tips.articleId',
+      'tips.articleSlug',
+      'tips.articleTitle',
+      'tips.grossBaseUnits',
+      'tips.netBaseUnits',
+      'tips.tabReceiptId',
+    ])
+    expect(
+      [...named].filter((name) => !out.some(({ field }) => field === name))
+    ).toEqual([])
+    // Another field can hold the same number (a running sum that is one tip):
+    // it tells no more than the field named above, or than the writer's share.
+    const known = new Set([
+      ...out.filter(({ field }) => named.has(field)).map(({ text }) => text),
+      ...[10_000_000, 2_500_000, 5_000_000].map((gross) =>
+        String(netOf(big(gross)))
+      ),
+    ])
+    expect(out.filter(({ text }) => !known.has(text))).toEqual([])
+  })
+
   it('leaves out wallet tips, earlier test periods and tips that did not complete', async () => {
     const t = newWorld()
     const s = await seed(t)
