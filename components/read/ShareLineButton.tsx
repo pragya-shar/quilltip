@@ -23,6 +23,8 @@ export function ShareLineButton({
     <IconButton
       icon={ShareIcon}
       label="Share"
+      // Safari's Tab passes over a button that does not say it is a stop.
+      tabIndex={0}
       onClick={() => {
         const props: ShareLineProps = {
           articleId: article.id,
