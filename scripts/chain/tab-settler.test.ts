@@ -3279,6 +3279,147 @@ describe('settler freshness (#647)', () => {
     expect(await fresh()).toMatchObject({ lastOkAt: T0, ageMs: MIN })
   })
 
+  it('leaves a successful lease compatible with a release without status rows', async () => {
+    const t = convexTest(schema, modules)
+    expect((await runSettlementCycle(depsFor(t, new FakeTab()))).status).toBe(
+      'nothing_due'
+    )
+    await run(t, async ({ db }) => {
+      const lease = await db
+        .query('chainLeases')
+        .withIndex('by_name', (q) => q.eq('name', 'settler'))
+        .unique()
+      expect(lease?.lastOkAt).toBe(T0)
+      expect(Object.keys(lease!).sort()).toEqual([
+        '_creationTime',
+        '_id',
+        'chainEpoch',
+        'expiresAt',
+        'holder',
+        'lastOkAt',
+        'name',
+        'network',
+      ])
+      const saved = await db.query('settlerRunStatus').collect()
+      expect(saved).toHaveLength(1)
+      expect(saved[0]).toMatchObject({
+        leaseId: lease!._id,
+        at: T0,
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabContractId: TAB,
+      })
+    })
+  })
+
+  it.each(['changed time', 'new lease', 'missing', 'duplicate'] as const)(
+    'does not report an unrelated status after rollback: %s',
+    async (reason) => {
+      const t = convexTest(schema, modules)
+      const fresh = () =>
+        t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+      await runSettlementCycle(depsFor(t, new FakeTab()))
+      expect(await fresh()).toMatchObject({ level: 'ok', lastOkAt: T0 })
+      vi.advanceTimersByTime(MIN)
+      await run(t, async ({ db }) => {
+        const lease = await db
+          .query('chainLeases')
+          .withIndex('by_name', (q) => q.eq('name', 'settler'))
+          .unique()
+        if (reason === 'changed time')
+          return db.patch(lease!._id, { lastOkAt: Date.now() })
+        if (reason === 'new lease') {
+          await db.delete(lease!._id)
+          await db.insert('chainLeases', {
+            name: 'settler',
+            network: 'TESTNET',
+            chainEpoch: EPOCH,
+            holder: 'legacy',
+            expiresAt: 0,
+            lastOkAt: T0,
+          })
+          return
+        }
+        const row = await db.query('settlerRunStatus').unique()
+        expect(row).toBeTruthy()
+        if (reason === 'missing') await db.delete(row!._id)
+        else
+          await db.insert('settlerRunStatus', {
+            leaseId: lease!._id,
+            at: T0,
+            network: 'TESTNET',
+            chainEpoch: EPOCH,
+            tabContractId: TAB,
+          })
+      })
+      expect(await fresh()).toMatchObject({ level: 'warning', lastOkAt: null })
+      vi.advanceTimersByTime(20 * MIN)
+      await runSettlementCycle(depsFor(t, new FakeTab()))
+      expect(
+        await run(t, async ({ db }) => db.query('settlerRunStatus').collect())
+      ).toHaveLength(1)
+      expect(await fresh()).toMatchObject({ level: 'ok', lastOkAt: Date.now() })
+    }
+  )
+
+  it.each([2, 3])(
+    'idle sweeps repair one of %i ambiguous markers and release the lease',
+    async (count) => {
+      const t = convexTest(schema, modules)
+      const fresh = () =>
+        t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+      const scope = {
+        network: 'TESTNET' as const,
+        chainEpoch: EPOCH,
+        tabContractId: TAB,
+      }
+      const idle = () =>
+        t.mutation(internal.tabSettlement.fallbackRun, {
+          ledger: LEDGER,
+          scope,
+        })
+      expect((await idle()).status).toBe('nothing_due')
+      await run(t, async ({ db }) => {
+        const row = await db.query('settlerRunStatus').unique()
+        for (let i = 1; i < count; i++)
+          await db.insert('settlerRunStatus', {
+            leaseId: row!.leaseId,
+            at: T0,
+            ...scope,
+          })
+      })
+      for (let left = count - 1; left >= 1; left--) {
+        expect(await fresh()).toMatchObject({
+          level: 'warning',
+          lastOkAt: null,
+        })
+        vi.advanceTimersByTime(MIN)
+        expect((await idle()).status).toBe('nothing_due')
+        expect(
+          await run(t, ({ db }) => db.query('settlerRunStatus').collect())
+        ).toHaveLength(left)
+        const next = ledgerOf(t)
+        expect(await next.acquireLease('following')).toBe(true)
+        await next.releaseLease('following')
+      }
+      expect(await fresh()).toMatchObject({ level: 'ok', lastOkAt: Date.now() })
+    }
+  )
+
+  it('a chain configuration change during a run cannot attest to a success', async () => {
+    const t = convexTest(schema, modules)
+    const ledger = ledgerOf(t)
+    expect(await ledger.acquireLease('first')).toBe(true)
+    for (const value of ['', 'invalid']) {
+      vi.stubEnv('TAB_CONTRACT_ID', value)
+      await ledger.recordRun(T0)
+      expect(await lastOkAt(t)).toBeNull()
+      expect(
+        await run(t, ({ db }) => db.query('settlerRunStatus').collect())
+      ).toEqual([])
+    }
+  })
+
   it('a legacy lease may have changed hands since lastOkAt and never proves a good run', async () => {
     const t = convexTest(schema, modules)
     await run(t, async (ctx) => {

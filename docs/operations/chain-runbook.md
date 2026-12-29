@@ -1165,21 +1165,25 @@ bunx convex run chain/tabOutside:acknowledge '{"chainEpoch":"…","eventId":"…
 
 `/ops/chain` shows "Last settler run" with a warning after 25 minutes and an
 alert after 24 hours. The age is the time since the last settler run that
-ended without an error and did not fail. The settler records it on its
-`settler` lease row (`chainLeases.lastOkScope.at`) after each such run, whether or
+ended without an error and did not fail. The settler writes the time to its lease and a single matching
+`settlerRunStatus` row in one mutation after each run, whether or
 not anything was due. The fallback runs every minute while anything waits and
 every 10 minutes while nothing does, so 25 minutes is two missed runs at the
 least. A tip that waits longer than 5 minutes logs `TAB_SETTLER_LAG` before that
 if the settler runs at all. "None recorded" means no matching run for the
 configured network, epoch and primary balance contract. The first release with
-this check ignores timestamps without a matching `lastOkScope`. After a
+this check ignores a lease time without exactly one status row naming
+the same lease ID and time. After a
 change, wait for a new run and verify the current configuration. A late answer
 from a previous holder cannot renew the time. A successful idle run tells you
 the job is running. Check the fee account separately and check each listed
 contract's pending receipts and settlement events before declaring it ready.
 
-For a rollback, keep the optional `chainLeases.lastOkScope` validator while
-rows with this field exist. Older workers cannot attest to the active contract.
+The lease keeps its original schema for rollback. Older workers can update
+the lease time alone. After redeploying the newer code, verify the first
+successful run and matching status. If duplicate rows exist, the check
+reports no verified time. Each successful run removes one excess marker
+and records the new time. Verify that only one matching row remains.
 Do not rely on an older status page during rollback. A worker still running
 at rollback can finish a payment before an older backend refuses its status
 write. Reconcile the original transaction before taking further action.

@@ -144,7 +144,14 @@ async function noteSettlerRun(
   )
     return
   const endedAt = Math.min(at, now)
-  const current = readChainEnv()
+  // A configuration change between an action and its final mutation
+  // cannot prove which contract completed. Leave the marker untouched.
+  let current: ReturnType<typeof readChainEnv>
+  try {
+    current = readChainEnv()
+  } catch {
+    return
+  }
   if (
     current.network !== scope.network ||
     current.chainEpoch !== scope.chainEpoch ||
@@ -164,18 +171,28 @@ async function noteSettlerRun(
     lease.chainEpoch !== scope.chainEpoch
   )
     return
-  const old = lease.lastOkScope
+  // The old worker knows only the lease. A missing, duplicate or
+  // mismatched marker cannot attest to its run after a rollback.
+  const rows = await ctx.db.query('settlerRunStatus').take(2)
+  const [old, duplicate] = rows
+  // Only a new, verified run can replace ambiguous markers. Bound repairs
+  // to a single excess row per run. Readers still reject any duplicates.
+  if (duplicate) await ctx.db.delete(duplicate._id)
   if (
-    old?.network === scope.network &&
+    !duplicate &&
+    old &&
+    old.leaseId === lease._id &&
+    old.at === lease.lastOkAt &&
+    old.network === scope.network &&
     old.chainEpoch === scope.chainEpoch &&
     old.tabContractId === scope.tabContractId &&
     old.at >= endedAt
   )
     return
-  await ctx.db.patch(lease._id, {
-    lastOkAt: endedAt,
-    lastOkScope: { ...scope, at: endedAt },
-  })
+  const marker = { ...scope, at: endedAt, leaseId: lease._id }
+  if (old) await ctx.db.replace(old._id, marker)
+  else await ctx.db.insert('settlerRunStatus', marker)
+  await ctx.db.patch(lease._id, { lastOkAt: endedAt })
 }
 
 export const listOpenSettlements = internalQuery({

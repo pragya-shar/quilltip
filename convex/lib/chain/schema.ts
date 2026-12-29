@@ -1025,17 +1025,17 @@ export const chainTables = {
      * `/ops/chain` for settler freshness; no other lease sets it.
      */
     lastOkAt: v.optional(v.number()),
-    // Acquisition changes network and epoch even when the run later fails.
-    // Keep the successful run's identity separate from the current holder.
-    lastOkScope: v.optional(
-      v.object({
-        at: v.number(),
-        network: chainNetworkValidator,
-        chainEpoch: v.string(),
-        tabContractId: v.string(),
-      })
-    ),
   }).index('by_name', ['name']),
+
+  // One successful run, separate from the lease schema used by older
+  // releases. Never infer the scope from the current lease holder.
+  settlerRunStatus: defineTable({
+    leaseId: v.id('chainLeases'),
+    at: v.number(),
+    network: chainNetworkValidator,
+    chainEpoch: v.string(),
+    tabContractId: v.string(),
+  }),
 
   /**
    * Where the wallet tip sweep (convex/walletTipSweep.ts) has read Core's

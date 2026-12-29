@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CycleResult } from '../../convex/lib/chain/settler'
 import { OTHER_CONTRACT } from './fixtures'
-import { EPOCH, READER, TAB, withTabEnv } from './tab-kit'
+import { READER, withTabEnv } from './tab-kit'
 import {
   CHANGED,
   OUTLIVED,
@@ -87,29 +87,6 @@ async function trace(name: string): Promise<Outline> {
   // nothing else does.
   expect(asked.moves.sort()).toEqual(capture ? [] : whole.moved)
   // The index asks for the mark where it writes its own row, and only there.
-  // The newer status view scopes each successful run. Check every changed
-  // lease before comparing the rest, including the original end time,
-  // against the unchanged reference traces.
-  if (!capture) {
-    // A new row holds the value, a changed one `[from, to]`.
-    const scoped = (at: unknown) =>
-      at === null
-        ? null
-        : { network: 'TESTNET', chainEpoch: EPOCH, tabContractId: TAB, at }
-    for (const run of whole.runs)
-      for (const row of Object.values(run.rows.chainLeases ?? {})) {
-        if (row === 'removed') continue
-        const at = row.lastOkAt
-        expect(row.lastOkScope).toEqual(
-          Array.isArray(at)
-            ? at.map(scoped)
-            : at === undefined
-              ? undefined
-              : scoped(at)
-        )
-        delete row.lastOkScope
-      }
-  }
   const outlined = outline(whole)
   expect(asked.marks > 0).toBe(
     !capture &&
