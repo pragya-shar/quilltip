@@ -236,6 +236,7 @@ const tippedEntry = (
       gross: String(Math.round(cents * 400_000)),
       net: String(Math.round(net * 400_000)),
     },
+    on: passage === null ? 'article' : 'words',
     line: passage && `line-${id}`,
     start: passage ? WORDS_TEXT.indexOf(passage) : null,
     out: false,

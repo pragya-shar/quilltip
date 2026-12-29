@@ -197,6 +197,7 @@ function entryOf(tip: Tip): WordsEntry {
       gross: String(units(tip.cents)),
       net: String(units(net)),
     },
+    on: tip.words === null ? 'article' : 'words',
     line: tip.words === null ? null : tip.line!,
     start: tip.words === null ? null : tip.start!,
     paidNetUnits: String(units(paidNet)),

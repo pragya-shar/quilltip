@@ -443,11 +443,13 @@ const tippedWordsValidator = v.object({
     gross: v.string(),
     net: v.string(),
   }),
+  /** What it was given for (`tippedOn`). `unknown`: for words, and which ones
+   * is not known. It is no tip on the whole article. */
+  on: v.union(v.literal('words'), v.literal('article'), v.literal('unknown')),
   /** Names the tipped sentences, the same for every tip on them; null for a
-   * tip on the whole article. */
+   * tip that is not `on` known words. So are `passage` and `start`. */
   line: v.union(v.string(), v.null()),
-  /** Where the words began in the text of then, to keep an article's order;
-   * null for a tip on the whole article. */
+  /** Where the words began in the text of then, to keep an article's order. */
   start: v.union(v.number(), v.null()),
   /** Whether the paid part has been paid out to this writer since. Null: it
    * cannot be told, or the payout was not recorded for this writer. */
@@ -456,6 +458,29 @@ const tippedWordsValidator = v.object({
   paidNetUnits: v.string(),
 })
 export type TippedWordsEntry = Infer<typeof tippedWordsValidator>
+
+/**
+ * What a tip was given for, by its receipt and its own row together. The
+ * receipt says whether there were words, and which; the row has their text.
+ * Words are named only where both agree, also on the article and its writer.
+ */
+function tippedOn(
+  receipt: Doc<'tabReceipts'>,
+  row: Doc<'tips'> | Doc<'highlightTips'> | null
+):
+  | { on: 'words'; words: Doc<'highlightTips'> }
+  | { on: 'article' | 'unknown'; words: null } {
+  const words = row && 'highlightText' in row ? row : null
+  if (!receipt.highlightId)
+    return { on: words ? 'unknown' : 'article', words: null }
+  return words &&
+    words.chainHighlightKey === receipt.highlightId &&
+    words.articleId === receipt.articleId &&
+    words.authorId === receipt.authorId &&
+    words.highlightText.trim()
+    ? { on: 'words', words }
+    : { on: 'unknown', words: null }
+}
 
 /** At most this many payouts are looked at for one page of tips. */
 const CLAIMS_READ = 50
@@ -641,7 +666,7 @@ export const tippedWords = query({
         !arrived
       )
         continue
-      const words = row && 'highlightText' in row ? row : null
+      const { on, words } = tippedOn(receipt, row)
       const counted =
         words &&
         (await ctx.db
@@ -658,14 +683,15 @@ export const tippedWords = query({
         counterparty: { name: 'A reader', username: null },
         article: {
           id: receipt.articleId,
-          title: entry.article.title,
-          slug: entry.article.slug,
+          ...(row && row.articleId !== receipt.articleId
+            ? { title: 'Article', slug: '' }
+            : { title: entry.article.title, slug: entry.article.slug }),
           authorUsername: null,
         },
-        passage: entry.passage,
-        ...(entry.passageWhole === undefined
-          ? {}
-          : { passageWhole: entry.passageWhole }),
+        passage: words && entry.passage,
+        ...(words && entry.passageWhole !== undefined
+          ? { passageWhole: entry.passageWhole }
+          : {}),
         amountCents: entry.amountCents,
         netCents: entry.netCents,
         paidCents: entry.paidCents,
@@ -678,6 +704,7 @@ export const tippedWords = query({
         at: entry.at,
         txHash: null,
         baseUnits: entry.baseUnits,
+        on,
         line: words
           ? (counted?.passageId ?? `highlight:${words.highlightId}`)
           : null,
@@ -703,7 +730,8 @@ const wordsNowValidator = v.union(
     after: v.union(v.string(), v.null()),
   }),
   /** `href` opens the article at its top. `whole`: the tip was on the whole
-   * article. `unknown`: the text is too large to look for words in. */
+   * article. `unknown`: the text is too large to look for words in, or which
+   * words they were is not known. */
   v.object({
     at: v.union(
       v.literal('twice'),
@@ -757,23 +785,24 @@ export const wordsNow = query({
         : null
     if (!article || !href) return { at: 'unpublished' }
     const row = await tipRowOf(ctx, receipt)
-    if (!row || !('highlightText' in row)) return { at: 'whole', href }
+    const { on, words } = tippedOn(receipt, row)
+    if (!words) return { at: on === 'article' ? 'whole' : 'unknown', href }
     const text = readShareable(article.content)
     if (!text) return { at: 'unknown', href }
     const counted = await ctx.db
       .query('tipCountEntries')
       .withIndex('by_source_row', (q) =>
-        q.eq('source', 'highlightTips').eq('rowId', row._id)
+        q.eq('source', 'highlightTips').eq('rowId', words._id)
       )
       .first()
     const place = await placeOf(article._id, text, {
-      text: row.highlightText,
-      startOffset: row.startOffset,
-      endOffset: row.endOffset,
+      text: words.highlightText,
+      startOffset: words.startOffset,
+      endOffset: words.endOffset,
       passageId: counted?.passageId ?? null,
       sameVersion:
         article.publishedAt !== undefined &&
-        article.publishedAt < row.createdAt - PUBLISH_SETTLES_MS,
+        article.publishedAt < words.createdAt - PUBLISH_SETTLES_MS,
     })
     if (place.at !== 'here') return { at: place.at, href }
     const { startOffset, endOffset } = place

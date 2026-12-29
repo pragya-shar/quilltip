@@ -141,7 +141,8 @@ async function check(t: T, s: Seeded): Promise<WordsEntry[]> {
   )
   expect(
     entries.map((entry) => {
-      const { line, start, out, paidNetUnits, ...rest } = entry
+      const { on, line, start, out, paidNetUnits, ...rest } = entry
+      expect(on).toBe(rest.passage === null ? 'article' : 'words')
       expect(line === null).toBe(rest.passage === null)
       expect(start === null).toBe(rest.passage === null)
       expect([true, false, null]).toContain(out)
@@ -643,8 +644,8 @@ describe('the writer’s tips by their words', () => {
       await ctx.db.patch(receipt._id, { settledEventId: undefined })
     })
     const strip = (entry: WordsEntry) => {
-      const { line, start, out, paidNetUnits, ...rest } = entry
-      void [line, start, out, paidNetUnits]
+      const { on, line, start, out, paidNetUnits, ...rest } = entry
+      void [on, line, start, out, paidNetUnits]
       return rest
     }
     const same = async () => {
@@ -829,6 +830,81 @@ describe('the writer’s tips by their words', () => {
       ),
     ])
     expect(out.filter(({ text }) => !known.has(text))).toEqual([])
+  })
+
+  it('words that are not known are not a tip on the whole article', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const words = await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    vi.advanceTimersByTime(1_000)
+    const whole = await tip(t, s, { cents: 50 })
+    const look = async () => {
+      const [ofWhole, ofWords] = await all(t, s)
+      return { ofWhole: ofWhole!, ofWords: ofWords! }
+    }
+    const where = (receiptId: string) =>
+      as(t, s.authorId).query(api.activity.wordsNow, { receiptId })
+    expect(await look()).toMatchObject({
+      ofWhole: { on: 'article', passage: null },
+      ofWords: { on: 'words', passage: HIGHLIGHT.text },
+    })
+
+    const rowOf = async (id: Id<'tabReceipts'>) =>
+      t.run(async (ctx) => (await ctx.db.get(id))!.tipRowId)
+    const wordsRow = (await rowOf(words.receiptId)) as Id<'highlightTips'>
+    const wholeRow = (await rowOf(whole.receiptId)) as Id<'tips'>
+    const stored = (await t.run((ctx) => ctx.db.get(wordsRow)))!
+    const unknown = async (title = 'on-writing-well') => {
+      const { ofWhole, ofWords } = await look()
+      expect(ofWords).toMatchObject({
+        on: 'unknown',
+        passage: null,
+        line: null,
+        start: null,
+        article: { id: s.articleId, title },
+        amountCents: 100,
+        netCents: 97.5,
+      })
+      expect(ofWords).not.toHaveProperty('passageWhole')
+      expect(await where(words.receiptId)).toMatchObject({ at: 'unknown' })
+      expect(ofWhole).toMatchObject({ on: 'article', passage: null })
+      expect(await where(whole.receiptId)).toMatchObject({ at: 'whole' })
+    }
+    // The row is of other words, of another article or writer, or is empty.
+    for (const [over, title] of [
+      [{ chainHighlightKey: 'ab'.repeat(32) }],
+      [{ chainHighlightKey: undefined }],
+      [{ chainHighlightKey: undefined, highlightText: 'words '.repeat(99) }],
+      [{ articleId: s.otherArticleId, articleTitle: 'Another' }, 'Article'],
+      [{ authorId: s.otherAuthorId }],
+      [{ highlightText: ' ' }],
+      [{ highlightText: '' }],
+    ] as const) {
+      await t.run((ctx) => ctx.db.patch(wordsRow, over))
+      await unknown(title)
+      await t.run((ctx) => ctx.db.replace(wordsRow, stored))
+    }
+    expect((await look()).ofWords.on).toBe('words')
+
+    // The receipt of one tip with the row of the other.
+    const point = (id: Id<'tabReceipts'>, tipRowId: typeof stored._id) =>
+      t.run((ctx) => ctx.db.patch(id, { tipRowId }))
+    await t.run((ctx) => ctx.db.patch(words.receiptId, { tipRowId: wholeRow }))
+    await unknown()
+    await point(words.receiptId, wordsRow)
+    await point(whole.receiptId, wordsRow)
+    expect((await look()).ofWhole).toMatchObject({
+      on: 'unknown',
+      passage: null,
+    })
+    await t.run((ctx) => ctx.db.patch(whole.receiptId, { tipRowId: wholeRow }))
+
+    // No row at all: the receipt itself says whether there were words.
+    await t.run(async (ctx) => {
+      await ctx.db.delete(wordsRow)
+      await ctx.db.delete(wholeRow)
+    })
+    await unknown('Article')
   })
 
   it('leaves out wallet tips, earlier test periods and tips that did not complete', async () => {

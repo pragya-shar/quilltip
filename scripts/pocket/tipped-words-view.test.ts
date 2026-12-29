@@ -45,6 +45,7 @@ function tip(cents: number, over: Partial<WordsEntry> = {}): WordsEntry {
     at: 1,
     txHash: null,
     baseUnits: { token: 'XLM', gross: '1000', net: '975' },
+    on: 'words',
     line: 'line',
     start: 0,
     out: false,
