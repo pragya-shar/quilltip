@@ -41,6 +41,8 @@ export function KeepButton({
       aria-disabled={pending || undefined}
       disabled={disabled}
       data-labelled={showLabel || undefined}
+      // Safari's Tab passes over a button that does not say it is a stop.
+      tabIndex={0}
       onClick={() => {
         if (!pending) onChange(!kept)
       }}
