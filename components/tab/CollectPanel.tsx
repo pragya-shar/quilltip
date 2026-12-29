@@ -30,36 +30,75 @@ const CLAIMABLE_REFRESH_MS = 30_000
 export function CollectPanel() {
   const services = useTabServices()
   const access = services.useWalletAccess()
-  const earnings = services.useMyTabEarnings()
+  const address = access.address
+  const result = services.useMyTabEarnings()
+  // During a wallet change the previous subscription may still have a value.
+  const earnings =
+    result && result.writerAddress !== address ? undefined : result
+  const config = services.config()
+  const matchesContract =
+    !!config?.tabContractId && config.tabContractId === earnings?.tabContractId
   const device = useDeviceKey(services, null, null, null)
   const op = useTabOperation({
     surface: 'writer',
     services,
-    address: access.address,
+    // Withhold retries too if the last wallet or contract no longer matches.
+    address: matchesContract ? address : null,
     gate: access.gate,
     tab: null,
     earnings,
     device,
   })
-  const [claimable, setClaimable] = useState<string | null>(null)
-  const address = access.address
-  const collected = earnings?.collected
+  // An amount belongs to the account, wallet and contract we read. Invalidate
+  // it immediately when the indexer sees a collection, even on the same wallet.
+  const key =
+    address && earnings && matchesContract
+      ? JSON.stringify([
+          access.userId,
+          address,
+          config.networkPassphrase,
+          earnings.tabContractId,
+          earnings.tokenContractId,
+          earnings.collected,
+        ])
+      : null
+  const [balance, setBalance] = useState<{
+    key: string | null
+    amount?: string | null
+  }>({ key })
+  if (key !== balance.key) setBalance({ key })
+  const claimable = key && balance.key === key ? balance.amount : undefined
   useEffect(() => {
-    if (!address) return
-    let alive = true
-    const read = () =>
-      services
-        .claimable(address)
-        .then((c) => alive && setClaimable(c))
-        .catch(() => alive && setClaimable(null))
-    void read()
+    if (!address || !key) return
+    let request = 0
+    let deadline: ReturnType<typeof setTimeout>
+    const read = () => {
+      const current = ++request
+      const finish = (amount: string | null) => {
+        if (request !== current) return
+        request++
+        clearTimeout(deadline)
+        setBalance({ key, amount })
+      }
+      // A failed or stalled read is unknown, never a zero balance.
+      deadline = setTimeout(() => finish(null), CLAIMABLE_REFRESH_MS / 2)
+      void Promise.resolve()
+        .then(() => services.claimable(address))
+        .then((amount) =>
+          finish(
+            typeof amount === 'string' && /^\d+$/.test(amount) ? amount : null
+          )
+        )
+        .catch(() => finish(null))
+    }
+    read()
     const timer = setInterval(read, CLAIMABLE_REFRESH_MS)
     return () => {
-      alive = false
+      request++
+      clearTimeout(deadline)
       clearInterval(timer)
     }
-    // Re-read when the indexer applies a claim.
-  }, [services, address, collected])
+  }, [services, address, key])
 
   const heading = (
     <header>
@@ -102,9 +141,11 @@ export function CollectPanel() {
     )
   }
 
-  const nothingYet = earnings.pairs === 0
-  const delayed = collectIsDelayed(earnings, services.now())
-  const canCollect = claimable !== null && isPositive(claimable)
+  const complete = !earnings.incomplete
+  const canCollect = isPositive(claimable)
+  const nothingYet =
+    complete && earnings.pairs === 0 && claimable != null && !canCollect
+  const delayed = complete && collectIsDelayed(earnings, services.now())
   const running = op.view.kind !== 'idle'
 
   return (
@@ -125,58 +166,69 @@ export function CollectPanel() {
         <p className="tab-subtle">{COLLECT.none}</p>
       ) : (
         <>
-          <dl className="tab-figures" data-columns="2">
+          <dl className="tab-figures" data-columns={complete ? '2' : '1'}>
             <div className="tab-figure" data-primary="">
               <dt>{COLLECT.ready}</dt>
               <dd>
-                {claimable === null ? '–' : <XlmAmount amount={claimable} />}
+                {claimable == null ? '–' : <XlmAmount amount={claimable} />}
                 <span className="tab-figure-note">{COLLECT.readyNote}</span>
               </dd>
             </div>
-            <div className="tab-figure">
-              <dt>{COLLECT.waiting}</dt>
-              <dd>
-                <XlmAmount amount={earnings.pendingNet} />
-                <span className="tab-figure-note">{COLLECT.waitingNote}</span>
-              </dd>
-            </div>
+            {complete ? (
+              <div className="tab-figure">
+                <dt>{COLLECT.waiting}</dt>
+                <dd>
+                  <XlmAmount amount={earnings.pendingNet} />
+                  <span className="tab-figure-note">{COLLECT.waitingNote}</span>
+                </dd>
+              </div>
+            ) : null}
           </dl>
-          <dl className="tab-breakdown" aria-label={COLLECT.breakdownLabel}>
-            <div>
-              <dt>{COLLECT.settledGross}</dt>
-              <dd>
-                <XlmAmount amount={earnings.settledGross} />
-              </dd>
-            </div>
-            <div>
-              <dt>{COLLECT.fee}</dt>
-              <dd>
-                <XlmAmount amount={earnings.fee} />
-              </dd>
-            </div>
-            <div>
-              <dt>{COLLECT.net}</dt>
-              <dd>
-                <XlmAmount amount={earnings.earnedNet} />
-              </dd>
-            </div>
-            <div>
-              <dt>{COLLECT.collected}</dt>
-              <dd>
-                <XlmAmount amount={earnings.collected} />
-              </dd>
-            </div>
-          </dl>
-          <p className="tab-subtle">{COLLECT.feeExplainer}</p>
-          <TestnetLabel />
-          {earnings.shortfallPairs > 0 ? (
-            <p className="tab-subtle">
-              {COLLECT.shortfall(formatXlm(earnings.shortfallNet))}
+          {complete ? (
+            <>
+              <dl className="tab-breakdown" aria-label={COLLECT.breakdownLabel}>
+                <div>
+                  <dt>{COLLECT.settledGross}</dt>
+                  <dd>
+                    <XlmAmount amount={earnings.settledGross} />
+                  </dd>
+                </div>
+                <div>
+                  <dt>{COLLECT.fee}</dt>
+                  <dd>
+                    <XlmAmount amount={earnings.fee} />
+                  </dd>
+                </div>
+                <div>
+                  <dt>{COLLECT.net}</dt>
+                  <dd>
+                    <XlmAmount amount={earnings.earnedNet} />
+                  </dd>
+                </div>
+                <div>
+                  <dt>{COLLECT.collected}</dt>
+                  <dd>
+                    <XlmAmount amount={earnings.collected} />
+                  </dd>
+                </div>
+              </dl>
+              <p className="tab-subtle">{COLLECT.feeExplainer}</p>
+
+              {earnings.shortfallPairs > 0 ? (
+                <p className="tab-subtle">
+                  {COLLECT.shortfall(formatXlm(earnings.shortfallNet))}
+                </p>
+              ) : null}
+              {earnings.unpaidPairs > 0 ? (
+                <p className="tab-subtle">{COLLECT.unpaid}</p>
+              ) : null}
+            </>
+          ) : (
+            <p className="tab-subtle" role="status">
+              {COLLECT.incomplete}
             </p>
-          ) : null}
-          {earnings.unpaidPairs > 0 ? (
-            <p className="tab-subtle">{COLLECT.unpaid}</p>
-          ) : null}
+          )}
+          <TestnetLabel />
         </>
       )}
       {op.view.kind !== 'idle' ? (
@@ -209,7 +261,15 @@ export function CollectPanel() {
             </div>
           </WalletGate>
         ) : (
-          <p className="tab-subtle">{COLLECT.nothing}</p>
+          <p className="tab-subtle" role="status">
+            {!matchesContract
+              ? COLLECT.networkChanged
+              : claimable === undefined
+                ? COLLECT.checking
+                : claimable === null
+                  ? COLLECT.unavailable
+                  : COLLECT.nothing}
+          </p>
         )
       ) : null}
     </section>

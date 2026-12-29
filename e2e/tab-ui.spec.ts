@@ -100,6 +100,8 @@ const EXPECT: Record<string, string | RegExp> = {
   'tip-signed-out': 'Sign in to continue',
   'tip-v2-disabled': 'Quick tips are unavailable right now',
   'collect-ready': 'Ready to collect',
+  'collect-incomplete': /hidden incomplete totals/,
+  'collect-unavailable': /couldn’t check your balance/,
   'collect-nothing': 'Nothing to collect yet',
   'collect-none': 'No tab tips yet',
   'collect-delayed': 'Taking longer than usual',
@@ -1206,6 +1208,28 @@ test('a withdrawal that leaves practice money in the tab is complete too', async
 })
 
 // --- Collect -----------------------------------------------------------------
+
+test('collect: incomplete history hides partial figures and keeps the actual balance', async ({
+  page,
+}) => {
+  await open(page, 'collect-incomplete')
+  await expect(page.getByText(/hidden incomplete totals/)).toBeVisible()
+  await expect(
+    page.getByText(
+      /Settled from tabs|Platform fee|Waiting for settlement|Collected so far|Your share|Taking longer than usual|tabs that ran short|unpaid part will not arrive/i
+    )
+  ).toHaveCount(0)
+  await page.getByRole('button', { name: 'Collect 3.9 XLM' }).click()
+  await expect(visibleText(page, 'Earnings collected')).toBeVisible()
+})
+test('collect: an unknown balance is never presented as zero', async ({
+  page,
+}) => {
+  await open(page, 'collect-unavailable')
+  await expect(page.getByText(/couldn’t check your balance/)).toBeVisible()
+  await expect(page.getByText(/Nothing to collect/)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^Collect / })).toHaveCount(0)
+})
 
 test('the writer collects with the fee from chain values', async ({ page }) => {
   await open(page, 'collect-ready')

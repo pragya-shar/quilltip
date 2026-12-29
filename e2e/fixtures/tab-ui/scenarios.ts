@@ -1365,6 +1365,30 @@ const S: Scenario[] = [
     seed: (s) => writer(s),
   },
   {
+    id: 'collect-incomplete',
+    title: 'Collect with more tips than the history can show',
+    view: 'collect',
+    device: 'none',
+    seed: (s) =>
+      writer(s, {
+        incomplete: true,
+        pairs: 1000,
+        shortfallPairs: 1,
+        unpaidPairs: 1,
+        oldestUnsettledAt: NOW - 60 * 60_000,
+      }),
+  },
+  {
+    id: 'collect-unavailable',
+    title: 'Collect when the contract read fails',
+    view: 'collect',
+    device: 'none',
+    seed: (s) => {
+      writer(s)
+      s.claimable = 'unavailable'
+    },
+  },
+  {
     id: 'collect-nothing',
     title: 'Collect: nothing to collect, tips settling',
     view: 'collect',

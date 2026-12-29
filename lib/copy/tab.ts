@@ -257,6 +257,12 @@ export const COLLECT = {
     'Readers with a tab tip you without a wallet prompt. Quilltip settles those tips on Stellar testnet, and you collect them to your wallet when you choose.',
   ready: 'Ready to collect',
   readyNote: 'In the Tab contract for you now.',
+  checking: 'Checking how much you can collect…',
+  networkChanged:
+    'We can’t verify where to collect these tips. Reload before trying again.',
+  unavailable: 'We couldn’t check your balance. We’ll try again shortly.',
+  incomplete:
+    'We can’t show your full history here. We’ve hidden incomplete totals. You can still collect any available balance.',
   waiting: 'Waiting for settlement',
   waitingNote: 'Your share of tips not settled yet.',
   breakdownLabel: 'Settled from tabs',

@@ -220,6 +220,9 @@ export const getMyTabTips = query({
  * writer's net from indexed `TabSettled` events, what still waits for
  * settlement, and what the indexer saw collected through `Claimed`. The
  * amount claimable now is read from the Tab contract by the client.
+ * On overflow, `incomplete` marks every pair-derived figure as partial.
+ * The panel can still show contract credit and collect. The lifetime
+ * per-token net does not give us this address's gross or individual fees.
  */
 export const getMyTabEarnings = query({
   args: {},
@@ -227,7 +230,7 @@ export const getMyTabEarnings = query({
     const caller = await me(ctx)
     if (!caller) return null
     const { chainEpoch, tabContractId } = caller.chain
-    const vouchers = tabContractId
+    const rows = tabContractId
       ? await ctx.db
           .query('tabVouchers')
           .withIndex('by_writer_chain', (q) =>
@@ -236,8 +239,10 @@ export const getMyTabEarnings = query({
               .eq('chainEpoch', chainEpoch)
               .eq('tabContractId', tabContractId)
           )
-          .take(VOUCHER_SCAN)
+          .take(VOUCHER_SCAN + 1)
       : []
+    const incomplete = rows.length > VOUCHER_SCAN
+    const vouchers = incomplete ? rows.slice(0, VOUCHER_SCAN) : rows
     let settledGross = BigInt(0)
     let earnedNet = BigInt(0)
     let pendingNet = BigInt(0)
@@ -278,6 +283,7 @@ export const getMyTabEarnings = query({
       writerAddress: caller.address,
       tabContractId,
       tokenContractId: token,
+      ...(incomplete ? { incomplete: true as const } : {}),
       pairs: vouchers.length,
       settledGross: settledGross.toString(),
       fee: (settledGross - earnedNet).toString(),
