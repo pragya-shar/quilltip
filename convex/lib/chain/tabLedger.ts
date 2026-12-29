@@ -1105,6 +1105,14 @@ async function prepareOwner(ctx: MutationCtx, prepareId: TipRow['_id']) {
     .withIndex('by_prepare', (q) => q.eq('prepareId', prepareId))
     .unique()
 }
+/** Whether the open prepare was made in this session. */
+export async function preparedInSession(
+  ctx: MutationCtx,
+  prepareId: TipRow['_id'],
+  sessionId: Id<'authSessions'> | null | undefined
+) {
+  return (await prepareOwner(ctx, prepareId))?.sessionId === sessionId
+}
 export async function requireOriginatingSession(
   ctx: MutationCtx,
   prepareId: TipRow['_id'],

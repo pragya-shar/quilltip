@@ -156,8 +156,11 @@ export type TipPhase =
       requestId?: string
     }
   /** Sent, and its answer lost: it may have been accepted. Nothing new is
-   * sent for it; the same request ends it, as sent, found or refused. */
-  | { phase: 'checking'; requestId: string; amount: Money }
+   * sent for it; the same request ends it, as sent, found or refused.
+   * `earlier`: it was pressed on an earlier page load, not here, so its end
+   * is no answer to a press: the control is idle again, and the end is said
+   * once elsewhere (lib/payments/earlierEnds.ts). */
+  | { phase: 'checking'; requestId: string; amount: Money; earlier?: true }
   /** A receipt exists for this tip's request and it is not the tip the
    * reader chose: its own facts. Nothing is marked as sent here. */
   | { phase: 'found'; receipt: FoundTip }
@@ -403,6 +406,9 @@ export type ActivityItem = {
   /** Signed and sent, with no answer yet past the first moments: its
    * outcome is not known until the server answers for its request id. */
   checking?: true
+  /** A tip of an earlier page load that was not sent, told once: no money
+   * moved, and no server lists it. */
+  notSent?: true
   /** Kept through a sign-out with no words of its own: no writer, no
    * line, a plain title (`KEPT_TITLE`). */
   kept?: true
@@ -420,6 +426,10 @@ export type ActivityView = {
   /** A further page is loading (the first load is `status: 'loading'`). */
   loadingMore?: boolean
   loadMore(): void
+  /** The same list with the tips of earlier page loads that were not sent:
+   * for Balance alone (`useActivity('reader')`), while it is open and there
+   * is one. No list of the tips a reader sent holds them. */
+  withNotSent?: ActivityView
 }
 
 /**
@@ -511,7 +521,8 @@ export type TipController = {
    * any other phase. */
   tipAgain?(): Promise<void>
   reset(): void
-  /** False while the balance, the device or the article check is loading. */
+  /** False while the balance, the device or the article check is loading;
+   * signed out, while the price (`signedOut`) has not been read here yet. */
   ready: boolean
   /** Signed in and the payments code is still loading: show the control. */
   warming: boolean

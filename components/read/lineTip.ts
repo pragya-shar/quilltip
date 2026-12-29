@@ -7,8 +7,9 @@ import { paymentsStore } from '@/lib/payments/store'
  * for it. The one that stands in for that moment offers a tip of $1. Where
  * this reader was just told why no tip can be sent on this article (their
  * money is spent, or this phone has no key), that is still so on another
- * line: it stays said, and no tip button is drawn for a moment. Only for the
- * same reader and article, and never over the engine's own answer.
+ * line: it stays said, and no tip button is drawn for a moment. So does what
+ * a signed-out reader's button states. Only for the same reader and article,
+ * and never over the engine's own answer.
  */
 export function useLineTip(
   tip: TipController,
@@ -43,7 +44,11 @@ export function useLineTip(
   return useMemo(() => {
     if (!known || !(known.unavailable || known.blocked === 'balance'))
       return tip
-    const { unavailable, blocked, amount } = known
+    const { unavailable, blocked, amount, signedOut } = known
+    // Signed out, the price (or that there is none) is the same for every
+    // line of the article: it has been said.
+    if (unavailable === 'signed-out')
+      return { ...tip, unavailable, blocked, amount, signedOut, ready: true }
     return { ...tip, unavailable, blocked, amount }
   }, [known, tip])
 }

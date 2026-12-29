@@ -2,7 +2,7 @@
  * The passage tip from the balance, the balance and the earnings screens on
  * the real payments provider, hooks and views, over the balance fixture's
  * stand-in backend (`e2e/fixtures/balance/`). Every state at phone, tablet
- * and desktop width; the exactly-once cases (double tap, reload during send,
+ * and desktop width; the at-most-once cases (double tap, reload during send,
  * reopen, sign-out mid-send); and that a drag across prose never pays.
  */
 import { expect, test, type Page } from '@playwright/test'
@@ -320,34 +320,68 @@ test.describe('passage tip from the balance', () => {
     expect((await backend(page)).receipts).toHaveLength(1)
   })
 
-  test('a reload during the send keeps the tip, exactly once', async ({
+  test('a reload while the voucher is on its way: the new page sends nothing, and Balance says once that it was not sent', async ({
     page,
-  }) => {
+  }, info) => {
     const run = await open(page, 'tip', 'reader-slow')
     await choosePassage(page)
     await tipButton(page).click()
     await expect(tipButton(page)).toHaveText('Sending $1')
-    // Reload while the submit is in flight; the same backend survives.
+    // It dies with its page: the server has the prepared tip, no voucher.
     await expect
       .poll(async () => (await backend(page)).calls.submit)
       .toBeGreaterThan(0)
     await open(page, 'balance', 'reader-slow', run)
     const rows = page.getByTestId('activity-row')
     await expect(rows).toHaveCount(1)
-    await expect(rows.first()).toContainText(/Sending|On its way/)
+    await expect(rows.first()).toContainText('Not sent, not charged', {
+      timeout: 15_000,
+    })
+    await expect(page.getByTestId('balance-available')).toHaveText('≈ $7.00')
+    await page.screenshot({ path: info.outputPath('not-sent.png') })
+    // Long enough for a page that resumed the tip to have sent it.
+    await page.waitForTimeout(6_000)
+    await expect(rows.first()).toContainText('Not sent, not charged')
+    const state = await backend(page)
+    expect(state.receipts).toHaveLength(0)
+    expect(state.calls).toMatchObject({ prepare: 1, submit: 1 })
+    // It was told: a new page with the same storage has nothing to say.
+    const again = await page.context().newPage()
+    await open(again, 'balance', 'reader-slow', run)
+    await expect(again.getByTestId('balance-available')).toHaveText('≈ $7.00')
+    await expect(again.getByTestId('activity-row')).toHaveCount(0)
+    expect((await backend(again)).calls).toMatchObject({
+      prepare: 1,
+      submit: 1,
+    })
+  })
+
+  test('a reload before the answer of a tip that arrived keeps it, exactly once', async ({
+    page,
+  }) => {
+    const run = await open(page, 'tip', 'reader-late-answer')
+    await choosePassage(page)
+    await tipButton(page).click()
+    await expect(tipButton(page)).toHaveText('Sending $1')
+    await expect.poll(async () => (await backend(page)).receipts.length).toBe(1)
+    await open(page, 'balance', 'reader-late-answer', run)
+    const rows = page.getByTestId('activity-row')
+    await expect(rows).toHaveCount(1)
     await expect(rows.first()).toContainText('On its way', {
       timeout: 15_000,
     })
+    await expect(rows).toHaveCount(1)
     const state = await backend(page)
     expect(state.receipts).toHaveLength(1)
+    expect(state.calls).toMatchObject({ prepare: 1, submit: 1 })
     // Reopen in a new page with the same storage: still once.
     const again = await page.context().newPage()
-    await open(again, 'balance', 'reader-slow', run)
+    await open(again, 'balance', 'reader-late-answer', run)
     await expect(again.getByTestId('activity-row')).toHaveCount(1)
     await expect(again.getByTestId('balance-available')).toHaveText('≈ $6.00')
   })
 
-  test('sign-out mid-send keeps reader A apart from reader B, and A gets the tip once', async ({
+  test('sign-out mid-send keeps reader A apart from reader B, and A learns that it was not sent', async ({
     page,
   }) => {
     const run = await open(page, 'tip', 'two-readers')
@@ -371,16 +405,18 @@ test.describe('passage tip from the balance', () => {
     await control(page, 'latency', 100)
     await control(page, 'signIn', 'a')
     await page.reload()
+    // The page is another one: it asks about A's tip and never sends it.
     await expect(page.getByTestId('activity-row')).toHaveCount(1)
     await expect(page.getByTestId('activity-row').first()).toContainText(
-      'On its way',
+      'Not sent, not charged',
       {
         timeout: 15_000,
       }
     )
+    await expect(page.getByTestId('balance-available')).toHaveText('≈ $7.00')
     const state = await backend(page)
-    expect(state.receipts.filter((r) => r.reader === 'a')).toHaveLength(1)
-    expect(state.receipts.filter((r) => r.reader === 'b')).toHaveLength(0)
+    expect(state.receipts).toHaveLength(0)
+    expect(state.calls).toMatchObject({ prepare: 1, submit: 1 })
   })
 })
 

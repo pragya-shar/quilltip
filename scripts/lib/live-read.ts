@@ -173,6 +173,13 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     readOnly:
       'Pages through an internal query and returns copied field counts.',
   },
+  'chain/tabPairOwners:count': {
+    type: 'internalQuery',
+    args: {},
+    required: [],
+    countOnly: true,
+    readOnly: 'Checks a bounded snapshot and returns eight counts only.',
+  },
   // Accounts of the current epoch, by balance contract.
   'chain/tabReconcile:countAccountContracts': {
     type: 'internalQuery',

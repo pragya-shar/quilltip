@@ -194,7 +194,7 @@ const voucherOf = (requestId: string): SignedSubmit => ({
   },
   signature: 'sig-1',
 })
-const KEY = 'quilltip-balance-outbox'
+const KEY = 'quilltip-balance-tips'
 
 let root: Root | null = null
 let detach: (() => void) | null = null

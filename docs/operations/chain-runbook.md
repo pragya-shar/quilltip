@@ -245,6 +245,7 @@ the dashboard for the daily reconciliation dry run.
 | `auth:planEmailKeys`                          | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
 | `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | Count stored user fields over the limit                                 |
 | `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Count copied user fields over the limit                                 |
+| `chain/tabPairOwners:count`                   | none                                                       | Verify the writer on each voucher after a wallet moves                  |
 | `chain/tabReconcile:countAccountContracts`    | none                                                       | Before a change of the balance contracts                                |
 
 `unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
@@ -253,6 +254,23 @@ collectibles, v1 collectibles with a recorded owner, and all article tips.
 `notPublished` includes rows whose article is missing. The audit returns only
 counts and stops if a page could not be read in full. A nonzero count shows
 how many rows refer to unavailable articles.
+
+`chain/tabPairOwners:count` checks vouchers and receipts across all epochs in one snapshot.
+It reports the number of pairs and receipts, pairs containing receipts for
+another writer, all receipts in those pairs, the subset with a different
+writer and the number in those pairs outside the settled state. It also
+counts gaps in receipt numbering by pair and wallets currently verified
+by more than one account on this network. These are current links only.
+An unsettled receipt can be void or rejected. It cannot establish a claim.
+
+The query fails without a count on duplicate pair keys, orphan receipts,
+network or epoch conflicts, or more than 500 vouchers, 2,000 receipts,
+500 accounts with a wallet, 256 receipts per pair or 7 MiB read.
+Record all eight counts after release and again before the reader study.
+Pause the study if the call fails, a count is missing, a pair has a different
+writer or a sequence gap, or multiple accounts have verified the same wallet.
+Reconcile privately. Do not change ownership or resend funds based on this
+count. No address or private destination is needed.
 
 `chain/tabReconcile:countAccountContracts` counts the Tab accounts of the
 current chain epoch: `tabContract` in `TAB_CONTRACT_ID`, `otherContract` in

@@ -28,9 +28,11 @@
  *    to the send queue.
  */
 import { tipAmount } from './money'
-import { OUTBOX_TTL_MS, type OutboxEntry } from './outbox'
+import { OUTBOX_TTL_MS, idsOf, type OutboxEntry } from './outbox'
 import type { JobStatus } from './tip-machine'
 import type { FoundTip } from './types'
+
+export { idsOf }
 
 /** The server's prepare window (`TAB_PREPARE_TTL_MS`) and its margin
  * (`TIP_CLOSED_MARGIN_MS`): past this, a tip with nothing prepared under its
@@ -50,7 +52,16 @@ export type AcceptedFacts = {
 export type RequestAnswer =
   | { requestId: string; state: 'accepted'; receipt: AcceptedFacts }
   | { requestId: string; state: 'open' | 'unknown' }
-  | { requestId: string; state: 'closed'; code?: 'TAB_NOT_ACCEPTED' }
+  | {
+      requestId: string
+      state: 'closed'
+      code?: 'TAB_NOT_ACCEPTED'
+      /** The same press, prepared again under this id. */
+      replacedByRequestId?: string
+      /** It can no longer be accepted, but the page that pressed it may still
+       * prepare it again. */
+      mayRefresh?: true
+    }
   | { requestId: string; state: 'none'; checkedAt?: number }
 
 export type Conclusion = { requestId: string; job: JobStatus }
@@ -84,17 +95,6 @@ export function foundTipOf(receipt: AcceptedFacts): FoundTip | null {
     writerName: receipt.writerName ?? 'the writer',
     targetLabel: title && receipt.passage ? `a line of ${title}` : title,
   }
-}
-
-/** Every request id a tip has had: its first (`originId`) and its own. */
-export function idsOf(entry: OutboxEntry): string[] {
-  return [
-    ...new Set([
-      ...(entry.originId ? [entry.originId] : []),
-      ...(entry.pastIds ?? []),
-      entry.requestId,
-    ]),
-  ]
 }
 
 /** The entries to ask the server about now (rule 4). */
@@ -137,6 +137,24 @@ export function idsToCheck(
   ]
 }
 
+/** The server looked after the signed prepare had ended, by its own clock:
+ * its "nothing" is then final. */
+export function datedAfterSigning(
+  entry: OutboxEntry,
+  answer: RequestAnswer | undefined
+): boolean {
+  const expiresAt = entry.signBase?.expiresAt
+  return (
+    answer?.state === 'none' &&
+    expiresAt !== undefined &&
+    Number.isSafeInteger(expiresAt) &&
+    expiresAt > 0 &&
+    answer.checkedAt !== undefined &&
+    Number.isSafeInteger(answer.checkedAt) &&
+    answer.checkedAt > expiresAt + CLOSED_MARGIN_MS
+  )
+}
+
 /** Whether an answer proves that no voucher under that id can be accepted. */
 function provesNone(
   entry: OutboxEntry,
@@ -154,17 +172,8 @@ function provesNone(
   // Before signing, the prepare and the later check both use server time.
   // Never compare either to the device's press time. Without that deadline,
   // older signing evidence still needs an explicit answer for its own key.
-  const expiresAt = entry.signBase?.expiresAt
-  if (signedKey || expiresAt !== undefined) {
-    return (
-      expiresAt !== undefined &&
-      Number.isSafeInteger(expiresAt) &&
-      expiresAt > 0 &&
-      answer.checkedAt !== undefined &&
-      Number.isSafeInteger(answer.checkedAt) &&
-      answer.checkedAt > expiresAt + CLOSED_MARGIN_MS
-    )
-  }
+  if (signedKey || entry.signBase?.expiresAt !== undefined)
+    return datedAfterSigning(entry, answer)
   return now - entry.createdAt > SERVER_WINDOW_MS
 }
 

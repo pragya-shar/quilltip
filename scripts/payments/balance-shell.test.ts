@@ -88,10 +88,19 @@ describe('payments shell presence', () => {
       warming: true,
       unavailable: null,
     })
+    // Signed out, with no word from the engine on the price: not ready, so
+    // the host keeps the price it has.
     paymentsStore.setAuth('signed-out')
     expect(shellController('passage')).toMatchObject({
-      ready: true,
+      ready: false,
       unavailable: 'signed-out',
+      signedOut: null,
+    })
+    paymentsStore.fail()
+    expect(shellController('passage')).toMatchObject({
+      ready: false,
+      unavailable: 'signed-out',
+      signedOut: null,
     })
   })
 

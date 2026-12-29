@@ -4,14 +4,17 @@
  * send neither loses nor repeats a tip:
  *
  * - An entry is written at the tap, before anything reaches the server, with
- *   the tip's `requestId`. Prepare is idempotent on it, so sending the entry
- *   again after a reload prepares the same tip.
- * - Once signed, the entry keeps the signed `submitTip` argument; a resume
- *   resubmits exactly that, and the server replays the same acceptance.
+ *   the tip's `requestId` and the mark of the page load it was pressed on
+ *   (lib/payments/pageLoad.ts). Only that load sends it. Prepare is
+ *   idempotent on the id, so sending the entry again prepares the same tip.
+ * - Once signed, the entry keeps the signed `submitTip` argument; the same
+ *   load resubmits exactly that, and the server replays the same acceptance.
+ * - After a reload the entry is only asked about, by its ids, and closed on
+ *   the server when nothing accepted it (lib/payments/leftovers.ts).
  * - The entry is removed when the server lists its `requestId` among the
- *   reader's accepted tips (`balance.session.recentRequestIds`), or on a
- *   refusal (nothing was accepted), or once it is older than the prepare's
- *   lifetime without an answer (the prepared tip expired; nothing exists).
+ *   reader's accepted tips (`balance.session.recentRequestIds`), on a
+ *   refusal (nothing was accepted), or on the server's answer that it can no
+ *   longer be accepted.
  *
  * An entry is never a record of payment: the screens show it as "Sending"
  * and take every figure from the server once it answers.
@@ -86,7 +89,20 @@ export type OutboxEntry = {
    * kept unsigned through an account switch away, or signed here and
    * stopped before it left. */
   waiting?: true
+  /** The mark of the page load it was pressed on: only that load sends it.
+   * None on an entry of an earlier version, or kept through a sign-out. */
+  load?: string
+  /** Another load has taken it over, to ask about it and to close it: from
+   * then on no page sends it, not even the one it was pressed on. */
+  taken?: true
+  /** Never stored: as `entryFor` reads it for the page. Pressed on another
+   * load, so this page only learns its end. */
+  leftover?: true
 }
+
+/** Pressed on the load with this mark, and not taken over since. */
+export const pressedOn = (entry: OutboxEntry, mark: string): boolean =>
+  entry.load === mark && !entry.taken
 
 /** A signed request that may have left can be replayed by its reader. An
  * unsigned request from an older or unknown session, and any entry marked
@@ -94,6 +110,34 @@ export type OutboxEntry = {
  * press. */
 export function waitsForReader(entry: OutboxEntry, pair: string): boolean {
   return entry.waiting === true || (!entry.submit && entry.pressedFor !== pair)
+}
+
+/**
+ * The entry as this page shows it: one pressed on another load is a leftover,
+ * being checked whatever it was marked before; one of this load may wait for
+ * its reader's press.
+ */
+export function entryFor(
+  entry: OutboxEntry,
+  pair: string,
+  mark: string
+): OutboxEntry {
+  if (!pressedOn(entry, mark)) {
+    const { waiting: _waiting, ...rest } = entry
+    return { ...rest, leftover: true }
+  }
+  return waitsForReader(entry, pair) ? { ...entry, waiting: true } : entry
+}
+
+/** Every request id a tip has had: its first (`originId`) and its own. */
+export function idsOf(entry: OutboxEntry): string[] {
+  return [
+    ...new Set([
+      ...(entry.originId ? [entry.originId] : []),
+      ...(entry.pastIds ?? []),
+      entry.requestId,
+    ]),
+  ]
 }
 
 /** Prepared tips expire after 5 minutes on the server; stop just before. */
@@ -113,7 +157,13 @@ export const NO_ANSWER_MS = 15_000
  * Far beyond any prepare window, so the server's answer has ended it first.
  */
 export const OUTBOX_MAX_AGE_MS = 24 * 60 * 60 * 1000
-const KEY = 'quilltip-balance-outbox'
+const KEY = 'quilltip-balance-tips'
+/**
+ * The name earlier versions wrote. A tab of one that is still open sends
+ * every entry it finds here by itself, so this version writes no tip here:
+ * it only takes over what it finds, in its place.
+ */
+const EARLIER_KEY = 'quilltip-balance-outbox'
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>
 
@@ -126,6 +176,9 @@ export type Outbox = {
    * request ID are never changed in memory alone.
    */
   update(requestId: string, patch: Partial<OutboxEntry>): boolean
+  /** Says in the entry that no page sends it any more, in the words that the
+   * version which wrote it reads. True only when storage holds it. */
+  takeOver(requestId: string): boolean
   /** False if a reload could still find the entry. */
   remove(requestId: string): boolean
   /**
@@ -169,15 +222,16 @@ export function createOutbox(
   /** The clock that ages entries (`OUTBOX_MAX_AGE_MS`); a fixed one in tests. */
   clock: () => number = Date.now
 ): Outbox {
-  let memory: OutboxEntry[] = []
+  /** What a page that cannot store them still knows, by name. */
+  const memory: Record<string, OutboxEntry[]> = { [KEY]: [], [EARLIER_KEY]: [] }
   let version = 0
   const listeners = new Set<() => void>()
 
-  const storedEntries = (): OutboxEntry[] | null => {
+  const storedEntries = (key: string): OutboxEntry[] | null => {
     if (!store) return null
     let raw: string | null
     try {
-      raw = store.getItem(KEY)
+      raw = store.getItem(key)
     } catch {
       // Storage itself refuses: nothing can be saved durably.
       return null
@@ -197,107 +251,171 @@ export function createOutbox(
           .filter((e) => now - e.createdAt <= OUTBOX_MAX_AGE_MS)
       : []
   }
+  const read = (key: string) => storedEntries(key) ?? memory[key]!
   const change = (
+    key: string,
     edit: (entries: OutboxEntry[]) => OutboxEntry[] | null,
     requireStorage = false
   ): boolean => {
-    const stored = storedEntries()
+    const stored = storedEntries(key)
     if (requireStorage && !stored) return false
-    const before = stored ?? memory
+    const before = stored ?? memory[key]!
     const after = edit(before)
     if (!after) return false
     if (after === before) return stored !== null
     let kept = false
     if (stored && store) {
       try {
-        store.setItem(KEY, JSON.stringify(after))
+        store.setItem(key, JSON.stringify(after))
         kept = true
       } catch {
         // The store can be readable even when writes are blocked.
       }
     }
     if (requireStorage && !kept) return false
-    memory = after
+    memory[key] = after
     version++
     for (const listener of listeners) listener()
     return kept
   }
+  /** Where the entry is: an earlier version's, when only that name has it. */
+  const placeOf = (requestId: string) => {
+    const has = (key: string) =>
+      read(key).some((entry) => entry.requestId === requestId)
+    return !has(KEY) && has(EARLIER_KEY) ? EARLIER_KEY : KEY
+  }
+  const patchIn = (
+    key: string,
+    requestId: string,
+    patch: Partial<OutboxEntry>,
+    requireStorage: boolean
+  ) =>
+    change(
+      key,
+      (entries) => {
+        const index = entries.findIndex(
+          (entry) => entry.requestId === requestId
+        )
+        if (index === -1) return null
+        const was = entries[index]!
+        // Nothing new to write (taken over already, say).
+        if (
+          (Object.keys(patch) as (keyof OutboxEntry)[]).every(
+            (field) => was[field] === patch[field]
+          )
+        )
+          return entries
+        const updated = entries.slice()
+        updated[index] = { ...was, ...patch }
+        return updated
+      },
+      requireStorage
+    )
+  const removeFrom = (key: string, requestId: string) =>
+    change(
+      key,
+      (entries) => {
+        const remaining = entries.filter((e) => e.requestId !== requestId)
+        return remaining.length === entries.length ? entries : remaining
+      },
+      store !== null
+    ) || store === null
 
   // Entries past their age go from storage too, not only from what is read.
-  try {
-    const raw = store?.getItem(KEY)
-    const kept = storedEntries()
-    if (raw && kept) {
-      const parsed: unknown = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length !== kept.length)
-        store!.setItem(KEY, JSON.stringify(kept))
+  for (const key of [KEY, EARLIER_KEY])
+    try {
+      const raw = store?.getItem(key)
+      const kept = storedEntries(key)
+      if (raw && kept) {
+        const parsed: unknown = JSON.parse(raw)
+        if (Array.isArray(parsed) && parsed.length !== kept.length)
+          store!.setItem(key, JSON.stringify(kept))
+      }
+    } catch {
+      // Unreadable or blocked: the next write replaces it.
     }
-  } catch {
-    // Unreadable or blocked: the next write replaces it.
-  }
 
   if (typeof window !== 'undefined') {
     // Another tab of this site changed the outbox.
     window.addEventListener('storage', (event) => {
-      if (event.key !== KEY) return
+      if (event.key !== KEY && event.key !== EARLIER_KEY) return
       version++
       for (const listener of listeners) listener()
     })
   }
 
   return {
-    list: (userId) =>
-      (storedEntries() ?? memory).filter((e) => e.userId === userId),
+    list: (userId) => {
+      const mine = read(KEY)
+      return [
+        ...mine,
+        // An entry of an earlier version, unless it is here by its id too.
+        ...read(EARLIER_KEY).filter(
+          ({ requestId }) => !mine.some((e) => e.requestId === requestId)
+        ),
+      ].filter((e) => e.userId === userId)
+    },
     // One entry per request id; putting it again keeps its signed submit.
     put: (entry, requireStorage) =>
-      change((entries) => {
-        const was = entries.find((e) => e.requestId === entry.requestId)
-        const next =
-          was?.submit && !entry.submit
-            ? { ...entry, submit: was.submit }
-            : entry
-        return [...entries.filter((e) => e.requestId !== entry.requestId), next]
-      }, requireStorage),
-    update: (requestId, patch) =>
       change(
+        KEY,
         (entries) => {
-          const index = entries.findIndex(
-            (entry) => entry.requestId === requestId
-          )
-          if (index === -1) return null
-          const updated = entries.slice()
-          updated[index] = { ...entries[index]!, ...patch }
-          return updated
+          const was = entries.find((e) => e.requestId === entry.requestId)
+          const next =
+            was?.submit && !entry.submit
+              ? { ...entry, submit: was.submit }
+              : entry
+          return [
+            ...entries.filter((e) => e.requestId !== entry.requestId),
+            next,
+          ]
         },
+        requireStorage
+      ),
+    update: (requestId, patch) =>
+      patchIn(
+        placeOf(requestId),
+        requestId,
+        patch,
         Boolean(patch.submit || patch.requestId)
       ),
+    takeOver: (requestId) =>
+      placeOf(requestId) === KEY
+        ? patchIn(KEY, requestId, { taken: true }, true)
+        : // What an earlier version reads: it never sends a waiting tip.
+          patchIn(EARLIER_KEY, requestId, { waiting: true }, true),
     remove: (requestId) => {
-      const removed = change((entries) => {
-        const remaining = entries.filter((e) => e.requestId !== requestId)
-        return remaining.length === entries.length ? entries : remaining
-      }, store !== null)
-      return removed || store === null
+      const here = removeFrom(KEY, requestId)
+      return removeFrom(EARLIER_KEY, requestId) && here
     },
     leaveAtSignOut: () => {
-      change((entries) => {
-        if (entries.length === 0) return entries
-        return entries
-          .filter((e) => e.submit)
-          .map((e) => {
-            // The share code goes too: it says whose link the reader came by.
-            // So does the payout address: nothing more is signed for it.
-            const { shareCode: _code, payTo: _payTo, ...rest } = e
-            const submit = e.submit
-              ? (({ shareCode: _c, ...s }) => s)(e.submit)
-              : undefined
-            return {
-              ...rest,
-              ...(submit ? { submit } : {}),
-              meta: { articleTitle: '', writerName: '', href: null },
-              passage: e.passage ? { ...e.passage, text: '' } : null,
-            }
-          })
-      })
+      for (const key of [KEY, EARLIER_KEY])
+        change(key, (entries) => {
+          if (entries.length === 0) return entries
+          return entries
+            .filter((e) => e.submit)
+            .map((e) => {
+              // The share code goes too: it says whose link the reader came
+              // by. So does the payout address: nothing more is signed for
+              // it. And the load: when its reader is back, the tip is only
+              // asked about.
+              const {
+                shareCode: _code,
+                payTo: _payTo,
+                load: _load,
+                ...rest
+              } = e
+              const submit = e.submit
+                ? (({ shareCode: _c, ...s }) => s)(e.submit)
+                : undefined
+              return {
+                ...rest,
+                ...(submit ? { submit } : {}),
+                meta: { articleTitle: '', writerName: '', href: null },
+                passage: e.passage ? { ...e.passage, text: '' } : null,
+              }
+            })
+        })
     },
     subscribe: (listener) => {
       listeners.add(listener)

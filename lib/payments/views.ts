@@ -12,7 +12,7 @@ import type { api } from '@/convex/_generated/api'
 import type { MoneyMoves } from '@/lib/pocket/moves'
 import { withdrawUnlock } from './format'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
-import { NO_ANSWER_MS, type OutboxEntry } from './outbox'
+import { NO_ANSWER_MS, idsOf, type OutboxEntry } from './outbox'
 import { acceptsTabTipsAt } from './tab-state'
 import type {
   ActivityItem,
@@ -149,7 +149,9 @@ export function unansweredEntries(
   session: SessionRead | undefined
 ): OutboxEntry[] {
   const accepted = new Set(session?.recentRequestIds ?? [])
-  return outbox.filter((e) => !accepted.has(e.requestId))
+  // Under any id it has had: a tip prepared again can be accepted under its
+  // first one.
+  return outbox.filter((e) => !idsOf(e).some((id) => accepted.has(id)))
 }
 
 /**
@@ -233,13 +235,7 @@ export function pendingByArticle(
   const out: Record<string, string[][]> = {}
   for (const entry of entries) {
     if (entry.waiting) continue
-    const ids = [
-      ...new Set([
-        ...(entry.originId ? [entry.originId] : []),
-        ...(entry.pastIds ?? []),
-        entry.requestId,
-      ]),
-    ]
+    const ids = idsOf(entry)
     if (ids.some((id) => accepted.has(id) || ended(id))) continue
     ;(out[entry.articleId] ??= []).push(ids)
   }
@@ -627,12 +623,29 @@ export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
     lagging: false,
     ...(entry.waiting ? { waiting: true as const } : {}),
     ...(kept ? { kept: true as const } : {}),
-    // A signed tip with no answer after NO_ANSWER_MS is being checked.
-    ...(!entry.waiting && entry.submit && now - entry.createdAt > NO_ANSWER_MS
+    // Being checked: a signed tip with no answer after NO_ANSWER_MS, and any
+    // tip of another page load, which nobody sends any more.
+    ...(entry.leftover ||
+    (!entry.waiting && entry.submit && now - entry.createdAt > NO_ANSWER_MS)
       ? { checking: true as const }
       : {}),
     txHash: null,
     exact: null,
+  }
+}
+
+/** A tip of an earlier page load that was not sent. */
+export function notSentItemOf(entry: OutboxEntry): ActivityItem {
+  const {
+    checking: _checking,
+    waiting: _waiting,
+    ...item
+  } = sendingItemOf(entry)
+  return {
+    ...item,
+    id: `not-sent:${entry.requestId}`,
+    status: 'not-paid',
+    notSent: true,
   }
 }
 
@@ -644,13 +657,18 @@ export function readerItemsOf(input: {
   entries: ActivityEntry[]
   outbox: OutboxEntry[]
   session: SessionRead | undefined
+  /** Only for Balance: tips of earlier page loads that were not sent, to
+   * tell once there (lib/payments/earlierEnds.ts). */
+  notSent?: OutboxEntry[]
   now: number
 }): ActivityItem[] {
   const listed = new Set(input.entries.map((e) => e.requestId).filter(Boolean))
-  const sending = unansweredEntries(input.outbox, input.session)
-    .filter((e) => !listed.has(e.requestId))
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .map((entry) => sendingItemOf(entry, input.now))
+  const sending = [
+    ...unansweredEntries(input.outbox, input.session)
+      .filter((e) => !listed.has(e.requestId))
+      .map((entry) => sendingItemOf(entry, input.now)),
+    ...(input.notSent ?? []).map(notSentItemOf),
+  ].sort((a, b) => b.at - a.at)
   return [...sending, ...input.entries.map((e) => activityItemOf(e, input.now))]
 }
 

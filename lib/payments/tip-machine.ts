@@ -128,6 +128,15 @@ export function onJob(
   if (!job) return phase
   if (phase.phase !== 'sending' && phase.phase !== 'checking') return phase
   const { requestId, amount } = phase
+  // Nobody pressed for it on this page: the control is free again, and the
+  // end is said elsewhere (`earlier` in types.ts).
+  if (
+    phase.phase === 'checking' &&
+    phase.earlier &&
+    (job.status === 'sent' ||
+      (job.status === 'failed' && tipOutcome(job.code) === 'refused'))
+  )
+    return { phase: 'idle' }
   if (pricePaused && job.status === 'failed' && job.code === PRICE_ROSE)
     job = { status: 'failed', code: PRICE_PAUSE }
   switch (job.status) {

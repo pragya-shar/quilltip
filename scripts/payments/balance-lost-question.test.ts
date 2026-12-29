@@ -317,7 +317,7 @@ function setShown(state: 'visible' | 'hidden') {
 const storedIds = () =>
   (
     JSON.parse(
-      window.localStorage.getItem('quilltip-balance-outbox') ?? '[]'
+      window.localStorage.getItem('quilltip-balance-tips') ?? '[]'
     ) as { requestId: string }[]
   ).map((e) => e.requestId)
 
@@ -388,7 +388,7 @@ describe('a view whose question about its tip was lost', () => {
       const outboxIds = () =>
         (
           JSON.parse(
-            window.localStorage.getItem('quilltip-balance-outbox') ?? '[]'
+            window.localStorage.getItem('quilltip-balance-tips') ?? '[]'
           ) as { requestId: string }[]
         ).map((e) => e.requestId)
       let removals = 0
@@ -397,7 +397,7 @@ describe('a view whose question about its tip was lost', () => {
       vi.spyOn(window.localStorage, 'setItem').mockImplementation(
         (key: string, value: string) => {
           write(key, value)
-          if (key !== 'quilltip-balance-outbox') return
+          if (key !== 'quilltip-balance-tips') return
           const has = outboxIds().includes('pressed-1')
           if (had && !has) removals++
           had = has
@@ -461,7 +461,7 @@ describe('a view whose question about its tip was lost', () => {
     vi.spyOn(window.localStorage, 'setItem').mockImplementation(
       (key: string, value: string) => {
         if (
-          key === 'quilltip-balance-outbox' &&
+          key === 'quilltip-balance-tips' &&
           storedIds().includes('pressed-1') &&
           !value.includes('"pressed-1"')
         ) {

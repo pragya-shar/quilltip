@@ -28,6 +28,7 @@ import {
   viewsOf,
 } from '../../lib/payments/runtime'
 import { figuresShown, paymentsStore } from '../../lib/payments/store'
+import { pageLoad } from '../../lib/payments/pageLoad'
 import { paymentsActions } from '../../lib/payments/storeActions'
 import type {
   BalanceView,
@@ -374,7 +375,7 @@ describe('the real shell and engine', () => {
     Object.defineProperty(storage, 'setItem', {
       configurable: true,
       value(key: string, value: string) {
-        if (key === 'quilltip-balance-outbox')
+        if (key === 'quilltip-balance-tips')
           throw new Error('read-only storage')
         setItem.call(storage, key, value)
       },
@@ -439,12 +440,17 @@ describe('the real shell and engine', () => {
     expect(fake.sends).toHaveLength(1)
   })
 
-  /** An unanswered tip of A's in this browser's outbox, as a reload finds. */
-  function unansweredOfA(pressedFor: string | null = A) {
+  /** An unanswered tip of A's in this browser's outbox: pressed on this load
+   * of the page, or on an earlier one. */
+  function unansweredOfA(
+    pressedFor: string | null = A,
+    load: string | null = pageLoad.mark()
+  ) {
     createOutbox().put({
       requestId: 'left-from-before',
       userId: 'user-a',
       ...(pressedFor ? { pressedFor } : {}),
+      ...(load ? { load } : {}),
       articleId: ARTICLE,
       passage: null,
       amountCents: 100,
@@ -454,7 +460,34 @@ describe('the real shell and engine', () => {
     })
   }
 
-  it('resume an unanswered tip of A’s under A', async () => {
+  it.each([['an earlier load'], [null]])(
+    'never send an unanswered tip of A’s that was pressed on %s: it is being checked, with no Send',
+    async (load) => {
+      unansweredOfA(A, load)
+      writeToken(A)
+      root = createRoot(
+        document.body.appendChild(document.createElement('div'))
+      )
+      await act(async () => root!.render(h(PaymentsShell)))
+      const row = () =>
+        viewsOf(paymentsStore.get()).readerActivity.items.find(
+          (i) => i.requestId === 'left-from-before'
+        )
+      await vi.waitFor(() => expect(row()?.checking).toBe(true), {
+        timeout: 4000,
+      })
+      // Its amount stays off the balance: nobody knows yet that it is over.
+      expect(figure()).toBe('≈ $2.44')
+      expect(row()?.waiting).toBeUndefined()
+      // A press of Send that this page never offered does nothing either.
+      await act(async () => paymentsActions.sendWaiting('left-from-before'))
+      await pause(1500)
+      expect(fake.sends).toHaveLength(0)
+      expect(createOutbox().list('user-a')).toHaveLength(1)
+    }
+  )
+
+  it('run an unanswered tip of A’s of this load again under A', async () => {
     unansweredOfA()
     writeToken(A)
     root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -695,7 +728,7 @@ describe('the real shell and engine', () => {
     })
   })
 
-  it('resume a pending outbox entry for A after a failure and Try again', async () => {
+  it('run a pending tip of this load again for A after a failure and Try again', async () => {
     unansweredOfA()
     await noSessionForA()
     await pause(200)

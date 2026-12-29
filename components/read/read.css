@@ -752,6 +752,7 @@
     text-wrap: balance;
   }
   /* "Tip this line $1" on one line of a small phone, at 200% page zoom too. */
+  .qt-read__signin[data-target='passage'],
   .qt-read__control .qt-tip[data-target='passage'] .qt-tip__button {
     font-size: min(
       var(--qt-text-ui-l),
@@ -1101,8 +1102,8 @@
     background: var(--qt-sent-bg);
     color: var(--qt-sent-ink);
   }
-  /* At twice the text size the button names the writer, and each link has
-   * a row. */
+  /* At twice the text size the button names the writer, until a line is
+   * chosen, and each link has a row. */
   @container qt-read-dock (max-width: 16rem) {
     .qt-read__dock[data-cold='on']:not(
         [data-measure],
@@ -1120,11 +1121,18 @@
       font-size: 20px;
       line-height: 1.25;
     }
-    /* Who is paid, where that is not the author, stays: two rows beside Keep
-     * and Share, in the height those have. */
-    .qt-read__dock[data-cold] .qt-read__who:has(> .qt-read__payee) {
+    /* Who is paid stays, where the button does not say it: two rows beside
+     * Keep and Share, in the height those have. */
+    .qt-read__dock[data-cold] .qt-read__who:not([data-said]) {
       font-size: clamp(min(12px, 7vw), 5vw, 18px);
       line-height: 1.2;
+    }
+    .qt-read__top:has(.qt-read__acts)
+      .qt-read__who:not([data-said], :has(> .qt-read__payee)) {
+      display: -webkit-box;
+      overflow: hidden;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
     }
     .qt-read__dock[data-cold] > .qt-read__cold-act,
     .qt-read__wallet-tip .qt-tip__button[data-quiet],

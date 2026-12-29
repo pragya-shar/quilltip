@@ -48,14 +48,29 @@ function isOurOwnCheck(): boolean {
 /** A test account is signed in: this browser is refused from now on, also
  * after sign-out, and its identifier goes. */
 export function refuseTestBrowser() {
+  clearPermission()
   try {
     window.localStorage.setItem(TEST_KEY, '1')
   } catch {
-    // Storage blocked: no choice or identifier can be stored either.
+    // No room for the mark: without a permission nothing is counted.
   }
-  clearAnalyticsId()
   disableVitalsForPageLoad()
   window.dispatchEvent(new CustomEvent(CONSENT_EVENT))
+}
+
+/**
+ * Takes a stored permission and the identifier away; a stored refusal stays.
+ * Always before a refusal is saved: a full storage refuses a new value but
+ * never a removal, and the removal makes the room.
+ */
+function clearPermission() {
+  try {
+    if (window.localStorage.getItem(CONSENT_KEY) === 'granted')
+      window.localStorage.removeItem(CONSENT_KEY)
+  } catch {
+    // Storage blocked: no permission can be read from it either.
+  }
+  clearAnalyticsId()
 }
 
 /** Removes any stored analytics identifier from this browser. */
@@ -88,19 +103,22 @@ export function readConsent(): AnalyticsConsent | null {
 
 /**
  * Saves the visitor's analytics choice in localStorage and notifies the
- * current window. Returns false when browser storage blocks saving.
+ * current window. Returns false when browser storage blocks saving; a refusal
+ * that cannot be saved still takes an earlier permission away.
  */
 export function writeConsent(value: AnalyticsConsent): boolean {
   const effective: AnalyticsConsent =
     browserOptsOut() || isOurOwnCheck() ? 'denied' : value
-  if (effective === 'denied') disableVitalsForPageLoad()
+  if (effective === 'denied') {
+    disableVitalsForPageLoad()
+    clearPermission()
+  }
   let saved = false
   try {
     window.localStorage.setItem(CONSENT_KEY, effective)
-    if (effective === 'denied') window.localStorage.removeItem(ID_KEY)
     saved = true
   } catch {
-    // Storage blocked: nothing can be saved or sent.
+    // Storage blocked or full: nothing can be saved or sent.
   }
   window.dispatchEvent(new CustomEvent(CONSENT_EVENT, { detail: effective }))
   return saved

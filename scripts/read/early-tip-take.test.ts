@@ -5,6 +5,12 @@ import { createRoot, hydrateRoot, type Root } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// The page has been in front of the reader a while: no press here comes
+// with it. That rule has its own cases (tip-bar-with-page.test.ts).
+vi.mock('@/components/read/pageShown', () => ({
+  cameWithPage: () => false,
+  showingArticle: () => {},
+}))
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
   useRouter: () => ({ push: () => {} }),
@@ -135,10 +141,13 @@ const KEY = '__convexAuthJWT_httpsxconvexcloud'
 const token = (sub: string) =>
   `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
 const held = (
-  over: Partial<{ at: number; cents: number; path: string }> = {}
+  over: Partial<{ at: number; made: number; cents: number; path: string }> = {}
 ) => {
   ;(globalThis as Record<string, unknown>).__qtEarlyTip = {
     at: Date.now(),
+    // On the page's clock: when the page began (the rule that reads it has
+    // its own cases, tip-bar-held-press-clock.test.ts).
+    made: 0,
     cents: 100,
     path: window.location.pathname,
     ...over,
@@ -184,6 +193,17 @@ describe('a tip pressed before the page scripts ran', () => {
     render({ live: live(tip) })
     expect(tip.tip).not.toHaveBeenCalled()
     expect(text()).toContain('Nothing sent')
+  })
+
+  it('with no time on the page’s own clock: nothing is sent, and the button says so, as for every press that was not sent', () => {
+    held({ made: undefined })
+    render({ live: null })
+    expect(host.querySelector('[data-taken]')).toBeNull()
+    expect(text()).toContain('Nothing sent. Tap to tip $1')
+    const tip = controller()
+    render({ live: live(tip) })
+    expect(tip.tip).not.toHaveBeenCalled()
+    expect(text()).toContain('Nothing sent. Tap to tip $1')
   })
 
   it('older than 10 s: let go without a word; at 9 s it still says Nothing sent', () => {

@@ -175,7 +175,9 @@ export function shellController(
       if (!absent && !signedOut && !failed) pressEarly(id, ONE.cents)
     },
     reset: () => {},
-    ready: absent || signedOut || failed,
+    // Signed out, the engine has said nothing of the price yet, or cannot:
+    // a host keeps the price it has.
+    ready: absent || (failed && !signedOut),
     warming: !absent && state.auth === 'signed-in' && !failed,
     queued: id in state.queuedTaps,
     missed: id in state.missedTaps,
@@ -299,13 +301,13 @@ export const shellRuntime: PaymentsRuntime = {
   useBalance: () => useStore((s) => viewsOf(s).balance),
   useTip: useShellTip,
   useActivity: (role) => {
-    useEffect(
-      () => (role === 'writer' ? paymentsActions.watch('writer') : undefined),
-      [role]
-    )
-    return useStore((s) =>
-      role === 'reader' ? viewsOf(s).readerActivity : viewsOf(s).writerActivity
-    )
+    useEffect(() => paymentsActions.watch(role), [role])
+    return useStore((s) => {
+      const { readerActivity, writerActivity } = viewsOf(s)
+      return role === 'reader'
+        ? (readerActivity.withNotSent ?? readerActivity)
+        : writerActivity
+    })
   },
   useEarnings: () => {
     useEffect(() => paymentsActions.watch('earnings'), [])

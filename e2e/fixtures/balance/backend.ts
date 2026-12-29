@@ -38,6 +38,7 @@ type Prepared = {
   amountCents: number
   base: string
   passage: string | null
+  highlight: { startOffset: number; endOffset: number } | null
   createdAt: number
 }
 
@@ -52,6 +53,9 @@ export type FixtureState = {
   receipts: Receipt[]
   prepared: Prepared[]
   latencyMs: number
+  /** A voucher is accepted as it arrives and only the answer is late;
+   * otherwise it is on its way for as long, and dies with its page. */
+  lateAnswer?: boolean
   failSubmit: string | null
   collectedCents: number
   collectedBase: string
@@ -426,6 +430,13 @@ function refuse(code: string, message: string): never {
   throw Object.assign(new Error(message), { data: { code, message } })
 }
 
+const offsetsOf = (highlight: unknown) => {
+  const line = highlight as { startOffset: number; endOffset: number } | null
+  return line
+    ? { startOffset: line.startOffset, endOffset: line.endOffset }
+    : null
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 export async function mutate(
@@ -456,6 +467,7 @@ export async function mutate(
       base,
       passage:
         ((args.highlight as { text?: string } | null)?.text ?? null) || null,
+      highlight: offsetsOf(args.highlight),
       createdAt: Date.now(),
     }
     if (!existing) state.prepared.push(prepared)
@@ -484,8 +496,11 @@ export async function mutate(
     }
   }
   if (name === 'tabs:releasePrepare') {
+    // As the server: by its request alone, or with the prepared row's id too.
     const row = state.prepared.find(
-      (p) => p.prepareId === args.prepareId && p.requestId === args.requestId
+      (p) =>
+        p.requestId === args.requestId &&
+        (args.prepareId === undefined || p.prepareId === args.prepareId)
     )
     if (
       !row ||
@@ -497,10 +512,43 @@ export async function mutate(
     save()
     return true
   }
+  if (name === 'tabs:checkTipRequests') {
+    // As the server: by request id, and by the id of a prepared row.
+    const asked = [
+      ...(args.requestIds as string[]),
+      ...((args.prepareIds as string[] | undefined) ?? []).map(
+        (id) => `prepare:${id}`
+      ),
+    ]
+    return asked.map((requestId) => {
+      const row = state.prepared.find(
+        (p) =>
+          p.reader === user &&
+          (p.requestId === requestId || `prepare:${p.prepareId}` === requestId)
+      )
+      const receipt = state.receipts.find((r) => r.prepareId === row?.prepareId)
+      if (!row) return { requestId, state: 'none', checkedAt: Date.now() }
+      if (receipt)
+        return {
+          requestId,
+          state: 'accepted',
+          receipt: {
+            receiptId: receipt.id,
+            articleId: 'article-1',
+            amountCents: receipt.amountCents,
+            passage: row.highlight,
+            writerName: 'Ada Lovelace',
+            articleTitle: ARTICLE_TITLE,
+          },
+        }
+      return { requestId, state: row.closed ? 'closed' : 'open' }
+    })
+  }
   if (name === 'tabs:submitTip') {
     state.calls.submit++
     save()
-    await wait(state.latencyMs)
+    const late = state.lateAnswer === true
+    if (!late) await wait(state.latencyMs)
     // Checked after the wait: a sign-out during the send refuses it.
     const now = state.user
     if (!now) refuse('UNAUTHENTICATED', 'Sign in first.')
@@ -529,6 +577,7 @@ export async function mutate(
     }
     if (!existing) state.receipts.push(receipt)
     save()
+    if (late) await wait(state.latencyMs)
     return {
       status: 'ACCEPTED',
       receiptId: receipt.id,

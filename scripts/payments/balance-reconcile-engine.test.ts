@@ -434,8 +434,11 @@ describe('an outbox entry kept by an earlier page', () => {
     fake.server.unreachable = false
     fake.server.accepted.set(requestId, receipt(requestId))
     await nextCheck()
+    // Its amount stays off the balance until the page has read a newer one:
+    // the entry goes at the next look.
+    await nextCheck()
     await vi.waitFor(() => expect(outbox()).toHaveLength(0), { timeout: 3000 })
-    // No voucher was signed again for it.
+    // No voucher was signed again for it, and the old one was not sent.
     expect(fake.submits).toHaveLength(0)
   })
 })

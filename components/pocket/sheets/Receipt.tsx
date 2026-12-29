@@ -178,9 +178,12 @@ export default function ReceiptBody({
             <Fact label="Tip as sent">{item.amount.display}</Fact>
           ) : null}
           <Fact label="When">{whenLong(item.at)}</Fact>
-          <Fact label={reader ? 'From' : 'To'}>
-            {reader ? 'Your balance' : 'Your earnings'}
-          </Fact>
+          {/* A tip that was not sent took nothing from anywhere. */}
+          {item.notSent ? null : (
+            <Fact label={reader ? 'From' : 'To'}>
+              {reader ? 'Your balance' : 'Your earnings'}
+            </Fact>
+          )}
           {/* All of a tip on a credited text is Quilltip's: no share of it
               is a writer's. */}
           {accepted && words.status !== 'failed' && !item.credit ? (

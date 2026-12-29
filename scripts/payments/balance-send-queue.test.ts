@@ -659,7 +659,7 @@ describe('a tip is never sent unsaved', () => {
     // Gone from what a reload would read: nothing is resumed, prepared again
     // under its request id, or sent later.
     expect(outbox.list(A.userId)).toEqual([])
-    expect(JSON.parse(data.get('quilltip-balance-outbox') ?? '[]')).toEqual([])
+    expect(JSON.parse(data.get('quilltip-balance-tips') ?? '[]')).toEqual([])
   })
 
   it('keeps the same tip pending when neither saving nor discarding is possible', async () => {
@@ -711,13 +711,13 @@ describe('a tip is never sent unsaved', () => {
     expect(first.outbox.list(A.userId)).toEqual([tip])
     first.queue.dispose()
 
-    // Reload in the same session, once the device can save again.
+    // The same page load runs it again once the device can save.
     blocked = false
-    const reloaded = page()
-    const [pending] = reloaded.outbox.list(A.userId)
+    const again = page()
+    const [pending] = again.outbox.list(A.userId)
     expect(pending).toEqual(tip)
-    reloaded.queue.enqueue(pending!)
-    await reloaded.queue.idle()
+    again.queue.enqueue(pending!)
+    await again.queue.idle()
     expect(submits).toEqual([tip.requestId])
     expect(last(reports, tip.requestId)).toEqual({ status: 'sent' })
   })

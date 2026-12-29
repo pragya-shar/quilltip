@@ -1,4 +1,5 @@
 import { FIRST_TIP_SHEET } from '@/shell/firstTip'
+import { pageLoad } from '@/lib/payments/pageLoad'
 import { paymentsStore } from '@/lib/payments/store'
 import { signedInHere } from '@/lib/passkey/signedInHere'
 import { sheetStack } from '@/shell/sheetStack'
@@ -34,9 +35,22 @@ export function pageFlow(services: NewcomerServices): Flow {
     // A session signed out in another tab: its refusal is let go at once,
     // in the first-tip sheet or the wallet help, whichever shows it.
     const changed = () => flow?.sessionChanged()
+    // Kept by the browser and shown again ("Back"): what was under way ended
+    // as the page was put away. Its sheets go once the page is back, as a
+    // reload leaves none; the place under them is not touched before then.
+    let over: ReturnType<Flow['leave']> = null
+    const left = () => {
+      over = flow?.leave() ?? over
+      if (pageLoad.away() || !over) return
+      if (over === 'sheet') sheetStack.closeAll()
+      else sheetStack.close(FIRST_TIP_SHEET)
+      over = null
+    }
+    const stay = pageLoad.subscribe(left)
     window.addEventListener('pagehide', release)
     window.addEventListener('storage', changed)
     unhide = () => {
+      stay()
       window.removeEventListener('pagehide', release)
       window.removeEventListener('storage', changed)
     }

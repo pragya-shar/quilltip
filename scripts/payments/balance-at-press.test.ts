@@ -468,7 +468,7 @@ describe('a tip in the balance at the press', () => {
     ).toBe(true)
     await act(async () => {
       window.dispatchEvent(
-        new StorageEvent('storage', { key: 'quilltip-balance-outbox' })
+        new StorageEvent('storage', { key: 'quilltip-balance-tips' })
       )
     })
     expect([figure(), rows()]).toEqual([154, ['sending']])

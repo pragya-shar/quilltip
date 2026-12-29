@@ -69,7 +69,9 @@ so render no control. The server checks that the id is an article's; one
 that is not fails the tip, with nothing charged.
 
 - `ready` false: the balance, the device or the article check is loading.
-  Show nothing, or the control disabled; `amount` is `null`.
+  Show nothing, or the control disabled; `amount` is `null`. Signed out
+  (`unavailable` is `'signed-out'`): the price has not been read here yet, so
+  a host keeps the price the page came with.
 - `warming` true: signed in and the payments code is still loading. Show the
   control; a tap is kept (`queued`) and sent once, when ready. The kept tap
   holds what was pressed: the target, the amount (the button's $1) and a

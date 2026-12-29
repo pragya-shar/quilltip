@@ -21,9 +21,11 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { creditOnTip } from '@/lib/payments/credit'
+import { pageLoad } from '@/lib/payments/pageLoad'
 import { leftTips } from '@/lib/payments/leftTips'
+import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
-import { paymentsStore } from '@/lib/payments/store'
+import { paymentsStore, requestEngine } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
 import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
@@ -49,7 +51,13 @@ import {
   type KeyCause,
   type KeyHold,
 } from './protectedKey'
-import { OWN_CHECKING, refusalWords, type ReadRefusal } from './refusalWords'
+import {
+  EARLIER_CHECKING,
+  OWN_CHECKING,
+  refusalWords,
+  type ReadRefusal,
+} from './refusalWords'
+import { useEarlierLoad } from './earlierLoad'
 import { LiveBoundary } from './LiveBoundary'
 import {
   paidLines,
@@ -132,9 +140,13 @@ export type LiveTipValue = {
    * any other account, or before the kind is known: the set-up, as before.
    */
   devicePress?: (amount: Money | null) => true | string | null
+  /** The mark of this load of the page (lib/payments/pageLoad.ts): a press
+   * on that button is taken with it, and sends on no other load. */
+  load?: () => string
   /** The words for this reader's earlier tips still being checked. */
   earlier?: (count: number) => ReactNode
-  /** The request of a first tip on its way here: never an earlier tip. */
+  /** The request of a first tip on its way here, or of the earlier one that
+   * `heldChoice` speaks of: not counted among the other tips. */
   firstRequest?: string
   /**
    * A tip for the present choice (the same line or article, the same
@@ -196,6 +208,9 @@ const WORDS: LiveTipValue['words'] = {
 export type LiveTipProps = {
   article: IslandArticle
   passage: ChosenLine | null
+  /** The page came with no price for its tip button: signed out, the engine
+   * is asked for one now, not when a line is chosen. */
+  unpriced?: boolean
   /** Each new reading, and null when this unmounts. */
   onLive: (live: LiveTipValue | null) => void
 }
@@ -215,7 +230,12 @@ const short = (amount: Money): Money => ({
  * from the server's first paint until it reports.
  * The same profile read gates the writer's passage totals.
  */
-export function LiveTip({ article, passage, onLive }: LiveTipProps) {
+export function LiveTip({
+  article,
+  passage,
+  unpriced = false,
+  onLive,
+}: LiveTipProps) {
   const balance = useBalance()
   const profile = useProfile()
   const passkey = profile.status === 'ready' ? profile.passkeyAccount : null
@@ -265,10 +285,29 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   )
   // One control id per target, kept across a remount of this code (after a
   // throw and Try again), so a tip on its way keeps its phase.
-  const controlId = `read:${targetKey(target)}`
-  const tip = useDayLimit(
-    useLineTip(useTip(target, meta, controlId), controlId, article.id)
+  const targetId = targetKey(target)
+  const controlId = `read:${targetId}`
+  const session = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().session,
+    () => null
   )
+  // A tip pressed before the page was loaded again is not this page's: the
+  // bar is idle, and says of it what the server answers.
+  const earlier = useEarlierLoad(
+    useDayLimit(
+      useLineTip(useTip(target, meta, controlId), controlId, article.id)
+    ),
+    session,
+    article.id,
+    targetId
+  )
+  const { tip } = earlier
+  const wantsPrice =
+    unpriced && article.tippable !== false && tip.unavailable === 'signed-out'
+  useEffect(() => {
+    if (wantsPrice) requestEngine()
+  }, [wantsPrice])
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
   // The reader's tips on this article: an optional read. Not known (not
@@ -278,11 +317,6 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // `TAB_TIP_PENDING` words.
   const [recent, setRecent] = useState<readonly RecentOutcome[]>()
   const recentUnread = useCallback(() => setRecent(undefined), [])
-  const session = useSyncExternalStore(
-    paymentsStore.subscribe,
-    () => paymentsStore.get().session,
-    () => null
-  )
   const onWay = useSyncExternalStore(
     paymentsStore.subscribe,
     () => paymentsStore.get().pending[article.id] ?? NONE,
@@ -321,17 +355,21 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     own: usedByThisPage,
     // One this browser asked for and stopped waiting for: the next press of
     // this tip goes under it (lib/payments/leftTips.ts).
+    // Or a tip of an earlier page load that this page asks about itself.
     shown: (id) =>
       (id === firstRequest && !usedByThisPage(id)) ||
       sentByThisPage(id) ||
-      leftTips.has(session, id),
+      leftTips.has(session, id) ||
+      earlierEnds.knows(id),
   })
-  const onHeldEndRead = holdTrack.endRead
   const held = heldShown(
     holdTrack,
     tip.amount ? sentWords(short(tip.amount), article.writer.firstName) : null
   )
-  const { face: heldFace, said: heldSaid, end: heldEnd } = held
+  const heldFace = earlier.checking ? 'checking' : held.face
+  const heldSaid = earlier.checking ? EARLIER_CHECKING : held.said
+  const heldEnd = held.end ?? earlier.end
+  const onHeldEndRead = held.end ? holdTrack.endRead : earlier.onRead
   const heldChoice = useMemo<LiveTipValue['heldChoice']>(
     () => (heldFace ? { face: heldFace, said: heldSaid } : null),
     [heldFace, heldSaid]
@@ -456,7 +494,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       words: WORDS,
       addMoney,
       earlier: earlierWords,
-      firstRequest,
+      firstRequest: firstRequest ?? earlier.checking ?? undefined,
       heldChoice,
       heldEnd,
       onHeldEndRead,
@@ -465,6 +503,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       ways: heldWays,
       setUp: setUpOf(balance.deviceKind),
       devicePress,
+      load: pageLoad.mark,
     })
   }, [
     tip,
@@ -480,6 +519,7 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     onLive,
     article.writer.firstName,
     firstRequest,
+    earlier.checking,
     heldChoice,
     heldEnd,
     onHeldEndRead,

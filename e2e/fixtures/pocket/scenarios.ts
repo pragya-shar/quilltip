@@ -39,6 +39,7 @@ import type {
   BalanceView,
   EarningsView,
 } from '../../../lib/payments/types'
+import { notSentItemOf } from '../../../lib/payments/views'
 import {
   practiceAndOwnSession,
   practiceSession,
@@ -256,6 +257,32 @@ export function liveTip(
   const views = fakePayments(status === 'on-chain' ? 'ready' : 'sent', { now })
   const tip = views.readerActivity.items[0]!
   return { ...tip, id: 'reader-live', requestId: 'request-live', at: now }
+}
+
+/**
+ * A $1 tip that was under way when its page was left, and that the server
+ * has said was never accepted: the row the money layer itself makes of it.
+ */
+export function notSentTip(now: number): ActivityItem {
+  return notSentItemOf({
+    requestId: 'request-not-sent',
+    userId: 'person1',
+    articleId: 'article-not-sent',
+    passage: {
+      text: 'She wrote the price of flour beside the price of rain.',
+      startOffset: 0,
+      endOffset: 54,
+    },
+    amountCents: 100,
+    estimate: baseUnits(100),
+    createdAt: now - 60_000,
+    load: 'an-earlier-load',
+    meta: {
+      articleTitle: 'The ledger my grandmother kept',
+      writerName: 'Wen Hsu',
+      href: '/wen/the-ledger',
+    },
+  })
 }
 
 /** A 25¢ tip sent from another page or device, as the server lists it. */

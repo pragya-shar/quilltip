@@ -44,6 +44,7 @@ import {
   SCENARIOS,
   elsewhereTip,
   liveTip,
+  notSentTip,
   oneTip,
   exactCents,
   scenario,
@@ -152,6 +153,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //               the start of the withdrawal
 //   ?waiting-tip  the reader's tip that is sending was kept unsent (an
 //               account switch): a $1 tip that goes only on their press
+//   ?not-sent   a $1 tip that was under way when its page was left, and was
+//               not sent: told in this list alone, once
 //   ?no-record  the reader's tips that arrived have no public record yet
 //   ?live-tip   one tip in the server's list that `moveLiveTip()` moves
 //               between arrived and sent while the page is open
@@ -320,6 +323,12 @@ if (params.has('waiting-tip'))
           }
         : item
     ),
+  }
+// `?not-sent`: see above.
+if (params.has('not-sent'))
+  base.reader = {
+    ...base.reader,
+    items: [notSentTip(NOW), ...base.reader.items],
   }
 const words = params.get('words')
 if (words)
