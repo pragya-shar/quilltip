@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { PRESS_HOLD_MS } from '../system/pressGuard'
+import { PRESS_HOLD_MS, SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { horizontalOverflow, pastTheEdge } from './helpers/systemAudit'
 import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
@@ -474,6 +474,74 @@ test.describe('signing out with a saved first tip', () => {
     )
     expect(JSON.parse(note!)).toEqual({ ends: expect.any(Number) })
   })
+
+  // On a small phone, with the page scrolled a little, "Sign out anyway"
+  // comes where "Sign out" was pressed: the second tap of a double tap lands
+  // on it. It takes no pointer's press for a second after the question comes.
+  for (const gap of [120, 300])
+    test(`a second tap ${gap} ms after the tap on Sign out, where "Sign out anyway" comes under the finger, signs nobody out`, async ({
+      page,
+    }, info) => {
+      test.skip(!/-390$/.test(info.project.name), 'view set here')
+      await page.setViewportSize({ width: 320, height: 568 })
+      const anyway = () =>
+        question(page).getByRole('button', { name: 'Sign out anyway' })
+      const signOut = page.getByRole('button', {
+        name: 'Sign out',
+        exact: true,
+      })
+      // Where each finger goes down, heard from the page's start: a click
+      // that is held may not reach a listener added later.
+      await page.addInitScript(() => {
+        const taps: string[] = []
+        Object.assign(window, { __taps: taps })
+        window.addEventListener(
+          'pointerdown',
+          (event) =>
+            taps.push(
+              (event.target as Element).closest('button')?.textContent ?? ''
+            ),
+          true
+        )
+      })
+      // Where the button comes: read on a page load of its own.
+      await open(page)
+      await page.evaluate((id) => window.__you.saveTip(id), TIP)
+      await ask(page)
+      const there = (await anyway().boundingBox())!
+      const y = there.y + there.height / 2
+      // A new page load, its first question, and "Sign out" at that place.
+      await open(page)
+      await page.evaluate((id) => window.__you.saveTip(id), TIP)
+      const before = (await signOut.boundingBox())!
+      await page.evaluate(
+        (by) => window.scrollBy(0, by),
+        before.y + before.height / 2 - y
+      )
+      const box = (await signOut.boundingBox())!
+      expect(Math.abs(box.y + box.height / 2 - y)).toBeLessThan(4)
+      const x = Math.max(box.x, there.x) + 20
+      expect(x).toBeLessThan(Math.min(box.x + box.width, there.x + there.width))
+      const taps = () =>
+        page.evaluate(() => (window as unknown as { __taps: string[] }).__taps)
+
+      const first = Date.now()
+      await page.touchscreen.tap(x, y)
+      // No sooner than the gap, and not before the question is drawn.
+      await expect(anyway()).toBeAttached()
+      await page.waitForTimeout(Math.max(0, gap - (Date.now() - first)))
+      await page.touchscreen.tap(x, y)
+      expect(await taps()).toEqual(['Sign out', 'Sign out anyway'])
+      await page.waitForTimeout(500)
+      await expect(question(page)).toBeVisible()
+      expect((await backend(page)).user).not.toBeNull()
+      expect(new URL(page.url()).pathname).toBe('/you')
+      // A press after that second is the person's own.
+      await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+      await tap(page, anyway())
+      await page.waitForURL((url) => url.pathname === '/')
+      expect((await backend(page)).user).toBeNull()
+    })
 
   for (const [font, wide] of FONTS)
     for (const { width, height, text } of [
