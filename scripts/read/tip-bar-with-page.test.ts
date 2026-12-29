@@ -347,6 +347,7 @@ describe('a press taken before the payment code is ready', () => {
     })
     ;(globalThis as Record<string, unknown>).__qtEarlyTip = {
       at: Date.now() - 400,
+      made: 0,
       cents: 100,
       path: window.location.pathname,
     }
@@ -396,26 +397,6 @@ describe('a wall clock set back between a press and its hand-over', () => {
     vi.setSystemTime(Date.now() - 300)
     const ready = handOver()
     expect(ready.tip).toHaveBeenCalledTimes(1)
-  })
-
-  it('a press the shell held, with a time ahead of the wall clock at the hand-over, is not sent', () => {
-    window.history.replaceState(null, '', '/tomas/ledger')
-    Object.defineProperty(performance, 'timeOrigin', {
-      configurable: true,
-      value: Date.now() - 60_000,
-    })
-    ;(globalThis as Record<string, unknown>).__qtEarlyTip = {
-      at: Date.now() - 400,
-      cents: 100,
-      path: window.location.pathname,
-    }
-    render({ live: null })
-    wait(200)
-    vi.setSystemTime(Date.now() - 2000)
-    const ready = handOver()
-    expect(ready.tip).not.toHaveBeenCalled()
-    wait(5000)
-    expect(ready.tip).not.toHaveBeenCalled()
   })
 })
 

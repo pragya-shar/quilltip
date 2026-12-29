@@ -599,8 +599,7 @@ export function TipBar({
   // When the click now being handled was made, on the page's clock (the
   // bar's capture, below): a busy page can get to a click late.
   const madeAt = useRef<number | null>(null)
-  // When a kept press was made, on the page's clock; null for one the
-  // shell held (it has the wall clock only).
+  // When a kept press was made, on the page's clock.
   const keptMadeAt = useRef<number | null>(null)
   /** A press on the tip button, with the amount the button stated. */
   const press = (stated: { cents: number }) => {
@@ -1610,17 +1609,11 @@ export function TipBar({
       return
     }
     // A kept press that came with the page, by the time it was made and not
-    // by now: it is not sent later either (pageShown.ts). The bar's own
-    // press has that time on the page's clock. One the shell held has the
-    // wall clock only: its age, turned back on the page's clock, and an age
-    // below zero (the wall clock was set back since) counts as with the page.
+    // by now: it is not sent later either (pageShown.ts). That time is on
+    // the page's clock, for the bar's own press and for one the shell held:
+    // no wall clock decides here.
     const keptMade = keptMadeAt.current
-    const age = Date.now() - recorded.at
-    if (
-      keptMade !== null
-        ? cameWithPage(keptMade)
-        : age < 0 || cameWithPage(performance.now() - age)
-    ) {
+    if (keptMade === null || cameWithPage(keptMade)) {
       early.miss()
       return
     }
@@ -1679,9 +1672,10 @@ export function TipBar({
     // Made here, but long ago (a reader back on the page after a while):
     // no words about a press they no longer think of.
     if (now - held.at > EARLY_PRESS_WORDS_MS) return
-    // Made here, but past the early-press limit: nothing is sent, and the
-    // bar says so.
-    if (now - held.at > EARLY_PRESS_LIMIT_MS) {
+    // Made here, but past the early-press limit, or with no time on the
+    // page's clock (the rule of a press that comes with the page cannot
+    // judge it): nothing is sent, and the bar says so.
+    if (now - held.at > EARLY_PRESS_LIMIT_MS || held.made === null) {
       early.miss()
       return
     }
@@ -1689,7 +1683,7 @@ export function TipBar({
     const pair = pairNow()
     if (early.record(null, held.cents, pair, held.at)) {
       pressed.current = { passage: null, at: held.at }
-      keptMadeAt.current = null
+      keptMadeAt.current = held.made
     }
     // Once, on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
