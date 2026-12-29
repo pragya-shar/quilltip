@@ -542,7 +542,12 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name, args }),
     })
-    if (!response.ok) throw new Error('Fixture mutation failed')
+    // A refusal carries its code, as the backend's own does.
+    if (!response.ok)
+      throw Object.assign(
+        new Error('Fixture mutation failed'),
+        await response.json().catch(() => null)
+      )
     const answer = (await response.json()) as { id: string; code?: string }
     if (name === 'follows:set') return setFollow((args as { on: boolean }).on)
     // A share answers with its code; every other mutation with an id.

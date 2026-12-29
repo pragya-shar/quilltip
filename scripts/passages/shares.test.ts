@@ -19,6 +19,7 @@ import {
   MAX_SHAREABLE_CHARACTERS,
   MAX_SHAREABLE_SENTENCES,
   MAX_SHARE_QUOTE,
+  MAX_SHOWN_TEXT,
   RECONCILE_BATCH,
   SHARES_PER_USER_PER_HOUR,
   SHARE_CODE_ALPHABET,
@@ -152,16 +153,20 @@ const errorCode = async (p: Promise<unknown>) => (await errorData(p)).code
 async function oldPersonalLink(
   t: Test,
   article: Id<'articles'>,
-  owner: Id<'users'>
+  owner: Id<'users'>,
+  content: unknown = ORIGINAL,
+  sentence = 1
 ) {
   const code = 'abcd2345'
-  const canonical = canonicalText(ORIGINAL)
+  const canonical = canonicalText(content)
+  const sentences = sentencesOf(canonical)
+  const { start, key } = sentences[sentence]!
   const id = await identifyPassage(
     article,
     canonical,
-    sentencesOf(canonical),
-    TIDE_START,
-    TIDE_START + 1
+    sentences,
+    start,
+    start + 1
   )
   await t.run((ctx) =>
     ctx.db.insert('shares', {
@@ -170,9 +175,9 @@ async function oldPersonalLink(
       createdBy: owner,
       articleId: article,
       passageId: id!.passageId,
-      sentenceStart: 1,
-      sentenceEnd: 1,
-      quote: SHARED,
+      sentenceStart: sentence,
+      sentenceEnd: sentence,
+      quote: key,
       contentVersion: 1,
       createdAt: 1,
       checkedAt: 1,
@@ -574,6 +579,261 @@ describe('create', () => {
   })
 })
 
+describe('create from a page open since before an edit', () => {
+  /** What such a page sends: the place, words and version it shows, and
+   * whether the words stand there more than once. */
+  const shown = (content: unknown, sentence: number, contentVersion = 1) => {
+    const sentences = sentencesOf(canonicalText(content))
+    const { start, end, text, key } = sentences[sentence]!
+    return {
+      passage: { startOffset: start, endOffset: end },
+      text,
+      contentVersion,
+      repeated: sentences.filter((s) => s.key === key).length > 1,
+    }
+  }
+  const share = (
+    client: Client,
+    articleId: Id<'articles'>,
+    sent: Partial<ReturnType<typeof shown>> & {
+      passage: ReturnType<typeof shown>['passage']
+    }
+  ) => client.mutation(api.shares.create, { articleId, ...sent })
+  /** The link of what stands at this place now, which a page that sends the
+   * place alone gets. */
+  const linkAt = async (
+    { reader, ids }: Awaited<ReturnType<typeof setup>>,
+    { passage }: ReturnType<typeof shown>
+  ) => (await share(reader, ids.article, { passage })).code
+
+  const MORNING = 'The gulls are up. '
+  /** The third sentence is about the letter in one, about the train in the
+   * other, at the same offsets and with the same words. */
+  const LETTER = doc('Wait. The train is late.', 'Wait. The letter is here.')
+  const TRAIN = doc(
+    'Morning came. It rains. Wait. The train is late.',
+    'Wait. The letter is here.'
+  )
+
+  for (const [name, before, after, sentence] of [
+    [
+      'its line moved down and another sentence stands there',
+      ORIGINAL,
+      doc(
+        `${MORNING}The ferry leaves at seven. The tide decides the rest of the morning.`,
+        'People read on the crossing. A man folds his newspaper into eighths.'
+      ),
+      1,
+    ],
+    [
+      'its line changed by one letter',
+      ORIGINAL,
+      doc(
+        'The ferry leaves at seven. The tide decided the rest of the morning.',
+        'People read on the crossing. A man folds his newspaper into eighths.'
+      ),
+      1,
+    ],
+    ['its line occurs twice and the other copy stands there', LETTER, TRAIN, 2],
+  ] as const)
+    for (const linked of [false, true])
+      test(`${name}${linked ? ', with a link of its own' : ''}: LINE_CHANGED, nothing written`, async () => {
+        const world = await setup(before)
+        const { t, ids, reader } = world
+        const sent = shown(before, sentence)
+        await edit(t, ids.article, after)
+        const other = linked ? await linkAt(world, sent) : null
+        const was = await snapshot(t)
+        for (const client of [t, reader])
+          expect(await errorCode(share(client, ids.article, sent))).toBe(
+            'LINE_CHANGED'
+          )
+        expect(await snapshot(t)).toEqual(was)
+        // The same page loaded again shares what it shows then.
+        const now = shown(after, sentence, 2)
+        if (now.passage.startOffset === sent.passage.startOffset) {
+          const { code } = await share(reader, ids.article, now)
+          if (other) expect(code).toBe(other)
+          expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+            status: 'exact',
+            passage: { text: now.text },
+          })
+        }
+      })
+
+  test('no sentence stands at its place now: LINE_CHANGED too', async () => {
+    const { t, ids, reader } = await setup()
+    const sent = shown(ORIGINAL, 3)
+    await edit(t, ids.article, doc('The ferry leaves at seven.'))
+    expect(await errorCode(share(reader, ids.article, sent))).toBe(
+      'LINE_CHANGED'
+    )
+    expect(
+      await errorCode(share(reader, ids.article, { passage: sent.passage }))
+    ).toBe('INVALID_PASSAGE')
+  })
+
+  test('the limits on a passage keep their own answers for the words the page shows', async () => {
+    const long = doc(
+      `${'word '.repeat(110)}end.`,
+      `${'word '.repeat(700)}end.`,
+      'One. Two.'
+    )
+    const { t, ids, reader } = await setup(long)
+    for (const sentence of [0, 1])
+      expect(
+        await errorCode(share(reader, ids.article, shown(long, sentence)))
+      ).toBe('PASSAGE_TOO_LONG')
+    const both = {
+      passage: {
+        startOffset: shown(long, 2).passage.startOffset,
+        endOffset: shown(long, 3).passage.endOffset,
+      },
+      text: 'One. Two.',
+      contentVersion: 1,
+    }
+    expect(await errorCode(share(t, ids.article, both))).toBe(
+      'SINGLE_SENTENCE_ONLY'
+    )
+    await share(reader, ids.article, both)
+  })
+
+  test('an edit elsewhere refuses no line that occurs once', async () => {
+    const { t, ids, reader } = await setup()
+    const { code } = await share(reader, ids.article, shown(ORIGINAL, 1))
+    await edit(
+      t,
+      ids.article,
+      doc(
+        'The ferry leaves at seven. The tide decides the rest of the morning.',
+        'Nobody reads on the crossing.'
+      )
+    )
+    const was = await snapshot(t)
+    expect(await share(t, ids.article, shown(ORIGINAL, 1))).toEqual({ code })
+    expect(await snapshot(t)).toEqual(was)
+  })
+
+  /** One copy of LETTER's line is left at the place of the shared one. */
+  for (const [name, sentence, after] of [
+    [
+      'the first copy was shared, and the second one is gone',
+      0,
+      doc('Wait. The train is late.', 'The letter is here.'),
+    ],
+    [
+      'the first copy was shared and is gone, and the second one stands there',
+      0,
+      doc('Wait. The letter is here.'),
+    ],
+    [
+      'the second copy was shared, and the first one stands there',
+      2,
+      doc('Morning came. It rains. Wait. The train is late.', 'The letter.'),
+    ],
+  ] as const)
+    for (const linked of [false, true])
+      test(`${name}${linked ? ', with a link of its own' : ''}: LINE_CHANGED, nothing written`, async () => {
+        const world = await setup(LETTER)
+        const { t, ids, reader } = world
+        const sent = shown(LETTER, sentence)
+        expect(sent.repeated).toBe(true)
+        await edit(t, ids.article, after)
+        const left = linked ? await linkAt(world, sent) : null
+        const was = await snapshot(t)
+        for (const client of [t, reader])
+          expect(await errorCode(share(client, ids.article, sent))).toBe(
+            'LINE_CHANGED'
+          )
+        expect(await snapshot(t)).toEqual(was)
+        // The page loaded again shares the copy that is left.
+        const now = shown(after, sentence, 2)
+        expect(now).toMatchObject({
+          passage: sent.passage,
+          text: sent.text,
+          repeated: false,
+        })
+        const { code } = await share(reader, ids.article, now)
+        if (left) expect(code).toBe(left)
+        expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+          status: 'exact',
+          passage: { text: 'Wait.' },
+        })
+      })
+
+  test('a line that occurs twice is shared at the version the page shows', async () => {
+    const { t, ids, reader } = await setup(LETTER)
+    const { code } = await share(reader, ids.article, shown(LETTER, 2))
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+      status: 'exact',
+      passage: { sentenceStart: 2, text: 'Wait.' },
+    })
+    // An article from before versions counts as 0, as `resolve` answers it.
+    await t.run((ctx) =>
+      ctx.db.patch(ids.article, { contentVersion: undefined })
+    )
+    await share(t, ids.article, shown(LETTER, 2, 0))
+    expect(await errorCode(share(t, ids.article, shown(LETTER, 2, 1)))).toBe(
+      'LINE_CHANGED'
+    )
+  })
+
+  test('what a page leaves out is not checked: an older page shares as before', async () => {
+    for (const [before, after, sentence] of [
+      [ORIGINAL, doc(`${MORNING}${SHARED} The end is near now.`), 1],
+      [LETTER, TRAIN, 2],
+    ] as const) {
+      const { t, ids, reader } = await setup(before)
+      const { passage, text } = shown(before, sentence)
+      await edit(t, ids.article, after)
+      const { code } = await share(reader, ids.article, { passage })
+      expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+        status: 'exact',
+      })
+      // The words alone cannot tell two copies apart.
+      if (before === LETTER)
+        expect(await share(t, ids.article, { passage, text })).toEqual({ code })
+    }
+  })
+
+  test('the same words in another written form are the same words', async () => {
+    const accents = doc('Zoë  waited at the café.\nThen she left.')
+    const { ids, reader } = await setup(accents)
+    const sent = shown(accents, 0)
+    for (const text of [
+      sent.text,
+      sent.text.normalize('NFD'),
+      ` ${sent.text.replace(/ +/g, '\n')}\u00a0`,
+    ])
+      await share(reader, ids.article, { ...sent, text })
+    // A run of sentences: with a space between them, as a link answers it,
+    // or with none, as a full-width stop is written.
+    const wide = doc('船は七時に出る。潮が朝を決める。終わり。')
+    const world = await setup(wide)
+    const [first, second] = sentencesOf(canonicalText(wide))
+    for (const between of ['', ' '])
+      await share(world.reader, world.ids.article, {
+        passage: { startOffset: first!.start, endOffset: second!.end },
+        text: `${first!.text}${between}${second!.text}`,
+        contentVersion: 1,
+      })
+    expect((await snapshot(world.t)).shares).toHaveLength(1)
+  })
+
+  test('words longer than any line can be are other words', async () => {
+    const { t, ids, reader } = await setup()
+    const sent = shown(ORIGINAL, 1)
+    const padded = sent.text.padEnd(MAX_SHOWN_TEXT, ' ')
+    expect(
+      await errorCode(
+        share(reader, ids.article, { ...sent, text: `${padded} ` })
+      )
+    ).toBe('LINE_CHANGED')
+    expect((await snapshot(t)).shares).toHaveLength(0)
+    await share(reader, ids.article, { ...sent, text: padded })
+  })
+})
+
 describe('resolve', () => {
   test('exact: the stored range and the current text, nothing else', async () => {
     const { t, ids, reader } = await setup()
@@ -815,6 +1075,79 @@ describe('resolve', () => {
     expect(rows[0]!.passageId).toBe(rows[1]!.passageId)
     expect(rows[0]!.contentVersion).not.toBe(rows[1]!.contentVersion)
   })
+
+  const TWINS = doc('Wait. The train is late.', 'Wait. The letter is here.')
+  const NO_TRAIN = doc('The train is late.', 'Wait. The letter is here.')
+  const NO_LETTER = doc('Wait. The train is late.', 'The letter is here.')
+  for (const [copy, sentence] of [
+    ['first', 0],
+    ['second', 2],
+  ] as const)
+    for (const [gone, after] of [
+      ['first', NO_TRAIN],
+      ['second', NO_LETTER],
+    ] as const)
+      for (const personal of [false, true])
+        test(`the ${copy} of two copies was shared${personal ? ' by an old personal link' : ''}, the ${gone} is gone: the article alone, at every later version`, async () => {
+          const { t, ids, reader } = await setup(TWINS)
+          const { start } = sentencesOf(canonicalText(TWINS))[sentence]!
+          const code = personal
+            ? await oldPersonalLink(t, ids.article, ids.reader, TWINS, sentence)
+            : (await shareAt(reader, ids.article, start)).code
+          const answer = () => t.query(api.shares.resolve, { code })
+          expect(await answer()).toMatchObject({
+            status: 'exact',
+            passage: { sentenceStart: sentence, startOffset: start },
+          })
+          const row = (await shareRow(t, code))!
+          const onlyArticle = { status: 'changed', passage: null }
+          for (const content of [after, TWINS, after]) {
+            await edit(t, ids.article, content)
+            expect(await answer()).toMatchObject(onlyArticle)
+            // The words are still in the article: the clean-up keeps them.
+            await t.mutation(internal.shares.reconcileArticle, {
+              articleId: ids.article,
+            })
+            expect(await shareRow(t, code)).toEqual({
+              ...row,
+              checkedAt: expect.any(Number),
+            })
+          }
+          // Once no copy is left they are cleared, as for any line.
+          await edit(t, ids.article, doc('The train is late.'))
+          await t.mutation(internal.shares.reconcileArticle, {
+            articleId: ids.article,
+          })
+          expect((await shareRow(t, code))!.quote).toBeNull()
+          expect(await answer()).toMatchObject(onlyArticle)
+        })
+
+  for (const personal of [false, true])
+    test(`a line that occurred once when it was shared${personal ? ' by an old personal link' : ''} is found again after a copy came and went`, async () => {
+      const { t, ids, reader } = await setup(NO_TRAIN)
+      const code = personal
+        ? await oldPersonalLink(t, ids.article, ids.reader, NO_TRAIN, 1)
+        : (
+            await shareAt(
+              reader,
+              ids.article,
+              canonicalText(NO_TRAIN).text.indexOf('Wait.')
+            )
+          ).code
+      for (const [content, answer] of [
+        [TWINS, { status: 'changed', passage: null }],
+        [NO_TRAIN, { status: 'exact', passage: { sentenceStart: 1 } }],
+        [
+          doc('It rains. The train is late.', 'Wait. The letter is here.'),
+          { status: 'moved', passage: { sentenceStart: 2, text: 'Wait.' } },
+        ],
+      ] as const) {
+        await edit(t, ids.article, content)
+        expect(await t.query(api.shares.resolve, { code })).toMatchObject(
+          answer
+        )
+      }
+    })
 
   test('unknown, malformed, unpublished and deleted all answer the same null; a removed line its article', async () => {
     const { t, ids, reader } = await setup()
