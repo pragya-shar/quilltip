@@ -619,7 +619,8 @@ export function openPress(
     ? pressHere(
         signedIn.pair,
         (reader) => bar.tipFromPracticeHere(intent, reader),
-        toSignIn
+        toSignIn,
+        signedIn.load
       )
     : bar.openFirstTip(intent, {
         anchor: passage?.anchor ?? null,
@@ -647,20 +648,21 @@ let pressing = false
  * then holds the lock for the rest of its step. False from the step: a
  * first tip under way here, which this press leaves alone. Only for the
  * reader who pressed (`pair`, the signed-in pair at the tap), and on the
- * page load it was made on: when the step would start, another pair signed
- * in here, or a page that was put away since, starts nothing, and `missed`
- * says nothing was sent.
+ * page load it was made on (`load`, taken at the tap, not here: the press
+ * may have waited for its code or the key check): when the step would start,
+ * another pair signed in here, or a page that was put away since, starts
+ * nothing, and `missed` says nothing was sent.
  */
 export function pressHere(
   pair: string | null,
   start: (reader: string) => boolean,
-  missed: () => void
+  missed: () => void,
+  load: string | undefined
 ): true {
   if (pressing) return true
   pressing = true
   const reader = pair?.split('|')[0] ?? ''
   const name = practiceKeyLock(reader)
-  const load = pageLoad.mark()
   // The press's key step, held until it ends (it has its own time limit),
   // and no longer than this reader stays signed in here.
   const step = () => {

@@ -6,6 +6,7 @@
  * says that nothing was sent, and the next press goes its way.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { pageLoad } from '@/lib/payments/pageLoad'
 import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import type { ArmedFirstTip } from '@/shell/firstTipBar'
@@ -111,7 +112,7 @@ describe('a press for practice money, before its key step', () => {
 
   it('stays on its page: the step starts once the lock is there', async () => {
     const give = slowLock()
-    pressHere(PAIR, start, missed)
+    pressHere(PAIR, start, missed, pageLoad.mark())
     await settle()
     expect(start).not.toHaveBeenCalled()
     give()
@@ -127,7 +128,7 @@ describe('a press for practice money, before its key step', () => {
     '%s: the step does not start, and nothing sent is said once',
     async (_name, events) => {
       const give = slowLock()
-      pressHere(PAIR, start, missed)
+      pressHere(PAIR, start, missed, pageLoad.mark())
       await settle()
       for (const event of events) event()
       give()
@@ -138,7 +139,7 @@ describe('a press for practice money, before its key step', () => {
       back()
       // The next press is a new one.
       const again = slowLock()
-      pressHere(PAIR, start, missed)
+      pressHere(PAIR, start, missed, pageLoad.mark())
       await settle()
       again()
       await settle()
@@ -148,6 +149,31 @@ describe('a press for practice money, before its key step', () => {
       await settle()
     }
   )
+})
+
+describe('a press for practice money that waited before it came here', () => {
+  it.each<[string, () => string | undefined]>([
+    [
+      'made on the load before Back',
+      () => {
+        const load = pageLoad.mark()
+        away()
+        back()
+        return load
+      },
+    ],
+    ['with no load at all', () => undefined],
+  ])('%s: the step does not start', async (_name, load) => {
+    const PAIR = 'reader-1|s1'
+    writeToken(PAIR)
+    paymentsStore.readSession()
+    const start = vi.fn(() => true)
+    const missed = vi.fn()
+    pressHere(PAIR, start, missed, load())
+    await settle()
+    expect(start).not.toHaveBeenCalled()
+    expect(missed).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('a press that waits for the challenge of its passkey', () => {

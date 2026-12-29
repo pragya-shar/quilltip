@@ -21,6 +21,7 @@ import {
   type UnavailableReason,
 } from '@/hooks/read/payments'
 import { creditOnTip } from '@/lib/payments/credit'
+import { pageLoad } from '@/lib/payments/pageLoad'
 import { leftTips } from '@/lib/payments/leftTips'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
@@ -139,6 +140,9 @@ export type LiveTipValue = {
    * any other account, or before the kind is known: the set-up, as before.
    */
   devicePress?: (amount: Money | null) => true | string | null
+  /** The mark of this load of the page (lib/payments/pageLoad.ts): a press
+   * on that button is taken with it, and sends on no other load. */
+  load?: () => string
   /** The words for this reader's earlier tips still being checked. */
   earlier?: (count: number) => ReactNode
   /** The request of a first tip on its way here, or of the earlier one that
@@ -499,6 +503,7 @@ export function LiveTip({
       ways: heldWays,
       setUp: setUpOf(balance.deviceKind),
       devicePress,
+      load: pageLoad.mark,
     })
   }, [
     tip,

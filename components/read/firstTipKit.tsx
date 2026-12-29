@@ -117,8 +117,9 @@ export type FirstTipBar = {
      * no sheet, its key step, then this tip (`pressHere`), only for the
      * reader at the press (the signed-in pair then); `toSignIn` answers when
      * the code does not load, or another reader is signed in by the time
-     * the step would start. */
-    signedIn?: boolean | { pair: string | null },
+     * the step would start, or the page is not on the `load` of the tap any
+     * more (lib/payments/pageLoad.ts; none: nothing is sent). */
+    signedIn?: boolean | { pair: string | null; load: string | undefined },
     asked?: Parameters<typeof prepareReadSignIn>[0]
   ) => boolean
   /** What the bar says of a press that has ended, for its line. */
