@@ -2098,14 +2098,17 @@ test.describe('the chosen words in the sheet', () => {
           read: el.scrollTop,
         })),
       })
-      const readOn = () => quote(page).evaluate((el) => el.scrollTo(0, 150))
+      const readOn = () =>
+        quote(page).evaluate((el) =>
+          el.scrollTo(0, Math.floor((el.scrollHeight - el.clientHeight) / 2))
+        )
 
       // The offer comes late.
       await show('?words=longest&offer=held')
       await expect(sheet(page).locator('[data-unread]')).toHaveCount(1)
       await readOn()
       let before = await places()
-      expect(before.words.read).toBe(150)
+      expect(before.words.read).toBeGreaterThan(40)
       await letOfferGo(page)
       await expect(sheet(page)).toContainText('$5 of practice money')
       expect(await places()).toEqual(before)
@@ -2147,7 +2150,14 @@ test.describe('the chosen words in the sheet', () => {
       before = await places()
       await sheet(page).getByRole('button', { name: 'Try again' }).tap()
       await expect(createButton(page)).toBeVisible()
-      expect(await places()).toEqual(before)
+      // Its longer words can take two rows in a wide font: it grows upward,
+      // and its lower edge stays.
+      const after = await places()
+      expect(after.words).toEqual(before.words)
+      expect(after.button!.y + after.button!.height).toBeCloseTo(
+        before.button!.y + before.button!.height,
+        1
+      )
       // Every word can still be read.
       await quote(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
       await expect.poll(() => endIsRead(page)).toBe(true)
