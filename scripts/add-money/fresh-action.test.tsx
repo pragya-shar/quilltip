@@ -1,0 +1,330 @@
+// @vitest-environment happy-dom
+/**
+ * The hold on one money button that comes by itself
+ * (`hooks/addMoney/useFreshAction`): a review that takes the place of a wait
+ * holds a pointer's press on its button for `SETTLE_MS` from the frame that
+ * draws it, however long the wait was. Cancel is not held by it, a key's and
+ * an assistive click pass, and the sheet's own holds stay.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useFreshAction } from '@/hooks/addMoney/useFreshAction'
+import {
+  SETTLE_MS,
+  useSettlingPresses,
+} from '@/hooks/addMoney/useSettlingPresses'
+import { SELF_CLOSE_HOLD_MS, resetPresses } from '@/system/pressGuard'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+/** The page's clock, as the guards read it. */
+let clock = 0
+let root: Root
+let host: HTMLDivElement
+let sent = 0
+let cancelled = 0
+/** The frames asked for and not yet drawn. */
+let frames = new Map<number, () => void>()
+let asked = 0
+
+type Props = { step: string; shown: string | null; leaving?: boolean }
+/** A money sheet as the flows build it: the sheet's own guard around it, the
+ * new one on the button that asks the wallet. */
+function Sheet({ step, shown, leaving }: Props) {
+  const sheet = useSettlingPresses<HTMLDivElement>(step, undefined, leaving)
+  const money = useFreshAction<HTMLButtonElement>(shown)
+  return createElement(
+    'div',
+    { ref: sheet },
+    step === 'review'
+      ? createElement(
+          'button',
+          { ref: money, 'data-money': '', onClick: () => (sent += 1) },
+          createElement('span', null, shown ?? 'busy')
+        )
+      : null,
+    createElement(
+      'button',
+      { 'data-cancel': '', onClick: () => (cancelled += 1) },
+      'Cancel'
+    )
+  )
+}
+
+const show = (props: Props, at: number) => {
+  clock = at
+  return act(() => root.render(createElement(Sheet, props)))
+}
+
+/** The browser draws a frame at `at`. */
+function frame(at: number) {
+  clock = at
+  const drawn = [...frames.values()]
+  frames = new Map()
+  act(() => drawn.forEach((draw) => draw()))
+}
+
+/** The press that opened the sheet, on the page at `at`. */
+function pressBefore(at: number) {
+  clock = at
+  document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
+}
+
+type Where = 'money' | 'cancel'
+/** One event on a button, with the time `at` as its own and as the page's.
+ * On the money button it goes to the text inside it, as a real press does. */
+function send(type: string, at: number, on: Where, detail = 0) {
+  clock = at
+  const button = host.querySelector(`[data-${on}]`)!
+  const event = new MouseEvent(type, { bubbles: true, detail })
+  Object.defineProperty(event, 'timeStamp', { value: at })
+  ;(button.querySelector('span') ?? button).dispatchEvent(event)
+}
+
+/** A press that comes up at `at`: a pointer's (down at `down`), a key's, or
+ * one of assistive technology. */
+function press(
+  at: number,
+  {
+    on = 'money',
+    by = 'pointer',
+    down = at,
+  }: { on?: Where; by?: 'pointer' | 'key' | 'assistive'; down?: number } = {}
+) {
+  if (by === 'pointer') {
+    send('pointerdown', down, on)
+    send('pointerup', at, on)
+  } else if (by === 'key') {
+    clock = at
+    host
+      .querySelector(`[data-${on}]`)!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      )
+  }
+  send('click', at, on, by === 'pointer' ? 1 : 0)
+}
+
+const AMOUNT = 'review|20'
+/** A sheet opened by a press at `opened`, whose review draws `wait` later, in
+ * a frame `late` after that. Returns the time of that frame. */
+async function review(opened: number, wait: number, late: number | null = 0) {
+  pressBefore(opened)
+  await show({ step: 'checking', shown: null }, opened + 20)
+  await show({ step: 'review', shown: AMOUNT }, opened + wait)
+  if (late === null) return opened + wait
+  frame(opened + wait + late)
+  return opened + wait + late
+}
+
+beforeEach(() => {
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
+  vi.stubGlobal('requestAnimationFrame', (draw: () => void) => {
+    frames.set(++asked, draw)
+    return asked
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    frames.delete(id)
+  })
+  resetPresses()
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  sent = 0
+  cancelled = 0
+  frames = new Map()
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('a money button that comes by itself', () => {
+  it.each([200, 700, 950, 1_050, 3_000])(
+    'holds an early pair of presses and takes one made later, with the review %i ms after the press that opened the sheet',
+    async (wait) => {
+      const drawn = await review(10_000, wait)
+      press(drawn)
+      press(drawn + 380)
+      expect(sent).toBe(0)
+      press(drawn + 420)
+      expect(sent).toBe(1)
+    }
+  )
+
+  it.each([1_050, 3_000])(
+    'takes a press on Cancel at once, with the review %i ms after the press that opened the sheet',
+    async (wait) => {
+      const drawn = await review(20_000, wait)
+      press(drawn, { on: 'cancel' })
+      expect(cancelled).toBe(1)
+      expect(sent).toBe(0)
+    }
+  )
+
+  it('holds to the last millisecond and no longer', async () => {
+    const drawn = await review(30_000, 3_000)
+    press(drawn + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(drawn + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('counts from the frame that draws the review, when that comes after the content', async () => {
+    const drawn = await review(40_000, 3_000, 120)
+    expect(drawn).toBe(43_120)
+    press(drawn + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(drawn + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('counts from the content while no frame comes', async () => {
+    const put = await review(50_000, 3_000, null)
+    press(put + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(put + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('holds a press whose finger went down in the hold and came up after it', async () => {
+    const drawn = await review(60_000, 3_000)
+    press(drawn + 420, { down: drawn + 330 })
+    expect(sent).toBe(0)
+    press(drawn + 480, { down: drawn + SETTLE_MS })
+    expect(sent).toBe(1)
+  })
+
+  it('lets a key press through at once', async () => {
+    const drawn = await review(70_000, 3_000)
+    press(drawn, { by: 'key' })
+    expect(sent).toBe(1)
+  })
+
+  it('lets a key press through after a pointer press that it held', async () => {
+    const drawn = await review(80_000, 3_000)
+    press(drawn)
+    expect(sent).toBe(0)
+    press(drawn + 50, { by: 'key' })
+    expect(sent).toBe(1)
+  })
+
+  it('lets an assistive click through at once', async () => {
+    const drawn = await review(90_000, 3_000)
+    press(drawn, { by: 'assistive' })
+    expect(sent).toBe(1)
+  })
+})
+
+describe('what the button would do', () => {
+  it('holds again when another amount comes under the same button, and not when the same one is drawn again', async () => {
+    const drawn = await review(100_000, 3_000)
+    press(drawn + 420)
+    expect(sent).toBe(1)
+
+    const changed = drawn + 5_000
+    await show({ step: 'review', shown: 'review|25' }, changed)
+    frame(changed)
+    press(changed + 100)
+    press(changed + SETTLE_MS - 1)
+    expect(sent).toBe(1)
+    press(changed + SETTLE_MS)
+    expect(sent).toBe(2)
+
+    const again = changed + 5_000
+    await show({ step: 'review', shown: 'review|25' }, again)
+    frame(again)
+    press(again + 10)
+    expect(sent).toBe(3)
+  })
+
+  it('starts no hold for a button with nothing to ask', async () => {
+    pressBefore(110_000)
+    await show({ step: 'checking', shown: null }, 110_020)
+    await show({ step: 'review', shown: null }, 113_000)
+    frame(113_000)
+    press(113_000)
+    expect(sent).toBe(1)
+  })
+
+  it('withdraws the frame it asked for when the button goes', async () => {
+    await review(120_000, 3_000, null)
+    expect(frames.size).toBe(1)
+    await show({ step: 'checking', shown: null }, 124_000)
+    expect(frames.size).toBe(0)
+  })
+})
+
+// Six seconds after the press that opened the sheet: the shell no longer
+// takes that press's pointer up for the time of a click with none of its own.
+describe('a press that did not end on the button', () => {
+  it('is forgotten when the browser cancels it', async () => {
+    const drawn = await review(130_000, 6_000)
+    send('pointerdown', drawn + 100, 'money')
+    send('pointercancel', drawn + 150, 'money')
+    send('click', drawn + 600, 'money', 1)
+    expect(sent).toBe(1)
+  })
+
+  it('is forgotten when the next press begins elsewhere', async () => {
+    const drawn = await review(140_000, 6_000)
+    send('pointerdown', drawn + 100, 'money')
+    send('pointerdown', drawn + 450, 'cancel')
+    send('click', drawn + 600, 'money', 1)
+    expect(sent).toBe(1)
+  })
+
+  it('costs the next click one press when that click has no pointer down of its own', async () => {
+    const drawn = await review(150_000, 6_000)
+    send('pointerdown', drawn + 100, 'money')
+    send('click', drawn + 600, 'money', 1)
+    expect(sent).toBe(0)
+    send('click', drawn + 700, 'money', 1)
+    expect(sent).toBe(1)
+  })
+
+  it('judges a click with no pointer press of its own by its own time, not by the last pointer up on the page', async () => {
+    pressBefore(155_000)
+    // The sheet comes too late after that press for its own hold.
+    await show({ step: 'checking', shown: null }, 156_500)
+    await show({ step: 'review', shown: AMOUNT }, 158_000)
+    frame(158_000)
+    send('click', 158_000 + SETTLE_MS - 1, 'money', 1)
+    expect(sent).toBe(0)
+    send('click', 158_000 + SETTLE_MS, 'money', 1)
+    expect(sent).toBe(1)
+  })
+})
+
+describe('the sheet’s own holds', () => {
+  it.each([200, 700, 950])(
+    'still hold Cancel for the usual time, with the review %i ms after the press that opened the sheet',
+    async (wait) => {
+      const drawn = await review(160_000, wait)
+      press(drawn + SETTLE_MS - 1, { on: 'cancel' })
+      expect(cancelled).toBe(0)
+      press(drawn + SETTLE_MS, { on: 'cancel' })
+      expect(cancelled).toBe(1)
+    }
+  )
+
+  it('still hold the whole sheet for the longer time after a wait that offered a way out', async () => {
+    pressBefore(170_000)
+    await show({ step: 'checking', shown: null }, 170_020)
+    await show({ step: 'checking', shown: null, leaving: true }, 190_020)
+    await show({ step: 'review', shown: AMOUNT }, 195_000)
+    frame(195_000)
+    press(195_000 + 700)
+    press(195_000 + 700, { on: 'cancel' })
+    expect(sent).toBe(0)
+    expect(cancelled).toBe(0)
+    press(195_000 + SELF_CLOSE_HOLD_MS)
+    expect(sent).toBe(1)
+  })
+})
