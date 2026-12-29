@@ -1185,6 +1185,8 @@ export function TipBar({
   const signInLink = (
     <a
       className="qt-tip__button qt-read__signin"
+      // Safari's Tab passes over a link that does not say it is a stop.
+      tabIndex={0}
       aria-describedby={
         cold
           ? `${READ_WHO_ID} ${READ_FINE_ID}${passage ? ` ${READ_CHOSEN_ID}` : ''}`

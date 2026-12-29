@@ -1143,6 +1143,33 @@ test('the tip bar works by keyboard: amount, then tip', async ({ page }) => {
   await expect(tippedRow(page).locator('span').first()).toBeFocused()
 })
 
+for (const [reader, query] of [
+  ['signed in', ''],
+  ['signed out', '&pay=signed-out&offer=high'],
+]) {
+  test(`${reader}: a shared line's Tip button is reached with Tab alone`, async ({
+    page,
+  }) => {
+    test.skip(touch(page), 'Keyboard on the desktop projects')
+    await open(page, `&shared=line${query}`)
+    const button = page
+      .locator('.qt-read__dock .qt-tip__button')
+      .filter({ visible: true })
+    await expect(button).toHaveAccessibleName('Tip this line $1')
+    // Safari on a Mac stops only at a control that says it is a stop. Another
+    // engine can stop at every one, so the page is asked as well.
+    await expect(button).toHaveAttribute('tabindex', '0')
+    await page.locator('#read-body').focus()
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press('Tab')
+      if (await button.evaluate((el) => el === document.activeElement)) break
+    }
+    await expect(button).toBeFocused()
+    // Reached, not pressed.
+    expect((await server(page)).requests).toBe(0)
+  })
+}
+
 test('reading on puts the receipt away, and a tap on the page does too', async ({
   page,
 }) => {
