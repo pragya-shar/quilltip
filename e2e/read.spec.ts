@@ -2342,12 +2342,25 @@ for (const [code, said] of [
   test(`an answer that comes late, ${code}: the link to copy by hand has none of the old words, and the reader stays in the sheet`, async ({
     page,
   }) => {
+    // Large text on a small phone: what is said then takes the field's room.
+    if (touch(page)) {
+      await page.setViewportSize({ width: 320, height: 568 })
+      await textSize(page, 200)
+    }
     await stubReceiptShare(page, { hold: true, rejectCopy: true })
     let answer!: () => void
     const held = new Promise<void>((resolve) => (answer = resolve))
     await lineChanged(page, held, code)
     await open(page)
-    await tapLine(page, 'rarely remembers')
+    // The words themselves in the upper part, clear of the bar: the paragraph
+    // is longer than a small phone.
+    const words = await pointAt(page, 'rarely remembers')
+    await page.evaluate(
+      (y) => window.scrollBy({ top: y - innerHeight / 3, behavior: 'instant' }),
+      words.y
+    )
+    await settled(page)
+    await tapLine(page, 'rarely remembers', { scroll: false })
     await press(
       page,
       page
@@ -2365,6 +2378,7 @@ for (const [code, said] of [
     await endShare(page)
     await expect(field).toHaveValue(/#top:~:text=/)
     await expect(field).toBeFocused()
+    await expect(field).toBeInViewport({ ratio: 1 })
     answer()
     await expect(sheet.locator('.qt-share').getByRole('status')).toHaveText(
       said
@@ -2372,11 +2386,13 @@ for (const [code, said] of [
     if (code === 'NOT_FOUND') {
       await expect(field).toHaveCount(0)
       await expect(copyLink).toBeFocused()
+      await expect(copyLink).toBeInViewport({ ratio: 1 })
       return
     }
     const url = new URL(ARTICLE_PATH, page.url()).href
     await expect(field).toHaveValue(url)
     await expect(field).toBeFocused()
+    await expect(field).toBeInViewport({ ratio: 1 })
     // Copy takes the whole of it.
     await expect
       .poll(() =>

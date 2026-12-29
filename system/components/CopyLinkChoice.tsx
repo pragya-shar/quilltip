@@ -120,10 +120,13 @@ export function CopyLinkChoice({
   }, [byHand])
 
   // Another link in the field takes the selection away: a reader who is
-  // there still copies the whole of it.
+  // there still copies the whole of it. What is said about that link can
+  // push the field below the screen: it comes back.
   useEffect(() => {
     const input = field.current
-    if (input && document.activeElement === input) input.select()
+    if (!input || document.activeElement !== input) return
+    input.select()
+    input.closest('.qt-field')?.scrollIntoView({ block: 'nearest' })
   }, [offered])
 
   // The field can go while the reader is in it. The focus then goes to the
