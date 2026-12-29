@@ -143,15 +143,19 @@ export function CollectPanel() {
 
   const complete = !earnings.incomplete
   const canCollect = isPositive(claimable)
-  const nothingYet =
-    complete && earnings.pairs === 0 && claimable != null && !canCollect
+  // With no records on this wallet, wait for the contract before drawing
+  // any figures. An unavailable contract is never evidence of a zero.
+  const noRecords = complete && earnings.pairs === 0
+  const nothingYet = noRecords && claimable != null && !canCollect
+  const showFigures = !noRecords || canCollect
+  const hasHistory = isPositive(earnings.collected)
   const delayed = complete && collectIsDelayed(earnings, services.now())
   const running = op.view.kind !== 'idle'
 
   return (
     <section className="tab-section" aria-labelledby="collect-title">
       {heading}
-      {!earnings.settlementEnabled && !nothingYet ? (
+      {!earnings.settlementEnabled && showFigures ? (
         <PaymentNotice
           kind="refused"
           copy={{
@@ -164,7 +168,7 @@ export function CollectPanel() {
       ) : null}
       {nothingYet ? (
         <p className="tab-subtle">{COLLECT.none}</p>
-      ) : (
+      ) : showFigures ? (
         <>
           <dl className="tab-figures" data-columns={complete ? '2' : '1'}>
             <div className="tab-figure" data-primary="">
@@ -205,12 +209,6 @@ export function CollectPanel() {
                     <XlmAmount amount={earnings.earnedNet} />
                   </dd>
                 </div>
-                <div>
-                  <dt>{COLLECT.collected}</dt>
-                  <dd>
-                    <XlmAmount amount={earnings.collected} />
-                  </dd>
-                </div>
               </dl>
               <p className="tab-subtle">{COLLECT.feeExplainer}</p>
 
@@ -228,9 +226,19 @@ export function CollectPanel() {
               {COLLECT.incomplete}
             </p>
           )}
-          <TestnetLabel />
         </>
-      )}
+      ) : null}
+      {earnings.tokenContractId && (showFigures || hasHistory) ? (
+        <dl className="tab-breakdown" aria-label={COLLECT.history}>
+          <div>
+            <dt>{COLLECT.collected}</dt>
+            <dd>
+              <XlmAmount amount={earnings.collected} />
+            </dd>
+          </div>
+        </dl>
+      ) : null}
+      {showFigures || hasHistory ? <TestnetLabel /> : null}
       {op.view.kind !== 'idle' ? (
         <TabOperationProgress
           view={op.view}
@@ -262,13 +270,15 @@ export function CollectPanel() {
           </WalletGate>
         ) : (
           <p className="tab-subtle" role="status">
-            {!matchesContract
-              ? COLLECT.networkChanged
-              : claimable === undefined
-                ? COLLECT.checking
-                : claimable === null
-                  ? COLLECT.unavailable
-                  : COLLECT.nothing}
+            {!config?.tabContractId || !earnings.tabContractId
+              ? COLLECT.unconfigured
+              : !matchesContract
+                ? COLLECT.networkChanged
+                : claimable === undefined
+                  ? COLLECT.checking
+                  : claimable === null
+                    ? COLLECT.unavailable
+                    : COLLECT.nothing}
           </p>
         )
       ) : null}

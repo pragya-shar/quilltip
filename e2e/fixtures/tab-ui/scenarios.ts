@@ -162,6 +162,22 @@ function writer(
   s.claimable = '39000000'
 }
 
+function emptyWallet(
+  s: FixtureState,
+  options: Partial<NonNullable<FixtureState['earnings']>> = {}
+) {
+  writer(s, {
+    pairs: 0,
+    settledGross: '0',
+    fee: '0',
+    earnedNet: '0',
+    pendingNet: '0',
+    collected: '0',
+    oldestUnsettledAt: null,
+    ...options,
+  })
+}
+
 const S: Scenario[] = [
   // --- Reader: tab home --------------------------------------------------
   {
@@ -1365,6 +1381,13 @@ const S: Scenario[] = [
     seed: (s) => writer(s),
   },
   {
+    id: 'collect-relinked',
+    title: 'Collect after changing the payout wallet',
+    view: 'collect',
+    device: 'none',
+    seed: (s) => writer(s, { collected: '241000000' }),
+  },
+  {
     id: 'collect-incomplete',
     title: 'Collect with more tips than the history can show',
     view: 'collect',
@@ -1404,17 +1427,26 @@ const S: Scenario[] = [
     view: 'collect',
     device: 'none',
     seed: (s) => {
-      writer(s, {
-        pairs: 0,
-        settledGross: '0',
-        fee: '0',
-        earnedNet: '0',
-        pendingNet: '0',
-        collected: '0',
-        oldestUnsettledAt: null,
-      })
+      emptyWallet(s)
       s.claimable = '0'
     },
+  },
+  {
+    id: 'collect-empty-unavailable',
+    title: 'No recorded tips and an unavailable contract balance',
+    view: 'collect',
+    device: 'none',
+    seed: (s) => {
+      emptyWallet(s)
+      s.claimable = 'unavailable'
+    },
+  },
+  {
+    id: 'collect-empty-unconfigured',
+    title: 'No contract on the current network',
+    view: 'collect',
+    device: 'none',
+    seed: (s) => emptyWallet(s, { tabContractId: '' }),
   },
   {
     id: 'collect-delayed',
