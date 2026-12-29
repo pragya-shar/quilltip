@@ -14,7 +14,8 @@ import {
   scrollDeltaFor,
   shouldRestore,
 } from './readingPosition'
-import { visit } from './visit'
+import { clearVisits, visit } from './visit'
+import { readingGeneration, readingWasCleared } from './readingPlace'
 
 const IMAGE_LAYOUT_WAIT_MS = 2000
 /** How long the place holds against a scroll the browser brings back. */
@@ -144,8 +145,41 @@ export function useReadingPosition(
     let closing = false
     const root = body()
 
+    let generation = readingGeneration()
+    // A restored page or a closing sheet can scroll itself. Only resume
+    // saving when the reader moves the article again after a reset.
+    let waitingForReader = false
+    function discard() {
+      waitingForReader = true
+      generation = readingGeneration()
+      clearTimeout(saveTimer)
+      clearTimeout(stopTimer)
+      clearTimeout(holdTimer)
+      pending = undefined
+      moved = false
+      stay = undefined
+      on = undefined
+      cancelRestore()
+      clearVisits()
+    }
+    function current() {
+      if (generation === readingGeneration()) return true
+      discard()
+      return false
+    }
+    const forget = (event: StorageEvent) => {
+      if (
+        readingWasCleared(event) &&
+        (event.key === null || readingGeneration() !== generation)
+      )
+        discard()
+    }
+    const checkPage = () => {
+      current()
+    }
+
     const save = () => {
-      if (pending) {
+      if (pending && current()) {
         saveReadingProgress(pending)
         // The view's own stores read the page, which can be the next one.
         if (location.pathname === path) onSave?.(pending)
@@ -175,6 +209,7 @@ export function useReadingPosition(
       stay = undefined
     }
     const onStep = () => {
+      if (!current() || waitingForReader) return
       clearTimeout(saveTimer)
       save()
       if (!on || on !== visit()?.id) return letGo()
@@ -193,7 +228,7 @@ export function useReadingPosition(
 
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
-      if (location.pathname !== path) return
+      if (location.pathname !== path || waitingForReader) return
       if (moved) letGo()
       if (!stay) noteScroll()
       if (restoring) return
@@ -201,7 +236,7 @@ export function useReadingPosition(
       onScrolled?.(atTop(), false)
       clearTimeout(stopTimer)
       stopTimer = setTimeout(() => {
-        if (location.pathname === path) onScrolled?.(atTop(), true)
+        if (location.pathname === path && current()) onScrolled?.(atTop(), true)
       }, 150)
       if (atTop()) return
       const node = body()
@@ -236,6 +271,9 @@ export function useReadingPosition(
     const off = new AbortController()
     const passive = { passive: true, signal: off.signal }
     const onMove = () => {
+      if (document.querySelector('dialog[open]')) return
+      current()
+      waitingForReader = false
       moved = true
     }
     window.addEventListener('wheel', onMove, passive)
@@ -243,7 +281,7 @@ export function useReadingPosition(
     window.addEventListener(
       'keydown',
       (event) => {
-        if (SCROLL_KEYS.has(event.key)) moved = true
+        if (SCROLL_KEYS.has(event.key)) onMove()
       },
       passive
     )
@@ -297,7 +335,7 @@ export function useReadingPosition(
       if (!restoring || !position || frame) return
       frame = requestAnimationFrame(() => {
         frame = 0
-        if (!restoring) return
+        if (!restoring || !current()) return
         const node = body()
         const bounds = node?.getBoundingClientRect()
         if (!node || !bounds?.height) return
@@ -351,6 +389,8 @@ export function useReadingPosition(
       restore()
     }
     window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('pageshow', checkPage)
+    window.addEventListener('storage', forget)
     window.addEventListener('pagehide', save)
     if (further && !saved) onScroll()
     return () => {
@@ -368,6 +408,8 @@ export function useReadingPosition(
       window.removeEventListener('pointerdown', cancelRestore)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('pageshow', checkPage)
+      window.removeEventListener('storage', forget)
       window.removeEventListener('pagehide', save)
     }
     // The options are read once per article.

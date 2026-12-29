@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
+import { clearReadingPlaces } from '@/hooks/read/readingPlace'
 import { clearVisits, noteVisit } from '@/hooks/read/visit'
 import {
   readReadingProgress,
@@ -163,6 +164,49 @@ describe('the place saved', () => {
     window.dispatchEvent(new Event('scroll'))
   }
   const frame = () => new Promise((done) => requestAnimationFrame(done))
+
+  it('drops a pending save when another tab cleared history before this tab heard about it', async () => {
+    await open(900, 0, { held: true })
+    laidOut()
+    await frame()
+    scrollTo(1000)
+    clearReadingPlaces()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(place()).toBeUndefined()
+    window.dispatchEvent(new Event('popstate'))
+    scrollTo(1100)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(place()).toBeUndefined()
+    window.dispatchEvent(new Event('wheel'))
+    scrollTo(1200)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(place()?.offset).toBe(0.3)
+  })
+
+  it('discards a suspended save and ignores wheel input inside a sheet when Back closes it', async () => {
+    await open(900, 0, { held: true })
+    laidOut()
+    await frame()
+    scrollTo(1000)
+    clearReadingPlaces()
+    window.dispatchEvent(new Event('pageshow'))
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.appendChild(dialog)
+    try {
+      window.dispatchEvent(new Event('wheel'))
+      window.dispatchEvent(new Event('popstate'))
+    } finally {
+      dialog.remove()
+    }
+    scrollTo(1050)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(place()).toBeUndefined()
+    window.dispatchEvent(new Event('wheel'))
+    scrollTo(1200)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(place()?.offset).toBe(0.3)
+  })
 
   it('is where the reader scrolled', async () => {
     await open(900, 0, { held: true })
