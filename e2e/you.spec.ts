@@ -201,6 +201,9 @@ test('links are added by touch, saved as whole addresses, and removed by clearin
     ])
 
   // Open again: the saved ones, and no empty field.
+  await expect
+    .poll(async () => (await backend(page)).user?.links)
+    .toEqual(['https://kim.example/', 'https://social.example/@kim'])
   await page.reload()
   await openProfile(page)
   await expect(link(1)).toHaveValue('https://kim.example/')
@@ -273,6 +276,8 @@ test('links that were not saved go back, and a notice says so', async ({
       'Your links were not saved. They are back to what they were.'
     )
   ).toBeVisible({ timeout: 5000 })
+  // A press just after a sheet closes is held back.
+  await page.waitForTimeout(PRESS_HOLD_MS + 50)
   await openProfile(page)
   await expect(profileSheet(page).getByLabel('Link 1')).toHaveValue('')
 })
