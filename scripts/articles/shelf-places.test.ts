@@ -54,6 +54,26 @@ describe('reading places on the Shelf', () => {
     expect(readShelfPlaces().map((p) => p.articleId)).toEqual(['a', 'f'])
   })
 
+  test('removing one article leaves every other exact position intact, including above a picture', () => {
+    const positions = [
+      place('first', { at: 0, gap: 0, updatedAt: 3 }),
+      place('second', { at: 871, gap: 32.5, updatedAt: 1 }),
+    ]
+    localStorage.setItem(READING_PLACE_KEY, JSON.stringify(positions))
+    const removed = removePlace('first')!
+    expect(readShelfPlaces()).toEqual(positions.slice(1))
+    restorePlace(removed)
+    expect(readShelfPlaces()).toEqual(positions)
+    removePlace('first')
+    localStorage.removeItem(READING_PLACE_KEY)
+    restorePlace(removed)
+    expect(localStorage.getItem(READING_PLACE_KEY)).toBeNull()
+    const newer = place('first', { at: 451, updatedAt: 10 })
+    localStorage.setItem(READING_PLACE_KEY, JSON.stringify([newer]))
+    restorePlace(removed)
+    expect(readShelfPlaces()).toEqual([newer])
+  })
+
   test('a corrupt store reads as nothing', () => {
     localStorage.setItem(READING_PLACE_KEY, '{not json')
     expect(readShelfPlaces()).toEqual([])

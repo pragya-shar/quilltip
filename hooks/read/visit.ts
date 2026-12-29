@@ -1,3 +1,4 @@
+import { readingGeneration } from './readingPlace'
 import { VISIT_FIELD } from '@/system/modalHistory'
 
 /**
@@ -52,12 +53,23 @@ const onEntry = (): string | Visit | null => {
 const writeEntry = (value: string | Visit) =>
   history.replaceState({ ...history.state, [VISIT_FIELD]: value }, '')
 
+// Visits written before the first clear have no prefix. A second tab
+// may have missed the clear while suspended, including history fallbacks.
+const prefix = () => {
+  const generation = readingGeneration()
+  return generation ? String(generation) + '.' : ''
+}
+const valid = (id: string, tag: string) =>
+  tag ? id.startsWith(tag) : !id.includes('.')
 function stored(): Visit[] {
   try {
     const value: unknown = JSON.parse(
       sessionStorage.getItem(VISITS_KEY) ?? '[]'
     )
-    return Array.isArray(value) ? value.filter(isVisit) : []
+    const tag = prefix()
+    return Array.isArray(value)
+      ? value.filter(isVisit).filter((row) => valid(row.id, tag))
+      : []
   } catch {
     return []
   }
@@ -70,6 +82,7 @@ export function visit(): Readonly<Visit> | null {
   const on = onEntry()
   if (on === null) return null
   const last = typeof on === 'string' ? { id: on } : on
+  if (!valid(last.id, prefix())) return null
   if (current?.id !== last.id)
     current = stored().find(({ id }) => id === last.id) ?? last
   return current
@@ -85,7 +98,10 @@ export function visit(): Readonly<Visit> | null {
 export function noteVisit(fields: Omit<Visit, 'id'> = {}) {
   if (!history.state) return
   const next: Visit = {
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    id:
+      prefix() +
+      Date.now().toString(36) +
+      Math.random().toString(36).slice(2, 8),
     ...visit(),
     ...fields,
   }

@@ -31,12 +31,24 @@
  * chosen, so resume never selects a line or arms the tip bar; an anchor
  * would turn the return off.
  */
+// A counter shared by tabs. No titles, timestamps or article IDs. A
+// suspended tab must reject a delayed write even before its storage event.
+const RESET_KEY = 'quilltip:reading-reset:v1'
+export function readingGeneration() {
+  try {
+    const n = Number(localStorage.getItem(RESET_KEY))
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0
+  } catch {
+    return 0
+  }
+}
+
 export const READING_PLACE_KEY = 'quilltip:reading-position:v2'
 export const FINISHED_COOKIE = 'qt_finished'
 export const OPENED_COOKIE = 'qt_opened'
 export const PLACE_LIMIT = 20
 /** The legacy store of `lib/articles/readingProgress.ts`, cleared with these. */
-const LEGACY_PROGRESS_KEY = 'quilltip:reading-progress:v1'
+export const LEGACY_PROGRESS_KEY = 'quilltip:reading-progress:v1'
 const COOKIE_ATTRIBUTES = 'Path=/; Max-Age=31536000; SameSite=Lax'
 /** Share of the body that has passed the bottom of the screen at the end. */
 export const FINISHED_AT = 0.98
@@ -307,16 +319,38 @@ export function markOpened(articleId: string) {
  * scroll positions and both cookies. The shell calls it on sign-out.
  */
 export function clearReadingPlaces() {
+  const next = readingGeneration() + 1
+  let reset = false
   try {
-    localStorage.removeItem(READING_PLACE_KEY)
-    localStorage.removeItem(LEGACY_PROGRESS_KEY)
+    localStorage.setItem(RESET_KEY, String(next))
+    reset = readingGeneration() === next
   } catch {
-    // Storage may be blocked; there is nothing to clear then.
+    /* Still clear the individual stores and cookies. */
   }
-  try {
-    writeCookie(FINISHED_COOKIE, [])
-    writeCookie(OPENED_COOKIE, [])
-  } catch {
-    // Cookies may be blocked.
+  for (const key of [READING_PLACE_KEY, LEGACY_PROGRESS_KEY]) {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* Try the remaining keys. */
+    }
   }
+  for (const name of [FINISHED_COOKIE, OPENED_COOKIE]) {
+    try {
+      writeCookie(name, [])
+    } catch {
+      /* Cookies can be blocked separately. */
+    }
+  }
+  return reset
+}
+
+/** A position can still be queued in a second tab when history is cleared. */
+export function readingWasCleared(event: StorageEvent) {
+  return (
+    event.key === RESET_KEY ||
+    (event.newValue === null &&
+      (event.key === null ||
+        event.key === READING_PLACE_KEY ||
+        event.key === LEGACY_PROGRESS_KEY))
+  )
 }
