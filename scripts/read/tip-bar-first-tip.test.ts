@@ -102,6 +102,17 @@ vi.mock('@/shell/firstTipBar', () => ({
     return opened.takes
   },
 }))
+/** When the page came in front of the reader. They have been on it for a
+ * while, but in the cases of a press that comes with it. */
+const page = vi.hoisted(() => ({ cameAt: -Infinity }))
+vi.mock('@/components/read/pageShown', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('@/components/read/pageShown')>()
+  return {
+    ...real,
+    cameWithPage: (madeAt: number) => madeAt - page.cameAt < real.WITH_PAGE_MS,
+  }
+})
 const reading = vi.hoisted(() => ({
   value: { auth: 'signed-out', available: null, status: 'signed-out' } as {
     auth: string
@@ -491,6 +502,142 @@ describe('the tip bar with the first tip on', () => {
     await flush()
     expect(locks.at(-1)).toBe(true)
     expect(dockText()).toContain('Opening your account')
+  })
+
+  // A reader opens an article by a press, and its second one can land on the
+  // tip button of the page that comes (components/read/pageShown.ts).
+  describe('a press that comes with the page', () => {
+    const passkey = { press: vi.fn(), disarm: vi.fn() }
+    let end: (how?: PressEnd) => void = () => {}
+    const link = () =>
+      host.querySelector<HTMLElement>(
+        '[data-when="signed-out"] .qt-read__signin'
+      )!
+    /** The sheet's own button, where the bar's was. */
+    let sheet: HTMLButtonElement
+    const inSheet = vi.fn()
+    /** A pointer's click on `target`, made `ms` after the page came. */
+    const tap = async (target: HTMLElement, ms: number) => {
+      const made = page.cameAt + ms
+      await act(async () => {
+        const wait = made + 1 - performance.now()
+        if (wait > 0) await vi.advanceTimersByTimeAsync(wait)
+      })
+      const click = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+      })
+      Object.defineProperty(click, 'timeStamp', { value: made })
+      act(() => void target.dispatchEvent(click))
+    }
+    const calls = () => ({
+      sheet: opened.calls,
+      passkey: passkey.press.mock.calls.length,
+      inSheet: inSheet.mock.calls.length,
+    })
+    /** The bar, its press ready, on a page that came just now. */
+    const arrive = async (over: Partial<Props> = {}) => {
+      render({ ...over, passage: null })
+      await flush()
+      render({ passage: 'passage' in over ? over.passage : LINE })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2_000)))
+      await flush()
+      page.cameAt = performance.now()
+    }
+    beforeEach(() => {
+      passkey.press.mockReset().mockImplementation((_, { done }) => {
+        end = (how = 'cancelled') => done(how)
+        return true
+      })
+      inSheet.mockClear()
+      arm.ready = passkey
+      sheet = document.createElement('button')
+      sheet.onclick = inSheet
+      document.body.append(sheet)
+    })
+    afterEach(async () => {
+      // A passkey always ends, and so does the gesture of a press.
+      act(() => end())
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)))
+      act(() => void window.dispatchEvent(new MouseEvent('click')))
+      sheet.remove()
+      arm.ready = null
+      page.cameAt = -Infinity
+    })
+
+    it.each<[string, ChosenLine | null, object]>([
+      [
+        'a chosen sentence',
+        LINE,
+        { text: 'A line.', startOffset: 10, endOffset: 17 },
+      ],
+      ['the whole article', null, {}],
+    ])(
+      '%s: opens the sheet for it at once, with no passkey; the next press asks for the passkey',
+      async (_, passage, named) => {
+        await arrive({ passage })
+        await tap(link(), 200)
+        await flush()
+        expect(calls()).toEqual({ sheet: 1, passkey: 0, inSheet: 0 })
+        expect(opened.intent).toMatchObject({
+          kind: 'tip',
+          amount: { cents: 100, short: '$1' },
+          writer: 'Tomás Reyes',
+          ...(passage ? { passage: named } : {}),
+        })
+        expect(!!(opened.intent as { passage?: unknown }).passage).toBe(
+          !!passage
+        )
+        // Nothing of it is left for later.
+        await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)))
+        await flush()
+        expect(calls()).toEqual({ sheet: 1, passkey: 0, inSheet: 0 })
+        // The sheet put away, a press on the bar is what it was.
+        await tap(link(), 30_000)
+        expect(calls()).toEqual({ sheet: 1, passkey: 1, inSheet: 0 })
+      }
+    )
+
+    it.each([120, 300])(
+      'its second tap %s ms later, on the sheet or still on the bar, does nothing; a press after it works',
+      async (later) => {
+        await arrive()
+        await tap(link(), 200)
+        await flush()
+        await tap(sheet, 200 + later)
+        await tap(link(), 200 + later)
+        await flush()
+        expect(calls()).toEqual({ sheet: 1, passkey: 0, inSheet: 0 })
+        await tap(sheet, 700)
+        expect(calls()).toEqual({ sheet: 1, passkey: 0, inSheet: 1 })
+      }
+    )
+
+    it('a key on the sheet at once is not a second tap', async () => {
+      await arrive()
+      await tap(link(), 200)
+      await flush()
+      act(() => sheet.click())
+      expect(calls()).toEqual({ sheet: 1, passkey: 0, inSheet: 1 })
+    })
+
+    it('its second tap comes when the page is no longer new, with the sheet still loading: no passkey', async () => {
+      await arrive()
+      await tap(link(), 1_400)
+      // Before the first tap's code has answered.
+      await tap(link(), 1_600)
+      await flush()
+      expect(passkey.press).not.toHaveBeenCalled()
+      expect(opened.calls).toBeGreaterThan(0)
+    })
+
+    it('a press after the limit asks for the passkey, as before', async () => {
+      await arrive()
+      await tap(link(), 1_500)
+      expect(calls()).toEqual({ sheet: 0, passkey: 1, inSheet: 0 })
+    })
   })
 
   describe('a chosen line whose press is ready', () => {
@@ -2994,6 +3141,33 @@ describe('the price on a signed-out button', () => {
       expect(who()).toBe('There was no price yet. Nothing was sent.')
       expect(router.push).not.toHaveBeenCalled()
     })
+  })
+
+  it('a press that comes with the page, before the price: the sheet states it when it comes, and no passkey is asked for', async () => {
+    const before = opened.calls
+    let come: (terms: unknown) => void = () => {}
+    answer = () => new Promise((done) => (come = done))
+    render({ firstPaint: UNPRICED as never, live: waiting() })
+    await flush()
+    await act(async () => void (await vi.advanceTimersByTimeAsync(3_000)))
+    page.cameAt = performance.now() - 100
+    try {
+      act(() => link().click())
+      await flush()
+      expect(asked).toBe(1)
+      expect(opened.calls - before).toBe(0)
+      await act(async () => come(TERMS))
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)))
+      await flush()
+      expect({
+        sheet: opened.calls - before,
+        passkey: passkey.press.mock.calls.length,
+      }).toEqual({ sheet: 1, passkey: 0 })
+      expect(opened.intent).toMatchObject({ amount: { cents: 100 } })
+    } finally {
+      page.cameAt = -Infinity
+    }
   })
 
   describe('that comes under a tap', () => {

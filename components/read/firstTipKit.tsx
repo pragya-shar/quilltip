@@ -109,8 +109,14 @@ export type FirstTipBar = {
     intent: SignInIntent | null,
     passage: ChosenLine | null,
     /** The article's title, and the writer's payee as the page shows it.
-     * `from`: the page the press was made on, when not the article's. */
-    article: { title: string; payTo: string | null; from?: string },
+     * `from`: the page the press was made on, when not the article's.
+     * `madeAt`: when the button was pressed (`tookPress`). */
+    article: {
+      title: string
+      payTo: string | null
+      from?: string
+      madeAt?: number
+    },
     toSignIn: () => void,
     release: () => void,
     /** Signed in already: the grant, then the tip; no passkey. `pair`:

@@ -34,6 +34,8 @@ export function prepareReadSignIn({
   at: string
   next: () => void
   unasked: boolean
+  /** When the button was pressed (`pressedAt`); Infinity: not said. */
+  madeAt?: number
 }) {
   const { id: articleId, href: path, writer } = article
   const tip =
@@ -99,6 +101,7 @@ export function answerPress(
     title: asked.article.title,
     payTo: asked.article.writer.payTo,
     from,
+    madeAt: asked.madeAt,
   }
   if (tip && newcomer?.open(tip, passage, article, toSignIn, release, signedIn))
     return
