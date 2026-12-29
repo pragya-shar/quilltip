@@ -1,0 +1,22 @@
+@layer base, components, surfaces;
+
+/* The words an address points at (`landWords.ts`): the marker, and a line in
+ * the marker's ink, so the mark does not rest on colour alone. */
+@layer surfaces {
+  ::highlight(qt-read-words) {
+    background-color: var(--qt-marker);
+    color: var(--qt-on-marker);
+    text-decoration: underline;
+    text-decoration-color: var(--qt-marker-ink);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.22em;
+  }
+
+  @media (forced-colors: active) {
+    ::highlight(qt-read-words) {
+      background-color: Highlight;
+      color: HighlightText;
+      text-decoration-color: HighlightText;
+    }
+  }
+}

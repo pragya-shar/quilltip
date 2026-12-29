@@ -24,11 +24,12 @@ const system = path.join(root, 'e2e/fixtures/system')
 const { renderReadingHtml } = await import(
   path.join(root, 'lib/tiptap/renderReadingHtml.ts')
 )
-const { CONTENT, ARTICLE_PATH, WRITER } = await import(
+const { CONTENT, WORDS_CONTENT, ARTICLE_PATH, WRITER } = await import(
   path.join(here, 'article.ts')
 )
 const body = renderReadingHtml(CONTENT).html
-if (!body) throw new Error('The fixture article did not render')
+const wordsBody = renderReadingHtml(WORDS_CONTENT).html
+if (!body || !wordsBody) throw new Error('The fixture article did not render')
 
 const result = await Bun.build({
   entrypoints: [path.join(here, 'page.tsx')],
@@ -128,7 +129,11 @@ const outputs = new Map(
 const jsName = [...outputs.keys()].find((n) => n.endsWith('.js'))
 const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
 
-const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip read fixture</title><script>${READING_INPUT_SCRIPT}</script><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script>window.__READ_BODY__=${JSON.stringify(body)}</script><script type="module" src="/${jsName}"></script></body></html>`
+const pageOf = (body) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip read fixture</title><script>${READING_INPUT_SCRIPT}</script><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script>window.__READ_BODY__=${JSON.stringify(body)}</script><script type="module" src="/${jsName}"></script></body></html>`
+const page = pageOf(body)
+/** `?body=words`: the article with the lines of `WORDS`. */
+const wordsPage = pageOf(wordsBody)
 
 // `?early=1`: the page as the server sends it before the scripts run. The
 // dock's tip button is in the HTML with the amount the first paint states,
@@ -351,7 +356,11 @@ Bun.serve({
       })
     if (url.pathname === '/' || url.pathname === ARTICLE_PATH)
       return new Response(
-        url.searchParams.get('early') === '1' ? earlyPage : page,
+        url.searchParams.get('early') === '1'
+          ? earlyPage
+          : url.searchParams.get('body') === 'words'
+            ? wordsPage
+            : page,
         {
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
         }

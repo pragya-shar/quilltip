@@ -539,10 +539,16 @@ export function LineEngine({
   // script (Read more) use `#s-{p}-0`.
   useEffect(() => {
     placedOnReturn = false
-    const goToSentence = () => {
+    const goToSentence = (from?: number) => {
       if (placedOnReturn) return
-      const anchor = parseReadAnchor(location.hash)
       const root = body()
+      // `#w-…`: words the writer was tipped for, with code of its own.
+      if (root && location.hash.startsWith('#w-'))
+        void import('./landWords').then(
+          (words) => words.landOnWords(root, from),
+          () => {}
+        )
+      const anchor = parseReadAnchor(location.hash)
       if (!anchor || !root) return
       const block = document.getElementById(readAnchor(anchor.paragraph))
       if (!block || !root.contains(block)) return
@@ -565,7 +571,7 @@ export function LineEngine({
     // Back on an entry that landed before, the reader stays where they were;
     // that goes for Back and Forward inside the page too.
     const onHash = () => {
-      if (landedAt() === null) goToSentence()
+      if (landedAt() === null) goToSentence(window.scrollY)
     }
     let moved = staysPut()
     if (!moved) goToSentence()
