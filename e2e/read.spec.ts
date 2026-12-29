@@ -3411,6 +3411,30 @@ test('Back from a link inside the page returns to where the reader was', async (
   ).toBeLessThan(4)
 })
 
+test('Back from links inside the page, twice in a row, returns each time to where the reader was', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  const at = () => page.evaluate(() => window.scrollY)
+  for (const [line, hash] of [
+    [LINES.bus, '#s-9-0'],
+    [LINES.quote, '#s-1-1'],
+  ] as const) {
+    await readOnFrom(page, line)
+    const left = await at()
+    await page.evaluate((to) => {
+      location.hash = to
+    }, hash)
+    await expect.poll(at).not.toBe(left)
+    await scrollQuiet(page)
+    expect(Math.abs((await at()) - left)).toBeGreaterThan(100)
+    await page.goBack()
+    await scrollQuiet(page)
+    expect(Math.abs((await at()) - left)).toBeLessThan(4)
+  }
+})
+
 test('a failed tip says nothing was charged and takes focus', async ({
   page,
 }) => {

@@ -390,6 +390,36 @@ for (const keys of [false, true])
     expect(await marked(page)).toBeNull()
   })
 
+test('from one tipped line to another, Back twice returns to each place the writer was at', async ({
+  page,
+}) => {
+  await open(page, WRITER)
+  const see = section(page).getByRole('button', { name: 'See the words' })
+  const sheet = page.getByRole('dialog', { name: 'Words readers tipped' })
+  const left: number[] = []
+  for (const line of [LINES.green, LINES.late]) {
+    await see.scrollIntoViewIfNeeded()
+    await scrollQuiet(page)
+    left.push(await scrolledTo(page))
+    await see.click()
+    await sheet.getByRole('button', { name: line }).click()
+    await sheet
+      .getByRole('link', { name: 'Show these words in the article' })
+      .click()
+    await expect.poll(async () => (await marked(page))?.words).toBe(line)
+    await scrollQuiet(page)
+    expect(Math.abs((await scrolledTo(page)) - left.at(-1)!)).toBeGreaterThan(
+      200
+    )
+  }
+  for (const was of left.reverse()) {
+    await page.goBack()
+    await scrollQuiet(page)
+    expect(Math.abs((await scrolledTo(page)) - was)).toBeLessThan(40)
+  }
+  await expect(page).not.toHaveURL(/#w-/)
+})
+
 declare global {
   interface Window {
     wordsAsked: number[]
