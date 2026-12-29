@@ -1,0 +1,748 @@
+/// <reference types="vite/client" />
+/**
+ * A writer's own tips by the words they were given for
+ * (`activity.tippedWords`, `lib/pocket/tippedWords.ts`) against the figures
+ * Balance shows (`earnings.mine`) and the list of tips (`activity.mine`), in
+ * every state a tip can be in; where the words stand now
+ * (`activity.wordsNow`); who may read both, and what one opening reads.
+ */
+import { convexTest } from 'convex-test'
+import { describe, expect, it, vi } from 'vitest'
+import schema from '../../convex/schema'
+import { api, internal } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
+import { SETTLE_GRACE_LEDGERS, netOf } from '../../convex/lib/chain/tabLedger'
+import { parseWordsAnchor, textVersion } from '../../lib/passages/textVersion'
+import { rangeOfSentences } from '../../lib/passages/sentences'
+import { readShareable } from '../../convex/shares'
+import { activityItemOf } from '../../lib/payments/views'
+import {
+  figuresOf,
+  wordsByArticle,
+  type FigureKind,
+  type WordsEntry,
+} from '../../lib/pocket/tippedWords'
+import {
+  EPOCH,
+  HIGHLIGHT,
+  HIGHLIGHT_PREFIX,
+  LEDGER,
+  READER,
+  TOKEN,
+  UNICODE_PASSAGE,
+  VALID_UNTIL,
+  WRITER,
+  XLM,
+  as,
+  ev,
+  ingest,
+  modules,
+  prepare,
+  seed,
+  setLedger,
+  submit,
+  tip,
+  withTabEnv,
+  type Seeded,
+  type T,
+} from './tab-kit'
+
+withTabEnv()
+
+const big = BigInt
+/** Words inside the sentence the kit tips. */
+const PART = {
+  text: 'quick brown',
+  startOffset: HIGHLIGHT.startOffset + 4,
+  endOffset: HIGHLIGHT.startOffset + 15,
+}
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+
+type Where = { articleId?: Id<'articles'>; userId?: Id<'users'> }
+
+const read = (
+  t: T,
+  s: Seeded,
+  cursor: string | null,
+  numItems: number,
+  { articleId, userId }: Where = {}
+) =>
+  as(t, userId ?? s.authorId).query(api.activity.tippedWords, {
+    articleId: articleId ?? null,
+    paginationOpts: { numItems, cursor },
+  })
+
+/** Every page, one after the other. */
+async function all(t: T, s: Seeded, size = 50, where: Where = {}) {
+  const entries: WordsEntry[] = []
+  let cursor: string | null = null
+  for (;;) {
+    const r: Awaited<ReturnType<typeof read>> = await read(
+      t,
+      s,
+      cursor,
+      size,
+      where
+    )
+    entries.push(...r.page)
+    if (r.isDone) return entries
+    cursor = r.continueCursor
+  }
+}
+
+const mine = async (t: T, s: Seeded) =>
+  (
+    await as(t, s.authorId).query(api.activity.mine, {
+      role: 'writer',
+      paginationOpts: { numItems: 50, cursor: null },
+    })
+  ).page
+
+const earnings = async (t: T, s: Seeded) =>
+  (await as(t, s.authorId).query(api.earnings.mine, {}))!
+
+function figures(entries: readonly WordsEntry[]) {
+  const by: Record<FigureKind, number> = {
+    arrived: 0,
+    either: 0,
+    paid: 0,
+    coming: 0,
+    waiting: 0,
+  }
+  const units: Record<FigureKind, string> = {
+    arrived: '0',
+    either: '0',
+    paid: '0',
+    coming: '0',
+    waiting: '0',
+  }
+  for (const f of figuresOf(entries)) {
+    by[f.kind] = f.cents
+    expect(f.exact).toHaveLength(1)
+    expect(f.exact[0]!.token).toBe('XLM')
+    units[f.kind] = f.exact[0]!.units
+  }
+  return { ...by, units }
+}
+
+/**
+ * The same tips whatever the page size, each as `mine` gives it, and their
+ * sums what Balance shows. Returns the entries, newest first.
+ */
+async function check(t: T, s: Seeded): Promise<WordsEntry[]> {
+  const entries = await all(t, s)
+  for (const size of [1, 2, 3]) expect(await all(t, s, size)).toEqual(entries)
+  const expected = (await mine(t, s)).filter(
+    (e) =>
+      e.state !== 'not-paid' ||
+      e.notPaidReason === 'shortfall' ||
+      e.paidNetCents > 0
+  )
+  expect(
+    entries.map((entry) => {
+      const { line, start, out, paidNetUnits, ...rest } = entry
+      expect(line === null).toBe(rest.passage === null)
+      expect(start === null).toBe(rest.passage === null)
+      expect([true, false, null]).toContain(out)
+      expect(paidNetUnits).toMatch(/^\d+$/)
+      return rest
+    })
+  ).toEqual(
+    expected.map((e) => ({
+      ...e,
+      article: { ...e.article, authorUsername: null },
+    }))
+  )
+  // By article: the same tips, each once.
+  const byArticle = []
+  for (const articleId of [s.articleId, s.unregisteredId, s.otherArticleId])
+    byArticle.push(...(await all(t, s, 2, { articleId })))
+  expect(byArticle.map((e) => e.id).sort()).toEqual(
+    entries.map((e) => e.id).sort()
+  )
+
+  const e = await earnings(t, s)
+  const sum = figures(entries)
+  expect(sum.coming).toBe(e.pendingCents)
+  expect(sum.waiting).toBe(e.onHoldCents)
+  const grid = (cents: number) => Math.round(cents * 10_000)
+  expect(grid(sum.arrived) + grid(sum.either) + grid(sum.paid)).toBe(
+    grid(e.availableCents) + grid(e.collectedCents)
+  )
+  expect(
+    big(sum.units.arrived) + big(sum.units.either) + big(sum.units.paid)
+  ).toBe(big(e.baseUnits.available) + big(e.baseUnits.collected))
+  if (sum.either === 0) {
+    expect(sum.arrived).toBe(e.availableCents)
+    expect(sum.paid).toBe(e.collectedCents)
+    expect(sum.units.arrived).toBe(e.baseUnits.available)
+    expect(sum.units.paid).toBe(e.baseUnits.collected)
+  }
+  return entries
+}
+
+const settle = (to: number, gross: number, o = {}) =>
+  ev.tabSettled(
+    { cumulative: big(to), paidAfter: big(to), gross: big(gross) },
+    o
+  )
+
+const newWorld = () => convexTest(schema, modules)
+
+describe('the writer’s tips by their words', () => {
+  it('every state apart, and together what Balance shows', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    expect(await check(t, s)).toEqual([])
+
+    await tip(t, s, { cents: 100, highlight: HIGHLIGHT }) // to 10 M
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 25 }) // the whole article, to 12.5 M
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 50, highlight: PART }) // to 17.5 M
+    vi.advanceTimersByTime(1_000)
+    // Another writer's tip is in nobody else's list.
+    await tip(t, s, { cents: 10, articleId: s.otherArticleId })
+    let entries = await check(t, s)
+    expect(entries.map((e) => [e.amountCents, e.passage, e.start])).toEqual([
+      [50, 'quick brown', 124],
+      [25, null, null],
+      [100, HIGHLIGHT.text, 120],
+    ])
+    expect(figures(entries)).toMatchObject({ coming: 170.625, arrived: 0 })
+    // One sentence, two choices of words in it.
+    expect(entries[0]!.line).toBe(entries[2]!.line)
+    expect(wordsByArticle(entries)[0]!.lines).toHaveLength(3)
+
+    // The first two are paid on chain.
+    await ingest(t, settle(12_500_000, 12_500_000))
+    entries = await check(t, s)
+    expect(figures(entries)).toMatchObject({
+      arrived: 121.875,
+      coming: 48.75,
+      paid: 0,
+    })
+    // Paid out: the same tips, in the writer's wallet.
+    await ingest(t, ev.claimed(WRITER, netOf(big(12_500_000))))
+    entries = await check(t, s)
+    expect(figures(entries)).toMatchObject({
+      arrived: 0,
+      paid: 121.875,
+      coming: 48.75,
+    })
+    // The next one arrives after the payout, so it is not paid out.
+    await ingest(t, settle(17_500_000, 5_000_000))
+    entries = await check(t, s)
+    expect(entries.map((e) => e.out)).toEqual([false, true, true])
+    // The next payout takes it too.
+    await ingest(
+      t,
+      ev.claimed(WRITER, netOf(big(17_500_000)) - netOf(big(12_500_000)))
+    )
+    expect((await check(t, s)).map((e) => e.out)).toEqual([true, true, true])
+  })
+
+  it('a tip on hold, one paid in part, and what is left when it ends', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100, highlight: HIGHLIGHT }) // to 10 M
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 300 }) // to 40 M
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 25, highlight: PART }) // to 42.5 M
+    // The balance covered 15 M of 42.5: the second is part paid.
+    await ingest(
+      t,
+      ev.tabSettled({
+        cumulative: big(42_500_000),
+        paidAfter: big(15_000_000),
+        gross: big(15_000_000),
+      }),
+      ev.voucherSkipped(big(42_500_000), 4)
+    )
+    let entries = await check(t, s)
+    expect(entries.map((e) => [e.state, e.notPaidReason, e.out])).toEqual([
+      ['not-paid', 'shortfall', false],
+      ['not-paid', 'shortfall', false],
+      ['on-chain', null, false],
+    ])
+    expect(figures(entries)).toMatchObject({
+      arrived: 146.25,
+      waiting: 268.125,
+      coming: 0,
+    })
+    expect(figures(entries).units.arrived).toBe(
+      netOf(big(15_000_000)).toString()
+    )
+    // Paid out: no event is kept for a part, so of it only one of two is
+    // known, and it is said for neither.
+    await ingest(t, ev.claimed(WRITER, netOf(big(15_000_000))))
+    entries = await check(t, s)
+    expect(entries.map((e) => e.out)).toEqual([false, null, true])
+    expect(figures(entries)).toMatchObject({
+      arrived: 0,
+      either: 48.75,
+      paid: 97.5,
+      waiting: 268.125,
+    })
+    // The window ends: the part stays, the rest and the third are nothing.
+    await setLedger(t, VALID_UNTIL + SETTLE_GRACE_LEDGERS + 1)
+    await t.mutation(internal.tabs.sweepUnpaid, {})
+    entries = await check(t, s)
+    expect(entries.map((e) => [e.amountCents, e.notPaidReason])).toEqual([
+      [300, 'expired'],
+      [100, null],
+    ])
+    expect(figures(entries)).toMatchObject({ waiting: 0, either: 48.75 })
+    expect(await mine(t, s)).toHaveLength(3)
+  })
+
+  it('a tip that arrives between two pages is listed once, with its state then', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    for (const cents of [100, 25, 50]) {
+      await tip(t, s, { cents, highlight: HIGHLIGHT })
+      vi.advanceTimersByTime(1_000)
+    }
+    const first = await read(t, s, null, 2)
+    expect(first.page.map((e) => e.state)).toEqual(['accepted', 'accepted'])
+    await ingest(t, settle(17_500_000, 17_500_000))
+    const second = await read(t, s, first.continueCursor, 2)
+    expect(second.page.map((e) => [e.amountCents, e.state])).toEqual([
+      [100, 'on-chain'],
+    ])
+    // The first page is read again when its tips change.
+    const again = await read(t, s, null, 2)
+    const ids = [...again.page, ...second.page].map((e) => e.id)
+    expect(new Set(ids).size).toBe(3)
+    expect(figures([...again.page, ...second.page])).toMatchObject({
+      arrived: 170.625,
+      coming: 0,
+    })
+  })
+
+  it('two payouts in one ledger: the later one counts', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100 })
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 50 })
+    const one = { ledger: LEDGER + 5 }
+    await ingest(
+      t,
+      settle(10_000_000, 10_000_000, one),
+      ev.claimed(WRITER, netOf(big(10_000_000)), one),
+      settle(15_000_000, 5_000_000, one),
+      ev.claimed(WRITER, netOf(big(15_000_000)) - netOf(big(10_000_000)), one)
+    )
+    const entries = await check(t, s)
+    expect(entries.map((e) => e.out)).toEqual([true, true])
+    // The same rows, found in the other order.
+    await t.run(async (ctx) => {
+      const claims = await ctx.db.query('tabClaims').collect()
+      expect(claims).toHaveLength(2)
+      for (const { _id, _creationTime, ...claim } of claims.reverse()) {
+        await ctx.db.delete(_id)
+        await ctx.db.insert('tabClaims', claim)
+      }
+    })
+    expect((await all(t, s)).map((e) => e.out)).toEqual([true, true])
+  })
+
+  it('payouts of another address, another token or another test period say nothing', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100 })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    const claim = async (over: object) =>
+      t.run((ctx) =>
+        ctx.db.insert('tabClaims', {
+          network: 'TESTNET',
+          chainEpoch: EPOCH,
+          eventId: '9999999999999999999-0000000001',
+          txHash: 'ef'.repeat(32),
+          ledger: LEDGER + 100,
+          recipient: WRITER,
+          userId: s.authorId,
+          token: TOKEN,
+          amount: '1',
+          source: 'applied',
+          createdAt: Date.now(),
+          ...over,
+        })
+      )
+    await claim({ recipient: READER })
+    await claim({ token: `C${'A'.repeat(55)}` })
+    await claim({ chainEpoch: 'testnet-earlier' })
+    await claim({ amount: '0' })
+    expect((await all(t, s)).map((e) => e.out)).toEqual([false])
+    // Its own payout, behind more of another token than are looked at.
+    for (let i = 0; i < 50; i++)
+      await claim({ token: `C${'A'.repeat(55)}`, ledger: LEDGER + 200 + i })
+    await claim({})
+    expect((await all(t, s)).map((e) => e.out)).toEqual([null])
+  })
+
+  it('a changed payout address: each tip by the address it was paid to', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100 })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    await ingest(t, ev.claimed(WRITER, netOf(big(10_000_000))))
+    await t.run((ctx) =>
+      ctx.db.patch(s.authorId, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: undefined,
+      })
+    )
+    // Still theirs to read, with no verified address at all.
+    expect((await all(t, s)).map((e) => [e.state, e.out])).toEqual([
+      ['on-chain', true],
+    ])
+  })
+
+  it('paid with its event not here yet: on its way for an hour, then arrived', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    await ingest(t, ev.claimed(WRITER, netOf(big(10_000_000))))
+    // As after a confirmed payment that the indexer has not reached.
+    await t.run(async (ctx) => {
+      const pair = (await ctx.db.query('tabVouchers').first())!
+      await ctx.db.patch(pair._id, { indexedPaid: [] })
+      const receipt = (await ctx.db.query('tabReceipts').first())!
+      await ctx.db.patch(receipt._id, { settledEventId: undefined })
+    })
+    const strip = (entry: WordsEntry) => {
+      const { line, start, out, paidNetUnits, ...rest } = entry
+      void [line, start, out, paidNetUnits]
+      return rest
+    }
+    const same = async () => {
+      const [entry] = await all(t, s)
+      const [own] = await mine(t, s)
+      expect(strip(entry!)).toEqual({
+        ...own!,
+        article: { ...own!.article, authorUsername: null },
+      })
+      return entry!
+    }
+    vi.advanceTimersByTime(HOUR - 60_000)
+    expect(await same()).toMatchObject({ state: 'accepted', out: false })
+    expect(figures(await all(t, s))).toMatchObject({ coming: 97.5, paid: 0 })
+    vi.advanceTimersByTime(2 * 60_000)
+    // With no event of its own it cannot be said which side of the payout.
+    expect(await same()).toMatchObject({ state: 'on-chain', out: null })
+    expect(figures(await all(t, s))).toMatchObject({ coming: 0, either: 97.5 })
+  })
+
+  it('names no reader, and gives only what is the writer’s to see', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await t.run((ctx) =>
+      ctx.db.patch(s.readerId, { name: 'Rosalind Reader', email: 'r@x.test' })
+    )
+    const { receiptId } = await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    await tip(t, s, { cents: 10, articleId: s.otherArticleId })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    const seen = JSON.stringify([
+      await all(t, s),
+      await as(t, s.authorId).query(api.activity.wordsNow, { receiptId }),
+    ])
+    const account = await t.run(async (ctx) =>
+      (await ctx.db.query('tabAccounts').collect()).map((a) => a._id)
+    )
+    for (const secret of [
+      'Rosalind',
+      'r@x.test',
+      '"reader"',
+      READER,
+      s.readerId,
+      ...account,
+      'req-',
+    ])
+      expect(seen).not.toContain(secret)
+
+    // Nobody else's question about this article is answered.
+    for (const userId of [s.readerId, s.otherAuthorId]) {
+      expect(
+        (await read(t, s, null, 50, { articleId: s.articleId, userId })).page
+      ).toEqual([])
+      expect(
+        await as(t, userId).query(api.activity.wordsNow, { receiptId })
+      ).toBeNull()
+    }
+    expect(
+      await t.query(api.activity.tippedWords, {
+        articleId: s.articleId,
+        paginationOpts: { numItems: 50, cursor: null },
+      })
+    ).toEqual({ page: [], isDone: true, continueCursor: '' })
+    expect(await t.query(api.activity.wordsNow, { receiptId })).toBeNull()
+
+    // A tip on this article that was given to another writer.
+    await t.run((ctx) => ctx.db.patch(receiptId, { authorId: s.otherAuthorId }))
+    expect(await all(t, s, 50, { articleId: s.articleId })).toEqual([])
+    expect(
+      await as(t, s.authorId).query(api.activity.wordsNow, { receiptId })
+    ).toBeNull()
+  })
+
+  it('leaves out wallet tips, earlier test periods and tips that did not complete', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const kept = await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    vi.advanceTimersByTime(1_000)
+    const old = await tip(t, s, { cents: 25, highlight: HIGHLIGHT })
+    vi.advanceTimersByTime(1_000)
+    const failed = await tip(t, s, { cents: 50, highlight: HIGHLIGHT })
+    await t.run(async (ctx) => {
+      await ctx.db.patch(old.receiptId, { chainEpoch: 'testnet-earlier' })
+      await ctx.db.patch(failed.receiptId, { status: 'REJECTED' })
+      const row = (await ctx.db.query('highlightTips').first())!
+      const { _id, _creationTime, ...rest } = row
+      void [_id, _creationTime]
+      const tipId = await ctx.db.insert('highlightTips', {
+        ...rest,
+        channel: undefined,
+        tabReceiptId: undefined,
+        requestId: 'direct',
+      })
+      await ctx.db.insert('directTipCredits', {
+        userId: s.authorId,
+        chainEpoch: EPOCH,
+        at: Date.now(),
+        table: 'highlightTips',
+        tipId,
+        shareBaseUnits: '39000000',
+        token: TOKEN,
+        shareCents: 97.5,
+      })
+    })
+    for (const where of [{}, { articleId: s.articleId }])
+      expect((await all(t, s, 50, where)).map((e) => e.id)).toEqual([
+        kept.receiptId,
+      ])
+    expect(
+      await as(t, s.authorId).query(api.activity.wordsNow, {
+        receiptId: old.receiptId,
+      })
+    ).toBeNull()
+  })
+
+  it('the entries are the rows the lists and the receipt already draw', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    const [entry] = await all(t, s)
+    const [own] = await mine(t, s)
+    const item = activityItemOf(entry!, Date.now())
+    expect(item).toEqual({
+      ...activityItemOf(own!, Date.now()),
+      article: { ...activityItemOf(own!, Date.now()).article, href: null },
+    })
+  })
+})
+
+describe('where the words stand now', () => {
+  async function world() {
+    const t = newWorld()
+    const s = await seed(t)
+    const where = (receiptId: string) =>
+      as(t, s.authorId).query(api.activity.wordsNow, { receiptId })
+    /** An edit, as the editor writes one. */
+    const write = (content: unknown, over: object = {}) =>
+      t.run((ctx) =>
+        ctx.db.patch(s.articleId, { content, updatedAt: Date.now(), ...over })
+      )
+    return { t, s, where, write }
+  }
+  const doc = (...texts: string[]) => ({
+    type: 'doc',
+    content: texts.map((text) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text }],
+    })),
+  })
+  const TEXT = HIGHLIGHT_PREFIX + HIGHLIGHT.text + UNICODE_PASSAGE
+
+  it('opens the article at the exact words, and says when it cannot', async () => {
+    const { t, s, where, write } = await world()
+    vi.advanceTimersByTime(MINUTE)
+    const { receiptId } = await tip(t, s, { highlight: PART })
+    const href = '/writer/on-writing-well'
+    const place = await where(receiptId)
+    expect(place).toEqual({
+      at: 'here',
+      href: `${href}#w-${textVersion(TEXT)}-${PART.startOffset}-${PART.endOffset}`,
+    })
+    // An edit before the sentence: the words are found where they are now.
+    const after = doc('One line 🚢.', TEXT)
+    await write(after)
+    const moved = await where(receiptId)
+    expect(moved?.at).toBe('here')
+    const target = parseWordsAnchor(
+      new URL((moved as { href: string }).href, 'https://x.test').hash
+    )!
+    const text = readShareable(after)!.canonical.text
+    expect(target.version).toBe(textVersion(text))
+    expect(text.slice(target.startOffset, target.endOffset)).toBe(PART.text)
+
+    await write(doc('And quick brown again.', TEXT))
+    expect(await where(receiptId)).toMatchObject({ at: 'here' })
+    await write(doc('A quick brown dog.'))
+    expect(await where(receiptId)).toEqual({ at: 'changed', href })
+    await write(doc('A quick brown dog. A quick brown cat.'))
+    expect(await where(receiptId)).toEqual({ at: 'twice', href })
+    await write(doc('Nothing of it.'))
+    expect(await where(receiptId)).toEqual({ at: 'gone', href })
+
+    // The writer's name of now, and no address for a text taken down.
+    await t.run((ctx) => ctx.db.patch(s.authorId, { username: 'renamed' }))
+    expect(await where(receiptId)).toEqual({
+      at: 'gone',
+      href: '/renamed/on-writing-well',
+    })
+    await write(doc(TEXT), { published: false })
+    expect(await where(receiptId)).toEqual({ at: 'unpublished' })
+    await t.run((ctx) => ctx.db.delete(s.articleId))
+    expect(await where(receiptId)).toEqual({ at: 'unpublished' })
+  })
+
+  it('of the same sentence twice, the one that was tipped', async () => {
+    const { t, s, where, write } = await world()
+    const content = doc('Row on. Rest.', 'Row on. Rest.')
+    await write(content)
+    vi.advanceTimersByTime(MINUTE)
+    const { sentences } = readShareable(content)!
+    const tips = []
+    for (const index of [0, 2]) {
+      const { startOffset, endOffset } = rangeOfSentences(
+        sentences,
+        index,
+        index
+      )!
+      const { receiptId } = await tip(t, s, {
+        highlight: { text: 'Row on.', startOffset, endOffset },
+      })
+      tips.push({ receiptId, startOffset, endOffset })
+    }
+    expect(tips[1]!.startOffset).toBeGreaterThan(tips[0]!.startOffset)
+    for (const { receiptId, startOffset, endOffset } of tips)
+      expect(((await where(receiptId)) as { href: string }).href).toMatch(
+        new RegExp(`-${startOffset}-${endOffset}$`)
+      )
+    // Two lines, each told apart from the other.
+    const lines = wordsByArticle(await all(t, s), { inOrder: true })[0]!.lines
+    expect(lines.map((l) => [l.words, l.again, l.tips[0]!.start])).toEqual(
+      tips.map((x) => ['Row on.', true, x.startOffset])
+    )
+    // A tip at the very moment of an edit is not taken for one after it.
+    await write(content, { updatedAt: Date.now() - 1_000 })
+    for (const { receiptId } of tips)
+      expect(await where(receiptId)).toMatchObject({ at: 'twice' })
+    await write(content, { updatedAt: Date.now() - MINUTE })
+    for (const { receiptId } of tips)
+      expect(await where(receiptId)).toMatchObject({ at: 'here' })
+    // After an edit before them nobody can say which was which.
+    await write(doc('New. Row on. Rest.', 'Row on. Rest.'))
+    for (const { receiptId } of tips)
+      expect(await where(receiptId)).toMatchObject({ at: 'twice' })
+  })
+
+  it('a tip on the whole article, an odd id, and a text too large to search', async () => {
+    const { t, s, where, write } = await world()
+    const whole = await tip(t, s, {})
+    expect(await where(whole.receiptId)).toEqual({
+      at: 'whole',
+      href: '/writer/on-writing-well',
+    })
+    for (const id of ['', 'nope', s.articleId])
+      expect(await where(id)).toBeNull()
+    const { receiptId } = await tip(t, s, { highlight: HIGHLIGHT })
+    await write(doc('e' + '\u0301'.repeat(200)))
+    expect(await where(receiptId)).toEqual({
+      at: 'unknown',
+      href: '/writer/on-writing-well',
+    })
+  })
+})
+
+describe('what one opening reads', () => {
+  /** As the server counts it. */
+  const metered = async (
+    t: T,
+    s: Seeded,
+    articleId: Id<'articles'> | null,
+    numItems = 25
+  ) =>
+    as(t, s.authorId).query(async (ctx) => {
+      const { page, isDone } = await ctx.runQuery(api.activity.tippedWords, {
+        articleId,
+        paginationOpts: { numItems, cursor: null },
+      })
+      const m = await ctx.meta.getTransactionMetrics()
+      return {
+        tips: page.length,
+        isDone,
+        documents: m.documentsRead.used,
+        bytes: m.bytesRead.used,
+        queries: m.databaseQueries.used,
+      }
+    })
+
+  /** One real tip on a sentence, copied: receipt, tip and count each. */
+  async function many(t: T, s: Seeded, count: number) {
+    await submit(t, s, await prepare(t, s, { highlight: HIGHLIGHT }))
+    await t.run(async (ctx) => {
+      const receipt = (await ctx.db.query('tabReceipts').first())!
+      const row = (await ctx.db.query('highlightTips').first())!
+      const counted = (await ctx.db.query('tipCountEntries').first())!
+      const bare = <D extends { _id: unknown; _creationTime: number }>(
+        doc: D
+      ) => {
+        const { _id, _creationTime, ...rest } = doc
+        void [_id, _creationTime]
+        return rest
+      }
+      for (let i = 1; i < count; i++) {
+        const tipRowId = await ctx.db.insert('highlightTips', {
+          ...bare(row),
+          requestId: `copy-${i}`,
+        })
+        await ctx.db.insert('tabReceipts', {
+          ...bare(receipt),
+          tipRowId,
+          seq: i + 1,
+          acceptedAt: receipt.acceptedAt - i,
+        })
+        await ctx.db.insert('tipCountEntries', {
+          ...bare(counted),
+          rowId: tipRowId,
+        })
+      }
+    })
+  }
+
+  it.each([
+    [1, 1],
+    [25, 25],
+    [600, 25],
+  ])('with %i tips: %i of them', async (count, listed) => {
+    const t = newWorld()
+    const s = await seed(t)
+    await many(t, s, count)
+    for (const articleId of [null, s.articleId]) {
+      const cost = await metered(t, s, articleId)
+      expect(cost).toMatchObject({ tips: listed, isDone: count <= listed })
+      // The receipt, its tip and its count, and the session and the user.
+      expect(cost.documents).toBeLessThanOrEqual(3 * (listed + 1) + 4)
+      if (process.env.SHOW_COST)
+        process.stdout.write(
+          `${JSON.stringify({ count, one: articleId !== null, ...cost })}\n`
+        )
+    }
+  })
+})

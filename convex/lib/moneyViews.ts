@@ -222,7 +222,7 @@ export async function indexedPair(
 // can predate indexed ranges or have lost their event. This clock affects
 // display only. Time passing does not rerun a query, so the reader may
 // need the next data change or a reload to see the update after an hour.
-function waitingForIndex(tip: Tip | null) {
+export function waitingForIndex(tip: Tip | null) {
   const at = tip?.earningsAppliedAt
   if (at === undefined || at <= 0) return false
   const age = Date.now() - at

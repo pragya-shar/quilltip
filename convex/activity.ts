@@ -12,6 +12,8 @@ import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
+import { textVersion, wordsAnchor } from '../lib/passages/textVersion'
+import { wordsNow as placeOf } from '../lib/passages/wordsNow'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
 import { walletTipsEnabled } from './lib/chain/tipPrepare'
 import { unpaidCents } from './lib/chain/balanceFigures'
@@ -21,7 +23,10 @@ import {
   tipCreditOf,
   type TipCredit,
 } from './lib/creditedPayee'
-import { receiptArticlePublication } from './lib/publishedArticle'
+import {
+  getPublishedArticle,
+  receiptArticlePublication,
+} from './lib/publishedArticle'
 import { receiptReader } from './lib/receiptParties'
 import {
   paidPartOf,
@@ -40,9 +45,11 @@ import {
   receiptShareCents,
   settledTxHash,
   tipRowOf,
+  waitingForIndex,
   type MoneyState,
   type NotPaidReason,
 } from './lib/moneyViews'
+import { readShareable } from './shares'
 
 export type ActivityEntry = {
   id: string
@@ -96,45 +103,26 @@ export type ActivityEntry = {
   baseUnits: { token: TipTokenCode | null; gross: string; net: string }
 }
 
-/**
- * What of this receipt its pair has paid on chain, gross and net, and the
- * token the pair is in.
- */
-async function paidOf(
-  ctx: QueryCtx,
-  receipt: Doc<'tabReceipts'>,
-  indexed: Doc<'tabVouchers'> | null,
-  ownToken: string | null
-) {
-  const pair =
-    indexed ??
-    (await tabVoucher(
-      ctx,
-      receipt.tabAccountId,
-      receipt.keyId,
-      receipt.writerAddress
-    ))
-  return {
-    ...paidPartOf(receipt, BigInt(pair?.paidOnChain ?? '0')),
-    token: tokenCodeOf(receipt.network, pair?.tokenContractId, ownToken),
-  }
+/** What one entry is made of, read before it: every figure is worked out in
+ * one place, whichever list the tip stands in. */
+type EntryParts = {
+  receipt: Doc<'tabReceipts'>
+  role: ActivityEntry['role']
+  row: Doc<'tips'> | Doc<'highlightTips'> | null
+  cents: number
+  /** The pair whose indexed payment covers this receipt (`indexedPair`). */
+  indexed: Doc<'tabVouchers'> | null
+  /** What of the receipt is paid on chain (`paidPartOf`). */
+  paid: { gross: bigint; net: bigint }
+  token: TipTokenCode | null
+  author: Doc<'users'> | null
 }
 
-async function entryOf(
-  ctx: QueryCtx,
-  receipt: Doc<'tabReceipts'>,
-  role: 'reader' | 'writer',
-  ownToken: string | null
-): Promise<ActivityEntry> {
-  const row = await tipRowOf(ctx, receipt)
-  const cents = await receiptCents(ctx, receipt)
-  const author = await ctx.db.get(receipt.authorId)
-  const indexed = await indexedPair(ctx, receipt, row)
+function entryFrom(parts: EntryParts): ActivityEntry {
+  const { receipt, role, row, cents, indexed, paid, token, author } = parts
   const { state, reason } = moneyStateOf(
     receiptDisplayStatus(receipt, indexed, row)
   )
-  const net = receiptNet(receipt)
-  const paid = await paidOf(ctx, receipt, indexed, ownToken)
   const gross = BigInt(receipt.amount)
   const share = receiptShareCents(receipt, cents)
   // The paid part as the lifetime totals count it (#552): the writer's
@@ -171,14 +159,46 @@ async function entryOf(
     state,
     notPaidReason: reason,
     at: receipt.acceptedAt,
-    txHash:
-      role === 'reader' ? await settledTxHash(ctx, receipt, indexed) : null,
+    txHash: null,
     baseUnits: {
-      token: paid.token,
+      token,
       gross: receipt.amount,
-      net: net.toString(),
+      net: receiptNet(receipt).toString(),
     },
   }
+}
+
+async function entryOf(
+  ctx: QueryCtx,
+  receipt: Doc<'tabReceipts'>,
+  role: ActivityEntry['role'],
+  ownToken: string | null
+): Promise<ActivityEntry> {
+  const row = await tipRowOf(ctx, receipt)
+  const cents = await receiptCents(ctx, receipt)
+  const author = await ctx.db.get(receipt.authorId)
+  const indexed = await indexedPair(ctx, receipt, row)
+  const pair =
+    indexed ??
+    (await tabVoucher(
+      ctx,
+      receipt.tabAccountId,
+      receipt.keyId,
+      receipt.writerAddress
+    ))
+  const entry = entryFrom({
+    receipt,
+    role,
+    row,
+    cents,
+    indexed,
+    paid: paidPartOf(receipt, BigInt(pair?.paidOnChain ?? '0')),
+    token: tokenCodeOf(receipt.network, pair?.tokenContractId, ownToken),
+    author,
+  })
+  if (role === 'reader')
+    entry.txHash = await settledTxHash(ctx, receipt, indexed)
+  return entry
 }
 
 async function activityPage(
@@ -372,6 +392,261 @@ export const mineOnArticle = query({
       })
     }
     return { tips, complete }
+  },
+})
+
+/** One tip a writer received, with the words it was given for. */
+export type TippedWordsEntry = ActivityEntry & {
+  /** Names the tipped sentences, the same for every tip on them; null for a
+   * tip on the whole article. */
+  line: string | null
+  /** Where the words began in the text of then, to keep an article's order;
+   * null for a tip on the whole article. */
+  start: number | null
+  /** Whether the paid part has been paid out to the writer since. Null: it
+   * cannot be told for this tip. */
+  out: boolean | null
+  /** The writer's exact share of the part paid on chain, in base units. */
+  paidNetUnits: string
+}
+
+/** At most this many payouts of one address are read to find its newest in
+ * one token. */
+const CLAIMS_READ = 50
+
+/**
+ * The event id of the newest payout to an address in one token, null when
+ * there is none, undefined when it was not found among those read. A payout
+ * takes everything that has arrived for its address, so the tips paid before
+ * it are paid out and the ones after it are not. (Pocket's two totals use
+ * the average price of what was paid out, so between two payouts at two
+ * prices these sums can differ from them by that difference in cents; the
+ * token amounts do not.)
+ */
+async function newestPayout(
+  ctx: QueryCtx,
+  chainEpoch: string,
+  recipient: string,
+  token: string
+): Promise<string | null | undefined> {
+  let newest: Doc<'tabClaims'> | null = null
+  let read = 0
+  for await (const claim of ctx.db
+    .query('tabClaims')
+    .withIndex('by_epoch_recipient_ledger', (q) =>
+      q.eq('chainEpoch', chainEpoch).eq('recipient', recipient)
+    )
+    .order('desc')) {
+    // Two payouts in one ledger: the later event is the newer one.
+    if (newest && claim.ledger < newest.ledger) break
+    if (read++ === CLAIMS_READ) return newest?.eventId
+    if (claim.token !== token || BigInt(claim.amount) <= BigInt(0)) continue
+    if (!newest || claim.eventId > newest.eventId) newest = claim
+  }
+  return newest?.eventId ?? null
+}
+
+/**
+ * The signed-in writer's own balance tips with the words they were given
+ * for, newest first: all articles, or one of them. Only while the writer has
+ * the list open, one page on each press.
+ *
+ * Each entry is the one `mine` gives the writer for the same tip, except
+ * `article.authorUsername`, which is always null: no article is read here.
+ * A tip that failed with nothing paid is left out of its page; it earned
+ * nothing. Tips paid straight from a wallet are in `mineDirect`.
+ *
+ * At most four documents a tip (the receipt, its tip, the count that names
+ * its sentences, and the pair's voucher for a tip on hold or part paid),
+ * three more reads for one paid within the hour, and one payout an address.
+ */
+export const tippedWords = query({
+  args: {
+    articleId: v.union(v.id('articles'), v.null()),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, args) => {
+    const page: TippedWordsEntry[] = []
+    const me = await caller(ctx)
+    if (!me) return { page, isDone: true, continueCursor: '' }
+    const { chainEpoch, tokenContractId: ownToken } = me.chain
+    const { articleId } = args
+    const opts = {
+      ...args.paginationOpts,
+      numItems: Math.min(Math.max(1, args.paginationOpts.numItems), 50),
+    }
+    const receipts = ctx.db.query('tabReceipts')
+    const result = articleId
+      ? await receipts
+          .withIndex('by_epoch_article_accepted', (q) =>
+            q.eq('chainEpoch', chainEpoch).eq('articleId', articleId)
+          )
+          .order('desc')
+          // The index names the article and not who may read it.
+          .filter((q) => q.eq(q.field('authorId'), me.userId))
+          .paginate(opts)
+      : await receipts
+          .withIndex('by_author_accepted', (q) => q.eq('authorId', me.userId))
+          .order('desc')
+          .filter((q) => q.eq(q.field('chainEpoch'), chainEpoch))
+          .paginate(opts)
+
+    const payouts = new Map<string, Promise<string | null | undefined>>()
+    const paidOut = async (
+      receipt: Doc<'tabReceipts'>,
+      token: string | undefined
+    ): Promise<boolean | null> => {
+      if (!token) return null
+      const key = `${receipt.writerAddress} ${token}`
+      if (!payouts.has(key))
+        payouts.set(
+          key,
+          newestPayout(ctx, chainEpoch, receipt.writerAddress, token)
+        )
+      const newest = await payouts.get(key)
+      if (newest === null) return false
+      if (newest === undefined) return null
+      // Of a part paid tip no event is kept, and an old one can lack it.
+      return receipt.status === 'SETTLED' && receipt.settledEventId
+        ? receipt.settledEventId < newest
+        : null
+    }
+
+    for (const receipt of result.page) {
+      const row = await tipRowOf(ctx, receipt)
+      const settled = receipt.status === 'SETTLED'
+      const waiting = settled && waitingForIndex(row)
+      const indexed = waiting ? await indexedPair(ctx, receipt, row) : null
+      // An accepted tip has no part paid and a settled one is paid whole. The
+      // pair's voucher lists every tip in it, so it is read for others only.
+      const pair =
+        receipt.status === 'ACCEPTED' || (settled && (!waiting || indexed))
+          ? indexed
+          : await tabVoucher(
+              ctx,
+              receipt.tabAccountId,
+              receipt.keyId,
+              receipt.writerAddress
+            )
+      const paid = paidPartOf(
+        receipt,
+        settled && !waiting
+          ? BigInt(receipt.cumulativeAfter)
+          : BigInt(pair?.paidOnChain ?? '0')
+      )
+      const token = pair?.tokenContractId ?? row?.tokenContractId
+      const entry = entryFrom({
+        receipt,
+        role: 'writer',
+        row,
+        cents: await receiptCents(ctx, receipt),
+        indexed,
+        paid,
+        token: tokenCodeOf(receipt.network, token, ownToken),
+        author: null,
+      })
+      const arrived = paid.gross > BigInt(0)
+      if (
+        entry.state === 'not-paid' &&
+        entry.notPaidReason !== 'shortfall' &&
+        !arrived
+      )
+        continue
+      const words = row && 'highlightText' in row ? row : null
+      const counted =
+        words &&
+        (await ctx.db
+          .query('tipCountEntries')
+          .withIndex('by_source_row', (q) =>
+            q.eq('source', 'highlightTips').eq('rowId', words._id)
+          )
+          .first())
+      page.push({
+        ...entry,
+        line: words
+          ? (counted?.passageId ?? `highlight:${words.highlightId}`)
+          : null,
+        start: words ? words.startOffset : null,
+        paidNetUnits: paid.net.toString(),
+        out:
+          arrived && entry.state !== 'accepted'
+            ? await paidOut(receipt, token)
+            : false,
+      })
+    }
+    return { ...result, page }
+  },
+})
+
+/** Where the words of one tip stand in the article now. */
+export type WordsNowAnswer =
+  /** `href` opens the article at the words. */
+  | { at: 'here'; href: string }
+  /** `href` opens the article at its top. `whole`: the tip was on the whole
+   * article. `unknown`: the text is too large to look for words in. */
+  | { at: 'twice' | 'changed' | 'gone' | 'whole' | 'unknown'; href: string }
+  | { at: 'unpublished' }
+
+/**
+ * Every change to an article's text moves its `updatedAt` forward, so a tip
+ * begun after it was given on the text of now. Not a tip begun this soon
+ * after: a change and a tip written at the same moment keep no order. (The
+ * receipt's own `contentHash` is the registered text, which can be older
+ * than the one the reader saw.)
+ */
+const EDIT_SETTLES_MS = 10_000
+
+/**
+ * Where the words of one tip stand now, for the writer who received it. Read
+ * for the one line they open: it reads the article. Null, and nothing else,
+ * for any other question: another writer's tip, one of an earlier epoch, an
+ * id that is no receipt's, and signed out.
+ */
+export const wordsNow = query({
+  args: { receiptId: v.string() },
+  handler: async (ctx, args): Promise<WordsNowAnswer | null> => {
+    const me = await caller(ctx)
+    const id = ctx.db.normalizeId('tabReceipts', args.receiptId)
+    const receipt = me && id ? await ctx.db.get(id) : null
+    if (
+      !me ||
+      !receipt ||
+      receipt.authorId !== me.userId ||
+      receipt.chainEpoch !== me.chain.chainEpoch
+    )
+      return null
+    const article = await getPublishedArticle(ctx, receipt.articleId)
+    const name = me.user.username.trim()
+    const slug = article?.authorId === me.userId ? article.slug.trim() : ''
+    const href =
+      name && slug
+        ? `/${encodeURIComponent(name)}/${encodeURIComponent(slug)}`
+        : null
+    if (!article || !href) return { at: 'unpublished' }
+    const row = await tipRowOf(ctx, receipt)
+    if (!row || !('highlightText' in row)) return { at: 'whole', href }
+    const text = readShareable(article.content)
+    if (!text) return { at: 'unknown', href }
+    const counted = await ctx.db
+      .query('tipCountEntries')
+      .withIndex('by_source_row', (q) =>
+        q.eq('source', 'highlightTips').eq('rowId', row._id)
+      )
+      .first()
+    const place = await placeOf(article._id, text, {
+      text: row.highlightText,
+      startOffset: row.startOffset,
+      endOffset: row.endOffset,
+      passageId: counted?.passageId ?? null,
+      sameVersion: article.updatedAt < row.createdAt - EDIT_SETTLES_MS,
+    })
+    if (place.at !== 'here') return { at: place.at, href }
+    const { startOffset, endOffset } = place
+    const version = textVersion(text.canonical.text)
+    return {
+      at: 'here',
+      href: `${href}#${wordsAnchor({ version, startOffset, endOffset })}`,
+    }
   },
 })
 
