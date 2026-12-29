@@ -352,6 +352,69 @@ it('the list of wallets comes once they are read: a press on its way opens none'
   expect(connects).toBe(1)
 })
 
+it('the wallets can be chosen again once one of them has said no: a press on its way opens none', async () => {
+  let connects = 0
+  let refuse = () => {}
+  await open({ ...CASES[0]!, search: 'closing' }, () => ({
+    connect: () => {
+      connects++
+      return new Promise((_, reject) => {
+        refuse = () => reject(new Error('The wallet was closed'))
+      })
+    },
+  }))
+  await click(button('Withdraw 4 XLM')!)
+  await until(() => expect(button(/Albedo/), words()).toBeDefined())
+  await finger(/Albedo/, SETTLE_MS + 50)
+  expect(connects).toBe(1)
+  clock = 20_000
+  await act(async () => refuse())
+  await until(() =>
+    expect(document.querySelector('.qt-add__wallet:disabled')).toBeNull()
+  )
+  await fingers(/Albedo/, 10_000)
+  await fingers(/Albedo/, 10_380)
+  expect(connects).toBe(1)
+  await finger(/Albedo/, 10_000 + SETTLE_MS + 50)
+  expect(connects).toBe(2)
+})
+
+it('a button that was busy is read first as it comes back by itself', async () => {
+  let asks = 0
+  let answer = () => {}
+  await open({
+    name: 'a busy button',
+    search: 'connected',
+    confirm: 'Add $10',
+    async element() {
+      const { createElement, useState } = await import('react')
+      const { AskButton } = await import('@/components/pocket/money/AskButton')
+      return createElement(function Busy() {
+        const [loading, setLoading] = useState(false)
+        answer = () => setLoading(false)
+        return createElement(AskButton, {
+          asks: 'review|$10',
+          loading,
+          onClick() {
+            asks++
+            setLoading(true)
+          },
+          children: 'Add $10',
+        })
+      })
+    },
+  })
+  await finger('Add $10', SETTLE_MS + 50)
+  expect(asks).toBe(1)
+  clock = 20_000
+  await act(async () => answer())
+  await fingers('Add $10', 10_000)
+  await fingers('Add $10', 10_380)
+  expect(asks).toBe(1)
+  await finger('Add $10', 10_000 + SETTLE_MS + 50)
+  expect(asks).toBe(2)
+})
+
 // The first wallet takes the focus as the list comes. Enter that is still down
 // from the button before it repeats there, and each repeat clicks.
 it('the list of wallets comes while Enter is held from the button before it: none opens until Enter is pressed anew', async () => {

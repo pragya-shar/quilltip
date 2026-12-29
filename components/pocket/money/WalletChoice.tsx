@@ -76,9 +76,12 @@ export function WalletChoice({
   useEffect(() => {
     if (rows) first.current?.focus({ preventScroll: true })
   }, [rows])
-  // A row opens a wallet, and the rows come once the wallets are read: a
-  // press on its way as they come opens none.
-  const list = useFreshAction<HTMLUListElement>(rows && 'wallets')
+  // A row opens a wallet, and the rows come once the wallets are read, and
+  // again once a wallet that was asked has said no: a press on its way as they
+  // come opens none.
+  const list = useFreshAction<HTMLUListElement>(
+    rows && pendingId === null ? 'wallets' : null
+  )
 
   if (failed)
     return (

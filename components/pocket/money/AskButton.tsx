@@ -21,6 +21,9 @@ export function AskButton({
    * a figure that moves by itself, as a price or a fee does. */
   asks: string
 }) {
-  const ref = useFreshAction<HTMLButtonElement & HTMLAnchorElement>(asks)
+  // Busy, it takes no press. It counts as new as it comes back by itself.
+  const ref = useFreshAction<HTMLButtonElement & HTMLAnchorElement>(
+    button.loading ? null : asks
+  )
   return <Button {...button} ref={ref} />
 }
