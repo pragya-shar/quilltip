@@ -8,6 +8,7 @@
  */
 import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
+import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Buffer } from 'buffer'
 import {
@@ -2064,6 +2065,51 @@ describe('settlement soon after acceptance, by default', () => {
     expect(await indexAsks(t)).toHaveLength(2)
   }, 30_000)
 
+  it('still asks the index and drains the next batch if the status write fails', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await seedPairs(t, MAX_SETTLE_BATCH + 1, { ageMs: DUE })
+    const { _handler } = settleDue as unknown as {
+      _handler: (ctx: unknown, args: object) => Promise<object>
+    }
+    let failed = 0
+    const result = t
+      .action(async (ctx) => {
+        const runMutation = async (
+          ref: Parameters<ActionCtx['runMutation']>[0],
+          args: Record<string, unknown>
+        ) => {
+          if (
+            getFunctionName(ref) ===
+            getFunctionName(internal.tabSettlement.recordSettlerRun)
+          ) {
+            failed++
+            throw new Error('private status failure details')
+          }
+          return ctx.runMutation(ref, args)
+        }
+        return _handler({ ...ctx, runMutation }, {})
+      })
+      .catch(() => null)
+    for (let i = 0; i < 60; i++) await vi.advanceTimersByTimeAsync(1_000)
+    expect(failed).toBe(1)
+    expect(await result).toMatchObject({
+      status: 'confirmed',
+      settled: MAX_SETTLE_BATCH,
+      remainingDue: 1,
+    })
+    await untilChainEnds(t)
+    expect(await indexAsks(t)).toHaveLength(2)
+    expect(await scheduledRuns(t)).toHaveLength(1)
+    expect(await readyCount(t)).toBe(0)
+    expect(fake.calls.send).toBe(2)
+    const output = errors.mock.calls.flat().map(String).join('\n')
+    expect(output).toContain('TAB_SETTLER_STATUS_NOT_RECORDED')
+    expect(output).not.toContain('private status failure details')
+  }, 30_000)
+
   it('asks only once the run has let go of its lease, and does not need the answer', async () => {
     const t = convexTest(schema, modules)
     wireAction(new FakeTab())
@@ -3473,7 +3519,12 @@ describe('settler freshness (#647)', () => {
     deps.ledger.recordRun = async () => {
       throw new Error('status unavailable')
     }
-    await expect(runSettlementCycle(deps)).rejects.toThrow('status unavailable')
+    expect(await runSettlementCycle(deps)).toMatchObject({
+      status: 'nothing_due',
+    })
+    expect(deps.logs).toContainEqual({
+      code: 'TAB_SETTLER_STATUS_NOT_RECORDED',
+    })
     expect(await ledgerOf(t).acquireLease('following')).toBe(true)
     expect(await lastOkAt(t)).toBeNull()
   })

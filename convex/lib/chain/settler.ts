@@ -1092,7 +1092,15 @@ async function resolveOpen(
 
 /** A run that ends without an error and not `failed` records its end time. */
 async function recordOk(deps: SettlerDeps, result: CycleResult): Promise<void> {
-  if (result.status !== 'failed') await deps.ledger.recordRun(deps.now())
+  if (result.status === 'failed') return
+  // This is only an operator heartbeat. Losing it must not hide a confirmed
+  // payment from the index or prevent another batch from being scheduled.
+  const at = deps.now()
+  try {
+    await deps.ledger.recordRun(at)
+  } catch {
+    deps.log('TAB_SETTLER_STATUS_NOT_RECORDED', {})
+  }
 }
 
 /**

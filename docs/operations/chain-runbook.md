@@ -1184,6 +1184,9 @@ the lease time alone. After redeploying the newer code, verify the first
 successful run and matching status. If duplicate rows exist, the check
 reports no verified time. Each successful run removes one excess marker
 and records the new time. Verify that only one matching row remains.
+A failed status write logs `TAB_SETTLER_STATUS_NOT_RECORDED`. The worker
+still requests indexing and schedules any remaining batch. Check the next
+heartbeat and ledger before considering any manual action.
 Do not rely on an older status page during rollback. A worker still running
 at rollback can finish a payment before an older backend refuses its status
 write. Reconcile the original transaction before taking further action.
