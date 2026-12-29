@@ -32,7 +32,6 @@ import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import type { AccountRow } from '@/lib/drafts/accountErrors'
 import { needsAdding } from '@/lib/drafts/record'
 import { SETTLE_DOC_MS } from '@/hooks/write/useSettledDoc'
-import { watchPointer } from '@/hooks/write/useSettlingPresses'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
 import { useCaretPlace } from '@/hooks/write/useCaretPlace'
 import { LOST_SHARE_LINE, publishedSentence } from '@/lib/drafts/shareLine'
@@ -88,8 +87,6 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
    * is pressed again. */
   const [notPublished, setNotPublished] = useState<typeof session>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  // So the press that opens Publish is known to the sheets' press guard.
-  useEffect(() => watchPointer(), [])
   const upload = useBodyImageUpload(editor)
   // Back where the writer left off (never on a new draft: it starts at its
   // title).

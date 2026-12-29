@@ -59,6 +59,9 @@ let pointerDown: {
 let keyDown: { target: EventTarget | null; step: number } | null = null
 /** When the last pointer went up. */
 let pointerUpAt: number | null = null
+/** When the page last took a pointer going down or up: on a busy page, later
+ * than the press itself. */
+let pointerTakenAt = -Infinity
 
 const related = (a: EventTarget | null, b: EventTarget | null) =>
   a instanceof Node &&
@@ -167,6 +170,7 @@ if (typeof window !== 'undefined') {
     'pointerdown',
     (event) => {
       pointerDown = { target: event.target, at: now(), step: ++step }
+      pointerTakenAt = pointerDown.at
     },
     true
   )
@@ -174,6 +178,7 @@ if (typeof window !== 'undefined') {
     'pointerup',
     (event) => {
       pointerUpAt = pressedAt(event)
+      pointerTakenAt = now()
     },
     true
   )
@@ -185,6 +190,18 @@ if (typeof window !== 'undefined') {
     },
     true
   )
+}
+
+/**
+ * When the page last took a pointer going down or up, anywhere on it, on the
+ * page's clock; before the first, a time long past. Not the press's own time
+ * (`pressedAt`): a busy page takes a press late, what the press opens comes
+ * after that, and a hold for it counts from there. Noted from the first page
+ * on, so a sheet knows the press that opened it, also the first sheet of a
+ * page load, whose own code was not there to note it (`useSettlingPresses`).
+ */
+export function lastPointerAt(): number {
+  return pointerTakenAt
 }
 
 /** A modal closed or unmounted: hold pointer clicks for `ms` from now.
@@ -215,5 +232,6 @@ export function resetPresses() {
   keysUntil = 0
   pointerDown = null
   pointerUpAt = null
+  pointerTakenAt = -Infinity
   keyDown = null
 }
