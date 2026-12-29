@@ -149,8 +149,6 @@ export const record = {
     recordLabel: null,
     contractAddress: NFT_CONTRACT,
     metadataUrl: 'https://quilltip.test/api/nft/7',
-    mintedBy: undefined,
-    currentOwner: undefined,
     ownerAddress: address ?? undefined,
     txHash: undefined,
     chainVerifiedAt: AT,

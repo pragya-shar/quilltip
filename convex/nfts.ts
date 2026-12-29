@@ -22,7 +22,9 @@ function shownCover(article: Doc<'articles'>): string | undefined {
  * An NFT row as the public reads return it: named fields, without the tip
  * amounts a row may carry (`totalTipsAtMint` on v1 rows, cents of the
  * article's tips at mint; `totalAtMintBaseUnits` on v2 rows). Readers see
- * that an article was tipped, never how much.
+ * that an article was tipped, never how much. Without the account ids of the
+ * holder and the minter either: next to the address of the same row they tie
+ * a wallet to whoever has that id, which the profile read gives for any name.
  */
 function publicNft(nft: Doc<'articleNFTs'>) {
   return {
@@ -32,8 +34,6 @@ function publicNft(nft: Doc<'articleNFTs'>) {
     tokenId: nft.tokenId,
     contractAddress: nft.contractAddress,
     metadataUrl: nft.metadataUrl,
-    mintedBy: nft.mintedBy,
-    currentOwner: nft.currentOwner,
     ownerAddress: nft.ownerAddress,
     txHash: nft.txHash,
     chainVerifiedAt: nft.chainVerifiedAt,
@@ -117,6 +117,11 @@ async function isPublicWriter(
   return published !== null
 }
 
+/** An account as a public answer may name it, or null where it is private. */
+async function publicUser(ctx: QueryCtx, id: Id<'users'> | undefined) {
+  return id && (await isPublicWriter(ctx, id)) ? enrichWithUser(ctx, id) : null
+}
+
 /** The holder, where the holder is public. A reader who holds a collectible
  * is shown by the address on the ledger, never by name. */
 async function publicHolder(
@@ -127,15 +132,11 @@ async function publicHolder(
   return id && (await isPublicWriter(ctx, id)) ? ctx.db.get(id) : null
 }
 
-/** Whether the caller may list what this account holds: their own, or a
- * public writer's. A list ties the account to its wallet address. */
-async function mayListHeld(
-  ctx: QueryCtx,
-  ownerId: Id<'users'>
-): Promise<boolean> {
+/** Whether the caller may list what this account holds or made: their own,
+ * or a public writer's. A list ties the account to its wallet address. */
+async function mayList(ctx: QueryCtx, userId: Id<'users'>): Promise<boolean> {
   return (
-    (await getAuthUserId(ctx)) === ownerId ||
-    (await isPublicWriter(ctx, ownerId))
+    (await getAuthUserId(ctx)) === userId || (await isPublicWriter(ctx, userId))
   )
 }
 
@@ -148,7 +149,7 @@ export const getNFTsByOwner = query({
     const targetOwnerId = args.ownerId || (await getAuthUserId(ctx))
     if (!targetOwnerId) return []
 
-    if (!(await mayListHeld(ctx, targetOwnerId))) return []
+    if (!(await mayList(ctx, targetOwnerId))) return []
     const nfts = await rowsOwnedBy(ctx, targetOwnerId)
 
     // The collectible remains visible when its article is no longer public.
@@ -156,7 +157,7 @@ export const getNFTsByOwner = query({
       nfts.map(async (nft) => {
         const [article, minter] = await Promise.all([
           getPublishedArticle(ctx, nft.articleId),
-          enrichWithUser(ctx, nft.mintedBy),
+          publicUser(ctx, nft.mintedBy),
         ])
 
         return {
@@ -191,7 +192,7 @@ export const getNFTsByOwnerPaginated = query({
     const limit = Math.min(Math.max(args.limit ?? 9, 1), 50)
     const offset = (page - 1) * limit
 
-    const rows = (await mayListHeld(ctx, args.ownerId))
+    const rows = (await mayList(ctx, args.ownerId))
       ? await rowsOwnedBy(ctx, args.ownerId)
       : []
 
@@ -203,7 +204,7 @@ export const getNFTsByOwnerPaginated = query({
       slice.map(async (nft) => {
         const [article, minter] = await Promise.all([
           getPublishedArticle(ctx, nft.articleId),
-          enrichWithUser(ctx, nft.mintedBy),
+          publicUser(ctx, nft.mintedBy),
         ])
 
         return {
@@ -339,6 +340,7 @@ export const getUserMintedNFTs = query({
     const targetUserId = args.userId || (await getAuthUserId(ctx))
     if (!targetUserId) return []
 
+    if (!(await mayList(ctx, targetUserId))) return []
     const nfts = await ctx.db
       .query('articleNFTs')
       .withIndex('by_minted_by', (q) => q.eq('mintedBy', targetUserId))
@@ -349,7 +351,7 @@ export const getUserMintedNFTs = query({
       nfts.map(async (nft) => {
         const [article, currentOwnerInfo] = await Promise.all([
           getPublishedArticle(ctx, nft.articleId),
-          publicHolder(ctx, nft).then((user) => enrichWithUser(ctx, user?._id)),
+          ownerUserId(ctx, nft).then((id) => publicUser(ctx, id)),
         ])
 
         return {
@@ -382,10 +384,12 @@ export const getUserMintedNFTsPaginated = query({
     const limit = Math.min(Math.max(args.limit ?? 9, 1), 50)
     const offset = (page - 1) * limit
 
-    const rows = await ctx.db
-      .query('articleNFTs')
-      .withIndex('by_minted_by', (q) => q.eq('mintedBy', args.userId))
-      .collect()
+    const rows = (await mayList(ctx, args.userId))
+      ? await ctx.db
+          .query('articleNFTs')
+          .withIndex('by_minted_by', (q) => q.eq('mintedBy', args.userId))
+          .collect()
+      : []
 
     rows.sort((a, b) => b.mintedAt - a.mintedAt)
     const total = rows.length
@@ -395,7 +399,7 @@ export const getUserMintedNFTsPaginated = query({
       slice.map(async (nft) => {
         const [article, currentOwnerInfo] = await Promise.all([
           getPublishedArticle(ctx, nft.articleId),
-          publicHolder(ctx, nft).then((user) => enrichWithUser(ctx, user?._id)),
+          ownerUserId(ctx, nft).then((id) => publicUser(ctx, id)),
         ])
 
         return {
