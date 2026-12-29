@@ -1808,13 +1808,15 @@ test('X leaves an article above the end that a link led to and signs out in anot
   }
   await page.goBack()
   await nothingOfTheirs()
-  await markPage(page)
 
+  // The article asks the server itself: it can hear that the session has
+  // ended, and load again for it, before this answer.
   held.answer()
   await expect.poll(() => storedAccount(other), { timeout: 15_000 }).toBeNull()
-  await expect
-    .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
-    .toBe(false)
+  // As the next load finds it. (The page's own load can cut this one off.)
+  await expect(async () => {
+    await page.reload()
+  }).toPass({ timeout: 15_000 })
   await nothingOfTheirs()
   await other.close()
 })
