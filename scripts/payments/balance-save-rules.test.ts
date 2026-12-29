@@ -104,8 +104,8 @@ const lost = () => Promise.reject(new Error('network'))
 
 describe('a resend is never saved again', () => {
   it.each([false, true])(
-    'closes only the refused prepare before offering a new press (reload %s)',
-    async (reload) => {
+    'closes only the refused prepare before offering a new press (its voucher saved before: %s)',
+    async (saved) => {
       const { d, calls } = deps({
         submit: () => Promise.reject({ data: { code: 'TAB_OVER_BALANCE' } }),
       })
@@ -115,11 +115,11 @@ describe('a resend is never saved again', () => {
         return true
       }
       const submit = { prepareId: 'p-req-1', signature: 's' } as SignedSubmit
-      const out = await sendBalanceTip(entry(reload ? { submit } : {}), 0, d)
+      const out = await sendBalanceTip(entry(saved ? { submit } : {}), 0, d)
       expect(out).toMatchObject({ kind: 'refused', code: 'TAB_OVER_BALANCE' })
       expect(released).toEqual([{ requestId: 'req-1', prepareId: 'p-req-1' }])
       expect(calls.submits).toHaveLength(1)
-      expect(calls.prepares).toHaveLength(reload ? 0 : 1)
+      expect(calls.prepares).toHaveLength(saved ? 0 : 1)
     }
   )
 
@@ -314,7 +314,7 @@ describe('rules of the flow around a failed save or rename', () => {
     expect(calls.renames).toEqual([])
   })
 
-  it('a reload between rename and prepare supplies the same predecessor', async () => {
+  it('a tip renamed and not prepared yet supplies the same predecessor', async () => {
     const { d, calls } = deps({ submit: async () => acceptedOf() })
     const seen: unknown[] = []
     d.prepareTip = async (args) => {
@@ -443,7 +443,7 @@ describe('the share code', () => {
     await sendBalanceTip(entry({ shareCode: 'abc123' }), 0, d)
     expect(saved[0]).toMatchObject({ shareCode: 'abc123' })
     expect(calls.submits[0]).toMatchObject({ shareCode: 'abc123' })
-    // A resume after a reload resubmits exactly what was saved.
+    // Sent again, it is exactly what was saved.
     const again = deps({ submit: () => Promise.resolve(acceptedOf()) })
     await sendBalanceTip(entry({ submit: saved[0] }), 0, again.d)
     expect(again.calls.submits[0]).toEqual(saved[0])

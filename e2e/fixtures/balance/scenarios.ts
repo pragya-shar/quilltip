@@ -64,6 +64,12 @@ export const SCENARIOS: Record<string, (s: FixtureState) => void> = {
     s.accounts.a = { confirmed: XLM(20) }
     s.latencyMs = 4_000
   },
+  'reader-late-answer': (s) => {
+    s.user = 'a'
+    s.accounts.a = { confirmed: XLM(20) }
+    s.latencyMs = 4_000
+    s.lateAnswer = true
+  },
   'reader-refused': (s) => {
     s.user = 'a'
     s.accounts.a = { confirmed: XLM(20) }

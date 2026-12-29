@@ -344,17 +344,17 @@ describe('exactly once per tip', () => {
     expect(v.earnings).toMatchObject({ pendingCount: 1, settledCount: 0 })
   })
 
-  it('accepts a tip once when the page reloads during the send', async () => {
+  it('accepts a tip once when the same request is prepared and sent again', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    // Prepared, then the page reloaded before submit: the reopened page
-    // prepares again with the stored request id and signs the same receipt.
+    // Prepared twice under one request id, as a call made again after a lost
+    // answer: the same receipt to sign.
     const before = await prepare(t, s, { cents: 25, requestId: 'reload-1' })
     const after = await prepare(t, s, { cents: 25, requestId: 'reload-1' })
     expect(after).toEqual({ ...before, existing: true })
     expect(sign(after)).toBe(sign(before))
     await submit(t, s, after)
-    // Reloaded again after the submit landed but before its answer.
+    // And again after the submit landed but before its answer.
     const replay = await prepare(t, s, { cents: 25, requestId: 'reload-1' })
     expect((await submit(t, s, replay)).alreadyAccepted).toBe(true)
     const { views: v } = await checkInvariants(t, s)
