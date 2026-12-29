@@ -11,7 +11,13 @@ import {
 } from 'convex/server'
 import type { api } from '../../../convex/_generated/api'
 import { paymentsStore } from '../../../lib/payments/store'
-import { ARTICLE } from './article'
+import { canonicalText } from '../../../lib/passages/sentences'
+import { textVersion, wordsAnchor } from '../../../lib/passages/textVersion'
+import type {
+  WordsEntry,
+  WordsPlaceView,
+} from '../../../lib/pocket/tippedWords'
+import { ARTICLE, CONTENT, LINES, WORDS_CONTENT } from './article'
 import { receiptText } from './walletTipServer'
 import { PAUSED_BODY } from '../../../scripts/perf/paused-deployment-fixture'
 
@@ -186,54 +192,77 @@ let meNow = ME
 const NO_ROWS: unknown[] = []
 let keptRows: unknown[] | undefined
 
-const heat = params.get('heat')
-const heatHour = Math.floor(Date.now() / 3_600_000)
-const firstPassage = {
-  highlightId: 'reader-passage',
-  text: 'green cloth',
-  startOffset: 59,
-  endOffset: 70,
-  tipCount: 2,
-  totalAmountCents: 250,
+// `words=`: the writer's own tips on this article by their words
+// (`activity.tippedWords`), with `acct=writer`: two by default, `none`,
+// `failed` (the newest did not complete, an older one did), `loading`, or
+// `unavailable` (the read fails).
+const words = params.get('words')
+const WORDS_TEXT = canonicalText(
+  params.get('body') === 'words' ? WORDS_CONTENT : CONTENT
+).text
+const tippedEntry = (
+  id: string,
+  passage: string | null,
+  cents: number,
+  state: 'accepted' | 'on-chain'
+): WordsEntry => {
+  const net = Math.round(cents * 9_750) / 10_000
+  const paid = state === 'on-chain' ? cents : 0
+  const paidNet = state === 'on-chain' ? net : 0
+  return {
+    id: id as WordsEntry['id'],
+    requestId: null,
+    role: 'writer',
+    counterparty: { name: 'A reader', username: null },
+    article: {
+      id: ARTICLE._id as WordsEntry['article']['id'],
+      title: ARTICLE.title,
+      slug: ARTICLE.slug,
+      authorUsername: null,
+    },
+    passage,
+    amountCents: cents,
+    netCents: net,
+    paidCents: paid,
+    paidNetCents: paidNet,
+    feeCents: Math.round((cents - net) * 10_000) / 10_000,
+    unpaidCents: cents - paid,
+    unpaidNetCents: Math.round((net - paidNet) * 10_000) / 10_000,
+    state,
+    notPaidReason: null,
+    at: Date.now() - 60_000,
+    txHash: null,
+    baseUnits: {
+      token: 'XLM',
+      gross: String(Math.round(cents * 400_000)),
+      net: String(Math.round(net * 400_000)),
+    },
+    line: passage && `line-${id}`,
+    start: passage ? WORDS_TEXT.indexOf(passage) : null,
+    out: false,
+    paidNetUnits: String(Math.round(paidNet * 400_000)),
+  }
 }
-const secondPassage = {
-  highlightId: 'other-passage',
-  text: 'A peso for the bus.',
-  startOffset: 202,
-  endOffset: 222,
-  tipCount: 1,
-  totalAmountCents: 75,
-}
-const emptyHeat = {
-  complete: true,
-  totalTips: 0,
-  uniqueTippers: 0,
-  totalAmountCents: 0,
-  topHighlights: [],
-}
-const monthHeat = {
-  complete: true,
-  totalTips: 2,
-  uniqueTippers: 1,
-  totalAmountCents: 250,
-  topHighlights: [firstPassage],
-}
-const allHeat = {
-  complete: heat !== 'partial',
-  totalTips: heat === 'partial' ? 2_000 : 3,
-  uniqueTippers: heat === 'partial' ? 1_681 : 2,
-  totalAmountCents: heat === 'partial' ? 138_325 : 325,
-  topHighlights: [
-    heat === 'partial'
-      ? {
-          ...firstPassage,
-          text: 'She never added the columns. When I asked her why, she said the totals were not the point, and went back to writing in her small upright hand. Five to Señora Ruiz, for the medicine. One to a singer on the 14 bus. Ten to the school, for the roof that leaked onto the third row of desks.',
-          tipCount: 1_124,
-          totalAmountCents: 80_000,
-        }
-      : firstPassage,
-    secondPassage,
-  ],
+const TIPPED: WordsEntry[] = [
+  tippedEntry('words-late', LINES.late, 10, 'accepted'),
+  tippedEntry('words-green', LINES.green, 100, 'on-chain'),
+]
+/** How many of the writer's tips were asked for, on each opening. */
+const wordsAsked: number[] = []
+Object.assign(window, { wordsAsked })
+const wordsNowOf = (receiptId: string): WordsPlaceView => {
+  const entry = TIPPED.find(({ id }) => id === receiptId)
+  if (!entry?.passage) return null
+  const startOffset = WORDS_TEXT.indexOf(entry.passage)
+  return {
+    at: 'here',
+    href: `/${ARTICLE.author.username}/${ARTICLE.slug}#${wordsAnchor({
+      version: textVersion(WORDS_TEXT),
+      startOffset,
+      endOffset: startOffset + entry.passage.length,
+    })}`,
+    after: null,
+  }
 }
 
 // `follow=`: what the reader's follow of the writer answers. `on`: already
@@ -355,14 +384,26 @@ function useAnswer(query: FunctionReference<'query'>, args: unknown) {
 const NO_ANSWERS: Record<string, undefined> = {}
 export const useQueries = () => NO_ANSWERS
 
-/** A paged read (the writer's own lines on their page): none here, and
- * never more. */
-export const usePaginatedQuery = () => ({
-  results: [],
-  status: 'Exhausted' as const,
-  isLoading: false,
-  loadMore: () => {},
-})
+/** A paged read: the writer's tips by their words, for the list opened from
+ * under the article. Any other (the writer's own lines on their page) has
+ * none here. Never more. */
+export const usePaginatedQuery = (
+  ref: FunctionReference<'query'>,
+  args: unknown,
+  { initialNumItems }: { initialNumItems: number }
+) => {
+  const tips =
+    args !== 'skip' && getFunctionName(ref) === 'activity:tippedWords'
+  useEffect(() => {
+    if (tips) wordsAsked.push(initialNumItems)
+  }, [tips, initialNumItems])
+  return {
+    results: tips ? TIPPED : NO_ROWS,
+    status: 'Exhausted' as const,
+    isLoading: false,
+    loadMore: () => {},
+  }
+}
 
 const everySoOften = (listener: () => void) => {
   const timer = setInterval(listener, 100)
@@ -416,17 +457,16 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
       if (!answered) return undefined
       refusedWhilePaused('writerPage:isOwn')
       return false
-    case 'highlightTips:getOwnArticlePassageStats': {
-      if (!signedIn || acct !== 'writer' || live === 'gone') return null
-      if (heat === 'loading') return undefined
-      if (heat === 'unavailable') throw new Error('Passage tips unavailable')
-      const { window, asOfHour } = args as { window: string; asOfHour: number }
-      if (heat === 'rolling' && window !== 'all')
-        return asOfHour <= heatHour ? monthHeat : emptyHeat
-      if (window === '7d') return emptyHeat
-      if (window === '30d') return monthHeat
-      return allHeat
+    // The newest one alone, for the way to the list under the article.
+    case 'activity:tippedWords': {
+      if (words === 'loading') return undefined
+      if (words === 'unavailable') throw new Error('Tipped words unavailable')
+      const none = !signedIn || acct !== 'writer' || words === 'none'
+      const page = none || words === 'failed' ? [] : TIPPED.slice(0, 1)
+      return { page, isDone: none, continueCursor: '' }
     }
+    case 'activity:wordsNow':
+      return wordsNowOf((args as { receiptId: string }).receiptId)
     // The reader's own kept lines: the id, offsets and text only.
     case 'highlights:getMyKeptLines':
       if (kept === 'throw')

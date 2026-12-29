@@ -513,6 +513,16 @@
     color: var(--qt-ink);
     overflow-wrap: anywhere;
   }
+  .qt-pocket__first {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
   .qt-pocket__article {
     display: flex;
     flex-wrap: wrap;

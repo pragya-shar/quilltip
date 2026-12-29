@@ -53,12 +53,23 @@ const view = (
 })
 
 describe('the Pocket activity: two labelled lists, never merged', () => {
-  it('shows each list that has rows: Your tips, then Tips to you', () => {
+  it('shows each list that has rows: Tips to you, then Your tips', () => {
     const lists = activityLists(
       view([tip('reader', 'r1', 30)]),
       view([tip('writer', 'w1', 20)])
     )
     expect(lists.status).toBe('ready')
+    expect(lists.lists.map((l) => l.title)).toEqual([
+      'Tips to you',
+      'Your tips',
+    ])
+  })
+
+  it("puts no list that cannot be shown above a reader's own tips", () => {
+    const lists = activityLists(
+      view([tip('reader', 'r1', 30)]),
+      view([], { status: 'unavailable' })
+    )
     expect(lists.lists.map((l) => l.title)).toEqual([
       'Your tips',
       'Tips to you',

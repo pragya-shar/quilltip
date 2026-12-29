@@ -27,5 +27,10 @@ export type BalanceWithdrawProps =
  * `{ from: 'write' }`); declared once their code loads (`walletSheet.ts`). */
 export const WALLET_SHEET = 'pocket-wallet'
 export type WalletSheetProps = { from?: 'pocket' | 'write' } | null | undefined
+/** The words readers tipped, with what each earned, for their writer alone:
+ * of one article, or of all. Declared once the code of what opens it loads
+ * (`wordsSheet.ts`). */
+export const WORDS_SHEET = 'tipped-words'
+export type WordsSheetProps = { articleId?: string } | null | undefined
 export const RECEIPT_SHEET = 'pocket-receipt'
 export const EXACT_AMOUNT_SHEET = 'pocket-exact-amount'

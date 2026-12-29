@@ -3415,6 +3415,30 @@ test('Back from a link inside the page returns to where the reader was', async (
   ).toBeLessThan(4)
 })
 
+test('Back from links inside the page, twice in a row, returns each time to where the reader was', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  const at = () => page.evaluate(() => window.scrollY)
+  for (const [line, hash] of [
+    [LINES.bus, '#s-9-0'],
+    [LINES.quote, '#s-1-1'],
+  ] as const) {
+    await readOnFrom(page, line)
+    const left = await at()
+    await page.evaluate((to) => {
+      location.hash = to
+    }, hash)
+    await expect.poll(at).not.toBe(left)
+    await scrollQuiet(page)
+    expect(Math.abs((await at()) - left)).toBeGreaterThan(100)
+    await page.goBack()
+    await scrollQuiet(page)
+    expect(Math.abs((await at()) - left)).toBeLessThan(4)
+  }
+})
+
 test('a failed tip says nothing was charged and takes focus', async ({
   page,
 }) => {
@@ -7792,69 +7816,4 @@ test('a tip pressed before the scripts for another amount is not sent and the ba
     timeout: 8000,
   })
   expect((await server(page)).accepted).toHaveLength(0)
-})
-
-test('only the writer sees amount-ranked passages and can change time ranges', async ({
-  page,
-}) => {
-  await open(page)
-  const section = page.getByRole('region', { name: 'Passage tips' })
-  await expect(page.locator('#read-body')).toHaveAttribute(
-    'aria-describedby',
-    'read-keys'
-  )
-  await expect(section).toHaveCount(0)
-  await open(page, '&pay=signed-out&acct=writer')
-  await expect(page.locator('#read-body')).toHaveAttribute(
-    'aria-describedby',
-    'read-keys'
-  )
-  await expect(section).toHaveCount(0)
-
-  await open(page, '&acct=writer')
-  await expect(section).toBeVisible()
-  const list = section.getByRole('list', { name: 'Top tipped passages' })
-  const rows = list.getByRole('listitem')
-  await expect(rows).toHaveCount(2)
-  await expect(rows.nth(0)).toContainText('green cloth')
-  await expect(rows.nth(0)).toContainText('2 tips')
-  await expect(rows.nth(0)).toContainText('2 dollars 50')
-  await expect(rows.nth(1)).toContainText('1 tip')
-  const widths = await list
-    .locator('.qt-passage-heat__track span')
-    .evaluateAll((bars) => bars.map((bar) => (bar as HTMLElement).style.width))
-  expect(widths).toEqual(['100%', '30%'])
-
-  const month = section.getByRole('button', { name: '30 days' })
-  await month.focus()
-  await page.keyboard.press('Enter')
-  await expect(month).toBeFocused()
-  await expect(month).toHaveAttribute('aria-pressed', 'true')
-  await expect(rows).toHaveCount(1)
-
-  await section.getByRole('button', { name: '7 days' }).click()
-  await expect(section).toContainText('No passage tips in this period.')
-  await expect(list).toHaveCount(0)
-})
-
-test('incomplete passage stats use lower bounds for counts and amounts', async ({
-  page,
-}) => {
-  await open(page, '&acct=writer&heat=partial')
-  const section = page.getByRole('region', { name: 'Passage tips' })
-  await expect(section).toContainText('At least 2,000')
-  await expect(section).toContainText('At least 1,681')
-  await expect(section).toContainText('At least $1,383.25')
-  await expect(section).toContainText('At least 1,124 tips')
-})
-
-test('a passage time range refreshes as the hour changes', async ({ page }) => {
-  const now = new Date('2026-01-17T12:59:30Z')
-  await page.clock.install({ time: now })
-  await open(page, '&acct=writer&heat=rolling')
-  const section = page.getByRole('region', { name: 'Passage tips' })
-  await section.getByRole('button', { name: '7 days' }).click()
-  await expect(section.getByRole('listitem')).toHaveCount(1)
-  await page.clock.fastForward(60_000)
-  await expect(section).toContainText('No passage tips in this period.')
 })

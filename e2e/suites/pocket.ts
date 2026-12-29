@@ -9,7 +9,7 @@ const pocket = (
   name,
   server: 'e2e/fixtures/pocket/server.mjs',
   port,
-  spec: 'e2e/pocket(-no-script)?.spec.ts',
+  spec: 'e2e/pocket(-no-script|-words)?.spec.ts',
   config: 'e2e/fixtures/pocket/playwright.config.ts',
   env: {
     POCKET_FIXTURES: '1',

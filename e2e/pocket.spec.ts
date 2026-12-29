@@ -250,7 +250,12 @@ test.describe('over what the person is doing', () => {
 
 type Expect = {
   spend?: string
-  earnings?: { withdraw: string; onWay: string; onWayLabel?: string } | null
+  /** `withdraw` null: nothing arrived yet, and no zero says so. */
+  earnings?: {
+    withdraw: string | null
+    onWay: string
+    onWayLabel?: string
+  } | null
   rows?: number
   texts?: (string | RegExp)[]
   absent?: (string | RegExp)[]
@@ -303,7 +308,7 @@ const SCENARIOS: Record<string, Expect> = {
   sent: {
     spend: '≈$2.44',
     earnings: {
-      withdraw: '$0.00',
+      withdraw: null,
       onWay: '$0.0975',
       onWayLabel: 'On its way, 1 tip',
     },
@@ -321,7 +326,7 @@ const SCENARIOS: Record<string, Expect> = {
     texts: ['in tips on its way to writers'],
   },
   lagging: {
-    earnings: { withdraw: '$0.00', onWay: '$0.0975' },
+    earnings: { withdraw: null, onWay: '$0.0975' },
     rows: 2,
     texts: ['On its way, slower than usual'],
   },
@@ -517,6 +522,54 @@ const SCENARIOS: Record<string, Expect> = {
 }
 
 test.describe('a writer with earnings and nothing to tip with', () => {
+  for (const kind of ['wallet', 'passkey'] as const)
+    test(`a first tip on its way is the one figure, with its words, above what the writer sent (${kind} account)`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `/pocket?scenario=first-tip${kind === 'passkey' ? '&passkey' : ''}`
+      )
+      const root = page.locator('.qt-pocket:visible')
+      const earnings = root.locator('[aria-labelledby="pocket-earnings"]')
+      const figures = earnings.locator('.qt-money')
+      await expect(figures).toHaveCount(1)
+      await expect(figures).toHaveAttribute('data-size', 'xl')
+      await expect(figures.locator('.qt-money__label')).toHaveText(
+        'On its way, 1 tip'
+      )
+      await expect(figures.locator('.qt-money__digits')).toHaveText('$0.0975')
+      await expect(root).not.toContainText('Arrived')
+      const words = earnings.locator('blockquote')
+      await expect(words).toHaveText('Leave it overnight.')
+      await expect(earnings.locator('figcaption')).toHaveText(
+        'From Leave It Overnight'
+      )
+      // Seen with no scrolling, on the smallest phone too.
+      await expect(words).toBeInViewport({ ratio: 1 })
+      await expect(root.locator('.qt-pocket__list-title')).toHaveText([
+        'Tips to you',
+        'Your tips',
+      ])
+    })
+
+  test('a first tip on a whole article says so, and two tips on their way show no one tip\u2019s words', async ({
+    page,
+  }) => {
+    const earnings = page.locator(
+      '.qt-pocket:visible [aria-labelledby="pocket-earnings"]'
+    )
+    await page.goto('/pocket?scenario=first-tip&first=article')
+    await expect(earnings.locator('figcaption')).toHaveText(
+      'For the whole of Leave It Overnight'
+    )
+    await expect(earnings.locator('blockquote')).toHaveCount(0)
+    await page.goto('/pocket?scenario=first-tip&first=two')
+    await expect(earnings.locator('.qt-money__label')).toHaveText(
+      'On its way, 2 tips'
+    )
+    await expect(earnings.locator('figure, blockquote')).toHaveCount(0)
+  })
+
   test('a deposit confirmed from this tab that the balance does not show yet is said above the quiet line', async ({
     page,
   }) => {
@@ -676,7 +729,12 @@ test.describe('every money scenario', () => {
           root.getByRole('heading', { name: 'Your earnings' })
         ).toHaveCount(0)
       else if (want.earnings) {
-        await expect(digits(root, 'Arrived')).toHaveText(want.earnings.withdraw)
+        if (want.earnings.withdraw === null)
+          await expect(digits(root, 'Arrived')).toHaveCount(0)
+        else
+          await expect(digits(root, 'Arrived')).toHaveText(
+            want.earnings.withdraw
+          )
         await expect(digits(root, 'On its way')).toHaveText(want.earnings.onWay)
         if (want.earnings.onWayLabel)
           await expect(
@@ -1765,10 +1823,10 @@ test.describe('every money scenario', () => {
     await stay()
   })
 
-  test('Your tips and Tips to you are two labelled lists', async ({ page }) => {
+  test('Tips to you and Your tips are two labelled lists', async ({ page }) => {
     await page.goto('/pocket?scenario=ready')
     const titles = page.locator('.qt-pocket__list-title')
-    await expect(titles).toHaveText(['Your tips', 'Tips to you'])
+    await expect(titles).toHaveText(['Tips to you', 'Your tips'])
     await expect(page.locator('[data-role="reader"] > li')).toHaveCount(3)
     await expect(page.locator('[data-role="writer"] > li')).toHaveCount(3)
     await expect(
@@ -1836,7 +1894,7 @@ test.describe('every money scenario', () => {
     await page.goto('/pocket?scenario=lagging&role=writer')
     const root = page.locator('.qt-pocket:visible')
     await expect(digits(root, 'On its way')).toHaveText('$0.0975')
-    await expect(digits(root, 'Arrived')).toHaveText('$0.00')
+    await expect(digits(root, 'Arrived')).toHaveCount(0)
   })
 
   test('the converted figure opens the exact token amount', async ({
@@ -8249,8 +8307,10 @@ test.describe('thanks', () => {
     await expect(thanked).toHaveAttribute('aria-disabled', 'true')
     // (Safari takes focus off a button that is touched, so by key only.)
     if (!hasTouch()) await expect(thanked).toBeFocused()
-    await expect(first.locator('[aria-live="polite"]')).toHaveText('Thanked')
     await expect.poll(() => said(page)).toEqual(['writer-1'])
+    // Told, and then on the button only: nobody reads it twice.
+    await expect(first.locator('[aria-live="polite"]')).toHaveText('')
+    await expect(first.getByText('Thanked', { exact: true })).toHaveCount(1)
     expect(await heights(page, 'writer')).toEqual(before)
     // The tap did not open the row's receipt, and no other tip is thanked.
     await expect(page.getByRole('dialog', { name: 'Receipt' })).toHaveCount(0)
@@ -9188,7 +9248,7 @@ test.describe('review cases', () => {
     // The tips stay in their own two lists, above.
     await expect(
       page.locator('.qt-pocket__activity h3, .qt-pocket__activity h4')
-    ).toHaveText(['Your tips', 'Tips to you', 'Money in and out'])
+    ).toHaveText(['Tips to you', 'Your tips', 'Money in and out'])
     // One control in a line: its record, on another site.
     await expect(list.getByRole('button')).toHaveCount(0)
     await expect(

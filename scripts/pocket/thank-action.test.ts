@@ -4,7 +4,7 @@
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ThankAction } from '@/components/pocket/ThankAction'
+import { ThankAction, TOLD_MS } from '@/components/pocket/ThankAction'
 import { LATE_MS, STILL_SAVING } from '@/lib/convex/useSharedWrite'
 import { dismissToast, toastStore } from '@/system/toast'
 import { fakePayments } from '@/lib/payments/fake'
@@ -103,6 +103,18 @@ it('one press shows on both, and neither can be pressed again', async () => {
   expect(said).toEqual([item.id])
 })
 
+it('the word is spoken once, and is then on the button only', async () => {
+  await tap(1)
+  expect(status()).toEqual(['', 'Thanked'])
+  act(() => vi.advanceTimersByTime(TOLD_MS))
+  expect(status()).toEqual(['', ''])
+  expect(words()).toEqual(['Thanked', 'Thanked'])
+  // Refused after that, and pressed again: it is told again.
+  await act(async () => answer({ data: { code: 'THANKS_NOT_COUNTED' } }))
+  await tap(1)
+  expect(status()).toEqual(['', 'Thanked'])
+})
+
 it('a refusal gives both back and says why', async () => {
   await tap(1)
   await act(async () => answer({ data: { code: 'THANKS_NOT_COUNTED' } }))
@@ -118,7 +130,6 @@ it('no answer undoes nothing: one toast says so for both, and the answer none', 
   await tap(0)
   act(() => vi.advanceTimersByTime(LATE_MS))
   expect(words()).toEqual(['Thanked', 'Thanked'])
-  expect(status()).toEqual(['Thanked', ''])
   expect(toasts.mock.calls).toEqual([[{ title: STILL_SAVING }]])
   thanked = true
   draw()

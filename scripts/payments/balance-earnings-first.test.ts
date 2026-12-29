@@ -8,7 +8,8 @@
  * the balance keeps its own order. While either answer is loading, one
  * placeholder holds both sections, so the order never changes after the
  * first one drawn. The earnings say when a tip shows and that they stay
- * here.
+ * here. A first tip on its way, with nothing arrived or paid, is their one
+ * figure, with the words it was given for.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -32,7 +33,11 @@ import { writerMemory } from '@/components/pocket/writerMemory'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import { fakePayments } from '@/lib/payments/fake'
 import { formatMoney, formatTokenAmount, money } from '@/lib/payments/money'
-import type { BalanceView, EarningsView } from '@/lib/payments/types'
+import type {
+  ActivityView,
+  BalanceView,
+  EarningsView,
+} from '@/lib/payments/types'
 import { BalanceSourceContext } from '@/shell/balance'
 
 const NOW = Date.UTC(2026, 11, 7, 21, 40, 0)
@@ -90,14 +95,17 @@ type Answers = {
   balance: BalanceView
   earnings: EarningsView
   passkey?: boolean | null
+  /** The tips to this writer; none unless a case says so. */
+  received?: ActivityView
 }
 
 async function balanceOf(
   balance: BalanceView,
   earnings: EarningsView,
-  passkey?: boolean | null
+  passkey?: boolean | null,
+  received?: ActivityView
 ): Promise<HTMLElement> {
-  return (await mountAnswers({ balance, earnings, passkey })).el
+  return (await mountAnswers({ balance, earnings, passkey, received })).el
 }
 
 /** Mounts the balance; `answer` renders it again with new answers. */
@@ -105,8 +113,8 @@ async function mountAnswers(first: Answers) {
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)
-  const activity = fakePayments('empty', { now: NOW }).writerActivity
-  const draw = ({ balance, earnings, passkey }: Answers) =>
+  const none = fakePayments('empty', { now: NOW }).writerActivity
+  const draw = ({ balance, earnings, passkey, received = none }: Answers) =>
     root!.render(
       h(
         BalanceSourceContext.Provider,
@@ -126,7 +134,7 @@ async function mountAnswers(first: Answers) {
               format: { money: formatMoney, token: formatTokenAmount },
               useBalance: () => balance,
               useEarnings: () => earnings,
-              useActivity: () => activity,
+              useActivity: (role) => (role === 'writer' ? received : none),
               ...(passkey === undefined
                 ? {}
                 : { usePasskeyAccount: () => passkey }),
@@ -459,5 +467,150 @@ describe('earnings that do not answer never hide the balance', () => {
     expect(orderOf(el)).toBe('spend-only')
     await answer({ balance: noBalance(), earnings: earned() })
     expect(orderOf(el)).toBe('spend-first')
+  })
+})
+
+/** The earnings' figures in page order: label, size and digits. */
+function earningsFigures(el: HTMLElement) {
+  return [...earningsOf(el).querySelectorAll<HTMLElement>('.qt-money')].map(
+    (figure) => [
+      (figure.querySelector('.qt-money__label')?.textContent ?? '').trim(),
+      figure.dataset.size,
+      figure.querySelector('.qt-money__digits')?.textContent ?? '',
+    ]
+  )
+}
+
+/** A writer's first tip, on its way: nothing has arrived or been paid. */
+const firstTip = (over: Partial<EarningsView> = {}) =>
+  earned({
+    available: money(0),
+    total: money(97.5),
+    counts: { pending: 1, onHold: 0, notPaid: 0, settled: 0 },
+    ...over,
+  })
+
+/** The one tip to this writer, on its way, changed as a case needs. */
+function firstReceived(
+  over: Partial<ActivityView['items'][number]> = {}
+): ActivityView {
+  const sent = fakePayments('sent', { now: NOW }).writerActivity
+  const tip = sent.items.find((item) => item.status === 'sent')!
+  return { ...sent, items: [{ ...tip, ...over }] }
+}
+
+const FIRST = [['On its way, 1 tip', 'xl', '$0.975']]
+
+describe('a first tip on its way', () => {
+  for (const [kind, passkey] of [
+    ['wallet', false],
+    ['passkey', true],
+  ] as const)
+    it(`is the one figure, with the whole words it was given for (${kind} account)`, async () => {
+      const el = await balanceOf(
+        noBalance(),
+        firstTip(),
+        passkey,
+        firstReceived({
+          passage: 'Leave it …',
+          passageWhole: 'Leave it overnight, and read it aloud.',
+          article: { title: 'The Winter Shelf', url: null },
+        } as never)
+      )
+      expect(earningsFigures(el)).toEqual(FIRST)
+      expect(text(el)).not.toContain('Arrived')
+      expect(earningsOf(el).querySelector('blockquote')!.textContent).toBe(
+        'Leave it overnight, and read it aloud.'
+      )
+      expect(earningsOf(el).querySelector('figcaption')!.textContent).toBe(
+        'From The Winter Shelf'
+      )
+      expect(text(el)).toContain(ON_ITS_WAY)
+    })
+
+  it('is the one figure beside a balance with money to tip', async () => {
+    const el = await balanceOf(
+      fakePayments('ready', { now: NOW }).balance,
+      firstTip(),
+      false,
+      firstReceived()
+    )
+    expect(earningsFigures(el)).toEqual(FIRST)
+  })
+
+  it('says when it was for the whole article', async () => {
+    const el = await balanceOf(
+      noBalance(),
+      firstTip(),
+      false,
+      firstReceived({ passage: null, passageWhole: undefined })
+    )
+    expect(earningsOf(el).querySelector('blockquote')).toBeNull()
+    expect(earningsOf(el).querySelector('figcaption')!.textContent).toMatch(
+      /^For the whole of ./
+    )
+  })
+
+  it('shows no words when the list does not say which tip it is', async () => {
+    const one = firstReceived()
+    const lists: ActivityView[] = [
+      { ...one, items: [] },
+      { ...one, status: 'unavailable', items: [] },
+      { ...one, items: [{ ...one.items[0]!, status: 'on-chain' }] },
+      { ...one, items: [one.items[0]!, { ...one.items[0]!, id: 'other' }] },
+    ]
+    for (const received of lists) {
+      const el = await balanceOf(noBalance(), firstTip(), false, received)
+      expect(earningsFigures(el)).toEqual(FIRST)
+      expect(earningsOf(el).querySelector('figure, blockquote')).toBeNull()
+      await act(async () => root?.unmount())
+    }
+  })
+
+  it('shows no one tip\u2019s words when two are on their way', async () => {
+    const el = await balanceOf(
+      noBalance(),
+      firstTip({
+        pending: money(195),
+        counts: { pending: 2, onHold: 0, notPaid: 0, settled: 0 },
+      }),
+      false,
+      firstReceived()
+    )
+    expect(earningsFigures(el)).toEqual([['On its way, 2 tips', 'xl', '$1.95']])
+    expect(earningsOf(el).querySelector('figure, blockquote')).toBeNull()
+  })
+
+  it('leaves the first place to Arrived once money has arrived, was paid out, or is on hold', async () => {
+    const arrived = await balanceOf(
+      noBalance(),
+      earned(),
+      false,
+      firstReceived()
+    )
+    expect(earningsFigures(arrived).slice(0, 2)).toEqual([
+      ['Arrived', 'xl', '$13.65'],
+      ['On its way, 1 tip', 'pending', '$0.975'],
+    ])
+    expect(earningsOf(arrived).querySelector('figure')).toBeNull()
+    await act(async () => root?.unmount())
+    const paid = await balanceOf(
+      noBalance(),
+      firstTip({ collected: money(97.5), total: money(195) }),
+      false,
+      firstReceived()
+    )
+    expect(earningsFigures(paid)[0]).toEqual(['Arrived', 'xl', '$0.00'])
+    await act(async () => root?.unmount())
+    const held = await balanceOf(
+      noBalance(),
+      firstTip({
+        pending: money(0),
+        onHold: money(97.5),
+        counts: { pending: 0, onHold: 1, notPaid: 0, settled: 0 },
+      }),
+      false
+    )
+    expect(earningsFigures(held)[0]).toEqual(['Arrived', 'xl', '$0.00'])
   })
 })

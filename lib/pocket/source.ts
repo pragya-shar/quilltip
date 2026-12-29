@@ -9,6 +9,7 @@ import type { OpenAgain } from './openAgain'
 import type { RefillAsk } from './practiceRefill'
 import type { SentStart } from './sentStart'
 import type { StopKeys } from './stopOthers'
+import type { TippedWordsView, WordsPlaceView } from './tippedWords'
 import type { ActivityView, BalanceView, EarningsView } from './types'
 import type { Withdrawal } from './useWithdrawal'
 
@@ -98,6 +99,11 @@ export type PocketSource = {
   useThanks?(receiptIds: readonly string[]): ThanksView
   /** Says thanks for a tip received; rejects when it is refused. */
   useSayThanks?(): (receiptId: string) => Promise<unknown>
+  /** The writer's tips by the words they were given for, of one article or
+   * of all (null), and where one tip's words stand now. Absent: the live
+   * reads, loaded with the sheet that lists them. */
+  useTippedWords?(articleId: string | null): TippedWordsView
+  useWordsPlace?(receiptId: string): WordsPlaceView
 }
 
 const noop = () => {}

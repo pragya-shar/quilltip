@@ -19,7 +19,9 @@ export function PassageHeatSlot({ articleId }: { articleId: Id<'articles'> }) {
 
   return createPortal(
     failed || status === 'failed' ? (
-      <p role="status">Passage tips are unavailable. Reload to try again.</p>
+      <p role="status">
+        The words readers tipped cannot be shown now. Reload to try again.
+      </p>
     ) : (
       <LiveBoundary onError={() => setFailed(true)}>
         <PassageHeat.Part articleId={articleId} />
