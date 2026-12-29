@@ -468,7 +468,10 @@ describe('a draft in a place of its own that is deleted or published', () => {
       const other = record({ title: 'Other', ownerId: 'u1' })
       storage.setItem(ownPlace(other), JSON.stringify(other))
       const { store, idb } = await freshStore(new MemoryStorage())
-      await removeDeleted(store, storage, by(held))
+      await removeDeleted(store, storage, {
+        ...by(held),
+        ownerId: held.ownerId,
+      })
       expect(titles(emergencyCopies(storage))).toEqual(['Other'])
       const next = await openDeviceStore({ indexedDB: idb, storage })
       expect(titles(await next.list())).toEqual(['Other'])

@@ -1588,14 +1588,11 @@ export class DraftSession {
       fp === fingerprint(this.record.title, this.record.doc) ||
       builtOn(this.record, fp)
     if (!builtHere && !this.ownRow(row, fp)) {
-      // Changed somewhere else. When the only text this device ever sent
-      // is the one it holds (it made the draft), nothing of this device's
-      // is missing from the account's copy: that copy is shown. Otherwise
-      // (more words here, typed since or sent and refused) both are kept.
-      const current = fingerprint(this.record.title, this.record.doc)
-      if (this.sent.size === 1 && this.sent.has(current) && !this.pending)
-        await this.adopt(row)
-      else await this.fork('account-changed')
+      // Changed somewhere else, or an older article made from this draft's
+      // id. Nothing shows that it was built on these words: that they were
+      // sent does not prove that they arrived, and words that are in one
+      // version only may be new there or taken out here. Both are kept.
+      await this.fork('account-changed')
       return false
     }
     const updatedAt = row.updatedAt

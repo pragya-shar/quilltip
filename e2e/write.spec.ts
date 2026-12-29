@@ -665,6 +665,51 @@ test.describe('fault journeys', () => {
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
   })
 
+  test('9d. an older article of the same draft never takes the place of words whose first save failed', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    const address = new URL(page.url()).pathname
+    await title(page).fill('Trip')
+    await typeInBody(page, 'Meet today at my home.')
+    await expect(status(page)).toHaveText('Saved')
+    // The sign-out clears this device; the account keeps the article.
+    await page.goto('/you')
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect
+      .poll(() =>
+        context
+          .cookies(BASE)
+          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
+      )
+      .toBe(false)
+    await signIn(context, 'u1')
+    const saves = async () =>
+      (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
+    const before = await saves()
+    await control('/__fail?name=write:saveDraft&on=1')
+    await page.goto(address)
+    await title(page).fill('Trip')
+    await typeInBody(page, 'Meet today.')
+    await expect(status(page)).toHaveText('On this device')
+    await expect.poll(saves).toBeGreaterThan(before)
+    await control('/__fail?name=write:saveDraft&on=0')
+    // The next save is answered with the older article: both are kept.
+    await expect
+      .poll(
+        async () =>
+          (await account()).articles.map((a) => words(a.content)).sort(),
+        { timeout: 40_000 }
+      )
+      .toEqual(['Meet today at my home.', 'Meet today.'])
+    await expect(body(page)).toHaveText('Meet today.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.reload()
+    await expect(body(page)).toHaveText('Meet today.')
+  })
+
   test('10. an old draft with a node outside the schema: notice, nothing changed', async ({
     context,
     page,
